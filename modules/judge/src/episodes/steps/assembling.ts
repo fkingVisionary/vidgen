@@ -3,7 +3,7 @@ import { EpisodeCutManifest, type EpisodeCutStatus, type EpisodeSegmentRole, typ
 import type { Database, Job, Tx } from '@docengine/database';
 import { EPISODE_BUDGET_GRANTED } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec, type ResumeSnap } from '../director-ctx.ts';
-import { GATE2_REJECTED, Gate2RejectedData, ROUTE_WORDS, fixesFromOwner, planRoutes, requestRoute, routedFix, startFix, type RoutedFix } from '../fix-routes.ts';
+import { GATE2_REJECTED, Gate2RejectedData, MAKES_AGAIN, ROUTE_WORDS, fixesFromOwner, nextRoute, planRoutes, requestRoute, routedFix, startFix, type RoutedFix } from '../fix-routes.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 
 /**
@@ -197,32 +197,50 @@ export function manifestOf(s: Pick<FinishState, 'segments' | 'cuts' | 'fix'>): M
 
 // ── A cut sent back: its fix (shared by QA, AWAITING_APPROVAL and APPROVED) ──
 
-export type FixAction = { type: 'start-fix'; cutId: string } | { type: 'request-fix'; cutId: string };
+export type FixAction = { type: 'start-fix'; cutId: string } | { type: 'request-fix'; cutId: string; route: number };
 
 const who = (fix: RoutedFix) => (fix.data.source === 'owner' ? fix.data.by : fix.data.source === 'qa' ? 'QA' : 'the Judge');
 
 /**
  * The newest cut is REJECTED: its fix is started (the owner's rejection: the Director commits the routes), each route
- * is asked for, then the episode goes back to production (a segment route) or to assembly (ASSEMBLY or PACKAGE only).
- * Null: the newest cut is not rejected, or (in ASSEMBLING) its fix is asked for in full and the next cut can be made.
+ * asked for (nextRoute: the frame's picture fix once the stories are made again; a request that failed is asked for
+ * again once, then the owner is told), then the episode goes back to production (a route that makes a segment again)
+ * or to assembly (ASSEMBLY, PACKAGE, or the frame's picture fix, whose render assembly waits for). Null: the newest cut
+ * is not rejected, or (in ASSEMBLING) its fix is asked for as far as it can be and the next cut can be made.
  */
 export function fixDecision(snap: EpisodeSnapshot, s: FinishState, here: EpisodeStatus): Decision<FixAction> | null {
   const cut = newestCut(s);
   if (!cut || cut.status !== 'REJECTED') return null;
-  if (!s.fix) return { kind: 'act', action: { type: 'start-fix', cutId: cut.id }, why: `cut v${cut.version} was rejected${cut.rejectedBy ? ` by ${cut.rejectedBy}` : ''}: start its fix` };
-  const pending = s.fix.requested.findIndex((done) => !done);
-  if (pending >= 0) return { kind: 'act', action: { type: 'request-fix', cutId: cut.id }, why: `cut v${cut.version}'s fix: ${ROUTE_WORDS[s.fix.data.routes[pending]!.kind]}` };
-  const segmentRoutes = s.fix.data.routes.some((r) => r.kind !== 'ASSEMBLY' && r.kind !== 'PACKAGE');
-  const to: EpisodeStatus = segmentRoutes ? 'PRODUCING' : 'ASSEMBLING';
+  if (!s.fix) return { kind: 'act', action: { type: 'start-fix', cutId: cut.id }, why: `cut v${cut.version} was sent back: start its fix` };
+  const next = nextRoute(s.fix, s.segments);
+  if (next) {
+    const route = s.fix.data.routes[next.index]!;
+    const failed = s.fix.failed[next.index]!;
+    const what = `${route.segments.length && route.kind !== 'ASSEMBLY' ? `${route.segments.join(', ')}: ` : ''}${ROUTE_WORDS[route.kind]}`;
+    if (next.held) {
+      const hold: HoldSpec = {
+        kind: 'job-failed',
+        code: 'job-failed',
+        key: `fix-failed:${cut.id}:${next.index}:${failed.count}`,
+        message: `Cut v${cut.version}'s fix could not be made (${what}): it failed ${failed.count} times${failed.lastError ? `, the last: ${failed.lastError.slice(0, 400)}` : ''}`,
+        choices: [{ action: 'CONTINUE', label: 'Try it once more' }],
+        numbers: { failures: failed.count },
+      };
+      if (!resumedFor(snap, hold.key)) return { kind: 'hold', hold };
+    }
+    return { kind: 'act', action: { type: 'request-fix', cutId: cut.id, route: next.index }, why: `cut v${cut.version}'s fix: ${what}${failed.count ? ` (asked again after ${failed.count} failure${failed.count > 1 ? 's' : ''})` : ''}` };
+  }
+  const makesAgain = s.fix.data.routes.some((r) => MAKES_AGAIN.has(r.kind));
+  const to: EpisodeStatus = makesAgain ? 'PRODUCING' : 'ASSEMBLING';
   if (here === 'ASSEMBLING' || here === to) return null;
   const words = s.fix.data.routes.map((r) => `${r.segments.length && r.kind !== 'ASSEMBLY' ? `${r.segments.join(', ')} ` : ''}${ROUTE_WORDS[r.kind]}`).join('; ');
-  return { kind: 'status', to, reason: `Cut v${cut.version} was sent back by ${who(s.fix)}: ${words}. The episode goes back to ${segmentRoutes ? 'production' : 'assembly'} for a new cut` };
+  return { kind: 'status', to, reason: `Cut v${cut.version} was sent back by ${who(s.fix)}: ${words}. The episode goes back to ${makesAgain ? 'production' : 'assembly'} for a new cut` };
 }
 
 export async function applyFix(ctx: DirectorCtx, snap: EpisodeSnapshot, s: FinishState, action: FixAction): Promise<Applied> {
   const cut = newestCut(s);
   if (!cut || cut.id !== action.cutId) return { wait: 'the cut moved on' };
-  if (action.type === 'request-fix') return s.fix ? requestRoute(ctx, snap, s.fix, lockEpisode) : { wait: 'its fix is not started' };
+  if (action.type === 'request-fix') return s.fix ? requestRoute(ctx, snap, s.fix, action.route, lockEpisode) : { wait: 'its fix is not started' };
   // A rejection without a started fix: the owner's at Gate 2 (GATE2_REJECTED), else what the cut records.
   const items = s.gate2 ? fixesFromOwner({ target: s.gate2.target, kind: s.gate2.kind, reason: s.gate2.reason }) : fixesFromOwner({ target: cut.rejectionTarget, reason: cut.rejectionReason ?? 'Sent back' });
   const plan = planRoutes(items, s.segments);
@@ -231,6 +249,92 @@ export async function applyFix(ctx: DirectorCtx, snap: EpisodeSnapshot, s: Finis
     return resumedFor(snap, hold.key) ? { wait: 'the owner dealt with the rejection' } : { hold };
   }
   return startFix(ctx, { cutId: cut.id, plan, source: s.gate2 || !['qa', 'judge'].includes(cut.rejectedBy ?? '') ? 'owner' : (cut.rejectedBy as 'qa' | 'judge'), by: s.gate2?.by ?? cut.rejectedBy ?? 'owner', lockEpisode });
+}
+
+// ── What PRODUCING owes a sent-back cut (A5b2's PRODUCING calls these first, every look) ──
+
+/** A fix's segment with nothing in progress for this many looks is the owner's (a look a sweep, 60 s apart: 30 minutes). */
+export const FIX_STALL_LOOKS = 30;
+export const FIX_STALL_MS = FIX_STALL_LOOKS * 60_000;
+
+/** A segment of the newest cut's fix that is not made again yet: whether anything runs for it, and when anything last moved. */
+export interface FixProgress {
+  key: string;
+  live: boolean;
+  lastAt: Date;
+}
+
+export interface ProducingFix extends FinishState {
+  progress: FixProgress[];
+}
+
+/**
+ * The fix's segments not RENDERED, each with what runs on its project (the story's, or the frame's for a connective
+ * part): a live job or render, and the newest change to the project, its jobs, its renders or the segment.
+ */
+async function fixProgress(db: Database, snap: EpisodeSnapshot, s: FinishState): Promise<FixProgress[]> {
+  if (!s.fix) return [];
+  const keys = new Set(s.fix.data.routes.flatMap((r) => (r.kind === 'ASSEMBLY' || r.kind === 'PACKAGE' ? [] : r.segments)));
+  const out: FixProgress[] = [];
+  for (const seg of s.segments) {
+    if (!keys.has(seg.key) || seg.status === 'RENDERED') continue;
+    const projectId = seg.storyProjectId ?? snap.episode.frameProjectId;
+    const [liveJob, liveRender, job, render, project, row] = await Promise.all([
+      db.job.findFirst({ where: { projectId, status: { in: ACTIVE } }, select: { id: true } }),
+      db.animationRender.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true } }),
+      db.job.findFirst({ where: { projectId }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+      db.animationRender.findFirst({ where: { projectId }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
+      db.project.findUnique({ where: { id: projectId }, select: { updatedAt: true } }),
+      db.episodeSegment.findFirst({ where: { episodeId: snap.episode.id, orderVersion: snap.episode.orderVersion, segmentKey: seg.key }, select: { updatedAt: true } }),
+    ]);
+    const times = [s.fix.at, job?.updatedAt, render?.updatedAt, project?.updatedAt, row?.updatedAt].filter((t): t is Date => !!t).map((t) => t.getTime());
+    out.push({ key: seg.key, live: !!liveJob || !!liveRender, lastAt: new Date(Math.max(...times)) });
+  }
+  return out;
+}
+
+/** loadFinish, with the progress of the fix's segments (PRODUCING's load on a sent-back cut). */
+export async function loadProducingFix(db: Database, snap: EpisodeSnapshot): Promise<ProducingFix> {
+  const s = await loadFinish(db, snap);
+  return { ...s, progress: await fixProgress(db, snap, s) };
+}
+
+/**
+ * A fix's segment that is not made again and has had nothing in progress for FIX_STALL_MS (no job or render on its
+ * project, nothing changed there, since the fix started or the owner's last answer): the owner is told, rather than
+ * the episode waiting in production unseen.
+ */
+export function fixStallHold(snap: EpisodeSnapshot, s: ProducingFix): HoldSpec | null {
+  const cut = newestCut(s);
+  if (!cut || cut.status !== 'REJECTED' || !s.fix) return null;
+  for (const p of s.progress) {
+    if (p.live) continue;
+    const key = `fix-stall:${cut.id}:${p.key}`;
+    const since = Math.max(p.lastAt.getTime(), s.fix.at.getTime(), resumedFor(snap, key)?.createdAt.getTime() ?? 0);
+    const minutes = Math.floor((snap.now.getTime() - since) / 60_000);
+    if (snap.now.getTime() - since < FIX_STALL_MS) continue;
+    return {
+      kind: 'job-failed',
+      code: 'stuck',
+      key,
+      message: `${p.key}, sent back with cut v${cut.version}, is not being made again: nothing has run or changed for it for ${minutes} minutes. It may be waiting for you on its project; once it is moving again, go on`,
+      choices: [{ action: 'CONTINUE', label: 'Go on: it is moving again' }],
+      numbers: { minutes },
+    };
+  }
+  return null;
+}
+
+/**
+ * What PRODUCING decides first on a sent-back cut: the fix's routes still to ask for (fixDecision: the frame's
+ * picture fix once the stories are made again; a failed request asked again once, then held), then a stall. Null:
+ * production goes on as its own. Its actions are applied with applyFix.
+ */
+export function producingFixDecision(snap: EpisodeSnapshot, s: ProducingFix): Decision<FixAction> | null {
+  const fix = fixDecision(snap, s, 'PRODUCING');
+  if (fix) return fix;
+  const stall = fixStallHold(snap, s);
+  return stall ? { kind: 'hold', hold: stall } : null;
 }
 
 // ── ASSEMBLING ───────────────────────────────────────────────────────────────

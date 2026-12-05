@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import type { ResumeSnap } from './director-ctx.ts';
 import { fixesFromJudge, fixesFromOwner, fixesFromQa, grantsOf, kindOfInstruction, planRoutes, sendBacksUsed, targetsOf, type RoutableSegment } from './fix-routes.ts';
-import { ASSEMBLER_VERSION, decideAssembling, manifestHashOf, manifestOf, type CutState, type FinishState, type SegmentState } from './steps/assembling.ts';
+import { ASSEMBLER_VERSION, FIX_STALL_LOOKS, FIX_STALL_MS, decideAssembling, fixDecision, manifestHashOf, manifestOf, producingFixDecision, type CutState, type FinishState, type SegmentState } from './steps/assembling.ts';
 import { decideQa, type QaExtra } from './steps/qa.ts';
 
 const ORDER: RoutableSegment[] = [
@@ -251,7 +251,7 @@ describe('ASSEMBLING', () => {
 
   it("carries the re-encodes an ASSEMBLY fix asked for (all segments when it names none), and a rejected cut's own for unchanged segments", () => {
     const rejected = cut(1, { status: 'REJECTED', rejectedBy: 'qa', reencode: ['S2'] });
-    const fix = { eventId: 'e', at: new Date(), requested: [true], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'qa' as const, by: 'qa', routes: [{ kind: 'ASSEMBLY' as const, segments: ['INTRO'], projectId: null, instructions: ['av'] }], grants: [], reason: 'r' } };
+    const fix = { eventId: 'e', at: new Date(), requested: [true], failed: [{ count: 0, lastError: null }], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'qa' as const, by: 'qa', routes: [{ kind: 'ASSEMBLY' as const, segments: ['INTRO'], projectId: null, instructions: ['av'] }], grants: [], reason: 'r' } };
     const m = manifestOf({ segments: segments(), cuts: [rejected], fix });
     expect(m).toMatchObject({ reencode: ['INTRO', 'S2'], hash: plainHash(segments(), ['INTRO', 'S2']) });
     const all = manifestOf({ segments: segments(), cuts: [cut(1, { status: 'REJECTED' })], fix: { ...fix, data: { ...fix.data, routes: [{ ...fix.data.routes[0]!, segments: [] }] } } });
@@ -262,7 +262,7 @@ describe('ASSEMBLING', () => {
 
   it('an ASSEMBLY fix is kept once its cut exists: no other cut while it is assembled, and the READY cut goes on to QA (review MUST-FIX 1)', () => {
     const v1 = cut(1, { status: 'REJECTED', rejectedBy: 'qa', rejectionTarget: ['ASSEMBLY'] });
-    const fix = { eventId: 'e', at: new Date(), requested: [true], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'qa' as const, by: 'qa', routes: [{ kind: 'ASSEMBLY' as const, segments: ['INTRO'], projectId: null, instructions: ['INTRO sound runs long'] }], grants: [], reason: 'r' } };
+    const fix = { eventId: 'e', at: new Date(), requested: [true], failed: [{ count: 0, lastError: null }], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'qa' as const, by: 'qa', routes: [{ kind: 'ASSEMBLY' as const, segments: ['INTRO'], projectId: null, instructions: ['INTRO sound runs long'] }], grants: [], reason: 'r' } };
     const fixed = plainHash(segments(), ['INTRO']);
     // The first look after the fix: v2 with INTRO re-encoded.
     expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1], fix }))).toMatchObject({ kind: 'act', action: { type: 'cut', after: 1, manifest: { reencode: ['INTRO'], hash: fixed } } });
@@ -280,5 +280,67 @@ describe('ASSEMBLING', () => {
     // A later cut (v2 rejected for a story) keeps INTRO's re-encode while INTRO is the same.
     const v2rejected = { ...v2, status: 'REJECTED' as const, rejectedBy: 'owner' };
     expect(manifestOf({ segments: segments({ S1: { assetId: 'asset-S1-new' } }), cuts: [v1, v2rejected], fix: null })).toMatchObject({ reencode: ['INTRO'] });
+  });
+
+  it("a story's and a connective segment's pictures together: the frame's fix waits until the story is made again; a failed request is asked again once, then held (review MUST-FIX 3)", () => {
+    const v1 = cut(1, { status: 'REJECTED', rejectedBy: 'owner', rejectionTarget: ['S1', 'COLD_OPEN'] });
+    const data = {
+      episodeId: 'x',
+      cutId: 'cut-1',
+      cutVersion: 1,
+      source: 'owner' as const,
+      by: 'owner',
+      grants: [],
+      reason: 'r',
+      routes: [
+        { kind: 'STORY_VISUAL' as const, segments: ['S1'], projectId: 'story-1', instructions: ['S1: sharper'] },
+        { kind: 'FRAME_VISUAL' as const, segments: ['COLD_OPEN'], projectId: null, instructions: ['COLD_OPEN: lighter'] },
+      ],
+    };
+    const none = { count: 0, lastError: null };
+    const fix = (requested: boolean[], failed: { count: number; lastError: string | null }[] = [none, none]) => ({ eventId: 'e', at: new Date(), data, requested, failed });
+    const reopened = segments({ S1: { status: 'PLANNED' } });
+    // At Gate 2: the story's render is asked for first.
+    expect(fixDecision(snap('AWAITING_APPROVAL'), finish({ cuts: [v1], fix: fix([false, false]) }), 'AWAITING_APPROVAL')).toMatchObject({ kind: 'act', action: { type: 'request-fix', route: 0 } });
+    // S1 is being made again: the frame's fix is not asked for (its render refuses to start), the episode goes to production.
+    expect(fixDecision(snap('AWAITING_APPROVAL'), finish({ cuts: [v1], fix: fix([true, false]), segments: reopened }), 'AWAITING_APPROVAL')).toMatchObject({ kind: 'status', to: 'PRODUCING' });
+    expect(fixDecision(snap('PRODUCING'), finish({ cuts: [v1], fix: fix([true, false]), segments: reopened }), 'PRODUCING')).toBeNull();
+    // S1 made again: assembly asks for the frame's fix before it makes a cut.
+    const ask = { kind: 'act', action: { type: 'request-fix', cutId: 'cut-1', route: 1 } };
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1], fix: fix([true, false]) }))).toMatchObject(ask);
+    // Its render failed once: asked again. Twice: the owner is told, and their answer allows one more.
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1], fix: fix([true, false], [none, { count: 1, lastError: 'stopped (test)' }]) }))).toMatchObject(ask);
+    const twice = finish({ cuts: [v1], fix: fix([true, false], [none, { count: 2, lastError: 'stopped (test)' }]) });
+    const held = decideAssembling(snap('ASSEMBLING'), twice);
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key: 'fix-failed:cut-1:1:2', choices: [{ action: 'CONTINUE', label: 'Try it once more' }] } });
+    expect(held.kind === 'hold' && held.hold.message).toBe("Cut v1's fix could not be made (COLD_OPEN: the presenter's parts rendered again with the fixes): it failed 2 times, the last: stopped (test)");
+    expect(decideAssembling(snap('ASSEMBLING', [resume('fix-failed:cut-1:1:2')]), twice)).toMatchObject(ask);
+    // Both asked for (the frame's render live or done): the next cut is made.
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1], fix: fix([true, true]) }))).toMatchObject({ kind: 'act', action: { type: 'cut', after: 1 } });
+  });
+});
+
+describe('PRODUCING on a sent-back cut', () => {
+  it(`a fix's segment with nothing in progress for ${FIX_STALL_LOOKS} looks (${FIX_STALL_MS / 60_000} min) is the owner's; their answer gives it as long again (review SHOULD-FIX 8)`, () => {
+    const now = new Date('2026-12-04T12:00:00.000Z');
+    const at = (minutesAgo: number) => new Date(now.getTime() - minutesAgo * 60_000);
+    const v1 = cut(1, { status: 'REJECTED', rejectedBy: 'judge' });
+    const fix = { eventId: 'e', at: at(45), requested: [true], failed: [{ count: 0, lastError: null }], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'judge' as const, by: 'judge', grants: [], reason: 'r', routes: [{ kind: 'STORY_VISUAL' as const, segments: ['S1'], projectId: 'story-1', instructions: ['S1: sharper'] }] } };
+    const state = (p: { live: boolean; lastAt: Date }) => ({ ...finish({ cuts: [v1], fix, segments: segments({ S1: { status: 'PLANNED' } }) }), progress: [{ key: 'S1', ...p }] });
+    expect(FIX_STALL_MS).toBe(FIX_STALL_LOOKS * 60_000);
+    // Something runs for it, or it moved within the last 30 minutes: production goes on.
+    expect(producingFixDecision(snap('PRODUCING'), state({ live: true, lastAt: at(45) }))).toBeNull();
+    expect(producingFixDecision(snap('PRODUCING'), state({ live: false, lastAt: at(29) }))).toBeNull();
+    // Nothing for 31 minutes: held, in the owner's words.
+    const held = producingFixDecision(snap('PRODUCING'), state({ live: false, lastAt: at(31) }));
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'stuck', key: 'fix-stall:cut-1:S1', numbers: { minutes: 31 } } });
+    expect(held?.kind === 'hold' && held.hold.message).toBe('S1, sent back with cut v1, is not being made again: nothing has run or changed for it for 31 minutes. It may be waiting for you on its project; once it is moving again, go on');
+    // The owner's answer 10 minutes ago: not again until 30 minutes after it.
+    const answered = (minutesAgo: number) => snap('PRODUCING', [{ ...resume('fix-stall:cut-1:S1'), createdAt: at(minutesAgo) }]);
+    expect(producingFixDecision(answered(10), state({ live: false, lastAt: at(60) }))).toBeNull();
+    expect(producingFixDecision(answered(31), state({ live: false, lastAt: at(60) }))).toMatchObject({ kind: 'hold' });
+    // A route still to ask for comes first (a failed render asked again).
+    const failed = { ...state({ live: false, lastAt: at(60) }), fix: { ...fix, requested: [false], failed: [{ count: 1, lastError: 'stopped' }] } };
+    expect(producingFixDecision(snap('PRODUCING'), failed)).toMatchObject({ kind: 'act', action: { type: 'request-fix', route: 0 } });
   });
 });

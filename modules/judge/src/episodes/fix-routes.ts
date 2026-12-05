@@ -290,9 +290,23 @@ export interface RoutedFix {
   eventId: string;
   at: Date;
   data: EpisodeFixRoutedData;
-  /** Per route (in order): whether what it asks for has been asked for since the route started. */
+  /**
+   * Per route (in order): whether it is asked for: a request of this fix, made after its event, that is live or done
+   * (its job or render QUEUED, RUNNING or SUCCEEDED). ASSEMBLY and PACKAGE ask for nothing (the next cut is their fix).
+   */
   requested: boolean[];
+  /** Per route: this fix's requests that failed (a FAILED job or render), and the last one's error. */
+  failed: { count: number; lastError: string | null }[];
 }
+
+/** A route's request that failed is asked for again once; at this many failures the owner is told (job-failed). */
+export const ROUTE_FAILURES_HELD = 2;
+
+/** The brief every request of a fix carries (the revision's notes): how this fix's own requests are told from others. */
+export const fixBriefPrefix = (data: Pick<EpisodeFixRoutedData, 'cutVersion' | 'source' | 'by'>) => `Episode fix, cut v${data.cutVersion} (sent back by ${data.source === 'owner' ? data.by : data.source === 'qa' ? 'QA' : 'the Judge'}): `;
+
+/** The brief of a route's request (the revision's notes): the fix's prefix, then the route's instructions. */
+export const routeBrief = (data: Pick<EpisodeFixRoutedData, 'cutVersion' | 'source' | 'by'>, route: Pick<FixRoute, 'instructions'>) => `${fixBriefPrefix(data)}${route.instructions.join(' · ')}`.slice(0, 5000).trim();
 
 /** The newest EPISODE_FIX_ROUTED of a cut (null: its routes were not started). */
 export async function routedFix(db: Db, frameProjectId: string, cutId: string): Promise<RoutedFix | null> {
@@ -300,27 +314,69 @@ export async function routedFix(db: Db, frameProjectId: string, cutId: string): 
   const data = EpisodeFixRoutedData.safeParse(ev?.data);
   if (!ev || !data.success) return null;
   const requested: boolean[] = [];
-  for (const r of data.data.routes) requested.push(await routeRequested(db, frameProjectId, r, ev.createdAt));
-  return { eventId: ev.id, at: ev.createdAt, data: data.data, requested };
+  const failed: RoutedFix['failed'] = [];
+  for (const r of data.data.routes) {
+    const state = await routeState(db, frameProjectId, r, ev.createdAt, routeBrief(data.data, r));
+    requested.push(state.asked);
+    failed.push({ count: state.failures, lastError: state.lastError });
+  }
+  return { eventId: ev.id, at: ev.createdAt, data: data.data, requested, failed };
 }
 
-/** Whether a route's request went out after `since`: the revision request, the render, the frame render job (ASSEMBLY, PACKAGE: nothing to ask). */
-async function routeRequested(db: Db, frameProjectId: string, r: z.infer<typeof FixRouteData>, since: Date): Promise<boolean> {
+const LIVE_OR_DONE = new Set(['QUEUED', 'RUNNING', 'SUCCEEDED']);
+
+/** A route's requests since its fix started: asked for (one live or done), and the ones that failed. */
+function stateOf(requests: readonly { status: string; error: string | null }[]): { asked: boolean; failures: number; lastError: string | null } {
+  const failedOnes = requests.filter((r) => !LIVE_OR_DONE.has(r.status));
+  return { asked: requests.some((r) => LIVE_OR_DONE.has(r.status)), failures: failedOnes.length, lastError: failedOnes.at(-1)?.error ?? null };
+}
+
+/**
+ * What became of a route's requests made after `since` by this fix: the script revision's job (its notes are this
+ * route's brief: this fix's revision of these sections, not any revision), the Director's own render of the story (the Autopilot's renders are not this fix's), the frame
+ * render job with fixes. ASSEMBLY and PACKAGE ask for nothing.
+ */
+async function routeState(db: Db, frameProjectId: string, r: z.infer<typeof FixRouteData>, since: Date, brief: string) {
   switch (r.kind) {
     case 'ASSEMBLY':
     case 'PACKAGE':
-      return true;
+      return { asked: true, failures: 0, lastError: null };
     case 'STORY_WORDS':
-      return !!r.projectId && !!(await db.projectEvent.findFirst({ where: { projectId: r.projectId, type: EVENT.SCRIPT_REVISION_REQUESTED, createdAt: { gt: since } }, select: { id: true } }));
-    case 'FRAME_WORDS':
-      return !!(await db.projectEvent.findFirst({ where: { projectId: frameProjectId, type: EVENT.SCRIPT_REVISION_REQUESTED, createdAt: { gt: since } }, select: { id: true } }));
-    case 'STORY_VISUAL':
-      return !!r.projectId && !!(await db.animationRender.findFirst({ where: { projectId: r.projectId, createdAt: { gt: since } }, select: { id: true } }));
+    case 'FRAME_WORDS': {
+      const projectId = r.kind === 'STORY_WORDS' ? r.projectId : frameProjectId;
+      if (!projectId) return { asked: false, failures: 0, lastError: null };
+      const jobs = await db.job.findMany({ where: { projectId, type: 'SCRIPT', createdAt: { gt: since } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { status: true, error: true, input: true } });
+      return stateOf(jobs.filter((j) => (j.input as { notes?: unknown } | null)?.notes === brief));
+    }
+    case 'STORY_VISUAL': {
+      if (!r.projectId) return { asked: false, failures: 0, lastError: null };
+      const renders = await db.animationRender.findMany({ where: { projectId: r.projectId, createdAt: { gt: since }, createdBy: DIRECTOR }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { status: true, error: true } });
+      return stateOf(renders);
+    }
     case 'FRAME_VISUAL': {
-      const jobs = await db.job.findMany({ where: { projectId: frameProjectId, type: 'EPISODE_FRAME_RENDER', createdAt: { gt: since } }, select: { input: true } });
-      return jobs.some((j) => !!(j.input as { fixes?: unknown } | null)?.fixes);
+      const jobs = await db.job.findMany({ where: { projectId: frameProjectId, type: 'EPISODE_FRAME_RENDER', createdAt: { gt: since } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { status: true, error: true, input: true } });
+      return stateOf(jobs.filter((j) => !!(j.input as { fixes?: unknown } | null)?.fixes));
     }
   }
+}
+
+/** Routes that leave a segment to be made again (production makes it): the stories', and the frame's words. A frame's picture fix re-renders segments that stay RENDERED. */
+export const MAKES_AGAIN: ReadonlySet<FixRouteKind> = new Set(['STORY_VISUAL', 'STORY_WORDS', 'FRAME_WORDS']);
+
+/**
+ * The route of a started fix to ask for next (its index), or why none is: every one asked for, or the frame's picture
+ * fix deferred until every story segment is RENDERED (the frame render refuses to start before: it is asked for in
+ * ASSEMBLING, once production has made the stories again), or one whose requests failed ROUTE_FAILURES_HELD times
+ * (the owner's: `held`).
+ */
+export function nextRoute(fix: Pick<RoutedFix, 'data' | 'requested' | 'failed'>, segments: readonly { role: EpisodeSegmentRole; status: string }[]): { index: number; held: boolean } | null {
+  const storiesMade = segments.filter((x) => x.role === 'STORY').every((x) => x.status === 'RENDERED');
+  for (let i = 0; i < fix.data.routes.length; i++) {
+    if (fix.requested[i]) continue;
+    if (fix.data.routes[i]!.kind === 'FRAME_VISUAL' && !storiesMade) continue;
+    return { index: i, held: (fix.failed[i]?.count ?? 0) >= ROUTE_FAILURES_HELD };
+  }
+  return null;
 }
 
 // ── Starting a fix ───────────────────────────────────────────────────────────
@@ -461,18 +517,18 @@ export async function recordJudgementRow(tx: Tx, row: Omit<Prisma.JudgementUnche
 const ACTIVE: JobStatus[] = ['QUEUED', 'RUNNING'];
 
 /**
- * Asks for the next route of a started fix that has not been asked for (one a look): the story's script revised (the
- * story rewound to SCRIPT_APPROVED first when it is past it), the story's render again with the fixes (in the
- * episode's render turn, §6.7), the frame's render with the fixes by part, the frame's script revised. A route that
- * cannot be asked for now waits (another story renders) or holds the episode (its render is blocked or over its cap).
+ * Asks for route `i` of a started fix (one a look; nextRoute chooses it): the story's script revised (the story rewound
+ * to SCRIPT_APPROVED first when it is past it), the story's render again with the fixes (in the episode's render
+ * turn, §6.7), the frame's render with the fixes by part (once every story segment is rendered), the frame's script
+ * revised. Each carries the fix's brief, by which its request is found again. A route that cannot be asked for now
+ * waits (another story renders) or holds the episode (its render is blocked or over its cap).
  */
-export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: RoutedFix, lock: EpisodeLock): Promise<Applied> {
-  const i = fix.requested.findIndex((done) => !done);
-  if (i < 0) return { wait: 'every route of the fix is asked for' };
-  const route = fix.data.routes[i]!;
+export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: RoutedFix, i: number, lock: EpisodeLock): Promise<Applied> {
+  const route = fix.data.routes[i];
+  if (!route || fix.requested[i]) return { wait: 'that route of the fix is asked for already' };
   const fixes = ctx.deps.fixes;
   if (!fixes && route.kind !== 'FRAME_VISUAL') return { wait: `the fix needs ${ROUTE_WORDS[route.kind]}, and no project or render service is wired to the Director` };
-  const brief = `Episode fix, cut v${fix.data.cutVersion} (sent back by ${fix.data.source === 'owner' ? fix.data.by : fix.data.source === 'qa' ? 'QA' : 'the Judge'}): ${route.instructions.join(' · ')}`.slice(0, 5000);
+  const brief = routeBrief(fix.data, route);
   const { db } = ctx;
   switch (route.kind) {
     case 'STORY_WORDS': {
@@ -495,13 +551,16 @@ export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix:
       return 'did';
     }
     case 'FRAME_VISUAL': {
+      // The frame render refuses to start while a story segment is not rendered: it is asked for once they all are.
+      const open = await db.episodeSegment.findFirst({ where: { episodeId: ctx.episodeId, orderVersion: snap.episode.orderVersion, role: 'STORY', status: { not: 'RENDERED' } }, select: { segmentKey: true } });
+      if (open) return { wait: `the presenter's parts are rendered again once ${open.segmentKey} is made again` };
       const byPart: Record<string, string[]> = {};
       for (const s of route.segments) byPart[s] = route.instructions.filter((x) => x.startsWith(`${s}: `)).map((x) => x.slice(s.length + 2).slice(0, 1500)).slice(0, 12);
       for (const s of route.segments) if (!byPart[s]!.length) byPart[s] = route.instructions.map((x) => x.slice(0, 1500)).slice(0, 12);
       const live = await db.job.findFirst({ where: { projectId: snap.episode.frameProjectId, type: 'EPISODE_FRAME_RENDER', status: { in: ACTIVE } }, select: { id: true } });
-      if (live) return { wait: 'a render of the frame runs: its fixes are rendered after it' };
+      if (live) return { wait: "a render of the presenter's parts runs: the fixes are rendered after it" };
       const ensured = await ctx.ensureJob({ projectId: snap.episode.frameProjectId, type: 'EPISODE_FRAME_RENDER', input: { episodeId: ctx.episodeId, orderVersion: snap.episode.orderVersion, fixes: byPart }, key: { orderVersion: snap.episode.orderVersion } });
-      if ('refused' in ensured) return { wait: `the frame's render with the fixes cannot start: ${ensured.refused}` };
+      if ('refused' in ensured) return { wait: `the render of the presenter's parts with the fixes cannot start: ${ensured.refused}` };
       return 'did';
     }
     case 'STORY_VISUAL':

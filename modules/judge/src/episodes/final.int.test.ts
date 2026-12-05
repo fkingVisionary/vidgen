@@ -13,7 +13,8 @@ import { episodeCostReport } from './costs.ts';
 import { EpisodeDirector, type AdvanceResult } from './director.ts';
 import { FINAL_TARGET_RULE, TOO_LARGE_PREFIX } from './final-artifact.ts';
 import { approvedStoryboard, assembled, fakeAnimation, fakePackager, PRODUCING_STAND_IN, qaDone, renderedEpisode, segmentRendered } from './finish-fixtures.ts';
-import { EPISODE_FIX_ROUTED, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED } from './fix-routes.ts';
+import { FIX_STALL_LOOKS, FIX_STALL_MS } from './steps/assembling.ts';
+import { EPISODE_FIX_ROUTED, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, routeBrief, routedFix } from './fix-routes.ts';
 import { EpisodeService } from './service.ts';
 
 /**
@@ -42,14 +43,14 @@ const unused = () => {
   throw new Error('not used by the FINAL gate (test)');
 };
 
-function studio(o: { renderUsd?: number } = {}) {
+function studio(o: { renderUsd?: number; clock?: () => Date } = {}) {
   const ai = new FakeStudioAI();
   const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } });
   const { packager, calls: packaged } = fakePackager();
   const { animation, renders } = fakeAnimation(db, o.renderUsd === undefined ? {} : { totalUsd: o.renderUsd });
   const projects = new ProjectService({ db });
   const nudged: string[] = [];
-  const d = new EpisodeDirector({ db, projects, judge, packager, fixes: { projects, animation, renderCeilingUsd: 10 }, videoCeilingUsd: 20, handlers: { PRODUCING: PRODUCING_STAND_IN }, nudgeMember: () => undefined });
+  const d = new EpisodeDirector({ db, projects, judge, packager, fixes: { projects, animation, renderCeilingUsd: 10 }, videoCeilingUsd: 20, handlers: { PRODUCING: PRODUCING_STAND_IN }, nudgeMember: () => undefined, ...(o.clock ? { clock: o.clock } : {}) });
   directors.push(d);
   const publisher = new Publisher({ db, providers: { storage: {} as never }, packager: {} as never, videoCapUsd: 20, key: Buffer.alloc(32, 7), youtube: null });
   const service = new EpisodeService({ db, projects, videoCeilingUsd: 20, publisher, nudgeMember: (id) => void nudged.push(id) });
@@ -228,6 +229,27 @@ describe('FINAL', () => {
     expect(t.renders).toHaveLength(0);
   });
 
+  it(`a story sent back that production never takes up: after ${FIX_STALL_LOOKS} looks with nothing in progress the owner is told (review SHOULD-FIX 8)`, async () => {
+    let now = Date.now();
+    const s = studio({ clock: () => new Date(now) });
+    const f = await renderedEpisode(db);
+    const s1 = f.stories[0]!;
+    await approvedStoryboard(db, s1);
+    s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
+    const { r, cut: v1 } = await throughQa(s, f);
+    expect(r).toMatchObject({ status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
+    // The render ends, and S1 is never made again from it: nothing runs or changes for it.
+    await db.animationRender.update({ where: { id: s.renders[0]!.renderId }, data: { status: 'SUCCEEDED' } });
+    now += FIX_STALL_MS - 60_000;
+    expect(await look(s, f.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
+    now += 2 * 60_000;
+    const held = await look(s, f.episodeId);
+    expect(held).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect(held.waiting).toMatch(/^S1, sent back with cut v1, is not being made again: nothing has run or changed for it for 3\d minutes\. It may be waiting for you on its project/);
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'stuck', key: `fix-stall:${v1.id}:S1` });
+    expect(s.renders).toHaveLength(1);
+  });
+
   it('a digest too large to judge: a FINAL judgement of the Director\'s own and a hold; the owner takes it to Gate 2 unjudged', async () => {
     const s = studio();
     const f = await renderedEpisode(db);
@@ -304,6 +326,101 @@ describe('Gate 2', () => {
     expect(s.packaged).toEqual([v1.id, v2!.id]);
     await oneJudgementPerCut(f);
     await costsAddUp(f);
+  });
+
+  it("a story's and a connective segment's pictures rejected together: the frame's fix is rendered once the story is made again; a failed render is asked again once, then the owner is told (review MUST-FIX 3)", async () => {
+    const s = studio();
+    const f = await renderedEpisode(db);
+    const s1 = f.stories[0]!;
+    await approvedStoryboard(db, s1);
+    const { cut: v1 } = await throughQa(s, f);
+    const coldOpenBefore = (await db.episodeSegment.findFirstOrThrow({ where: { episodeId: f.episodeId, segmentKey: 'COLD_OPEN' } })).assetId;
+    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', reason: 'The clock tower is blurred and the cold open is too dark (test).', target: ['S1', 'COLD_OPEN'], kind: 'visual' }, 'owner');
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
+    const fix = EpisodeFixRoutedData.parse((await eventsOf(f.frameProjectId, EPISODE_FIX_ROUTED))[0]!.data);
+    expect(fix.routes.map((r) => [r.kind, r.segments])).toEqual([
+      ['STORY_VISUAL', ['S1']],
+      ['FRAME_VISUAL', ['COLD_OPEN']],
+    ]);
+    const frameRenders = () => db.job.findMany({ where: { projectId: f.frameProjectId, type: 'EPISODE_FRAME_RENDER' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    // The frame's render refuses to start while S1 is not rendered: it is not asked for yet.
+    expect(s.renders).toHaveLength(1);
+    expect(await frameRenders()).toHaveLength(0);
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect(await frameRenders()).toHaveLength(0);
+
+    // S1 made again: production hands over to assembly, which asks for the frame's fix and waits for its render.
+    await segmentRendered(db, f.episodeId, 'S1', s1.projectId);
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'ASSEMBLING', waiting: "the presenter's parts are being rendered: the cut is made once they are" });
+    const [first] = await frameRenders();
+    expect(first!.input).toMatchObject({ episodeId: f.episodeId, orderVersion: 1, fixes: { COLD_OPEN: [expect.stringContaining('too dark')] } });
+    expect(await cuts(f.episodeId)).toHaveLength(1);
+    // It fails: asked for once more. It fails again: the owner is told, and their answer allows one more.
+    const fail = (id: string) => db.job.update({ where: { id }, data: { status: 'FAILED', error: 'the presenter render stopped (test)', completedAt: new Date() } });
+    await fail(first!.id);
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'ASSEMBLING', waiting: "the presenter's parts are being rendered: the cut is made once they are" });
+    const [, second] = await frameRenders();
+    await fail(second!.id);
+    const held = await look(s, f.episodeId);
+    expect(held).toMatchObject({ outcome: 'HELD', status: 'ASSEMBLING' });
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `fix-failed:${v1.id}:1:2` });
+    expect(held.waiting).toBe("Cut v1's fix could not be made (COLD_OPEN: the presenter's parts rendered again with the fixes): it failed 2 times, the last: the presenter render stopped (test)");
+    expect(await frameRenders()).toHaveLength(2);
+    expect(await cuts(f.episodeId)).toHaveLength(1);
+    await s.service.resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'ASSEMBLING' });
+    const third = (await frameRenders())[2]!;
+    expect(await frameRenders()).toHaveLength(3);
+
+    // The render ends as the stage ends it (the cold open made again): the next cut carries the new cold open.
+    await segmentRendered(db, f.episodeId, 'COLD_OPEN', f.frameProjectId, 20_000);
+    await db.job.update({ where: { id: third.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'ASSEMBLING', waiting: 'cut v2 is being assembled' });
+    const v2 = (await cuts(f.episodeId)).at(-1)!;
+    const m2 = (v2.manifest as { segments: { key: string; assetId: string }[] }).segments;
+    expect(m2.find((x) => x.key === 'COLD_OPEN')!.assetId).not.toBe(coldOpenBefore);
+    expect(await frameRenders()).toHaveLength(3);
+    expect(s.renders).toHaveLength(1);
+  });
+
+  it("a route counts only this fix's own request, live or done: not a failed render, nor the Autopilot's own, nor another revision of the frame (review MUST-FIX 3)", async () => {
+    const s = studio();
+    const f = await renderedEpisode(db);
+    const s1 = f.stories[0]!;
+    await approvedStoryboard(db, s1);
+    const { cut: v1 } = await throughQa(s, f);
+    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', reason: 'The clock tower is blurred (test).', target: ['S1'], kind: 'visual' }, 'owner');
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect((await routedFix(db, f.frameProjectId, v1.id))!.requested).toEqual([true]);
+    // The Director's render failed, and the Autopilot renders the story on its own: the fix's render is not made.
+    await db.animationRender.update({ where: { id: s.renders[0]!.renderId }, data: { status: 'FAILED', error: 'the render stopped (test)' } });
+    await db.animationRender.create({ data: { projectId: s1.projectId, storyboardId: s.renders[0]!.storyboardId, storyboardVersion: 1, maxCostUsd: 1, createdBy: 'autopilot' } });
+    expect(await routedFix(db, f.frameProjectId, v1.id)).toMatchObject({ requested: [false], failed: [{ count: 1, lastError: 'the render stopped (test)' }] });
+    // The next look asks for it again (once): the Director's second render.
+    await look(s, f.episodeId);
+    expect(s.renders).toHaveLength(2);
+    expect((await routedFix(db, f.frameProjectId, v1.id))!.requested).toEqual([true]);
+
+    // The frame's words: only this fix's revision of its sections, made after the fix started, counts (the fixture's
+    // frame has no script to revise, so the Director's request is refused and the revisions are written here).
+    const t = studio();
+    const g = await renderedEpisode(db);
+    const { cut: w1 } = await throughQa(t, g);
+    await t.service.decideFinal(g.episodeId, { decision: 'REJECT', reason: 'The intro says the wrong town name (test).', target: ['INTRO'], kind: 'words' }, 'owner');
+    expect((await look(t, g.episodeId)).waiting).toBe('refused: The frame has no approved script for running order v1 to revise');
+    const fixed = (await routedFix(db, g.frameProjectId, w1.id))!;
+    expect(fixed.data.routes.map((r) => r.kind)).toEqual(['FRAME_WORDS']);
+    expect(fixed).toMatchObject({ requested: [false], failed: [{ count: 0, lastError: null }] });
+    const { phaseSeq } = await db.project.findUniqueOrThrow({ where: { id: g.frameProjectId } });
+    const brief = routeBrief(fixed.data, fixed.data.routes[0]!);
+    const revision = (notes: string, o: { status?: 'QUEUED' | 'FAILED'; createdAt?: Date } = {}) =>
+      db.job.create({ data: { projectId: g.frameProjectId, type: 'SCRIPT', phaseSeq, status: o.status ?? 'QUEUED', error: o.status === 'FAILED' ? 'the writer stopped (test)' : null, input: { notes, revise: { baseVersion: 1, sections: [2] } }, ...(o.createdAt ? { createdAt: o.createdAt } : {}) } });
+    await revision(brief, { createdAt: new Date(fixed.at.getTime() - 1000) });
+    await revision('Tighten the conclusion (an edit of its own, test).');
+    await revision(brief, { status: 'FAILED' });
+    expect(await routedFix(db, g.frameProjectId, w1.id)).toMatchObject({ requested: [false], failed: [{ count: 1, lastError: 'the writer stopped (test)' }] });
+    await revision(brief);
+    expect(await routedFix(db, g.frameProjectId, w1.id)).toMatchObject({ requested: [true], failed: [{ count: 1 }] });
   });
 
   it('offers REOPEN for a finished story rewound by hand: its grant, its segment open again, its Autopilot nudged, the episode back to production', async () => {

@@ -4,6 +4,7 @@ import type { Database, Prisma } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
 import { seedEpisodeFrame, type EpisodeFrameFixture } from '../../../../test/fixtures/episode-frame.ts';
 import type { DirectorDeps } from './director-ctx.ts';
+import { applyFix, loadProducingFix, producingFixDecision, type FixAction, type ProducingFix } from './steps/assembling.ts';
 import type { AnyHandler } from './steps/index.ts';
 
 /**
@@ -115,11 +116,18 @@ export async function approvedStoryboard(db: Database, story: { projectId: strin
   return db.storyboard.create({ data: { projectId: story.projectId, scriptId: story.scriptId, version: 1, status: 'APPROVED', scope: 'FULL' } });
 }
 
-/** A stand-in for production (A5b2's PRODUCING): the episode goes on to assembly once every segment of its running order is RENDERED. */
+/**
+ * A stand-in for production (A5b2's PRODUCING): on a sent-back cut it first does what PRODUCING owes the fix
+ * (producingFixDecision: its routes asked for, a failed one again once, a stall held), then the episode goes on to
+ * assembly once every segment of its running order is RENDERED.
+ */
 export const PRODUCING_STAND_IN: AnyHandler = {
-  load: async (ctx, snap) => ctx.db.episodeSegment.findMany({ where: { episodeId: snap.episode.id, orderVersion: snap.episode.orderVersion }, select: { segmentKey: true, status: true } }),
-  decide: (_snap, segments: { segmentKey: string; status: string }[]) => {
-    const open = segments.filter((s) => s.status !== 'RENDERED');
-    return open.length ? { kind: 'wait', why: `production renders ${open.map((s) => s.segmentKey).join(', ')} (test stand-in)` } : { kind: 'status', to: 'ASSEMBLING', reason: 'Every segment is rendered (test stand-in for production)' };
+  load: (ctx, snap) => loadProducingFix(ctx.db, snap),
+  decide: (snap, s: ProducingFix) => {
+    const fix = producingFixDecision(snap, s);
+    if (fix) return fix;
+    const open = s.segments.filter((x) => x.status !== 'RENDERED');
+    return open.length ? { kind: 'wait', why: `production renders ${open.map((x) => x.key).join(', ')} (test stand-in)` } : { kind: 'status', to: 'ASSEMBLING', reason: 'Every segment is rendered (test stand-in for production)' };
   },
+  apply: (ctx, snap, action: FixAction, s: ProducingFix) => applyFix(ctx, snap, s, action),
 };
