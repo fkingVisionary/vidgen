@@ -371,6 +371,14 @@ export const WHY_ASK = {
   editableDays: 7,
 } as const;
 
+/**
+ * The decisions the dashboard shows the "Why?" row after (LEARN-0: Gate 1's picks and Gate 2's approval). The required
+ * reasons are asked with the decision itself, and the sample page's row is a note the owner chooses to write. Any other
+ * decision is never asked: a record asked where no row is shown would count as a skip and back the asking off. A kind
+ * joins this list with its row.
+ */
+export const WHY_ROW_KINDS = ['GATE1_PICK', 'GATE2_APPROVE'] as const satisfies readonly DecisionKind[];
+
 /** One earlier decision the owner was asked about (its group: a Gate 1 start's stories count once). */
 export interface AskedBefore {
   group: string;

@@ -14,6 +14,7 @@ import {
   WHY_ASK,
   WHY_CHIPS,
   WHY_CHIP_KEYS,
+  WHY_ROW_KINDS,
   chipTargets,
   decisionAgreement,
   isLearnable,
@@ -228,6 +229,11 @@ describe('the "Why?" row (§3.4)', () => {
     expect(whyChipsFor({ kind: 'GATE2_APPROVE', overruled: true })).toEqual(['looks-fine', 'rule-too-strict', 'not-worth-the-cost']);
     expect(whyChipsFor({ kind: 'GATE2_REJECT', rejectKind: 'visual' })).toContain('scenes-empty');
     expect(whyChipsFor({ kind: 'GATE2_REJECT', rejectKind: 'words' })).toContain('weak-opening');
+  });
+
+  it('asks "Why?" only after the decisions whose row is built (Gate 1 picks, Gate 2 approval)', () => {
+    expect(WHY_ROW_KINDS).toEqual(['GATE1_PICK', 'GATE2_APPROVE']);
+    for (const k of WHY_ROW_KINDS) expect(DECISION_KINDS).toContain(k);
   });
 
   it('points each chip at a guide area and rubric criteria, or marks it an overrule or a budget choice', () => {

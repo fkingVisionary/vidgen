@@ -67,7 +67,7 @@ describe('the decision reconciler', () => {
       choice: { action: 'APPROVED', detail: { gate: 'RESEARCH' } },
       agreement: 'OWNER_KEPT',
       reason: 'Good enough to write from',
-      reasonAsked: 'ASKED',
+      reasonAsked: 'NOT_ASKED', // a film's stage gate has no "Why?" row: never asked; its notes are its reason
       actor: 'owner',
       createdAt: approval.createdAt.toISOString(),
       mock: true,

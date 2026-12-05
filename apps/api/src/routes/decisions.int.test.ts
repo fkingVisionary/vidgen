@@ -5,7 +5,7 @@ import type { DecisionRef, EpisodeFinalView, OwnerDecision } from '@docengine/co
 import { GATE2_REJECTED, YouTubeClient, tokenKey } from '@docengine/judge';
 import { CountingSearch, FakePitchAI, pitchStory, themedPitch, type StoryOpts } from '@docengine/judge/episodes/testing';
 import { reconcileDecisions } from '@docengine/learning';
-import { captureFact, listDecisions } from '@docengine/pipeline';
+import { EPISODE_STATUS_STAGE, captureFact, listDecisions } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -163,6 +163,37 @@ describe('Gate 1', () => {
     const stopped = await s.ok<{ status: string; ownerDecision: DecisionRef }>(await s.inject('POST', `/api/episodes/${other.id}/cancel`, { reason: 'Wrong topic (test)' }));
     expect(stopped).toMatchObject({ status: 'CANCELLED', ownerDecision: { kind: 'CANCEL' } });
     expect(await records({ episodeId: other.id })).toEqual([expect.objectContaining({ kind: 'CANCEL', stage: 'DISCOVER', reason: 'Wrong topic (test)', choice: expect.objectContaining({ action: 'STOP', detail: expect.objectContaining({ from: 'PITCHING' }) }) })]);
+    await rebuildsTheSame();
+  });
+
+  it('records a story struck at Gate 1 (from its ledger row), and the answer to a hold with its note', async () => {
+    const s = await start();
+    const ep = await pitched(s);
+    const res = await s.ok<{ status: string; struck: string[]; ownerDecision: DecisionRef }>(await s.inject('POST', `/api/episodes/${ep.id}/decision`, { decision: 'APPROVE', strike: ['K2'], first: ['K4'], reason: 'Not the bubble again' }));
+    expect(res).toMatchObject({ status: 'COMMISSIONING', struck: ['K2'], ownerDecision: { kind: 'GATE1_PICK' } });
+    await s.c.director?.settled();
+    const rows = await records({ episodeId: ep.id });
+    expect(rows.map((r) => r.kind).sort()).toEqual(['GATE1_NOT_PICKED', 'GATE1_NOT_PICKED', 'GATE1_PICK', 'GATE1_PICK', 'GATE1_PICK', 'GATE1_STRIKE']);
+    const strike = rows.find((r) => r.kind === 'GATE1_STRIKE')!;
+    expect(strike).toMatchObject({ sourceKey: `ledger:strike:${ep.id}:K2`, stage: 'GATE_1', artifactKind: 'episode_candidate', reason: 'Not the bubble again', reasonAsked: 'NOT_ASKED', actor: 'dashboard', choice: { action: 'STRIKE', detail: { candidateKey: 'K2', title: 'The Mississippi Bubble', retired: false } } });
+    expect(rows.filter((r) => r.kind !== 'GATE1_STRIKE').every((r) => (r.choice as { detail: { candidateKey: string } }).detail.candidateKey !== 'K2')).toBe(true);
+    // The strike again: nothing written.
+    expect((await captureFact(db, { ledger: `strike:${ep.id}:K2` }, { live: true })).every((r) => !r.created)).toBe(true);
+
+    // A hold the Director set (a budget hold, offering to go on); the owner answers it with a note.
+    const e = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
+    const escalated = await db.projectEvent.create({
+      data: { projectId: e.frameProjectId, type: 'EPISODE_ESCALATED', message: 'The frame is over its cap (test)', data: { episodeId: ep.id, kind: 'budget', code: 'budget', key: `test-budget:${ep.id}`, status: e.status, message: 'The frame is over its cap (test)', choices: [{ action: 'CONTINUE', label: 'Go on' }] } },
+    });
+    await db.episode.update({ where: { id: ep.id }, data: { holdReason: 'budget: The frame is over its cap (test)', heldAt: escalated.createdAt } });
+    const resumed = await s.ok<{ action: string; ownerDecision: DecisionRef }>(await s.inject('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE', note: 'Raised the cap' }));
+    expect(resumed).toMatchObject({ action: 'CONTINUE', ownerDecision: { kind: 'HOLD_ANSWER', ask: false, reasonAsked: 'NOT_ASKED' } });
+    const answer = (await records({ episodeId: ep.id })).find((r) => r.kind === 'HOLD_ANSWER');
+    expect(answer).toMatchObject({ id: resumed.ownerDecision.id, stage: EPISODE_STATUS_STAGE[e.status], artifactKind: 'episode_hold', artifactId: escalated.id, reason: 'Raised the cap', choice: { action: 'CONTINUE', detail: { kind: 'budget', code: 'budget', key: `test-budget:${ep.id}` } } });
+    // A second answer: refused as before (nothing held), nothing written.
+    expect((await s.inject('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE' })).statusCode).toBe(409);
+    expect(await db.ownerDecision.count({ where: { kind: 'HOLD_ANSWER' } })).toBe(1);
+    await s.c.director?.settled();
     await rebuildsTheSame();
   });
 });

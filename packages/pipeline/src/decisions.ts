@@ -3,6 +3,7 @@ import {
   DecisionReasonInput,
   OwnerDecisionDraft,
   WHY_ASK,
+  WHY_ROW_KINDS,
   decisionAgreement,
   overruledJudge,
   shouldAskWhy,
@@ -231,10 +232,16 @@ async function madeWithStandIns(client: Client, projectIds: readonly string[]): 
   return hit !== null;
 }
 
-/** REQUIRED, NOT_ASKED, or the policy's answer (§3.4) from the owner's last two weeks of asked decisions. */
+/**
+ * REQUIRED, NOT_ASKED, or the policy's answer (§3.4) from the owner's last two weeks of asked decisions. Only a kind
+ * with a "Why?" row (WHY_ROW_KINDS) is asked, and a reason given in the row with the decision (the sample's note) is
+ * an answer.
+ */
 async function askedOf(client: Client, d: ParsedDecisionDraft, overruled: boolean, opts: CaptureOptions): Promise<ReasonAsked> {
   if (d.reasonRequired) return 'REQUIRED';
   if (!opts.live || !d.askable) return 'NOT_ASKED';
+  if (opts.reason) return 'ASKED';
+  if (!(WHY_ROW_KINDS as readonly string[]).includes(d.kind)) return 'NOT_ASKED';
   if (d.reason || d.reasonTags.length) return 'ASKED';
   const now = opts.now ?? d.at;
   const since = new Date(now.getTime() - WHY_ASK.backoffDays * 86_400_000);
