@@ -4,6 +4,8 @@ import { Link, useNavigate } from 'react-router';
 import { api, lifecycleApi } from '../api.ts';
 import { plainReason } from '../animation-plan.ts';
 import { newChannelGuideTemplate } from '../channel-template.ts';
+import { ERA_CHOICES, ERA_WORDS, withStoryEras } from '../era-plan.ts';
+import type { EraMix } from '@docengine/core';
 import { ArchivedToggle, ChannelActions, ChannelStatePill } from '../components/lifecycle.tsx';
 import { CHANNEL_STATE_LINE } from '../lifecycle-plan.ts';
 
@@ -60,6 +62,7 @@ function NewChannelForm() {
   const navigate = useNavigate();
   const [form, setForm] = useState({ slug: '', name: '', niche: '' });
   const [guide, setGuide] = useState('');
+  const [eras, setEras] = useState<'none' | EraMix>('none');
   const [parseError, setParseError] = useState<string | null>(null);
   const create = useMutation({
     mutationFn: (parsed: unknown) => api.createChannel({ slug: form.slug, name: form.name, niche: form.niche || null, guide: parsed as never }),
@@ -75,7 +78,7 @@ function NewChannelForm() {
     try {
       const parsed: unknown = JSON.parse(guide);
       setParseError(null);
-      create.mutate(parsed);
+      create.mutate(withStoryEras(parsed, eras));
     } catch (err) {
       setParseError(`The guide is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -100,6 +103,17 @@ function NewChannelForm() {
         <label className="text-sm sm:col-span-3">
           First guide version (JSON): its look, rules and profile. The profile states every creative field — identity, commissioning, thumbnail and publishing included; nothing is inherited. The template leaves each of them blank ("") for you to write.
           <textarea rows={12} className={`${input} font-mono text-xs`} value={guide} onChange={(e) => setGuide(e.target.value)} onFocus={() => guide || setGuide(newChannelGuideTemplate())} placeholder="Click to start from the template: the History & Economics guide, its profile's creative fields blank" spellCheck={false} />
+        </label>
+        <label className="text-sm sm:col-span-3">
+          {ERA_WORDS.title}
+          <select className={input} value={eras} onChange={(e) => setEras(e.target.value as 'none' | EraMix)} data-new-channel-eras>
+            {ERA_CHOICES.map((c) => (
+              <option key={c} value={c}>
+                {c === 'none' ? 'As the guide says' : ERA_WORDS[c]}
+              </option>
+            ))}
+          </select>
+          <span className="mt-1 block text-xs text-stone-500">Any: modern and historic stories. History only, or modern only: every story from those times. {ERA_WORDS.costume} Years and shares are set on the channel's page.</span>
         </label>
         <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
           <button disabled={create.isPending} className="min-h-10 rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700 disabled:opacity-50">

@@ -6,7 +6,11 @@ import {
   CAST_SPRITE_SIZE,
   ChannelStyleGuideContent,
   CreateChannelInput,
+  ERA_MIX_WORDS,
   ScriptStyleKeySchema,
+  SetChannelEraInput,
+  periodCostumeFor,
+  rangeWords,
   SetChannelProfileInput,
   SetStyleAnchorsInput,
   channelRefusal,
@@ -14,6 +18,7 @@ import {
   type ChannelGuideRef,
   type ChannelProfile,
   type ChannelStyleAnchors,
+  type EraPolicy,
   type ScriptStyleKey,
   type GuideRule,
   type GuideRuleSource,
@@ -313,6 +318,36 @@ export async function setScriptStyle(db: Db, channelRef: string, style: ScriptSt
   const current = await getEffectiveGuide(db, channel.id);
   if (current.content.scriptStyle === key) return current;
   return inTx(db, (tx) => nextVersion(tx, channel.id, (content) => ({ content: ChannelStyleGuideContent.parse({ ...content, scriptStyle: key }), note: `script style set to ${key}` }), actor));
+}
+
+/**
+ * The channel's story eras (ERA-1, SW-036: a general per-channel setting): its era policy, as a new guide version
+ * (null: no setting, and every prompt and check is as it was). The figures' costume follows it: a period costume for
+ * history only, the costume of the story's own time and place for any or modern (visual.periodCostume); taking the
+ * setting off leaves the costume as it is. Nothing when it is already so. Videos keep the version they are pinned to.
+ */
+export async function setChannelEra(db: Db, channelRef: string, era: EraPolicy | null, actor: string): Promise<EffectiveGuide> {
+  const { era: next } = SetChannelEraInput.parse({ era });
+  const channel = await findChannel(db, channelRef);
+  const current = await getEffectiveGuide(db, channel.id);
+  const profile = current.content.profile;
+  const same = JSON.stringify(profile.editorial.commissioning.era ?? null) === JSON.stringify(next) && (next === null || profile.visual.periodCostume === periodCostumeFor(next.mix));
+  if (same) return current;
+  return inTx(db, (tx) =>
+    nextVersion(
+      tx,
+      channel.id,
+      (content) => {
+        const { era: _was, ...commissioning } = content.profile.editorial.commissioning;
+        const editorial = { ...content.profile.editorial, commissioning: next ? { ...commissioning, era: next } : commissioning };
+        const visual = next ? { ...content.profile.visual, periodCostume: periodCostumeFor(next.mix) } : content.profile.visual;
+        const years = next?.years ? `, ${rangeWords(next.years)}` : '';
+        const note = next ? `story eras: ${ERA_MIX_WORDS[next.mix].toLowerCase()}${years} (the modern band the last ${next.recentYears} years)` : 'story eras: no setting';
+        return { content: ChannelStyleGuideContent.parse({ ...content, profile: { ...content.profile, editorial, visual } }), note };
+      },
+      actor,
+    ),
+  );
 }
 
 /** The media types a brand asset of a role may be: a font file for "font", else a picture or a video. */

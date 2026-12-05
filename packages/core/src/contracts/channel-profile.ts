@@ -220,6 +220,16 @@ export const EraPolicy = z.strictObject({
 });
 export type EraPolicy = z.infer<typeof EraPolicy>;
 
+/** PUT /api/channels/:ref/guide/era: the channel's story eras (null: no setting, every prompt as it was). */
+export const SetChannelEraInput = z.strictObject({ era: EraPolicy.nullable() });
+export type SetChannelEraInput = z.input<typeof SetChannelEraInput>;
+
+/** The story eras in the owner's words (the channel page's "Story eras"). */
+export const ERA_MIX_WORDS: Record<EraMix, string> = { mixed: 'Any: modern and historic', historic: 'History only', modern: 'Modern only' };
+
+/** The costume the figures wear under an era policy: a period costume for history only, their story's own time and place otherwise. */
+export const periodCostumeFor = (mix: EraMix): boolean => mix === 'historic';
+
 /**
  * How the channel commissions ideas: weighted criteria (weights sum to 1);
  * optionally the score from which an idea is a strong candidate and the
