@@ -74,6 +74,20 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(full);
   });
 
+  it("a step that waited with nothing running is not an error: how long, and that Go on looks again (PILOT-DRY)", () => {
+    const message = 'The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: 1 of 3 stories are rendered (S2, S3 are not yet). Look at what it waits for (a hold or a stopped job on that project), then go on';
+    const h = hold({ kind: 'job-failed', code: 'stalled', message, choices: [{ action: 'CONTINUE', label: 'Go on: look again' }] });
+    expect(h).toEqual({
+      sentence: 'Nothing has moved on this episode for 4 minutes, and nothing is running. Go on, and it looks again and starts what comes next.',
+      details: message,
+      choices: [{ action: 'CONTINUE', label: 'Go on: look again', aboutUsd: null }],
+    });
+    expect(h.sentence).not.toMatch(/error/);
+    clean(h);
+    expect(hold({ kind: 'job-failed', code: 'stalled', message: message.replace('4 min', '1 min'), choices: [] }).sentence).toContain('for a minute,');
+    expect(hold({ kind: 'job-failed', code: 'stalled', message: 'The episode waited', choices: [] }).sentence).toBe('Nothing has moved on this episode for a while, and nothing is running. Go on, and it looks again and starts what comes next.');
+  });
+
   it('names the pronunciation pass left: which name, in which story, and where to decide it (PILOT-DRY)', () => {
     const one = '1 name waits for you to decide how the narrator says it, and the narration starts when none is left. K1 "The Great Hanoi Rat Hunt": Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/p-1/voice';
     const h = hold({ kind: 'config', code: 'names', message: one, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });

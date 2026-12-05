@@ -97,6 +97,12 @@ export const OWNER_HOLD_WORDS = {
   /** A story over its share of the episode's budget (story-over-share, PILOT-DRY): the step it cannot start. */
   overShare: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget, or replace it.',
   overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
+  /**
+   * A step that waited with nothing running (stalled, PILOT-DRY): nothing failed, so not job-failed's "stopped with an
+   * error"; the owner's "Go on" makes every open project of the episode look again.
+   */
+  stalled: 'Nothing has moved on this episode for {time}, and nothing is running. Go on, and it looks again and starts what comes next.',
+  stalledShort: 'Nothing has moved on this episode for a while, and nothing is running. Go on, and it looks again and starts what comes next.',
   /** Names the pronunciation pass left for the owner (names, PILOT-DRY): the narration waits for them. */
   namesOne: 'The narrator needs you to decide how to say {term} in {story}. Decide it on its voice page; the narration starts once it is decided.',
   namesMany: 'The narrator needs you to decide how to say {count} names: {terms}. Decide them on the voice pages; the narration starts once none is left.',
@@ -131,6 +137,7 @@ export const OWNER_HOLD_WORDS = {
     replanned: 'Go on: I re-planned the shot on its storyboard page',
     namesDecided: 'Go on: the names are decided',
     grant: 'Give {story} more from the episode’s budget',
+    lookAgainNow: 'Go on: look again',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -302,6 +309,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         }
         return c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c);
       });
+      break;
+    }
+    case 'stalled': {
+      // "The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: …"
+      const n = Number(/has waited (\d+) min/.exec(raw)?.[1]);
+      sentence = Number.isFinite(n) && n > 0 ? fill(W.stalled, { time: n === 1 ? 'a minute' : `${n} minutes` }) : W.stalledShort;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.lookAgainNow, null) : generic(c)));
       break;
     }
     case 'names': {
