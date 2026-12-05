@@ -125,6 +125,36 @@ describe('PUT /api/channels/:ref/status', () => {
     expect(await db.channelStatusChange.count({ where: { channelId } })).toBe(2);
   });
 
+  it('resumes at the level the pause recorded only when the owner asks (KI-365); plain Resume stays at L0', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    expect((await s.call('PUT', `/api/channels/${H}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
+    expect((await s.call('GET', `/api/channels/${H}`)).json<ChannelView>().levelBeforePause).toBeNull();
+
+    // Paused at L1: L0 now, and the view offers L1 back.
+    expect((await setStatus(s, H, { status: 'PAUSED' })).json<ChannelView>()).toMatchObject({ status: 'PAUSED', autonomyLevel: 'L0', levelBeforePause: 'L1' });
+    // The choice goes with ACTIVE only (400), and a plain resume never restores it.
+    expect((await setStatus(s, H, { status: 'PAUSED', restoreLevel: true })).statusCode).toBe(400);
+    expect((await setStatus(s, H, { status: 'ACTIVE', restoreLevel: false })).statusCode).toBe(400);
+    const restored = await setStatus(s, H, { status: 'ACTIVE', restoreLevel: true });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(restored.json<ChannelView>()).toMatchObject({ status: 'ACTIVE', autonomyLevel: 'L1', levelBeforePause: null, lastChange: { from: 'PAUSED', to: 'ACTIVE', fromLevel: 'L0' } });
+    expect((await db.channel.findUniqueOrThrow({ where: { id: channelId } })).autonomyLevel).toBe('L1');
+    // Asked again on an active channel: refused in plain words, nothing recorded.
+    refused(await setStatus(s, H, { status: 'ACTIVE', restoreLevel: true }), `${NAME} is already active: its level is set on its page`);
+
+    // Paused again, then resumed plainly: L0, as by design.
+    await setStatus(s, H, { status: 'PAUSED' });
+    expect((await setStatus(s, H, { status: 'ACTIVE' })).json<ChannelView>()).toMatchObject({ autonomyLevel: 'L0', levelBeforePause: null });
+
+    // Paused at L0: there is no level to bring back (409), and the channel stays paused.
+    await setStatus(s, H, { status: 'PAUSED' });
+    expect((await s.call('GET', `/api/channels/${H}`)).json<ChannelView>().levelBeforePause).toBeNull();
+    refused(await setStatus(s, H, { status: 'ACTIVE', restoreLevel: true }), `${NAME} was at L0 before it was paused: there is no other level to bring back. Resume it at L0, then raise the level on its page if you want to.`);
+    expect((await db.channel.findUniqueOrThrow({ where: { id: channelId } })).status).toBe('PAUSED');
+    expect(await db.channelStatusChange.count({ where: { channelId } })).toBe(5);
+  });
+
   it('refuses a status it does not know, a fold named without an archive, and a channel that does not exist', async () => {
     const s = await start();
     await seedAnimationLibrary(db);

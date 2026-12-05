@@ -13,6 +13,9 @@ import {
   runtimeScale,
   storyCells,
   barWords,
+  expectedWords,
+  runMoneyWords,
+  stopWords,
   canSuggestMore,
   choiceCost,
   clampSuggest,
@@ -125,6 +128,40 @@ describe('the bottom bar', () => {
     setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
     expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66 }).cost).toBe('costs at most $66 (about A$96)');
     expect(barWords({ stories: null, window: { min: 12, max: 15 }, capUsd: 15.5 })).toEqual({ what: '1 film · about 12–15 min', cost: 'costs at most $15.50 (about A$22)' });
+  });
+
+  it('says the expected cost first, in whole dollars and called an estimate, then the cap (KI-278)', () => {
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 49.65 }).cost).toBe('expected about $50 (about A$73), an estimate · costs at most $66 (about A$96)');
+    expect(expectedWords(49.65)).toBe('expected about $50 (about A$73), an estimate');
+    // No estimate to give: the cap alone, as before.
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: null }).cost).toBe('costs at most $66 (about A$96)');
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: null, expectedUsd: null }).cost).toBeNull();
+  });
+
+  it('while it runs: what is committed and what the whole episode is expected to cost, called an estimate (KI-278)', () => {
+    expect(runMoneyWords({ committedUsd: 54, expectedTotalUsd: 49.65 })).toBe('$54 committed · expected about $50 in all, an estimate');
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    expect(runMoneyWords({ committedUsd: 48.3, expectedTotalUsd: 49.65 })).toBe('$48.30 committed · expected about $50 in all (about A$73), an estimate');
+    expect(runMoneyWords({ committedUsd: 12, expectedTotalUsd: null })).toBe('$12 committed');
+    // Over, or its budget unreadable: nothing to say.
+    expect(runMoneyWords({ committedUsd: null, expectedTotalUsd: null })).toBeNull();
+  });
+});
+
+describe('stopping an episode (KI-367)', () => {
+  it('says what stops, that running work finishes, what it has spent and that it cannot be undone', () => {
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    const w = stopWords({ storiesTarget: 3, spentUsd: 12.4 });
+    expect(w).toMatchObject({ button: 'Stop this episode', title: 'Stop this episode?', confirm: 'Stop this episode', why: 'optional' });
+    expect(w.will).toEqual([
+      'Everything waiting to start stops: the work queued for its 3 stories and its frame is cancelled, and nothing new is started.',
+      'Work already running is left to finish or fail on its own: it is never cut off, and what it costs counts.',
+      'It has spent $12.40 (about A$18) so far. That money is spent: stopping does not give it back.',
+      'Its stories are put away. A story already in your catalogue stays there.',
+      'This cannot be undone. To make it after all, start a new video.',
+    ]);
+    expect(w.willNot).toEqual(['Nothing is published.', 'Your channel and its other videos are not touched.']);
   });
 });
 

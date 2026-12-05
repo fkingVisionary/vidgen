@@ -273,6 +273,34 @@ export const EpisodeResumedData = z.looseObject({
 });
 export type EpisodeResumedData = z.infer<typeof EpisodeResumedData>;
 
+// ── Stopping an episode (KI-367) ─────────────────────────────────────────────
+
+/** Where an episode can no longer be stopped: at Gate 2 or after it (Gate 2 decides it), or over already. */
+export const EPISODE_NOT_STOPPABLE: readonly EpisodeStatus[] = ['AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED', 'DENIED', 'REJECTED', 'CANCELLED'];
+
+/** POST /api/episodes/:id/cancel: the owner stops the episode, with words of their own or none. */
+export const EpisodeCancelInput = z.strictObject({ reason: z.string().trim().max(1000).optional() });
+export type EpisodeCancelInput = z.infer<typeof EpisodeCancelInput>;
+
+/** The ProjectEvent of an episode the owner stopped (on the frame project), beside its EPISODE_STATUS_CHANGED. */
+export const EPISODE_CANCELLED = 'EPISODE_CANCELLED';
+
+/**
+ * An EPISODE_CANCELLED event's data: where it stood, why and who, the queued jobs cancelled (its frame's and its
+ * stories'), the jobs left running to finish or fail, whether a hold was closed, and what it had spent by then.
+ */
+export const EpisodeCancelledData = z.looseObject({
+  episodeId: z.uuid(),
+  from: z.enum(EPISODE_STATUSES),
+  reason: z.string().min(1),
+  by: z.string().min(1),
+  cancelledJobs: z.number().int().min(0),
+  runningJobs: z.number().int().min(0),
+  holdClosed: z.boolean(),
+  spentUsd: z.number().min(0),
+});
+export type EpisodeCancelledData = z.infer<typeof EpisodeCancelledData>;
+
 /** The ProjectEvent the Director writes when it checks whether the frame script is stale against the running order (A5b2). */
 export const FRAME_STALENESS_CHECKED = 'FRAME_STALENESS_CHECKED';
 
@@ -1052,6 +1080,11 @@ export interface EpisodeCountOption {
   runtimeMinutes: MinuteRange;
   /** scaledEpisodeCapUsd(the guide's episode cap, format, stories). */
   episodeCapUsd: number;
+  /**
+   * What an episode of this many stories is expected to cost, an estimate (KI-278): each story at the Autopilot's own
+   * step estimates, and the presenter's parts at their share of the budget (the frame's reserve).
+   */
+  expectedUsd: number;
   /** Fewer stories than the format's count. */
   pilot: boolean;
 }

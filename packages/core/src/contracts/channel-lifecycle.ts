@@ -114,15 +114,21 @@ export const OPEN_PUBLICATION_STATUSES = ['SCHEDULED', 'UPLOADING', 'WAITING'] a
 const Reason = z.string().trim().min(1).max(500);
 const ChannelRef = z.string().trim().min(1).max(100);
 
-/** PUT /api/channels/:ref/status. `foldedInto` (a channel's id or slug) goes with ARCHIVED only. */
+/**
+ * PUT /api/channels/:ref/status. `foldedInto` (a channel's id or slug) goes with ARCHIVED only. `restoreLevel: true`
+ * goes with ACTIVE only (KI-365): the owner's explicit choice to resume at the autonomy level the pause recorded
+ * (ChannelView.levelBeforePause) instead of L0. Without it every change leaves the channel at L0, as before.
+ */
 export const SetChannelStatusInput = z
   .object({
     status: z.enum(CHANNEL_STATUSES),
     reason: Reason.optional(),
     foldedInto: ChannelRef.optional(),
+    restoreLevel: z.literal(true).optional(),
   })
   .strict()
-  .refine((v) => v.foldedInto === undefined || v.status === 'ARCHIVED', { message: 'foldedInto goes with status ARCHIVED only', path: ['foldedInto'] });
+  .refine((v) => v.foldedInto === undefined || v.status === 'ARCHIVED', { message: 'foldedInto goes with status ARCHIVED only', path: ['foldedInto'] })
+  .refine((v) => v.restoreLevel === undefined || v.status === 'ACTIVE', { message: 'restoreLevel goes with status ACTIVE only', path: ['restoreLevel'] });
 export type SetChannelStatusInput = z.infer<typeof SetChannelStatusInput>;
 
 /** POST /api/projects/:id/archive: why the film is archived. */
@@ -211,4 +217,9 @@ export interface ChannelView extends ChannelListItemView {
    * gets an event naming the archive). 0 for an ACTIVE channel, where a queued job is a blocker instead, and once archived.
    */
   archiveCancels: number;
+  /**
+   * The autonomy level the channel had when it was paused or archived, when it was above L0 (null: it was at L0, or the
+   * channel is active). Resuming with `restoreLevel: true` brings it back at this level (KI-365).
+   */
+  levelBeforePause: AutonomyLevel | null;
 }

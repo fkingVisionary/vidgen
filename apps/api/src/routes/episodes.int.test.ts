@@ -120,6 +120,7 @@ describe('the episode routes', () => {
       ['GET', `/api/episodes/${id}`],
       ['POST', `/api/episodes/${id}/decision`],
       ['POST', `/api/episodes/${id}/resume`],
+      ['POST', `/api/episodes/${id}/cancel`],
     ] as const) {
       const res = await s.app.inject({ method, url, ...(method === 'POST' ? { payload: {} } : {}) });
       expect(res.statusCode, url).toBe(404);
@@ -142,10 +143,10 @@ describe('the episode routes', () => {
       expect(r).toMatchObject({ channel: { slug: 'say-what', name: 'Say What?', status: 'ACTIVE' }, kind: 'EPISODE', ready: true, refusal: null, film: null, connection: { configured: false, connected: false, status: null } });
       expect(r.format).toMatchObject({ key: 'ANTHOLOGY', stories: { min: 5, max: 6 }, count: 5 });
       expect(r.counts).toEqual([
-        { stories: 3, runtimeMinutes: { min: 15, max: 21.5 }, episodeCapUsd: 66, pilot: true },
-        { stories: 4, runtimeMinutes: { min: 20, max: 29 }, episodeCapUsd: 88, pilot: true },
-        { stories: 5, runtimeMinutes: { min: 25, max: 36 }, episodeCapUsd: 110, pilot: false },
-        { stories: 6, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132, pilot: false },
+        { stories: 3, runtimeMinutes: { min: 15, max: 21.5 }, episodeCapUsd: 66, expectedUsd: 49.65, pilot: true },
+        { stories: 4, runtimeMinutes: { min: 20, max: 29 }, episodeCapUsd: 88, expectedUsd: 64.2, pilot: true },
+        { stories: 5, runtimeMinutes: { min: 25, max: 36 }, episodeCapUsd: 110, expectedUsd: 78.75, pilot: false },
+        { stories: 6, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132, expectedUsd: 93.3, pilot: false },
       ]);
     });
 
@@ -424,6 +425,28 @@ describe('the episode routes', () => {
       expect(early.json().message).toBe(`Episode ${ep.id} is still being pitched: Gate 1 decides its theme once the pitch is in`);
       expect((await s.post(`/api/episodes/${ep.id}/decision`, { decision: 'DENY', reason: 'no' })).statusCode).toBe(400);
     });
+  });
+
+  it('stop (KI-367): the owner stops an episode before Gate 2; once stopped, or at Gate 2, a 409 in plain words', async () => {
+    const s = await start();
+    const ep = await pitchedPilot(s);
+    expect((await s.post(`/api/episodes/${ep.id}/cancel`, { reason: 'x'.repeat(1001) })).statusCode).toBe(400);
+    const stopped = await s.ok<{ status: string; from: string; cancelledJobs: number; runningJobs: number; holdClosed: boolean; spentUsd: number }>(await s.post(`/api/episodes/${ep.id}/cancel`, { reason: 'Wrong topic (test)' }));
+    expect(stopped).toMatchObject({ status: 'CANCELLED', from: 'PITCHED', runningJobs: 0, holdClosed: false });
+    await s.settle();
+    const page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+    expect(page.status).toBe('CANCELLED');
+    const again = await s.post(`/api/episodes/${ep.id}/cancel`, {});
+    expect(again.statusCode).toBe(409);
+    expect(again.json<{ message: string }>().message).toBe('This episode was stopped already: there is nothing left to stop');
+
+    // At Gate 2 Gate 2 decides it: the stop is refused, and nothing is changed.
+    const other = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
+    await db.episode.update({ where: { id: other.id }, data: { status: 'AWAITING_APPROVAL' } });
+    const atGate2 = await s.post(`/api/episodes/${ep.id}/cancel`, {});
+    expect(atGate2.statusCode).toBe(409);
+    expect(atGate2.json<{ message: string }>().message).toBe('This episode is waiting for your final check: it can no longer be stopped. Approve it or reject it there');
+    expect((await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).status).toBe('AWAITING_APPROVAL');
   });
 
   it('the list after Gate 1: open episodes first, then the newest; each with its journey, title, spend and page', async () => {

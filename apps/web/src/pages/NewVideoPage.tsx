@@ -266,7 +266,7 @@ function EpisodeStepOne({ r, connection, initial, setAside }: { r: EpisodeReadin
     setD({ ...d, ...patch });
     if (start.isError) start.reset();
   };
-  const bar = barWords({ stories: d.stories, window: setLength(d) ?? window, capUsd: option.episodeCapUsd });
+  const bar = barWords({ stories: d.stories, window: setLength(d) ?? window, capUsd: option.episodeCapUsd, expectedUsd: option.expectedUsd });
   const blocked = Object.keys(problems).length > 0;
   const submit = (e: FormEvent) => {
     e.preventDefault();

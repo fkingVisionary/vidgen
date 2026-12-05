@@ -1,10 +1,11 @@
 import type { EpisodeStoryLineView, EpisodeSummaryView, JourneyTone, LaneStepState } from '@docengine/core';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { cardNeeds, storyCells } from '../../episode-plan.ts';
+import { cardNeeds, runMoneyWords, storyCells } from '../../episode-plan.ts';
 import { usd } from '../../making-plan.ts';
 import { AboutLocal, JourneyChip, JourneyMini, MockLabel } from '../progress.tsx';
 import { ChannelMark } from './ChannelMark.tsx';
+import { ChannelNote } from './EpisodeProgress.tsx';
 
 const NOW_TEXT: Record<JourneyTone, string> = { NOW: 'text-stone-900', YOU: 'text-amber-900', FAILED: 'text-red-800', DONE: 'text-emerald-900', WAITING: 'text-stone-700', ENDED: 'text-stone-600' };
 const HATCH = 'bg-[repeating-linear-gradient(135deg,#d6d3d1_0_3px,#f5f5f4_3px_6px)]';
@@ -77,6 +78,7 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
   const j = e.journey;
   const p = e.progress;
   const needs = cardNeeds(p.needsYou);
+  const money = runMoneyWords(e.cost);
   return (
     <article className="relative flex min-w-0 flex-col gap-2.5 rounded-lg border border-stone-200 bg-white px-3.5 py-3 shadow-sm hover:border-stone-300" data-episode={e.id} data-tone={p.now.tone}>
       <div className="flex items-start gap-3">
@@ -98,6 +100,7 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
       <p className={`text-sm leading-snug break-words ${NOW_TEXT[p.now.tone]}`} data-now>
         {p.now.sentence}
       </p>
+      <ChannelNote note={p.channelNote} compact />
       {needs.lines.length > 0 && (
         <ul className="space-y-0.5 text-xs leading-snug text-amber-900" aria-label="Needs you">
           {needs.lines.map((line, i) => (
@@ -116,6 +119,11 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
         </span>
         <AboutLocal usd={e.cost.spentUsd} ofUsd={e.cost.capUsd} lead=" · " className="" />
       </p>
+      {money && (
+        <p className="-mt-1 text-xs break-words text-stone-500 tabular-nums" data-card-money>
+          {money}
+        </p>
+      )}
     </article>
   );
 }

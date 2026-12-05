@@ -52,6 +52,11 @@ describe('the inputs', () => {
     expect(SetChannelStatusInput.safeParse({ status: 'DELETED' }).success).toBe(false);
     expect(SetChannelStatusInput.safeParse({ status: 'PAUSED', reason: '  ' }).success).toBe(false);
     expect(SetChannelStatusInput.safeParse({ status: 'PAUSED', internal: true }).success).toBe(false); // no route takes the key
+    // KI-365: the level the pause recorded comes back only with ACTIVE, and only when asked for.
+    expect(SetChannelStatusInput.parse({ status: 'ACTIVE', restoreLevel: true })).toEqual({ status: 'ACTIVE', restoreLevel: true });
+    expect(SetChannelStatusInput.safeParse({ status: 'PAUSED', restoreLevel: true }).success).toBe(false);
+    expect(SetChannelStatusInput.safeParse({ status: 'ARCHIVED', restoreLevel: true }).success).toBe(false);
+    expect(SetChannelStatusInput.safeParse({ status: 'ACTIVE', restoreLevel: false }).success).toBe(false);
   });
 
   it('archiving a film needs a reason; bringing it back does not', () => {

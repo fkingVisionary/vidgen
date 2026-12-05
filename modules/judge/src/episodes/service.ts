@@ -1,8 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import {
   DECISION_KEYS,
+  EPISODE_CANCELLED,
   EPISODE_ESCALATED,
+  EPISODE_NOT_STOPPABLE,
   EPISODE_RESUMED,
+  EpisodeCancelledData,
   EpisodeDecisionInput,
   EpisodeEscalatedData,
   EpisodeFinalDecisionInput,
@@ -30,7 +33,7 @@ import {
 } from '@docengine/core';
 import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
-import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
 import type { Publisher } from '../publisher.ts';
 import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
@@ -91,6 +94,43 @@ export interface EpisodeServiceDeps {
   publisher?: Pick<Publisher, 'approveEpisode' | 'withdrawEpisodePublication'>;
   /** Nudges a story project's Autopilot (the REOPEN answer: the story starts again). Errors are logged. */
   nudgeMember?: (projectId: string) => void | Promise<void>;
+}
+
+/**
+ * Why an episode can no longer be stopped, in the owner's words (null: it can be): at Gate 2 or after it, Gate 2
+ * decides it; one that is over has nothing left to stop (KI-367).
+ */
+export function stopRefusal(status: EpisodeStatus): string | null {
+  if (!EPISODE_NOT_STOPPABLE.includes(status)) return null;
+  switch (status) {
+    case 'AWAITING_APPROVAL':
+      return 'This episode is waiting for your final check: it can no longer be stopped. Approve it or reject it there';
+    case 'APPROVED':
+      return 'This episode is approved and on its way to publishing: it can no longer be stopped';
+    case 'PUBLISHED':
+      return 'This episode is published: there is nothing left to stop';
+    case 'CANCELLED':
+      return 'This episode was stopped already: there is nothing left to stop';
+    case 'REJECTED':
+      return 'This episode was rejected at the final check: there is nothing left to stop';
+    default:
+      return 'This episode is over (its theme was turned down): there is nothing left to stop';
+  }
+}
+
+/** What came of stopping an episode (EpisodeService.cancel). */
+export interface EpisodeCancellation {
+  episodeId: string;
+  status: 'CANCELLED';
+  from: EpisodeStatus;
+  /** Queued jobs of its frame and its stories, cancelled. */
+  cancelledJobs: number;
+  /** Jobs that were running: left to finish or fail, never killed (their spend counts). */
+  runningJobs: number;
+  /** Whether a hold waiting for the owner was closed with it. */
+  holdClosed: boolean;
+  /** What it had spent when it was stopped (USD). */
+  spentUsd: number;
 }
 
 /** What came of the owner's Gate 2 decision (decideFinal). */
@@ -959,6 +999,66 @@ export class EpisodeService {
       return { decision: 'REJECT' as const, episodeId, cutId: cut.id, cutVersion: cut.version, target, status, withdrawn };
     });
     this.logger.info({ episodeId, cutId: result.cutId, target: result.target, status: result.status, withdrawn: result.withdrawn }, 'the owner rejected the cut at Gate 2');
+    this.nudge(episodeId);
+    return result;
+  }
+
+  /**
+   * The owner stops the episode (KI-367), in one transaction under the frame's and the episode's locks: every QUEUED
+   * job of its frame and its stories is cancelled (a JOB_CANCELLED event each), a hold waiting for the owner is closed,
+   * the episode is CANCELLED with the reason (EPISODE_STATUS_CHANGED) and the fact is recorded (EPISODE_CANCELLED: what
+   * was cancelled, what was left running, what it had spent). A job already running is left to finish or fail, never
+   * killed. Then the Director is nudged: it archives the member projects (closed.ts), and the Autopilot starts nothing
+   * on a member of an episode that is over (memberOut). Refused (409, stopRefusal) at Gate 2 or after it, or once over.
+   */
+  async cancel(episodeId: string, actor: string, reason?: string | null): Promise<EpisodeCancellation> {
+    const { db } = this.deps;
+    const why = reason?.trim() || null;
+    const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
+    if (!found) throw new NotFoundError('Episode', episodeId);
+    const result = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
+      const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, select: { status: true, holdReason: true, frameProjectId: true } });
+      const refused = stopRefusal(episode.status);
+      if (refused) throw new ConflictError(refused);
+      const projects = await tx.project.findMany({ where: { OR: [{ id: episode.frameProjectId }, { episodeId, kind: 'EPISODE_STORY' }] }, select: { id: true } });
+      const ids = projects.map((p) => p.id);
+      const said = `Stopped by ${actor}${why ? `: ${why}` : ''}`.slice(0, 1000);
+      const cancelled = await tx.job.updateManyAndReturn({
+        where: { status: 'QUEUED', projectId: { in: ids } },
+        data: { status: 'CANCELLED', completedAt: new Date(), error: `Cancelled: the episode was stopped by ${actor}` },
+        select: { id: true, projectId: true, type: true },
+      });
+      if (cancelled.length) {
+        await tx.projectEvent.createMany({
+          data: cancelled.map((job) => ({
+            projectId: job.projectId,
+            jobId: job.id,
+            type: EVENT.JOB_CANCELLED,
+            message: `Queued ${job.type} job cancelled: the episode was stopped by ${actor}${why ? ` (${why})` : ''}`.slice(0, 2000),
+            data: json({ actor, episodeId, reason: why, jobType: job.type }),
+          })),
+        });
+      }
+      const runningJobs = await tx.job.count({ where: { status: 'RUNNING', projectId: { in: ids } } });
+      const spentUsd = (await episodeBudget(tx, episodeId)).spentUsd;
+      const holdClosed = episode.holdReason !== null;
+      await tx.episode.update({ where: { id: episodeId }, data: { status: 'CANCELLED', holdReason: null, heldAt: null } });
+      await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId, from: episode.status, to: 'CANCELLED', reason: said, by: actor });
+      const data = EpisodeCancelledData.parse({ episodeId, from: episode.status, reason: said, by: actor, cancelledJobs: cancelled.length, runningJobs, holdClosed, spentUsd });
+      const left = runningJobs ? `, ${runningJobs} left running to finish or fail` : '';
+      await tx.projectEvent.create({
+        data: {
+          projectId: episode.frameProjectId,
+          type: EPISODE_CANCELLED,
+          message: `${said}. ${cancelled.length} queued job(s) cancelled${left}${holdClosed ? ', its hold closed' : ''}; US$${spentUsd.toFixed(2)} spent`.slice(0, 2000),
+          data: json(data),
+        },
+      });
+      return { episodeId, status: 'CANCELLED' as const, from: episode.status, cancelledJobs: cancelled.length, runningJobs, holdClosed, spentUsd };
+    });
+    this.logger.info({ episodeId, actor, from: result.from, cancelledJobs: result.cancelledJobs, runningJobs: result.runningJobs, holdClosed: result.holdClosed }, 'the owner stopped the episode');
     this.nudge(episodeId);
     return result;
   }

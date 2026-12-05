@@ -1,7 +1,7 @@
 import { EPISODE_PROGRESS_WORDS as W, type EpisodeCost } from '@docengine/core';
 import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
-import { budgetViewOf, escalationOf, heldOver, needsYouOf, orderWhy } from './episode-views.ts';
+import { STORY_ESTIMATE_USD, STORY_STEP_ESTIMATES_USD, budgetViewOf, escalationOf, expectedBeforeStartUsd, expectedTotalUsdOf, heldOver, needsYouOf, orderWhy } from './episode-views.ts';
 
 /** V4's derivations in the read model that are not core's: needs you, the hold over a story, the order's why, the cost. */
 
@@ -64,6 +64,26 @@ describe('needsYouOf', () => {
     for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
   });
 
+  it("a member's failed step is named, never its error (KI-369)", () => {
+    const ffmpeg = 'ffmpeg exited with code 1: [libx264 @ 0x55d] height not divisible by 2 (1080x607)';
+    const needs = needsYouOf({
+      status: 'PRODUCING',
+      hold: null,
+      finding: false,
+      members: [
+        member({ escalation: { kind: 'job-failed', message: `ANIMATION_RENDER failed in VISUAL_PLAN_APPROVED: ${ffmpeg}. Retry it or rewind the project.`, at } }),
+        member({ n: 3, title: 'The Edict', projectId: 'p3', escalation: { kind: 'render-failed', message: `The animated render of storyboard v2 failed: ${ffmpeg}. Render it again from the Animation page.`, at } }),
+        member({ n: null, title: 'x', projectId: 'f', escalation: { kind: 'job-failed', message: `VOICE failed in SCRIPT_APPROVED: ${ffmpeg}. Retry it or rewind the project.`, at } }),
+      ],
+    });
+    expect(needs.map((n) => n.detail)).toEqual([
+      'Rendering “The Rat Bounty” stopped with an error, even after trying again.',
+      'Rendering “The Edict” stopped with an error, even after trying again.',
+      'Recording the presenter’s lines stopped with an error, even after trying again.',
+    ]);
+    for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/ffmpeg|libx264|exited/);
+  });
+
   it('a pronunciation escalation with its names listed is said once; an ended episode asks nothing more', () => {
     expect(needsYouOf({ status: 'NARRATING', hold: null, finding: false, members: [member({ names: ['A'], escalation: { kind: 'pronunciation', message: 'm', at } })] }).map((n) => n.kind)).toEqual(['NAMES']);
     expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ names: ['A'] })] })).toEqual([]);
@@ -97,7 +117,55 @@ describe('budgetViewOf: the cost against the cap', () => {
       ['A replaced story', null, 7.1, 18, 0],
     ]);
   });
+  it('an episode that ended (stopped, KI-367): its stories, archived with it, keep their numbers; a story it replaced is still said so', () => {
+    const archived = members.map((x) => ({ ...x, archived: true, open: false, headroomUsd: 0 }));
+    const v = budgetViewOf(cost, { committedUsd: 29.95, headroomUsd: 0, members: archived }, new Map([['s1', 1], ['s2', 2]]), null, true);
+    expect(v.members.map((m) => [m.label, m.story])).toEqual([
+      ["The presenter's parts", null],
+      ['Story 1', 1],
+      ['Story 2', 2],
+      ['A replaced story', null],
+    ]);
+  });
   it('an unreadable budget shows the spend and says why committed is not shown', () => {
     expect(budgetViewOf(cost, null, new Map())).toMatchObject({ spentUsd: 29.95, committedUsd: null, headroomUsd: null, members: [], unreadable: W.budgetUnreadable });
+  });
+});
+
+describe('the expected cost, an estimate from what the app already estimates (KI-278)', () => {
+  it("a story's seven steps at the Autopilot's step estimates, each with its Judge's check; the presenter at its share", () => {
+    expect(STORY_STEP_ESTIMATES_USD).toEqual({ RESEARCH: 4.5, COMMISSION: 0.15, STORY: 3.3, SCRIPT: 2.15, NARRATION: 2.15, STORYBOARD: 1.15, RENDER: 1.15 });
+    expect(STORY_ESTIMATE_USD).toBe(14.55);
+    // The pilot before Start: three stories and the presenter's $6 reserve.
+    expect(expectedBeforeStartUsd(3)).toBe(49.65);
+    expect(expectedBeforeStartUsd(5)).toBe(78.75);
+  });
+
+  const members = [
+    { projectId: 'f', role: 'FRAME' as const, archived: false, finished: false, open: true, spentUsd: 0.35, grantsUsd: 0, capUsd: 6, headroomUsd: 5.65 },
+    { projectId: 's1', role: 'STORY' as const, archived: false, finished: true, open: false, spentUsd: 11.2, grantsUsd: 0, capUsd: 16, headroomUsd: 0 },
+    { projectId: 's2', role: 'STORY' as const, archived: false, finished: false, open: true, spentUsd: 9, grantsUsd: 0, capUsd: 16, headroomUsd: 7 },
+    { projectId: 's3', role: 'STORY' as const, archived: false, finished: false, open: true, spentUsd: 15, grantsUsd: 0, capUsd: 16, headroomUsd: 1 },
+    { projectId: 'old', role: 'STORY' as const, archived: true, finished: false, open: false, spentUsd: 4.6, grantsUsd: 0, capUsd: 16, headroomUsd: 0 },
+  ];
+  it('during the run: spent, each open story’s steps not done (within its share), and the presenter’s share left', () => {
+    const spent = 0.35 + 11.2 + 9 + 15 + 4.6;
+    const v = expectedTotalUsdOf({
+      spentUsd: spent,
+      storiesTarget: 3,
+      lanes: [
+        { projectId: 's1', left: [] },
+        { projectId: 's2', left: ['STORYBOARD', 'RENDER'] },
+        { projectId: 's3', left: ['STORYBOARD', 'RENDER'] },
+      ],
+      budget: { members },
+    });
+    // s2: 1.15 + 1.15; s3: held to the $1 its share has left; the presenter: $5.65 of its share left.
+    expect(v).toBe(Math.round((spent + 2.3 + 1 + 5.65) * 100) / 100);
+  });
+  it('before the stories are picked: every story at its estimate; a place no story fills yet, a whole story', () => {
+    const frameOnly = { members: [members[0]!] };
+    expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [], budget: frameOnly })).toBe(expectedBeforeStartUsd(3));
+    expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [{ projectId: null, left: [] }], budget: frameOnly })).toBe(Math.round((0.35 + 14.55 + 5.65) * 100) / 100);
   });
 });

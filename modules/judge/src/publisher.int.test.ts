@@ -235,8 +235,8 @@ function studio(o: { ai?: MockAIProvider; platform: FakePlatform; uploadHeartbea
   const packager = new Packager({ db, providers });
   const youtube = new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: o.platform.fetch });
   /** A Publisher on this studio's storage and platform (another process, or one with its own database client or settings). */
-  const publisherWith = (over: { uploadHeartbeatMs?: number; publisherDb?: Database; logger?: Logger; saveRetryMs?: readonly number[] } = {}) =>
-    new Publisher({ db: over.publisherDb ?? db, providers, packager, videoCapUsd: 15, key: KEY, youtube, ...(over.uploadHeartbeatMs ? { uploadHeartbeatMs: over.uploadHeartbeatMs } : {}), ...(over.logger ? { logger: over.logger } : {}), ...(over.saveRetryMs ? { saveRetryMs: over.saveRetryMs } : {}) });
+  const publisherWith = (over: { uploadHeartbeatMs?: number; publisherDb?: Database; logger?: Logger; saveRetryMs?: readonly number[]; noClient?: boolean } = {}) =>
+    new Publisher({ db: over.publisherDb ?? db, providers, packager, videoCapUsd: 15, key: KEY, youtube: over.noClient ? null : youtube, ...(over.uploadHeartbeatMs ? { uploadHeartbeatMs: over.uploadHeartbeatMs } : {}), ...(over.logger ? { logger: over.logger } : {}), ...(over.saveRetryMs ? { saveRetryMs: over.saveRetryMs } : {}) });
   const publisher = publisherWith(o);
   return { providers, storage, gets, streamed, hooks, packager, publisher, publisherWith };
 }
@@ -1036,6 +1036,19 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     expect(platform.thumbnails).toHaveLength(1);
     expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[1]!.assetId)))).toBe(true);
     expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[2]!.assetId)))).toBe(false);
+  });
+
+  it('an approved episode on a server with no publishing client fails, saying so: it never waits for the platform (KI-371)', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    await dueNow(id);
+    const none = s.publisherWith({ noClient: true });
+    await none.tick();
+    await none.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'FAILED', error: 'Publishing is not set up on this server', notBefore: null, externalVideoId: null });
+    expect(platform.sessions()).toHaveLength(0);
   });
 
   it('takes the cut id in capitals too: it is the same id', async () => {

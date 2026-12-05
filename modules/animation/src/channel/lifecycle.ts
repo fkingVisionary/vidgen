@@ -32,7 +32,9 @@ import { findChannel } from './service.ts';
  *   ACTIVE channel a queued job refuses it too: the owner pauses first.
  * - Every change sets the autonomy level to L0 in the same transaction (a
  *   resumed channel is ACTIVE at L0: the owner raises the level on purpose)
- *   and is recorded with who, when and why. Nothing is deleted, ever.
+ *   and is recorded with who, when and why. Nothing is deleted, ever. The one
+ *   way back to the level before is the owner's own choice when resuming
+ *   (`restoreLevel`, KI-365): the level the pause recorded, never on its own.
  *
  * An internal channel (the look bench's own) is not changed here: its tool
  * keeps it PAUSED at L0.
@@ -111,7 +113,22 @@ export interface ChannelStatusSet {
   changed: boolean;
   /** How many queued jobs the change cancelled (an archive of a paused channel; 0 otherwise). */
   cancelledJobs: number;
+  /** The level the owner chose to bring back with the resume (`restoreLevel`), or null: the channel is at L0. */
+  restoredLevel: AutonomyLevel | null;
 }
+
+/**
+ * The level a channel had before the change that gave it its current status, when that level was above L0 (null: it
+ * was at L0, or nothing recorded it). `changes` are its status changes, newest first.
+ */
+export function levelBeforePause(status: ChannelStatus, changes: readonly Pick<ChannelStatusChange, 'toStatus' | 'fromLevel'>[]): AutonomyLevel | null {
+  if (status === 'ACTIVE') return null;
+  const last = changes[0];
+  return last && last.toStatus === status && last.fromLevel !== 'L0' ? last.fromLevel : null;
+}
+
+/** Why there is no level to bring back, in plain words. */
+const noLevelToRestore = (name: string) => `${name} was at L0 before it was paused: there is no other level to bring back. Resume it at L0, then raise the level on its page if you want to.`;
 
 /**
  * Pause, resume, archive or bring back a channel. Any status may follow any other. Every change leaves the autonomy
@@ -119,6 +136,9 @@ export interface ChannelStatusSet {
  * The same status again changes and records nothing. Archiving is refused, with the reasons, while archiveBlockers
  * finds any; archiving a PAUSED channel cancels its queued jobs in this transaction; `foldedInto` (with ARCHIVED only) names the channel this one was folded into: an open, owner's channel
  * that is not this one. Bringing a channel back clears it (the change that archived it keeps it).
+ *
+ * `restoreLevel` (with ACTIVE only, KI-365): the owner's explicit choice to resume at the level the newest change
+ * recorded (levelBeforePause), in this transaction, instead of L0. A 409 when it recorded L0, or the channel is active.
  */
 export async function setChannelStatus(db: Db, ref: string, raw: SetChannelStatusInput, actor: string): Promise<ChannelStatusSet> {
   const input = SetChannelStatusInput.parse(raw);
@@ -138,7 +158,16 @@ export async function setChannelStatus(db: Db, ref: string, raw: SetChannelStatu
       if (target.status === 'ARCHIVED') throw new ConflictError(`${channel.name} cannot be folded into ${target.name}: it is archived`);
       foldedIntoId = target.id;
     }
-    if (channel.status === input.status) return { channel, changed: false, cancelledJobs: 0 };
+    if (channel.status === input.status) {
+      if (input.restoreLevel) throw new ConflictError(`${channel.name} is already active: its level is set on its page`);
+      return { channel, changed: false, cancelledJobs: 0, restoredLevel: null };
+    }
+    let restoredLevel: AutonomyLevel | null = null;
+    if (input.restoreLevel) {
+      const newest = await tx.channelStatusChange.findMany({ where: { channelId: channel.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: { toStatus: true, fromLevel: true } });
+      restoredLevel = levelBeforePause(channel.status, newest);
+      if (!restoredLevel) throw new ConflictError(noLevelToRestore(channel.name));
+    }
 
     let cancelledJobs = 0;
     if (input.status === 'ARCHIVED') {
@@ -148,11 +177,11 @@ export async function setChannelStatus(db: Db, ref: string, raw: SetChannelStatu
       const blockers = await archiveBlockers(tx, channel.id, channel.status);
       if (blockers.length) throw new ConflictError(`${channel.name} cannot be archived yet. ${blockers.join(' ')}`);
     }
-    const updated = await tx.channel.update({ where: { id: channel.id }, data: { status: input.status, autonomyLevel: 'L0', foldedIntoId } });
+    const updated = await tx.channel.update({ where: { id: channel.id }, data: { status: input.status, autonomyLevel: restoredLevel ?? 'L0', foldedIntoId } });
     await tx.channelStatusChange.create({
       data: { channelId: channel.id, fromStatus: channel.status, toStatus: input.status, fromLevel: channel.autonomyLevel, actor, reason: input.reason ?? null, foldedIntoId },
     });
-    return { channel: updated, changed: true, cancelledJobs };
+    return { channel: updated, changed: true, cancelledJobs, restoredLevel };
   });
 }
 
@@ -234,5 +263,6 @@ export async function loadChannelView(db: Db, ref: string): Promise<ChannelView>
     // An internal channel is never archived, and an archived one has nothing left to refuse.
     archiveBlockers: ch.status === 'ARCHIVED' || ch.internal ? [] : await archiveBlockers(db, ch.id, ch.status),
     archiveCancels: ch.internal ? 0 : await archiveCancels(db, ch.id, ch.status),
+    levelBeforePause: ch.internal ? null : levelBeforePause(ch.status, ch.statusChanges),
   };
 }

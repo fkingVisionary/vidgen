@@ -48,6 +48,9 @@ const RETRY_WAIT_MS = 15 * 60_000;
 const MAX_ATTEMPTS = 4;
 /** A publication that is in flight or done: one per render (a film) or per cut (an episode). */
 const OPEN_PUBLICATION = ['SCHEDULED', 'UPLOADING', 'WAITING', 'PUBLISHED'];
+
+/** An episode's publication on a server with no publishing client (KI-371): FAILED with these words, for a person to set it up. */
+export const PUBLISHING_NOT_SET_UP = 'Publishing is not set up on this server';
 /**
  * An episode's upload that has given no sign of life for this long was interrupted (the server stopped or restarted
  * while it ran): its publication is failed for the owner, who approves again; nothing is sent again by itself.
@@ -842,7 +845,9 @@ export class Publisher {
     /** The video the platform returned in this run, until its id is on the publication. */
     let unsaved: string | null = null;
     try {
-      const yt = this.yt();
+      // No publishing client on this server (KI-371): a failure for a person to fix, never a wait for the platform.
+      if (!this.deps.youtube) throw new PublishError('REJECTED', PUBLISHING_NOT_SET_UP);
+      const yt = this.deps.youtube;
       let approved = episode.approved;
       // The account as it is now, before the download: a master is not downloaded for a channel that cannot publish it.
       let token = await this.accountToken(p, approved, yt);

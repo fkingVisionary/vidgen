@@ -1,5 +1,6 @@
 import { EpisodePitchInput, type EpisodeCountOption, type EpisodeNeedView, type EpisodePageView, type EpisodePickView, type EpisodeStoryLineView, type EpisodeTopicIdeasView, type LaneStepState, type MinuteRange } from '@docengine/core';
 import { withLocal } from './format.ts';
+import type { ConfirmWords } from './lifecycle-plan.ts';
 
 /**
  * The New video sheet's plain words and rules (V3), kept pure: the owner's request as typed into step one (a topic,
@@ -299,10 +300,58 @@ export const withStories = (d: PitchDraft, stories: number): PitchDraft => ({ ..
 
 // ── The bottom bar ───────────────────────────────────────────────────────────
 
-/** "3 stories · about 15–21 min" and "costs at most $66 (about A$95)": the bar says them as one line, joined by " · ". */
-export function barWords(o: { stories: number | null; window: MinuteRange | null; capUsd: number | null }): { what: string; cost: string | null } {
+/**
+ * "3 stories · about 15–21 min" and "costs at most $66 (about A$95)": the bar says them as one line, joined by " · ".
+ * With the app's own estimate of what it will cost (an episode's, from its steps' estimates), the bar says that first,
+ * in whole dollars and called an estimate: "expected about $50 (about A$72), an estimate · costs at most $66 (…)".
+ */
+export function barWords(o: { stories: number | null; window: MinuteRange | null; capUsd: number | null; expectedUsd?: number | null }): { what: string; cost: string | null } {
   const what = [o.stories === null ? '1 film' : `${o.stories} ${o.stories === 1 ? 'story' : 'stories'}`, o.window ? minutesWords(o.window) : null].filter(Boolean).join(' · ');
-  return { what, cost: o.capUsd === null ? null : `costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}` };
+  const cap = o.capUsd === null ? null : `costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}`;
+  const expected = o.expectedUsd != null && o.expectedUsd > 0 ? expectedWords(o.expectedUsd) : null;
+  return { what, cost: [expected, cap].filter(Boolean).join(' · ') || null };
+}
+
+/**
+ * While an episode runs: "$54 committed · expected about $50 in all (about A$73), an estimate": what its budget has set
+ * aside (spent, and what its open parts may still spend) and what the app expects the whole episode to cost. Null when
+ * it has neither (an episode that is over, or one whose budget could not be read).
+ */
+export function runMoneyWords(c: { committedUsd: number | null; expectedTotalUsd: number | null }): string | null {
+  const committed = c.committedUsd === null ? null : `${dollars(c.committedUsd)} committed`;
+  const expected = c.expectedTotalUsd === null || c.expectedTotalUsd <= 0 ? null : expectedWords(c.expectedTotalUsd, ' in all');
+  return [committed, expected].filter(Boolean).join(' · ') || null;
+}
+
+/** "expected about $50 (about A$72), an estimate": what the app expects to spend, in whole dollars. */
+export function expectedWords(usd: number, tail = ''): string {
+  const whole = Math.max(1, Math.round(usd));
+  return `expected about ${dollars(whole)}${tail}${withLocal('', whole)}, an estimate`;
+}
+
+// ── Stopping an episode (KI-367) ─────────────────────────────────────────────
+
+/**
+ * The "Stop this episode" sheet: what stops (everything waiting to start), what does not (work already running finishes
+ * or fails, never cut off), what it has spent (that money is spent), and that it cannot be undone.
+ */
+export function stopWords(e: { storiesTarget: number; spentUsd: number }): ConfirmWords {
+  const spent = withLocal(dollars(Math.round(e.spentUsd * 100) / 100), e.spentUsd);
+  return {
+    button: 'Stop this episode',
+    title: 'Stop this episode?',
+    will: [
+      `Everything waiting to start stops: the work queued for its ${e.storiesTarget} ${e.storiesTarget === 1 ? 'story' : 'stories'} and its frame is cancelled, and nothing new is started.`,
+      'Work already running is left to finish or fail on its own: it is never cut off, and what it costs counts.',
+      `It has spent ${spent} so far. That money is spent: stopping does not give it back.`,
+      'Its stories are put away. A story already in your catalogue stays there.',
+      'This cannot be undone. To make it after all, start a new video.',
+    ],
+    willNot: ['Nothing is published.', 'Your channel and its other videos are not touched.'],
+    confirm: 'Stop this episode',
+    doing: 'Stopping…',
+    why: 'optional',
+  };
 }
 
 /** The count's option (its window and cap), or null. */

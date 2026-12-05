@@ -23,6 +23,16 @@ describe('storyLaneOf: a story through its seven steps', () => {
     expect(lane.steps.map((s) => s.label)).toEqual(['Research', 'Research check', 'Story', 'Script', 'Narration', 'Storyboard', 'Animation']);
   });
 
+  it('an episode stopped by the owner (KI-367): what is left of a story stopped with it, a job still running says it, a story done stays done', () => {
+    const stopped = storyLaneOf(story({ episodeStatus: 'CANCELLED', status: 'RESEARCH_REVIEW', escalation: { kind: 'job-failed' } }));
+    expect(stopped).toMatchObject({ at: 'COMMISSION', state: 'TODO', doing: 'Stopped with the episode', done: 1 });
+    expect(stopped.steps.map((s) => s.state)).toEqual(['DONE', 'TODO', 'TODO', 'TODO', 'TODO', 'TODO', 'TODO']);
+    expect(storyLaneOf(story({ episodeStatus: 'CANCELLED', running: ['RESEARCH'] }))).toMatchObject({ state: 'WORKING', doing: 'Researching' });
+    expect(storyLaneOf(story({ episodeStatus: 'CANCELLED', status: 'STORYBOARD_APPROVED', segment: { status: 'RENDERED' } }))).toMatchObject({ state: 'DONE', doing: W.done });
+    expect(frameLaneOf({ episodeStatus: 'CANCELLED', status: 'IDEA', parts: [] })).toMatchObject({ state: 'TODO', doing: 'Stopped with the episode', done: 0 });
+    expect(frameLaneOf({ episodeStatus: 'CANCELLED', status: 'IDEA', running: ['EPISODE_FRAME_RENDER'], parts: [] })).toMatchObject({ state: 'WORKING' });
+  });
+
   it('researching with nothing moving waits its turn; with its job queued it waits to start', () => {
     expect(storyLaneOf(story())).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
     expect(storyLaneOf(story({ queued: ['RESEARCH'] }))).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
@@ -119,6 +129,11 @@ describe('frameLaneOf: the presenter’s parts', () => {
     const making = frameLaneOf({ ...f, status: 'VOICE_COMPLETE', running: ['EPISODE_FRAME_RENDER'], parts: [{ role: 'COLD_OPEN', status: 'RENDERED' }, ...parts.slice(1)] });
     expect(making).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts (1 of 4 done)" });
     expect(making.parts).toEqual(['DONE', 'WORKING', 'WORKING', 'WORKING']);
+    // The frame project's own status stays IDEA from the pitch: a frame job running still says what is being done.
+    expect(frameLaneOf({ ...f, status: 'IDEA', running: ['EPISODE_FRAME_RENDER'] })).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts (0 of 4 done)", done: 3 });
+    expect(frameLaneOf({ ...f, status: 'IDEA', running: ['VOICE'] })).toMatchObject({ state: 'WORKING', doing: W.frame.recording, done: 2 });
+    const rendering = frameLaneOf({ ...f, status: 'IDEA', running: ['EPISODE_FRAME_RENDER'] });
+    expect(episodeNowOf({ status: 'PRODUCING', storiesTarget: 3, held: false, journey: { tone: 'NOW', text: 'Getting the next step ready', more: null }, ownRunning: false, lanes: [], frame: rendering, needs: [], waiting: null }).sentence).toBe("Working: making the presenter's parts (0 of 4 done)");
     const made = frameLaneOf({ ...f, episodeStatus: 'ASSEMBLING', status: 'VOICE_COMPLETE', parts: parts.map((p) => ({ ...p, status: 'RENDERED' as const })) });
     expect(made).toMatchObject({ state: 'DONE', done: 4, doing: W.frame.madeAll });
   });
@@ -188,6 +203,18 @@ describe('episodeNowOf: the now line', () => {
     expect(episodeNowOf(now({ waiting: '2 of 3 stories have their pictures (The X not yet)' }))).toMatchObject({ tone: 'WAITING', sentence: 'Waiting: 2 of 3 stories have their pictures (The X not yet)' });
     expect(episodeNowOf(now())).toMatchObject({ tone: 'WAITING', sentence: 'Waiting: the next step is not running yet' });
     expect(episodeNowOf(now({ journey: { tone: 'NOW', text: 'Getting the next step ready', more: null } }))).toMatchObject({ tone: 'NOW', sentence: 'Working: getting the next step ready' });
+  });
+
+  it('a paused or archived channel leads the sentence while the episode is open; what runs goes on under it (KI-366)', () => {
+    const lanes = [{ n: 1, at: 'RENDER' as const, state: 'WORKING' as const }];
+    const paused = { name: 'Say What?', status: 'PAUSED' as const };
+    expect(episodeNowOf(now({ lanes, channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Work already running finishes: animating story 1 of 3.' });
+    expect(episodeNowOf(now({ channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Waiting: the next step is not running yet' });
+    expect(episodeNowOf(now({ held: true, channel: { name: 'Say What?', status: 'ARCHIVED' } }))).toMatchObject({ sentence: 'Say What? is archived: this episode goes on when you bring it back.', more: W.now.held });
+    // Active, or the episode over: as before.
+    expect(episodeNowOf(now({ lanes, channel: { name: 'Say What?', status: 'ACTIVE' } })).sentence).toBe('Working: animating story 1 of 3');
+    expect(episodeNowOf(now({ status: 'CANCELLED', channel: paused })).sentence).toBe('Stopped: the episode was cancelled');
+    expect(episodeNowOf(now({ status: 'PUBLISHED', channel: paused })).sentence).toBe(W.now.published);
   });
 });
 

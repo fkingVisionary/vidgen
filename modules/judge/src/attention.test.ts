@@ -307,7 +307,7 @@ describe("an episode's cards (V3)", () => {
     ];
     const { cards, attention } = deriveAttention({ serverNow: CTX.now, films: [], ideas: [], connections: [], episodes, home: HOME });
     expect(cards.map((c) => c.kind)).toEqual(['EPISODE_HOLD', 'GATE_1_EPISODE']);
-    expect(cards[0]!.sentence).toBe('The next step of this episode keeps stopping with the same error, so it is not tried again on its own.');
+    expect(cards[0]!.sentence).toBe('Writing the stories keeps stopping with the same error, so it is not tried again on its own.');
     expect(attention).toEqual({ count: 2, productions: 0, running: 0, serverNow: CTX.now });
   });
   it('a finished episode at Gate 2 (V5): one card, ready to watch, opening its page; the badge counts it; a hold with choices comes first', () => {
