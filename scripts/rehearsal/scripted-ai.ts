@@ -234,7 +234,7 @@ export class ScriptedAI extends FakeStudioAI {
     }
     if (task === 'animation.cast-qa') return { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], issues: [] };
     if (task === 'animation.cast-review') return { consistent: true, distinguishable: true, periodAppropriate: true, flagged: [], notes: [] };
-    if (task === 'animation.set-surfaces') return { floorY: 0.92, surfaces: [{ label: 'a market stall table', x: 0.7, y: 0.66, width: 0.2 }] };
+    if (task === 'animation.set-surfaces') return { floorY: 0.92, surfaces: [{ label: 'a market stall table', y: 0.66, x0: 0.6, x1: 0.8 }] };
     if (task === 'animation.look-judge') return { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) };
     if (task !== 'animation.choreograph') throw new Error(`ScriptedAI: no scripted answer for ${task}`);
     const n = this.cast;

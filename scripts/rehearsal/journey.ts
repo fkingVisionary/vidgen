@@ -98,8 +98,20 @@ async function watch(id: string, until: (e: any) => boolean, o: { stallMs?: numb
   let lastCards = '';
   let lastHold = '';
   let changed = Date.now();
+  let away = 0;
   for (;;) {
-    const r = await call('GET', `/api/episodes/${id}`);
+    // A server restart (rehearsed): the page cannot be reached for a while, as the phone finds it; the watch goes on.
+    const r = await call('GET', `/api/episodes/${id}`).catch((err: unknown) => ({ status: 0, json: { error: String(err) } }));
+    if (r.status === 0) {
+      if (!away) log('unreachable', { error: r.json.error });
+      away ||= Date.now();
+      await sleep(2000);
+      continue;
+    }
+    if (away) {
+      log('reachable-again', { afterMs: Date.now() - away });
+      away = 0;
+    }
     if (r.status !== 200) {
       log('episode-read-failed', { status: r.status, body: r.json });
       await sleep(5000);
@@ -112,7 +124,7 @@ async function watch(id: string, until: (e: any) => boolean, o: { stallMs?: numb
       last = key;
       changed = Date.now();
     }
-    const cards = await inboxCards();
+    const cards = await inboxCards().catch(() => JSON.parse(lastCards || '[]') as string[]);
     if (JSON.stringify(cards) !== lastCards) {
       log('needs-you', { cards });
       lastCards = JSON.stringify(cards);
