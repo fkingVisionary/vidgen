@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { storyboardGate } from './gate.ts';
+import { versionFacts } from './inputs.ts';
 import { VisualProfileError, ensurePresets, ensureVisualPreset, resolveVisualProduction } from './profiles.ts';
 import { StoryboardService } from './service.ts';
 import { createStoryboardStage } from './stage.ts';
@@ -255,6 +256,16 @@ describe("a channel's look in the storyboard (real database)", () => {
     const shots = await db.shot.findMany({ where: { storyboardId: row.id } });
     expect(shots.length).toBeGreaterThan(0);
     expect(shots.filter((x) => x.productionMethod === 'ARCHIVAL_SOURCING' || x.treatment === 'ARCHIVAL_IMAGE' || x.treatment === 'NEWS_FOOTAGE')).toEqual([]);
+
+    // The facts a version is checked against carry the channel's people rule (KI-351): none for this profile, which
+    // has no staging; set once its pinned guide version asks for people in every shot.
+    const factsNow = () => versionFacts(db, row, { catalog: acmeCatalog(), profile: content.inputs.profile });
+    expect(await factsNow()).not.toHaveProperty('people');
+    const pinned = await db.project.findUniqueOrThrow({ where: { id: projectId } });
+    const guide = await db.channelStyleGuide.findUniqueOrThrow({ where: { id: pinned.channelGuideId! } });
+    const withStaging = NewChannelProfile.parse({ ...(guide.profile as object), visual: { ...(guide.profile as { visual: object }).visual, staging: { peopleInEveryShot: true, textPops: false, propsGrounded: true } } });
+    await db.channelStyleGuide.update({ where: { id: guide.id }, data: { profile: json(withStaging) } });
+    expect((await factsNow()).people).toBe(true);
   });
 
   it("keeps no archival material the model asks for shot by shot, and draws a real person's portrait as a period-generic figure", async () => {

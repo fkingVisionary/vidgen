@@ -16,6 +16,7 @@ import {
   type VisualProfileSnapshot,
   type VoiceGenerationStatus,
 } from '@docengine/core';
+import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Tx } from '@docengine/database';
 import { SCRIPT_INCLUDE, buildScope, toDraft, type ScriptDraft, type ScriptScope } from '@docengine/script';
 import { EvidenceBase } from '@docengine/story/shared';
@@ -183,7 +184,7 @@ export async function resolveInputs(db: Db, a: ResolveArgs): Promise<ResolvedInp
   });
   const scopeKind: StoryboardScope = a.phase && spine.outOfScope.length === 0 && narration.assembly.complete ? 'FULL' : 'PARTIAL';
   return {
-    facts: { projectId: a.projectId, script: draft, scope, spine, profile, catalog: a.catalog, scopeKind, narrationApproval: approval },
+    facts: { projectId: a.projectId, script: draft, scope, spine, profile, catalog: a.catalog, scopeKind, narrationApproval: approval, ...(await peopleRule(db, a.projectId)) },
     pins: {
       scriptId: script.id,
       storyId: architecture.id,
@@ -240,7 +241,21 @@ export async function versionFacts(
     throw err instanceof SpineIntegrityError ? new InputError(`Assembly v${narration.assembly.version} of voice run ${narration.run.number} does not fit script v${row.version}: ${err.message}`) : err;
   }
   const approval = narrationApprovalOf({ assemblyId: narration.assembly.id, assemblyStatus: narration.assembly.status, gateAssemblyId: await gateAssemblyId(db, v.projectId), takeStatuses: narration.takes.map((t) => t.status) });
-  return { projectId: v.projectId, script: draft, scope, spine, profile: o.profile, catalog: o.catalog, scopeKind: v.scope, narrationApproval: approval };
+  return { projectId: v.projectId, script: draft, scope, spine, profile: o.profile, catalog: o.catalog, scopeKind: v.scope, narrationApproval: approval, ...(await peopleRule(db, v.projectId)) };
+}
+
+/**
+ * StoryboardFacts.people for a project whose channel asks for people in every shot (its profile's
+ * visual.staging.peopleInEveryShot, SW-031, as the storyboard's prompts read it); nothing for every other project,
+ * so its facts are as they were. A channel whose configuration cannot be read is checked without the rule.
+ */
+async function peopleRule(db: Db, projectId: string): Promise<{ people: true } | Record<string, never>> {
+  try {
+    const config = await resolveChannelConfig(db, projectId);
+    return config.profile.visual.staging?.peopleInEveryShot === true ? { people: true } : {};
+  } catch {
+    return {};
+  }
 }
 
 /** content.inputs.narration for a narration now: its run, assembly, takes and their approval. */

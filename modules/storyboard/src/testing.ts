@@ -138,6 +138,8 @@ export interface FactsOptions extends SyntheticSpineOptions {
   approval?: NarrationApproval;
   /** The narration as given (default: synthesised from the script). */
   narration?: NarrationSpine;
+  /** The channel's people rule (StoryboardFacts.people; default: off, not set). */
+  people?: boolean;
 }
 
 /** Everything a storyboard of this script is planned against. */
@@ -153,6 +155,7 @@ export function syntheticFacts(scope: ScriptScope, script: ScriptDraft, o: Facts
     catalog: o.catalog ?? acmeCatalog(),
     scopeKind: o.scopeKind ?? (o.blocks ? 'PARTIAL' : 'FULL'),
     narrationApproval: o.approval ?? 'TAKES_APPROVED',
+    ...(o.people ? { people: true } : {}),
   };
 }
 
