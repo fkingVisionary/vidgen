@@ -182,6 +182,9 @@ export const CAST_DEFECTS_RULE =
 export const NARRATOR_LOOK_LINE =
   "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.";
 
+/** And of a narrator drawn larger and past the frame's edges (the profile's narrator.bleed, SW-031). */
+export const NARRATOR_LOOK_BLEED = "He is drawn larger and cut off by the frame's bottom and left edges on purpose, leaning in from the corner: never a cropping fault.";
+
 /**
  * The look judge's system prompt: the channel's look and visual policy (the
  * guide version's profile) are what the frames are judged against, so a
@@ -215,7 +218,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
     : `${guide.pacing.onScreenText === 'words' || staging ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
   // The channel's narrator on screen (its profile's visual.narrator): intended, and a scene he is in the way of is one code
   // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
-  const narrator = guide.profile.visual.narrator ? `- ${NARRATOR_LOOK_LINE}\n` : '';
+  const narrator = guide.profile.visual.narrator ? `- ${NARRATOR_LOOK_LINE}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';
   const defects = staging ? stagingDefects(staging) : '';
   const mode = onScreenTextOf(guide);
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.

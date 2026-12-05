@@ -5,17 +5,22 @@ import {
   decodeMouthLevels,
   encodeMouthLevels,
   MOUTH_LEVEL,
+  NARRATOR_FRAMING,
   narratorZone,
   PRESENTER_EXPRESSIONS,
   PRESENTER_HEAD_EXPRESSIONS,
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
+  PRESENTER_POSES,
   presenterMascotFilesIn,
   type RenderNarrator,
 } from '@docengine/core';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { buildMascotRig, findById, FIGURE_BOX, type MascotSources, PRESENTER_MOTION, presenterTimeline, rigMotion } from './mascot-rig.ts';
+import { ARM_POLICIES, buildMascotRig, findById, FIGURE_BOX, HALO, type MascotSources, PRESENTER_MOTION, presenterTimeline, RIG_MOVING_IDS, rigMotion, type RigMotion, rigTransforms } from './mascot-rig.ts';
 import {
+  ART_REACH,
+  artReach,
   blinkAt,
   blinkStarts,
   bodyLimits,
@@ -23,8 +28,11 @@ import {
   bodyStyle,
   eyesPivot,
   eyesTransform,
+  HEAD_REACH,
+  headReach,
   LIVING_MOTION,
   livingTimeline,
+  movedBox,
   movedReach,
   narratorBody,
   settleShape,
@@ -78,11 +86,11 @@ const narrator = (o: Partial<RenderNarrator> = {}): RenderNarrator => ({
 });
 
 const living = (n = narrator(), width = 1920, height = 1080) => {
-  const box = narratorBox(n.height, width, height);
+  const box = narratorBox(n, width, height);
   const windows = narratorWindowFrames(n.windows, FPS);
   const tl = narratorTimeline(n, windows, FRAMES, FPS);
   const life = livingTimeline(n.motion!, FRAMES, FPS);
-  const limits = bodyLimits(box, n.height, width, height);
+  const limits = bodyLimits(box, n, width, height);
   return { box, tl, life, limits, body: (f: number) => narratorBody(life, tl, f, limits) };
 };
 
@@ -236,6 +244,155 @@ describe('his corner', () => {
         }
       }
     });
+  });
+});
+
+describe('bigger and a bit off the screen (SW-031)', () => {
+  /** Say What?'s (modules/channel's SAY_WHAT_NARRATOR_FRAMING). */
+  const FRAMED = { scale: 1.4, bleed: { left: 0.1, below: 0.18 } } as const;
+  const rot = ([x, y]: readonly [number, number], [px, py]: readonly [number, number], deg: number) => {
+    const a = (deg * Math.PI) / 180;
+    return [px + (x - px) * Math.cos(a) - (y - py) * Math.sin(a), py + (x - px) * Math.sin(a) + (y - py) * Math.cos(a)] as const;
+  };
+
+  it("HEAD_REACH holds his face (the screen and its outline) and his antennae's tips under the rig's largest nod, its antenna sway and the breath's rise", () => {
+    const master = read('mascot_front.svg');
+    const screen = /<path id="screen-shape" d="([^"]+)"/.exec(master)![1]!.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    const outline = +/<use id="screen-outline"[^>]*stroke-width="(\d+)"/.exec(master)![1]! / 2;
+    const xs = screen.filter((_, i) => i % 2 === 0);
+    const ys = screen.filter((_, i) => i % 2 === 1);
+    const face = [
+      [Math.min(...xs) - outline, Math.min(...ys) - outline],
+      [Math.max(...xs) + outline, Math.min(...ys) - outline],
+      [Math.max(...xs) + outline, Math.max(...ys) + outline],
+      [Math.min(...xs) - outline, Math.max(...ys) + outline],
+    ] as const;
+    const maxHead = LIVING_MOTION.rig.nodDeg + LIVING_MOTION.settleNodDeg;
+    // The breath lifts the head by at most (hips − neck) × breathScale.
+    const rise = (rig.pivots.hips[1] - rig.pivots.neck[1]) * LIVING_MOTION.rig.breathScale;
+    const inside = (x: number, y: number, r: number) => {
+      expect(x - r).toBeGreaterThanOrEqual(HEAD_REACH.x0);
+      expect(x + r).toBeLessThanOrEqual(HEAD_REACH.x1);
+      expect(y - r - rise).toBeGreaterThanOrEqual(HEAD_REACH.y0);
+      expect(y + r).toBeLessThanOrEqual(HEAD_REACH.y1);
+    };
+    for (const h of [-maxHead, 0, maxHead]) {
+      for (const c of face) inside(...rot(c, rig.pivots.neck, h), 0);
+      ['antenna-right-tip-outline', 'antenna-left-tip-outline'].forEach((id, i) => {
+        const tip = findById(rig.poses.front, id)!;
+        const base = i === 0 ? rig.pivots.antennaRight : rig.pivots.antennaLeft;
+        for (const a of [-LIVING_MOTION.rig.antennaDeg, 0, LIVING_MOTION.rig.antennaDeg]) inside(...rot(rot([+tip.attrs.cx!, +tip.attrs.cy!], base, a), rig.pivots.neck, h), +tip.attrs.r! + +tip.attrs['stroke-width']! / 2);
+      });
+    }
+  });
+
+  it("ART_REACH holds all of his art, the master and every pose, under the living rig's largest nod, antenna and arm sway, gesture and breath; his larger corner reserves it with the halo", { timeout: 60_000 }, async () => {
+    const P = 200;
+    const head = LIVING_MOTION.rig.nodDeg + LIVING_MOTION.settleNodDeg;
+    const seen = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const pose of PRESENTER_POSES) {
+      const src = read(pose === 'front' ? 'mascot_front.svg' : `poses/pose_${pose}.svg`);
+      const inner = src.slice(src.indexOf('>', src.indexOf('<svg')) + 1, src.lastIndexOf('</svg>'));
+      // Every extreme at once, drawn over one another on a canvas padded by P (the rig draws him with overflow visible).
+      const copies: string[] = [];
+      const { periodSec } = ARM_POLICIES[pose];
+      for (const h of [-head, head])
+        for (const a of [-LIVING_MOTION.rig.antennaDeg, LIVING_MOTION.rig.antennaDeg])
+          for (const nodLift of [0, 1])
+            for (const t of [periodSec / 4, (3 * periodSec) / 4]) {
+              const motion: RigMotion = { head: h, antennaRight: a, antennaLeft: a, breath: 1 + LIVING_MOTION.rig.breathScale, nodLift };
+              const tr = rigTransforms(rig.pivots, pose, motion, t);
+              copies.push(RIG_MOVING_IDS.reduce((s, id) => s.replace(`<g id="${id}"`, `<g id="${id}" transform="${tr[id]}"`), inner));
+            }
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="${-P} ${-P} ${1000 + 2 * P} ${1400 + 2 * P}" width="${1000 + 2 * P}" height="${1400 + 2 * P}">${copies.join('')}</svg>`;
+      const { data, info } = await sharp(Buffer.from(svg), { density: 72 }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      for (let y = 0; y < info.height; y++) {
+        for (let x = 0; x < info.width; x++) {
+          if (data[(y * info.width + x) * 4 + 3]! <= 8) continue;
+          seen.x0 = Math.min(seen.x0, x - P);
+          seen.y0 = Math.min(seen.y0, y - P);
+          seen.x1 = Math.max(seen.x1, x + 1 - P);
+          seen.y1 = Math.max(seen.y1, y + 1 - P);
+        }
+      }
+    }
+    // Inside it, and close to it (wider than FIGURE_BOX, which sizes and places him).
+    expect(seen.x0).toBeGreaterThanOrEqual(ART_REACH.x0);
+    expect(seen.y0).toBeGreaterThanOrEqual(ART_REACH.y0);
+    expect(seen.x1).toBeLessThanOrEqual(ART_REACH.x1);
+    expect(seen.y1).toBeLessThanOrEqual(ART_REACH.y1);
+    for (const k of ['x0', 'y0', 'x1', 'y1'] as const) expect(Math.abs(seen[k] - ART_REACH[k]), k).toBeLessThanOrEqual(6);
+    expect(seen.x1).toBeGreaterThan(FIGURE_BOX.x1 + 100);
+    // Core's reach (shares of FIGURE_BOX's width and height) holds it with the halo, with under 3 units to spare.
+    const halo = 2 * HALO.widthUnits;
+    const right = FIGURE_BOX.x1 + NARRATOR_FRAMING.reach.right * (FIGURE_BOX.x1 - FIGURE_BOX.x0);
+    const top = FIGURE_BOX.y0 - NARRATOR_FRAMING.reach.top * (FIGURE_BOX.y1 - FIGURE_BOX.y0);
+    expect(right).toBeGreaterThanOrEqual(ART_REACH.x1 + halo);
+    expect(right - (ART_REACH.x1 + halo)).toBeLessThan(3);
+    expect(top).toBeLessThanOrEqual(ART_REACH.y0 - halo);
+    expect(ART_REACH.y0 - halo - top).toBeLessThan(3);
+  });
+
+  it('crops him where the owner asked: his lower legs and feet below the frame, a little of his left side; his head about 248 px', () => {
+    const box = narratorBox({ height: 0.42, ...FRAMED }, 1920, 1080);
+    // The frame's edges in master units: the bottom between the hoodie's hem (1057) and the shoes (1170), across his trousers.
+    const bottom = (1080 - box.top) / box.unit;
+    expect(bottom).toBeGreaterThan(1100);
+    expect(bottom).toBeLessThan(1170);
+    // The left edge inside the casing's side panel (its outline from 169), well short of the screen (281) and the antennae.
+    const left = -box.left / box.unit;
+    expect(left).toBeGreaterThan(169);
+    expect(left).toBeLessThan(HEAD_REACH.x0);
+    // The casing (500 units with its outline) at 1080p: about 248 px, from about 177.
+    expect(500 * box.unit).toBeGreaterThan(240);
+    expect(500 * box.unit).toBeLessThan(250);
+    expect(500 * narratorBox(0.42, 1920, 1080).unit).toBeCloseTo(177, 0);
+  });
+
+  const sizes = [
+    [1920, 1080],
+    [1280, 720],
+    [1080, 1920],
+    [1080, 1080],
+  ] as const;
+  for (const [w, h] of sizes) {
+    it(`keeps his face and antennae on screen, and his whole reach inside his larger corner, at every frame (${w}×${h})`, () => {
+      const n = narrator(FRAMED);
+      const { box, body, limits } = living(n, w, h);
+      const r = narratorZone(n, w / h).reserved;
+      const corner = { x1: r.x1 * w, y0: r.y0 * h };
+      let lean = 0;
+      let rise = 0;
+      for (let f = 0; f < FRAMES; f++) {
+        const b = body(f);
+        lean = Math.max(lean, Math.abs(b.deg));
+        rise = Math.max(rise, -b.y);
+        for (const p of movedBox(box, b, artReach(box, true))) {
+          expect(p.x, `frame ${f}`).toBeLessThanOrEqual(corner.x1 + 1e-6);
+          expect(p.y, `frame ${f}`).toBeGreaterThanOrEqual(corner.y0 - 1e-6);
+        }
+        for (const p of movedBox(box, b, headReach(box))) {
+          expect(p.x, `frame ${f}`).toBeGreaterThanOrEqual(0);
+          expect(p.x, `frame ${f}`).toBeLessThanOrEqual(w);
+          expect(p.y, `frame ${f}`).toBeGreaterThanOrEqual(0);
+          expect(p.y, `frame ${f}`).toBeLessThanOrEqual(h);
+        }
+      }
+      // His art runs past the frame's left and bottom edges, and he still moves.
+      expect(movedReach(box, body(0), false).some((p) => p.x < 0)).toBe(true);
+      expect(movedReach(box, body(0), false).some((p) => p.y > h)).toBe(true);
+      expect(limits.left).toBeGreaterThan(0.5);
+      expect(lean).toBeGreaterThan(0.5);
+      expect(rise).toBeGreaterThan(1);
+    });
+  }
+
+  it('the gate: without the settings his box and bounds are the ones he always had', () => {
+    for (const [w, h] of sizes) {
+      expect(narratorBox({ height: 0.42 }, w, h)).toEqual(narratorBox(0.42, w, h));
+      const box = narratorBox(0.42, w, h);
+      expect(bodyLimits(box, narrator(), w, h)).toEqual(bodyLimits(box, 0.42, w, h));
+    }
   });
 });
 

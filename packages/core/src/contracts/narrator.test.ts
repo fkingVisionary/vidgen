@@ -1,6 +1,7 @@
 // narrator.ts first: it loads on its own (it imports render-parts.ts, never render-spec.ts).
 import {
   NARRATOR_AWAY_REASONS,
+  NARRATOR_FRAMING,
   NARRATOR_LAYOUT,
   NARRATOR_LIMITS,
   NARRATOR_MOUTH,
@@ -15,6 +16,7 @@ import {
   narratorTally,
   narratorTimeIssues,
   narratorWindowIssues,
+  narratorBleeds,
   narratorZone,
   RenderNarrator,
 } from './narrator.ts';
@@ -76,6 +78,87 @@ describe('the corner (narratorZone)', () => {
     for (const [h, a] of [[0, 16 / 9], [-0.4, 16 / 9], [1, 16 / 9], [Number.NaN, 16 / 9], [0.42, 0], [0.42, Number.POSITIVE_INFINITY]] as const) {
       expect(() => narratorZone(h, a), `${h} ${a}`).toThrow(RangeError);
     }
+  });
+});
+
+describe('bigger and a bit off the screen (SW-031: the scale and the bleed)', () => {
+  const SAY_WHAT = { height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
+
+  it("Say What?'s: the figure 1.4 × 0.42 of the frame, a tenth of its width past the left edge, 0.18 of its height below; the corner, with his art's reach, x 0–0.242, y 0.450–1", () => {
+    const { figure, reserved } = narratorZone(SAY_WHAT);
+    const tall = 0.42 * 1.4;
+    const wide = (tall * 740) / 1280 / (16 / 9);
+    expect(figure.y1 - figure.y0).toBeCloseTo(tall, 12);
+    expect(figure.x1 - figure.x0).toBeCloseTo(wide, 12);
+    expect(figure.x0).toBeCloseTo(-0.1 * wide, 12);
+    expect(figure.y1).toBeCloseTo(1 + 0.18 * tall, 12);
+    expect(figure.x0).toBeCloseTo(-0.019, 3);
+    expect(figure.x1).toBeCloseTo(0.172, 3);
+    expect(figure.y0).toBeCloseTo(0.518, 3);
+    // The corner holds his art's whole reach (a held-out hand, the reading pose's question mark on a nod, the halo) and the margin.
+    const { reach } = NARRATOR_FRAMING;
+    expect(reserved.x0).toBe(0);
+    expect(reserved.y1).toBe(1);
+    expect(reserved.x1).toBeCloseTo(figure.x1 + reach.right * wide + NARRATOR_LAYOUT.margin, 12);
+    expect(reserved.y0).toBeCloseTo(figure.y0 - reach.top * tall - NARRATOR_LAYOUT.margin, 12);
+    expect(reserved.x1).toBeCloseTo(0.242, 3);
+    expect(reserved.y0).toBeCloseTo(0.45, 3);
+    // His head (the casing, 500 master units of the figure's 1280) is about 248 px at 1080p, from about 177.
+    expect((500 / 1280) * tall * 1080).toBeGreaterThan(240);
+    expect((500 / 1280) * tall * 1080).toBeLessThan(250);
+    expect((500 / 1280) * 0.42 * 1080).toBeCloseTo(177, 0);
+    // The corner grows: a 0.58 story figure stands clear with its centre at x ≥ 0.33 (from 0.27).
+    expect(Math.round((reserved.x1 + (0.58 * 0.55) / (16 / 9) / 2) * 100) / 100).toBe(0.33);
+    expect(narratorBleeds(SAY_WHAT)).toBe(true);
+  });
+
+  it('without a scale or a bleed the corner is the one he always had, to the bit; a scale alone keeps his place', () => {
+    for (const a of [16 / 9, 9 / 16, 1]) {
+      for (const h of [0.3, 0.42, 0.5]) {
+        expect(narratorZone({ height: h }, a)).toEqual(narratorZone(h, a));
+        expect(narratorZone({ height: h, scale: undefined, bleed: undefined }, a)).toEqual(narratorZone(h, a));
+      }
+    }
+    expect(narratorBleeds(0.42)).toBe(false);
+    expect(narratorBleeds({ height: 0.42, scale: 1.4 })).toBe(false);
+    expect(narratorBleeds(undefined)).toBe(false);
+    const big = narratorZone({ height: 0.42, scale: 1.2 });
+    expect(big.figure.x0).toBe(NARRATOR_LAYOUT.left);
+    expect(big.figure.y1).toBe(NARRATOR_LAYOUT.soles);
+    expect(big.figure.y1 - big.figure.y0).toBeCloseTo(0.504, 12);
+  });
+
+  it('in a narrow frame the scale gives way: the corner is never wider than a quarter of the frame or the corner without the settings', () => {
+    for (const a of [16 / 9, 4 / 3, 1, 9 / 16]) {
+      const z = narratorZone(SAY_WHAT, a);
+      const widest = Math.max(NARRATOR_FRAMING.maxCornerWidth, narratorZone(0.42, a).reserved.x1);
+      expect(z.reserved.x1, `${a}`).toBeLessThanOrEqual(widest + 1e-12);
+      expect(z.figure.x0).toBeCloseTo(-0.1 * (z.figure.x1 - z.figure.x0), 12);
+      expect((z.figure.x1 - z.figure.x0) * a / (z.figure.y1 - z.figure.y0)).toBeCloseTo(740 / 1280, 9);
+    }
+    // 16:9 keeps the full scale; 4:3 gives way to a quarter of the frame (about 1.09 times his height); portrait to the
+    // width he always had there, his reach included (about 0.9 times his height).
+    expect(narratorZone(SAY_WHAT, 16 / 9).figure.y1 - narratorZone(SAY_WHAT, 16 / 9).figure.y0).toBeCloseTo(0.588, 12);
+    expect(narratorZone(SAY_WHAT, 4 / 3).reserved.x1).toBeCloseTo(0.25, 12);
+    expect(narratorZone(SAY_WHAT, 4 / 3).figure.y1 - narratorZone(SAY_WHAT, 4 / 3).figure.y0).toBeCloseTo(0.456, 3);
+    expect(narratorZone(SAY_WHAT, 9 / 16).figure.y1 - narratorZone(SAY_WHAT, 9 / 16).figure.y0).toBeCloseTo(0.378, 3);
+    expect(narratorZone(SAY_WHAT, 9 / 16).reserved.x1).toBeCloseTo(narratorZone(0.42, 9 / 16).reserved.x1, 12);
+    expect(narratorZone({ height: 0.42, scale: 1.6 }, 9 / 16).reserved.x1).toBeCloseTo(narratorZone(0.42, 9 / 16).reserved.x1, 12);
+  });
+
+  it('the spec and its bounds: scale 1–1.6, at most 0.12 of his width past the left edge and 0.3 of his height below', () => {
+    expect(NARRATOR_FRAMING).toEqual({ scale: { min: 1, max: 1.6 }, bleedLeft: { min: 0, max: 0.12 }, bleedBelow: { min: 0, max: 0.3 }, maxCornerWidth: 0.25, reach: { right: 0.262, top: 0.081 } });
+    expect(issues(narrator({ scale: 1.4, bleed: { left: 0.1, below: 0.18 } }))).toEqual([]);
+    expect(RenderNarrator.parse(narrator({ scale: 1.4, bleed: { left: 0.1, below: 0.18 } }))).toMatchObject({ scale: 1.4, bleed: { left: 0.1, below: 0.18 } });
+    expect(RenderNarrator.parse(narrator())).not.toHaveProperty('scale');
+    expect(issues(narrator({ scale: 0.9 })).length).toBe(1);
+    expect(issues(narrator({ scale: 1.7 })).length).toBe(1);
+    expect(issues(narrator({ bleed: { left: 0.13, below: 0.1 } })).length).toBe(1);
+    expect(issues(narrator({ bleed: { left: 0.1, below: 0.31 } })).length).toBe(1);
+    expect(issues(narrator({ bleed: { left: 0.1 } })).length).toBe(1);
+    expect(issues(narrator({ bleed: { left: 0.1, below: 0.1, right: 0 } })).length).toBe(1);
+    // Every allowed setting has a corner, the figure no taller than the frame.
+    for (const h of [0.3, 0.5]) for (const scale of [1, 1.6]) for (const below of [0, 0.3]) for (const a of [16 / 9, 9 / 16]) expect(narratorZone({ height: h, scale, bleed: { left: 0.12, below } }, a).figure.y0).toBeGreaterThanOrEqual(0);
   });
 });
 

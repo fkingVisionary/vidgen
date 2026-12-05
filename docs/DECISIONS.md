@@ -791,6 +791,21 @@ technical lead's rules for each (SCENE-1).
   showed about 58 ms early; and the half state held 61 to 64% of the
   talking frames, in runs of 9 to 10 frames, up to a second, so the mouth
   read as one held shape. Numbers: `brand/say-what/mascot/mouths/README.md`.
+- He is bigger and a bit off the screen (the owner, same message: "also I
+  feel like he could be bigger and a bit off the screen"). For Say What?
+  this changes SW-027's size: the figure is 1.4 times SW-027's 0.42 of the
+  frame height (his head about 248 px tall at 1080p, from 177), and the
+  frame's edges cut him on purpose: the bottom 18% of his figure (lower legs
+  and shoes) is below the frame and the left 10% (the side of his casing)
+  past its left edge, so he leans in from the corner. His face, eyes, mouth
+  and antennae stay whole on screen at every frame, his motion included.
+  His reserved corner holds his figure and everything his art reaches (a
+  held-out hand, the reading pose's question mark on a nod, the halo) plus
+  the margin: it grows from x 0 to 0.177, y 0.525 to 1 of a 16:9 frame to
+  x 0 to 0.242, y 0.450 to 1 (0.133 of the frame, from 0.084), so story
+  figures are kept clear of him at x ≥ 0.33 (from 0.27) and the captions
+  start right of x 0.242, where they can be at most 0.516 of the width wide
+  (from 0.647). A channel without these settings is drawn as before.
 - Code checks each render before it is rendered (`people`, `no-pops`,
   `props-grounded`): a shot that breaks a rule is re-staged once with the
   reason; one that still breaks it fails the render's checks. The look judge
@@ -814,8 +829,24 @@ technical lead's rules for each (SCENE-1).
   one frame of lead) and moves its timings by the MP3's priming; a
   storyboard's render, whose narration does not carry the voice's
   character times yet, gets the lively rule on the words only.
+- What the task left open on his size, decided by the builder: the bleed is
+  0.1 of his figure's width to the left and 0.18 of its height below (in
+  his presenting pose the cut lands at his shins and on the casing's side
+  panel; the screen is never cut); on a 'slide' edge a bleeding narrator fades in and out in
+  place over the slide's frames instead of sliding, since a slide takes his
+  face across the frame's left edge; his lean to the left is capped at
+  about 1° (from 1.9°) so his face keeps its margin from that edge; his
+  larger corner reserves his art's measured reach (the poses reach master
+  x 1037 where the figure box used for his size ends at 870), not the
+  figure box alone, so his hand never reaches the captions; his corner is
+  never wider than a quarter of the frame, or than his unframed corner
+  where that is wider, so in a narrower frame he is scaled down to fit
+  (about 1.09 times his height at 4:3, about 0.9 times in portrait, where
+  his reserved width is the old one); the look judge is told he is drawn
+  cut by the frame's edges on purpose, so it does not mark the crop down.
 - **Built** (SCENE-1, 2026-12-05): the profile's `visual.staging`,
-  `visual.narrator.motion` and `visual.narrator.mouth`. The seed gives them once, as a new guide version,
+  `visual.narrator.motion`, `visual.narrator.mouth`, `visual.narrator.scale`
+  and `visual.narrator.bleed`. The seed gives them once, as a new guide version,
   to a Say What? channel none of whose versions has had a staging:
   production's channel (at guide v5, the sound effects') gets them as guide
   v6 on its next deploy (the deploy log says "Gave the channel its scenes as

@@ -21,6 +21,7 @@ import {
   type DeliveryEmotion,
   type LookSceneScore,
   type NarratorAwayReason,
+  type NarratorSize,
   type NarratorBox,
   type NarratorReactionKey,
   type PresenterBeat,
@@ -91,14 +92,15 @@ import type { ShotInput, StageWord } from './types.ts';
 /** The profile's narrator (null: none, and nothing here runs). */
 export const narratorOf = (profile: Pick<ChannelProfile, 'visual'>): ChannelNarrator | null => profile.visual.narrator ?? null;
 
-/** His reserved corner in a frame of width × height (core's narratorZone). */
-export const cornerOf = (height: number, width: number, frameHeight: number): NarratorBox => narratorZone(height, width / frameHeight).reserved;
+/** His reserved corner in a frame of width × height (core's narratorZone: his height, or the profile's narrator with its scale and bleed). */
+export const cornerOf = (size: NarratorSize, width: number, frameHeight: number): NarratorBox => narratorZone(size, width / frameHeight).reserved;
 
 /**
  * Where the story's people stand clear of his corner, to two decimals (the choreographer is told it): the corner's
- * right edge plus half a standing figure of `actorHeight` (0.27 for the 0.42 narrator beside a 0.58 figure).
+ * right edge plus half a standing figure of `actorHeight` (0.27 for the 0.42 narrator beside a 0.58 figure; 0.33 for
+ * Say What?'s, 1.4 times larger and past the frame's edges, his corner holding his art's whole reach, SW-031).
  */
-export const clearOfCornerX = (narratorHeight: number, actorHeight = 0.58): number => Math.round((narratorZone(narratorHeight).reserved.x1 + halfWidth({ height: actorHeight })) * 100) / 100;
+export const clearOfCornerX = (narrator: NarratorSize, actorHeight = 0.58): number => Math.round((narratorZone(narrator).reserved.x1 + halfWidth({ height: actorHeight })) * 100) / 100;
 
 /** The look judge's issue that says he is in the way: it starts with "NARRATOR:". */
 export const NARRATOR_ISSUE = /^\s*NARRATOR\s*:/i;
@@ -1016,6 +1018,9 @@ export function narrate(a: NarrateInput): Narrated {
   const narrator: RenderNarrator = {
     files: a.files,
     height: a.narrator.height,
+    // Bigger and a bit off the screen (SW-031): the profile's scale and bleed, when it has them.
+    ...(a.narrator.scale !== undefined ? { scale: a.narrator.scale } : {}),
+    ...(a.narrator.bleed ? { bleed: a.narrator.bleed } : {}),
     windows,
     track: plan.track,
     mouth: { levels: encodeMouthLevels(levels) },
@@ -1023,7 +1028,7 @@ export function narrate(a: NarrateInput): Narrated {
     ...(living ? { motion: { sentenceEndsMs: sentenceEnds(sentences) } } : {}),
   };
   const assembled = a.assemble(scenes, narrator);
-  const corner = narratorZone(a.narrator.height, assembled.spec.width / assembled.spec.height).reserved;
+  const corner = narratorZone(a.narrator, assembled.spec.width / assembled.spec.height).reserved;
   const overlaps = narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect);
   const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps));
   const check = presenterCheck(report, assembled.spec.scenes, plan);

@@ -16,11 +16,12 @@ const currentIndex = (words: readonly { startMs: number }[], ms: number) => {
 /**
  * The captions' side inset, a fraction of the frame's width, while the
  * narrator stands in his corner (spec.narrator): his reserved corner's right
- * edge (narratorZone), kept on both sides so the line stays centred; 0
- * without him. Each style's own margin stays where it is wider.
+ * edge (narratorZone; the larger corner of a narrator with a scale and a
+ * bleed, SW-031), kept on both sides so the line stays centred; 0 without
+ * him. Each style's own margin stays where it is wider.
  */
-export const captionInset = (narrator: Pick<RenderNarrator, 'height'> | undefined, width: number, height: number): number =>
-  narrator ? narratorZone(narrator.height, width / height).reserved.x1 : 0;
+export const captionInset = (narrator: Pick<RenderNarrator, 'height' | 'scale' | 'bleed'> | undefined, width: number, height: number): number =>
+  narrator ? narratorZone(narrator, width / height).reserved.x1 : 0;
 
 /**
  * Captions on the output timeline. subtitle: a box at the bottom, ≤ 2 lines,
@@ -33,7 +34,7 @@ export const captionInset = (narrator: Pick<RenderNarrator, 'height'> | undefine
  * (captionInset) for the whole video, so a line never jumps when he comes or
  * goes.
  */
-export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height'> | undefined; cuts?: readonly number[] }> = ({ captions, narrator, cuts }) => {
+export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height' | 'scale' | 'bleed'> | undefined; cuts?: readonly number[] }> = ({ captions, narrator, cuts }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { style, width, height, u } = useTheme();

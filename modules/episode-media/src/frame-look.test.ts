@@ -35,7 +35,11 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * presenter's. A new digest, the same version. Then mouth.ts gained the
  * lively narrator's syllabic rule beside MOUTH_RULE, which a connective
  * segment still uses: its levels are the same to the byte (mouth.test.ts
- * checks them on the tuning speech). A new digest, the same version.
+ * checks them on the tuning speech). A new digest, the same version. Then
+ * narrator-overlay.tsx learnt to draw a narrator with a scale and a bleed
+ * (bigger, past the frame's edges, fading in place): the cold open's
+ * narrator has neither (coldOpenNarrator), so he is drawn as before. A new
+ * digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
@@ -68,7 +72,7 @@ const CONSTANTS = {
   narrator: { NARRATOR_LIMITS, NARRATOR_LAYOUT, NARRATOR_TIMING, nearBlackLuma: HALO.nearBlackLuma },
 };
 
-const RECORDED = { version: 'episode-frame.3', digest: '082f13531731f6f24c75c645fa5d070a6453a06d599cb21a96f561f87fe9866b' };
+const RECORDED = { version: 'episode-frame.3', digest: 'b8ca03b98122785add5facd62ee29676ac0faf9c98c5cc6e2c28afb4d3ad49e4' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

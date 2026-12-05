@@ -1,4 +1,4 @@
-import { narratorZone, type RenderNarratorMotion } from '@docengine/core';
+import { narratorBleeds, narratorZone, type NarratorSize, type RenderNarratorMotion } from '@docengine/core';
 import { FIGURE_BOX, findById, HALO, isElement, PRESENTER_MOTION, type PresenterTimeline, type RigAmplitudes, type SvgElement } from './mascot-rig.ts';
 import { msToFrame } from './timing.ts';
 
@@ -28,6 +28,9 @@ import { msToFrame } from './timing.ts';
  * any order and the same in every tab. The body's lean and lift are clamped so
  * the figure, its rig's reach and its halo stay inside his reserved corner
  * (narratorZone), which the captions keep clear of: he never moves over them.
+ * A narrator drawn past the frame's edges (narrator.bleed) leans and dips
+ * towards them only as far as keeps his face and antennae (HEAD_REACH) on
+ * screen.
  */
 
 export const LIVING_MOTION = {
@@ -144,6 +147,24 @@ export interface NarratorBody {
   y: number;
 }
 
+/**
+ * His face (the screen with its outline, which holds the eyes and the mouth) and his antennae (their tips' outlines),
+ * master units, wherever the rig's largest living nod (LIVING_MOTION.rig.nodDeg plus the settle's) and antenna sway
+ * and the breath's rise take them (narrator-motion.test.ts measures it on the master). A narrator past the frame's
+ * edges keeps it on screen at every frame.
+ */
+export const HEAD_REACH = { x0: 234, y0: 66, x1: 828, y1: 742 } as const;
+
+/**
+ * His art's whole reach on the master canvas, master units, halo excluded: the master and every pose under the
+ * living rig's largest nod, antenna sway, arm sway and gesture and breath (narrator-motion.test.ts measures it on the
+ * art). The reading pose's question mark reaches x 1037 and y 1 on a nod, the held-out hands of the presenting,
+ * investigating and shrugging poses x 981, the shrug's other hand x 22: wider than FIGURE_BOX, which sizes and places
+ * him. A narrator past the frame's edges keeps it, halo included, inside his larger corner (core's
+ * NARRATOR_FRAMING.reach).
+ */
+export const ART_REACH = { x0: 20, y0: 0, x1: 1040, y1: 1360 } as const;
+
 /** The pivot of the body's lean (px): the middle of his soles. */
 export const bodyOrigin = (box: CanvasPlace): { x: number; y: number } => ({ x: box.left + ((FIGURE_BOX.x0 + FIGURE_BOX.x1) / 2) * box.unit, y: box.top + FIGURE_BOX.y1 * box.unit });
 
@@ -156,10 +177,18 @@ export const figureReach = (box: CanvasPlace, halo = true): { x0: number; y0: nu
   return { x0: box.left + (FIGURE_BOX.x0 - r) * box.unit, y0: box.top + (FIGURE_BOX.y0 - r) * box.unit, x1: box.left + (FIGURE_BOX.x1 + r) * box.unit, y1: box.top + (FIGURE_BOX.y1 + r) * box.unit };
 };
 
+/** His art's whole reach (ART_REACH) in px, with `halo` grown by the sticker halo. */
+export const artReach = (box: CanvasPlace, halo = true): { x0: number; y0: number; x1: number; y1: number } => {
+  const r = halo ? 2 * HALO.widthUnits : 0;
+  return { x0: box.left + (ART_REACH.x0 - r) * box.unit, y0: box.top + (ART_REACH.y0 - r) * box.unit, x1: box.left + (ART_REACH.x1 + r) * box.unit, y1: box.top + (ART_REACH.y1 + r) * box.unit };
+};
+
 /**
  * The body's bounds in a frame, from where he stands at rest: the largest lean each way (degrees) and the room above
  * and below him (px). Towards the picture and the captions (right, up) his whole reach, halo included, stays inside
- * his reserved corner; towards the frame's edges (left, down) his art stays inside the frame.
+ * his reserved corner (FIGURE_BOX's, or for a narrator past the frame's edges his art's, ART_REACH, as his larger
+ * corner reserves it); towards the frame's edges (left, down) his art stays inside the frame, or, for a narrator
+ * past those edges (narrator.bleed), his face and antennae (HEAD_REACH) do.
  */
 export interface BodyLimits {
   /** The largest lean back (anticlockwise) and into the picture (clockwise), degrees. */
@@ -176,13 +205,15 @@ export interface BodyLimits {
 
 const DEG = 180 / Math.PI;
 
-export function bodyLimits(box: CanvasPlace, figureHeight: number, width: number, height: number): BodyLimits {
+export function bodyLimits(box: CanvasPlace, size: NarratorSize, width: number, height: number): BodyLimits {
   const L = LIVING_MOTION;
-  const zone = narratorZone(figureHeight, width / height);
+  const zone = narratorZone(size, width / height);
   const corner = { x1: zone.reserved.x1 * width, y0: zone.reserved.y0 * height };
   const o = bodyOrigin(box);
-  const all = figureReach(box, true);
-  const art = figureReach(box, false);
+  const bleeds = narratorBleeds(size);
+  // What stays inside his corner: his reach with the halo; and inside the frame's left and bottom edges: his art, or past them his face and antennae.
+  const all = bleeds ? artReach(box, true) : figureReach(box, true);
+  const art = bleeds ? headReach(box) : figureReach(box, false);
   // A lean of θ about the soles moves a point `tall` above them sideways by tall·sinθ.
   const lean = (room: number, tall: number) => DEG * Math.asin(Math.max(0, Math.min(1, (room * L.roomShare) / tall)));
   const most = L.swayDeg + L.stressDeg;
@@ -214,10 +245,17 @@ export function narratorBody(life: LivingTimeline, tl: Pick<PresenterTimeline, '
   return { deg, y };
 }
 
-/** The corners of the figure's reach (with or without the halo) after the body's move (px). */
-export function movedReach(box: CanvasPlace, body: NarratorBody, halo = true): { x: number; y: number }[] {
+/** His face and antennae's reach (HEAD_REACH) in px. */
+export const headReach = (box: CanvasPlace): { x0: number; y0: number; x1: number; y1: number } => ({
+  x0: box.left + HEAD_REACH.x0 * box.unit,
+  y0: box.top + HEAD_REACH.y0 * box.unit,
+  x1: box.left + HEAD_REACH.x1 * box.unit,
+  y1: box.top + HEAD_REACH.y1 * box.unit,
+});
+
+/** The corners of a box (px) after the body's move. */
+export function movedBox(box: CanvasPlace, body: NarratorBody, r: { x0: number; y0: number; x1: number; y1: number }): { x: number; y: number }[] {
   const o = bodyOrigin(box);
-  const r = figureReach(box, halo);
   const a = body.deg / DEG;
   const [c, s] = [Math.cos(a), Math.sin(a)];
   return [
@@ -231,6 +269,9 @@ export function movedReach(box: CanvasPlace, body: NarratorBody, halo = true): {
     return { x: o.x + dx * c - dy * s, y: o.y + dx * s + dy * c + body.y };
   });
 }
+
+/** The corners of the figure's reach (with or without the halo) after the body's move (px). */
+export const movedReach = (box: CanvasPlace, body: NarratorBody, halo = true): { x: number; y: number }[] => movedBox(box, body, figureReach(box, halo));
 
 /** The CSS transform of the figure's layer: a slide's shift (px), then the body's lift and its lean about his soles. */
 export const bodyStyle = (box: CanvasPlace, body: NarratorBody, dx: number): { transform: string; transformOrigin: string } => {

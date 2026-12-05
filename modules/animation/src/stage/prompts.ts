@@ -103,7 +103,7 @@ function onStage(v: VisualPolicy, narrator: ChannelNarrator | null, s: StagingRu
 const presenterLine = (v: VisualPolicy, narrator: ChannelNarrator | null): string => {
   if (!v.presenter) return '';
   if (!narrator) return ` The channel's presenter, ${presenterDescribed(v.presenter)}, never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.`;
-  return ` The channel's presenter, ${presenterDescribed(v.presenter)}, never appears in these scenes as a character, nor any character, pose or prop that looks like it: the renderer draws it small in the bottom-left corner as the narrator, so keep the left fifth of the frame below the shoulders free: people, props and text stand right of x ${clearOfCornerX(narrator.height).toFixed(2)} (code moves them if not).`;
+  return ` The channel's presenter, ${presenterDescribed(v.presenter)}, never appears in these scenes as a character, nor any character, pose or prop that looks like it: the renderer draws it small in the bottom-left corner as the narrator, so keep the left fifth of the frame below the shoulders free: people, props and text stand right of x ${clearOfCornerX(narrator).toFixed(2)} (code moves them if not).`;
 };
 
 /**

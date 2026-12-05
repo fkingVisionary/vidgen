@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type StageMotion } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type StageMotion } from '@docengine/core';
 import { longestStillMs } from '@docengine/render';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
@@ -66,8 +66,8 @@ export function buildScenes(a: {
   maxPropHeight?: number;
   /** A sprite's width against its height by its path (absent or null: the standing figure's nominal shape). */
   spriteAspect?: SpriteAspect;
-  /** The channel's narrator on screen: his height (the profile's) and the frame's width over its height (default 16:9). */
-  narrator?: { height: number; aspect?: number };
+  /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
+  narrator?: { height: number; scale?: number | undefined; bleed?: NarratorBleed | undefined; aspect?: number };
 }): BuiltScenes {
   const { has, maxHold, motion } = a;
   const stills: BuiltScenes['stills'] = [];
@@ -75,7 +75,7 @@ export function buildScenes(a: {
   const fallbacks: BuiltScenes['fallbacks'] = [];
   const caught: BuiltScenes['caught'] = [];
   const dressed = withSets(a.planned, has, a.anchorPath);
-  const corner = a.narrator ? narratorZone(a.narrator.height, a.narrator.aspect).reserved : null;
+  const corner = a.narrator ? narratorZone(a.narrator, a.narrator.aspect).reserved : null;
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {

@@ -1150,9 +1150,9 @@ async function beforeTheScenes(storage: StorageProvider) {
   expect(guides.map(motionOf)).toEqual(guides.map(() => undefined));
   return { channelId, guides };
 }
-const SCENES_VERSION_NOTE = `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table, and the narrator alive in his corner, his lips following the words (the owner's decision of 2026-12-05, SW-031, the owner's notes on the first sample); the earlier versions keep their scenes for whatever is pinned to them`;
+const SCENES_VERSION_NOTE = `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table, and the narrator alive in his corner, larger and leaning in from it, his lips following the words (the owner's decision of 2026-12-05, SW-031, the owner's notes on the first sample); the earlier versions keep their scenes for whatever is pinned to them`;
 const gaveScenes = (version: number) =>
-  `Gave the channel its scenes as guide v${version} (SW-031, the owner's notes on the first sample: people in every shot, no words on the picture, props on the floor or a table, the narrator moving in his corner, his lips following the words); its earlier versions are unchanged, so a project pinned to one renders as it did`;
+  `Gave the channel its scenes as guide v${version} (SW-031, the owner's notes on the first sample: people in every shot, no words on the picture, props on the floor or a table, the narrator larger and moving in his corner, his lips following the words); its earlier versions are unchanged, so a project pinned to one renders as it did`;
 
 describe('seedSayWhat and the scenes (SW-031)', () => {
   it("gives production's channel its scenes once, as guide v6 on top of v5; the earlier versions and what is pinned to them are untouched", async () => {

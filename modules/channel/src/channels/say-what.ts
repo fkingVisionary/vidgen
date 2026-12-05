@@ -257,8 +257,18 @@ export const SAY_WHAT_NARRATOR_MOTION = 'living' as const satisfies ChannelNarra
  */
 export const SAY_WHAT_NARRATOR_MOUTH = 'lively' as const satisfies ChannelNarrator['mouth'];
 
-/** What guide v6 adds to the narrator (SW-031): the living motion and the lively mouth. */
-export const SAY_WHAT_NARRATOR_LIVING = { motion: SAY_WHAT_NARRATOR_MOTION, mouth: SAY_WHAT_NARRATOR_MOUTH } as const satisfies Partial<ChannelNarrator>;
+/**
+ * Bigger and a bit off the screen (SW-031, the owner: "I feel like he could be bigger and a bit off the screen"): drawn
+ * 1.4 times his height (his head about 248 px at 1080p instead of 177), a tenth of his width past the frame's left edge
+ * and 0.18 of his height below its bottom edge (his lower legs and feet), so he leans in from the corner. His face,
+ * eyes, mouth and antennae stay on screen at every frame; his corner, which the story and the captions keep clear
+ * of, grows to x 0–0.242, y 0.450–1 (from x 0–0.177, y 0.525–1): his figure and his art's whole reach (a held-out
+ * hand, the reading pose's question mark on a nod, the halo) plus the margin.
+ */
+export const SAY_WHAT_NARRATOR_FRAMING = { scale: 1.4, bleed: { left: 0.1, below: 0.18 } } as const satisfies Pick<ChannelNarrator, 'scale' | 'bleed'>;
+
+/** What guide v6 adds to the narrator (SW-031): the living motion, the lively mouth, and his size and place. */
+export const SAY_WHAT_NARRATOR_LIVING = { motion: SAY_WHAT_NARRATOR_MOTION, mouth: SAY_WHAT_NARRATOR_MOUTH, ...SAY_WHAT_NARRATOR_FRAMING } as const satisfies Partial<ChannelNarrator>;
 
 // ── The profile ──────────────────────────────────────────────────────────────
 

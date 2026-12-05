@@ -168,7 +168,8 @@ story from his corner of the frame (below).
   screen: it has its own segments (the introduction, the transitions and the
   conclusion, full frame), and it narrates every story from the bottom-left
   corner of the frame (SW-024, with the defaults of SW-027). There it is
-  small (0.42 of the frame's height), faces into the picture and is never
+  0.42 of the frame's height by default, drawn 1.4 times that and partly off
+  the frame for Say What? (SW-031, below), faces into the picture and is never
   mirrored, talks with the story's narration and reacts to it. It is on
   screen for about 75% of each story (a render under 60% fails its check),
   steps aside only where a shot needs the whole frame (a map, a document,
@@ -196,7 +197,7 @@ Also the little mascot needs some body movement".
   own segments keep theirs).
 - A prop rests on the floor, the ground or a table top, or is held by a
   character: never on a wall, a window sill or a shelf, never in mid-air.
-- The narrator is alive in his corner: he breathes, sways and leans a degree or so (a bob of about 3 px at 1080p),
+- The narrator is alive in his corner: he breathes, sways and leans a degree or so (a bob of about 4 px at 1080p),
   his antennae wobble, he nods and leans in on stressed words, settles (a
   small dip and nod) at the end of each sentence, and blinks every 2.4 to
   4.8 s (not the excited face, whose eyes are outlined arcs). Between
@@ -206,6 +207,16 @@ Also the little mascot needs some body movement".
   skeptical, a neutral exclamation excited unless the story is somber).
   Only the master's own art moves; his design, colours and corner never
   change, and he never moves over the captions.
+- He is big and a bit off the screen (`narrator.scale` 1.4, `narrator.bleed`
+  0.1 left and 0.18 below, SW-031): 1.4 times the 0.42 of SW-027, his head
+  about 248 px tall at 1080p, his shins and shoes below the frame and the
+  side of his casing past its left edge, so he leans in from the corner. His
+  face, eyes, mouth and antennae are whole on screen at every frame; he
+  fades in and out in place where he used to slide. His corner, which the
+  scenes and the captions keep clear, holds everything his art reaches (a
+  held-out hand, a question mark on a nod, the halo): x 0 to 0.242, y 0.450
+  to 1 of a 16:9 frame. Story figures stand at x ≥ 0.33 and the captions
+  start right of 0.242 (at most 0.516 of the width wide).
 - His lips follow the words (`narrator.mouth: 'lively'`, SW-031): with the
   approved four states (rest, closed, half, open) and no new drawings, the
   mouth opens on most syllables (open about a third of the talking frames),
@@ -228,7 +239,8 @@ Also the little mascot needs some body movement".
   the extra people; the rules themselves add a fraction of a cent of
   prompt. A shot that breaks a rule before the render costs one more
   choreographer call, under the render's ceiling.
-- These are the profile's `visual.staging` and `visual.narrator.motion`.
+- These are the profile's `visual.staging` and `visual.narrator` (`motion`,
+  `mouth`, `scale`, `bleed`).
   The seed gives them once, as a new guide version, to a channel seeded
   before them: production's gets them as guide v6 on its next deploy; a
   project pinned to an earlier version renders as it did until it is moved.

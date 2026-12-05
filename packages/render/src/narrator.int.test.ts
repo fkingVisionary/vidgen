@@ -18,6 +18,7 @@ import {
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FIGURE_BOX } from './compositions/mascot-rig.ts';
+import { headReach } from './compositions/narrator-motion.ts';
 import { narratorBox } from './compositions/narrator-overlay.tsx';
 import { mouthLevels } from './mouth.ts';
 import { renderStills } from './render.ts';
@@ -38,7 +39,12 @@ import { renderStills } from './render.ts';
  *    to reach into it without the narrator is wrapped with him);
  *  - living (SW-031, spec.narrator.motion): at six times across 3 s every
  *    pixel he changes still lies in his reserved corner, and no two of those
- *    frames are the same picture of him.
+ *    frames are the same picture of him;
+ *  - bigger and past the frame's edges (SW-031, spec.narrator.scale and
+ *    .bleed, Say What?'s numbers): living, every pixel he changes lies in the
+ *    larger corner, he reaches the frame's left and bottom edges, his face
+ *    and antennae are drawn whole, and the captions he speaks over keep clear
+ *    of him; a 'slide' edge fades him in place instead of moving him.
  */
 
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
@@ -296,5 +302,70 @@ describe('the narrator on screen (1080p stills)', () => {
       expect(d!.y0, `frame ${f}: above his corner`).toBeGreaterThanOrEqual(corner.y0);
     }
     for (let i = 1; i < frames.length; i++) expect(differing(on.get(frames[i - 1]!)!, on.get(frames[i]!)!), `frames ${frames[i - 1]} and ${frames[i]}`).not.toBeNull();
+  });
+
+  it.skipIf(!browserExecutable)('bigger and a bit off the screen: in his larger corner, past its left and bottom edges, face whole, captions clear, fading in place', { timeout: 300_000 }, async () => {
+    const framing = { scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
+    const size = { height: HEIGHT, ...framing };
+    const zone = narratorZone(size, W / H);
+    const corner = { x1: Math.ceil(zone.reserved.x1 * W), y0: Math.floor(zone.reserved.y0 * H) };
+    expect(zone.reserved.x1).toBeGreaterThan(narratorZone(HEIGHT, W / H).reserved.x1);
+    const face = headReach(narratorBox(size, W, H));
+
+    // Living, on screen throughout: every pixel he changes lies in his corner, out to the frame's left and bottom
+    // edges, and down from his antenna tips (drawn, so the frame's top of him is his face's reach, not a cut).
+    const frames = [10, 28, 46, 64, 75, 82, 100];
+    const living: RenderNarrator = { ...narrator(), ...framing, windows: [{ fromMs: 0, toMs: 4000, halo: false, enter: 'cut', exit: 'cut' }], motion: { sentenceEndsMs: [1500, 2900] } };
+    const plain = await stills('framed-plain', spec(), frames);
+    const on = await stills('framed', spec({ narrator: living }), frames);
+    for (const f of frames) {
+      const d = differing(plain.get(f)!, on.get(f)!);
+      expect(d, `frame ${f}: he is drawn`).not.toBeNull();
+      expect(d!.x1, `frame ${f}: right of his corner`).toBeLessThanOrEqual(corner.x1);
+      expect(d!.y0, `frame ${f}: above his corner`).toBeGreaterThanOrEqual(corner.y0);
+      expect([d!.x0, d!.y1], `frame ${f}: cut by the left and bottom edges`).toEqual([0, H]);
+      expect(face.x0, 'his face and antennae inside the frame').toBeGreaterThan(0);
+      expect(Math.abs(d!.y0 - face.y0), `frame ${f}: his antenna tips drawn`).toBeLessThanOrEqual(0.06 * (face.y1 - face.y0));
+    }
+
+    // The captions, spoken while he is on screen: kept right of his corner, so they never meet him.
+    const captioned = await stills('framed-captioned', spec({ narrator: living, captions: 'subtitle' }), [75]);
+    const caption = differing(on.get(75)!, captioned.get(75)!)!;
+    const him = differing(plain.get(75)!, on.get(75)!)!;
+    expect(caption, 'a caption is drawn').not.toBeNull();
+    expect(caption.x0).toBeGreaterThanOrEqual(Math.floor(zone.reserved.x1 * W));
+    expect(caption.x1).toBeLessThanOrEqual(Math.ceil((1 - zone.reserved.x1) * W));
+    expect(him.x1).toBeLessThan(caption.x0);
+
+    // A 'slide' edge fades him in place: mid-fade he is where he is drawn whole at that frame (no shift left), and his
+    // screen is part way between the set and its white.
+    const windowed: RenderNarrator = { ...narrator(), ...framing };
+    const whole: RenderNarrator = { ...windowed, windows: windowed.windows.map((w) => ({ ...w, enter: 'cut' as const, exit: 'cut' as const })) };
+    const fading = [55, 93];
+    const wPlain = await stills('framed-windowed-plain', spec(), fading);
+    const wOn = await stills('framed-windowed', spec({ narrator: windowed }), fading);
+    const wWhole = await stills('framed-whole', spec({ narrator: whole }), fading);
+    const box = narratorBox(size, W, H);
+    const screen = { x0: Math.ceil(box.left + 300 * box.unit), x1: Math.floor(box.left + 380 * box.unit), y0: Math.ceil(box.top + 360 * box.unit), y1: Math.floor(box.top + 440 * box.unit) };
+    const lum = (p: Picture, x: number, y: number) => p.data[(y * W + x) * 3]! + p.data[(y * W + x) * 3 + 1]! + p.data[(y * W + x) * 3 + 2]!;
+    for (const f of fading) {
+      const d = differing(wPlain.get(f)!, wOn.get(f)!)!;
+      const full = differing(wPlain.get(f)!, wWhole.get(f)!)!;
+      expect(d, `frame ${f}: he is drawn, fading`).not.toBeNull();
+      expect([d.x0, d.y1], `frame ${f}: at his place`).toEqual([0, H]);
+      for (const k of ['x1', 'y0'] as const) expect(Math.abs(d[k] - full[k]), `frame ${f}: ${k} as drawn whole`).toBeLessThanOrEqual(3);
+      let [n, sum, set] = [0, 0, 0];
+      for (let y = screen.y0; y < screen.y1; y++) {
+        for (let x = screen.x0; x < screen.x1; x++) {
+          if (lum(wWhole.get(f)!, x, y) < 750) continue;
+          n++;
+          sum += lum(wOn.get(f)!, x, y);
+          set += lum(wPlain.get(f)!, x, y);
+        }
+      }
+      expect(n, `frame ${f}: white screen drawn whole`).toBeGreaterThan(100);
+      expect(sum / n, `frame ${f}: part faded`).toBeGreaterThan(set / n + 10);
+      expect(sum / n, `frame ${f}: part faded`).toBeLessThan(745);
+    }
   });
 });

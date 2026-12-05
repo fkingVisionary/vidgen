@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DEFAULT_MASTER_LANGUAGE, LANGUAGE_CODES } from '../languages.ts';
-import { NARRATOR_LIMITS } from './narrator.ts';
+import { NARRATOR_LIMITS, NarratorBleed, NarratorScale } from './narrator.ts';
 import { RenderStylePack } from './render-spec.ts';
 import { IDEA_SCORE_WEIGHTS } from './studio.ts';
 
@@ -292,6 +292,15 @@ export const ChannelNarrator = z
      * the narration as it is heard. Absent or 'restrained': the restrained rule (SW-014) as before.
      */
     mouth: z.enum(['restrained', 'lively']).optional(),
+    /**
+     * Bigger and a bit off the screen (SW-031, the owner: "he could be bigger and a bit off the screen"): the figure
+     * drawn `scale` times `height` (NARRATOR_FRAMING.scale), and past the frame's left and bottom edges by `bleed`
+     * (shares of its width and height), so he leans in from the corner. His face, eyes, mouth and antennae stay on
+     * screen at every frame; his reserved corner, which the story and the captions keep clear of, grows to match.
+     * Absent: whole and at `height`, as before.
+     */
+    scale: NarratorScale.optional(),
+    bleed: NarratorBleed.optional(),
   })
   .refine((n) => n.minCoverage <= n.targetCoverage, { message: 'minCoverage is above targetCoverage', path: ['minCoverage'] });
 export type ChannelNarrator = z.infer<typeof ChannelNarrator>;
