@@ -31,7 +31,8 @@ import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runt
  *      once the frame is narrated (outside the window: the owner, `runtime`);
  *   5. once every story segment is RENDERED and the frame narrated: the frame render (EPISODE_FRAME_RENDER for the
  *      order in force, under the frame's cap, frameCapUsd), ensured once; a failed one holds the episode (job-failed);
- *   6. every segment RENDERED: ASSEMBLING.
+ *      asked for again when the frame was narrated again after its last render (the job renders the changed parts);
+ *   6. every segment RENDERED by a render newer than the frame's narration: ASSEMBLING.
  *
  * A superseded order is never rendered: the frame render is asked for the order in force only, re-checked under the
  * episode's lock, and the job itself refuses an order superseded meanwhile.
@@ -73,6 +74,7 @@ export interface FrameJobFact {
   /** The order it is for (SCRIPT: input.episodeFrame; EPISODE_FRAME_RENDER: input.orderVersion; VOICE: null). */
   orderVersion: number | null;
   error: string | null;
+  createdAt: Date;
 }
 
 export interface FrameFacts {
@@ -81,8 +83,8 @@ export interface FrameFacts {
   jobs: FrameJobFact[];
   /** The newest approved frame script written for the order in force (null: none yet). */
   script: { id: string; version: number; meta: EpisodeScriptMeta } | null;
-  /** Its approved, complete narration. */
-  voice: { id: string; totalDurationMs: number } | null;
+  /** Its approved, complete narration (`createdAt`: a frame render older than it rendered an earlier narration). */
+  voice: { id: string; totalDurationMs: number; createdAt: Date } | null;
   /** Its stories whose script moved on, checked or not. */
   stale: StaleFact[];
   /** FRAME_STALENESS_CHECKED keys recorded. */
@@ -223,15 +225,19 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
     return { kind: 'wait', why: frame ? `${stories}; ${frame.why}` : stories };
   }
 
-  // Every story is rendered and the frame narrated and checked: the frame render.
+  // Every story is rendered and the frame narrated and checked: the frame render. A render older than the frame's
+  // approved narration rendered an earlier one (the frame was revised and narrated again, §7.3): it is asked for again,
+  // and the job renders only the parts whose narration changed (their input hash).
   const connective = view.segments.filter((s) => s.role !== 'STORY');
-  if (connective.every((s) => s.status === 'RENDERED')) {
+  const jobs = x.frame.jobs.filter((j) => j.type === 'EPISODE_FRAME_RENDER' && j.orderVersion === v);
+  const lastDone = jobs.filter((j) => j.status === 'SUCCEEDED').at(-1) ?? null;
+  const renarrated = !!x.frame.voice && !!lastDone && lastDone.createdAt.getTime() < x.frame.voice.createdAt.getTime();
+  if (connective.every((s) => s.status === 'RENDERED') && !renarrated) {
     return { kind: 'status', to: 'ASSEMBLING', reason: `Every part of running order v${v} is rendered (${storySegments.length} stories and ${connective.length} frame parts): the episode is assembled into its master now` };
   }
-  const jobs = x.frame.jobs.filter((j) => j.type === 'EPISODE_FRAME_RENDER' && j.orderVersion === v);
   if (jobs.some((j) => ACTIVE.includes(j.status))) {
     const done = connective.filter((s) => s.status === 'RENDERED').length;
-    return { kind: 'wait', why: `the frame's ${connective.length} parts are rendering (${done} done)` };
+    return { kind: 'wait', why: renarrated ? `the frame's parts whose narration changed are rendering again` : `the frame's ${connective.length} parts are rendering (${done} done)` };
   }
   const last = jobs.at(-1) ?? null;
   const failedParts = connective.filter((s) => s.status === 'FAILED');
@@ -244,7 +250,7 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
       return { kind: 'hold', hold };
     }
     again = true;
-  } else if (last?.status === 'SUCCEEDED') {
+  } else if (last?.status === 'SUCCEEDED' && !renarrated) {
     const missing = connective.filter((s) => s.status !== 'RENDERED').map((s) => s.segmentKey);
     const key = `frame-render-incomplete:${last.id}`;
     if (!resumedFor(snap, key, 'CONTINUE')) return { kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key, message: `The frame render of running order v${v} finished, and ${list(missing)} still not rendered`, choices: [{ action: 'CONTINUE', label: 'Render it again' }] } };
@@ -265,7 +271,8 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
       },
     };
   }
-  return { kind: 'act', action: { kind: 'FRAME_RENDER', orderVersion: v }, why: again ? `the frame render of running order v${v} is asked for again` : `every story is rendered and the frame narrated: the frame's ${connective.length} parts of running order v${v} are rendered` };
+  const why = again ? `the frame render of running order v${v} is asked for again` : renarrated ? `the frame was narrated again after its render: the parts of running order v${v} whose narration changed are rendered again` : `every story is rendered and the frame narrated: the frame's ${connective.length} parts of running order v${v} are rendered`;
+  return { kind: 'act', action: { kind: 'FRAME_RENDER', orderVersion: v }, why };
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────
@@ -368,11 +375,11 @@ export async function frameStaleness(db: Database, snap: EpisodeSnapshot, view: 
 export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: ProductionView): Promise<FrameFacts> {
   const e = snap.episode;
   const project = await db.project.findUnique({ where: { id: e.frameProjectId }, select: { failedFromStatus: true } });
-  const rows = await db.job.findMany({ where: { projectId: e.frameProjectId, type: { in: ['SCRIPT', 'VOICE', 'EPISODE_FRAME_RENDER'] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, type: true, status: true, input: true, error: true } });
+  const rows = await db.job.findMany({ where: { projectId: e.frameProjectId, type: { in: ['SCRIPT', 'VOICE', 'EPISODE_FRAME_RENDER'] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, type: true, status: true, input: true, error: true, createdAt: true } });
   const jobs: FrameJobFact[] = rows.map((j) => {
     const input = (j.input ?? {}) as { orderVersion?: unknown; episodeFrame?: { orderVersion?: unknown } };
     const v = Number(j.type === 'SCRIPT' ? input.episodeFrame?.orderVersion : j.type === 'EPISODE_FRAME_RENDER' ? input.orderVersion : NaN);
-    return { id: j.id, type: j.type as FrameJobFact['type'], status: j.status, orderVersion: Number.isInteger(v) ? v : null, error: j.error };
+    return { id: j.id, type: j.type as FrameJobFact['type'], status: j.status, orderVersion: Number.isInteger(v) ? v : null, error: j.error, createdAt: j.createdAt };
   });
   let script: FrameFacts['script'] = null;
   const approved = await db.script.findMany({ where: { projectId: e.frameProjectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true, content: true } });
@@ -383,7 +390,7 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
       break;
     }
   }
-  const voice = script ? await db.voiceAssembly.findFirst({ where: { projectId: e.frameProjectId, scriptId: script.id, status: 'APPROVED', complete: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, totalDurationMs: true } }) : null;
+  const voice = script ? await db.voiceAssembly.findFirst({ where: { projectId: e.frameProjectId, scriptId: script.id, status: 'APPROVED', complete: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, totalDurationMs: true, createdAt: true } }) : null;
   const stale = script ? await frameStaleness(db, snap, view, script) : [];
   const checked = stale.length ? await db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: FRAME_STALENESS_CHECKED }, select: { data: true } }) : [];
   let capUsd: number | null = null;

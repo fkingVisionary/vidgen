@@ -1,4 +1,4 @@
-import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, type EpisodeStatus } from '@docengine/core';
+import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, FRAME_STALENESS_CHECKED, type EpisodeStatus } from '@docengine/core';
 import { ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, type CandidateSpec, type Gate1Episode } from '../../../../test/fixtures/episode-director.ts';
@@ -16,8 +16,9 @@ import { EPISODE_RUNTIME_CHECKED, EPISODE_SEGMENT_RENDERED } from './production-
  * code, no Judge), a story tightened (rewound and revised once, measured again), the standby promoted (the order written
  * and judged again). Production: a story's segment marked from its passed render once and its catalogue row written once;
  * a story reopened for a fix marked only from a render made after (rule (a)); the frame's script asked for once per
- * order version; the frame render ensured once, held on its failure and asked for again on the owner's word; a story
- * replaced in production (the order superseded and never rendered; the stories already rendered keep their renders,
+ * order version; a story's script that moved on since the frame was written checked once (FRAME_STALENESS_CHECKED); the
+ * frame render ensured once, held on its failure and asked for again on the owner's word, and asked for again when the
+ * frame is narrated again after it; a story replaced in production (the order superseded and never rendered; the stories already rendered keep their renders,
  * rule (b)); ASSEMBLING. A scripted Judge and hand-written facts: nothing is paid. After every advance the episode has
  * committed no more than its cap.
  */
@@ -304,6 +305,46 @@ describe('PRODUCING', () => {
     expect(await lastChange(ep.frameProjectId)).toMatchObject({ from: 'PRODUCING', to: 'ASSEMBLING', by: 'director', reason: `Every part of running order v1 is rendered (3 stories and ${parts} frame parts): the episode is assembled into its master now` });
     expect(calls.frame).toEqual([1]);
     expect(await events(ep.frameProjectId, EPISODE_SEGMENT_RENDERED)).toHaveLength(3);
+  });
+
+  it("records a story's script that moved on since the frame was written (once), and renders the frame again when it is narrated again after its render", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    await producing(d, ep, profile);
+    const [s1, s2, s3] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    await renderPassed(db, s2!.storyProjectId!);
+    await renderPassed(db, s3!.storyProjectId!);
+    await frameNarrated(db, ep.episodeId, 1, profile);
+
+    // S1's script moves on (v2, narrated) after the frame was written for its v1: checked once; nothing of it changed
+    // in what the frame bridges or cites, so nothing is revised.
+    const story = s1!.storyProjectId!;
+    const old = await db.script.findFirstOrThrow({ where: { projectId: story, version: 1 } });
+    await db.script.update({ where: { id: old.id }, data: { status: 'SUPERSEDED' } });
+    await db.script.create({ data: { projectId: story, storyId: old.storyId, version: 2, status: 'APPROVED', title: 'A story, revised (test)', estimatedDurationSec: 300, qualityPassed: true } });
+    await narrated(db, story, 300_000, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: '2 of 3 stories are rendered (S1 is not yet)' });
+    const stale = await events(ep.frameProjectId, FRAME_STALENESS_CHECKED);
+    expect(stale.map((e) => e.data)).toEqual([expect.objectContaining({ orderVersion: 1, segmentKey: 'S1', projectId: story, fromVersion: 1, toVersion: 2, stale: false, reasons: [] })]);
+    expect(stale[0]!.message).toMatch(/^S1 \(K\d\) script v1 → v2: the frame is not affected$/);
+    expect(calls.revised).toEqual([]);
+
+    // S1 rendered: the frame render.
+    await renderPassed(db, story);
+    await advance(d, ep.episodeId);
+    expect(await frameRenders(ep.frameProjectId)).toHaveLength(1);
+    await frameRenderSettled(db, ep.episodeId, 1, 'SUCCEEDED');
+
+    // The frame is narrated again after its render (a revision landed): its render is asked for again, not assembled.
+    await frameNarrated(db, ep.episodeId, 1, profile, 165_000);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: "the frame's parts whose narration changed are rendering again" });
+    expect((await frameRenders(ep.frameProjectId)).map((j) => j.status)).toEqual(['SUCCEEDED', 'QUEUED']);
+    await frameRenderSettled(db, ep.episodeId, 1, 'SUCCEEDED');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ASSEMBLING' });
+    expect(await events(ep.frameProjectId, FRAME_STALENESS_CHECKED)).toHaveLength(1);
+    expect(calls.frame).toEqual([1]);
   });
 
   it('marks a story reopened for a fix only from a render made after its reopening (rule (a)), and points its catalogue row at it', async () => {
