@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { EPISODE_LOOPS, type EpisodeStatus } from '@docengine/core';
+import { EPISODE_ESCALATED, EPISODE_LOOPS, type EpisodeStatus } from '@docengine/core';
 import { ConflictError, silentLogger, type Logger } from '@docengine/pipeline';
 import { EpisodeBudgetUnreadableError } from './budget.ts';
 import { DirectorCtx, type Applied, type Decision, type DirectorDeps, type EpisodeSnapshot, type HoldSpec } from './director-ctx.ts';
 import { pendingGuardRows, writeLedger } from './ledger.ts';
 import { answeredByFacts } from './steps/commissioning.ts';
-import { DIRECTOR_STUCK_AFTER, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './steps/common.ts';
+import { DIRECTOR_STUCK_AFTER, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
 
 /**
@@ -26,13 +26,15 @@ import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
  * Every look writes the ledger rows of the pitch's guard drops first (idempotent), whatever the status and even while
  * the episode is held (a weak pitch's hold waits for Gate 1). A held episode is otherwise left alone until the owner
  * clears the hold (EpisodeService.resume), which nudges it, or until the facts answer it (a commission the Judge did
- * not decide, whose research a person then approved on the story's project: answeredByFacts), which the Director
- * clears itself. Before the status's handler, every look of an open episode holds it for a finished story rewound by
- * hand on its own project (rewoundStoryHold). A step that ends in the same error on DIRECTOR_STUCK_AFTER sweeps in a
+ * not decide, whose research a person then approved on the story's project: answeredByFacts; a story escalated by its
+ * Autopilot that has moved on since: memberEscalationAnswered), which the Director clears itself. Before the status's
+ * handler, every look of an open episode holds it for a finished story rewound by hand on its own project
+ * (rewoundStoryHold), and, while its stories and frame are made, for a story or the frame its Autopilot escalated to a
+ * person (memberEscalationHold). A step that ends in the same error on DIRECTOR_STUCK_AFTER sweeps in a
  * row holds the episode (job-failed, stuck) instead of being tried for ever.
  *
- * The sweep (start(), every DIRECTOR_SWEEP_MS) advances every episode that is not closed, not held, and whose lease is
- * free, and every rejected or cancelled episode with a member project still to archive: at most SWEEP_LIMIT a sweep,
+ * The sweep (start(), every DIRECTOR_SWEEP_MS) advances every episode that is not closed, not held (but for a hold for
+ * names, which nothing else tells the Director is answered), and whose lease is free, and every rejected or cancelled episode with a member project still to archive: at most SWEEP_LIMIT a sweep,
  * in id order, each sweep going on after the last one it reached (so every open episode is reached, however many).
  * It runs only where the job runner runs (a worker, or the API with WORKER_ENABLED), behind EPISODES_ENABLED.
  */
@@ -45,6 +47,8 @@ export const DIRECTOR_AGAIN_MS = 5_000;
 const MAX_PASSES = 3;
 /** Episodes one sweep advances at most (in id order; the next sweep goes on after the last). */
 const SWEEP_LIMIT = 100;
+/** Where the episode's stories and frame are made: a member's Autopilot escalation holds the episode (memberEscalationHold). */
+const SURFACES_MEMBER_ESCALATIONS: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING', 'PRODUCING', 'ASSEMBLING', 'QA'];
 
 export interface EpisodeDirectorDeps extends DirectorDeps {
   /** The sweep's interval (ms; DIRECTOR_SWEEP_MS by default). */
@@ -137,6 +141,11 @@ export class EpisodeDirector {
          WHERE (e.lease_until IS NULL OR e.lease_until < now())
            AND (${after}::uuid IS NULL OR e.id > ${after}::uuid)
            AND ((e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NULL)
+                -- Held for names the pronunciation pass left: the owner decides them on a voice page, which tells no
+                -- one, so the sweep looks for the answer itself (namesAnswered; PILOT-DRY).
+                OR (e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM project_events ev WHERE ev.project_id = e.frame_project_id AND ev.type = ${EPISODE_ESCALATED}
+                         AND ev.created_at = e.held_at AND ev.data->>'code' = 'names'))
                 OR (e.status::text IN ('REJECTED', 'CANCELLED') AND EXISTS (
                       SELECT 1 FROM projects p WHERE p.episode_id = e.id AND p.archived_at IS NULL
                          AND NOT EXISTS (SELECT 1 FROM catalogue_stories c WHERE c.project_id = p.id))))
@@ -278,9 +287,11 @@ export class EpisodeDirector {
       }
       if (snap.episode.holdReason !== null) {
         // A hold the facts answered since (a person decided the story on its project) is cleared, and the look goes on.
-        const answered = answeredByFacts(snap);
+        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap);
         if (answered && actions < budget && (await ctx.clearAnsweredHold(answered))) {
           actions++;
+          // What waited on the hold (a narration for its names) is looked at again by its Autopilot.
+          this.nudgeOpenMembers(ctx, snap, `a hold was answered: ${answered.why}`);
           continue;
         }
         return { outcome: 'HELD', actions, status, waiting: snap.episode.holdReason };
@@ -293,7 +304,9 @@ export class EpisodeDirector {
       try {
         // A finished story rewound by hand on its own project: the owner sees it, whatever the status's handler does.
         const rewound = isClosed(status) ? null : rewoundStoryHold(snap);
-        if (rewound) decision = { kind: 'hold', hold: rewound };
+        // A story (or the frame) its Autopilot escalated to a person: the owner is told, whatever the status's handler waits for.
+        const escalated = rewound ?? (SURFACES_MEMBER_ESCALATIONS.includes(status) ? (memberEscalationHold(snap) ?? namesHold(snap)) : null);
+        if (escalated) decision = { kind: 'hold', hold: escalated };
         else {
           const extra = handler.load ? await handler.load(ctx, snap) : undefined;
           decision = handler.decide(snap, extra);

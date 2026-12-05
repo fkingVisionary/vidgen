@@ -36,6 +36,76 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
+  it("a story's render the Judge would not pass after it was rendered again: the rule and the shot in the Judge's words, keep it or re-plan it (KI-360)", () => {
+    const judge = "Judge escalated the animated render of storyboard v1 (render 2) to you: The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard";
+    const message = `Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${judge}`;
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const h = hold({ kind: 'config', code: 'render-escalated', message, choices });
+    expect(h).toEqual({
+      sentence: "“The Great Hanoi Rat Hunt” still breaks a rule of the channel’s look after it was rendered again: the people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
+      details: message,
+      choices: [
+        { action: 'ACCEPT', label: 'Keep “The Great Hanoi Rat Hunt” as it is', aboutUsd: null },
+        { action: 'CONTINUE', label: 'Go on: I re-planned the shot on its storyboard page', aboutUsd: null },
+      ],
+    });
+    clean(h);
+    // Words the sentence cannot find (another escalation's): the sentence without them, the details keep them.
+    const other = hold({ kind: 'config', code: 'render-escalated', message: 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (rounds-exhausted). Judge would send it back again', choices });
+    expect(other.sentence).toBe('“The Great Hanoi Rat Hunt” still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
+    clean(other);
+  });
+
+  it("a story over its share of the episode's budget: the step it cannot start, and what giving it more may spend (PILOT-DRY)", () => {
+    const message = "Story K7 \"Prohibition in Chicago\" would go over its share of the episode's budget: the script (about $2.00) would take it to $17.40 of its $16.00; the episode has $12.00 of its $66.00 not yet committed: give it $6.00 more, or replace it";
+    const h = hold({ kind: 'budget', code: 'story-over-share', message, choices: [{ action: 'GRANT', label: "Give K7 $6.00 more from the episode's budget" }, { action: 'CONTINUE', label: "Try K7's step again" }, { action: 'REPLACE', label: 'Replace K7', candidateKey: 'K7' }] });
+    expect(h).toEqual({
+      sentence: '“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script. Give it more from the episode’s budget, or replace it.',
+      details: message,
+      choices: [
+        { action: 'GRANT', label: 'Give “Prohibition in Chicago” more from the episode’s budget', aboutUsd: 6 },
+        { action: 'CONTINUE', label: 'Try that step again', aboutUsd: null },
+        { action: 'REPLACE', candidateKey: 'K7', label: 'Replace “Prohibition in Chicago” with another story', aboutUsd: 4.5 },
+      ],
+    });
+    clean(h);
+    const full = hold({ kind: 'budget', code: 'story-over-share', message: message.replace(': give it $6.00 more, or replace it', ', not enough to give it more'), choices: [{ action: 'CONTINUE', label: "Try K7's step again" }] });
+    expect(full.sentence).toBe('“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script, and the episode’s budget has no room left to give it more.');
+    clean(full);
+  });
+
+  it("a step that waited with nothing running is not an error: how long, and that Go on looks again (PILOT-DRY)", () => {
+    const message = 'The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: 1 of 3 stories are rendered (S2, S3 are not yet). Look at what it waits for (a hold or a stopped job on that project), then go on';
+    const h = hold({ kind: 'job-failed', code: 'stalled', message, choices: [{ action: 'CONTINUE', label: 'Go on: look again' }] });
+    expect(h).toEqual({
+      sentence: 'Nothing has moved on this episode for 4 minutes, and nothing is running. Go on, and it looks again and starts what comes next.',
+      details: message,
+      choices: [{ action: 'CONTINUE', label: 'Go on: look again', aboutUsd: null }],
+    });
+    expect(h.sentence).not.toMatch(/error/);
+    clean(h);
+    expect(hold({ kind: 'job-failed', code: 'stalled', message: message.replace('4 min', '1 min'), choices: [] }).sentence).toContain('for a minute,');
+    expect(hold({ kind: 'job-failed', code: 'stalled', message: 'The episode waited', choices: [] }).sentence).toBe('Nothing has moved on this episode for a while, and nothing is running. Go on, and it looks again and starts what comes next.');
+  });
+
+  it('names the pronunciation pass left: which name, in which story, and where to decide it (PILOT-DRY)', () => {
+    const one = '1 name waits for you to decide how the narrator says it, and the narration starts when none is left. K1 "The Great Hanoi Rat Hunt": Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/p-1/voice';
+    const h = hold({ kind: 'config', code: 'names', message: one, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(h).toEqual({
+      sentence: 'The narrator needs you to decide how to say “Alkmaar” in “The Great Hanoi Rat Hunt”. Decide it on its voice page; the narration starts once it is decided.',
+      details: one,
+      choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided', aboutUsd: null }],
+    });
+    clean(h);
+    const many =
+      '3 names wait for you to decide how the narrator says them, and the narration starts when none is left. K1 "The Great Hanoi Rat Hunt": Alkmaar (the pass is 60% sure, under the 85% it needs), Haarlem (no answer); decide on /projects/p-1/voice. the episode\'s frame (the presenter\'s lines): Wipperzeit (the pass is 40% sure, under the 85% it needs); decide on /projects/p-f/voice';
+    const m = hold({ kind: 'config', code: 'names', message: many, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(m.sentence).toBe('The narrator needs you to decide how to say 3 names: “Alkmaar”, “Haarlem” and “Wipperzeit”. Decide them on the voice pages; the narration starts once none is left.');
+    clean(m);
+    const frame = hold({ kind: 'config', code: 'names', message: "1 name waits for you to decide how the narrator says it, and the narration starts when none is left. the episode's frame (the presenter's lines): Wipperzeit (no answer); decide on /projects/p-f/voice", choices: [] });
+    expect(frame.sentence).toBe('The narrator needs you to decide how to say “Wipperzeit” in the presenter’s lines. Decide it on its voice page; the narration starts once it is decided.');
+  });
+
   it('the pitch failed, or ended empty, and a repitch failed', () => {
     const failed = hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [{ action: 'CONTINUE', label: 'Pitch again' }] });
     expect(failed.sentence).toBe('Finding stories for this episode stopped with an error, even after trying again.');

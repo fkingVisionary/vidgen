@@ -144,6 +144,44 @@ describe('EPISODE_ASSEMBLE (mock storage, real database and ffmpeg)', () => {
     expect(first.slice(0, 12) >= '00:00:00,400').toBe(true);
   });
 
+  it('captions keep the narration’s punctuation though the voice’s timed words carry none, and end a cue at each sentence end (PILOT-DRY)', { timeout: 90_000 }, async () => {
+    const f = await setup();
+    // The voice's words, as production writes them: no marks ("up" for "up,"). The fixture's words carry them.
+    const bare = (w: string) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    const cut = await createCut(db, f);
+    // The narrations the cut is made of: each story render's, and the frame's its parts were cut from.
+    const assetIds = EpisodeCutManifest.parse((await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } })).manifest).segments.map((x) => x.assetId);
+    const used = new Set((await db.animationRender.findMany({ where: { assetId: { in: assetIds } }, select: { voiceAssemblyId: true } })).flatMap((r) => (r.voiceAssemblyId ? [r.voiceAssemblyId] : [])));
+    for (const asset of await db.mediaAsset.findMany({ where: { id: { in: assetIds }, projectId: f.frame.frameProjectId } })) {
+      const meta = asset.metadata as { words?: { text: string }[]; report?: { voiceAssemblyId?: string } } | null;
+      if (meta?.report?.voiceAssemblyId) used.add(meta.report.voiceAssemblyId);
+      if (!meta?.words) continue;
+      meta.words = meta.words.map((w) => ({ ...w, text: bare(w.text) })).filter((w) => w.text);
+      await db.mediaAsset.update({ where: { id: asset.id }, data: { metadata: meta as unknown as Prisma.InputJsonValue } });
+    }
+    let sentenceEnds = 0;
+    for (const a of await db.voiceAssembly.findMany({ where: { id: { in: [...used] } }, select: { id: true, timeline: true } })) {
+      const timeline = a.timeline as { text: string; words: { word: string }[] }[];
+      for (const e of timeline) {
+        sentenceEnds += e.text.split(/\s+/).filter((t) => /[.!?]["'”’)]*$/.test(t)).length;
+        e.words = e.words.map((w) => ({ ...w, word: bare(w.word) })).filter((w) => w.word);
+      }
+      await db.voiceAssembly.update({ where: { id: a.id }, data: { timeline: timeline as unknown as Prisma.InputJsonValue } });
+    }
+    expect(used.has((await db.voiceAssembly.findFirstOrThrow({ where: { projectId: f.frame.frameProjectId } })).id)).toBe(true);
+    expect(used.size).toBeGreaterThan(1);
+    expect(sentenceEnds).toBeGreaterThan(0);
+    const job = await assembleJob(f, cut.id);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const ready = await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } });
+    const srt = new TextDecoder().decode(await f.providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: ready.srtAssetId! } })).storageKey));
+    const cues = srt.trim().split('\n\n').map((b) => b.split('\n').slice(2).join(' ').split(/\s+/).filter(Boolean));
+    const tokens = cues.flat();
+    // Every sentence end of the narration is in the captions, and each one closes its cue.
+    expect(tokens.filter((t) => /[.!?]["'”’)]*$/.test(t))).toHaveLength(sentenceEnds);
+    for (const c of cues) c.slice(0, -1).forEach((t) => expect(t, c.join(' ')).not.toMatch(/[.!?]["'”’)]*$/));
+  });
+
   it("a stale job's final write changes nothing, and the cut's own job then writes it", { timeout: 90_000 }, async () => {
     const f = await setup();
     const cut = await createCut(db, f);

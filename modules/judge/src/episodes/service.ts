@@ -40,6 +40,7 @@ import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, u
 import { recordEpisodeStatus } from './status-events.ts';
 import { EPISODE_MORE_ASKED, EpisodeMoreAskedData, EpisodeSuggestMoreInput, MAX_CANDIDATE_NUMBER, SUGGEST_MORE, holdSentenceOf, type EpisodeSuggestedMore } from '@docengine/core';
 import { askCounted, askOpen, readOwnerAsks } from './steps/pitching.ts';
+import { EPISODE_RENDER_ACCEPTED, escalationOfKey, overshareGrantUsd, overshareOf } from './steps/common.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -638,7 +639,8 @@ export class EpisodeService {
    * `choices`; anything else is a 409 naming them). The hold must be one the Director set: a weak pitch's hold
    * (`pitch:`, no escalation) is decided at Gate 1, and an episode that is not held is a 409. What the choice does:
    *   - CONTINUE: nothing more; the Director looks again (after a fix made elsewhere: the cap raised, a channel resumed).
-   *     A story whose research failed for another reason than its evidence is retried by the Director.
+   *     A story whose research failed for another reason than its evidence is retried by the Director. A story (or the
+   *     frame) its Autopilot escalated (member-escalated) has its Autopilot nudged to look again.
    *   - REPITCH: one more repitch and a fresh round of replacements for the episode (replacements.ts loopAllowance).
    *   - PROCEED: the episode tells the stories at hand (accepted, or still in research), never fewer than
    *     PILOT_MIN_STORIES: storiesTarget is lowered to that count (never raised).
@@ -657,6 +659,8 @@ export class EpisodeService {
     const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
     if (!found) throw new NotFoundError('Episode', episodeId);
     const note = input.note?.trim() || null;
+    /** On CONTINUE, the episode's open projects (the frame and its stories): their Autopilots look again; on GRANT, the story given more. */
+    let lookAgain: string[] = [];
     const result = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
@@ -680,6 +684,10 @@ export class EpisodeService {
         throw new ConflictError(`The hold on episode ${episodeId} offers ${offered}, not ${[input.action, input.named ? `named ${input.named}` : null, input.candidateKey ?? null].filter(Boolean).join(' ')}`);
       }
       const answered = input.named ? await this.answerNamed(tx, episode, input.action, input.named, input.candidateKey ?? null, actor) : null;
+      if (input.action === 'CONTINUE') {
+        const open = await tx.project.findMany({ where: { archivedAt: null, OR: [{ id: episode.frameProjectId }, { episodeId, kind: 'EPISODE_STORY' }] }, select: { id: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        lookAgain = open.map((p) => p.id);
+      }
       let storiesTarget = episode.storiesTarget;
       if (input.action === 'PROCEED') {
         const live = await tx.episodeCandidate.count({ where: { episodeId, status: { in: ['ACCEPTED', 'RESEARCHING'] }, project: { archivedAt: null } } });
@@ -728,11 +736,16 @@ export class EpisodeService {
         replaced = c.candidateKey;
       }
       const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
+      if (input.action === 'ACCEPT') await this.acceptRender(tx, episode, held.data.key, actor, note);
+      if (input.action === 'GRANT') lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note)];
       return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
     });
     this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}), ...(result.reopened ? { reopened: result.reopened } : {}) }, "the owner cleared the episode's hold");
     this.nudge(episodeId);
     if (result.reopened) this.nudgeStory(result.reopened);
+    // After a fix made elsewhere (the voice set, names decided, the channel resumed, a cap raised) the step an Autopilot
+    // could not take, or waited for without an escalation (names), is tried again: every open project's Autopilot looks.
+    for (const projectId of lookAgain) this.nudgeStory(projectId);
     return result;
   }
 
@@ -770,6 +783,59 @@ export class EpisodeService {
     await writeNamed(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, stories, message: `${actor}: ${done}` });
     if (action === 'SWAP') await rankPitched(tx, episode.id, pinnedKeys(stories));
     return done;
+  }
+
+  /**
+   * GRANT (PILOT-DRY), in resume's transaction (the frame project and the episode locked): the story over its share
+   * that the hold is about (its key names the story and the Autopilot's escalation, whose words name the step and the
+   * overrun) is given more from what the episode has not committed: overshareGrantUsd on the episode's budget now, as
+   * the hold offered it. The GRANT commitment is checked against the episode cap first (a 409 with the numbers when it
+   * does not fit). EPISODE_BUDGET_GRANTED on the frame project raises the story's cap (grantsFor), which the Autopilot's
+   * own budget check reads; the caller nudges the story, whose Autopilot tries the step again. Returns the story project.
+   */
+  private async grantFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<string> {
+    const of = escalationOfKey(key);
+    if (!of) throw new ConflictError("GRANT gives a story over its share more from the episode's budget: this hold is about something else");
+    const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { message: true, project: { select: { title: true } } } });
+    const over = ev ? overshareOf(ev.message) : null;
+    if (!ev || !over) throw new ConflictError('The step this hold is about cannot be read from its escalation: decide the story on its own page');
+    const title = ev.project.title;
+    const budget = await episodeBudget(tx, episode.id);
+    const grantUsd = overshareGrantUsd(over, budget.storyCapUsd, budget.headroomUsd);
+    const x = grantUsd === null ? null : commitmentUsd(grantCommitment(budget, of.projectId, grantUsd));
+    if (grantUsd === null || x === null || budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
+      throw new ConflictError(
+        `"${title}" needs $${Math.max(0, over.toUsd - over.capUsd).toFixed(2)} more than its share for ${over.what}, and the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap: there is no room to give it more. Replace the story, or go on without it`,
+      );
+    }
+    const data = EpisodeBudgetGrantData.parse({ projectId: of.projectId, usd: grantUsd, reason: `${actor} gave "${title}" more than its share: ${over.what} would have taken it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}${note ? `: ${note}` : ''}`.slice(0, 1000) });
+    await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `${actor} granted "${title}" $${grantUsd.toFixed(2)} from the episode's budget: it would have gone over its share`.slice(0, 2000), data: json(data) } });
+    return of.projectId;
+  }
+
+  /**
+   * ACCEPT (KI-360): the story's render the Judge would not pass is kept as it is, as the story's segment. The hold's
+   * key names the story and the Autopilot's escalation; the escalation names the judgement, and the judgement the
+   * render, which must have finished with its video. EPISODE_RENDER_ACCEPTED on the frame project is the durable fact
+   * PRODUCING marks the segment from (segmentMarks), as it does from the Autopilot's own pass.
+   */
+  private async acceptRender(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<void> {
+    const of = escalationOfKey(key);
+    if (!of) throw new ConflictError("ACCEPT keeps a story's render the Judge would not pass: this hold is about something else");
+    const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { data: true } });
+    const judgementId = (ev?.data as { judgementId?: unknown } | null | undefined)?.judgementId;
+    const judgement = typeof judgementId === 'string' ? await tx.judgement.findFirst({ where: { id: judgementId, projectId: of.projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true } }) : null;
+    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: keep it from its Animation page');
+    const render = await tx.animationRender.findFirst({ where: { id: judgement.artifactId, projectId: of.projectId }, select: { id: true, status: true, assetId: true, project: { select: { title: true } } } });
+    if (!render || render.status !== 'SUCCEEDED' || !render.assetId) throw new ConflictError(`The render this hold is about ${render ? `is ${render.status.toLowerCase()}${render.assetId ? '' : ', without its video'}` : 'cannot be found'}: only a finished render is kept as it is`);
+    await tx.projectEvent.create({
+      data: {
+        projectId: episode.frameProjectId,
+        type: EPISODE_RENDER_ACCEPTED,
+        message: `${actor} kept the render of "${render.project.title}" as it is (the Judge would not pass it): it is the story's segment${note ? `: ${note}` : ''}`.slice(0, 2000),
+        data: { episodeId: episode.id, projectId: of.projectId, renderId: render.id, judgementId: judgement.id, by: actor },
+      },
+    });
   }
 
   /**

@@ -9,7 +9,7 @@ import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { applyFix, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
-import { cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
+import { EPISODE_RENDER_ACCEPTED, cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
 import { watched } from './waiting.ts';
@@ -27,7 +27,8 @@ import { watched } from './waiting.ts';
  *      one): the new order is judged again, and its unchanged stories keep their renders (rule (b));
  *   3. marks a story's segment RENDERED from the durable facts (§1.9): the newest SUCCEEDED render of its APPROVED
  *      storyboard, which the Judge passed at the ANIMATION gate and the Autopilot recorded as the segment
- *      (AUTOPILOT_ACTION APPROVED, `segment: true`); a segment reopened for a fix only from a render made after its
+ *      (AUTOPILOT_ACTION APPROVED, `segment: true`), or which the owner kept as it is from a render hold
+ *      (EPISODE_RENDER_ACCEPTED, KI-360); a segment reopened for a fix only from a render made after its
  *      reopening (rule (a)). In the same transaction the story's catalogue row is written (catalogue.ts);
  *   4. the frame lane, in parallel with the renders: the frame's script asked for once per order version
  *      (generateFrameScript; the Autopilot judges, approves and narrates it and stops at VOICE_COMPLETE); the frame
@@ -60,6 +61,8 @@ export interface SegmentMark {
   judgementId: string;
   durationMs: number;
   narrationOffsetMs: number;
+  /** The owner kept this render as it is though the Judge would not pass it (ACCEPT, KI-360): said so, not "passed". */
+  kept?: true;
 }
 
 /** A story whose approved script moved on since the frame's script was written for it (§7.3). */
@@ -260,7 +263,11 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
   }
   const v = snap.episode.orderVersion;
   if (x.marks.length || x.catalogue.length) {
-    const why = x.marks.length ? `${x.marks.map((m) => `${m.segmentKey} (${m.candidateKey})`).join(', ')} passed the Judge's render gate: ${x.marks.length === 1 ? 'its segment is' : 'their segments are'} rendered` : `the catalogue is written for ${x.catalogue.map((c) => c.storyKey).join(', ')}`;
+    const named = (ms: SegmentMark[]) => ms.map((m) => `${m.segmentKey} (${m.candidateKey})`).join(', ');
+    const passed = x.marks.filter((m) => !m.kept);
+    const kept = x.marks.filter((m) => m.kept);
+    const how = [passed.length ? `${named(passed)} passed the Judge's render gate` : null, kept.length ? `${named(kept)} ${kept.length === 1 ? 'was' : 'were'} kept by the owner as rendered` : null].filter(Boolean).join('; ');
+    const why = x.marks.length ? `${how}: ${x.marks.length === 1 ? 'its segment is' : 'their segments are'} rendered` : `the catalogue is written for ${x.catalogue.map((c) => c.storyKey).join(', ')}`;
     return { kind: 'act', action: { kind: 'SEGMENTS', orderVersion: v, marks: x.marks, catalogue: x.catalogue }, why };
   }
 
@@ -335,6 +342,23 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
 // ── Loading ──────────────────────────────────────────────────────────────────
 
 /**
+ * The stories waiting for the episode's render turn while it is free (PILOT-DRY). A story's render waits while another
+ * story of the episode renders (§6.7: the Autopilot's holdRender returns and asks again only when it is told to look),
+ * and nothing told the waiting stories' Autopilots when that render ended: the episode waited with nothing running
+ * until the stall hold and the owner's "Go on", after every story's render. While no story render is queued or
+ * running, each open story of the order not yet rendered, at STORYBOARD_APPROVED with nothing running, its Autopilot not
+ * acting and not escalated, is nudged at every look of PRODUCING (loadProducing): its Autopilot asks for its render (one
+ * takes the turn, the others wait for the next) or judges a render that has finished. A nudge that changes nothing
+ * leaves the stall watch as it was (the decision is the same).
+ */
+export function renderTurnWaiting(snap: Pick<EpisodeSnapshot, 'members'>, view: Pick<ProductionView, 'segments'>): string[] {
+  const live = snap.members.filter((m) => !m.archived);
+  if (live.some((m) => m.activeJobs.includes('ANIMATION_RENDER'))) return [];
+  const open = new Set(view.segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED').map((s) => s.storyProjectId!));
+  return live.filter((m) => open.has(m.projectId) && m.status === 'STORYBOARD_APPROVED' && !m.activeJobs.length && !m.autopilotBusy && !m.escalated).map((m) => m.projectId);
+}
+
+/**
  * The marks the durable facts give for the order's unrendered story segments (§6.5, rule (a)): the newest passed render
  * of the story, made from the story's current approved narration (the render's voiceAssemblyId is the narration the
  * production view reads for its newest approved script: a render of an earlier narration never stands for a newer
@@ -352,13 +376,19 @@ export async function segmentMarks(db: Database, snap: EpisodeSnapshot, view: Pi
   const newest = new Map<string, (typeof renders)[number]>();
   for (const r of renders) if (!newest.has(r.projectId)) newest.set(r.projectId, r);
   if (!newest.size) return [];
-  const judgements = await db.judgement.findMany({ where: { projectId: { in: ids }, gate: 'ANIMATION', advisory: false, verdict: 'PASS', artifactId: { in: [...newest.values()].map((r) => r.id) } }, select: { id: true, artifactId: true } });
+  // A render the Judge would not pass that the owner kept as it is (ACCEPT, KI-360) stands as a pass: its judgement.
+  const kept = await db.projectEvent.findMany({ where: { projectId: snap.episode.frameProjectId, type: EPISODE_RENDER_ACCEPTED }, select: { data: true } });
+  const accepted = kept.map((k) => (k.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string');
+  const judgements = await db.judgement.findMany({
+    where: { projectId: { in: ids }, gate: 'ANIMATION', advisory: false, artifactId: { in: [...newest.values()].map((r) => r.id) }, OR: [{ verdict: 'PASS' }, ...(accepted.length ? [{ id: { in: accepted } }] : [])] },
+    select: { id: true, artifactId: true },
+  });
   if (!judgements.length) return [];
   const passes = await db.projectEvent.findMany({
     where: { projectId: { in: ids }, type: EVENT.AUTOPILOT_ACTION, AND: [{ data: { path: ['action'], equals: 'APPROVED' } }, { data: { path: ['segment'], equals: true } }] },
     select: { data: true },
   });
-  const passed = new Set(passes.map((p) => (p.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string'));
+  const passed = new Set([...passes.map((p) => (p.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string'), ...accepted]);
   const reopened = await reopenings(db, snap.episode.frameProjectId);
   const out: SegmentMark[] = [];
   for (const s of open) {
@@ -386,6 +416,7 @@ export async function segmentMarks(db: Database, snap: EpisodeSnapshot, view: Pi
       judgementId: j.id,
       durationMs: Number.isInteger(reported) && reported > 0 ? reported : (r.asset?.durationMs ?? 0),
       narrationOffsetMs: Number.isInteger(offset) && offset >= 0 ? offset : 0,
+      ...(accepted.includes(j.id) ? { kept: true as const } : {}),
     });
   }
   return out;
@@ -494,6 +525,8 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
 async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<ProducingExtra> {
   const { db } = ctx;
   const view = await loadProductionView(db, snap);
+  const turn = renderTurnWaiting(snap, view);
+  if (turn.length) ctx.nudgeMembers(turn, "the episode's render turn is free");
   const marks = await segmentMarks(db, snap, view);
   // Catalogue rows: a story marked now, or rendered (carried over, or marked before a crash) with its row missing or behind.
   const rendered = view.segments.filter((s) => s.role === 'STORY' && s.status === 'RENDERED' && s.storyProjectId && s.animationRenderId).map((s) => ({ projectId: s.storyProjectId!, renderId: s.animationRenderId! }));
@@ -532,7 +565,7 @@ async function applySegments(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract
         data: {
           projectId: e.frameProjectId,
           type: EPISODE_SEGMENT_RENDERED,
-          message: `${m.segmentKey} (${m.candidateKey}) is rendered for running order v${a.orderVersion}: its render passed the Judge (${(m.durationMs / 1000).toFixed(1)} s)`,
+          message: `${m.segmentKey} (${m.candidateKey}) is rendered for running order v${a.orderVersion}: ${m.kept ? 'the owner kept its render as it is (the Judge would not pass it)' : 'its render passed the Judge'} (${(m.durationMs / 1000).toFixed(1)} s)`,
           data: json({ episodeId: e.id, orderVersion: a.orderVersion, segmentKey: m.segmentKey, candidateKey: m.candidateKey, projectId: m.projectId, renderId: m.renderId, assetId: m.assetId, judgementId: m.judgementId, durationMs: m.durationMs, narrationOffsetMs: m.narrationOffsetMs }),
         },
       });

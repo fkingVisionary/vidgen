@@ -91,6 +91,21 @@ export const OWNER_HOLD_WORDS = {
   budgetUnreadable: 'This episode’s budget could not be read, so nothing more is spent on it until it is fixed.',
   rewound: '{story} was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.',
   stuck: 'The next step of this episode keeps stopping with the same error, so it is not tried again on its own.',
+  /** A story's render the Judge would not pass after it was rendered again (render-escalated, KI-360): what is still wrong, in the Judge's plain words. */
+  renderHeld: '{Story} still breaks a rule of the channel’s look after it was rendered again: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  renderHeldShort: '{Story} still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  /** A story over its share of the episode's budget (story-over-share, PILOT-DRY): the step it cannot start. */
+  overShare: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget, or replace it.',
+  overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
+  /**
+   * A step that waited with nothing running (stalled, PILOT-DRY): nothing failed, so not job-failed's "stopped with an
+   * error"; the owner's "Go on" makes every open project of the episode look again.
+   */
+  stalled: 'Nothing has moved on this episode for {time}, and nothing is running. Go on, and it looks again and starts what comes next.',
+  stalledShort: 'Nothing has moved on this episode for a while, and nothing is running. Go on, and it looks again and starts what comes next.',
+  /** Names the pronunciation pass left for the owner (names, PILOT-DRY): the narration waits for them. */
+  namesOne: 'The narrator needs you to decide how to say {term} in {story}. Decide it on its voice page; the narration starts once it is decided.',
+  namesMany: 'The narrator needs you to decide how to say {count} names: {terms}. Decide them on the voice pages; the narration starts once none is left.',
   namedOne: 'We could not confirm {line}. Choose what to do with it, then pick the stories.',
   namedMany: 'We could not confirm {count} of the stories you asked for: {lines}. Choose what to do with each, then pick the stories.',
   weak: 'A note on these stories: they are less varied than usual. You can still pick them, or turn them down and pitch again.',
@@ -118,6 +133,11 @@ export const OWNER_HOLD_WORDS = {
     drop: 'Drop {line}',
     swap: 'Use {story} instead of {line}',
     goOn: 'Go on',
+    acceptRender: 'Keep {story} as it is',
+    replanned: 'Go on: I re-planned the shot on its storyboard page',
+    namesDecided: 'Go on: the names are decided',
+    grant: 'Give {story} more from the episode’s budget',
+    lookAgainNow: 'Go on: look again',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -130,6 +150,8 @@ export const OWNER_HOLD_WORDS = {
 
 const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? `{${k}}`));
 const upper = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+/** "The people rule …" inside a sentence: "the people rule …" (a word in capitals, a shot key, is left as it is). */
+const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0]!.toLowerCase() + s.slice(1) : s);
 /** A title or a line in quotes, shortened like the Director's own labels (60 characters). */
 export const quoted = (s: string) => `“${s.length > 60 ? `${s.slice(0, 59)}…` : s}”`;
 
@@ -264,6 +286,45 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       sentence = off ? fill(W.channelOff, { channel: off[1]!, state: W.states[off[2] as 'paused' | 'archived'], what }) : fill(W.cannotStart, { What: upper(what) });
       const starts = what === W.what.pitch || what === W.what.repitch ? pitch : what.startsWith('the second look') ? look : what === W.what.unknown ? null : research;
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.channelActive, starts) : generic(c)));
+      break;
+    }
+    case 'render-escalated': {
+      // "…to you: <what is wrong>. The render re-staged …": the Judge's own words for the rule and the shot.
+      const s = story ?? 'A story';
+      const what = /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw)?.[1]?.trim();
+      sentence = what ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) }) : fill(W.renderHeldShort, { Story: upper(s) });
+      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? choice(c, C.replanned, null) : generic(c)));
+      break;
+    }
+    case 'story-over-share': {
+      // "Story K2 "…" would go over its share of the episode's budget: the script (about $2.00) would take it to …"
+      const s = story ?? 'A story';
+      const what = /would go over its share of the episode's budget: (.+?)(?: \(about \$[\d.]+\))? would take it to/.exec(raw)?.[1];
+      const grant = input.choices.find((c) => c.action === 'GRANT');
+      sentence = fill(grant ? W.overShare : W.overShareNoRoom, { Story: upper(s), what: what ?? W.what.unknown });
+      choices = input.choices.map((c) => {
+        if (c.action === 'GRANT') {
+          const usd = Number(/\$(\d+(?:\.\d+)?)/.exec(c.label)?.[1]);
+          return choice(c, fill(C.grant, { story: s }), Number.isFinite(usd) ? usd : null);
+        }
+        return c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c);
+      });
+      break;
+    }
+    case 'stalled': {
+      // "The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: …"
+      const n = Number(/has waited (\d+) min/.exec(raw)?.[1]);
+      sentence = Number.isFinite(n) && n > 0 ? fill(W.stalled, { time: n === 1 ? 'a minute' : `${n} minutes` }) : W.stalledShort;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.lookAgainNow, null) : generic(c)));
+      break;
+    }
+    case 'names': {
+      // "N names wait …. K1 "…": Alkmaar (the pass is 60% sure, …), Haarlem (…); decide on /projects/…/voice. …"
+      const terms = [...raw.matchAll(/: (.+?); decide on \S+/g)].flatMap((m) => [...m[1]!.matchAll(/(?:^|\), )([^()]+?) \(/g)].map((t) => quoted(t[1]!.trim())));
+      const where = story ?? (/the episode's frame/.test(raw) ? 'the presenter’s lines' : 'a story');
+      if (terms.length === 1) sentence = fill(W.namesOne, { term: terms[0]!, story: where });
+      else if (terms.length > 1) sentence = fill(W.namesMany, { count: terms.length, terms: `${terms.slice(0, -1).join(', ')} and ${terms.at(-1)}` });
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.namesDecided, null) : generic(c)));
       break;
     }
     case 'config': {

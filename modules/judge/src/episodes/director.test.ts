@@ -7,7 +7,7 @@ import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, s
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
 import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
-import { rewoundStoryHold, stuckHold } from './steps/common.ts';
+import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, overshareGrantUsd, overshareOf, rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
@@ -393,6 +393,138 @@ describe('holds the facts raise or answer', () => {
     const rec = reconcileMember(held, held.members[0]!);
     expect(rec).toMatchObject({ candidate: { from: 'RESEARCHING', to: 'ACCEPTED' } });
     expect(rec?.rows.map((r) => [r.decisionKey, r.stage, r.outcome, r.decidedBy])).toEqual([[DECISION_KEYS.commission('j-1'), 'RESEARCH', 'ACCEPTED', 'owner']]);
+  });
+
+  it("holds for a story its Autopilot escalated (PILOT-DRY: the episode waited for ever with 'nothing needs you'), once per escalation, and finds it answered once the story moves on", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'SCRIPTING', storiesTarget: 3 } });
+    const escalated = { eventId: 'ev-1', code: 'rounds-exhausted', gate: 'SCRIPT' as const, message: 'Judge would send Script v3 back again, but it has been sent back 2 time(s) already (the limit is 2): it is yours now — too short', createdAt: at('2026-12-04T11:00:00.000Z') };
+    const s: EpisodeSnapshot = { ...base, members: base.members.map((m, i) => ({ ...m, status: i === 1 ? 'SCRIPT_REVIEW' : 'SCRIPT_APPROVED', script: i === 1 ? null : { version: 1, estimatedSec: 330 }, escalated: i === 1 ? escalated : null })) };
+    // SCRIPTING alone only waits: nothing told the owner.
+    expect(decideScripting(s)).toEqual({ kind: 'wait', why: '2 of 3 scripts are approved' });
+    const hold = memberEscalationHold(s);
+    expect(hold).toMatchObject({ kind: 'config', code: 'member-escalated', key: 'member-escalated:proj-2:ev-1', choices: [{ action: 'CONTINUE', label: 'Go on: K2 is fixed, or I decide it on its own page' }, { action: 'REPLACE', candidateKey: 'K2' }] });
+    expect(hold!.message).toBe(`Story K2 "${s.members[1]!.title}" waits for you at the script: its Autopilot escalated it (rounds-exhausted). ${escalated.message}`);
+    // Not while something runs on it or its Autopilot acts, nor once the owner answered that escalation; a new one holds again.
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, activeJobs: ['SCRIPT' as const] } : m)) })).toBeNull();
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, autopilotBusy: true } : m)) })).toBeNull();
+    expect(memberEscalationHold({ ...s, resumes: [resume('CONTINUE', 'member-escalated:proj-2:ev-1')] })).toBeNull();
+    expect(memberEscalationHold({ ...s, resumes: [resume('CONTINUE', 'member-escalated:proj-2:ev-0')] })).toMatchObject({ key: 'member-escalated:proj-2:ev-1' });
+    // Past ORDERING a story is no longer replaced from it; a budget refusal is a budget hold; the frame's own escalation holds too.
+    expect(memberEscalationHold({ ...s, episode: { ...s.episode, status: 'PRODUCING' } })?.choices.map((c) => c.action)).toEqual(['CONTINUE']);
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, escalated: { ...escalated, code: 'budget', gate: null } } : m)) })).toMatchObject({ kind: 'budget' });
+    const frameOnly = { ...s, members: s.members.map((m) => ({ ...m, escalated: null })), frame: { status: 'SCRIPT_REVIEW' as const, archived: false, activeJobs: [], escalated: { ...escalated, eventId: 'ev-f' } } };
+    expect(memberEscalationHold(frameOnly)).toMatchObject({ code: 'member-escalated', key: 'member-escalated:frame:ev-f', choices: [{ action: 'CONTINUE' }] });
+    expect(memberEscalationHold({ ...frameOnly, frame: { ...frameOnly.frame, status: 'FAILED' as const } })).toBeNull();
+    // A commission the Judge did not decide is COMMISSIONING's own hold, and a story whose research failed is the Director's.
+    const undecided = { judgementId: 'j-2', createdAt: at('2026-12-04T10:00:00.000Z'), dossierVersion: 1, record: null, approvedBy: null };
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, status: 'RESEARCH_REVIEW' as const, undecidedCommission: undecided } : m)) })).toBeNull();
+
+    const heldAt = at('2026-12-04T11:01:00.000Z');
+    const held: EpisodeSnapshot = { ...s, episode: { ...s.episode, holdReason: 'job-failed: Story K2 waits for you', heldAt }, escalations: [{ id: 'esc-9', key: 'member-escalated:proj-2:ev-1', kind: 'job-failed', code: 'member-escalated', createdAt: heldAt }] };
+    expect(memberEscalationAnswered(held)).toBeNull();
+    const approved = { ...held, members: held.members.map((m, i) => (i === 1 ? { ...m, status: 'SCRIPT_APPROVED' as const, escalated: null } : m)) };
+    expect(memberEscalationAnswered(approved)).toEqual({ escalationId: 'esc-9', heldAt, why: 'K2 moved on since its Autopilot escalated it (it is SCRIPT_APPROVED)' });
+    const sentBack = { ...held, members: held.members.map((m, i) => (i === 1 ? { ...m, status: 'SCRIPT_DRAFT' as const, activeJobs: ['SCRIPT' as const], escalated: null } : m)) };
+    expect(memberEscalationAnswered(sentBack)?.why).toBe('K2 moved on since its Autopilot escalated it (it is SCRIPT_DRAFT, SCRIPT running)');
+    // Another hold is never cleared by it.
+    expect(memberEscalationAnswered({ ...approved, escalations: [{ ...approved.escalations[0]!, key: 'commission-escalated:j-1' }] })).toBeNull();
+  });
+
+  it("holds for a story over its share with a way out (PILOT-DRY: 'Go on' was refused again in silence and the episode waited for ever): give it more from the episode's budget, or replace it", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'SCRIPTING', storiesTarget: 3 } });
+    const words = "Cost overrun: the script (about $2.00) would take this video to $17.40, over its budget of $16.00 (the episode's cap per story; $15.40 spent so far)";
+    const escalated = { eventId: 'ev-b', code: 'budget', gate: null, message: words, createdAt: at('2026-12-04T11:00:00.000Z') };
+    const s: EpisodeSnapshot = { ...base, budget: { committedUsd: 54, capUsd: 66, headroomUsd: 12, storyCapUsd: 16 }, members: base.members.map((m, i) => ({ ...m, status: i === 1 ? 'STORY_APPROVED' : 'SCRIPT_APPROVED', escalated: i === 1 ? escalated : null })) };
+    expect(overshareOf(words)).toEqual({ what: 'the script (about $2.00)', toUsd: 17.4, capUsd: 16 });
+    expect(overshareOf('Judge escalated the script to you: too short')).toBeNull();
+    // The overrun in whole dollars and a quarter of the share on top, within the episode's headroom; none under the overrun.
+    expect(overshareGrantUsd({ toUsd: 17.4, capUsd: 16 }, 16, 12)).toBe(6);
+    expect(overshareGrantUsd({ toUsd: 16.1, capUsd: 16 }, 16, 3.5)).toBe(3);
+    expect(overshareGrantUsd({ toUsd: 19.5, capUsd: 16 }, 16, 3.5)).toBeNull();
+    const hold = memberEscalationHold(s);
+    expect(hold).toMatchObject({
+      kind: 'budget',
+      code: 'story-over-share',
+      key: 'member-escalated:proj-2:ev-b',
+      choices: [{ action: 'GRANT', label: "Give K2 $6.00 more from the episode's budget" }, { action: 'CONTINUE', label: "Try K2's step again" }, { action: 'REPLACE', candidateKey: 'K2' }],
+    });
+    expect(hold!.message).toBe(`Story K2 "${s.members[1]!.title}" would go over its share of the episode's budget: the script (about $2.00) would take it to $17.40 of its $16.00; the episode has $12.00 of its $66.00 not yet committed: give it $6.00 more, or replace it`);
+    // No room in the episode for the overrun: no GRANT; past ORDERING, no replacement either.
+    const full = memberEscalationHold({ ...s, budget: { committedUsd: 65.5, capUsd: 66, headroomUsd: 0.5, storyCapUsd: 16 }, episode: { ...s.episode, status: 'PRODUCING' } });
+    expect(full?.choices.map((c) => c.action)).toEqual(['CONTINUE']);
+    expect(full?.message).toContain('the episode has $0.50 of its $66.00 not yet committed, not enough to give it more');
+    // Another budget refusal (a render over the cap per render, the frame) keeps the generic hold.
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, escalated: { ...escalated, message: 'Cost overrun: the render (about $6.00) is above the cap per render of $5.00 (the platform ceiling)' } } : m)) })).toMatchObject({ code: 'member-escalated', kind: 'budget' });
+  });
+
+  it("holds at once for a story's render the Judge would not pass (KI-360): the Judge's words, keep it as it is or re-plan the shot; not for a render escalation without its judgement", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
+    const judge =
+      'The people rule (the story\'s people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard';
+    const escalated = { eventId: 'ev-r', code: 'judge-escalated', gate: 'ANIMATION' as const, judgementId: 'j-render-2', message: `Judge escalated Render 2 "K1 (test)" to you: ${judge}`, createdAt: at('2026-12-04T11:00:00.000Z') };
+    const s: EpisodeSnapshot = { ...base, members: base.members.map((m, i) => ({ ...m, status: 'STORYBOARD_APPROVED' as const, escalated: i === 0 ? escalated : null })) };
+    const hold = memberEscalationHold(s);
+    expect(hold).toMatchObject({ kind: 'config', code: 'render-escalated', key: 'member-escalated:proj-1:ev-r', choices: [{ action: 'ACCEPT', label: "Accept K1's render as it is" }, { action: 'CONTINUE', label: 'Go on: I re-planned K1 on its storyboard page' }] });
+    expect(hold!.message).toBe(`Story K1 "${s.members[0]!.title}" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${escalated.message}`);
+    expect(escalationOfKey(hold!.key)).toEqual({ projectId: 'proj-1', eventId: 'ev-r' });
+    expect(escalationOfKey('names:abc')).toBeNull();
+    // Its send-backs used up at the render is the same choice; answered once, it does not hold again.
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'rounds-exhausted' } } : m)) })).toMatchObject({ code: 'render-escalated' });
+    expect(memberEscalationHold({ ...s, resumes: [resume('ACCEPT', 'member-escalated:proj-1:ev-r')] })).toBeNull();
+    // Without the judgement (nothing to keep), or a render job that failed, or at another gate: the generic member hold.
+    expect(isRenderHeld({ ...escalated, judgementId: null })).toBe(false);
+    expect(isRenderHeld({ ...escalated, code: 'render-failed' })).toBe(false);
+    expect(isRenderHeld({ ...escalated, gate: 'STORYBOARD' })).toBe(false);
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, judgementId: null } } : m)) })).toMatchObject({ code: 'member-escalated', choices: [{ action: 'CONTINUE' }] });
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'render-failed' } } : m)) })).toMatchObject({ kind: 'job-failed', code: 'member-escalated' });
+  });
+
+  it('says "stopped with an error" only for what failed: a send-back used up or names are something to fix (PILOT-DRY)', () => {
+    const kinds = ['job-failed', 'render-failed', 'judge-unavailable', 'rounds-exhausted', 'judge-escalated', 'pronunciation', 'cannot-start', 'budget', 'config'].map((code) => [code, escalationKind({ code, gate: 'STORYBOARD' })]);
+    expect(kinds).toEqual([
+      ['job-failed', 'job-failed'],
+      ['render-failed', 'job-failed'],
+      ['judge-unavailable', 'job-failed'],
+      ['rounds-exhausted', 'config'],
+      ['judge-escalated', 'config'],
+      ['pronunciation', 'config'],
+      ['cannot-start', 'config'],
+      ['budget', 'budget'],
+      ['config', 'config'],
+    ]);
+    expect(escalationKind({ code: 'rounds-exhausted', gate: 'COMMISSION' })).toBe('research');
+  });
+
+  it("holds for the names the pronunciation pass left (PILOT-DRY: the narration waited for them with 'nothing needs you'), once per set, and finds it answered once they are decided", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
+    const names = [
+      { projectId: 'frame', role: 'FRAME' as const, title: 'Episode (pitching)', term: 'Alkmaar', reason: 'the pass is 60% sure, under the 85% it needs' },
+      { projectId: 'proj-1', role: 'STORY' as const, title: base.members[0]!.title, term: 'Alkmaar', reason: 'the pass is 60% sure, under the 85% it needs' },
+    ];
+    const s: EpisodeSnapshot = { ...base, names };
+    const hold = namesHold(s);
+    expect(hold).toMatchObject({ kind: 'config', code: 'names', choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(hold!.key).toMatch(/^names:[0-9a-f]{32}$/);
+    expect(hold!.message).toBe(
+      `2 names wait for you to decide how the narrator says them, and the narration starts when none is left. the episode's frame (the presenter's lines): Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/frame/voice. ${base.members[0]!.candidateKey} "${base.members[0]!.title}": Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/proj-1/voice`,
+    );
+    // None read, none left, a member at work or out of the episode: no hold; the owner's answer to this set: none either.
+    expect(namesHold({ ...s, names: undefined })).toBeNull();
+    expect(namesHold({ ...s, names: [] })).toBeNull();
+    expect(namesHold({ ...s, names: names.slice(1), members: s.members.map((m, i) => (i === 0 ? { ...m, activeJobs: ['VOICE' as const] } : m)) })).toBeNull();
+    expect(namesHold({ ...s, names: names.slice(0, 1), frame: { ...s.frame, activeJobs: ['VOICE' as const] } })).toBeNull();
+    expect(namesHold({ ...s, resumes: [resume('CONTINUE', hold!.key)] })).toBeNull();
+    // A different set is a new hold.
+    expect(namesHold({ ...s, names: names.slice(0, 1) })!.key).not.toBe(hold!.key);
+
+    const heldAt = at('2026-12-05T11:01:00.000Z');
+    const held: EpisodeSnapshot = { ...s, episode: { ...s.episode, holdReason: `config: ${hold!.message}`, heldAt }, escalations: [{ id: 'esc-n', key: hold!.key, kind: 'config', code: 'names', createdAt: heldAt }] };
+    expect(namesAnswered(held)).toBeNull();
+    expect(namesAnswered({ ...held, names: [] })).toEqual({ escalationId: 'esc-n', heldAt, why: 'every name it waited for is decided' });
+    expect(namesAnswered({ ...held, names: names.slice(1) })).toEqual({ escalationId: 'esc-n', heldAt, why: 'the names to decide changed (1 now wait)' });
+    // Not read, or another hold: never cleared by it.
+    expect(namesAnswered({ ...held, names: undefined })).toBeNull();
+    expect(namesAnswered({ ...held, names: [], escalations: [{ ...held.escalations[0]!, key: 'member-escalated:proj-2:ev-1' }] })).toBeNull();
   });
 
   it('names the stage a replaced story was at', () => {

@@ -23,6 +23,7 @@ import type { EscalationCode } from '../autopilot.ts';
 import type { Judge } from '../judge.ts';
 import type { Packager } from '../packaging.ts';
 import { commissionRecordOf, type CommissionRecord } from '../commissioning.ts';
+import { pendingPronunciations } from '../pronunciation.ts';
 import { EpisodeBudgetUnreadableError, episodeBudget } from './budget.ts';
 import { readNamed, type NamedState } from './named.ts';
 import { EpisodePitchResult } from './pitch.ts';
@@ -116,6 +117,27 @@ export interface MemberSnap {
   /** Its newest APPROVED story architecture and script (their runtime estimates). */
   architecture: { version: number; estimatedSec: number | null } | null;
   script: { version: number; estimatedSec: number | null } | null;
+  /** Its Autopilot's escalation that still stands (null or absent: none; see AutopilotEscalationSnap). */
+  escalated?: AutopilotEscalationSnap | null;
+}
+
+/**
+ * A project's escalation by its Autopilot that still stands: the newest AUTOPILOT_ACTION since the project came to its
+ * status is ESCALATED (the Autopilot's own reading of "it is yours now", Autopilot.state). It stands until the project
+ * moves (a person decides it on its page, or a job starts on it) or the Autopilot acts on it again.
+ */
+export interface AutopilotEscalationSnap {
+  /** The AUTOPILOT_ACTION event. */
+  eventId: string;
+  /** Its escalation code (ESCALATION_CODES). */
+  code: string;
+  /** The gate it is about (null: none, as a failed job's). */
+  gate: JudgeGate | null;
+  /** The Autopilot's sentence. */
+  message: string;
+  createdAt: Date;
+  /** The judgement it acted on (null or absent: none, as a failed job's): a render's, for the owner to keep it as it is. */
+  judgementId?: string | null;
 }
 
 /** One EPISODE_PITCH job of the episode (on its frame project). */
@@ -180,7 +202,8 @@ export interface EpisodeSnapshot {
     /** The settings snapshot (null: it cannot be read). */
     settings: EpisodeSettings | null;
   };
-  frame: { status: ProjectStatus; archived: boolean; activeJobs: JobType[] };
+  /** The frame project (escalated: its Autopilot's escalation that still stands; null or absent: none). */
+  frame: { status: ProjectStatus; archived: boolean; activeJobs: JobType[]; escalated?: AutopilotEscalationSnap | null };
   /** By rank, then key. */
   candidates: CandidateSnap[];
   members: MemberSnap[];
@@ -195,6 +218,18 @@ export interface EpisodeSnapshot {
   /** Oldest first. */
   resumes: ResumeSnap[];
   budget: BudgetSnap;
+  /** The names the pronunciation pass left for the owner on the episode's open projects, still not approved (absent: none read). */
+  names?: PendingNameSnap[];
+}
+
+/** A name the pronunciation pass left for the owner (pronunciation.ts pendingPronunciations): its member's narration waits for it. */
+export interface PendingNameSnap {
+  projectId: string;
+  role: 'FRAME' | 'STORY';
+  title: string;
+  term: string;
+  /** Why the pass left it ("the pass is 60% sure, under the 85% it needs"). */
+  reason: string;
 }
 
 const keyNumber = (key: string) => Number(key.slice(1)) || 0;
@@ -206,11 +241,11 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   const settings = EpisodeSettings.safeParse(e.settings);
   const created = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: EPISODE_EVENTS.CREATED }, orderBy: { createdAt: 'asc' }, select: { data: true } });
   const pitched = Number((created?.data as { storiesTarget?: unknown } | null)?.storiesTarget);
-  const frame = await db.project.findUnique({ where: { id: e.frameProjectId }, select: { status: true, archivedAt: true } });
+  const frame = await db.project.findUnique({ where: { id: e.frameProjectId }, select: { status: true, archivedAt: true, statusChangedAt: true } });
   const frameJobs = await db.job.findMany({ where: { projectId: e.frameProjectId }, select: { id: true, type: true, status: true, input: true, error: true, result: true, createdAt: true, completedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const candidates = await db.episodeCandidate.findMany({ where: { episodeId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }] });
   candidates.sort((a, b) => a.rank - b.rank || keyNumber(a.candidateKey) - keyNumber(b.candidateKey));
-  const projects = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true, autopilotLeaseUntil: true } });
+  const projects = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true, autopilotLeaseUntil: true, statusChangedAt: true } });
   const ids = projects.map((p) => p.id);
   const jobs = ids.length ? await db.job.findMany({ where: { projectId: { in: ids } }, select: { id: true, projectId: true, type: true, status: true, error: true, completedAt: true, createdAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
   const judgements = ids.length ? await db.judgement.findMany({ where: { projectId: { in: ids }, gate: 'COMMISSION', advisory: false }, select: { id: true, projectId: true, createdAt: true, artifactVersion: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
@@ -245,7 +280,18 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     const approval = approvals.find((a) => a.projectId === projectId && a.createdAt >= newest.createdAt);
     return { judgementId: newest.id, createdAt: newest.createdAt, dossierVersion: newest.artifactVersion, record, approvedBy: approval?.decidedBy ?? null };
   };
+  /** A project's Autopilot escalation that still stands (AutopilotEscalationSnap; null: none). */
+  const standing = async (projectId: string, since: Date): Promise<AutopilotEscalationSnap | null> => {
+    const ev = await db.projectEvent.findFirst({ where: { projectId, type: EVENT.AUTOPILOT_ACTION, createdAt: { gte: since } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, message: true, data: true, createdAt: true } });
+    const d = ev?.data as { action?: unknown; code?: unknown; gate?: unknown; judgementId?: unknown } | null | undefined;
+    if (!ev || d?.action !== 'ESCALATED') return null;
+    return { eventId: ev.id, code: typeof d.code === 'string' && d.code ? d.code : 'judge-escalated', gate: typeof d.gate === 'string' ? (d.gate as JudgeGate) : null, message: ev.message, createdAt: ev.createdAt, judgementId: typeof d.judgementId === 'string' ? d.judgementId : null };
+  };
+  const escalatedOf = new Map<string, AutopilotEscalationSnap | null>();
+  for (const p of projects) if (!p.archivedAt) escalatedOf.set(p.id, await standing(p.id, p.statusChangedAt));
+  const frameEscalated = frame && !frame.archivedAt ? await standing(e.frameProjectId, frame.statusChangedAt) : null;
   const named = await readNamed(db, e.frameProjectId);
+  const names = (await pendingPronunciations(db, episodeId)).map((n) => ({ projectId: n.projectId, role: n.role, title: n.projectTitle, term: n.term, reason: n.reason }));
   let budget: BudgetSnap;
   try {
     const b = await episodeBudget(db, episodeId);
@@ -276,7 +322,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
       episodeCapUsd: Number(e.episodeCapUsd),
       settings: settings.success ? settings.data : null,
     },
-    frame: { status: frame?.status ?? 'IDEA', archived: !!frame?.archivedAt, activeJobs: frameJobs.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type) },
+    frame: { status: frame?.status ?? 'IDEA', archived: !!frame?.archivedAt, activeJobs: frameJobs.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type), escalated: frameEscalated },
     candidates: candidates.map((c) => ({
       id: c.id,
       key: c.candidateKey,
@@ -318,6 +364,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         segmentStatus: segments.find((x) => x.storyProjectId === p.id)?.status ?? null,
         architecture: arch ? { version: arch.version, estimatedSec: arch.estimatedDurationSec } : null,
         script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec } : null,
+        escalated: escalatedOf.get(p.id) ?? null,
       };
     }),
     pitchJobs: frameJobs
@@ -346,6 +393,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
       return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
     }),
     budget,
+    names,
   };
 }
 
@@ -356,9 +404,10 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * The Director's own escalation codes, beside the Autopilot's: a story the owner named could not be pitched; a weak
  * pitch; the runtime outside its window, and the Director cannot bring it in on its own (A5b2); the Judge sent the
  * running order back and code has no other order the rules allow (A5b2, KI-280); a step that has waited with nothing
- * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts).
+ * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts); a story's or the frame's Autopilot escalated it to a person
+ * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {
