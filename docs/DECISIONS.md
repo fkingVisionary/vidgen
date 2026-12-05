@@ -1162,6 +1162,55 @@ the Brand page.
   figures; its prompt version stays 1.2 (not yet live).
 - **Built** (THUMB-1, 2026-12-06).
 
+### Amendment (2026-12-06): the costumes approved, and every episode's own costume
+
+Decided by: the owner, on THUMB-1's eight costumes and what comes next: "I
+couldnt find anywhere to approve the characters but I approve them I am more
+interested in the system being able to generate unique characters per
+setting/ story and have them to a high quality everytime" ("characters": the
+mascot's costumes). Built by COSTUME-2 (docs/design/THUMBNAILS.md, "The
+costume library" and "Costumes: generated per episode").
+
+- **THUMB-1's eight costumes are approved** by the owner on 2026-12-06,
+  recorded in code with these words (`SAY_WHAT_COSTUMES_APPROVAL`,
+  `modules/channel/src/channels/say-what.ts`). The seed's thumbnails step
+  marks them approved once, through the seed's registry: only rows still
+  awaiting, nothing else touched.
+- **Approving is findable**: "Costumes waiting for your OK (n)" on the channel
+  page, linking to the Brand section's costume group, with big Approve and
+  Remove buttons per costume and Approve all, and a card in the "Needs you"
+  queue. The miss is KI-440.
+- **Generation first**: every episode's big-reaction costume is designed for
+  that episode's theme, setting and period; the hand-made library (twenty
+  pieces: THUMB-1's eight and twelve more) is the drawing model's examples and
+  the fallback.
+- **High quality every time**: about three candidates per designer; the code's
+  checks; a vision Judge scoring each against a written rubric (on-model,
+  reads at 168×94, fits the theme and period, craft, leaves the face clear,
+  and clean); one improvement round on the best with the Judge's notes; the
+  best above the bar (every score 6+, mean 7.5+) is worn, else the
+  Packager's fallback library piece. A costume below the bar is never shown.
+- **Two designers**, the channel's setting `thumbnail.costumes`: `drawn` (an
+  SVG drawn by a language model; the default) and `painted` (the image
+  provider's reference-image edit of his head on a key colour, cut out, his
+  identity checked by code against the master within a stated tolerance),
+  `both`, or `library` (no design).
+- **Caps**: $0.40 per episode package's costume step and $0.60 per Costume
+  preview, every call priced before it is made and recorded in the ledger.
+- **The Costume preview** on the Sample page: a topic or setting, the
+  candidates of every designer with their scores, costs and the pick; the
+  owner can keep one into the library (approved).
+- **A designed costume** joins the library awaiting the owner and is worn
+  meanwhile: the bar stands in for the owner's tap (KI-448).
+- What the task left open, decided by the builder: the bar's numbers, the
+  rubric's wording, the three directions, the identity tolerance and region,
+  the key colour, `drawn` as the default (the reasons are in THUMBNAILS.md,
+  "The default, and why"), reuse of a designed piece by its name, the twelve
+  hand-made pieces (six modern, six historic), and the prompt versions
+  (`studio-package-episode-1.3-2026-12-06`, `costume-draw-2.0-2026-12-06`,
+  `costume-paint-1.0-2026-12-06`, `costume-judge-2.0-2026-12-06`).
+- **Built** (COSTUME-2, 2026-12-06).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
