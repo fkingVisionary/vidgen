@@ -854,6 +854,88 @@ technical lead's rules for each (SCENE-1).
   project pinned to an earlier version renders as it did until it is moved.
   Known issues: KI-350 to KI-359.
 
+## SW-032: The pilot looks like the sample
+
+Date: 2026-12-05. Decided by: the technical lead (SCENE-2), on SW-031's
+known issues: an episode's stories, its cold open and its presenter are to
+look and talk like the sample the owner approved.
+
+- The lively mouth reads the voice's character times wherever it is drawn
+  (KI-356). A storyboard's render takes them from its pinned narration's
+  takes, each moved to where its clip starts in the assembly (the clock the
+  spine's words are on); the frame render takes each part's from the takes
+  it hears. A take without character times adds none (its words still time
+  the mouth). Measured with local synthesised speech (four voices, 12 takes
+  each) joined from MP3 takes as the voice joins them: on a story's path the
+  lively mouth closed on 66 to 76% of the heard m, b and p with the words
+  only and on all of them with the characters; on the frame's path the
+  restrained mouth closed on 32 to 54%, the lively one on 68 to 79% with
+  the words and on all with the characters. Nothing else of the mouth moved
+  (open about a third of the talking frames, 6.1 to 6.6 changes a second,
+  each state held at least three frames, no frame off-mouth).
+- The MP3's priming shift was measured on each path, not assumed: a story's
+  narration is heard 23.4 to 25.1 ms after its alignment's clock (the
+  constant `narrationLateMs` says 25.06), and a frame part, which starts
+  inside the joined narration, 14.7 to 24.9 ms after (each take of a join
+  lands within about 13 ms of its place). Both paths keep the constant
+  shift: without it the mouth closed on 93 to 100% of the bilabials, with
+  it on all.
+- The cold open's narrator and the presenter in the episode's own segments
+  use the lively mouth when the channel's narrator has it (`mouth:
+  'lively'`), on the frame narration as heard. A channel without it talks
+  as before.
+- The cold open's narrator has the profile's scale, bleed and living motion
+  (KI-357): at 16:9 his corner over the cold open's clips is the story
+  corner's to the bit (x 0 to 0.242, y 0.450 to 1); he settles where each
+  cold-open block's line ends (a block is a teaser line, and the frame's
+  words carry no punctuation to find sentence ends by). The presenter's own
+  full-frame segments keep their full-frame figure.
+- The narrator's corner without these settings holds his art's whole reach
+  too (`ART_REACH`: a held-out hand, the reading pose's question mark on a
+  nod, the halo): at 0.42 of a 16:9 frame it grows from x 0 to 0.177,
+  y 0.525 to 1, to x 0 to 0.212, y 0.491 to 1, and story figures stand
+  clear of it at x ≥ 0.30 (from 0.27). His lean is bounded by the new
+  corner.
+- The Judge's corner hint (`narratorCornerFix`) and the look judge's line
+  (`narratorLookLine`) read the channel's corner: for a framed narrator they
+  name his corner and `clearOfCornerX` (0.33 at 16:9) and say he is drawn
+  larger there; without the settings both texts are the old ones to the
+  byte.
+- The storyboard's ABSENCE rule, on a channel with the people rule (KI-351):
+  a shot that shows an absence may show onlookers who look, point, whisper,
+  wait, gather or mourn at what is missing; a subject who acts anything
+  else still fails it (the absent act is never shown). Without the people
+  rule the rule is as before.
+- The Judge reads a failed staging check before its model (KI-353): a
+  render whose `people`, `no-pops` or `props-grounded` check still fails
+  after the render's own re-staging is sent back to be rendered again once,
+  with each shot's rule and reason as its fix (the Autopilot's existing
+  send-back, under its budget and the render's ceiling). On the next render
+  of the same storyboard version, a rule still broken holds the render for
+  the owner: the hold names each shot and the rule in plain words and asks
+  them to accept the render or re-plan the shot. No model call is made for
+  either, the send-back limit (one for a render) is not raised, and the
+  Autopilot's own limit stops any further send-back.
+- A story whose sounds could not be made is not a failed check to the Judge
+  (KI-320): `sfx`, like `music`, is information, shown to it as such. A
+  mix that breaks the sound effects' level rule (`sfx-levels`) is handled
+  as `music-levels` is: sent back once, then the Autopilot's limit holds it.
+- What the task left open, decided by the builder: an onlooker is told by
+  the first word of the subject's action (a short list of verbs such as
+  look, stare, point, gesture, whisper, wait, stand, gather, gasp, mourn),
+  after who, they and -ly words; the render's report lists the shots whose
+  staging still fails (`staging`), written only for a channel with staging
+  rules, so other channels' reports are unchanged; "the next render" is
+  counted per storyboard version (a re-planned storyboard starts again at
+  one); the frame render's version moves to `episode-frame.4` only for a
+  cold open that draws the channel's narrator and for every connective
+  segment of a channel with the lively mouth (the rest keep
+  `episode-frame.3` or `.2`, so nothing else is rendered again).
+- **Built** (SCENE-2, 2026-12-05): no new profile setting; everything reads
+  the v6 settings of SW-031 (`visual.staging`, `visual.narrator.mouth`,
+  `scale`, `bleed`, `motion`). A channel without them renders, judges and
+  checks as before. Known issues: KI-360 to KI-364.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
