@@ -1,8 +1,18 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { projectGuide } from '@docengine/animation';
-import { EpisodeCutJobInput, EpisodeCutManifest, EpisodeSettings, QaFindings, type EpisodeManifestSegment, type EpisodeSegmentRole, type QaCategory } from '@docengine/core';
-import type { Prisma } from '@docengine/database';
+import {
+  AnimationPresenterReport,
+  EpisodeCutJobInput,
+  EpisodeCutManifest,
+  EpisodeSettings,
+  QaFindings,
+  type ChannelNarrator,
+  type EpisodeManifestSegment,
+  type EpisodeSegmentRole,
+  type QaCategory,
+} from '@docengine/core';
+import type { Database, Prisma } from '@docengine/database';
 import { ConflictError, NonRetryableError, NotFoundError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { fileStorage } from '@docengine/providers';
 import {
@@ -52,6 +62,13 @@ import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, capReview
  * that does not fit, or has no price, is not started; QA reports it as its
  * own blocking finding (`vision-review-budget`, aimed at EPISODE): running QA
  * again changes nothing, so it is the owner's to settle, never re-run.
+ *
+ * The narrator on screen (SW-024): where the channel has a narrator, the
+ * report measures how much of the episode the presenter is on screen
+ * (measured.presenter: full frame in his segments, as the narrator in the
+ * stories and over the cold open's clips) against the profile's target and
+ * floor; below the floor is a warning (`presenter-coverage`). Without a
+ * narrator there is no such fact and the report is as before.
  */
 
 export const EPISODE_QA_VERSION = 'episode-qa.1';
@@ -77,7 +94,21 @@ export const PART_LENGTH_MARGIN = 0.25;
 /** A story's floor and ceiling from the format (§3.6): minutesEach.min × 60 × 0.9, minutesEach.max × 60 × 1.1. */
 export const STORY_LENGTH_FACTORS = { floor: 0.9, ceiling: 1.1 } as const;
 
-export type EpisodeQaCheck = DetectFinding['check'] | 'duration' | 'runtime' | 'av' | 'segment-av' | 'stream' | 'coverage' | 'story-length' | 'part-length' | 'captions' | 'vision' | 'vision-review' | 'vision-review-budget';
+export type EpisodeQaCheck =
+  | DetectFinding['check']
+  | 'duration'
+  | 'runtime'
+  | 'av'
+  | 'segment-av'
+  | 'stream'
+  | 'coverage'
+  | 'story-length'
+  | 'part-length'
+  | 'captions'
+  | 'vision'
+  | 'vision-review'
+  | 'vision-review-budget'
+  | 'presenter-coverage';
 
 /** One QA finding: the QaFindings item (category, message, ref) with the measurement behind it. */
 export interface EpisodeQaFinding {
@@ -96,7 +127,8 @@ export interface EpisodeQaFinding {
    * blocks by itself (the review that made it is failed instead). It is also the target of the one blocking finding
    * `vision-review-budget`: the review was not made in full because it has no price or does not fit a ceiling.
    * Nothing of the cut is at fault and a re-run as it is changes nothing: it is escalated to the owner, never re-run
-   * and never sent back as a rejection.
+   * and never sent back as a rejection. And of the warning `presenter-coverage` (the narrator's time on screen over
+   * the whole episode, below the profile's floor): no one segment is at fault.
    */
   target: string;
   segmentKey?: string;
@@ -313,6 +345,86 @@ export function captionFindings(srt: readonly Cue[], vtt: readonly Cue[], durati
   if (off > CAPTION_WORDS_TOLERANCE.blocking) f('blocking', `the captions have ${words} words, the narration ${narrationWords}: ${share(off)} apart`, +off.toFixed(4), CAPTION_WORDS_TOLERANCE.blocking);
   else if (off > CAPTION_WORDS_TOLERANCE.warning) f('warning', `the captions have ${words} words, the narration ${narrationWords}: ${share(off)} apart`, +off.toFixed(4), CAPTION_WORDS_TOLERANCE.warning);
   return out;
+}
+
+
+// ── The narrator's time on screen (SW-024; pure) ────────────────────────────
+
+/** One segment's part of the episode's presenter time: full frame (his own scenes) and as the narrator in his corner (ms). */
+export interface PresenterTime {
+  key: string;
+  role: EpisodeSegmentRole;
+  /** The segment's length in the cut. */
+  durationMs: number;
+  /** His full-frame scenes: a connective segment's presenter scenes (the cold open's fallbacks and closer, all of the others). */
+  fullFrameMs: number;
+  /** As the narrator: a story's report.presenter.onMs, the cold open's windows over its clips. */
+  narratorMs: number;
+  /** False: nothing records his time in it (a story whose render reports no presenter, a frame asset that records no scenes); counted as 0. */
+  measured: boolean;
+}
+
+/** The episode's presenter coverage (design §5): (full-frame ms + Σ stories' narrator ms + the cold open's narrator ms) / episode ms. */
+export interface PresenterCoverage {
+  coverage: number;
+  /** The profile's targetCoverage and minCoverage. */
+  target: number;
+  min: number;
+  episodeMs: number;
+  onMs: number;
+  fullFrameMs: number;
+  /** As the narrator in the stories, and over the cold open's clips. */
+  storiesMs: number;
+  coldOpenMs: number;
+  /** Each segment's time on screen and its share of the segment. */
+  segments: { key: string; role: EpisodeSegmentRole; onMs: number; share: number }[];
+  /** Segments whose time on screen is recorded nowhere (counted as 0). */
+  unmeasured: string[];
+}
+
+/** The episode's presenter coverage from each segment's part (each part held to its segment's length). */
+export function presenterCoverage(parts: readonly PresenterTime[], narrator: Pick<ChannelNarrator, 'targetCoverage' | 'minCoverage'>): PresenterCoverage {
+  const clamp = (ms: number, max: number) => Math.min(Math.max(0, Math.round(ms)), Math.max(0, max));
+  const rows = parts.map((p) => {
+    const full = clamp(p.fullFrameMs, p.durationMs);
+    return { ...p, full, corner: clamp(p.narratorMs, p.durationMs - full) };
+  });
+  const episodeMs = rows.reduce((n, r) => n + Math.max(0, r.durationMs), 0);
+  const fullFrameMs = rows.reduce((n, r) => n + r.full, 0);
+  const storiesMs = rows.filter((r) => r.role === 'STORY').reduce((n, r) => n + r.corner, 0);
+  const coldOpenMs = rows.filter((r) => r.role !== 'STORY').reduce((n, r) => n + r.corner, 0);
+  const onMs = fullFrameMs + storiesMs + coldOpenMs;
+  const share = (on: number, of: number) => (of > 0 ? +(on / of).toFixed(4) : 0);
+  return {
+    coverage: share(onMs, episodeMs),
+    target: narrator.targetCoverage,
+    min: narrator.minCoverage,
+    episodeMs,
+    onMs,
+    fullFrameMs,
+    storiesMs,
+    coldOpenMs,
+    segments: rows.map((r) => ({ key: r.key, role: r.role, onMs: r.full + r.corner, share: share(r.full + r.corner, r.durationMs) })),
+    unmeasured: rows.filter((r) => !r.measured).map((r) => r.key),
+  };
+}
+
+/** Below the profile's floor: a warning aimed at the episode (design §5: a warning; never blocking). At or above it: none. */
+export function presenterCoverageFindings(c: PresenterCoverage): EpisodeQaFinding[] {
+  if (c.coverage >= c.min) return [];
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const unmeasured = c.unmeasured.length ? `; ${c.unmeasured.join(', ')} record${c.unmeasured.length === 1 ? 's' : ''} no time on screen (counted as none)` : '';
+  return [
+    finding({
+      check: 'presenter-coverage',
+      area: 'visuals',
+      severity: 'warning',
+      target: 'EPISODE',
+      detail: `the presenter is on screen ${pct(c.coverage)} of the episode, below the channel's floor of ${pct(c.min)} (target ${pct(c.target)})${unmeasured}`,
+      measured: c.coverage,
+      threshold: c.min,
+    }),
+  ];
 }
 
 /**
@@ -536,6 +648,10 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       ...coverageFindings(segs, order, new Map(timeline.map((t) => [t.segmentKey, t.durationMs])), settings.data.format.stories?.minutesEach ?? null, narrated),
       ...captionFindings(srt, vtt, masterMs, narrationWords),
     ];
+    // The narrator on screen (SW-024): his time over the episode, a fact only where the channel has him.
+    const narrator = guide.content.profile.visual.narrator;
+    const presenter = narrator ? presenterCoverage(await presenterTimes(ctx.db, segs, new Map(timeline.map((t) => [t.segmentKey, t.durationMs]))), narrator) : null;
+    if (presenter) findings.push(...presenterCoverageFindings(presenter));
 
     // §9.2: the frames, the sheets, the review.
     const titles: Record<string, string> = {};
@@ -585,6 +701,7 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
         silence: detections.silence,
         stream: { width: probe.width, height: probe.height, sar: probe.sar, videoCodec: probe.videoCodec, videoProfile: probe.videoProfile ?? null, pixFmt: probe.pixFmt, fps: probe.fps, audioCodec: probe.audioCodec, sampleRate: probe.sampleRate, audioChannels: probe.audioChannels ?? null },
         captions: { cues: srt.length, words: srt.reduce((n, c) => n + wordCount(c.text), 0), narrationWords },
+        ...(presenter ? { presenter } : {}),
       },
       review: {
         status: review.status,
@@ -615,6 +732,54 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
   } finally {
     await removeDir(dir);
   }
+}
+
+const FrameAssetScenes = z.looseObject({
+  report: z.looseObject({
+    scenes: z.array(z.looseObject({ template: z.string(), startMs: z.number(), endMs: z.number() })),
+    narrator: z.looseObject({ onMs: z.number() }).optional(),
+  }),
+});
+
+/** The length of a set of spans' union (ms). */
+const unionMs = (spans: readonly { startMs: number; endMs: number }[]) => {
+  let total = 0;
+  let end = -Infinity;
+  for (const x of [...spans].sort((a, b) => a.startMs - b.startMs)) {
+    const from = Math.max(x.startMs, end);
+    if (x.endMs > from) total += x.endMs - from;
+    end = Math.max(end, x.endMs);
+  }
+  return total;
+};
+
+/**
+ * Each segment's presenter time as its render recorded it (presenterCoverage): a story's from its render's
+ * report.presenter (none: a render made without him, counted as 0 and listed as unmeasured); a connective segment's
+ * from its frame report, his presenter scenes full frame and the narrator's time over the cold open's clips.
+ */
+async function presenterTimes(db: Database, segs: readonly Pick<EpisodeManifestSegment, 'key' | 'role' | 'assetId'>[], durationOf: ReadonlyMap<string, number>): Promise<PresenterTime[]> {
+  const out: PresenterTime[] = [];
+  for (const s of segs) {
+    const durationMs = durationOf.get(s.key) ?? 0;
+    if (s.role === 'STORY') {
+      const render = await db.animationRender.findFirst({ where: { assetId: s.assetId }, orderBy: { createdAt: 'desc' }, select: { report: true } });
+      const presenter = AnimationPresenterReport.safeParse((render?.report as { presenter?: unknown } | null)?.presenter);
+      out.push({ key: s.key, role: s.role, durationMs, fullFrameMs: 0, narratorMs: presenter.success ? presenter.data.onMs : 0, measured: presenter.success });
+      continue;
+    }
+    const asset = await db.mediaAsset.findUnique({ where: { id: s.assetId }, select: { metadata: true } });
+    const meta = FrameAssetScenes.safeParse(asset?.metadata);
+    out.push({
+      key: s.key,
+      role: s.role,
+      durationMs,
+      fullFrameMs: meta.success ? unionMs(meta.data.report.scenes.filter((x) => x.template === 'presenter')) : 0,
+      narratorMs: meta.data?.report.narrator?.onMs ?? 0,
+      measured: meta.success,
+    });
+  }
+  return out;
 }
 
 /** The words spoken at a time: the cue on screen then, else the one that ended within 1.5 s before it. */

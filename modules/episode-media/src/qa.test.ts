@@ -14,11 +14,14 @@ import {
   fromDetections,
   fromReview,
   parseCues,
+  presenterCoverage,
+  presenterCoverageFindings,
   qaDocument,
   streamFindings,
   type Cue,
   type EpisodeQaFinding,
   type OrderSegment,
+  type PresenterTime,
 } from './qa.ts';
 
 /** The target stream at the test size (testing.ts's TEST_TARGET, without its database imports). */
@@ -263,5 +266,65 @@ describe('the vision findings and the report', () => {
   it('needs its own model', () => {
     expect(() => createEpisodeQaStage({ qaModel: ' ' })).toThrow(/QA_MODEL/);
     expect(createEpisodeQaStage({ qaModel: 'test-qa-model' })).toMatchObject({ type: 'EPISODE_QA', mock: false });
+  });
+});
+
+describe('the presenter’s time on screen (SW-024)', () => {
+  /** An episode of 38 s: him full frame in his segments (the cold open's fallbacks and closer), the narrator in the stories and over the cold open's clips. */
+  const parts = (o: { s1?: number; s2?: number; measured?: boolean } = {}): PresenterTime[] => [
+    { key: 'COLD_OPEN', role: 'COLD_OPEN', durationMs: 6_000, fullFrameMs: 2_000, narratorMs: 3_000, measured: true },
+    { key: 'INTRO', role: 'INTRO', durationMs: 4_000, fullFrameMs: 4_000, narratorMs: 0, measured: true },
+    { key: 'S1', role: 'STORY', durationMs: 10_000, fullFrameMs: 0, narratorMs: o.s1 ?? 7_500, measured: true },
+    { key: 'T1', role: 'TRANSITION', durationMs: 3_000, fullFrameMs: 3_000, narratorMs: 0, measured: true },
+    { key: 'S2', role: 'STORY', durationMs: 10_000, fullFrameMs: 0, narratorMs: o.s2 ?? 6_000, measured: o.measured ?? true },
+    { key: 'CONCLUSION', role: 'CONCLUSION', durationMs: 5_000, fullFrameMs: 5_000, narratorMs: 0, measured: true },
+  ];
+  const NARRATOR = { targetCoverage: 0.75, minCoverage: 0.6 };
+
+  it('is his full-frame time, the stories’ narrator time and the cold open’s, over the episode', () => {
+    const c = presenterCoverage(parts(), NARRATOR);
+    expect(c).toEqual({
+      coverage: +(30_500 / 38_000).toFixed(4),
+      target: 0.75,
+      min: 0.6,
+      episodeMs: 38_000,
+      onMs: 30_500,
+      fullFrameMs: 14_000,
+      storiesMs: 13_500,
+      coldOpenMs: 3_000,
+      segments: [
+        { key: 'COLD_OPEN', role: 'COLD_OPEN', onMs: 5_000, share: 0.8333 },
+        { key: 'INTRO', role: 'INTRO', onMs: 4_000, share: 1 },
+        { key: 'S1', role: 'STORY', onMs: 7_500, share: 0.75 },
+        { key: 'T1', role: 'TRANSITION', onMs: 3_000, share: 1 },
+        { key: 'S2', role: 'STORY', onMs: 6_000, share: 0.6 },
+        { key: 'CONCLUSION', role: 'CONCLUSION', onMs: 5_000, share: 1 },
+      ],
+      unmeasured: [],
+    });
+    // A part is held to its segment: never more than its length, full frame and corner together.
+    const over = presenterCoverage([{ key: 'COLD_OPEN', role: 'COLD_OPEN', durationMs: 6_000, fullFrameMs: 4_000, narratorMs: 5_000, measured: true }], NARRATOR);
+    expect(over).toMatchObject({ onMs: 6_000, fullFrameMs: 4_000, coldOpenMs: 2_000, coverage: 1 });
+  });
+
+  it('warns below the floor only: at or above it is no finding', () => {
+    // Above the floor (and under the target): nothing.
+    expect(presenterCoverageFindings(presenterCoverage(parts(), NARRATOR))).toEqual([]);
+    // At the floor: 22 800 of 38 000 is 0.6 exactly.
+    const at = presenterCoverage(parts({ s1: 3_000, s2: 2_800 }), NARRATOR);
+    expect(at.coverage).toBe(0.6);
+    expect(presenterCoverageFindings(at)).toEqual([]);
+    // Below it: one warning aimed at the episode, in the visuals; never blocking.
+    const below = presenterCoverage(parts({ s1: 3_000, s2: 0, measured: false }), NARRATOR);
+    expect(below.coverage).toBe(+(20_000 / 38_000).toFixed(4));
+    expect(below.unmeasured).toEqual(['S2']);
+    const found = presenterCoverageFindings(below);
+    expect(brief(found)).toEqual(['presenter-coverage warning EPISODE ']);
+    expect(found[0]).toMatchObject({ area: 'visuals', source: 'deterministic', measured: below.coverage, threshold: 0.6 });
+    expect(found[0]!.detail).toBe("the presenter is on screen 53% of the episode, below the channel's floor of 60% (target 75%); S2 records no time on screen (counted as none)");
+    // In the report it is a warning: nothing blocks for it.
+    const doc = qaDocument(found, { measured: { presenter: below } });
+    expect(doc).toMatchObject({ blockingErrors: [], warnings: [{ check: 'presenter-coverage', category: 'VISUAL_QUALITY', ref: 'EPISODE' }], measured: { presenter: { coverage: below.coverage, target: 0.75, min: 0.6 } } });
+    expect(QaFindings.safeParse(doc).success).toBe(true);
   });
 });
