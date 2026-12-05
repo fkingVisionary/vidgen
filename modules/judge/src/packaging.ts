@@ -1972,9 +1972,10 @@ export interface EpisodePackageView extends VideoPackageView {
   shortfall: string | null;
   /**
    * SW-033: the title the episode opens on, read aloud (null: it opens on a teaser). The package's one title: Gate 2
-   * shows it fixed, and any other title is refused (409), so the published title is always the spoken one.
+   * shows it fixed, and any other title is refused (409), so the published title is always the spoken one. Optional
+   * for views built elsewhere; forEpisodeCut always sets it.
    */
-  spokenTitle: string | null;
+  spokenTitle?: string | null;
 }
 
 /**
