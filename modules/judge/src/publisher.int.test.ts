@@ -14,8 +14,9 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, loadEpisodeEvidence } from './packaging.ts';
+import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, SPOKEN_TITLE_REASON, loadEpisodeEvidence } from './packaging.ts';
 import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
+import { buildFinalDigest } from './episodes/final-artifact.ts';
 import { EpisodeService, isPilot } from './episodes/service.ts';
 import { YouTubeClient, seal } from './youtube.ts';
 
@@ -652,6 +653,83 @@ describe('an episode from its packaged cut to the platform', () => {
     const r3 = await db.videoPackage.findUniqueOrThrow({ where: { id: p3.id } });
     expect((r3.payOffCheck as { episode: { reusedFrom: string } }).episode.reusedFrom).toBe(p2.id);
     expect(r3).toMatchObject({ episodeCutId: v3.id, providerCallId: null });
+  });
+});
+
+describe('an episode that opens on its title (SW-033)', () => {
+  it('is packaged and published under the title it opens on: the one title offered, "Intro" its first chapter, any other title refused at Gate 2', async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3, titleFlash: true });
+    const spoken = 'Things that refused to behave';
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: PACKAGE_ANSWER });
+    const s = studio({ ai, platform });
+    await renderStories(s, frame);
+    await registerPoses(s, frame.channel.channelId, ['shocked', 'presenting']);
+    await writeFrame(frame, ai);
+    const chapters = [
+      { startMs: 0, title: 'Cold open', segmentKey: 'COLD_OPEN' },
+      { startMs: 4_000, title: 'Introduction', segmentKey: 'INTRO' },
+      ...cutChapters(frame)
+        .slice(2)
+        .map((c) => ({ ...c, startMs: c.startMs - 96_000 })),
+    ];
+    const cut = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(64 * 1024), chapters, judged: 'field' });
+    await connect(frame.channel.channelId);
+
+    // The Packager is told the title is fixed; its own titles are recorded, not offered.
+    const pkg = await s.packager.packageEpisode(frame.episodeId, cut.id);
+    const prompt = ai.prompts(EPISODE_PACKAGE_TASK)[0]!;
+    expect(prompt).toContain(`THE TITLE (fixed): "${spoken}". The episode opens on it, read aloud, and is published under it.`);
+    expect(prompt).not.toContain('COLD OPEN (what the viewer hears first)');
+    expect(pkg).toMatchObject({ titles: [spoken], defaultTitle: spoken, chosenTitle: null });
+    const row = await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } });
+    const check = row.payOffCheck as { items: { kind: string; text: string; paysOff: boolean; reason: string; claimKeys: string[] }[]; episode: { spokenTitle: string; shortfall: string | null } };
+    expect(check.episode).toMatchObject({ spokenTitle: spoken, shortfall: null });
+    const titles = check.items.filter((i) => i.kind === 'title');
+    expect(titles[0]).toEqual(expect.objectContaining({ text: spoken, paysOff: true, reason: SPOKEN_TITLE_REASON, claimKeys: [] }));
+    expect(titles.slice(1).map((t) => t.text)).toEqual(PACKAGE_ANSWER.titles.map((t) => t.text));
+    for (const t of titles.slice(1)) expect(t).toMatchObject({ paysOff: false, reason: expect.stringMatching(new RegExp(`^Not offered: the episode opens on its title, "${spoken}", and is published under it`)) });
+    // The check still reads the Packager's titles: a dishonest one says why it would have been dropped too.
+    expect(titles.find((t) => t.text.includes('vanished'))!.reason).toMatch(/\(the check also dropped it: .*S2:C006/);
+    // The thumbnails are checked and offered as for any episode.
+    expect((row.thumbnails as { paysOff: boolean }[]).filter((v) => v.paysOff).length).toBeGreaterThan(0);
+
+    // One opening chapter, "Intro" at 0:00, for the title flash and the intro.
+    const [s1, s2, s3] = frame.stories;
+    expect(row.chapters).toEqual([
+      { startMs: 0, title: 'Intro' },
+      { startMs: 24_000, title: s1!.story.title },
+      { startMs: 324_000, title: s2!.story.title },
+      { startMs: 644_000, title: s3!.story.title },
+      { startMs: 964_000, title: 'Conclusion' },
+    ]);
+    expect(row.description).toContain('Chapters\n0:00 Intro\n0:24 ');
+
+    // The Judge's FINAL digest says how the episode opens, and that its one title is the spoken one.
+    const { digest } = await buildFinalDigest(db, cut.id);
+    expect(digest).toContain(`## The opening\nA title flash: the episode opens on its title, read aloud ("${spoken}"), and is published under it.`);
+    expect(digest).not.toContain('## Cold-open teases');
+    expect(digest).toContain(`- title (spoken: the episode opens on it, the theme approved at Gate 1): "${spoken}"`);
+
+    // Gate 2 sees the one title, fixed, and no shortfall.
+    const shown = await s.packager.forEpisodeCut(cut.id);
+    expect(shown).toMatchObject({ spokenTitle: spoken, shortfall: null, titles: [spoken], defaultTitle: spoken });
+    // Another title is refused, in plain words, before anything is recorded; the same words pass.
+    await expect(s.packager.chooseTitle(pkg.id, 'The town that lived 41 days backwards')).rejects.toThrow(ConflictError);
+    await expect(s.packager.chooseTitle(pkg.id, 'The town that lived 41 days backwards')).rejects.toThrow(`The episode opens on its title, read aloud: "${spoken}". It is published under that title, so it cannot go out as "The town that lived 41 days backwards"`);
+    expect((await s.packager.chooseTitle(pkg.id, ` ${spoken} `)).chosenTitle).toBe(` ${spoken} `);
+    await db.videoPackage.update({ where: { id: pkg.id }, data: { chosenTitle: null } });
+    const service = new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 15, publisher: s.publisher });
+    await expect(service.decideFinal(frame.episodeId, approval(cut.id, { title: 'The town that lived 41 days backwards' }), 'owner')).rejects.toThrow(ConflictError);
+    expect(await db.approval.count({ where: { episodeCutId: cut.id } })).toBe(0);
+    expect(await db.publication.count({ where: { episodeCutId: cut.id } })).toBe(0);
+
+    // Approved with no title: it goes out under the title it opens on.
+    const d = await service.decideFinal(frame.episodeId, approval(cut.id, {}), 'owner');
+    if (d.decision !== 'APPROVE') throw new Error('not an approval');
+    await s.publisher.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id: d.publication.id } })).toMatchObject({ status: 'PUBLISHED', title: spoken });
+    expect(platform.sessions().at(-1)!.snippet).toMatchObject({ title: spoken });
   });
 });
 

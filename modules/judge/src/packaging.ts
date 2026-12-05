@@ -13,6 +13,7 @@ import {
   type ChannelProfile,
   type ChannelPublishing,
   type ChannelThumbnail,
+  type OpeningStyle,
   type PackageThumbnailView,
   type PayOffCheckView,
   type PresenterPoseFile,
@@ -624,6 +625,9 @@ export class Packager {
 
   async chooseTitle(packageId: string, title: string): Promise<VideoPackageView> {
     await this.refuseApprovedEpisodePackage(packageId);
+    const pkg = await this.deps.db.videoPackage.findUnique({ where: { id: packageId }, select: { payOffCheck: true } });
+    const spoken = pkg ? spokenTitleOf(pkg.payOffCheck) : null;
+    if (spoken && !sameTitle(title, spoken)) throw new ConflictError(spokenTitleConflict(spoken, title));
     const row = await this.deps.db.videoPackage.update({ where: { id: packageId }, data: { chosenTitle: title } }).catch(() => null);
     if (!row) throw new NotFoundError('Video package', packageId);
     return toPackageView(row);
@@ -667,11 +671,13 @@ export class Packager {
     const cut = await db.episodeCut.findUnique({ where: { id: cutId }, select: { episode: { select: { channelId: true } } } });
     const shortfall = recordOf(recordOf(row.payOffCheck).episode).shortfall;
     const view = toPackageView(row);
+    const spokenTitle = spokenTitleOf(row.payOffCheck);
     return {
       ...view,
       episodeCutId: cutId,
       scheduleProposal: cut ? proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, cut.episode.channelId) }, now) : null,
-      shortfall: typeof shortfall === 'string' ? shortfall : episodePackageShortfall(view),
+      shortfall: typeof shortfall === 'string' ? shortfall : episodePackageShortfall(view, spokenTitle),
+      spokenTitle,
     };
   }
 
@@ -899,8 +905,10 @@ export class Packager {
     const call = libraryCaller(db, providers as ProviderSet, { projectId: frameProjectId });
     const recentTitles = (await db.publication.findMany({ where: { channelId: episode.channelId, status: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 12, select: { title: true } })).map((p) => p.title);
     let claimed = false;
+    // SW-033: an episode that opens on its title, read aloud, is published under it; the Packager's titles are not offered.
+    const spoken = material.openingTitle;
     const ask = async (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) => {
-      const input = { theme: episode.theme, logline: episode.logline, channel: episode.channel.name, stories: material.stories, coldOpen: material.coldOpen, recentTitles, ...extra };
+      const input = { theme: episode.theme, logline: episode.logline, channel: episode.channel.name, stories: material.stories, coldOpen: material.coldOpen, recentTitles, ...(spoken ? { title: spoken } : {}), ...extra };
       if (claimed) return this.askEpisodePackager(call, cut.id, round, profile, input);
       // This run's first call claims the cut: nothing is paid for a package another run is paying for.
       claimed = true;
@@ -923,14 +931,15 @@ export class Packager {
         basis = { lead: r.out.lead, summary: r.out.summary, tags: r.out.tags, notes: r.out.notes, options: optionsOf(r.out, 1), callId: r.callId, reusedFrom: null };
       }
       notes.push(...basis.notes);
-      checked = payoffCheck(basis.options, material, rules);
+      // The spoken title an earlier cut's package offered is not one of the Packager's: it is offered again below.
+      checked = payoffCheck(spoken ? basis.options.filter((o) => !(o.kind === 'title' && sameTitle(o.text, spoken))) : basis.options, material, rules);
       const first = offered(checked, layouts);
-      short = shortOf(first.titles.length, first.thumbs.filter((t) => t.paysOff).length);
+      short = shortOf(spoken ? 1 : first.titles.length, first.thumbs.filter((t) => t.paysOff).length, spoken ? 1 : EPISODE_MIN_TITLES);
       if (short) {
         // One repair call, never more: the drops with why; what passes is added to what passed before, and an option
         // dropped for the claims it cited pays off when the repair repeats it with the right ones.
         try {
-          const r = await ask(2, { fixes: earlier.fixes, dropped: [...checked.filter((o) => !o.paysOff), ...lost].map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
+          const r = await ask(2, { fixes: earlier.fixes, dropped: [...checked.filter((o) => !o.paysOff), ...lost].filter((o) => !spoken || o.kind === 'thumbnail').map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
           repairCallId = r.callId;
           checked = payoffCheck([...checked.map(({ paysOff: _p, reason: _r, ...o }) => o), ...optionsOf(r.out, 2)], material, rules);
         } catch (err) {
@@ -944,8 +953,12 @@ export class Packager {
       if (err instanceof PackagedMeanwhile) return toPackageView(err.row);
       throw err;
     }
-    const { titles, thumbs } = offered(checked, layouts);
-    short = shortOf(titles.length, thumbs.filter((t) => t.paysOff).length);
+    const proposed = offered(checked, layouts);
+    const thumbs = proposed.thumbs;
+    // With a spoken title, it is the one title offered, and every title the Packager wrote is recorded as not offered.
+    const titles = spoken ? [spokenTitleOption(spoken)] : proposed.titles;
+    if (spoken) checked = checked.map((o) => (o.kind === 'title' ? { ...o, paysOff: false, reason: notOfferedReason(spoken, o) } : o));
+    short = shortOf(titles.length, thumbs.filter((t) => t.paysOff).length, spoken ? 1 : EPISODE_MIN_TITLES);
 
     // The thumbnails: a frame of the story's own video, the presenter from the approved vector files.
     const variants: (StoredVariant & { story: string; claimKeys: string[]; mascotPose: PresenterPoseFile | null; halo: boolean })[] = [];
@@ -1004,7 +1017,7 @@ export class Packager {
         const parsed = EpisodeChapter.safeParse(c);
         return parsed.success ? [parsed.data] : [];
       });
-      const chapters = episodeChapters(cutChapters, cut.durationMs ?? 0);
+      const chapters = episodeChapters(cutChapters, cut.durationMs ?? 0, spoken ? 'TITLE_FLASH' : 'TEASER');
       const sources: { story: string; lines: string[] }[] = [];
       for (const s of material.stories) {
         const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 5, select: { title: true, url: true } });
@@ -1038,7 +1051,7 @@ export class Packager {
           error: null,
           providerCallId: basis.callId,
           // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
-          episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })) },
+          episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })), ...(spoken ? { spokenTitle: spoken } : {}) },
         } as unknown as Prisma.InputJsonValue,
         notes: notes.slice(0, 12),
         scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
@@ -1371,6 +1384,8 @@ export interface EpisodeMaterial extends EpisodeEvidence {
   /** What the viewer hears first (the frame script's cold open). */
   coldOpen: string;
   frameScriptId: string | null;
+  /** The title the episode opens on, read aloud (SW-033: the frame script's opening is a title flash), else null. */
+  openingTitle: string | null;
 }
 
 export interface EpisodePackagePromptInput {
@@ -1380,6 +1395,8 @@ export interface EpisodePackagePromptInput {
   stories: readonly Pick<EpisodeStoryMaterial, 'key' | 'title' | 'claims' | 'payoff'>[];
   coldOpen: string;
   recentTitles: readonly string[];
+  /** SW-033: the title the episode opens on, read aloud, and is published under (absent: the Packager's titles are offered). */
+  title?: string | null;
   /** Why the previous package was sent back (a PACKAGE target at FINAL or Gate 2). */
   fixes?: string | null;
   /** The repair call: what the check dropped, with why. */
@@ -1399,7 +1416,9 @@ export function episodePackagePrompt(a: EpisodePackagePromptInput): string {
     a.logline ? `LOGLINE: ${a.logline}` : null,
     `CHANNEL: ${a.channel}`,
     `THE STORIES, in playback order (key: title; then the verified claims the episode says: key [verdict] statement; PAYOFF marks a story's answer):\n${a.stories.map(story).join('\n')}`,
-    `COLD OPEN (what the viewer hears first):\n${clipped(a.coldOpen.trim(), 2000) || '(none)'}`,
+    a.title
+      ? `THE TITLE (fixed): "${a.title}". The episode opens on it, read aloud, and is published under it. Your titles are alternatives recorded for the owner, never published; write the thumbnails' words to add to this title, never to repeat it.`
+      : `COLD OPEN (what the viewer hears first):\n${clipped(a.coldOpen.trim(), 2000) || '(none)'}`,
     `RECENT TITLES ON THE CHANNEL (never repeat one):\n${a.recentTitles.map((t) => `- ${t}`).join('\n') || '- none'}`,
     a.fixes ? `THE LAST PACKAGE WAS SENT BACK; fix this:\n${clipped(a.fixes.trim(), 2000)}` : null,
     a.dropped?.length
@@ -1710,19 +1729,45 @@ function offered(checked: readonly CheckedEpisodeOption[], layouts: readonly Thu
   return { titles, thumbs };
 }
 
-/** Why a package of these options falls short of FINAL (§9.4: fewer than two titles or no thumbnail left), else null. */
-function shortOf(titles: number, thumbnails: number): string | null {
-  const why = [titles < EPISODE_MIN_TITLES ? `${titles === 0 ? 'no title' : titles === 1 ? 'one title' : `${titles} titles`} left (at least ${EPISODE_MIN_TITLES} are needed)` : null, thumbnails === 0 ? 'no thumbnail left' : null].filter((x): x is string => !!x);
+/**
+ * Why a package of these options falls short of FINAL (§9.4: fewer than two titles or no thumbnail left), else null.
+ * `minTitles`: one for an episode published under the title it opens on (SW-033), which is its only title.
+ */
+function shortOf(titles: number, thumbnails: number, minTitles: number = EPISODE_MIN_TITLES): string | null {
+  const why = [titles < minTitles ? `${titles === 0 ? 'no title' : titles === 1 ? 'one title' : `${titles} titles`} left (at least ${minTitles} are needed)` : null, thumbnails === 0 ? 'no thumbnail left' : null].filter((x): x is string => !!x);
   return why.length ? `After the pays-off check the package has ${why.join(' and ')}` : null;
 }
 
 /**
  * The FINAL pre-check's packaging rule (§9.4): why an episode's package cannot go to FINAL (fewer than two titles, or
- * no thumbnail, left after the pays-off check), else null.
+ * no thumbnail, left after the pays-off check), else null. With the title the episode opens on (SW-033), that title
+ * is the package's one title, and only a thumbnail can be missing.
  */
-export function episodePackageShortfall(pkg: Pick<VideoPackageView, 'titles' | 'thumbnails'>): string | null {
-  return shortOf(pkg.titles.length, pkg.thumbnails.filter((t) => t.paysOff === true).length);
+export function episodePackageShortfall(pkg: Pick<VideoPackageView, 'titles' | 'thumbnails'>, spokenTitle: string | null = null): string | null {
+  return shortOf(spokenTitle ? (pkg.titles.includes(spokenTitle) ? 1 : 0) : pkg.titles.length, pkg.thumbnails.filter((t) => t.paysOff === true).length, spokenTitle ? 1 : EPISODE_MIN_TITLES);
 }
+
+// ── The spoken title (SW-033) ────────────────────────────────────────────────
+
+/** Why the title an episode opens on is offered without the pays-off check: it is the theme the owner approved. */
+export const SPOKEN_TITLE_REASON = "The episode's title, read aloud as it opens: the theme the owner approved at Gate 1 (SW-033)";
+
+/** The title an episode's package records as spoken (pay_off_check.episode.spokenTitle), else null. */
+export function spokenTitleOf(payOffCheck: unknown): string | null {
+  const t = recordOf(recordOf(payOffCheck).episode).spokenTitle;
+  return typeof t === 'string' && t.trim() ? t : null;
+}
+
+/** The same title, but for spacing. */
+export const sameTitle = (a: string, b: string) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
+
+/** Why another title than the spoken one is refused (409), in plain words. */
+export function spokenTitleConflict(spoken: string, asked: string): string {
+  return `The episode opens on its title, read aloud: "${spoken}". It is published under that title, so it cannot go out as "${clipped(asked.trim(), 100)}": leave the title as it is`;
+}
+
+const spokenTitleOption = (title: string): CheckedEpisodeOption => ({ kind: 'title', text: title, claimKeys: [], round: 0, paysOff: true, reason: SPOKEN_TITLE_REASON });
+const notOfferedReason = (spoken: string, o: CheckedEpisodeOption) => `Not offered: the episode opens on its title, "${spoken}", and is published under it${o.paysOff ? '' : ` (the check also dropped it: ${o.reason})`}`;
 
 /** An option as an episode's package stores it (video_packages.pay_off_check.items), with its claim keys. */
 export interface StoredEpisodeOption {
@@ -1845,24 +1890,32 @@ export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string
   // What the episode says: its claims and its scripts' words. Not the stories' titles: a title in Title Case would teach
   // its common words ("Who", "Knew") as names, and an honest option using one would be dropped.
   const texts = [...rows.map((r) => r.statement), ...blocks.map((b) => b.text)];
-  return { claims, names: episodeNames(texts), words: episodeVocabulary(texts), stories, coldOpen, frameScriptId: frame?.id ?? null };
+  return { claims, names: episodeNames(texts), words: episodeVocabulary(texts), stories, coldOpen, frameScriptId: frame?.id ?? null, openingTitle: meta?.opening?.title ?? null };
 }
 
 // ── Chapters and description (§10.2) ─────────────────────────────────────────
+
+/** The chapter that opens an episode that opens on its title (SW-033): the title flash and the intro, from 0:00. */
+export const OPENING_CHAPTER_TITLE = 'Intro';
 
 /**
  * An episode's chapters as YouTube gets them: from the cut's (one per story, plus the cold open, the introduction and
  * the conclusion), a transition folded into the story after it (that story's chapter starts where the transition does,
  * so a 5–15 s bridge never makes a chapter too short; one with no story after it folds into the one before), then
- * YouTube's rules (from 0:00, at least three, at least ten seconds each).
+ * YouTube's rules (from 0:00, at least three, at least ten seconds each). An episode that opens on its title
+ * (`opening` TITLE_FLASH, SW-033) has one opening chapter, "Intro" at 0:00, for the title flash and the intro.
  */
-export function episodeChapters(chapters: readonly { startMs: number; title: string; segmentKey: string }[], durationMs: number): { startMs: number; title: string }[] {
+export function episodeChapters(chapters: readonly { startMs: number; title: string; segmentKey: string }[], durationMs: number, opening: OpeningStyle = 'TEASER'): { startMs: number; title: string }[] {
   const sorted = [...chapters].sort((a, b) => a.startMs - b.startMs);
   const folded: { startMs: number; title: string }[] = [];
   let bridge: number | null = null;
   for (const c of sorted) {
     if (/^T\d+$/.test(c.segmentKey)) {
       bridge ??= c.startMs;
+      continue;
+    }
+    if (opening === 'TITLE_FLASH' && (c.segmentKey === 'COLD_OPEN' || c.segmentKey === 'INTRO')) {
+      if (!folded.some((x) => x.title === OPENING_CHAPTER_TITLE && x.startMs === 0)) folded.push({ startMs: 0, title: OPENING_CHAPTER_TITLE });
       continue;
     }
     folded.push({ startMs: /^S\d+$/.test(c.segmentKey) && bridge !== null ? bridge : c.startMs, title: c.title });
@@ -1917,6 +1970,11 @@ export interface EpisodePackageView extends VideoPackageView {
   scheduleProposal: ScheduleProposal | null;
   /** Why the package cannot go to FINAL (fewer than two titles, or no thumbnail, left after the pays-off check), else null. */
   shortfall: string | null;
+  /**
+   * SW-033: the title the episode opens on, read aloud (null: it opens on a teaser). The package's one title: Gate 2
+   * shows it fixed, and any other title is refused (409), so the published title is always the spoken one.
+   */
+  spokenTitle: string | null;
 }
 
 /**

@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import {
   EPISODE_TITLE_OPTIONS,
   EpisodePackageOutput,
+  OPENING_CHAPTER_TITLE,
+  SPOKEN_TITLE_REASON,
   composeDescription,
   composeEpisodeDescription,
   composeEpisodeThumbnail,
@@ -19,6 +21,9 @@ import {
   keyArtMoment,
   payoffCheck,
   proposeSchedule,
+  sameTitle,
+  spokenTitleConflict,
+  spokenTitleOf,
   thumbLines,
   youtubeChapters,
   type EpisodeClaim,
@@ -304,6 +309,47 @@ describe("an episode's pays-off check", () => {
     expect(episodePackageShortfall({ titles: ['a', 'b', 'c'], thumbnails: [thumb(false)] })).toMatch(/no thumbnail left/);
     expect(episodePackageShortfall({ titles: [], thumbnails: [] })).toMatch(/no title left .* and no thumbnail left/);
   });
+
+  it('an episode that opens on its title (SW-033) has that one title: never short of titles while it holds it, short of a thumbnail as any', () => {
+    const thumb = (paysOff: boolean | null) => ({ layout: 'subject-dominant', url: '/x', text: 'X', paysOff, reason: null });
+    const spoken = 'Money that stopped working';
+    expect(episodePackageShortfall({ titles: [spoken], thumbnails: [thumb(true)] }, spoken)).toBeNull();
+    expect(episodePackageShortfall({ titles: [spoken], thumbnails: [thumb(false)] }, spoken)).toBe('After the pays-off check the package has no thumbnail left');
+    // A package whose titles lost the spoken one is short of it.
+    expect(episodePackageShortfall({ titles: ['Another title', 'And another'], thumbnails: [thumb(true)] }, spoken)).toMatch(/no title left \(at least 1 are needed\)/);
+  });
+});
+
+describe('the title an episode opens on (SW-033)', () => {
+  const spoken = 'Money that stopped working';
+
+  it('is read from the package it was stored with; a package without one has none', () => {
+    expect(spokenTitleOf({ status: 'RAN', items: [], episode: { spokenTitle: spoken } })).toBe(spoken);
+    expect(spokenTitleOf({ status: 'RAN', items: [], episode: { lead: 'x' } })).toBeNull();
+    expect(spokenTitleOf({ status: 'RAN', items: [], episode: { spokenTitle: '  ' } })).toBeNull();
+    expect(spokenTitleOf(null)).toBeNull();
+    expect(SPOKEN_TITLE_REASON).toContain('approved at Gate 1');
+  });
+
+  it('is the only title it is published under: the same words pass (spacing aside), any other is refused in plain words', () => {
+    expect(sameTitle(' Money  that stopped working ', spoken)).toBe(true);
+    expect(sameTitle('Money that stopped working!', spoken)).toBe(false);
+    expect(sameTitle('money that stopped working', spoken)).toBe(false);
+    expect(spokenTitleConflict(spoken, 'The rat bounty that backfired')).toBe(
+      'The episode opens on its title, read aloud: "Money that stopped working". It is published under that title, so it cannot go out as "The rat bounty that backfired": leave the title as it is',
+    );
+  });
+
+  it("tells the Packager the title is fixed, in place of the cold open; without it the prompt is as before", () => {
+    const input = { theme: 'Money that stopped working', logline: 'Three rules about money that fought back.', channel: 'Say What?', stories: [{ key: 'S1', title: 'The Rat Bounty', claims: [], payoff: [] }], coldOpen: 'Money that stopped working', recentTitles: [] };
+    const before = episodePackagePrompt(input);
+    expect(before).toContain('COLD OPEN (what the viewer hears first):\nMoney that stopped working');
+    expect(episodePackagePrompt({ ...input, title: null })).toBe(before);
+    const flash = episodePackagePrompt({ ...input, title: spoken });
+    expect(flash).not.toContain('COLD OPEN');
+    expect(flash).toContain(`THE TITLE (fixed): "${spoken}". The episode opens on it, read aloud, and is published under it. Your titles are alternatives recorded for the owner, never published; write the thumbnails' words to add to this title, never to repeat it.`);
+    expect(flash.replace(/THE TITLE \(fixed\)[^\n]*/, 'COLD OPEN (what the viewer hears first):\nMoney that stopped working')).toBe(before);
+  });
 });
 
 describe("an episode's chapters and description", () => {
@@ -330,6 +376,22 @@ describe("an episode's chapters and description", () => {
     // Chapters the assembler already folded pass through unchanged.
     const folded = cut.filter((c) => !c.segmentKey.startsWith('T'));
     expect(episodeChapters(folded, 1_060_000).map((c) => c.title)).toEqual(['Cold open', 'Introduction', 'The Tulip Crash', 'The Mississippi Bubble', 'The South Sea Company', 'Conclusion']);
+  });
+
+  it('opens an episode that opens on its title (SW-033) with one chapter, "Intro" at 0:00, for the title flash and the intro', () => {
+    const flash = [{ startMs: 0, title: 'Cold open', segmentKey: 'COLD_OPEN' }, { startMs: 4_000, title: 'Introduction', segmentKey: 'INTRO' }, ...cut.slice(2).map((c) => ({ ...c, startMs: c.startMs - 71_000 }))];
+    expect(episodeChapters(flash, 989_000, 'TITLE_FLASH')).toEqual([
+      { startMs: 0, title: OPENING_CHAPTER_TITLE },
+      { startMs: 24_000, title: 'The Tulip Crash' },
+      { startMs: 329_000, title: 'The Mississippi Bubble' },
+      { startMs: 629_000, title: 'The South Sea Company' },
+      { startMs: 929_000, title: 'Conclusion' },
+    ]);
+    expect(OPENING_CHAPTER_TITLE).toBe('Intro');
+    // A teaser episode's chapters are as before.
+    expect(episodeChapters(cut, 1_060_000, 'TEASER')).toEqual(episodeChapters(cut, 1_060_000));
+    // An assembler that already folded the opening into one chapter: still one "Intro" at 0:00.
+    expect(episodeChapters([{ startMs: 0, title: 'Intro', segmentKey: 'COLD_OPEN' }, ...flash.slice(2)], 989_000, 'TITLE_FLASH')[0]).toEqual({ startMs: 0, title: 'Intro' });
   });
 
   it("keeps YouTube's rules: a transition with no story after it folds into the one before, a last chapter under 10 s goes", () => {
