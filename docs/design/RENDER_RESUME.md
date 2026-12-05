@@ -133,7 +133,10 @@ spec, or the join fails (retryable).
 - A deploy now loses at most the chunk in hand (about 4 minutes of render at
   7 fps), not the whole render.
 - Joining is a stream copy (seconds). The chunks are stored once and read
-  back once on a resume: about the silent video's size each way.
+  back once on a resume: about the silent video's size each way. On the
+  worker's disk the chunks and the joined file are there at once: about twice
+  the silent video for the length of the join (the chunks' folder is removed
+  after it).
 - A look re-stage renders again only the chunks whose scenes changed.
 
 ## The picture: identical, or within the encoder's noise
