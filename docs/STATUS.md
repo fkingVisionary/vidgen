@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at the PILOT-FIX merge (ready for pilot day), which production runs once deployed. PILOT-DRY is live since `e85d788`. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
+Last updated: 2026-12-05 (UTC), at the PILOT-FIX-2 merge (the last small things before the pilot), which production runs once deployed. PILOT-FIX is live since `ea4d237`. PILOT-DRY is live since `e85d788`. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
 gained A5b2 and A5b3 (the EpisodeDirector from the running order through narration, pictures, assembly, the
 episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
 channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
@@ -31,6 +31,11 @@ video shows the expected cost before Start (about US$50 for 3 stories from the A
 an estimate; the cap stays US$66) and the page shows committed and expected while it runs, "Stop this episode"
 cancels queued work and starts nothing more (running work finishes; refused from Gate 2), and a failed step is named
 without its raw error. KI-365, KI-366, KI-367, KI-369, KI-371, KI-278 and KI-300 are fixed; KI-380 to KI-383 open.
+PILOT-FIX-2 shows, beside each name the pronunciation pass leaves for the owner, the pass's own proposal, how sure it
+was in words and a one-tap "Use this" (Needs you opens the names directly); a stopped episode's job that fails is
+not tried again; a render never lists music as flagged when the channel has none; Gate 2's failed upload is said in
+plain words; and the episode's QA warns when the captions end no sentence. KI-370, KI-380, KI-381 and KI-383 are
+fixed; KI-384 and KI-385 open.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
