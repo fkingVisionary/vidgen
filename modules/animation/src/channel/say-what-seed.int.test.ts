@@ -1243,10 +1243,10 @@ describe('seedSayWhat and the scenes (SW-031)', () => {
   });
 });
 
-// ── The sound effects' flair (SOUND-2) ──────────────────────────────────────
+// ── The sound effects' flair (SOUND-2, changed in place by SOUND-3) ──────────────────────────────────────
 
 const gaveFlair = (version: number) =>
-  `Gave the channel's sound effects their flair as guide v${version} (the owner's words of 2026-12-06, "a little more flair", with the lead's numbers (SOUND-2): ambience 25 dB under the voice under speech and 16 dB between, spot effects 15 dB under it in the narrator's pauses and at most 6 a minute); its earlier versions are unchanged, so a project pinned to one keeps the subtle mix`;
+  `Gave the channel's sound effects their flair as guide v${version} (the owner's words of 2026-12-06, "a little more flair" and "make sure they make sense and fit the script and story", with the lead's numbers (SOUND-2, SOUND-3): ambience 26 dB under the voice under speech and 18 dB between, spot effects on their words 20 dB under it under the talking and 16 dB in a pause, at most 6 a minute); its earlier versions are unchanged, so a project pinned to one keeps the subtle mix`;
 /** Every stored version's sound effects set to the given numbers (absent where a version has none). */
 async function setStoredSfx(channelId: string, sfx: object) {
   for (const g of await db.channelStyleGuide.findMany({ where: { channelId } })) {
@@ -1263,7 +1263,7 @@ async function asProductionAtV6(storage: StorageProvider) {
   return { channelId, guides };
 }
 
-describe("seedSayWhat and the sound effects' flair (SOUND-2)", () => {
+describe("seedSayWhat and the sound effects' flair (SOUND-2, SOUND-3)", () => {
   it("gives production's channel its flair once, as guide v7 on top of v6; the earlier versions and what is pinned to them are untouched", async () => {
     const storage = new MockStorageProvider();
     const { channelId, guides: was } = await asProductionAtV6(storage);
@@ -1277,7 +1277,7 @@ describe("seedSayWhat and the sound effects' flair (SOUND-2)", () => {
     expect(r.notes).toEqual([gaveFlair(7)]);
     const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
     expect(guides.slice(0, 6)).toEqual(was);
-    expect(guides[6]).toMatchObject({ version: 7, createdBy: 'seed', basedOnId: was[5]!.id, note: expect.stringMatching(new RegExp(`^${SAY_WHAT_SFX_FLAIR_NOTE}: a little more flair`)) });
+    expect(guides[6]).toMatchObject({ version: 7, createdBy: 'seed', basedOnId: was[5]!.id, note: expect.stringMatching(new RegExp(`^${SAY_WHAT_SFX_FLAIR_NOTE} SOUND-3: sound effects that mean something`)) });
     // v6's content with the flair numbers: nothing else changes.
     expect(JSON.parse(JSON.stringify(guides[6]!.profile))).toEqual({ ...(was[5]!.profile as object), sfx: SAY_WHAT_SFX_FLAIR });
     for (const k of ['visualStyle', 'captionStyle', 'musicTone', 'pacing', 'rules', 'scriptStyle'] as const) expect(guides[6]![k], k).toEqual(was[5]![k]);
