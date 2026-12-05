@@ -94,6 +94,9 @@ export const OWNER_HOLD_WORDS = {
   /** A story's render the Judge would not pass after it was rendered again (render-escalated, KI-360): what is still wrong, in the Judge's plain words. */
   renderHeld: '{Story} still breaks a rule of the channel’s look after it was rendered again: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
   renderHeldShort: '{Story} still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  /** Names the pronunciation pass left for the owner (names, PILOT-DRY): the narration waits for them. */
+  namesOne: 'The narrator needs you to decide how to say {term} in {story}. Decide it on its voice page; the narration starts once it is decided.',
+  namesMany: 'The narrator needs you to decide how to say {count} names: {terms}. Decide them on the voice pages; the narration starts once none is left.',
   namedOne: 'We could not confirm {line}. Choose what to do with it, then pick the stories.',
   namedMany: 'We could not confirm {count} of the stories you asked for: {lines}. Choose what to do with each, then pick the stories.',
   weak: 'A note on these stories: they are less varied than usual. You can still pick them, or turn them down and pitch again.',
@@ -123,6 +126,7 @@ export const OWNER_HOLD_WORDS = {
     goOn: 'Go on',
     acceptRender: 'Keep {story} as it is',
     replanned: 'Go on: I re-planned the shot on its storyboard page',
+    namesDecided: 'Go on: the names are decided',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -279,6 +283,15 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const what = /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw)?.[1]?.trim();
       sentence = what ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) }) : fill(W.renderHeldShort, { Story: upper(s) });
       choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? choice(c, C.replanned, null) : generic(c)));
+      break;
+    }
+    case 'names': {
+      // "N names wait …. K1 "…": Alkmaar (the pass is 60% sure, …), Haarlem (…); decide on /projects/…/voice. …"
+      const terms = [...raw.matchAll(/: (.+?); decide on \S+/g)].flatMap((m) => [...m[1]!.matchAll(/(?:^|\), )([^()]+?) \(/g)].map((t) => quoted(t[1]!.trim())));
+      const where = story ?? (/the episode's frame/.test(raw) ? 'the presenter’s lines' : 'a story');
+      if (terms.length === 1) sentence = fill(W.namesOne, { term: terms[0]!, story: where });
+      else if (terms.length > 1) sentence = fill(W.namesMany, { count: terms.length, terms: `${terms.slice(0, -1).join(', ')} and ${terms.at(-1)}` });
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.namesDecided, null) : generic(c)));
       break;
     }
     case 'config': {

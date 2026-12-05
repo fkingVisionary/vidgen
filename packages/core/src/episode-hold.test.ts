@@ -56,6 +56,24 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(other);
   });
 
+  it('names the pronunciation pass left: which name, in which story, and where to decide it (PILOT-DRY)', () => {
+    const one = '1 name waits for you to decide how the narrator says it, and the narration starts when none is left. K1 "The Great Hanoi Rat Hunt": Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/p-1/voice';
+    const h = hold({ kind: 'config', code: 'names', message: one, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(h).toEqual({
+      sentence: 'The narrator needs you to decide how to say “Alkmaar” in “The Great Hanoi Rat Hunt”. Decide it on its voice page; the narration starts once it is decided.',
+      details: one,
+      choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided', aboutUsd: null }],
+    });
+    clean(h);
+    const many =
+      '3 names wait for you to decide how the narrator says them, and the narration starts when none is left. K1 "The Great Hanoi Rat Hunt": Alkmaar (the pass is 60% sure, under the 85% it needs), Haarlem (no answer); decide on /projects/p-1/voice. the episode\'s frame (the presenter\'s lines): Wipperzeit (the pass is 40% sure, under the 85% it needs); decide on /projects/p-f/voice';
+    const m = hold({ kind: 'config', code: 'names', message: many, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(m.sentence).toBe('The narrator needs you to decide how to say 3 names: “Alkmaar”, “Haarlem” and “Wipperzeit”. Decide them on the voice pages; the narration starts once none is left.');
+    clean(m);
+    const frame = hold({ kind: 'config', code: 'names', message: "1 name waits for you to decide how the narrator says it, and the narration starts when none is left. the episode's frame (the presenter's lines): Wipperzeit (no answer); decide on /projects/p-f/voice", choices: [] });
+    expect(frame.sentence).toBe('The narrator needs you to decide how to say “Wipperzeit” in the presenter’s lines. Decide it on its voice page; the narration starts once it is decided.');
+  });
+
   it('the pitch failed, or ended empty, and a repitch failed', () => {
     const failed = hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [{ action: 'CONTINUE', label: 'Pitch again' }] });
     expect(failed.sentence).toBe('Finding stories for this episode stopped with an error, even after trying again.');
