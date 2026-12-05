@@ -65,6 +65,8 @@ export const EVENT = {
   ANIMATION_RENDER_REQUESTED: 'ANIMATION_RENDER_REQUESTED',
   /** An animated render finished: its MP4 stored and its report written (or it failed). */
   ANIMATION_RENDER_FINISHED: 'ANIMATION_RENDER_FINISHED',
+  /** An animated render carried on after a restart from the chunks an earlier attempt stored: where it resumed (data: renderId, scene, scenes). */
+  ANIMATION_RENDER_RESUMED: 'ANIMATION_RENDER_RESUMED',
   /** Reserved: a visual profile version made from the project's storyboard work (nothing makes one yet; the library's own changes belong to no project and are not logged here). */
   VISUAL_PROFILE_CREATED: 'VISUAL_PROFILE_CREATED',
   /** The editor chose the project's visual profile (follow its current version, pin one, or the library default), or changed the project's overrides of it. */

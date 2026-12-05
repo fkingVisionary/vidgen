@@ -549,7 +549,8 @@ class FrameRenderRun {
           const done = await this.renderSegment(prepared, { pub, style: look.style, assemblyId: assembly.id, stories, tracks, episodeId: episode.id });
           if (!done) return this.summary(episode.id, true);
         } catch (err) {
-          const final = !isRetryable(err) || ctx.job.attempts >= ctx.job.maxAttempts;
+          // A shutdown (a deploy) hands the job back without using an attempt: the segment in hand is abandoned, never FAILED (KI-23).
+          const final = !ctx.signal.aborted && (!isRetryable(err) || ctx.job.attempts >= ctx.job.maxAttempts);
           if (final) await ctx.db.episodeSegment.updateMany({ where: { id: segment.id, status: { not: 'SUPERSEDED' } }, data: { status: 'FAILED', error: err instanceof Error ? err.message.slice(0, 2000) : String(err) } });
           throw err;
         }
