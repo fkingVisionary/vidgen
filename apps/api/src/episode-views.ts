@@ -183,14 +183,14 @@ interface ChannelFacts {
 /**
  * What the episode's channel does to it, said on its page and its card with a link to the channel's page (null:
  * nothing): paused or archived while the episode is open (KI-366); at L0, or with the Autopilot off, while its stories
- * are being made (KI-365).
+ * are being made (KI-365), not once every story is done (`storiesLeft` false): nothing of theirs waits for the level then.
  */
-export function channelNoteOf(status: EpisodeStatus, channel: ChannelFacts | null, autopilot: boolean): EpisodeChannelNoteView | null {
+export function channelNoteOf(status: EpisodeStatus, channel: ChannelFacts | null, autopilot: boolean, storiesLeft = true): EpisodeChannelNoteView | null {
   if (!channel || !isOpen(status)) return null;
   const href = `/channels/${encodeURIComponent(channel.slug)}`;
   const w = EPISODE_PROGRESS_WORDS.channel;
   if (channel.status !== 'ACTIVE') return { kind: channel.status, sentence: w[channel.status].replace('{name}', channel.name), href, link: w.link[channel.status] };
-  if (!STORY_STATUSES.includes(status)) return null;
+  if (!STORY_STATUSES.includes(status) || !storiesLeft) return null;
   if (!autopilot) return { kind: 'AUTOPILOT_OFF', sentence: AUTONOMY_WORDS.off.running, href, link: w.link.AUTOPILOT_OFF };
   if (effectiveLevel(channel.autonomyLevel) === 'L0') return { kind: 'L0', sentence: `${AUTONOMY_WORDS.l0.running.replace('{name}', channel.name)} ${AUTONOMY_WORDS.raise}`, href, link: w.link.L0 };
   return null;
@@ -1041,7 +1041,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   });
   const summary: EpisodeProgressSummaryView = {
     now,
-    channelNote: channelNoteOf(e.status, channel, l.autopilot),
+    channelNote: channelNoteOf(e.status, channel, l.autopilot, lanes.length === 0 || lanes.some((x) => x.lane.state !== 'DONE')),
     needsYou,
     stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total })),
     storiesLine: storiesLineOf(lanes.map((x) => x.lane)),

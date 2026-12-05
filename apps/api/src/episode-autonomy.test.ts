@@ -41,6 +41,10 @@ describe('channelNoteOf: what the channel does to a started episode, on its page
     // Before Start (New video says it), at Gate 2 and after, and at L1: nothing.
     for (const s of ['PITCHING', 'PITCHED', 'AWAITING_APPROVAL', 'CANCELLED'] as const) expect(channelNoteOf(s, ch('ACTIVE', 'L0'), true)).toBeNull();
     expect(channelNoteOf('PRODUCING', ch('ACTIVE', 'L1'), true)).toBeNull();
+    // Every story done (the presenter's parts being made): nothing of theirs waits for the level, so no note; a pause still says.
+    expect(channelNoteOf('PRODUCING', ch('ACTIVE', 'L0'), true, false)).toBeNull();
+    expect(channelNoteOf('PRODUCING', ch('ACTIVE', 'L1'), false, false)).toBeNull();
+    expect(channelNoteOf('PRODUCING', ch('PAUSED'), true, false)?.kind).toBe('PAUSED');
     expect(channelNoteOf('PRODUCING', ch('ACTIVE', 'L1'), false)).toMatchObject({ kind: 'AUTOPILOT_OFF', sentence: "The studio's autopilot is switched off, so the stories of this episode wait for you at every step." });
   });
 

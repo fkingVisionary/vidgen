@@ -167,6 +167,12 @@ describe('the episode as a progress view (V4)', () => {
     await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
     expect((await loadEpisodePage(db, ep.episodeId)).progress.channelNote).toBeNull();
     expect((await loadEpisodePage(db, ep.episodeId, { autopilotEnabled: false })).progress.channelNote?.kind).toBe('AUTOPILOT_OFF');
+
+    // Every story done, the presenter's parts being made: the level holds nothing of theirs, so nothing is said of it.
+    const fr = await frameRenderingStage(db);
+    const { channelId: frChannel } = await db.episode.findUniqueOrThrow({ where: { id: fr.episodeId }, select: { channelId: true } });
+    await db.channel.update({ where: { id: frChannel }, data: { autonomyLevel: 'L0' } });
+    expect((await loadEpisodePage(db, fr.episodeId)).progress.channelNote).toBeNull();
   });
 
   it('at Gate 2: the finished video waits for the owner, its length on the runtime scale', async () => {
