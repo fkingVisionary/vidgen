@@ -16,9 +16,10 @@ import { CountingSearch, FakePitchAI, experimentsPitch, pitchStory, themedPitch 
  * PITCH-1 on a real database, through the service, the EpisodeDirector and the pitch job (a scripted writer and a
  * search that counts): the owner says how many stories the first pitch suggests (each through the guard and the
  * probe), and asks for more while the pitch waits for Gate 1 ("Suggest more"): one TOP_UP job for the ask, steered by
- * the note, its stories appended after the others and pickable at Gate 1; a double tap asks once; three asks at most;
- * refused while pitching, after Gate 1, and while the owner owes an answer; a weak pitch's hold is set aside while the
- * stories are found and set again after. Nothing is paid.
+ * the note, its stories appended after the others and pickable at Gate 1, which waits until they are in (a 409 that
+ * changes nothing); a double tap asks once; three asks at most; refused while pitching, after Gate 1, and while the
+ * owner owes an answer; a weak pitch's hold is set aside while the stories are found and set again after. Nothing is
+ * paid.
  */
 
 const db = useTestDatabase();
@@ -217,6 +218,53 @@ describe('suggestMore', () => {
 
     // After Gate 1: refused in plain words.
     expect(await rejection(s.episodes.suggestMore(ep.id, { count: 2 }, 'owner'))).toBe(`The theme of episode ${ep.id} was already decided (the episode is commissioning): more stories are suggested only while the pitch waits for Gate 1`);
+  });
+
+  it('Gate 1 waits while the ask is answered (asked, queued or running): a 409 that changes nothing; once the stories are in it decides', async () => {
+    const s = setup();
+    await channel();
+    const { ep } = await pitched(s);
+    const before = await pitchedRanks(ep.id);
+    const STILL = "We're still finding more stories for this episode: pick once they are in";
+    const approve = () => s.episodes.decide(ep.id, { decision: 'APPROVE', strike: ['K2'], first: ['K3'] }, 'owner');
+    const deny = () => s.episodes.decide(ep.id, { decision: 'DENY', reason: 'Not this theme for now, thank you (test)' }, 'owner');
+    const unchanged = async () => {
+      expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'PITCHED', themeDecidedAt: null, themeDecidedBy: null });
+      expect(await pitchedRanks(ep.id)).toEqual(before);
+      expect(await db.commissioningDecision.count()).toBe(0);
+      expect(await db.project.count({ where: { episodeId: ep.id, kind: 'EPISODE_STORY' } })).toBe(0);
+    };
+
+    const asked = await s.episodes.suggestMore(ep.id, { count: 2 }, 'owner');
+    // Asked: the Director has not started its job yet.
+    expect(await rejection(approve())).toBe(STILL);
+    expect(await rejection(deny())).toBe(STILL);
+    await unchanged();
+    // Queued.
+    await s.director.advance(ep.id, 'test');
+    expect(await rejection(approve())).toBe(STILL);
+    await unchanged();
+    // Running: the owner's Start lands while the probe searches.
+    let tried: Promise<[string, string]> | null = null;
+    s.search.before = () => {
+      tried ??= (async () => {
+        const job = await db.job.findFirstOrThrow({ where: { projectId: ep.frameProjectId, input: { path: ['ask'], equals: asked.askId } } });
+        return [job.status, await rejection(approve())];
+      })();
+    };
+    s.ai.queue(more(2));
+    await s.runner.drain();
+    s.search.before = null;
+    expect(await tried).toEqual(['RUNNING', STILL]);
+    expect(await ownerTopUps(db, ep.id)).toMatchObject({ pending: null, last: { askId: asked.askId, status: 'SUCCEEDED', added: 2 } });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'PITCHED', themeDecidedAt: null });
+    expect(await db.episodeCandidate.count({ where: { episodeId: ep.id, status: 'PITCHED' } })).toBe(10);
+
+    // The stories are in: Gate 1 decides, a new one first.
+    const added = (await pitchedRanks(ep.id)).slice(8).map(([k]) => k);
+    await s.episodes.decide(ep.id, { decision: 'APPROVE', strike: ['K2'], first: [added[0]!] }, 'owner');
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'COMMISSIONING', themeDecidedBy: 'owner' });
+    expect((await pitchedRanks(ep.id))[0]).toEqual([added[0], 1]);
   });
 
   it('a double tap asks once: one ask, one job', async () => {

@@ -510,6 +510,8 @@ export class EpisodeService {
       const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channelGuide: { select: { version: true } } } });
       if (episode.status === 'PITCHING') throw new ConflictError(`Episode ${episodeId} is still being pitched: Gate 1 decides its theme once the pitch is in`);
       if (episode.status !== 'PITCHED') throw new ConflictError(`The theme of episode ${episodeId} was already decided: the episode is ${episode.status.toLowerCase()}`);
+      // The owner's "Suggest more" still being answered (suggestMore takes the same locks): its job's work is not wasted.
+      if ((await readOwnerAsks(tx, episode.frameProjectId)).some(askOpen)) throw new ConflictError("We're still finding more stories for this episode: pick once they are in");
       const now = new Date();
       const named = await readNamed(tx, episode.frameProjectId);
       const open = named ? unanswered(named.stories) : [];
