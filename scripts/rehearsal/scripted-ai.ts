@@ -1,5 +1,5 @@
 import type { PitchCandidate, StoryTone } from '../../packages/core/src/index.ts';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, TOPIC_IDEAS_TASK, judgeTask } from '../../modules/judge/src/index.ts';
 import { FakePitchAI, pitchStory, themedPitch } from '../../modules/judge/src/episodes/testing.ts';
@@ -231,7 +231,11 @@ export class ScriptedAI extends FakeStudioAI {
       if (!this.pitch.answers.length) this.pitch.queue(pilotPitch('Money that stopped working'));
       return this.pitch.generateObject(req);
     }
-    if (req.task === EPISODE_PACKAGE_TASK) return answer(episodePackage(user), 600);
+    if (req.task === EPISODE_PACKAGE_TASK) {
+      // Kept for the report: what the Packager was asked (the rehearsal's scripted answer reads its story and claim lines).
+      if (process.env.REHEARSAL_DIR) writeFileSync(resolve(process.env.REHEARSAL_DIR, 'package-prompt.txt'), user);
+      return answer(episodePackage(user), 600);
+    }
     if (req.task === 'qa.episode.frames') return answer({ findings: [] }, 200);
     if (req.task === 'script.episode' || req.task === 'script.episode.repair') return answer(frameWriter(user), 2_000);
     if (req.task === 'script.episode.factCheck') return answer({ verdict: 'Every fact is a story claim, cited and worded as its verdict allows (rehearsal).', issues: [], edits: [], removals: [], insertions: [] }, 300);
@@ -383,9 +387,10 @@ export function frameWriter(prompt: string) {
 export function episodePackage(prompt: string) {
   const stories: { key: string; title: string; claims: ListedClaim[] }[] = [];
   for (const l of prompt.split('\n')) {
-    const s = /^- (S\d+): (.+)$/.exec(l);
+    const s = /^- ([A-Z]+\d+): (.+)$/.exec(l);
     if (s) stories.push({ key: s[1]!, title: s[2]!, claims: [] });
-    const c = /^ {2}- (C\d+) \[([A-Z_]+)(?: · PAYOFF)?\] (.+)$/.exec(l);
+    // A claim's key is the story's and its own ("S1:C002").
+    const c = /^ {2}- ((?:[A-Z]+\d+:)?C\d+) \[([A-Z_]+)(?: · PAYOFF)?\] (.+)$/.exec(l);
     if (c && stories.length) stories.at(-1)!.claims.push({ key: c[1]!, verdict: c[2]!, statement: c[3]! });
   }
   const firm = stories.map((s) => ({ ...s, claims: s.claims.filter((c) => c.verdict === 'ESTABLISHED' && !/\d/.test(c.statement)) }));
@@ -393,12 +398,13 @@ export function episodePackage(prompt: string) {
     const t = c.statement.replace(/\.$/, '').split(/\s+/).slice(0, 11).join(' ');
     return t.charAt(0).toUpperCase() + t.slice(1);
   };
-  const titles = firm.flatMap((s) => s.claims.slice(0, 2).map((c) => ({ text: titleOf(c), claimKeys: [`${s.key}:${c.key}`] }))).slice(0, 5);
+  const keyOf = (s: { key: string }, c: ListedClaim) => (c.key.includes(':') ? c.key : `${s.key}:${c.key}`);
+  const titles = firm.flatMap((s) => s.claims.slice(0, 2).map((c) => ({ text: titleOf(c), claimKeys: [keyOf(s, c)] }))).slice(0, 5);
   const layouts = ['subject-dominant', 'character-side', 'mascot-reaction'] as const;
   const thumbnails = firm
     .filter((s) => s.claims.length)
     .slice(0, 3)
-    .map((s, i) => ({ layout: layouts[i]!, text: s.title.toUpperCase().replace(/[^A-Z ]/g, '').split(/\s+/).filter(Boolean).slice(-3).join(' ') || 'SAY WHAT', claimKeys: [`${s.key}:${s.claims[0]!.key}`], story: s.key, mascotPose: i === 0 ? null : i === 1 ? 'presenting' : 'shocked' }));
+    .map((s, i) => ({ layout: layouts[i]!, text: s.title.toUpperCase().replace(/[^A-Z ]/g, '').split(/\s+/).filter(Boolean).slice(-3).join(' ') || 'SAY WHAT', claimKeys: [keyOf(s, s.claims[0]!)], story: s.key, mascotPose: i === 0 ? null : i === 1 ? 'presenting' : 'shocked' }));
   return {
     titles,
     lead: 'Three times money stopped meaning what everyone thought it meant, and the people who noticed first (rehearsal).',
