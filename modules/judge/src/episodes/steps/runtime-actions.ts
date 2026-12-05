@@ -1,0 +1,219 @@
+import { type EpisodeStatus, type RuntimeAction, type RuntimeCheck } from '@docengine/core';
+import type { Job, Prisma, Tx } from '@docengine/database';
+import { ConflictError } from '@docengine/pipeline';
+import { canCommit, commitmentUsd } from '../budget.ts';
+import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
+import { candidatesByKey, memberOf, narratedOrLater, openMembers, promoteStandby, recordRuntimeCheck, releaseStory, standbyOf, writeOrderVersion, type ProductionView } from '../production-facts.ts';
+import { nextByRank } from '../replacements.ts';
+import { proposeRunningOrder, type OrderStory } from '../running-order.ts';
+import { tightenToSec } from '../runtime.ts';
+import { budgetHold, EPISODE_STORY_COMMISSIONED, liveStories } from './commissioning.ts';
+import { cannotStartHold } from './common.ts';
+
+/**
+ * Carrying out a runtime check (docs/design/ANTHOLOGY_EPISODES.md §5.2, §5.6): what ORDERING (the ESTIMATE check) and
+ * NARRATING (the MEASURED check) share. The check is recorded (EPISODE_RUNTIME_CHECKED, once by its key) in the
+ * transaction that carries out its action, so a replay finds it done: a standby commissioned (or skipped and recorded:
+ * Q2), the standby promoted, a story added (under canCommit: a story that does not fit holds the episode, `budget`),
+ * the weakest story dropped. A tighten is recorded first and its revision asked for after the commit (the revision is
+ * the project's own transaction); the step that decided it re-asks while the story's script is unchanged.
+ */
+
+export type RuntimeActionStep = { kind: 'RUNTIME'; key: string; check: RuntimeCheck; wanted?: RuntimeAction };
+
+/** A tighten the Director asks for: a story's script cut to `sec` (§5.2), its narration rewound first when it has one. */
+export type TightenStep = { kind: 'TIGHTEN'; key: string; candidateKey: string; projectId: string; baseVersion: number; sec: number; floorSec: number; rewind: boolean };
+
+const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+const minutes = (s: number) => `${(s / 60).toFixed(1)} min`;
+
+/** Whether the episode is still as the decision saw it (its status, its order, no hold). */
+function unchanged(e: { status: EpisodeStatus; holdReason: string | null; orderVersion: number } | null, snap: EpisodeSnapshot): boolean {
+  return !!e && e.status === snap.episode.status && e.holdReason === null && e.orderVersion === snap.episode.orderVersion;
+}
+
+/** The scripts service is not wired: nothing can be written or tightened (a deployment wires it). */
+export function scriptsMissingHold(what: string): HoldSpec {
+  return { kind: 'config', code: 'config', key: 'director-scripts-missing', message: `The Director cannot ${what}: it has no script service wired. Restart the service with the episode wiring`, choices: [{ action: 'CONTINUE', label: 'Go on: it is wired now' }] };
+}
+
+/** The research brief a story commissioned as a standby starts with (as commissioning's). */
+function researchBrief(c: { angle: string; evidenceNotes: string; risks: unknown }): string[] {
+  const risks = Array.isArray(c.risks) ? c.risks.filter((r): r is { kind: string; detail: string } => !!r && typeof r === 'object' && typeof (r as { detail?: unknown }).detail === 'string') : [];
+  return [`Angle: ${c.angle}`, `Evidence: ${c.evidenceNotes}`, ...risks.map((r) => `Caution (${String(r.kind).toLowerCase().replace(/_/g, ' ')}): ${r.detail}`)];
+}
+
+/** The hold a story the runtime needs, and the budget does not cover, sets (Q2): the owner raises the cap or goes on without it. */
+export function addStoryHold(check: Parameters<typeof budgetHold>[0], key: string, live: number): HoldSpec {
+  return budgetHold(check, 'one story more, which the runtime needs', `runtime-add:${key}`, live);
+}
+
+/**
+ * Commissions the standby (§5.2) in the caller's transaction: the next pitched story by rank, its project and its
+ * research, its candidate STANDBY, under canCommit. Returns the job (told to the queue after the commit), or why
+ * none was commissioned: `budget` (Q2: skipped and recorded, no escalation) or `none` (no pitched story is left).
+ */
+async function commissionStandby(ctx: DirectorCtx, tx: Tx, snap: EpisodeSnapshot, e: { id: string; frameProjectId: string; channelId: string; channelGuideId: string; format: string; storyCapUsd: Prisma.Decimal }): Promise<{ job: Job; candidateKey: string } | 'budget' | 'none'> {
+  const next = nextByRank(snap.candidates);
+  if (!next) return 'none';
+  const c = await tx.episodeCandidate.findUnique({ where: { id: next.id } });
+  if (!c || c.status !== 'PITCHED' || c.projectId) return 'none';
+  const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
+  const check = await canCommit(tx, e.id, x);
+  if (!check.ok) return 'budget';
+  const project = await ctx.projects.createProject(
+    { title: c.title.slice(0, 200), topic: c.premise.slice(0, 500), description: c.hook.slice(0, 5000) },
+    DIRECTOR_ACTOR,
+    { kind: 'EPISODE_STORY', episodeId: e.id, channelId: e.channelId, channelGuideId: e.channelGuideId, format: e.format, metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey, standby: true } } },
+    tx,
+  );
+  await tx.episodeCandidate.update({ where: { id: c.id }, data: { projectId: project.id, status: 'STANDBY' } });
+  const job = await ctx.projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, DIRECTOR_ACTOR, tx);
+  await tx.projectEvent.create({
+    data: {
+      projectId: e.frameProjectId,
+      type: EPISODE_STORY_COMMISSIONED,
+      message: `Standby story ${c.candidateKey} "${c.title}" commissioned for research (up to ${x} USD): the estimated runtime is near the floor`.slice(0, 2000),
+      data: json({ episodeId: e.id, candidateKey: c.candidateKey, candidateId: c.id, projectId: project.id, kind: 'STANDBY', replacement: false, spread: null, commitmentUsd: x, committedUsd: check.committedUsd }),
+    },
+  });
+  return { job, candidateKey: c.candidateKey };
+}
+
+/** The weakest story's candidate, by key (null: not in the episode). */
+const candidateOf = (snap: EpisodeSnapshot, key: string | null): CandidateSnap | null => (key ? (snap.candidates.find((c) => c.key === key) ?? null) : null);
+
+/**
+ * Records a runtime check and carries out its action (one transaction; a tighten's revision is asked for after it).
+ * `stories` are the order's stories in playback order (a DROP at the measured check writes the next order version
+ * from them without the dropped one, by code: no Judge, §5.6). Status changes it makes nudge the members.
+ */
+export async function applyRuntime(ctx: DirectorCtx, snap: EpisodeSnapshot, view: ProductionView, a: RuntimeActionStep, stories: readonly OrderStory[]): Promise<Applied> {
+  const { check } = a;
+  const status = snap.episode.status;
+  const format = snap.episode.settings?.format;
+  const live = liveStories(snap).length;
+  const done = await ctx.db.$transaction(async (tx): Promise<Applied | { job: Job | null; moved: EpisodeStatus | null }> => {
+    const e = await lockEpisode(tx, snap.episode.id);
+    if (!e || !unchanged(e, snap)) return { wait: 'the episode changed meanwhile' };
+    const at = { id: e.id, frameProjectId: e.frameProjectId };
+    if (a.wanted) {
+      // The owner chose to go on without the action the check wanted (a story the budget does not cover).
+      return (await recordRuntimeCheck(tx, at, a.key, check, { wanted: a.wanted, note: 'the owner chose to go on without it' })) ? 'did' : { wait: 'the check is recorded already' };
+    }
+    switch (check.action) {
+      case 'IN_WINDOW':
+      case 'ESCALATE':
+        return (await recordRuntimeCheck(tx, at, a.key, check)) ? 'did' : { wait: 'the check is recorded already' };
+      case 'STANDBY': {
+        const standby = await commissionStandby(ctx, tx, snap, e);
+        const recorded = await recordRuntimeCheck(tx, at, a.key, check, typeof standby === 'string' ? { standby } : { note: `standby ${standby.candidateKey} commissioned` });
+        if (!recorded) throw new ConflictError('The runtime check was recorded meanwhile');
+        return typeof standby === 'string' ? 'did' : { job: standby.job, moved: null };
+      }
+      case 'PROMOTE_STANDBY': {
+        const standby = standbyOf(snap);
+        if (!standby || standby.key !== check.target || !(await promoteStandby(tx, snap, standby))) return { wait: 'the standby changed meanwhile' };
+        await tx.episode.update({ where: { id: e.id }, data: { storiesTarget: { increment: 1 } } });
+        await recordRuntimeCheck(tx, at, a.key, check, { note: `standby ${standby.key} promoted into the episode` });
+        if (status === 'NARRATING') {
+          await ctx.setStatus('NARRATING', 'ORDERING', `The measured runtime is ${minutes(check.totalSec)}, under the ${minutes(check.window.minSec)} floor: standby ${standby.key} joins the episode, and the running order is written and judged again`, tx);
+          return { job: null, moved: 'ORDERING' };
+        }
+        return 'did';
+      }
+      case 'ADD_STORY': {
+        const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
+        const budget = await canCommit(tx, e.id, x);
+        if (!budget.ok) return { hold: addStoryHold(budget, a.key, live) };
+        await tx.episode.update({ where: { id: e.id }, data: { storiesTarget: { increment: 1 } } });
+        await recordRuntimeCheck(tx, at, a.key, check, { note: `the episode tells ${e.storiesTarget + 1} stories now` });
+        // ORDERING with every story at its approved script: back to COMMISSIONING (and SCRIPTING) as the design says.
+        // After narration (NARRATING, or ORDERING come back from it) the stories are past SCRIPTING's step, so the
+        // story is commissioned from ORDERING instead (it commissions while a slot is open: KI-281).
+        const narrated = liveStories(snap).some((c) => { const m = memberOf(snap, c); return !!m && narratedOrLater(m); });
+        const to: EpisodeStatus = status === 'ORDERING' && !narrated ? 'COMMISSIONING' : 'ORDERING';
+        if (to !== status) {
+          await ctx.setStatus(status, to, `The ${check.stage === 'ESTIMATE' ? 'estimated' : 'measured'} runtime is ${minutes(check.totalSec)}, under the ${minutes(check.window.minSec)} floor: one story more is commissioned (the episode tells ${e.storiesTarget + 1})`, tx);
+          return { job: null, moved: to };
+        }
+        return 'did';
+      }
+      case 'DROP': {
+        const c = candidateOf(snap, check.target);
+        if (!c || !format) return { wait: 'the story to drop is not in the episode' };
+        const why = `The ${check.stage === 'ESTIMATE' ? 'estimated' : 'measured'} runtime is ${minutes(check.totalSec)}, over the ${minutes(check.window.maxSec)} ceiling: the weakest story by commission score is dropped`;
+        if (!(await releaseStory(tx, snap, at, c, { from: c.status, to: 'RESERVE', why, orderVersion: e.orderVersion, ledger: true }))) return { wait: `${c.key} changed meanwhile` };
+        await tx.episode.update({ where: { id: e.id }, data: { storiesTarget: { decrement: 1 } } });
+        await recordRuntimeCheck(tx, at, a.key, check, { note: `${c.key} dropped to reserve` });
+        if (status === 'NARRATING') {
+          // §5.6: a new order version by code (the order rules re-applied, no Judge), then PRODUCING.
+          const rest = stories.filter((s) => s.candidateKey !== c.key);
+          const next = proposeRunningOrder(rest, format, { orderVersion: e.orderVersion + 1 });
+          if (!(await writeOrderVersion(tx, at, e.orderVersion, next.order, { reason: `${c.key} dropped for the measured runtime (the order rules re-applied by code)`, search: next.search, forbiddenPairs: [], candidates: candidatesByKey(snap) }))) throw new ConflictError('The running order moved meanwhile');
+          await ctx.setStatus('NARRATING', 'PRODUCING', `${why}: running order v${e.orderVersion + 1} tells the other ${rest.length}, and the stories are produced now`, tx);
+          return { job: null, moved: 'PRODUCING' };
+        }
+        return 'did';
+      }
+      case 'TIGHTEN': {
+        const c = candidateOf(snap, check.target);
+        const fact = check.target ? view.stories.get(check.target) : undefined;
+        if (!c || !fact?.script || !format) return { wait: 'the story to tighten has no approved script' };
+        const t = tightenToSec(check, format);
+        if (t.floorHit) return { wait: 'the story cannot be cut that far' };
+        const recorded = await recordRuntimeCheck(tx, at, a.key, check, { tighten: { projectId: fact.projectId, scriptId: fact.script.id, scriptVersion: fact.script.version, sec: t.sec } });
+        return recorded ? 'did' : { wait: 'the check is recorded already' };
+      }
+      default:
+        return { wait: `nothing to do for ${check.action}` };
+    }
+  });
+  if (typeof done === 'string' || 'wait' in done || 'hold' in done) {
+    if (done === 'did') ctx.logger.info({ episodeId: snap.episode.id, key: a.key, stage: check.stage, action: a.wanted ? `ESCALATE (wanted ${a.wanted})` : check.action, target: check.target }, 'the Director recorded a runtime check');
+    return done;
+  }
+  if (done.job) await ctx.projects.jobQueued(done.job);
+  if (done.moved) ctx.nudgeMembers(openMembers(snap), `the episode is ${done.moved.toLowerCase()}`);
+  ctx.logger.info({ episodeId: snap.episode.id, key: a.key, stage: check.stage, action: check.action, target: check.target, moved: done.moved }, 'the Director carried out a runtime check');
+  return 'did';
+}
+
+/** Asks for a TIGHTEN's revision: the story's narration rewound to its approved script first when it has one, then "cut to N s". */
+export async function applyTighten(ctx: DirectorCtx, snap: EpisodeSnapshot, a: TightenStep): Promise<Applied> {
+  const scripts = ctx.deps.scripts;
+  if (!scripts) return { hold: scriptsMissingHold(`tighten ${a.candidateKey}'s script`) };
+  const refused = await startRefusal(ctx.db, a.projectId);
+  if (refused) return { hold: cannotStartHold(refused, `the tightening of ${a.candidateKey}'s script`) };
+  const m = snap.members.find((x) => x.projectId === a.projectId);
+  const brief = `Cut this script to ${a.sec} seconds or less: the episode runs over its runtime window. Keep the hook, the payoff and every key claim; cut repetition and the least needed detail first. Do not go below ${a.floorSec} seconds.`;
+  try {
+    if (a.rewind && m && m.status !== 'SCRIPT_APPROVED') await scripts.rewind(a.projectId, { to: 'SCRIPT_APPROVED', reason: `The episode's Director tightens the script to ${a.sec} s for the runtime: its narration is made again after` }, DIRECTOR_ACTOR);
+    await scripts.reviseScript(a.projectId, { baseVersion: a.baseVersion, brief }, DIRECTOR_ACTOR);
+  } catch (err) {
+    if (err instanceof ConflictError) return { wait: `${a.candidateKey}'s script cannot be tightened now: ${err.message}` };
+    throw err;
+  }
+  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, sec: a.sec }, "the Director asked for a story's script to be tightened");
+  return 'did';
+}
+
+/**
+ * The TIGHTEN a recorded check asked for and that has not happened yet (null: none): the check's story still has the
+ * script the check cut (same id), is not being revised (no SCRIPT job, not in its script phase) and is at a status a
+ * revision starts from (`from`: SCRIPT_APPROVED at ORDERING; VOICE_COMPLETE or SCRIPT_APPROVED at NARRATING).
+ */
+export function pendingTighten(snap: EpisodeSnapshot, view: ProductionView, keys: readonly string[], from: readonly string[], format: NonNullable<EpisodeSnapshot['episode']['settings']>['format']): TightenStep | null {
+  for (const key of keys) {
+    const r = view.checks.filter((c) => c.key === key).at(-1);
+    if (!r || r.check.action !== 'TIGHTEN' || !r.tighten || r.wanted) continue;
+    const c = candidateOf(snap, r.check.target);
+    const m = c ? memberOf(snap, c) : null;
+    const fact = c ? view.stories.get(c.key) : undefined;
+    if (!c || !m || m.archived || fact?.script?.id !== r.tighten.scriptId) continue;
+    if (m.activeJobs.length || !from.includes(m.status)) continue;
+    const t = tightenToSec(r.check, format);
+    return { kind: 'TIGHTEN', key, candidateKey: c.key, projectId: m.projectId, baseVersion: r.tighten.scriptVersion, sec: r.tighten.sec, floorSec: t.floorSec, rewind: m.status !== 'SCRIPT_APPROVED' };
+  }
+  return null;
+}
