@@ -8,6 +8,7 @@ import { ALL_MOCK, createProviders, type AIProvider, type ObjectGenerationReques
 import { pino } from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { researched, scriptApproved, storyOf } from '../../../test/fixtures/episode-director.ts';
+import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { createContainer, nudgeAfterJob, runsEpisodeSweep, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
@@ -15,10 +16,12 @@ import { parseEnv } from './env.ts';
 /**
  * The EpisodeDirector on the production wiring (docs/design/ANTHOLOGY_EPISODES.md §3, behind EPISODES_ENABLED): an
  * episode pitched by its job, approved at Gate 1 with the owner's stories first, commissioned, its stories accepted by
- * the Autopilot's COMMISSION, scripted, and handed to ORDERING (the step A5b2 builds). The container wires the nudges:
- * Gate 1 and the Autopilot nudge the Director, a settled job of an episode's project has it look, and its status
- * changes nudge the members. A scripted model and search, MOCK providers otherwise, a real database: nothing is paid.
- * With the flag off nothing of this exists.
+ * the Autopilot's COMMISSION, scripted, its running order written and passed by the Judge, and narrated; and the
+ * owner's three-story pilot from Gate 1 to ASSEMBLING (ordered, narrated and measured, its stories rendered and
+ * catalogued, the frame written, narrated and rendered). The container wires the nudges: Gate 1 and the Autopilot nudge
+ * the Director, a settled job of an episode's project has it look, and its status changes nudge the members. A scripted
+ * model and search, MOCK providers otherwise, the facts no job here runs written by hand, a real database: nothing is
+ * paid. With the flag off nothing of this exists.
  */
 
 const db = useTestDatabase();
@@ -114,15 +117,88 @@ describe('the EpisodeDirector on the production wiring', () => {
     expect(Object.fromEntries((await db.episodeCandidate.findMany({ where: { episodeId: ep.id } })).map((c) => [c.candidateKey, c.status]))).toMatchObject({ K1: 'ACCEPTED', K2: 'ACCEPTED', K3: 'ACCEPTED', K4: 'ACCEPTED', K5: 'ACCEPTED', K6: 'PITCHED', K7: 'PITCHED', K8: 'PITCHED' });
     expect(await episodeOf(ep.id)).toMatchObject({ status: 'SCRIPTING', holdReason: null });
 
-    // The stories' scripts are approved (as the Autopilot leaves them): the episode goes to ORDERING, and waits there.
+    // The stories' scripts are approved (as the Autopilot leaves them): the episode goes to ORDERING, its running order
+    // is written and passed by the Judge, and its stories are narrated (NARRATING waits for them).
     await db.job.updateMany({ where: { projectId: { in: stories }, status: 'QUEUED' }, data: { status: 'CANCELLED' } });
     for (const p of stories) await scriptApproved(db, p);
-    expect(await s.director.advance(ep.id, 'test')).toMatchObject({ status: 'ORDERING', waiting: 'the episode is ordering: its step is not built yet (A5b2)' });
+    expect(await s.director.advance(ep.id, 'test')).toMatchObject({ status: 'NARRATING', waiting: expect.stringMatching(/^0 of 5 stories are narrated \((K\d, ){4}K\d are not yet\)$/) });
     await quiet(s.c);
-    expect(await statuses(ep.frameProjectId)).toEqual(['->PITCHING (owner)', 'PITCHING>PITCHED (pitch)', 'PITCHED>COMMISSIONING (owner)', 'COMMISSIONING>SCRIPTING (director)', 'SCRIPTING>ORDERING (director)']);
-    expect(await episodeOf(ep.id)).toMatchObject({ status: 'ORDERING', holdReason: null, leaseOwner: null });
+    expect(await statuses(ep.frameProjectId)).toEqual(['->PITCHING (owner)', 'PITCHING>PITCHED (pitch)', 'PITCHED>COMMISSIONING (owner)', 'COMMISSIONING>SCRIPTING (director)', 'SCRIPTING>ORDERING (director)', 'ORDERING>NARRATING (director)']);
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'NARRATING', orderVersion: 1, holdReason: null, leaseOwner: null });
+    expect(await db.judgement.count({ where: { projectId: ep.frameProjectId, gate: 'EPISODE' } })).toBe(1);
     // Nothing paid ran: the pitch only, on the scripted writer and search.
     expect(await db.job.findMany({ where: { projectId: ep.frameProjectId, status: { not: 'CANCELLED' } }, select: { type: true, status: true } })).toEqual([{ type: 'EPISODE_PITCH', status: 'SUCCEEDED' }]);
+  });
+
+  it("drives the owner's three-story pilot from Gate 1 to ASSEMBLING: ordered and judged, narrated and measured, rendered and catalogued, the frame written, narrated and rendered", async () => {
+    const s = start();
+    const slug = 'say-what-pilot';
+    const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+    const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, brief: 'A three-story pilot (test).' });
+    // A pilot is pitched six stories (three and three spare), its first three from three regions.
+    const pitched = experimentsPitch();
+    s.pitch.queue({ ...pitched, candidates: [0, 1, 4, 5, 6, 7].map((i) => pitched.candidates[i]!) });
+    await s.director.advance(ep.id, 'test');
+    await s.c.runner.drain();
+    await quiet(s.c);
+    expect(await episodeOf(ep.id)).toMatchObject({ holdReason: null, status: 'PITCHED', storiesTarget: 3 });
+    /** The Director looks, within the episode's cap, and every nudge it and the Autopilot start has finished. */
+    const look = async () => {
+      const r = await s.director.advance(ep.id, 'test');
+      await quiet(s.c);
+      await withinCap(db, ep.id);
+      return r;
+    };
+
+    // Gate 1, then three stories commissioned, researched and accepted by the Autopilot's COMMISSION: SCRIPTING.
+    await s.episodes.decide(ep.id, { decision: 'APPROVE' }, 'owner');
+    await quiet(s.c);
+    const stories = Object.values(await storiesOf(db, ep.id));
+    expect(stories).toHaveLength(3);
+    for (const p of stories) {
+      await researched(db, p);
+      await s.c.autopilot.advance(p, 'RESEARCH succeeded');
+      await quiet(s.c);
+    }
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'SCRIPTING', holdReason: null });
+
+    // Scripted: the order is written, its estimate checked (3 × 330 s + 162.5 s, in the window) and passed by the Judge.
+    await cancelQueued(db, ep.id);
+    for (const p of stories) await scriptApproved(db, p);
+    expect(await look()).toMatchObject({ status: 'NARRATING' });
+
+    // Narrated (3 × 300.8 s + 162.5 s, in the window): PRODUCING, and the frame's script is asked for running order v1.
+    await cancelQueued(db, ep.id);
+    const profile = await voiceProfile(db);
+    for (const p of stories) await narrated(db, p, 300_000, profile);
+    expect(await look()).toMatchObject({ status: 'PRODUCING' });
+    expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } })).toBe(1);
+
+    // Each story's render passes the Judge as its segment, and the frame is narrated: the frame render is asked for once.
+    await cancelQueued(db, ep.id);
+    for (const p of stories) await renderPassed(db, p);
+    await frameNarrated(db, ep.id, 1, profile);
+    expect(await look()).toMatchObject({ status: 'PRODUCING', waiting: expect.stringMatching(/^the frame's \d+ parts are rendering \(0 done\)$/) });
+    expect(await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'EPISODE_FRAME_RENDER' }, select: { status: true, input: true } })).toEqual([{ status: 'QUEUED', input: { episodeId: ep.id, orderVersion: 1 } }]);
+    expect(await db.catalogueStory.count({ where: { originalEpisodeId: ep.id } })).toBe(3);
+
+    // The frame render is in: ASSEMBLING (A5b3's step from here).
+    await frameRenderSettled(db, ep.id, 1, 'SUCCEEDED');
+    expect(await look()).toMatchObject({ status: 'ASSEMBLING' });
+    expect(await statuses(ep.frameProjectId)).toEqual([
+      '->PITCHING (owner)',
+      'PITCHING>PITCHED (pitch)',
+      'PITCHED>COMMISSIONING (owner)',
+      'COMMISSIONING>SCRIPTING (director)',
+      'SCRIPTING>ORDERING (director)',
+      'ORDERING>NARRATING (director)',
+      'NARRATING>PRODUCING (director)',
+      'PRODUCING>ASSEMBLING (director)',
+    ]);
+    expect((await db.episodeSegment.findMany({ where: { episodeId: ep.id, orderVersion: 1 } })).every((x) => x.status === 'RENDERED')).toBe(true);
+    expect(await db.judgement.count({ where: { projectId: ep.frameProjectId, gate: 'EPISODE' } })).toBe(1);
+    expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'EPISODE_FRAME_RENDER' } })).toBe(1);
   });
 
   it("has the episode's Director look after a settled job of its frame or a story, never after a film's", async () => {
