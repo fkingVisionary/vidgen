@@ -1,5 +1,5 @@
-import type { EpisodeDecisionInput, EpisodePageView, EpisodePitchInput, EpisodeReadinessView, EpisodeResumeInput, EpisodeSummaryView, TopicIdeasFreshView } from '@docengine/core';
-import { TopicIdeasService, type EpisodeResumption, type EpisodeService, type PitchedEpisode, type ThemeDecision } from '@docengine/judge';
+import { EpisodeCancelInput, type EpisodeDecisionInput, type EpisodePageView, type EpisodePitchInput, type EpisodeReadinessView, type EpisodeResumeInput, type EpisodeSummaryView, type TopicIdeasFreshView } from '@docengine/core';
+import { TopicIdeasService, type EpisodeCancellation, type EpisodeResumption, type EpisodeService, type PitchedEpisode, type ThemeDecision } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -119,5 +119,21 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
     const resumed = await episodes.resume(id, (req.body ?? {}) as EpisodeResumeInput, actor);
     req.log.info({ actor, episodeId: id, action: resumed.action }, 'episode hold answered from the dashboard');
     return resumed;
+  });
+
+  /**
+   * The owner stops the episode ({ reason? }, KI-367): its queued jobs are cancelled, a hold is closed, it is
+   * CANCELLED and the fact recorded; a job already running finishes or fails. A 409 in plain words at Gate 2 or after
+   * it, or once it is over.
+   */
+  app.post('/api/episodes/:id/cancel', async (req, reply): Promise<EpisodeCancellation | undefined> => {
+    const episodes = service(reply);
+    if (!episodes) return;
+    const id = episodeId(req.params);
+    const input = EpisodeCancelInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const stopped = await episodes.cancel(id, actor, input.reason ?? null);
+    req.log.info({ actor, episodeId: id, from: stopped.from, cancelledJobs: stopped.cancelledJobs, runningJobs: stopped.runningJobs }, 'episode stopped from the dashboard');
+    return stopped;
   });
 }

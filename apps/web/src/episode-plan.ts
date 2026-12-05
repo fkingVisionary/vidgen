@@ -1,5 +1,6 @@
 import { EpisodePitchInput, type EpisodeCountOption, type EpisodeNeedView, type EpisodePageView, type EpisodePickView, type EpisodeStoryLineView, type EpisodeTopicIdeasView, type LaneStepState, type MinuteRange } from '@docengine/core';
 import { withLocal } from './format.ts';
+import type { ConfirmWords } from './lifecycle-plan.ts';
 
 /**
  * The New video sheet's plain words and rules (V3), kept pure: the owner's request as typed into step one (a topic,
@@ -326,6 +327,31 @@ export function runMoneyWords(c: { committedUsd: number | null; expectedTotalUsd
 export function expectedWords(usd: number, tail = ''): string {
   const whole = Math.max(1, Math.round(usd));
   return `expected about ${dollars(whole)}${tail}${withLocal('', whole)}, an estimate`;
+}
+
+// ── Stopping an episode (KI-367) ─────────────────────────────────────────────
+
+/**
+ * The "Stop this episode" sheet: what stops (everything waiting to start), what does not (work already running finishes
+ * or fails, never cut off), what it has spent (that money is spent), and that it cannot be undone.
+ */
+export function stopWords(e: { storiesTarget: number; spentUsd: number }): ConfirmWords {
+  const spent = withLocal(dollars(Math.round(e.spentUsd * 100) / 100), e.spentUsd);
+  return {
+    button: 'Stop this episode',
+    title: 'Stop this episode?',
+    will: [
+      `Everything waiting to start stops: the work queued for its ${e.storiesTarget} ${e.storiesTarget === 1 ? 'story' : 'stories'} and its frame is cancelled, and nothing new is started.`,
+      'Work already running is left to finish or fail on its own: it is never cut off, and what it costs counts.',
+      `It has spent ${spent} so far. That money is spent: stopping does not give it back.`,
+      'Its stories are put away. A story already in your catalogue stays there.',
+      'This cannot be undone. To make it after all, start a new video.',
+    ],
+    willNot: ['Nothing is published.', 'Your channel and its other videos are not touched.'],
+    confirm: 'Stop this episode',
+    doing: 'Stopping…',
+    why: 'optional',
+  };
 }
 
 /** The count's option (its window and cap), or null. */

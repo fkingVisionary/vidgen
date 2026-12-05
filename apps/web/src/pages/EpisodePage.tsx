@@ -1,4 +1,4 @@
-import { topUpEstimateUsd, type EpisodePageView, type JourneyTone } from '@docengine/core';
+import { EPISODE_NOT_STOPPABLE, topUpEstimateUsd, type EpisodePageView, type JourneyTone } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -9,6 +9,7 @@ import { WATCH_WORDS, finalMode } from '../episode-final-plan.ts';
 import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, WorkingCard, bigButton } from '../components/episode/sheet.tsx';
 import { ChannelNote, CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNow, RunningOrder, RuntimeWindow, StoryLanes } from '../components/episode/EpisodeProgress.tsx';
 import { JourneyRail, MockLabel } from '../components/progress.tsx';
+import { ConfirmSheet } from '../components/lifecycle.tsx';
 import {
   JUST_ASKED_MS,
   MORE_DEFAULT,
@@ -28,6 +29,7 @@ import {
   plainRefusal,
   startEnabled,
   startHint,
+  stopWords,
   suggestMoreRequest,
   togglePick,
   topUpEnded,
@@ -551,6 +553,43 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
           Start a new video
         </Link>
       )}
+      {!EPISODE_NOT_STOPPABLE.includes(e.status) && <StopEpisode e={e} />}
     </>
+  );
+}
+
+/**
+ * "Stop this episode" (KI-367), at the foot of the page while it can still be stopped (before Gate 2): a confirm step
+ * that says what stops, what it has spent and that it cannot be undone. A refusal (409) is said in its words.
+ */
+function StopEpisode({ e }: { e: EpisodePageView }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const words = stopWords({ storiesTarget: e.storiesTarget, spentUsd: e.cost.spentUsd });
+  const stop = useMutation({
+    mutationFn: (reason: string) => episodesApi.cancel(e.id, reason ? { reason } : {}),
+    onSuccess: async () => {
+      setOpen(false);
+      await Promise.all([qc.invalidateQueries({ queryKey: ['episode', e.id] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
+    },
+  });
+  return (
+    <div className="border-t border-stone-200 pt-4" data-stop-episode>
+      <button type="button" className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-red-800 ring-1 ring-red-200 hover:bg-red-50" onClick={() => setOpen(true)} data-stop-open>
+        {words.button}
+      </button>
+      {open && (
+        <ConfirmSheet
+          words={words}
+          pending={stop.isPending}
+          error={stop.isError ? plainRefusal(stop.error.message) : null}
+          onConfirm={(why) => stop.mutate(why)}
+          onClose={() => {
+            setOpen(false);
+            stop.reset();
+          }}
+        />
+      )}
+    </div>
   );
 }

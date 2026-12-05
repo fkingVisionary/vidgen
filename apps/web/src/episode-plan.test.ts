@@ -15,6 +15,7 @@ import {
   barWords,
   expectedWords,
   runMoneyWords,
+  stopWords,
   canSuggestMore,
   choiceCost,
   clampSuggest,
@@ -145,6 +146,22 @@ describe('the bottom bar', () => {
     expect(runMoneyWords({ committedUsd: 12, expectedTotalUsd: null })).toBe('$12 committed');
     // Over, or its budget unreadable: nothing to say.
     expect(runMoneyWords({ committedUsd: null, expectedTotalUsd: null })).toBeNull();
+  });
+});
+
+describe('stopping an episode (KI-367)', () => {
+  it('says what stops, that running work finishes, what it has spent and that it cannot be undone', () => {
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    const w = stopWords({ storiesTarget: 3, spentUsd: 12.4 });
+    expect(w).toMatchObject({ button: 'Stop this episode', title: 'Stop this episode?', confirm: 'Stop this episode', why: 'optional' });
+    expect(w.will).toEqual([
+      'Everything waiting to start stops: the work queued for its 3 stories and its frame is cancelled, and nothing new is started.',
+      'Work already running is left to finish or fail on its own: it is never cut off, and what it costs counts.',
+      'It has spent $12.40 (about A$18) so far. That money is spent: stopping does not give it back.',
+      'Its stories are put away. A story already in your catalogue stays there.',
+      'This cannot be undone. To make it after all, start a new video.',
+    ]);
+    expect(w.willNot).toEqual(['Nothing is published.', 'Your channel and its other videos are not touched.']);
   });
 });
 

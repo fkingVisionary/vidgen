@@ -558,6 +558,8 @@ export const episodesApi = {
   decide: (id: string, input: import('@docengine/core').EpisodeDecisionInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/decision`, input),
   /** The owner's answer to the open hold: one of the choices it offers. */
   resume: (id: string, input: import('@docengine/core').EpisodeResumeInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/resume`, input),
+  /** Stops the episode (KI-367): its queued work is cancelled, running work finishes. A 409 says why not in plain words. */
+  cancel: (id: string, input: import('@docengine/core').EpisodeCancelInput) => request<{ status: string; cancelledJobs: number; runningJobs: number; spentUsd: number }>('POST', `/api/episodes/${encodeURIComponent(id)}/cancel`, input),
   /** "Suggest more" while the stories wait for the owner: one more pitch for `count` (1 to 8) stories. 202; a 409 says why not in plain words. */
   suggest: (id: string, input: { count: number; note?: string }) => request<{ episodeId: string; asked: number }>('POST', `/api/episodes/${encodeURIComponent(id)}/suggest`, input),
   /** Watch and approve (V5): everything the page shows and sends at Gate 2. */

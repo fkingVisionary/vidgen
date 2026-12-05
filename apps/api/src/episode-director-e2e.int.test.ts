@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { DEFAULT_DELIVERY, EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, spokenWordCount, type PitchCandidate, type StoryTone } from '@docengine/core';
+import { DEFAULT_DELIVERY, EPISODE_CANCELLED, EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeCancelledData, EpisodeEscalatedData, EpisodeStatusChangedData, spokenWordCount, type PitchCandidate, type StoryTone } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { EPISODE_FIX_ROUTED, EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, PILOT_PRIVACY_NOTE, YouTubeClient, episodeCostReport, seal, tokenKey } from '@docengine/judge';
 import { CountingSearch, FakePitchAI, pitchStory, themedPitch } from '@docengine/judge/episodes/testing';
@@ -437,5 +437,60 @@ describe('the EpisodeDirector end to end (§12.4): the owner\'s pilot from its p
     expect(s.studio.judgePrompts.EPISODE_FINAL).toHaveLength(2);
     await approved(g, cut2, master);
     expect((await db.episodeCut.findMany({ where: { episodeId: ep.id }, orderBy: { version: 'asc' } })).map((c) => c.status)).toEqual(['REJECTED', 'APPROVED']);
+  });
+
+  it('stops the pilot mid-run (KI-367): its queued jobs cancelled, its hold closed, a running job left to finish, and nothing restarts after the Director, the sweep and the Autopilot look', async () => {
+    const s = await start();
+    const slug = 'say-what-e2e-stop';
+    const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+    const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
+    s.pitch.queue(pilotPitch());
+    await s.director.advance(ep.id, 'test');
+    await s.c.runner.drain();
+    await quiet(s.c);
+    await s.episodes.decide(ep.id, { decision: 'APPROVE' }, 'owner');
+    await quiet(s.c);
+    // Mid-run: COMMISSIONING, the three stories' research queued; one of them already running, and a hold waiting.
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'COMMISSIONING' });
+    const stories = Object.values(await storiesOf(db, ep.id));
+    expect(stories).toHaveLength(3);
+    const projects = [ep.frameProjectId, ...stories];
+    const queued = await db.job.findMany({ where: { projectId: { in: projects }, status: 'QUEUED' }, orderBy: { createdAt: 'asc' } });
+    expect(queued.length).toBeGreaterThanOrEqual(3);
+    const running = queued.find((j) => j.projectId === stories[0])!;
+    await db.job.update({ where: { id: running.id }, data: { status: 'RUNNING', attempts: 1, lockedAt: new Date(), lockedBy: 'worker-test', startedAt: new Date() } });
+    await db.episode.update({ where: { id: ep.id }, data: { holdReason: 'budget: the next story does not fit (test)', heldAt: new Date() } });
+
+    const stopped = await s.episodes.cancel(ep.id, 'owner', 'Not the right stories after all (test)');
+    expect(stopped).toMatchObject({ episodeId: ep.id, status: 'CANCELLED', from: 'COMMISSIONING', cancelledJobs: queued.length - 1, runningJobs: 1, holdClosed: true });
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'CANCELLED', holdReason: null, heldAt: null });
+    expect(await db.job.count({ where: { projectId: { in: projects }, status: 'QUEUED' } })).toBe(0);
+    expect(await db.job.findUniqueOrThrow({ where: { id: running.id } })).toMatchObject({ status: 'RUNNING' });
+    const fact = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_CANCELLED } });
+    expect(EpisodeCancelledData.parse(fact.data)).toMatchObject({ from: 'COMMISSIONING', reason: 'Stopped by owner: Not the right stories after all (test)', by: 'owner', cancelledJobs: queued.length - 1, runningJobs: 1, holdClosed: true });
+    expect((await statuses(ep.frameProjectId)).at(-1)).toBe('COMMISSIONING>CANCELLED (owner)');
+    expect(await db.projectEvent.count({ where: { type: 'JOB_CANCELLED', jobId: { in: queued.map((j) => j.id) } } })).toBe(queued.length - 1);
+
+    // The Director's look, its minute sweep and each story's Autopilot: the members archived, nothing new started.
+    const jobsBefore = await db.job.count({ where: { projectId: { in: projects } } });
+    await quiet(s.c);
+    await s.director.advance(ep.id, 'test');
+    await s.director.sweep();
+    for (const p of projects) await s.c.autopilot.advance(p, 'test');
+    await quiet(s.c);
+    expect((await db.project.findMany({ where: { id: { in: projects } }, select: { archivedAt: true } })).every((p) => p.archivedAt !== null)).toBe(true);
+    // The running research finishes; the story it was for goes no further.
+    await researched(db, stories[0]!);
+    await s.c.autopilot.advance(stories[0]!, 'RESEARCH succeeded');
+    await s.director.sweep();
+    await quiet(s.c);
+    expect(await db.job.count({ where: { projectId: { in: projects } } })).toBe(jobsBefore);
+    expect(await db.job.count({ where: { projectId: { in: projects }, status: { in: ['QUEUED', 'RUNNING'] } } })).toBe(0);
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'CANCELLED', holdReason: null });
+    expect((await statuses(ep.frameProjectId)).at(-1)).toBe('COMMISSIONING>CANCELLED (owner)');
+
+    // Stopped once: a second stop is refused in plain words.
+    await expect(s.episodes.cancel(ep.id, 'owner', null)).rejects.toThrow('This episode was stopped already: there is nothing left to stop');
   });
 });
