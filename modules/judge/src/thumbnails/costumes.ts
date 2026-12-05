@@ -117,7 +117,7 @@ function anchorRegions() {
     const face = await alphaOf(`<defs><clipPath id="below"><rect x="0" y="${a.browLineY}" width="1000" height="1400"/></clipPath></defs><g clip-path="url(#below)"><path d="${SCREEN_PATH}" fill="#000"/></g>`);
     const glass = await alphaOf(`<path d="${SCREEN_PATH}" fill="none" stroke="#000" stroke-width="20"/>`);
     const screen = Buffer.from(face.data.map((v, i) => (v > 127 && glass.data[i]! < 64 ? 255 : 0)));
-    const features = await alphaOf(a.features.map(([x0, y0, x1, y1]) => [x0, Math.max(y0, a.featureLineY), x1, y1]).filter(([, y0, , y1]) => y1 > y0!).map(([x0, y0, x1, y1]) => `<rect x="${x0}" y="${y0}" width="${x1! - x0!}" height="${y1! - y0!}" fill="#000"/>`).join(''));
+    const features = await alphaOf(a.features.map(([x0, y0, x1, y1]) => [x0, Math.max(y0, a.featureLineY), x1, y1]).filter(([, y0, , y1]) => y1! > y0!).map(([x0, y0, x1, y1]) => `<rect x="${x0}" y="${y0}" width="${x1! - x0!}" height="${y1! - y0!}" fill="#000"/>`).join(''));
     const tips = await alphaOf(a.antennae.map((t) => `<circle cx="${t.tip.x}" cy="${t.tip.y}" r="${t.r}" fill="#000"/>`).join(''));
     const solid = (b: Buffer) => Buffer.from(b.map((v) => (v > 127 ? 255 : 0)));
     return { face: solid(features.data), screen, tips: solid(tips.data), width: face.width };
@@ -252,10 +252,21 @@ export function svgTags(svg: string): { tags: { name: string; attrs: [string, st
  * groups, a title and a description, flat colours, no text, no external reference, no script, no style, no filter; a
  * size limit; the contract's groups and attributes; and its fit (bounds, the face below the brow line, the antenna tips).
  */
-export async function validateCostumeSvg(svg: string): Promise<CostumeValidation> {
+/** A painted costume's file (one embedded PNG, written by code around the image edit): its size limit. */
+export const MAX_PAINTED_COSTUME_BYTES = 1_500_000;
+const PAINTED_HREF = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/;
+const PAINTED_ATTRIBUTES = new Set(['x', 'y', 'width', 'height', 'href', 'preserveAspectRatio']);
+
+/**
+ * Checks a costume file. A drawn one (a model's SVG) by every rule above. A painted one (`painted`: the image edit's
+ * costume, cut out by code and wrapped by code as one embedded PNG in a <g id="costume">) by the same structure and fit,
+ * with that one <image> allowed: its href only an embedded PNG, nothing else outside the file.
+ */
+export async function validateCostumeSvg(svg: string, opts: { painted?: boolean } = {}): Promise<CostumeValidation> {
   const problems: string[] = [];
   const bytes = Buffer.byteLength(svg, 'utf8');
-  if (bytes > MAX_COSTUME_BYTES) problems.push(`it is ${bytes} bytes, over the ${MAX_COSTUME_BYTES}-byte limit`);
+  const limit = opts.painted ? MAX_PAINTED_COSTUME_BYTES : MAX_COSTUME_BYTES;
+  if (bytes > limit) problems.push(`it is ${bytes} bytes, over the ${limit}-byte limit`);
   const parsed = svgTags(svg);
   if ('error' in parsed) return { ok: false, problems: [...problems, parsed.error], fit: null };
   const root = parsed.tags[0]!;
@@ -266,6 +277,13 @@ export async function validateCostumeSvg(svg: string): Promise<CostumeValidation
   if (!ids.includes('costume') || parsed.tags.find((t) => t.attrs.some(([k, v]) => k === 'id' && v === 'costume'))?.name !== 'g') problems.push('it has no <g id="costume">');
   for (const t of parsed.tags) {
     if (t.close) continue;
+    if (opts.painted && t.name === 'image') {
+      for (const [k, v] of t.attrs) {
+        if (!PAINTED_ATTRIBUTES.has(k)) problems.push(`its picture has the attribute ${k}, which a painted costume may not`);
+        else if (k === 'href' && !PAINTED_HREF.test(v)) problems.push('its picture is not an embedded PNG');
+      }
+      continue;
+    }
     if (!ELEMENTS.has(t.name)) {
       problems.push(t.name === 'text' || t.name === 'tspan' || t.name === 'textPath' ? `it has text (<${t.name}>)` : t.name === 'script' ? 'it has a script' : t.name === 'image' || t.name === 'use' || t.name === 'a' ? `it refers to something outside it (<${t.name}>)` : `it uses <${t.name}>, which a costume may not`);
       continue;

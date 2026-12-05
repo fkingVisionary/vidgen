@@ -43,8 +43,14 @@ export interface RegisteredBrandAsset {
   source: string | null;
   /** The brand set's version the file belongs to. */
   version: number;
-  /** Registered while it awaits the owner's approval: a reader must not use it as approved art. */
+  /** Registered while it awaits the owner's approval: a reader must not use it as approved art. A removed file awaits too. */
   awaitingApproval: boolean;
+  /** Removed by the owner (a topic costume, COSTUME-2): never drawn again; kept so its name is never drawn again either. */
+  removed: boolean;
+  /** Who drew it: the brand set or the studio by hand ('hand-made'), or a model on demand ('generated', COSTUME-2). */
+  origin: 'hand-made' | 'generated';
+  /** A generated costume's name as the Packager asked for it ("a 1920s aviator's leather helmet"); null otherwise. */
+  name: string | null;
 }
 
 /** The registry metadata of a brand asset (what the seed writes and the reader reads). */
@@ -58,9 +64,21 @@ export interface BrandAssetMetadata {
   licenceFile?: { path: string; sha256: string };
   /** The file it was registered from, relative to the repository root. */
   source: string;
-  approval: 'approved' | 'awaiting-owner';
+  /** 'removed': a topic costume the owner removed on the Brand page (COSTUME-2), never drawn again. */
+  approval: 'approved' | 'awaiting-owner' | 'removed';
   /** The decision that approved it and its date (e.g. "SW-014 (2026-12-03)"), for an approved file. */
   approvedBy?: string;
+  /** The owner's own words approving it, when the approval was given in words (SW-035's costumes, 2026-12-06). */
+  ownerWords?: string;
+  /** Who decided it on the Brand page or the Costume preview, and when (ISO): the record LEARN-0 reads (COSTUME-2). */
+  decidedBy?: string;
+  decidedAt?: string;
+  /** When the owner removed it (ISO), for a removed costume. */
+  removedAt?: string;
+  /** 'generated': drawn by a model on demand and checked by code and the Judge (COSTUME-2); absent: by hand. */
+  origin?: 'generated';
+  /** A generated costume's name, as asked for. */
+  name?: string;
   /** Set on the presenter's vector master: the cast library's presenter item is imported from it (never painted). */
   castImport?: string;
   viewBox?: string;
@@ -107,7 +125,10 @@ export async function channelBrandAssets(db: Db, channelId: string): Promise<Map
       height: row.height,
       source: typeof m.source === 'string' ? m.source : null,
       version,
-      awaitingApproval: m.approval === 'awaiting-owner',
+      awaitingApproval: m.approval === 'awaiting-owner' || m.approval === 'removed',
+      removed: m.approval === 'removed',
+      origin: m.origin === 'generated' ? 'generated' : 'hand-made',
+      name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : null,
     });
   }
   return byRole;

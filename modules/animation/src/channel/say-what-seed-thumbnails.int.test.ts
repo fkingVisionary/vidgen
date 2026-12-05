@@ -1,4 +1,4 @@
-import { SAY_WHAT_CHANNEL, SAY_WHAT_COSTUME_FILES, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, channelBrandAssets, resolveChannelConfig, sayWhatGuide } from '@docengine/channel';
+import { SAY_WHAT_APPROVED_COSTUMES, SAY_WHAT_CHANNEL, SAY_WHAT_COSTUME_FILES, SAY_WHAT_COSTUMES_APPROVAL, brandRole, costumeLibrary, decideCostume, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, channelBrandAssets, resolveChannelConfig, sayWhatGuide } from '@docengine/channel';
 import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { MockStorageProvider, type StorageProvider } from '@docengine/providers';
@@ -108,7 +108,7 @@ describe('seedSayWhat and the thumbnails (SW-035)', () => {
     expect(layoutsOf((await guidesOf(made.channelId)).at(-1)!)).toEqual([...SAY_WHAT_THUMBNAIL_LAYOUTS_V1]);
   });
 
-  it('a channel made from now on has the thumbnails from its version 1, and its costumes registered awaiting the owner, once', async () => {
+  it('a channel made from now on has the thumbnails from its version 1, and its costumes registered (THUMB-1\'s approved, the rest awaiting the owner), once', async () => {
     const storage = new MockStorageProvider();
     const r = await seed(storage);
     expect(r).toMatchObject({ created: true, thumbnails: null, notes: [] });
@@ -116,11 +116,47 @@ describe('seedSayWhat and the thumbnails (SW-035)', () => {
     expect(layoutsOf(v1!)).toEqual([...SAY_WHAT_THUMBNAIL_LAYOUTS]);
     const registry = await channelBrandAssets(db, r.channelId);
     for (const f of SAY_WHAT_COSTUME_FILES) {
-      expect(registry.get(f.role), f.role).toMatchObject({ kind: 'VECTOR', mimeType: 'image/svg+xml', source: f.path, awaitingApproval: true });
+      expect(registry.get(f.role), f.role).toMatchObject({ kind: 'VECTOR', mimeType: 'image/svg+xml', source: f.path, awaitingApproval: f.approval === 'awaiting-owner' });
       expect(await storage.head(registry.get(f.role)!.storageKey), f.role).not.toBeNull();
     }
     const assets = await db.mediaAsset.count();
     expect(await seed(storage)).toMatchObject({ created: false, thumbnails: null, notes: [] });
     expect(await db.mediaAsset.count()).toBe(assets);
+  });
+
+  it("records the owner's approval of THUMB-1's eight costumes on rows a deploy registered awaiting, once, touching nothing else", async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await seed(storage);
+    // Production after 5c99183: every costume registered awaiting the owner; and one THUMB-1 costume the owner since removed.
+    const rows = await db.mediaAsset.findMany({ where: { channelId, metadata: { path: ['registry'], equals: 'brand' } } });
+    for (const row of rows) {
+      const m = row.metadata as Record<string, unknown>;
+      if (typeof m.role === 'string' && m.role.startsWith('costume.')) {
+        const { approvedBy: _a, ownerWords: _w, ...rest } = m;
+        await db.mediaAsset.update({ where: { id: row.id }, data: { metadata: { ...rest, approval: 'awaiting-owner' } as Prisma.InputJsonValue } });
+      }
+    }
+    await decideCostume(db, channelId, 'top-hat', 'remove', 'owner');
+    const before = await db.mediaAsset.findMany({ where: { channelId }, orderBy: { id: 'asc' } });
+    const r = await seed(storage);
+    const approved = SAY_WHAT_APPROVED_COSTUMES.filter((c) => c !== 'top-hat');
+    expect(r.notes).toEqual([`Recorded the owner's approval of ${approved.length} costume(s) (SW-035 (2026-12-06), "${SAY_WHAT_COSTUMES_APPROVAL.words}"): ${approved.join(', ')}`]);
+    const library = await costumeLibrary(db, channelId);
+    for (const e of library) expect(e.status, e.key).toBe(e.key === 'top-hat' ? 'removed' : (approved as string[]).includes(e.key) ? 'approved' : 'awaiting-owner');
+    const after = await db.mediaAsset.findMany({ where: { channelId }, orderBy: { id: 'asc' } });
+    expect(after).toHaveLength(before.length);
+    for (const [i, row] of after.entries()) {
+      const was = before[i]!;
+      const role = (row.metadata as { role?: string }).role ?? '';
+      if (!approved.some((c) => brandRole.costume(c) === role)) expect(row, role).toEqual(was);
+      else {
+        expect(row.metadata).toMatchObject({ approval: 'approved', approvedBy: 'SW-035 (2026-12-06)', ownerWords: SAY_WHAT_COSTUMES_APPROVAL.words });
+        expect({ ...row, metadata: null }).toEqual({ ...was, metadata: null });
+      }
+    }
+    // Once: the next deploy changes nothing.
+    const again = await seed(storage);
+    expect(again.notes).toEqual([]);
+    expect(await db.mediaAsset.findMany({ where: { channelId }, orderBy: { id: 'asc' } })).toEqual(after);
   });
 });

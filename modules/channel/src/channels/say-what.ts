@@ -7,6 +7,7 @@ import {
   PRESENTER_POSE_FILES,
   THUMBNAIL_COSTUMES,
   type ChannelFormat,
+  type ThumbnailCostume,
   type ChannelNarrator,
   type ChannelProfileInput,
   type ChannelSfx,
@@ -149,16 +150,34 @@ export const SAY_WHAT_BRAND_FILES: readonly BrandFile[] = Object.freeze([
 export const SAY_WHAT_THUMBNAILS_DECISION = { decision: 'SW-035', date: '2026-12-06' } as const;
 
 /**
- * The topic costumes (THUMB-1, SW-035): eight vector pieces drawn in the master's units to sit on his head in
- * thumbnails (a detective fedora, an explorer hat, a miner's helmet with a lamp, a Roman laurel wreath, a top hat, a
- * captain's cap, a hard hat, lab goggles). Separate pieces over his approved art, never part of it: the master, heads
- * and poses are unchanged. Registered in the brand registry as the set's files are, awaiting the owner's approval;
- * thumbnails may wear them meanwhile, since the owner sees every thumbnail at Gate 2 before anything is published.
- * Not in the profile's brand assets (the profile lists the approved set) and not in SAY_WHAT_BRAND_FILES (the seed's
- * thumbnails step registers them).
+ * The owner's approval of THUMB-1's eight costumes, in chat on 2026-12-06 (SW-035, amended by COSTUME-2): "I couldnt
+ * find anywhere to approve the characters but I approve them" (the characters: the mascot's costumes).
+ */
+export const SAY_WHAT_COSTUMES_APPROVAL: BrandApproval & { words: string } = {
+  decision: SAY_WHAT_THUMBNAILS_DECISION.decision,
+  date: '2026-12-06',
+  words: 'I couldnt find anywhere to approve the characters but I approve them',
+};
+
+/** THUMB-1's eight costumes: the ones the owner approved (SAY_WHAT_COSTUMES_APPROVAL). */
+export const SAY_WHAT_APPROVED_COSTUMES: readonly ThumbnailCostume[] = ['detective-fedora', 'explorer-hat', 'miner-helmet', 'laurel-wreath', 'top-hat', 'captain-cap', 'hard-hat', 'lab-goggles'];
+
+/**
+ * The hand-made topic costumes (SW-035): vector pieces drawn in the master's units to sit on his head in thumbnails.
+ * THUMB-1's eight (a detective fedora, an explorer hat, a miner's helmet with a lamp, a Roman laurel wreath, a top hat,
+ * a captain's cap, a hard hat, lab goggles), approved by the owner on 2026-12-06 (SAY_WHAT_COSTUMES_APPROVAL), and
+ * COSTUME-2's twelve (modern and historic), registered awaiting the owner's approval (thumbnails may wear them
+ * meanwhile, since the owner sees every thumbnail at Gate 2 before anything is published). Since COSTUME-2 every
+ * episode's costume is designed for its own theme and setting; these are the designer's examples and the fallback.
+ * Separate pieces over his approved art, never part of it: the master, heads and poses are unchanged. Not in the
+ * profile's brand assets and not in SAY_WHAT_BRAND_FILES (the seed's thumbnails step registers them).
  */
 export const SAY_WHAT_COSTUME_FILES: readonly BrandFile[] = Object.freeze(
-  THUMBNAIL_COSTUMES.map((c) => art(brandRole.costume(c), `${COSTUMES}/costume_${c}.svg`, 'costume', null, `Drawn for the channel by the studio from the owner's brand set (${SAY_WHAT_THUMBNAILS_DECISION.decision}); awaiting the owner's approval`)),
+  THUMBNAIL_COSTUMES.map((c) =>
+    SAY_WHAT_APPROVED_COSTUMES.includes(c)
+      ? art(brandRole.costume(c), `${COSTUMES}/costume_${c}.svg`, 'costume', SAY_WHAT_COSTUMES_APPROVAL, `Drawn for the channel by the studio from the owner's brand set (${SAY_WHAT_THUMBNAILS_DECISION.decision}); approved by the owner on ${SAY_WHAT_COSTUMES_APPROVAL.date}`)
+      : art(brandRole.costume(c), `${COSTUMES}/costume_${c}.svg`, 'costume', null, `Drawn for the channel by the studio from the owner's brand set (${SAY_WHAT_THUMBNAILS_DECISION.decision}, COSTUME-2); awaiting the owner's approval`),
+  ),
 );
 
 /** The brand file of a role (one of SAY_WHAT_BRAND_FILES). */

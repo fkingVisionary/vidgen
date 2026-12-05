@@ -57,9 +57,9 @@ function share(region: Uint8Array, hit: Uint8Array, width: number, box: { x0: nu
 }
 
 describe('the costume library (COSTUME-2)', () => {
-  it('has 32 hand-made costumes, each a registered vector piece awaiting the owner, with a name and its topics', () => {
-    expect(THUMBNAIL_COSTUMES).toHaveLength(32);
-    expect(new Set(THUMBNAIL_COSTUMES).size).toBe(32);
+  it('has 20 hand-made costumes, each a registered vector piece, with a name and its topics', () => {
+    expect(THUMBNAIL_COSTUMES).toHaveLength(20);
+    expect(new Set(THUMBNAIL_COSTUMES).size).toBe(20);
     expect(SAY_WHAT_COSTUME_FILES.map((f) => f.role)).toEqual(THUMBNAIL_COSTUMES.map((c) => `costume.${c}`));
     for (const c of THUMBNAIL_COSTUMES) {
       expect(COSTUME_NAMES[c], c).toBeTruthy();

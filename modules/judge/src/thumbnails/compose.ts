@@ -76,7 +76,9 @@ async function sceneBase(scene: Uint8Array | null, background: string, adjust: (
 
 /**
  * The topmost ink of a costume in master units, as drawn (its paths' y values through its own scale about the head's
- * centre, the small tilt left out); null without one.
+ * centre, the small tilt left out); null without one. A designed costume (COSTUME-2) may also use circles, ellipses,
+ * rectangles, polygons, lines or (painted) one picture: their tops count too, so a path-only costume (THUMB-1's)
+ * measures as before.
  */
 function costumeTop(costume: string | null | undefined): number | null {
   if (!costume) return null;
@@ -84,7 +86,17 @@ function costumeTop(costume: string | null | undefined): number | null {
   const scale = Number(/scale\(\s*([\d.]+)/.exec(group)?.[1] ?? 1);
   const pivot = Number(/translate\(\s*-?[\d.]+[\s,]+(-?[\d.]+)\s*\)\s*scale/.exec(group)?.[1] ?? 300);
   const ys = [...costume.matchAll(/\bd="([^"]*)"/g)].flatMap((m) => [...m[1]!.matchAll(/-?\d+(?:\.\d+)?[\s,]+(-?\d+(?:\.\d+)?)/g)].map((x) => Number(x[1])));
-  return ys.length ? pivot + (Math.min(...ys) - pivot) * scale : null;
+  const attr = (tag: string, name: string) => Number(new RegExp(`\\s${name}="(-?[\\d.]+)"`).exec(tag)?.[1] ?? NaN);
+  for (const m of costume.matchAll(/<(circle|ellipse|rect|image|line|polygon|polyline)\b[^>]*>/g)) {
+    const [tag, name] = [m[0], m[1]!];
+    if (name === 'circle') ys.push(attr(tag, 'cy') - attr(tag, 'r'));
+    else if (name === 'ellipse') ys.push(attr(tag, 'cy') - attr(tag, 'ry'));
+    else if (name === 'rect' || name === 'image') ys.push(attr(tag, 'y'));
+    else if (name === 'line') ys.push(Math.min(attr(tag, 'y1'), attr(tag, 'y2')));
+    else ys.push(...[.../\spoints="([^"]*)"/.exec(tag)?.[1]?.matchAll(/-?\d+(?:\.\d+)?[\s,]+(-?\d+(?:\.\d+)?)/g) ?? []].map((x) => Number(x[1])));
+  }
+  const finite = ys.filter(Number.isFinite);
+  return finite.length ? pivot + (Math.min(...finite) - pivot) * scale : null;
 }
 
 /**
