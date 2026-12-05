@@ -282,14 +282,18 @@ export function titleLines(words: readonly string[]): number[] {
 }
 
 /**
- * How each word enters: the title's first and last words slam; a line's first word slides in from the left, drops or
- * pops, in turn; any later word of a line slides in from the right, pops or drops, in turn, so no word crosses one
- * already in place.
+ * How each word enters, so that no word crosses one already in place: the title's first and last words slam (each
+ * grows down onto its own place); a later word of the top line slides in from the right, drops from above the frame
+ * or pops, in turn; a lower line's first word slides in from the left or pops, in turn by line, and its later words
+ * slide in from the right or pop, in turn. Nothing drops onto a line below the top one: it would fall through the
+ * words above it.
  */
 export function entranceOf(index: number, lines: readonly number[]): TitleFlashEntrance {
   if (index === 0 || index === lines.length - 1) return 'slam';
-  const first = lines[index - 1] !== lines[index];
-  return first ? (['slide-left', 'drop', 'pop'] as const)[(index - 1) % 3]! : (['slide-right', 'pop', 'drop'] as const)[(index - 1) % 3]!;
+  const line = lines[index]!;
+  if (line === 0) return (['slide-right', 'drop', 'pop'] as const)[(index - 1) % 3]!;
+  if (lines[index - 1] !== line) return (['pop', 'slide-left'] as const)[line % 2]!;
+  return (['slide-right', 'pop'] as const)[(index - 1) % 2]!;
 }
 
 // ── The sounds ───────────────────────────────────────────────────────────────
@@ -403,8 +407,8 @@ export function buildTitleFlashSpec(a: TitleFlashInput): TitleFlashSpec {
       y: 0.985,
       height: 0.44,
       enter: { atMs: T.enterMs[i] ?? 0, from: at.from },
-      // Both run off to the right (the run pose faces right): the left one runs across the frame, first.
-      runOff: { atMs: Math.min(durationMs - 200, runOffMs + (at.from === 'left' ? 0 : T.runStaggerMs)), to: 'right' },
+      // Each runs off by the side they came in from (never across the title, which stays to the end), the left one first.
+      runOff: { atMs: Math.min(durationMs - 200, runOffMs + (at.from === 'left' ? 0 : T.runStaggerMs)), to: at.from === 'left' ? 'left' : 'right' },
       flip: at.flip,
       zIndex: i,
     };

@@ -95,7 +95,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.5', digest: '319a7684218a9af60df1656e799fbb9a39d373c642260cbb27b995d1ba3c718e' };
+const RECORDED = { version: 'episode-frame.5', digest: '1d4e6ac785871246b5b903aef864f22801161943840d3757da1e34bcc2806204' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

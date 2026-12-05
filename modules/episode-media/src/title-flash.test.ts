@@ -83,7 +83,12 @@ describe('the title flash spec', () => {
     expect(titleLines(['SAY', 'WHAT?'])).toEqual([0, 0]);
     expect(titleLines(['IMPOSSIBLE'])).toEqual([0]);
     const lines = [0, 0, 1, 2];
-    expect(lines.map((_, i) => entranceOf(i, lines))).toEqual(['slam', 'slide-right', 'drop', 'slam']);
+    expect(lines.map((_, i) => entranceOf(i, lines))).toEqual(['slam', 'slide-right', 'slide-left', 'slam']);
+    // Nothing drops onto a lower line (it would fall through the words above); a lower line's first word never slides in from the right.
+    const long = [0, 0, 0, 1, 1, 1, 2, 2, 2];
+    const entrances = long.map((_, i) => entranceOf(i, long));
+    expect(entrances).toEqual(['slam', 'slide-right', 'drop', 'slide-left', 'pop', 'slide-right', 'pop', 'slide-right', 'slam']);
+    for (const [i, e] of entrances.entries()) if (long[i]! > 0) expect(e, String(i)).not.toBe('drop');
     expect(shownWord('"Working."')).toBe('Working');
     expect(shownWord('What?')).toBe('What?');
   });
@@ -91,9 +96,10 @@ describe('the title flash spec', () => {
   it("puts the people either side, facing the middle, and the theme's sounds on the words and the run-off", () => {
     const f = build();
     const p = paramsOf(f.spec);
-    expect(p.actors.map((a) => [a.x, a.flip, a.runOff.to])).toEqual([
-      [0.115, false, 'right'],
-      [0.885, true, 'right'],
+    // Each runs off by the side they came in from: never across the title.
+    expect(p.actors.map((a) => [a.x, a.flip, a.enter.from, a.runOff.to])).toEqual([
+      [0.115, false, 'left', 'left'],
+      [0.885, true, 'right', 'right'],
     ]);
     expect(p.colours).toEqual(TITLE_FLASH_THEMES.money.colours);
     expect(f.sounds.map((s) => s.kind)).toEqual(['impact', 'whoosh', 'whoosh', 'impact', 'sting']);

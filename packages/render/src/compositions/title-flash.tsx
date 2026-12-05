@@ -103,6 +103,8 @@ interface LaidWord {
   cx: number;
   cy: number;
   size: number;
+  /** On the top line: it grows from its top edge, so a slam never leaves the frame. */
+  top: boolean;
 }
 
 /** The words laid out: each line as large as fits the block, the stack centred in it. */
@@ -128,7 +130,7 @@ function useLayout(p: RenderTitleFlashParams, ready: boolean): LaidWord[] {
       let x = p.block.x * width - lw / 2;
       const cy = y + (size * TITLE_LINE_HEIGHT) / 2;
       idx.forEach((i, k) => {
-        out.push({ word: p.words[i]!, cx: x + ws[k]! / 2, cy, size });
+        out.push({ word: p.words[i]!, cx: x + ws[k]! / 2, cy, size, top: li === 0 });
         x += ws[k]! + TITLE_WORD_GAP * size;
       });
       y += size * TITLE_LINE_HEIGHT;
@@ -153,7 +155,7 @@ const Word: FC<{ laid: LaidWord; family: string; colours: RenderTitleFlashParams
         left: laid.cx + st.dx,
         top: laid.cy + st.dy,
         transform: `translate(-50%, -50%) scale(${+(st.scale * (1 + st.squash)).toFixed(5)}, ${+(st.scale * (1 - st.squash)).toFixed(5)})`,
-        transformOrigin: '50% 60%',
+        transformOrigin: laid.top ? '50% 15%' : '50% 60%',
         opacity: st.opacity,
         filter: `drop-shadow(0 ${+(TITLE_SHADOW * s).toFixed(2)}px 0 ${colours.outline})`,
       }}

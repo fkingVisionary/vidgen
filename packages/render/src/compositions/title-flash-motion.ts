@@ -17,7 +17,7 @@ export const TITLE_FLASH_MOTION = {
   /** Frames the overshoot takes to settle after it lands. */
   settleFrames: 9,
   /** A slam starts this many times its size. */
-  slamFrom: 2.4,
+  slamFrom: 1.7,
   /** The squash on a slam's landing (scale x up, y down). */
   slamSquash: 0.16,
   /** How far (of the frame's width) a slide starts off its place. */
