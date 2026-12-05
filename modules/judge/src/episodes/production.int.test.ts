@@ -72,8 +72,8 @@ function director(ai: FakeStudioAI) {
 
 /** The pilot's stories (as ordering.int's): three money stories, each of its own century and region, and a fourth to spare. */
 const PILOT: CandidateSpec[] = [
-  { title: 'The Hanoi Rat Bounty', subject: 'economics', era: '1900s', region: 'Vietnam, Hanoi', tone: 'ABSURD', score: 8.4 },
-  { title: "Diocletian's Price Edict", subject: 'economics', era: '4th century', region: 'Roman Empire', tone: 'SCANDAL', score: 8.2 },
+  { title: 'The Hanoi Rat Bounty', subject: 'economics', era: '1902', region: 'Vietnam, Hanoi', tone: 'ABSURD', score: 8.4 },
+  { title: "Diocletian's Price Edict", subject: 'economics', era: '301 AD', region: 'Roman Empire', tone: 'SCANDAL', score: 8.2 },
   { title: 'The Kipper- und Wipperzeit', subject: 'economics', era: '1620s', region: 'Holy Roman Empire', tone: 'ABSURD', score: 8.0 },
   { title: 'The Tulip Crash', subject: 'economics', era: '17th century', region: 'Dutch Republic', tone: 'SCANDAL', score: 7.6 },
 ];
@@ -495,7 +495,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED).then((x) => x.map((e) => EpisodeEscalatedData.parse(e.data).key))).toEqual(['test:replace:K3']);
 
     // The cut lands long (380 s) and is narrated: 480.8 + 300.8 + 380.8 + 162.5 = 1324.9 s, still over. K1 and K2 are
-    // rendered, K4 was tightened once in v2: no story may be cut, and the owner is asked.
+    // rendered, K4 was chosen for a cut once in v2: no story may be cut, and the owner is asked.
     await revisionLanded(k4, 380);
     await narrated(db, k4, 380_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'NARRATING' });
@@ -503,7 +503,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
     expect(held).toMatchObject({ kind: 'runtime', code: 'runtime-window', choices: [{ action: 'PROCEED', label: 'Go on at 22.1 min' }, { action: 'CONTINUE', label: 'I changed a story: measure again' }] });
     expect(held.message).toBe(
-      "The stories' narration measures 22.1 min with the frame's planned parts, over the episode's 15 min–21.5 min, and the Director cannot cut more on its own (K1, K2 are storyboarded or rendered already, so their scripts are not cut; K4 was tightened once in running order v2 already)",
+      "The stories' narration measures 22.1 min with the frame's planned parts, over the episode's 15 min–21.5 min, and the Director cannot cut more on its own (K1, K2 are storyboarded or rendered already, so their scripts are not cut; K4 was chosen for a cut once in running order v2 already)",
     );
     await ep.episodes.resume(ep.episodeId, { action: 'PROCEED' }, 'owner');
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
@@ -684,7 +684,7 @@ describe('A refused tighten is a refusal (KI-286)', () => {
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: refusal });
     expect(calls.rewound).toEqual([stories.K2]);
     // Its Autopilot narrates it again (NARRATING does not hold an approved script): the runtime is measured again, K2
-    // was tightened once in v1 and is not cut again: the next longest story is.
+    // was chosen for a cut once in v1 and is not cut again: the next longest story is.
     await narrated(db, stories.K2!, 410_000, profile);
     refuse = '';
     await advance(d, ep.episodeId);

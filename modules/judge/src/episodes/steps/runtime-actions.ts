@@ -42,8 +42,8 @@ export const TIGHTEN_FROM: readonly ProjectStatus[] = ['SCRIPT_APPROVED', 'VOICE
  *   - it is storyboarded or rendered (past VOICE_COMPLETE, or its segment in the order in force RENDERED): a render
  *     stands for its narration, so cutting the script would throw the render away, and a finished story's spend is
  *     no longer what the episode committed;
- *   - it was tightened once in this order version already: at most one tighten per story per order version, so a
- *     revision refused, or a narration that came back long again, never loops (KI-286).
+ *   - it was chosen for a TIGHTEN once in this order version already (landed or refused): at most one tighten per story
+ *     per order version, so a revision refused, or a narration that came back long again, never loops (KI-286).
  */
 export function notCut(snap: EpisodeSnapshot, view: Pick<ProductionView, 'checks'>, c: CandidateSnap): string | null {
   const m = memberOf(snap, c);
@@ -51,7 +51,7 @@ export function notCut(snap: EpisodeSnapshot, view: Pick<ProductionView, 'checks
   const at = m.status === 'FAILED' ? m.failedFromStatus : m.status;
   if (m.segmentStatus === 'RENDERED' || (at !== null && statusIndex(at) > statusIndex('VOICE_COMPLETE'))) return 'storyboarded or rendered already';
   const v = snap.episode.orderVersion;
-  if (view.checks.some((r) => r.check.orderVersion === v && r.check.action === 'TIGHTEN' && r.check.target === c.key && !r.wanted)) return `tightened once in running order v${v} already`;
+  if (view.checks.some((r) => r.check.orderVersion === v && r.check.action === 'TIGHTEN' && r.check.target === c.key && !r.wanted)) return `chosen for a cut once in running order v${v} already`;
   return null;
 }
 
@@ -63,7 +63,7 @@ export function notCutClause(snap: EpisodeSnapshot, view: Pick<ProductionView, '
     if (w) why.set(w, [...(why.get(w) ?? []), c.key]);
   }
   return [...why]
-    .map(([w, keys]) => (w.startsWith('tightened') ? `${keys.join(', ')} ${keys.length === 1 ? 'was' : 'were'} ${w}` : `${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} ${w}, so ${keys.length === 1 ? 'its script is' : 'their scripts are'} not cut`))
+    .map(([w, keys]) => (w.startsWith('chosen') ? `${keys.join(', ')} ${keys.length === 1 ? 'was' : 'were'} ${w}` : `${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} ${w}, so ${keys.length === 1 ? 'its script is' : 'their scripts are'} not cut`))
     .join('; ');
 }
 
