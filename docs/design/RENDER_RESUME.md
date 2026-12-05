@@ -69,6 +69,15 @@ The chunk's **digest** is the sha256 of the canonical JSON of:
    sha256 of the file's bytes. The narration enters through the spec (its
    words, the narrator's mouth levels).
 
+Not keyed directly, though the brief named them: the guide version and the
+audio. What a guide version changes reaches the frames only through the
+spec (its style pack, its scenes), and the narration only through the
+spec's words and the narrator's mouth levels; the chunks are silent. Keying
+either directly would render again chunks that draw the same. Nor is a
+render version constant keyed: the drawing code is hashed from its source,
+so a change cannot be shipped without it, and an unrelated one moves
+nothing.
+
 A stored chunk is reused only when all of these hold: its manifest is there
 and names the same digest, format and frames; the downloaded MP4 has the
 manifest's byte count and sha256 (the file is whole); and ffprobe counts
