@@ -841,6 +841,7 @@ class RenderRun {
           look: this.lookAway,
           lumas: this.cornerLuma,
           emotions: inputs.emotions ?? [],
+          words: inputs.words,
           envelope: this.narration?.envelope ?? null,
           maxHold,
           motion,

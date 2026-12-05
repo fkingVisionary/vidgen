@@ -8,7 +8,7 @@ import { derivedCastPlan } from './direction.ts';
 import { spritesOf } from './motion.ts';
 import { narrate, planNarrator, SENTENCE_FACES, sentenceEnds, sentenceFace, withSentenceFaces } from './narrator.ts';
 import { planScenes } from './plan.ts';
-import { assembleSpec, sentencesOf, type SpecScene } from './spec.ts';
+import { assembleSpec, sentencesOf, timelineCaptionWords, type SpecScene } from './spec.ts';
 import type { CastIndex, StageWord } from './types.ts';
 
 /**
@@ -44,7 +44,10 @@ describe('the sentences', () => {
     ];
     const scenes: SpecScene[] = [{ id: 's1', shotKey: null, startMs: 0, endMs: 1500, template: 'motion', params: { kind: 'title', text: 'x' } }];
     const a = assembleSpec({ scenes, shots: [], words, title: { text: 'T', subtitle: null }, width: 1280, height: 720, titleMs: 1000 });
-    expect(a.sentences).toEqual([
+    // The spec's caption words are these words; the assembled spec itself is as it was (no new field: the goldens).
+    expect(timelineCaptionWords(words, a.offsetMs, a.spec.durationMs)).toEqual(a.spec.captions!.words);
+    expect(Object.keys(a).sort()).toEqual(['cueScenes', 'offsetMs', 'spec', 'timelineWords']);
+    expect(sentencesOf(timelineCaptionWords(words, a.offsetMs, a.spec.durationMs))).toEqual([
       { startMs: 1000, endMs: 1700, mark: '.' },
       { startMs: 1900, endMs: 2200, mark: '?' },
     ]);
@@ -102,7 +105,7 @@ describe('narrate: the Say What? fixture with a living narrator', () => {
   const assemble = (scenes: readonly SpecScene[], narrator?: RenderNarrator) => assembleSpec({ scenes, shots: f.shots, words, title: f.title, width: 1280, height: 720, titleMs: 1000, ...(narrator ? { narrator } : {}) });
   const run = (narrator: ChannelNarrator) => {
     const built = buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold, motion: 'cartoon', narrator: { height: narrator.height } });
-    return narrate({ final: built.final, stills: built.stills, reports: built.reports, corners: built.corners!, assemble, shots: f.shots, narrator, files: presenterMascotFilesIn('mascot'), envelope: null, maxHold, motion: 'cartoon' });
+    return narrate({ final: built.final, stills: built.stills, reports: built.reports, corners: built.corners!, assemble, shots: f.shots, narrator, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold, motion: 'cartoon' });
   };
 
   it('carries the sentence ends on the spec, and his face follows the sentences between reactions', () => {
@@ -110,7 +113,8 @@ describe('narrate: the Say What? fixture with a living narrator', () => {
     const living = run(LIVING);
     const spec = RenderSpec.parse(JSON.parse(JSON.stringify(living.assembled.spec)));
     const ends = spec.narrator!.motion!.sentenceEndsMs;
-    expect(ends).toEqual(sentenceEnds(assemble(living.final).sentences));
+    const first = assemble(living.final);
+    expect(ends).toEqual(sentenceEnds(sentencesOf(timelineCaptionWords(words, first.offsetMs, first.spec.durationMs))));
     expect(ends.length).toBe(words.filter((w) => w.written).length);
     // The same windows, reactions and scenes; more face changes, each reaction's beat kept.
     expect(living.plan.windows).toEqual(still.plan.windows);

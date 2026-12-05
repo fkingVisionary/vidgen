@@ -85,8 +85,6 @@ export interface AssembledSpec {
   cueScenes: CueScene[];
   /** The narration words on the output timeline (the mixer's speech gaps). */
   timelineWords: CueWord[];
-  /** The narration's sentences on the output timeline, from the words as the script writes them (the living narrator's settles and faces, SW-031). */
-  sentences: SpecSentence[];
 }
 
 /** A sentence of the narration on the output timeline: from its first word's start to its last word's end, and how it ends (null: the narration stops without a mark). */
@@ -115,6 +113,17 @@ export function sentencesOf(words: readonly { text: string; startMs: number; end
 }
 
 const captionText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
+
+/**
+ * The narration's words on the output timeline, as the captions show them (the written form, SW-031): moved by the
+ * title's offset, cut at the video's end, in time order. The spec's caption words; the living narrator's sentences.
+ */
+export function timelineCaptionWords(words: readonly StageWord[], offsetMs: number, durationMs: number): RenderCaptionWord[] {
+  return words
+    .map((w) => ({ text: captionText(w.written ?? w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
+    .filter((w) => w.text.length > 0 && w.endMs >= w.startMs && w.startMs < durationMs)
+    .sort((x, y) => x.startMs - y.startMs);
+}
 
 /** How the captions are burned into the picture; null: they are not (the words are still the spec's clock). */
 export type SpecCaptions = RenderCaptions['style'] | null;
@@ -186,10 +195,7 @@ export function assembleSpec(a: {
     scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn, transitionOut: last ? 'fade' : 'cut', template: s.template, params: s.params } as RenderScene);
   });
   const durationMs = scenes[scenes.length - 1]!.endMs;
-  const words: RenderCaptionWord[] = a.words
-    .map((w) => ({ text: captionText(w.written ?? w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
-    .filter((w) => w.text.length > 0 && w.endMs >= w.startMs && w.startMs < durationMs)
-    .sort((x, y) => x.startMs - y.startMs);
+  const words = timelineCaptionWords(a.words, offsetMs, durationMs);
   const spec = RenderSpec.parse({
     version: RENDER_SPEC_VERSION,
     fps: RENDER_LIMITS.fps,
@@ -209,5 +215,5 @@ export function assembleSpec(a: {
     const purpose: ScenePurpose | null = s.id === 'title' ? 'title' : shot ? purposeFromBeat(shot.beatFunctions) : null;
     return { id: s.id, startMs: s.startMs, endMs: s.endMs, purpose, mood: shot?.spec.mood ?? null, sectionKey: shot?.sectionKey ?? null };
   });
-  return { spec, offsetMs, cueScenes, timelineWords: words.map((w) => ({ startMs: w.startMs, endMs: w.endMs })), sentences: sentencesOf(words) };
+  return { spec, offsetMs, cueScenes, timelineWords: words.map((w) => ({ startMs: w.startMs, endMs: w.endMs })) };
 }

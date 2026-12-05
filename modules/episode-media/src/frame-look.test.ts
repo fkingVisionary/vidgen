@@ -27,6 +27,12 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * narrator is rendered again without him. Both files joined SOURCES, and the
  * narrator's rules joined CONSTANTS. A segment without the narrator is drawn
  * as before and still hashed with episode-frame.2 (frameRenderVersionOf).
+ *
+ * SW-031 (the living narrator, clean captions) changed narrator-overlay.tsx,
+ * presenter.tsx, mascot-rig.ts and episode.tsx without changing a connective
+ * segment's frames: its narrator carries no motion (coldOpenNarrator), it has
+ * no burned-in captions, and the rig's default amplitudes are the
+ * presenter's. A new digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
@@ -59,7 +65,7 @@ const CONSTANTS = {
   narrator: { NARRATOR_LIMITS, NARRATOR_LAYOUT, NARRATOR_TIMING, nearBlackLuma: HALO.nearBlackLuma },
 };
 
-const RECORDED = { version: 'episode-frame.3', digest: 'ff394039920bef165cdf788f7ca2e133d362f29ba5f20b5fd3406df44e09df02' };
+const RECORDED = { version: 'episode-frame.3', digest: '45315e614921066d7a4f06626e99df2b72c03404b9248bef3bebf76c9da7482f' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

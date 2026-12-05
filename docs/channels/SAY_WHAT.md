@@ -197,7 +197,7 @@ Also the little mascot needs some body movement".
 - A prop rests on the floor, the ground or a table top, or is held by a
   character: never on a wall, a window sill or a shelf, never in mid-air.
 - The narrator is alive in his corner, restrained as his mouth is: he
-  breathes (a bob of about 3 px at 1080p), sways and leans a degree or so,
+  breathes, sways and leans a degree or so (a bob of about 3 px at 1080p),
   his antennae wobble, he nods and leans in on stressed words, settles (a
   small dip and nod) at the end of each sentence, and blinks every 2.4 to
   4.8 s (not the excited face, whose eyes are outlined arcs). Between

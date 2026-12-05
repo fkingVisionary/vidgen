@@ -38,9 +38,9 @@ import { cameraAt, longestStillMs, msToFrame, needsHalo, propAt, specFrames, tim
 import sharp from 'sharp';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
-import type { AssembledSpec, SpecScene, SpecSentence } from './spec.ts';
+import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
-import type { ShotInput } from './types.ts';
+import type { ShotInput, StageWord } from './types.ts';
 
 /**
  * The narrator on screen (SW-024), planned: where a channel's profile has
@@ -893,6 +893,8 @@ export interface NarrateInput {
   /** A set's picture → the mean luma of his corner in it (null: not measured). */
   lumas?: ReadonlyMap<string, number | null>;
   emotions?: readonly DeliveryEmotion[];
+  /** The narration's words on the narration clock, as the script writes them: with narrator.motion 'living', his sentences (SW-031). */
+  words?: readonly StageWord[];
   /** The narration metered on the video's clock (null: not metered, the mouth rests). */
   envelope: LoudnessEnvelope | null;
   maxHold: number;
@@ -921,6 +923,8 @@ export function narrate(a: NarrateInput): Narrated {
   const first = a.assemble(a.final);
   const living = a.narrator.motion === 'living';
   const { spec } = first;
+  // Living (SW-031): the narration's sentences on the video's timeline, from the words as the captions show them.
+  const sentences = living ? sentencesOf(timelineCaptionWords(a.words ?? [], first.offsetMs, spec.durationMs)) : [];
   const blocked = new Set([...a.corners].filter(([, c]) => !c.cleared).map(([id]) => id));
   const paramsOf = new Map(a.final.map((s) => [s.id, s.params]));
   const plan = planNarrator({
@@ -936,7 +940,7 @@ export function narrate(a: NarrateInput): Narrated {
       return p.success && sceneHalo(p.data, a.lumas ?? new Map());
     },
     ...(a.emotions ? { emotions: a.emotions } : {}),
-    ...(living ? { sentences: first.sentences } : {}),
+    ...(living ? { sentences } : {}),
   });
   const on = new Set(spec.scenes.filter((_, i) => plan.states[i] === null).map((s) => s.id));
   const notes: string[] = [];
@@ -966,7 +970,7 @@ export function narrate(a: NarrateInput): Narrated {
     track: plan.track,
     mouth: { levels: encodeMouthLevels(levels) },
     // Living (SW-031): where each sentence ends, he settles.
-    ...(living ? { motion: { sentenceEndsMs: sentenceEnds(first.sentences) } } : {}),
+    ...(living ? { motion: { sentenceEndsMs: sentenceEnds(sentences) } } : {}),
   };
   const assembled = a.assemble(scenes, narrator);
   const corner = narratorZone(a.narrator.height, assembled.spec.width / assembled.spec.height).reserved;
