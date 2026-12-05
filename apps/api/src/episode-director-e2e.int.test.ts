@@ -6,7 +6,7 @@ import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import { DEFAULT_DELIVERY, EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, spokenWordCount, type PitchCandidate, type StoryTone } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, PILOT_PRIVACY_NOTE, YouTubeClient, episodeCostReport, seal, tokenKey } from '@docengine/judge';
+import { EPISODE_FIX_ROUTED, EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, PILOT_PRIVACY_NOTE, YouTubeClient, episodeCostReport, seal, tokenKey } from '@docengine/judge';
 import { CountingSearch, FakePitchAI, pitchStory, themedPitch } from '@docengine/judge/episodes/testing';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, buildAssetKey, createProviders, fileStorage, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type ProviderSet, type TextGenerationResult } from '@docengine/providers';
@@ -178,6 +178,13 @@ async function claimsSaid(projectId: string, claims: readonly [string, string]) 
 }
 
 /** The story's approved script tells its two claims: one scene, two blocks, each citing its claim (what the package rests on). */
+/** The frame script's sections, one a part (a frame script's part `seq` is its section's sequence number), as the writer leaves them. */
+async function frameSections(frameProjectId: string) {
+  const script = await db.script.findFirstOrThrow({ where: { projectId: frameProjectId, status: 'APPROVED' }, orderBy: { version: 'desc' } });
+  const parts = (script.content as { episode: { parts: { seq: number; key: string }[] } }).episode.parts;
+  for (const [i, p] of parts.entries()) await db.scene.create({ data: { scriptId: script.id, sceneKey: `seq-${p.seq}`, sortOrder: i, sequenceNumber: p.seq, title: `${p.key} (test)`, targetDurationSec: 30, reviewStatus: 'APPROVED' } });
+}
+
 async function scriptCites(projectId: string) {
   const script = await db.script.findFirstOrThrow({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' } });
   const claims = await db.researchClaim.findMany({ where: { dossier: { projectId }, claimKey: { in: ['C001', 'C002'] } }, orderBy: { claimKey: 'asc' } });
@@ -259,7 +266,8 @@ const statuses = async (frameProjectId: string) =>
     return `${d.from ?? '-'}>${d.to} (${d.by})`;
   });
 
-async function pilot(n: number): Promise<void> {
+/** Steps 1 to 6: the owner's pilot from its pitch to Gate 2 (cut v1 waiting for the owner). */
+async function toGate2(n: number) {
   const s = await start();
   const slug = `say-what-e2e-${n}`;
   const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
@@ -359,8 +367,17 @@ async function pilot(n: number): Promise<void> {
   const identities = judged.map((j) => `${j.gate}:${j.artifactId}:${j.artifactVersion}`);
   expect(new Set(identities).size).toBe(identities.length);
 
-  // 7. Gate 2: the owner approves cut v1 and asks for it public at a set time. It is the channel's pilot (SW-028): it
-  // uploads at once, private, with no publish time, through the scripted platform, the approval saying why.
+  return { n, s, ep, channel, stories, profile, look, cut, master };
+}
+type AtGate2 = Awaited<ReturnType<typeof toGate2>>;
+
+/**
+ * Steps 7 and 8: Gate 2 approves `cut` (the owner asks for it public at a set time); it is the channel's pilot
+ * (SW-028): it uploads at once, private, with no publish time, through the scripted platform, the approval saying why.
+ * The Director records the approval and the publication: PUBLISHED, its cost report frozen and adding up to the ledger.
+ */
+async function approved(g: AtGate2, cut: { id: string }, master: { sizeBytes: number }): Promise<void> {
+  const { n, s, ep, channel, stories, look } = g;
   await db.channelConnection.create({ data: { channelId: channel.channelId, provider: 'youtube', externalChannelId: `UC-e2e-${n}`, externalTitle: 'Say What? (test)', refreshTokenEnc: seal(tokenKey(s.env), 'refresh-token (test)'), scopes: 'upload', longUploads: 'allowed' } });
   const asked = new Date(Date.now() + 2 * 86_400_000).toISOString();
   const decided = await s.episodes.decideFinal(ep.id, { decision: 'APPROVE', cutId: cut.id, privacy: 'public', publishAt: asked }, 'owner');
@@ -370,15 +387,26 @@ async function pilot(n: number): Promise<void> {
   expect(publication).toMatchObject({ status: 'PUBLISHED', privacy: 'private', publishAt: null, title: 'Hanoi paid a bounty for every rat tail', externalVideoId: 'video-e2e-1', approvedBy: 'owner' });
   expect(s.platform.sessions).toEqual([{ title: 'Hanoi paid a bounty for every rat tail', privacyStatus: 'private', publishAt: null }]);
   expect(s.platform.sent).toEqual([master.sizeBytes]);
+  expect(s.platform.thumbnails).toEqual(['video-e2e-1']);
   const approval = await db.approval.findFirstOrThrow({ where: { episodeCutId: cut.id, gate: 'FINAL_VIDEO' } });
   expect(approval.decision).toBe('APPROVED');
   expect(approval.notes).toContain(`private (${PILOT_PRIVACY_NOTE})`);
   expect(approval.notes).toContain('no publish time given: it uploads now');
 
-  // 8. The Director records the approval and the publication: PUBLISHED, its cost report frozen and adding up to the ledger.
   for (let i = 0; i < 3 && (await episodeOf(ep.id)).status !== 'PUBLISHED'; i++) await look();
   expect(await episodeOf(ep.id)).toMatchObject({ status: 'PUBLISHED', holdReason: null });
-  expect(await statuses(ep.frameProjectId)).toEqual([
+  expect((await statuses(ep.frameProjectId)).slice(-2)).toEqual(['AWAITING_APPROVAL>APPROVED (owner)', 'APPROVED>PUBLISHED (director)']);
+  const ids = [ep.frameProjectId, ...stories];
+  const [ledger] = await db.$queryRaw<{ calls: number }[]>`SELECT COUNT(*)::int AS calls FROM provider_calls WHERE project_id = ANY(${ids}::uuid[])`;
+  const report = await episodeCostReport(db, ep.id);
+  expect(report.totals.calls).toBe(ledger!.calls);
+  expect(report.totals.calls).toBeGreaterThan(0);
+}
+
+async function pilot(n: number): Promise<void> {
+  const g = await toGate2(n);
+  await approved(g, g.cut, g.master);
+  expect(await statuses(g.ep.frameProjectId)).toEqual([
     '->PITCHING (owner)',
     'PITCHING>PITCHED (pitch)',
     'PITCHED>COMMISSIONING (owner)',
@@ -392,11 +420,6 @@ async function pilot(n: number): Promise<void> {
     'AWAITING_APPROVAL>APPROVED (owner)',
     'APPROVED>PUBLISHED (director)',
   ]);
-  const ids = [ep.frameProjectId, ...stories];
-  const [ledger] = await db.$queryRaw<{ calls: number }[]>`SELECT COUNT(*)::int AS calls FROM provider_calls WHERE project_id = ANY(${ids}::uuid[])`;
-  const report = await episodeCostReport(db, ep.id);
-  expect(report.totals.calls).toBe(ledger!.calls);
-  expect(report.totals.calls).toBeGreaterThan(0);
 }
 
 describe('the EpisodeDirector end to end (§12.4): the owner\'s pilot from its pitch to PUBLISHED, on mocks', () => {
@@ -406,5 +429,43 @@ describe('the EpisodeDirector end to end (§12.4): the owner\'s pilot from its p
 
   it('does it again, the same way (the run passes twice in a row)', async () => {
     await pilot(2);
+  });
+
+  it("sends cut v1 back for the cold open's words at Gate 2: production revises, narrates and renders the frame again, and cut v2 goes to Gate 2 and out private (KI-290)", async () => {
+    const g = await toGate2(3);
+    const { s, ep, profile, look } = g;
+    const frame = ep.frameProjectId;
+    await frameSections(frame);
+    // The owner's "Not this one": the Director starts the fix (one FRAME_WORDS route, every connective part out of
+    // RENDERED), asks for the frame's revision, and the episode goes back to production.
+    const rejected = await s.episodes.decideFinal(ep.id, { decision: 'REJECT', cutId: g.cut.id, reason: 'The cold open says too little about the rats (test).', target: ['COLD_OPEN'], kind: 'words' }, 'owner');
+    expect(rejected).toMatchObject({ decision: 'REJECT', cutId: g.cut.id, target: ['COLD_OPEN'] });
+    await quiet(s.c);
+    expect(await look()).toMatchObject({ status: 'PRODUCING', waiting: expect.stringMatching(/the frame's script is being revised$/) });
+    const routed = await db.projectEvent.findMany({ where: { projectId: frame, type: EPISODE_FIX_ROUTED } });
+    expect(routed.map((x) => (x.data as { source: string; routes: { kind: string }[] }).routes.map((r) => r.kind))).toEqual([['FRAME_WORDS']]);
+    expect(await db.job.count({ where: { projectId: frame, type: 'SCRIPT', status: 'QUEUED' } })).toBe(1);
+    expect((await db.episodeSegment.findMany({ where: { episodeId: ep.id, orderVersion: 1, role: { not: 'STORY' } } })).map((x) => x.status)).toEqual(['PLANNED', 'PLANNED', 'PLANNED', 'PLANNED', 'PLANNED']);
+
+    // The revision is approved and narrated (as the frame's Autopilot leaves it): A5b2's PRODUCING renders the frame's
+    // parts again for running order v1 (an earlier render of v1 does not count), then ASSEMBLING: cut v2.
+    await frameNarrated(db, ep.id, 1, profile, 170_000);
+    expect(await look()).toMatchObject({ status: 'PRODUCING', waiting: "the frame's parts whose narration changed are rendering again" });
+    expect(await db.job.count({ where: { projectId: frame, type: 'EPISODE_FRAME_RENDER' } })).toBe(2);
+    await frameRenderSettled(db, ep.id, 1, 'SUCCEEDED');
+    expect(await look()).toMatchObject({ status: 'ASSEMBLING', waiting: 'cut v2 is being assembled' });
+    const cut2 = await db.episodeCut.findFirstOrThrow({ where: { episodeId: ep.id }, orderBy: { version: 'desc' } });
+    expect(cut2).toMatchObject({ version: 2, status: 'ASSEMBLING', orderVersion: 1 });
+    expect(cut2.manifestHash).not.toBe(g.cut.manifestHash);
+
+    // Cut v2 assembled, QA'd, its package the earlier cut's (no second call), judged at FINAL: Gate 2, then approved.
+    const master = await masterReady(s, frame, cut2.id);
+    expect(await look()).toMatchObject({ status: 'QA', waiting: 'QA reviews cut v2' });
+    await qaDone(db, { frameProjectId: frame }, cut2.id);
+    expect(await look()).toMatchObject({ status: 'AWAITING_APPROVAL', waiting: "cut v2 waits for the owner's decision at Gate 2" });
+    expect(s.ai.packageCalls).toBe(1);
+    expect(s.studio.judgePrompts.EPISODE_FINAL).toHaveLength(2);
+    await approved(g, cut2, master);
+    expect((await db.episodeCut.findMany({ where: { episodeId: ep.id }, orderBy: { version: 'asc' } })).map((c) => c.status)).toEqual(['REJECTED', 'APPROVED']);
   });
 });
