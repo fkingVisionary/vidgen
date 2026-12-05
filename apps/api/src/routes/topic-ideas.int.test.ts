@@ -321,7 +321,7 @@ describe('a channel with an era policy (ERA-1, SW-036: Say What? as it is now)',
     const calls = await topicCalls();
     expect(calls.map((c) => [c.status, (c.request as { asked: string | null }).asked])).toEqual([
       ['SUCCEEDED', null],
-      ['SUCCEEDED', 'again: the era spread'],
+      ['SUCCEEDED', 'again: the era policy'],
     ]);
   });
 
