@@ -905,3 +905,32 @@ describe("a story's render the Judge would not pass (KI-360)", () => {
     expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: again.renderId });
   });
 });
+
+describe('the render turn (PILOT-DRY)', () => {
+  it("nudges the stories waiting for the episode's render turn once no story renders, and not while one does", async () => {
+    const ai = new FakeStudioAI();
+    const projects = new ProjectService({ db });
+    const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } } as never);
+    const nudged: string[] = [];
+    const d = new EpisodeDirector({ db, projects, judge, scripts: spyScripts(projects).scripts, nudgeMember: (id) => void nudged.push(id) });
+    directors.push(d);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    await producing(d, ep, profile);
+    const [s1, s2, s3] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    // S1 is rendering; S2 and S3 have their storyboards approved and wait for their turn (their Autopilots held their renders).
+    await renderPassed(db, s1!.storyProjectId!);
+    await db.project.updateMany({ where: { id: { in: [s2!.storyProjectId!, s3!.storyProjectId!] } }, data: { status: 'STORYBOARD_APPROVED' } });
+    const job = await db.job.create({ data: { projectId: s2!.storyProjectId!, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 1 } });
+    nudged.length = 0;
+    await advance(d, ep.episodeId);
+    expect(nudged.filter((id) => id === s3!.storyProjectId)).toEqual([]);
+    // S2's render ended: the turn is free, and the story still waiting (S3) is nudged at the next look, as is S2 (its render is judged).
+    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    nudged.length = 0;
+    await advance(d, ep.episodeId);
+    expect(new Set(nudged)).toEqual(new Set([s2!.storyProjectId!, s3!.storyProjectId!]));
+    // A rendered story is not nudged (S1's segment is RENDERED).
+    expect(nudged).not.toContain(s1!.storyProjectId);
+  });
+});

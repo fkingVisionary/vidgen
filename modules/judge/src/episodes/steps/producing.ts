@@ -336,6 +336,23 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
 // ── Loading ──────────────────────────────────────────────────────────────────
 
 /**
+ * The stories waiting for the episode's render turn while it is free (PILOT-DRY). A story's render waits while another
+ * story of the episode renders (§6.7: the Autopilot's holdRender returns and asks again only when it is told to look),
+ * and nothing told the waiting stories' Autopilots when that render ended: the episode waited with nothing running
+ * until the stall hold and the owner's "Go on", after every story's render. While no story render is queued or
+ * running, each open story of the order not yet rendered, at STORYBOARD_APPROVED with nothing running, its Autopilot not
+ * acting and not escalated, is nudged at every look of PRODUCING (loadProducing): its Autopilot asks for its render (one
+ * takes the turn, the others wait for the next) or judges a render that has finished. A nudge that changes nothing
+ * leaves the stall watch as it was (the decision is the same).
+ */
+export function renderTurnWaiting(snap: Pick<EpisodeSnapshot, 'members'>, view: Pick<ProductionView, 'segments'>): string[] {
+  const live = snap.members.filter((m) => !m.archived);
+  if (live.some((m) => m.activeJobs.includes('ANIMATION_RENDER'))) return [];
+  const open = new Set(view.segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED').map((s) => s.storyProjectId!));
+  return live.filter((m) => open.has(m.projectId) && m.status === 'STORYBOARD_APPROVED' && !m.activeJobs.length && !m.autopilotBusy && !m.escalated).map((m) => m.projectId);
+}
+
+/**
  * The marks the durable facts give for the order's unrendered story segments (§6.5, rule (a)): the newest passed render
  * of the story, made from the story's current approved narration (the render's voiceAssemblyId is the narration the
  * production view reads for its newest approved script: a render of an earlier narration never stands for a newer
@@ -501,6 +518,8 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
 async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<ProducingExtra> {
   const { db } = ctx;
   const view = await loadProductionView(db, snap);
+  const turn = renderTurnWaiting(snap, view);
+  if (turn.length) ctx.nudgeMembers(turn, "the episode's render turn is free");
   const marks = await segmentMarks(db, snap, view);
   // Catalogue rows: a story marked now, or rendered (carried over, or marked before a crash) with its row missing or behind.
   const rendered = view.segments.filter((s) => s.role === 'STORY' && s.status === 'RENDERED' && s.storyProjectId && s.animationRenderId).map((s) => ({ projectId: s.storyProjectId!, renderId: s.animationRenderId! }));
