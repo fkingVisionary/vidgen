@@ -492,7 +492,7 @@ export const lifecycleApi = {
   /** One channel, whatever its status: its status changes and what would refuse an archive now. */
   channel: (ref: string) => request<ChannelView>('GET', `/api/channels/${encodeURIComponent(ref)}`),
   /** Pause, resume, archive or bring back a channel (every change leaves it at autonomy L0). */
-  setChannelStatus: (ref: string, input: { status: ChannelStatus; reason?: string; foldedInto?: string }) => request<ChannelView>('PUT', `/api/channels/${encodeURIComponent(ref)}/status`, input),
+  setChannelStatus: (ref: string, input: { status: ChannelStatus; reason?: string; foldedInto?: string; restoreLevel?: true }) => request<ChannelView>('PUT', `/api/channels/${encodeURIComponent(ref)}/status`, input),
   /** The projects; archived films only when asked for. */
   projects: (archived = false) => listWithHidden<ProjectSummaryView>(`/api/projects${archived ? '?include=archived' : ''}`),
   /** Archive a film: it starts nothing and leaves the lists until it is brought back. */

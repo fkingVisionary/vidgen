@@ -1,10 +1,10 @@
-import type { ChannelStatus, ChannelView, ProjectDetailView } from '@docengine/core';
+import type { AutonomyLevel, ChannelStatus, ChannelView, ProjectDetailView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
 import { api, lifecycleApi } from '../api.ts';
-import { ACTION_STATUS, CHANNEL_STATE_LINE, CHANNEL_STATE_WORDS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, type ConfirmWords, type LifecycleAction } from '../lifecycle-plan.ts';
+import { ACTION_STATUS, CHANNEL_STATE_LINE, CHANNEL_STATE_WORDS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, resumeAtLevel, type ConfirmWords, type LifecycleAction } from '../lifecycle-plan.ts';
 import { pill } from './ui.ts';
 
 /**
@@ -66,6 +66,7 @@ export function ConfirmSheet({
   onConfirm,
   onClose,
   children,
+  first,
 }: {
   words: ConfirmWords;
   also?: readonly string[];
@@ -76,6 +77,8 @@ export function ConfirmSheet({
   onConfirm: (why: string) => void;
   onClose: () => void;
   children?: ReactNode;
+  /** A choice shown above the confirm button, as the first way to do it (Resume at the level before the pause). */
+  first?: { label: string; onConfirm: (why: string) => void };
 }) {
   const [why, setWhy] = useState('');
   const titleId = useId();
@@ -126,8 +129,19 @@ export function ConfirmSheet({
           </p>
         )}
         <div className="mt-5 flex flex-col gap-2">
+          {!blocked && first && (
+            <button type="button" className={`${row} bg-stone-900 text-white hover:bg-stone-800`} disabled={pending || checking || missingWhy} onClick={() => first.onConfirm(why.trim())} data-confirm-first>
+              {pending ? words.doing : first.label}
+            </button>
+          )}
           {!blocked && (
-            <button type="button" className={`${row} bg-stone-900 text-white hover:bg-stone-800`} disabled={pending || checking || missingWhy} onClick={() => onConfirm(why.trim())} data-confirm>
+            <button
+              type="button"
+              className={`${row} ${first ? 'bg-white text-stone-900 ring-1 ring-stone-400 hover:bg-stone-50' : 'bg-stone-900 text-white hover:bg-stone-800'}`}
+              disabled={pending || checking || missingWhy}
+              onClick={() => onConfirm(why.trim())}
+              data-confirm
+            >
               {pending ? words.doing : checking ? 'Checking…' : words.confirm}
             </button>
           )}
@@ -140,7 +154,7 @@ export function ConfirmSheet({
   );
 }
 
-type ChannelRef = { slug: string; name: string; status: ChannelStatus };
+type ChannelRef = { slug: string; name: string; status: ChannelStatus; levelBeforePause?: AutonomyLevel | null };
 
 function ChannelConfirm({ channel, action, onClose }: { channel: ChannelRef; action: LifecycleAction; onClose: () => void }) {
   const queryClient = useQueryClient();
@@ -152,8 +166,11 @@ function ChannelConfirm({ channel, action, onClose }: { channel: ChannelRef; act
   const others = useQuery({ queryKey: ['channels', 'lifecycle', false], queryFn: () => lifecycleApi.channels(false), enabled: asked });
   const targets = foldTargets(others.data?.items ?? [], channel.slug);
   const [foldInto, setFoldInto] = useState('');
+  // Resume when the pause recorded a level above L0 (KI-365): "Resume at L1, as before the pause" first, Resume at L0 second.
+  const level = action === 'resume' ? (channel.levelBeforePause ?? null) : null;
   const change = useMutation({
-    mutationFn: (reason: string) => lifecycleApi.setChannelStatus(channel.slug, { status: ACTION_STATUS[action], ...(reason ? { reason } : {}), ...(asked && foldInto ? { foldedInto: foldInto } : {}) }),
+    mutationFn: ({ reason, restore }: { reason: string; restore: boolean }) =>
+      lifecycleApi.setChannelStatus(channel.slug, { status: ACTION_STATUS[action], ...(reason ? { reason } : {}), ...(asked && foldInto ? { foldedInto: foldInto } : {}), ...(restore ? { restoreLevel: true as const } : {}) }),
     onSuccess: () => {
       // A status change is seen on every page (lists, pickers, the inbox, the autonomy level): all of them read again.
       void queryClient.invalidateQueries();
@@ -161,16 +178,18 @@ function ChannelConfirm({ channel, action, onClose }: { channel: ChannelRef; act
     },
   });
   const cancels = asked ? archiveCancelsLine(view.data?.archiveCancels ?? 0) : null;
+  const words = level ? resumeAtLevel(channel.name, level) : channelConfirm(action, channel.name);
   return (
     <ConfirmSheet
-      words={channelConfirm(action, channel.name)}
+      words={words}
       also={cancels ? [cancels] : []}
       blockers={asked ? (view.data?.archiveBlockers ?? []) : []}
       checking={asked && view.isFetching}
       pending={change.isPending}
       error={change.error?.message ?? null}
-      onConfirm={(reason) => change.mutate(reason)}
+      onConfirm={(reason) => change.mutate({ reason, restore: false })}
       onClose={onClose}
+      {...(level && 'restore' in words ? { first: { label: words.restore, onConfirm: (reason: string) => change.mutate({ reason, restore: true }) } } : {})}
     >
       {asked && targets.length > 0 && (
         <label className="mt-4 block text-sm text-stone-800">
@@ -219,7 +238,7 @@ export function ChannelStateBanner({ channel }: { channel: ChannelView }) {
       <div>
         <p className="text-base font-semibold">{paused ? 'This channel is paused' : 'This channel is archived'}</p>
         <p className="mt-1 text-sm">{CHANNEL_STATE_LINE[channel.status]}</p>
-        {paused && <p className="mt-1 text-sm">Autonomy stays at L0 while it is paused.</p>}
+        {paused && <p className="mt-1 text-sm">Autonomy stays at L0 while it is paused.{channel.levelBeforePause ? ` It was at ${channel.levelBeforePause} before: Resume offers it back.` : ''}</p>}
         {channel.foldedInto && (
           <p className="mt-1 text-sm">
             Folded into{' '}

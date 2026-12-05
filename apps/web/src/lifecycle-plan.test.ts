@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_STATUS, CHANNEL_STATE_LINE, KEPT_IDEAS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, ideaDecisions, pickable, type LifecycleAction } from './lifecycle-plan.ts';
+import { ACTION_STATUS, CHANNEL_STATE_LINE, KEPT_IDEAS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, ideaDecisions, pickable, resumeAtLevel, type LifecycleAction } from './lifecycle-plan.ts';
 
 const ACTIONS: LifecycleAction[] = ['pause', 'resume', 'archive', 'bring-back'];
 const said = (action: LifecycleAction) => {
@@ -120,5 +120,16 @@ describe('an idea that waits', () => {
     expect(ideaDecisions({ name: 'History & Economics', status: 'ARCHIVED' })).toEqual({ approve: false, deny: false, line: null });
     expect(KEPT_IDEAS.title).toBe('Ideas kept with this channel');
     expect(KEPT_IDEAS.line).toMatch(/Bring the channel back to approve or deny/);
+  });
+});
+
+describe('resuming a channel that was paused above L0 (KI-365)', () => {
+  it('offers the level before the pause first, and the plain Resume at L0 second', () => {
+    const w = resumeAtLevel('Say What?', 'L1');
+    expect(w.restore).toBe('Resume at L1, as before the pause');
+    expect(w.confirm).toBe('Resume at L0');
+    expect(w.title).toBe('Resume Say What?');
+    expect(w.will.join(' ')).toMatch(/L1, as before the pause .* or L0/);
+    expect(w.why).toBe('no');
   });
 });

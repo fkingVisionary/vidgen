@@ -1,4 +1,4 @@
-import type { ChannelStatus } from '@docengine/core';
+import type { AutonomyLevel, ChannelStatus } from '@docengine/core';
 
 /**
  * The words of the channel lifecycle (dashboard package S2), kept apart from
@@ -108,6 +108,21 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
         why: 'no',
       };
   }
+}
+
+/**
+ * Resume's sheet when the pause recorded a level above L0 (KI-365): the same sheet, with the way back at that level as
+ * its first button and the plain Resume (at L0) as its second. Nothing brings the level back but this tap.
+ */
+export function resumeAtLevel(name: string, level: AutonomyLevel): ConfirmWords & { restore: string; restoring: string } {
+  const plain = channelConfirm('resume', name);
+  return {
+    ...plain,
+    will: [plain.will[0]!, plain.will[1]!, `Choose its level: ${level}, as before the pause (the Autopilot moves its videos on again), or L0 (it does nothing until you raise the level yourself).`],
+    restore: `Resume at ${level}, as before the pause`,
+    restoring: 'Resuming…',
+    confirm: 'Resume at L0',
+  };
 }
 
 /** What the confirm sheet says for archiving a film, or bringing one back. */
