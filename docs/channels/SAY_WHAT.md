@@ -295,6 +295,12 @@ investigating.
   claims.
 - Never generic packaging ("15 CRAZY STORIES"); never a title that needs
   exaggeration (that is a commissioning hard failure).
+- **An episode's title is the one it opens on** (SW-033): the theme the owner
+  approves at Gate 1, read aloud by the title flash and published as it is.
+  The Packager's own title ideas are recorded, not offered, and Gate 2 never
+  publishes another title. The thumbnails' words add to the title and never
+  repeat it. The episode's first chapter is "Intro" at 0:00 (the flash and
+  the introduction).
 
 ## 9. Quality standards
 
