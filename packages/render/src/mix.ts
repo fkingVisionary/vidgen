@@ -133,6 +133,11 @@ export interface MusicLevelReport {
 export interface MixEffects {
   cues: readonly EffectCue[];
   rule: EffectLevelRule;
+  /**
+   * As heard (SOUND-3): spot effects play without the voice's duck, the beds keep it, and every figure is measured
+   * after it (effects.ts `heard`). Absent: every effect ducked and measured before the duck (as before).
+   */
+  heard?: boolean;
 }
 
 export interface MixAudioOptions {
@@ -273,6 +278,41 @@ const effectBus = (effects: readonly PlannedEffect[], first: number, durationSec
   return { parts: [...chains, `${effects.map((_, j) => `[e${j}]`).join('')}amix=inputs=${effects.length}:normalize=0:duration=longest[${label}]`], label };
 };
 
+/** Some effects' chains (by their index among all the effects, inputs from `first`), summed into [label] (null: none). */
+const someBus = (effects: readonly PlannedEffect[], keep: (e: PlannedEffect) => boolean, first: number, durationSec: number, label: string) => {
+  const own = effects.map((e, j) => ({ e, j })).filter(({ e }) => keep(e));
+  if (!own.length) return null;
+  const chains = own.map(({ e, j }) => cueChain(first + j, e, 0, 0, durationSec, `e${j}`));
+  if (own.length === 1) return { parts: chains, label: `e${own[0]!.j}` };
+  return { parts: [...chains, `${own.map(({ j }) => `[e${j}]`).join('')}amix=inputs=${own.length}:normalize=0:duration=longest[${label}]`], label };
+};
+
+/**
+ * The graph when some effects play without the duck (SOUND-3, as heard): the beds on the ducked bus [x] as before,
+ * the spot effects on their own bus [y] mixed in as they are.
+ */
+const heardGraph = (durationSec: number, cues: readonly PlannedCue[], offsetsSec: readonly number[], effects: readonly PlannedEffect[]) => {
+  const d = num(durationSec);
+  const first = cues.length + 1;
+  const ducked = someBus(effects, (e) => !e.unducked, first, durationSec, 'x');
+  const dry = someBus(effects, (e) => !!e.unducked, first, durationSec, 'y')!;
+  const chains = cues.map((c, i) => cueChain(i + 1, c, offsetsSec[i] ?? sec(c.offsetMs), 0, durationSec, `c${i}`));
+  const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
+  const busLabel = cues.length > 1 ? 'm' : 'c0';
+  const keys = [...(cues.length ? ['sc'] : []), ...(ducked ? ['sx'] : [])];
+  const mixed = ['v', ...(cues.length ? ['md'] : []), ...(ducked ? ['xd'] : []), dry.label];
+  return [
+    keys.length ? `${voiceChain(d)},asplit=${keys.length + 1}[v]${keys.map((k) => `[${k}]`).join('')}` : `${voiceChain(d)}[v]`,
+    ...chains,
+    ...bus,
+    ...(ducked ? ducked.parts : []),
+    ...dry.parts,
+    ...(cues.length ? [`[${busLabel}][sc]${DUCK}[md]`] : []),
+    ...(ducked ? [`[${ducked.label}][sx]${DUCK}[xd]`] : []),
+    `${mixed.map((l) => `[${l}]`).join('')}amix=inputs=${mixed.length}:normalize=0:duration=first[mix]`,
+  ].join(';');
+};
+
 /**
  * The filter graph up to [mix]: narration (input 0) fitted to the duration,
  * plus each cue (input i + 1, offsets in seconds already wrapped to the
@@ -282,6 +322,7 @@ const effectBus = (effects: readonly PlannedEffect[], first: number, durationSec
 export const mixGraph = (durationSec: number, cues: readonly PlannedCue[] = [], offsetsSec: readonly number[] = [], effects: readonly PlannedEffect[] = []) => {
   const d = num(durationSec);
   if (!cues.length && !effects.length) return `${voiceChain(d)}[mix]`;
+  if (effects.some((e) => e.unducked)) return heardGraph(durationSec, cues, offsetsSec, effects);
   if (!effects.length) {
     const chains = cues.map((c, i) => cueChain(i + 1, c, offsetsSec[i] ?? sec(c.offsetMs), 0, durationSec, `c${i}`));
     const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
@@ -391,6 +432,43 @@ export const voicePcmArgs = (narration: string, durationSec: number) => [
   '[out]',
   ...RAW_PCM,
 ];
+
+/**
+ * The duck's work alone (SOUND-3, as heard): a steady tone (input 1) through the duck keyed by the narration, as raw
+ * PCM; metered beside the tone undisturbed (`duckFactors`), it gives what the duck leaves of anything under it, block
+ * by block (its gain depends on the voice alone).
+ */
+export const duckPcmArgs = (narration: string, durationSec: number, ducked: boolean) => [
+  '-hide_banner',
+  '-v',
+  'error',
+  '-i',
+  narration,
+  '-f',
+  'lavfi',
+  '-i',
+  `sine=frequency=1000:sample_rate=${SAMPLE_RATE}:duration=${num(durationSec + 1)}`,
+  '-filter_complex',
+  ducked
+    ? `${voiceChain(num(durationSec))}[sc];[1:a]${STEREO},atrim=0:${num(durationSec)},asetpts=N/SR/TB[t];[t][sc]${DUCK}[out]`
+    : `[1:a]${STEREO},atrim=0:${num(durationSec)},asetpts=N/SR/TB[out]`,
+  '-map',
+  '[out]',
+  ...RAW_PCM,
+];
+
+/** What the voice's duck leaves of anything under it, as a power factor per 100 ms block on the timeline (1: nothing taken off). */
+export const duckFactors = async (narration: string, durationMs: number, signal?: AbortSignal): Promise<Float64Array> => {
+  const blocks = Math.ceil(durationMs / MUSIC_LEVEL_RULE.blockMs);
+  const [ducked, plain] = await Promise.all([meter(duckPcmArgs(narration, durationMs / 1000, true), signal), meter(duckPcmArgs(narration, durationMs / 1000, false), signal)]);
+  const out = new Float64Array(blocks).fill(1);
+  for (let i = 0; i < blocks; i++) {
+    const a = ducked[i];
+    const b = plain[i];
+    if (a !== undefined && b !== undefined && b > 0) out[i] = Math.min(1, Math.max(0, a / b));
+  }
+  return out;
+};
 
 /** Silences (gaps) in the narration fitted to the duration. */
 export const silenceArgs = (narration: string, durationSec: number, minMs: number = MUSIC_LEVEL_RULE.gapMinMs) => [
@@ -665,7 +743,9 @@ export const planEffectLevels = async (o: {
   signal?: AbortSignal;
 }): Promise<{ planned: PlannedEffect[]; report: EffectLevelReport }> => {
   const v = o.voice ?? (await analyseVoice(o));
+  const heard = o.effects.heard ? { duck: await duckFactors(o.narration, o.durationMs, o.signal) } : null;
   return levelEffects({
+    ...(heard ? { heard } : {}),
     cues: o.effects.cues,
     rule: o.effects.rule,
     durationMs: o.durationMs,

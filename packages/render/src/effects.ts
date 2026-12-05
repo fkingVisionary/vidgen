@@ -21,6 +21,15 @@
  * `toleranceDb` short of it fails (the render's 'sfx-levels' check), and
  * the effects bus must never be above the music at all. Measured before the
  * side-chain duck, which lowers the music and the effects alike.
+ *
+ * As heard (SOUND-3, `heard`): spot effects play without the duck (their
+ * level is set against the voice already), the beds keep it, and every
+ * figure is measured after it. The duck's gain depends on the voice alone
+ * (a side-chain compressor keyed by it), so it is one power factor per block
+ * (`duck`) that multiplies a bed's energies and the music bus's before they
+ * are measured: what is set and checked is what is heard. The beds stay under
+ * the ducked music; a spot effect, unducked and set against the voice, stands
+ * over the ducked music under the words by design and is not held to it.
  */
 
 import {
@@ -52,6 +61,11 @@ export interface EffectCue {
   fadeOutMs: number;
   /** Echoed in the report. */
   id?: string;
+  /**
+   * A spot effect's own figure (dB below the voice), in place of the rule's `spot.dbBelowVoice`: SOUND-3 puts a spot
+   * under the narrator's words further down than one in a pause. Absent: the rule's figure (the level rule as it was).
+   */
+  dbBelowVoice?: number;
 }
 
 /** The level figures (dB below the voice): a channel's `sfx` profile setting satisfies it. */
@@ -64,6 +78,8 @@ export interface EffectLevelRule {
 /** An effect with its levels and the gaps its envelope rises in (a spot effect has one level and none). */
 export interface PlannedEffect extends EffectCue, CueGains {
   gaps: Span[];
+  /** Played without the voice's duck (a spot effect, as heard: SOUND-3). Absent: ducked with the rest. */
+  unducked?: true;
 }
 
 /** A spot effect's loudness window (momentary loudness). */
@@ -101,6 +117,8 @@ export interface EffectReport {
   ok: boolean;
   /** Measure-and-set rounds taken. */
   passes: number;
+  /** A spot effect with its own figure (SOUND-3): that figure (dB below the voice). Absent: the rule's. */
+  targetDb?: number;
 }
 
 export interface EffectLevelReport {
@@ -108,9 +126,11 @@ export interface EffectLevelReport {
   /** The voice's loudness over all speech; null if the narration is silent. */
   voiceLufs: number | null;
   effects: EffectReport[];
-  /** All effects together (before the duck): under the voice, and the smallest margin under the music bus where music plays (null: they never sound together). */
+  /** All effects together (before the duck; as heard, after it): under the voice, and the smallest margin under the music bus where music plays (as heard: the beds', which the duck takes down with the music; null: they never sound together). */
   bus: CueRatios & { belowMusicDb: number | null; ok: boolean };
   ok: boolean;
+  /** Measured as heard (SOUND-3): after the voice's duck, spot effects unducked. Absent: before the duck. */
+  heard?: true;
 }
 
 /** The figures all effects together keep: the smaller of the beds' and the spot effects' (they may sound at once). */
@@ -182,13 +202,17 @@ export const spotRatio = (fx: Float64Array, voiceLevel: number | null, span: Spa
 
 const clampGain = (g: number) => +Math.min(MUSIC_GAIN_LIMITS.max, Math.max(MUSIC_GAIN_LIMITS.min, g)).toFixed(2);
 
-/** A bed's gains from its ratios measured at 0 dB (a ratio grows by exactly the gain taken off): on its figures, never louder under speech than in the gaps. */
-export const bedGains = (raw: CueRatios, rule: EffectLevelRule): CueGains => {
+/**
+ * A bed's gains from its ratios measured at 0 dB (a ratio grows by exactly the gain taken off): on its figures, never
+ * louder under speech than in the gaps. As heard (`heard`), the duck already takes it down under speech, so its
+ * speech gain may be above its gap gain: what is heard there is still on its figure, quieter than in the gaps.
+ */
+export const bedGains = (raw: CueRatios, rule: EffectLevelRule, heard = false): CueGains => {
   const speech = raw.speechRatioDb === null ? null : clampGain(raw.speechRatioDb - rule.ambience.underSpeechDbBelowVoice);
   const gap = raw.gapRatioDb === null ? null : clampGain(raw.gapRatioDb - rule.ambience.betweenSpeechDbBelowVoice);
   const s = speech ?? gap ?? 0;
   const g = gap ?? s;
-  return { speechGainDb: Math.min(s, g), gapGainDb: g };
+  return { speechGainDb: heard ? s : Math.min(s, g), gapGainDb: g };
 };
 
 /** A spot effect's gain from its ratio at 0 dB. */
@@ -259,8 +283,14 @@ export interface EffectLevelInput {
   voiceLufs: number | null;
   speech: readonly Span[];
   gaps: readonly Span[];
-  /** The music bus's block energies (before the duck) and its cues, when there is music. */
+  /** The music bus's block energies (before the duck) and its cues, when there is music. As heard, the beds stay under it after the duck (spot effects, unducked, are set against the voice). */
   music?: { energies: Float64Array; cues: readonly { startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }[] };
+  /**
+   * As heard (SOUND-3): the voice duck's power factor per 100 ms block on the timeline (1: nothing taken off), which
+   * multiplies the beds' and the music bus's energies before they are measured; spot effects are planned unducked.
+   * Absent: every effect is measured before the duck, and ducked in the mix (as before).
+   */
+  heard?: { duck: Float64Array };
   /** An effect's block energies on the output timeline at the given gains (an ffmpeg decode in the mixer; scripted in tests). */
   meter: (e: PlannedEffect) => Promise<Float64Array>;
 }
@@ -271,6 +301,10 @@ export interface EffectLevelInput {
  * lowered while short; then all together under the voice and under the
  * music, lowering the effects that sound where the sum is short.
  */
+/** The rule an effect keeps: a spot effect with its own figure keeps that one (SOUND-3); every other effect, the mix's rule. */
+export const ruleOf = (cue: Pick<EffectCue, 'role' | 'dbBelowVoice'>, rule: EffectLevelRule): EffectLevelRule =>
+  cue.role === 'spot' && cue.dbBelowVoice !== undefined ? { ...rule, spot: { dbBelowVoice: cue.dbBelowVoice } } : rule;
+
 export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: PlannedEffect[]; report: EffectLevelReport }> => {
   const problems = effectProblems(o.cues, o.durationMs);
   if (problems.length) throw new Error(problems.join('; '));
@@ -279,21 +313,27 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
   const round = (n: number | null) => (n === null ? null : +n.toFixed(1) + 0);
   const gapsIn = (c: Span) => o.gaps.filter((g) => g.endMs > c.startMs && g.startMs < c.endMs);
 
+  const heard = o.heard ?? null;
+  /** What the duck leaves of an effect's energies (as heard; the identity before the duck). */
+  const ducked = (e: Float64Array) => (heard ? e.map((x, i) => x * (heard.duck[i] ?? 1)) : e);
   const plan = async (cue: EffectCue) => {
-    const base = { ...cue, gaps: cue.role === 'ambience' ? gapsIn(cue) : [] };
+    const own = ruleOf(cue, rule);
+    // As heard, a spot effect plays without the duck: its energies are what is heard. A bed is ducked.
+    const base: Omit<PlannedEffect, keyof CueGains> = { ...cue, gaps: cue.role === 'ambience' ? gapsIn(cue) : [], ...(heard && cue.role === 'spot' ? { unducked: true as const } : {}) };
     const measure = async (g: CueGains) => {
-      const energies = await o.meter({ ...base, ...g });
+      const metered = await o.meter({ ...base, ...g });
+      const energies = cue.role === 'ambience' ? ducked(metered) : metered;
       const fx = prefixSums(energies);
       const m: EffectMeasure =
         cue.role === 'ambience' ? { ratios: effectRatios(o.voice, fx, o.voiceLufs, o.speech, o.gaps, cue), peakRatioDb: null } : { ratios: { speechRatioDb: null, gapRatioDb: null }, peakRatioDb: spotRatio(fx, o.voiceLufs, cue) };
       return { energies, m };
     };
     const raw = (await measure({ speechGainDb: 0, gapGainDb: 0 })).m;
-    let gains = cue.role === 'ambience' ? bedGains(raw.ratios, rule) : spotGains(raw.peakRatioDb, rule);
+    let gains = cue.role === 'ambience' ? bedGains(raw.ratios, own, !!heard) : spotGains(raw.peakRatioDb, own);
     let got = await measure(gains);
     let passes = 1;
-    while (!effectPasses(cue.role, got.m, rule, AIM_SLACK_DB) && passes < MAX_EFFECT_PASSES) {
-      gains = correctEffect(cue.role, gains, got.m, rule);
+    while (!effectPasses(cue.role, got.m, own, AIM_SLACK_DB) && passes < MAX_EFFECT_PASSES) {
+      gains = correctEffect(cue.role, gains, got.m, own);
       got = await measure(gains);
       passes++;
     }
@@ -306,11 +346,12 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
   // All together: under the voice, and under the music where it plays.
   const targets = busTargets(rule);
   const windows = o.music ? musicWindows(o.music.cues) : [];
-  const busOf = () => sumEnergies(states.map((s) => s.energies), blocks);
   const measureBus = () => {
-    const bus = busOf();
+    const bus = sumEnergies(states.map((s) => s.energies), blocks);
     const ratios = effectRatios(o.voice, prefixSums(bus), o.voiceLufs, o.speech, o.gaps, { startMs: 0, endMs: o.durationMs });
-    const under = o.music ? belowMusic(prefixSums(o.music.energies), prefixSums(bus), windows) : { db: null, short: [] };
+    // Under the music: the effects the duck takes down with it. As heard that is the beds against the ducked music; a
+    // spot effect plays unducked, set against the voice, and stands over the ducked music under the words by design.
+    const under = o.music ? belowMusic(prefixSums(ducked(o.music.energies)), prefixSums(sumEnergies(states.filter((s) => !s.base.unducked).map((s) => s.energies), blocks)), windows) : { db: null, short: [] };
     return { ratios, under };
   };
   let bus = measureBus();
@@ -323,7 +364,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
     const musicCutDb = bus.under.db !== null && bus.under.db < UNDER_MUSIC_MARGIN_DB ? UNDER_MUSIC_MARGIN_DB - bus.under.db + CORRECTION_MARGIN_DB : 0;
     for (const st of states) {
       // Lowered: every effect when the sum is too loud for the voice, and the ones sounding where it is above the music.
-      const cut = Math.max(voiceShort ? cutDb : 0, bus.under.short.some((w) => touches(st.base, w)) ? musicCutDb : 0);
+      const cut = Math.max(voiceShort ? cutDb : 0, !st.base.unducked && bus.under.short.some((w) => touches(st.base, w)) ? musicCutDb : 0);
       if (cut <= 0) continue;
       st.gains = { speechGainDb: clampGain(st.gains.speechGainDb - cut), gapGainDb: clampGain(st.gains.gapGainDb - cut) };
       Object.assign(st, await st.measure(st.gains));
@@ -344,8 +385,9 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
     speechRatioDb: round(st.m.ratios.speechRatioDb),
     gapRatioDb: round(st.m.ratios.gapRatioDb),
     peakRatioDb: round(st.m.peakRatioDb),
-    ok: effectPasses(st.base.role, st.m, rule),
+    ok: effectPasses(st.base.role, st.m, ruleOf(st.base, rule)),
     passes: st.passes,
+    ...(st.base.role === 'spot' && st.base.dbBelowVoice !== undefined ? { targetDb: st.base.dbBelowVoice } : {}),
   }));
   const busOk = ratiosPass(bus.ratios, { speechDb: targets.speechDb - rule.toleranceDb, gapDb: targets.gapDb - rule.toleranceDb }) && (bus.under.db === null || bus.under.db >= 0);
   return {
@@ -365,6 +407,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
       effects,
       bus: { speechRatioDb: round(bus.ratios.speechRatioDb), gapRatioDb: round(bus.ratios.gapRatioDb), belowMusicDb: round(bus.under.db), ok: busOk },
       ok: effects.every((e) => e.ok) && busOk,
+      ...(heard ? { heard: true as const } : {}),
     },
   };
 };

@@ -1,8 +1,11 @@
 # Sound effects in a story's mix: design
 
 Date: 2026-12-05. Status: the lead's defaults (SFX-1), built; "a little
-more flair" (SOUND-2, 2026-12-06), built (below, "Flair"). Decision:
-[DECISIONS SW-030](../DECISIONS.md).
+more flair" (SOUND-2, 2026-12-06), built (below, "Flair"); sound effects
+that mean something, quietly under the talking (SOUND-3), built (below,
+"Meaning and levels"): it replaces the flair's pause-filling, pops and
+punch-in impacts. Decision: [DECISIONS SW-030](../DECISIONS.md), as
+amended.
 
 The owner's words: "I think sound effects are extremely important, just very
 small things like ambient noise, typewriter noises, doors, footsteps etc. It
@@ -130,6 +133,8 @@ mixer sets each effect's level by measurement, as it does the music's:
   ramps, as a music cue's), and the effects bus is side-chained to the voice
   with the music bus's own settings, so the duck only lowers both by the same
   amount: an effect under the music before the duck stays under it after.
+  (SOUND-3, guide v7: the spot effects play without the duck and every
+  figure is measured as heard, after it; see "Meaning and levels", 3.)
 - Fades: a bed fades in and out over 300 to 800 ms (a quarter of its length,
   within those bounds). A spot effect keeps its attack (a 20 ms fade in, so
   a knock still knocks) and fades out over 300 ms or a third of its length.
@@ -174,6 +179,10 @@ to the episode frame render's mix, and the same `sfx-levels` check there
 its effects; the bed fades out with the story.
 
 ## Flair (SOUND-2)
+
+*Superseded in part by SOUND-3 ("Meaning and levels", below): no pops, no
+impact on a punch-in, no whoosh on every cut, and spot effects are no longer
+moved into pauses. The numbers below are SOUND-2's.*
 
 The owner on 2026-12-06, after the guide v6 sample ("really really strong
 ... super happy with it"): "Obviously maybe a little more flair sound effects
@@ -229,8 +238,8 @@ v6) plans exactly as SFX-1 did.
 over a spoken word: where a spot overlaps a word by more than 30 ms, its
 measured peak ratio less what its fades take off there must be at least 20
 dB under the voice (`SPOT_OVER_SPEECH_DB`, within the tolerance). That is an
-upper bound of its loudness over the word, before the mixer's duck under the
-voice lowers it further. The report's `sfx.flair` holds the kinds placed,
+upper bound of its loudness over the word, as heard: a spot effect plays
+without the mixer's duck under the voice (KI-420, fixed). The report's `sfx.flair` holds the kinds placed,
 the spot effects and beds a minute, and any spot over a word; the `sfx`
 check's detail says the density and the kinds.
 
@@ -267,6 +276,169 @@ voice under speech and 16 dB in the gaps, as the mixer's rule sets it) the
 effects bus is held at least 1 dB under the music in every 3 s window, so
 the mixer lowered the beds to 32 dB under the voice and the spots under the
 music to 22 dB: with a score the flair sits back under it, as SW-030 asks.
+
+## Meaning and levels (SOUND-3)
+
+The owner, after hearing the flair:
+
+> "Okay the sound effects need more work and also like they don't have to
+> take up the whole audio space yanno like it can be behind the talking
+> aslong as it's not to loud and we need to make sure they make sense and
+> fit the script and story right now the two soundeggefts I head kinda just
+> sounded like a smack on a table when it talked about chalk and then I
+> don't really know what the last sound effects was"
+
+and before it: "just very small things like ambient noise, typewriter
+noises, doors, footsteps etc. It should not be overwhelming at all, it
+should just simply be a background addition that you wouldn't notice until
+it's not there", and "maybe a little more flair sound effects and music".
+
+So three things changed. Each effect means something, it plays behind the
+talking, and the accents are kept for the few places they belong.
+
+**1. Meaning first.** Each spot effect the choreographer asks for now
+carries a `cue`: the words it illustrates, quoted from the shot ("a chalk
+mark on a slate"), or the on-screen action it goes with. The planner keeps an
+effect only if its cue is in its shot's words or in what the shot shows (the
+shot's description, its objects and people's actions, the staged set and
+props). The match: at least half of the cue's content words (three letters
+or more, not a stop word, roughly stemmed), and at least one, are found
+there (`sfx/meaning.ts`, `cueFits`). It also drops an effect whose `what` is
+only generic ("a whoosh", "a low boom", "a soft thump": every content word
+generic). A dropped effect is listed in the render's `sfx.dropped` with the
+reason (`meaning: true`), and the `sfx` check's detail ends "N left out as
+not about its shot's words or action". The rule applies to every channel with
+sound effects (Say What?'s v5 and v6 included); History & Economics has none.
+
+The sound paragraph of the choreographer's prompt was tightened. An effect
+only for what the narration names or the shot shows. Never for an abstract
+idea (a price, a law, a feeling, a number, a mood). Specific beats generic:
+never a whoosh, pop, impact, thud or sting. When in doubt, nothing: most
+scenes have none. At most two in a scene and `maxPerMinute` a minute when
+the words have things to hear, none when they have not. The answer schema's
+effect gains `cue` (required, at most 80 characters), so the prompt version
+moved from `sfx-1` to `sfx-2` (`SFX_PROMPT_VERSION`, appended to the render's
+checkpoint version: a render resumed across the change stages its sound
+again). Other channels' prompts and schemas are unchanged (no `sfx`, no
+sound paragraph).
+
+**2. Generic flair only where it means something** (`sfx/flair.ts`, from
+the scenes as staged and their storyboard beats):
+
+- *A whoosh* only on a cut to a new place, a set the story has not shown
+  before, or into a TRANSITION beat (a move in place or time). At most one a
+  section, never out of the title card, never on a return to a place seen
+  before. It leads into the cut by 600 ms and ends at it. Between stories:
+  a story render is one story. The episode's transitions are rendered
+  elsewhere and have no effects (KI-324); TITLE-1's title flash keeps its own
+  whooshes and sting.
+- *An impact* (a soft low muffled thump, a heavy book set down on a desk)
+  only on the stressed reveal: in a scene whose beat's purpose is REVEAL or
+  TURN, on the last word of its shortest whole sentence (the script's craft
+  rule, "short sentences for reveals"), once a section.
+- *No pops.* SOUND-2's pause-filling is gone: effects are no longer moved
+  into the narrator's pauses; each plays at its own word.
+- The spacing (never two starting within 2 s, `FLAIR_SPACING_MS`), no two on
+  top of each other and the ceiling of `maxPerMinute` in any minute stay, as
+  a ceiling, not a target. When more want a place, the choreographer's
+  actions keep theirs first, then impacts, then whooshes.
+
+**3. Under the talking, quietly.** The levels, against the voice, as heard
+(after the mixer's duck under the voice; within `toleranceDb`, 2 dB):
+
+| | Figure | Band the test holds |
+|---|---|---|
+| Spot effect over the narrator's words (overlaps a word by more than 30 ms) | 20 dB under the voice (`SPOT_OVER_SPEECH_DB`, code) | 18 to 22 |
+| Spot effect in a pause | 16 dB under (`spot.dbBelowVoice`, Say What? v7) | 14 to 16 (to 18 with the tolerance) |
+| Ambience bed under speech | 26 dB under (`ambience.underSpeechDbBelowVoice`) | 24 to 28 |
+| Ambience bed between speech | 18 dB under (`ambience.betweenSpeechDbBelowVoice`) | 16 to 20 |
+| Spot effects a minute | at most 6 (`spot.maxPerMinute`), never two within 2 s | a ceiling |
+
+A spot's own figure travels with it to the mixer (`EffectCue.dbBelowVoice`,
+packages/render `ruleOf`): the mixer sets it to its figure by measurement,
+and the report says each one's `targetDb`. The check's detail gives the two
+kinds apart ("spot effects under the words X dB under the voice (aim 20)",
+"in a pause X dB (aim 16)"). A unit test (`sfx/flair.test.ts`) levels a
+planned story with a scripted meter and proves no effect is louder than its
+band. A spot forced louder fails.
+
+**As heard (KI-420, fixed).** The mixer's duck (the same sidechain
+compressor the music has, keyed by the voice: threshold 0.03, ratio 8, 20 ms
+attack, 400 ms release) used to lower the whole effects bus under the words
+after the levels were set and checked: on the tulip story it took 1 to 14 dB
+more off the spots under the words (set at 20, heard 21 to 34 dB under) and
+8 to 11 dB off the beds. Now, with guide v7 (`mixEffectsOf`,
+`MixEffects.heard`):
+
+- *Spot effects take no duck.* They go to the mix on their own bus, unducked:
+  their level is already set against the voice, so what is set is what is
+  heard (under the words 20 dB under the voice, in a pause 16).
+- *Beds keep the duck*, on the ducked effects bus as before.
+- *Every figure is measured after the duck.* The duck's gain depends on the
+  voice alone, so the mixer reads it once per render as a power factor per
+  100 ms block (`duckFactors`, `mix.ts`: a steady tone through the same
+  compressor keyed by the narration, against the tone alone) and multiplies
+  each bed's measured energies by it before measuring (`levelEffects`,
+  `heard`). A bed is set louder under speech by what the duck takes off, so
+  it is heard on its figure; its short-term windows include the short pauses
+  inside speech where the duck lets go, so under the words themselves it can
+  sit a little lower than 26. The beds stay at least 1 dB under the music,
+  both ducked; a spot effect is held to the voice only (unducked, it stands
+  over the ducked music under the words by design).
+- The band tests prove the heard levels: `sfx/flair.test.ts` levels the
+  story with a 10 dB duck under the words and checks, from the mix as heard,
+  no spot louder than 18 under the words or 14 in a pause and every bed on
+  26; `effects.int.test.ts` mixes on real ffmpeg and measures the encoded
+  file, each source in its own band.
+- SW-030's v5 and v6 numbers (spot 20 dB) and every mix without effects
+  (History & Economics, TITLE-1's title flash, the episode media) are mixed
+  exactly as before.
+
+**4. Density.** Up to about 4 to 6 spot effects a minute when the script
+has things to hear (chalk, coins, a gavel, a spade), none when it has not:
+nothing is added to fill a minute. Beds are one per run of a place, as
+before.
+
+**Say What?'s numbers (guide v7, changed in place).** SOUND-2's seed step
+(`withSfxFlair`) now gives `SAY_WHAT_SFX_FLAIR`: ambience 26 / 18, spot 16 in
+a pause (20 under the words, the code's figure), at most 6 a minute, fades
+300 to 800 ms, tolerance 2, 2.5 s clear at a section's start. It still makes
+one version, once (its note starts `sfx flair SW-030` and now names
+SOUND-3), and leaves a person's own numbers alone. A Say What? channel the
+seed makes from now on has these from v1. A channel whose v7 was already
+written with SOUND-2's numbers (25 / 16 / 15) keeps them (KI-421). The code
+changes above apply to it all the same: under the words a spot is set to
+20 dB whatever its profile says.
+
+**The Sound preview** (the Sample page, `sample/sound-preview.ts`): the
+newest sample's narration and staging (kept in its job result as `sound`,
+`sfx/preview.ts`) planned with the channel's sound rule now, the sounds made
+through production's path and cache (`ensureSounds`, the sample's id as the
+render, so its own sounds are reused), the channel library's music, the
+same mixer. It plays an m4a on the page with the cue list under it: each
+effect, its time, the words it sits on, why it fits and its level against
+the voice (aimed and measured). An ANIMATION_RENDER job of the sample
+project (input `soundPreview`), its own cap of US$0.50 (only sound effects
+are paid; estimated as every planned sound made now), one at a time with
+samples and renders; refused in plain words where there is no sample with
+its sound kept (a sample made before SOUND-3), no sound effects, no
+priced voice, or where real sounds would be kept in memory. GET and POST
+`/api/channels/:ref/sound-preview`.
+
+**Measured: the tulip story, before and after** (the cue sheet,
+`scratchpad/sound3/cue-sheet.html` in the SOUND-3 report). The 66 s story
+SOUND-2 used, the same espeak-ng narration, scenes and places; MOCK sounds
+(placeholder tones); SOUND-3's planner with scripted answers that follow the
+new paragraph.
+
+| | Before (SOUND-2) | After (SOUND-3) |
+|---|---|---|
+| Spot effects | 7: 3 whooshes, 1 punch-in thump, 3 actions with no words about them (a gavel after the chalk sentence, a door, coins after "a flower again") | 6: chalk on "a chalk mark on a slate", a gavel on "the auctioneer called the price", slates on "waving their slates", a spade on "back into the ground", a whoosh into the tavern (a new place), a thump on the turn ("…somebody did something strange.") |
+| Where | all in pauses, 15.7 dB under the voice (before the duck) | all on their words, heard 20.0 dB under the voice (no duck on them) |
+| A minute | 6.3 | 5.4 |
+| Beds under speech / between | 25.7 / 17.5 dB (before the duck) | 26.0 / 18.3 dB as heard (the duck takes 10 to 11 dB off them under speech) |
+| Left out | 9 pops, impacts over words, spacing | a door nobody mentions (cue not in the shot), "a low boom" (generic), the reveal's thump on "Silence." (2 s from the gavel), two whooshes (overlap, the ceiling) |
+| `sfx-levels`, loudness | passes, -14.19 LUFS | passes, -14.18 LUFS, -1.03 dBTP |
 
 ## Music onto the server (SOUND-2)
 
@@ -322,9 +494,9 @@ sibling of `musicTone` would need a new column of `channel_style_guides`.
 
 | Field | Say What? | Range |
 |---|---|---|
-| `ambience.underSpeechDbBelowVoice` | 30 (25 with flair, v7) | 12 to 60 |
-| `ambience.betweenSpeechDbBelowVoice` | 18 (16 with flair, v7) | 6 to 60, not above the under-speech figure |
-| `spot.dbBelowVoice` | 20 (15 with flair, v7: under 20 turns the flair on) | 10 to 60 |
+| `ambience.underSpeechDbBelowVoice` | 30 (26 from v7, SOUND-3; SOUND-2 wrote 25) | 12 to 60 |
+| `ambience.betweenSpeechDbBelowVoice` | 18 (18 from v7; SOUND-2 wrote 16) | 6 to 60, not above the under-speech figure |
+| `spot.dbBelowVoice` | 20 (16 from v7, a spot in a pause; under 20 turns the flair on; under the words the code's 20 holds) | 10 to 60 |
 | `spot.maxPerMinute` | 4 (6 with flair, v7) | 0 to 12 (0: beds only) |
 | `fadeMs.min`, `fadeMs.max` | 300, 800 | 50 to 3,000 |
 | `toleranceDb` | 2 | 0 to 6 |
@@ -342,8 +514,9 @@ until someone moves them to the new one.
 ## Where it lives
 
 - `modules/animation/src/sfx/`: the plan from the choreographer's answers
-  (`plan.ts`), the flair's moments, pauses and over-speech rule
-  (`flair.ts`), generation and where sounds are kept (`library.ts`, the
+  (`plan.ts`), the cut and reveal accents and the over-speech rule
+  (`flair.ts`), the meaning rule (`meaning.ts`), a sample's sound record
+  (`preview.ts`), generation and where sounds are kept (`library.ts`, the
   switch's `SoundScope`), the choreographer's
   sound paragraph and schema (`prompt.ts`), the checks (`checks.ts`).
 - `packages/render/src/effects.ts`: the effect level rule and its
@@ -356,6 +529,8 @@ until someone moves them to the new one.
   contract: KI-321).
 - `modules/animation/src/channel/say-what-seed.ts`: `withSfx`, the guide
   version for a channel seeded before the switch-on.
+- `modules/animation/src/sample/sound-preview.ts` and `sound-preview-run.ts`:
+  the Sample page's sound preview (SOUND-3); `apps/web/src/components/SoundPreview.tsx`.
 - `apps/api/src/env.ts`: `SFX_REUSE_ACROSS_VIDEOS` (default false), passed to
   the render's config (`sfxReuseAcrossVideos`).
 
@@ -372,4 +547,4 @@ are relative measures; a real narration's are measured the same way.
 
 ## Known issues
 
-KNOWN_ISSUES KI-320 to KI-329.
+KNOWN_ISSUES KI-320 to KI-329; SOUND-3: KI-420 to KI-425.

@@ -1,7 +1,6 @@
 import type { ChannelProfile, ChannelSfx, ChannelStyleGuideContent } from '@docengine/core';
 import { z } from 'zod';
 import { ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, SceneOutput } from '../stage/schemas.ts';
-import { ACTION_SPOTS_PER_MINUTE, flairOf } from './flair.ts';
 
 /**
  * The choreographer plans a scene's sound with its action (SW-030,
@@ -12,8 +11,12 @@ import { ACTION_SPOTS_PER_MINUTE, flairOf } from './flair.ts';
  * spot effects and takes the ambience of its set from another scene).
  */
 
-/** Added to the render's checkpoint version when the channel has sound effects (saved answers without sound are not reused). */
-export const SFX_PROMPT_VERSION = 'sfx-1';
+/**
+ * Added to the render's checkpoint version when the channel has sound effects (saved answers without sound are not
+ * reused). 'sfx-2' (SOUND-3): each effect carries its `cue` and the sound paragraph asks for meaning first, so a saved
+ * answer of 'sfx-1' (no cues) is asked for again.
+ */
+export const SFX_PROMPT_VERSION = 'sfx-2';
 
 /** The channel's sound effects setting, or null (off). */
 export const sfxOf = (profile: Pick<ChannelProfile, 'sfx'>): ChannelSfx | null => profile.sfx ?? null;
@@ -31,7 +34,9 @@ const Word = z.string().trim().min(1).max(16);
 
 export const SpotEffectOutput = z
   .object({
-    /** What it sounds like, in a few words ("coins dropped on a wooden table"). */
+    /** The words it illustrates, quoted from the shot ("a chalk mark on a slate"), or the on-screen action it goes with (SOUND-3). */
+    cue: z.string().trim().min(1).max(80),
+    /** What it sounds like, in a few words, concretely for its period and place ("chalk squeaking on a slate"). */
     what: z.string().trim().min(1).max(80),
     /** The word id where the action happens. */
     at: Word,
@@ -74,19 +79,22 @@ export function choreographySchema(guide: Pick<ChannelStyleGuideContent, 'profil
   return sfxOf(guide.profile) ? ChoreographyWithSoundOutput : ChoreographyOutput;
 }
 
-/** The system prompt's sound paragraph (empty without sound effects: the prompt is what it was). */
+/** The system prompt's sound paragraph (empty without sound effects: the prompt is what it was). Meaning first (SOUND-3). */
 export function soundSection(guide: Pick<ChannelStyleGuideContent, 'profile'>): string {
   const sfx = sfxOf(guide.profile);
   if (!sfx) return '';
-  // With flair (flair.ts) the actions keep SW-030's four a minute: code adds the whooshes, impacts and pops.
-  const actions = flairOf(sfx) ? Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute) : sfx.spot.maxPerMinute;
   const spots =
     sfx.spot.maxPerMinute > 0
-      ? `- effects: at most two in a scene, and only for an action the scene SHOWS: a door, footsteps, a typewriter, coins on a table, paper, a bell, a gavel. "what" in a few words ("coins dropped on a wooden table"); "at": the word id where the action happens (one of the shot's); "length": short (a knock, a coin: about 1.5 s), medium (a door, footsteps: about 3 s) or long (a typewriter run: about 5 s). Never on the section's first words. Most scenes have none: a story has at most ${actions} a minute.`
+      ? `- effects: only for a thing the narration names or the scene shows: chalk written with, a coin paid, rats, a quill, a door, a gavel. Never for an abstract idea (a price, a law, a feeling, a number, a mood). Specific beats generic: never a whoosh, pop, impact, thud or sting (code adds the few that belong on the cuts). When in doubt, nothing: most scenes have none.
+  - "cue": the words it illustrates, quoted from the shot ("a chalk mark on a slate"), or the on-screen action it goes with ("the clerk stamps the deed"). An effect whose cue is not in its shot is left out.
+  - "what": that thing's sound, concretely, for its period and place ("chalk squeaking on a slate", "coins clinking into a wooden box", "small claws scurrying across stone", "a quill scratching on parchment", "a hammer striking a coin die").
+  - "at": the word id where it is named or happens (one of the shot's), never the section's first words.
+  - "length": short (a knock, a coin: about 1.5 s), medium (a door, footsteps: about 3 s) or long (a typewriter run: about 5 s).
+  At most two in a scene and ${sfx.spot.maxPerMinute} a minute when the words have things to hear; none when they have not.`
       : '- effects: always empty (the channel uses ambience only).';
   return `THE SOUND
-- Give each scene a "sound": the ambience of its place and the spot effects of its actions. They sit far under the narrator's voice: a background you would only notice if it were gone.
-- ambience: the place's sound in a few words, with its period ("a busy 1630s Dutch market, murmuring crowd", "a quiet counting-house, a ticking clock", "rain on a window", "a busy harbour, gulls and creaking ropes"). Scenes in the same set use the same words. null where silence fits (an insert card, an abstract or solemn moment).
+- Give each scene a "sound": the ambience of its place and the spot effects of what it names or shows. They play quietly under the narrator's voice: a background you would only notice if it were gone.
+- ambience: the place's sound in a few words, for its period and place ("a busy 1630s Dutch market, murmuring crowd", "a quiet counting-house, a ticking clock", "rain on a window", "a busy harbour, gulls and creaking ropes"). Scenes in the same set use the same words. null where silence fits (an insert card, an abstract or solemn moment).
 ${spots}
 - Never a voice saying words, singing, music or an instrument (the narration and the score carry those), never a famous recognisable sound.
 

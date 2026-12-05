@@ -744,6 +744,41 @@ there."), with the technical lead's defaults (SFX-1).
   from now on has them from its version 1. The earlier versions are kept, so
   a project pinned to one renders without them until it is moved to v5.
   Known issues: KI-320 to KI-329.
+- **Amended** (SOUND-2, 2026-12-06): "a little more flair". Say What?'s
+  guide v7: louder beds and spots, every spot moved into the narrator's
+  pauses, a whoosh on every cut, a thump on every punch-in, a pop where a
+  prop appears (design: SOUND_EFFECTS.md, "Flair").
+- **Amended** (SOUND-3, 2026-12-06): the owner, on the flair: "they don't
+  have to take up the whole audio space yanno like it can be behind the
+  talking aslong as it's not to loud and we need to make sure they make
+  sense and fit the script and story right now the two soundeggefts I head
+  kinda just sounded like a smack on a table when it talked about chalk and
+  then I don't really know what the last sound effects was". So, for every
+  channel with sound effects:
+  - Each spot effect carries its `cue` (the words it illustrates, or the
+    on-screen action). The planner keeps it only if the cue is in its
+    shot's words or what the shot shows, and drops the rest with a note in
+    the render's summary. The choreographer is asked only for what the
+    narration names or the shot shows, nothing abstract, specific beats
+    generic, when in doubt nothing (prompt version `sfx-2`).
+  - A whoosh only on a cut to a new place, or into a move in time (a
+    TRANSITION beat). An impact only on the stressed reveal (a REVEAL or
+    TURN beat's shortest sentence). No pops, no pause-filling. Never two
+    within 2 s, at most 6 a minute, as a ceiling: none when the words have
+    nothing to hear.
+  - Under the talking, quietly: a spot over the narrator's words 20 dB under
+    the voice, one in a pause 16 dB, beds 26 dB under speech and 18 between
+    (each within 2 dB, as heard: the spot effects play without the mixer's
+    duck under the voice, the beds keep it, and every figure is measured
+    after it; KI-420, fixed).
+  - Say What?'s guide v7 is changed in place (the seed's one flair version,
+    its note marking SW-030 and SOUND-3), not a v8. The Sample page gets a
+    Sound preview: the newest sample mixed again with real sound effects
+    and the channel's music, with the cue list, on a $0.50 cap.
+  - Decided by the technical lead (SOUND-3) on the owner's words; the
+    numbers inside the bands the lead set (18–22, 14–16, 24–28) are the
+    builder's. Design: SOUND_EFFECTS.md, "Meaning and levels (SOUND-3)".
+    Known issues: KI-420 to KI-425.
 
 ## SW-031: Scenes with people, no floating words, a living narrator
 

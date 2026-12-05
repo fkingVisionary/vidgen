@@ -6,6 +6,7 @@ export {
   checkVideo,
   cueProblems,
   DURATION_TOLERANCE_SEC,
+  duckFactors,
   LOUDNESS_TOLERANCE_LU,
   mixAudio,
   muxVideo,

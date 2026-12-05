@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VOICE_PAUSE_DB, belowMusic, busTargets, effectPasses, effectProblems, effectRatios, levelEffects, musicWindows, peakMomentaryLufs, spotRatio, type EffectCue, type EffectLevelRule, type PlannedEffect } from './effects.ts';
+import { VOICE_PAUSE_DB, bedGains, belowMusic, busTargets, effectPasses, effectProblems, effectRatios, levelEffects, musicWindows, peakMomentaryLufs, spotRatio, type EffectCue, type EffectLevelRule, type PlannedEffect } from './effects.ts';
 import { energyToLufs, gapsFromWords, prefixSums, speechFromGaps, voiceLevelLufs, type Span } from './loudness.ts';
 import { effectPcmArgs, mixGraph, renderMixArgs, type PlannedCue } from './mix.ts';
 
@@ -148,6 +148,47 @@ describe('the effect level rule', () => {
   });
 });
 
+describe('as heard (SOUND-3): spot effects without the duck, the beds with it, every figure after it', () => {
+  // The voice's duck, a side-chain compressor keyed by the voice: 14 dB off under speech, nothing in the gap.
+  const DUCK = new Float64Array(BLOCKS).map((_, b) => (speech.some((s) => b * 100 >= s.startMs && b * 100 < s.endMs) ? db(-14) : 1));
+  const heard = { duck: DUCK };
+
+  it('a bed lands on its figures after the duck (so louder than its gap level under speech); a spot plays unducked on its own figure', async () => {
+    const { planned, report } = await levelEffects({ ...base, cues: [bed(), spot()], meter: scripted({ bed: -20, door: -20 }), heard });
+    // 30 under the voice as heard: set 14 dB louder under speech than without the duck, above its 18-under gap level.
+    expect(planned[0]).toMatchObject({ speechGainDb: -16, gapGainDb: -18 });
+    expect(planned[0]!.unducked).toBeUndefined();
+    expect(planned[1]).toMatchObject({ speechGainDb: -20, unducked: true });
+    expect(report.effects[0]).toMatchObject({ speechRatioDb: 30, gapRatioDb: 18, ok: true });
+    expect(report.effects[1]).toMatchObject({ peakRatioDb: 20, ok: true });
+    expect(report).toMatchObject({ ok: true, heard: true });
+    // Without `heard` the same two are measured before the duck, and both are ducked in the mix.
+    const before = await levelEffects({ ...base, cues: [bed(), spot()], meter: scripted({ bed: -20, door: -20 }) });
+    expect(before.planned.map((p) => [p.speechGainDb, p.unducked])).toEqual([
+      [-30, undefined],
+      [-20, undefined],
+    ]);
+    expect(before.report.heard).toBeUndefined();
+    expect(bedGains({ speechRatioDb: 14, gapRatioDb: 0 }, RULE)).toEqual({ speechGainDb: -18, gapGainDb: -18 });
+    expect(bedGains({ speechRatioDb: 14, gapRatioDb: 0 }, RULE, true)).toEqual({ speechGainDb: -16, gapGainDb: -18 });
+  });
+
+  it('a spot louder than its band as heard fails; under the music only the beds are held (the music ducked with them)', async () => {
+    // A spot stuck 16 under the voice: the duck under speech does not take it down (it is not on the duck), so it fails.
+    const stuck = await levelEffects({ ...base, cues: [spot()], meter: scripted({ door: -36 }, { ignoreGain: 'door' }), heard });
+    expect(stuck.report.effects[0]).toMatchObject({ peakRatioDb: 16, ok: false });
+    // Music 26 under the voice before the duck: before it, the spot was lowered under the music. As heard the spot
+    // keeps its 20 (it is set against the voice), and the bed stays under the ducked music.
+    const music = { energies: new Float64Array(BLOCKS).fill(db(VOICE_LUFS - 26 + 0.691)), cues: [{ startMs: 0, endMs: DURATION, fadeInMs: 1000, fadeOutMs: 1000 }] };
+    const { planned, report } = await levelEffects({ ...base, cues: [bed(), spot()], music, meter: scripted({ bed: -20, door: -20 }), heard });
+    expect(planned[1]).toMatchObject({ speechGainDb: -20, unducked: true });
+    expect(report.effects[1]).toMatchObject({ peakRatioDb: 20, ok: true });
+    expect(report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    expect(report.effects[0]!.speechRatioDb!).toBeGreaterThanOrEqual(30);
+    expect(report.ok).toBe(true);
+  });
+});
+
 describe('effects in the mix graph', () => {
   const fx = (o: Partial<PlannedEffect> = {}): PlannedEffect => ({ ...bed(), speechGainDb: -30, gapGainDb: -18, gaps: [{ startMs: 7950, endMs: 12_000 }], ...o });
   const knock = fx({ ...spot(), speechGainDb: -20, gapGainDb: -20, gaps: [] });
@@ -183,6 +224,29 @@ describe('effects in the mix graph', () => {
     const args = renderMixArgs({ narration: 'n.wav', cues: [music], offsetsSec: [0], effects: [fx(), knock], durationSec: 20, gainDb: 1, truePeak: -1, out: 'o.m4a' });
     // A bed loops; a spot effect plays once.
     expect(args.slice(4, 16)).toEqual(['-i', 'n.wav', '-stream_loop', '-1', '-i', 'track.mp3', '-stream_loop', '-1', '-i', 'bed.wav', '-i', 'door.wav']);
+  });
+
+  it('as heard: the beds on the ducked bus, the spot effects mixed in without the duck', () => {
+    const dry = { ...knock, unducked: true as const };
+    const graph = mixGraph(20, [music], [0], [fx(), dry, { ...dry, id: 'bell', file: 'bell.wav' }]).split(';');
+    expect(graph[0]).toMatch(/asplit=3\[v\]\[sc\]\[sx\]$/);
+    expect(graph[1]).toMatch(/^\[1:a\].*\[c0\]$/);
+    expect(graph[2]).toMatch(/^\[2:a\].*\[e0\]$/);
+    expect(graph[3]).toMatch(/^\[3:a\].*\[e1\]$/);
+    expect(graph[4]).toMatch(/^\[4:a\].*\[e2\]$/);
+    expect(graph.slice(5)).toEqual([
+      '[e1][e2]amix=inputs=2:normalize=0:duration=longest[y]',
+      '[c0][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md]',
+      '[e0][sx]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[xd]',
+      '[v][md][xd][y]amix=inputs=4:normalize=0:duration=first[mix]',
+    ]);
+    // Only spot effects, no music: nothing is ducked, the voice is not split.
+    const only = mixGraph(20, [], [], [dry]).split(';');
+    expect(only[0]).toMatch(/asetpts=N\/SR\/TB\[v\]$/);
+    expect(only.slice(2)).toEqual(['[v][e0]amix=inputs=2:normalize=0:duration=first[mix]']);
+    expect(only.join(';')).not.toContain('sidechaincompress');
+    // A graph with no unducked effect is exactly the one before.
+    expect(mixGraph(20, [music], [0], [fx(), knock])).toBe(mixGraph(20, [music], [0], [fx(), { ...knock }]));
   });
 
   it('meters an effect alone from the block its start falls in', () => {

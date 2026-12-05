@@ -1,4 +1,4 @@
-import { SampleService } from '@docengine/animation';
+import { SampleService, SoundPreviewService } from '@docengine/animation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
@@ -37,6 +37,19 @@ import { TitlePreviewService } from '../title-preview.ts';
  *                                      409 PREVIEW_RUNNING / SAMPLE_RUNNING / RENDER_RUNNING / OVER_CAP / CONFLICT
  *
  * It runs on the job runner as an EPISODE_FRAME_RENDER job of the sample project (only where the episode stages run).
+ *
+ * The sound preview (SOUND-3, modules/animation/src/sample/sound-preview.ts): the newest sample's narration and staging
+ * mixed again with real sound effects (production's path and cache) and the channel library's music, on its own cap of
+ * US$0.50, with the cue list (each effect, its time, its words, its level against the voice).
+ *
+ *   GET  /api/channels/:ref/sound-preview → 200 SoundPreviewView: the cap, the sample it would remix, the cue list it
+ *                                      would play, the estimate (every planned sound made now), why a tap would be
+ *                                      refused now, and the latest preview (its audio at /api/media/:assetId when DONE)
+ *   POST /api/channels/:ref/sound-preview  { maxCostUsd? } → 202 SoundPreviewView
+ *                                      400 CAP_ABOVE_LIMIT
+ *                                      409 NO_SAMPLE / PREVIEW_RUNNING / SAMPLE_RUNNING / RENDER_RUNNING / OVER_CAP / CONFLICT
+ *
+ * It runs on the job runner as an ANIMATION_RENDER job of the sample project (input `soundPreview`).
  */
 
 const ChannelParams = z.object({ ref: z.string().min(1).max(200) });
@@ -57,6 +70,18 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
   const previews = new TitlePreviewService({ db: c.db, projects: c.projects, providers: c.providers, realStage: c.realStages.includes('EPISODE_FRAME_RENDER'), maxAttempts: c.env.JOB_MAX_ATTEMPTS });
 
   app.get('/api/channels/:ref/sample', async (req) => samples.view(ChannelParams.parse(req.params).ref));
+
+  const sound = new SoundPreviewService({ db: c.db, projects: c.projects, providers: c.providers, realStage: c.realStages.includes('ANIMATION_RENDER'), maxAttempts: c.env.JOB_MAX_ATTEMPTS });
+
+  app.get('/api/channels/:ref/sound-preview', async (req) => sound.view(ChannelParams.parse(req.params).ref));
+
+  app.post('/api/channels/:ref/sound-preview', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const actor = actorOf(req);
+    const view = await sound.start(ref, req.body ?? {}, actor);
+    req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, estimateUsd: view.preview?.estimateUsd, actor }, 'sound preview started');
+    return reply.code(202).send(view);
+  });
 
   app.get('/api/channels/:ref/title-preview', async (req) => previews.view(ChannelParams.parse(req.params).ref, PreviewQuery.parse(req.query ?? {}).title));
 

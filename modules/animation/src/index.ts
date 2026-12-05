@@ -116,3 +116,6 @@ export { SAMPLE_DEFAULT_CAP_USD, SAMPLE_FIXTURES, SampleJobInput, isSampleInput,
 export { SAMPLE_BLOCKING_JOBS, SampleService, StartSampleBody, busyReason, overCap, ownerFailure, sampleCap, type SampleEstimate, type SampleResult, type SampleRunView, type SampleRefusal, type SampleServiceDeps, type SampleStatus, type SampleView } from './sample/service.ts';
 export { narrateSample, narrationEstimate, sampleTakes, sampleVoice, voiceUsd, type SampleLine, type SampleNarration, type SampleVoice } from './sample/narration.ts';
 export { SAMPLE_LEAD_MS, SAMPLE_TAIL_MS, linesOf, nominalLines, sampleRenderInputs } from './sample/inputs.ts';
+// The Sample page's sound preview (SOUND-3): the newest sample mixed again with real sound effects, its cue list under the player.
+export { SOUND_PREVIEW_CAP_USD, SoundPreviewJobInput, SoundPreviewService, StartSoundPreviewBody, isSoundPreviewInput, previewEstimateUsd, previewPlan, type SoundPreviewCue, type SoundPreviewRefusal, type SoundPreviewResult, type SoundPreviewRunView, type SoundPreviewServiceDeps, type SoundPreviewStatus, type SoundPreviewView } from './sample/sound-preview.ts';
+export { SoundStaging, soundStaging } from './sfx/preview.ts';

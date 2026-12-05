@@ -29,7 +29,7 @@ describe('the channel gate', () => {
     expect(sfxOf(sayWhat.profile)).toEqual(SAY_WHAT_SFX);
     expect(sfxOf(history.profile)).toBeNull();
     expect(sfxOf(sayWhatWithout.profile)).toBeNull();
-    expect(SFX_PROMPT_VERSION).toBe('sfx-1');
+    expect(SFX_PROMPT_VERSION).toBe('sfx-2');
   });
 
   it("off, the choreographer's system prompt is byte for byte what it was; on, it gains only the SOUND paragraph", () => {
@@ -45,9 +45,9 @@ describe('the channel gate', () => {
     // Placed after the channel's rules, before the closing instruction.
     expect(on.indexOf('THE SOUND')).toBeGreaterThan(on.indexOf("THE CHANNEL'S RULES"));
     expect(on.endsWith('Return one scene per shot given (shotKey as given), and the newCast items the scenes use.')).toBe(true);
-    expect(section).toContain('at most 4 a minute');
-    expect(section).toContain('Never on the section\'s first words');
-    expect(section.length).toBeLessThan(1800);
+    expect(section).toContain('4 a minute when the words have things to hear; none when they have not');
+    expect(section).toContain("never the section's first words");
+    expect(section.length).toBeLessThan(2600);
     // A channel with ambience only is told so.
     const bedsOnly = ChannelStyleGuideContent.parse({ ...sayWhat, profile: { ...sayWhat.profile, sfx: { ...SFX, spot: { dbBelowVoice: 20, maxPerMinute: 0 } } } });
     expect(soundSection(bedsOnly)).toContain('always empty (the channel uses ambience only)');
@@ -58,14 +58,16 @@ describe('the channel gate', () => {
     expect(choreographySchema(sayWhatWithout)).toBe(ChoreographyOutput);
     expect(choreographySchema(sayWhat)).toBe(ChoreographyWithSoundOutput);
     const scene = { shotKey: 's1', set: null, colour: null, actors: [], props: [], pops: [], shapes: [], camera: [] };
-    const sound: SceneSoundOutput = { ambience: 'a busy harbour, gulls', effects: [{ what: 'a door', at: 'w3', length: 'medium' }] };
+    const sound: SceneSoundOutput = { ambience: 'a busy harbour, gulls', effects: [{ cue: 'the door slams', what: 'a door', at: 'w3', length: 'medium' }] };
     const answer = (s: object) => ({ scenes: [s], newCast: { characters: [], poses: [], props: [], sets: [] } });
     expect(ChoreographyOutput.safeParse(answer(scene)).success).toBe(true);
     expect(ChoreographyOutput.safeParse(answer({ ...scene, sound })).success).toBe(false);
     expect(ChoreographyWithSoundOutput.parse(answer({ ...scene, sound })).scenes[0]!.sound).toEqual(sound);
     // Optional: a scene without sound still parses (no spot effects; the ambience of its set).
     expect(ChoreographyWithSoundOutput.safeParse(answer(scene)).success).toBe(true);
-    expect(ChoreographyWithSoundOutput.safeParse(answer({ ...scene, sound: { ...sound, effects: [{ what: 'x', at: 'w1', length: 'huge' }] } })).success).toBe(false);
+    expect(ChoreographyWithSoundOutput.safeParse(answer({ ...scene, sound: { ...sound, effects: [{ cue: 'x', what: 'x', at: 'w1', length: 'huge' }] } })).success).toBe(false);
+    // SOUND-3: every effect says which words or action it illustrates.
+    expect(ChoreographyWithSoundOutput.safeParse(answer({ ...scene, sound: { ...sound, effects: [{ what: 'a door', at: 'w3', length: 'medium' }] } })).success).toBe(false);
     expect(ChoreographyWithSoundOutput.safeParse(answer({ ...scene, sound: { ...sound, effects: Array(4).fill(sound.effects[0]) } })).success).toBe(false);
   });
 
@@ -100,9 +102,9 @@ describe("the shared library's key", () => {
 /** A five-scene story on the output timeline: a title, then section A (market, market, office) and section B (office). */
 const scenes: SoundScene[] = [
   { id: 'title', shotKey: null, startMs: 0, endMs: 3000, sectionKey: null, place: null },
-  { id: 's1', shotKey: 's1', startMs: 3000, endMs: 9000, sectionKey: 'A', place: 'cast/sets/market.png' },
-  { id: 's2', shotKey: 's2', startMs: 9000, endMs: 15_000, sectionKey: 'A', place: 'cast/sets/market.png' },
-  { id: 's3', shotKey: 's3', startMs: 15_000, endMs: 21_000, sectionKey: 'A', place: 'cast/sets/office.png' },
+  { id: 's1', shotKey: 's1', startMs: 3000, endMs: 9000, sectionKey: 'A', place: 'cast/sets/market.png', action: 'A merchant drops coins on a table. A door creaks open behind him.' },
+  { id: 's2', shotKey: 's2', startMs: 9000, endMs: 15_000, sectionKey: 'A', place: 'cast/sets/market.png', action: 'A clerk walks in, rings a bell and shuffles paper.' },
+  { id: 's3', shotKey: 's3', startMs: 15_000, endMs: 21_000, sectionKey: 'A', place: 'cast/sets/office.png', action: 'A clerk at a typewriter; a judge strikes a gavel; coins on the desk.' },
   { id: 's4', shotKey: 's4', startMs: 21_000, endMs: 30_000, sectionKey: 'B', place: 'cast/sets/office.png' },
 ];
 /** A word every 500 ms from 3.2 s ("w0" at 3200, "w1" at 3700, ...). */
@@ -113,8 +115,8 @@ const OFFICE = 'a quiet counting-house, a ticking clock';
 
 describe('the plan', () => {
   const answers = new Map<string, SceneSoundOutput>([
-    ['s1', { ambience: MARKET, effects: [{ what: 'coins on a table', at: wordAt(4000), length: 'short' }, { what: 'a door creaks open', at: wordAt(7000), length: 'medium' }] }],
-    ['s3', { ambience: OFFICE, effects: [{ what: 'a typewriter', at: wordAt(16_000), length: 'long' }] }],
+    ['s1', { ambience: MARKET, effects: [{ cue: 'drops coins', what: 'coins on a table', at: wordAt(4000), length: 'short' }, { cue: 'a door creaks open', what: 'a door creaks open', at: wordAt(7000), length: 'medium' }] }],
+    ['s3', { ambience: OFFICE, effects: [{ cue: 'a clerk at a typewriter', what: 'a typewriter', at: wordAt(16_000), length: 'long' }] }],
     ['s4', { ambience: `${OFFICE}.`, effects: [] }],
   ]);
   const plan = planSounds({ scenes, words, answers, sfx: SFX, durationMs: 30_000 });
@@ -150,8 +152,8 @@ describe('the plan', () => {
 
   it('keeps at most maxPerMinute spot effects in any minute, none on top of another, the later dropped', () => {
     const many = new Map<string, SceneSoundOutput>([
-      ['s2', { ambience: null, effects: [{ what: 'footsteps', at: wordAt(9500), length: 'medium' }, { what: 'a bell', at: wordAt(10_000), length: 'short' }, { what: 'paper', at: wordAt(13_000), length: 'short' }] }],
-      ['s3', { ambience: null, effects: [{ what: 'a gavel', at: wordAt(15_500), length: 'short' }, { what: 'coins', at: wordAt(18_000), length: 'short' }] }],
+      ['s2', { ambience: null, effects: [{ cue: 'walks in', what: 'footsteps', at: wordAt(9500), length: 'medium' }, { cue: 'rings a bell', what: 'a bell', at: wordAt(10_000), length: 'short' }, { cue: 'shuffles paper', what: 'paper', at: wordAt(13_000), length: 'short' }] }],
+      ['s3', { ambience: null, effects: [{ cue: 'strikes a gavel', what: 'a gavel', at: wordAt(15_500), length: 'short' }, { cue: 'coins on the desk', what: 'coins', at: wordAt(18_000), length: 'short' }] }],
     ]);
     const p = planSounds({ scenes, words, answers: many, sfx: { ...SFX, spot: { dbBelowVoice: 20, maxPerMinute: 3 } }, durationMs: 30_000 });
     expect(p.sounds.map((s) => s.description)).toEqual(['footsteps', 'paper', 'a gavel']);
@@ -166,7 +168,7 @@ describe('the plan', () => {
 
   it('drops what it cannot place: an unknown word, a word of another scene, a bed too short once clear', () => {
     const odd = new Map<string, SceneSoundOutput>([
-      ['s1', { ambience: 'wind', effects: [{ what: 'a knock', at: 'w999', length: 'short' }, { what: 'a door', at: wordAt(20_000), length: 'short' }] }],
+      ['s1', { ambience: 'wind', effects: [{ cue: 'a knock', what: 'a knock', at: 'w999', length: 'short' }, { cue: 'a door', what: 'a door', at: wordAt(20_000), length: 'short' }] }],
     ]);
     const short = [{ ...scenes[1]!, endMs: 5700 + MIN_BED_MS - 1 }];
     const p = planSounds({ scenes: short, words, answers: odd, sfx: SFX, durationMs: 30_000 });
@@ -183,7 +185,7 @@ describe('the effects the mixer takes, and the checks', () => {
   const plan = planSounds({
     scenes,
     words,
-    answers: new Map<string, SceneSoundOutput>([['s1', { ambience: MARKET, effects: [{ what: 'a door', at: wordAt(7000), length: 'medium' }] }]]),
+    answers: new Map<string, SceneSoundOutput>([['s1', { ambience: MARKET, effects: [{ cue: 'a door creaks open', what: 'a door', at: wordAt(7000), length: 'medium' }] }]]),
     sfx: SFX,
     durationMs: 30_000,
   });
@@ -274,7 +276,7 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
     scenes,
     words,
     answers: new Map<string, SceneSoundOutput>([
-      ['s1', { ambience: MARKET, effects: [{ what: 'a door', at: wordAt(7000), length: 'medium' }] }],
+      ['s1', { ambience: MARKET, effects: [{ cue: 'a door creaks open', what: 'a door', at: wordAt(7000), length: 'medium' }] }],
       ['s3', { ambience: OFFICE, effects: [] }],
       ['s4', { ambience: OFFICE, effects: [] }],
     ]),

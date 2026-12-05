@@ -166,6 +166,8 @@ export function overCap(e: Pick<SampleEstimate, 'usd'>, capUsd: number, ceilingU
 /** A queued or running job of SAMPLE_BLOCKING_JOBS, as the 409 says it (code SAMPLE_RUNNING or RENDER_RUNNING). */
 export function busyReason(job: { type: JobType; input: unknown; project: { title: string } }): { code: 'SAMPLE_RUNNING' | 'RENDER_RUNNING'; message: string } {
   if (isSampleInput(job.input)) return { code: 'SAMPLE_RUNNING', message: 'A sample is already being made. Wait for it to finish: one sample at a time.' };
+  const input = job.input as { soundPreview?: unknown } | null;
+  if (job.type === 'ANIMATION_RENDER' && input && typeof input === 'object' && 'soundPreview' in input) return { code: 'RENDER_RUNNING', message: 'A sound preview is being made right now. A sample waits until it is done: try again in a moment.' };
   if (job.type === 'ANIMATION_RENDER') return { code: 'RENDER_RUNNING', message: `"${job.project.title}" is being rendered right now. A sample waits until no video is rendering, so it never slows real work down: try again once it is done.` };
   return { code: 'RENDER_RUNNING', message: 'An episode is being put together right now. A sample waits until that is done, so it never slows real work down: try again once it is finished.' };
 }
