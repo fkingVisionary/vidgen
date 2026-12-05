@@ -20,6 +20,7 @@ import {
   type FinalChoice,
 } from '../../episode-final-plan.ts';
 import { usd } from '../../making-plan.ts';
+import { thumbnailStyleName } from '../../thumbnail-styles.ts';
 import { VideoPlayer } from '../player.tsx';
 import { AboutLocal } from '../progress.tsx';
 import { Details, Spinner } from './sheet.tsx';
@@ -159,6 +160,10 @@ function Thumbnails({ v, choice, set }: { v: EpisodeFinalView; choice: FinalChoi
             <label key={t.layout} className="flex cursor-pointer flex-col items-center gap-2">
               <input type="radio" name="thumbnail" className="sr-only" checked={on} onChange={() => set({ ...choice, thumbnail: t.layout })} aria-label={t.text || t.layout} />
               <img src={t.url} alt={t.text} className={`aspect-video w-full rounded-md bg-stone-200 object-cover ${on ? 'ring-[3px] ring-stone-900' : 'ring-1 ring-stone-300'}`} />
+              <span className="text-center text-xs leading-tight text-stone-700" data-thumbnail-style={t.layout}>
+                <span className="block font-medium">{thumbnailStyleName(t.layout)}</span>
+                {t.text && <span className="block break-words text-stone-500">“{t.text}”</span>}
+              </span>
               <Radio on={on} />
             </label>
           );

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
+import { ThumbnailPreviewService } from '../thumbnail-preview.ts';
 import { TitlePreviewService } from '../title-preview.ts';
 
 /**
@@ -65,6 +66,23 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
     const view = await previews.start(ref, req.body ?? {}, actor);
     req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, estimateUsd: view.preview?.estimateUsd, actor }, 'title intro preview started');
     return reply.code(202).send(view);
+  });
+
+  // The thumbnail preview (THUMB-1, SW-035; thumbnail-preview.ts): both new styles for the sample's story or a topic,
+  // one painting capped at $0.30 and recorded on the sample project's ledger, drawn while the request waits.
+  //   GET  /api/channels/:ref/thumbnail-preview → 200 ThumbnailPreviewView
+  //   POST /api/channels/:ref/thumbnail-preview { topic?, words?, bigWords?, costume?, maxCostUsd? } → 200 ThumbnailPreviewView
+  //   (400: words of the wrong count, a cap above $0.30; 409 in plain words: refused, see the service)
+  const thumbnails = new ThumbnailPreviewService({ db: c.db, projects: c.projects, providers: c.providers });
+
+  app.get('/api/channels/:ref/thumbnail-preview', async (req) => thumbnails.view(ChannelParams.parse(req.params).ref));
+
+  app.post('/api/channels/:ref/thumbnail-preview', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const actor = actorOf(req);
+    const view = await thumbnails.start(ref, req.body ?? {}, actor);
+    req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, spentUsd: view.preview?.spentUsd, actor }, 'thumbnail preview drawn');
+    return reply.code(200).send(view);
   });
 
   app.post('/api/channels/:ref/sample', async (req, reply) => {

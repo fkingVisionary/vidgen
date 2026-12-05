@@ -567,3 +567,8 @@ export { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, cutFailedHold, loadFinish, manife
 export { EPISODE_PACKAGING_ESTIMATE_USD, type QaAction, type QaExtra } from './episodes/steps/qa.ts';
 export { type AwaitAction, type AwaitExtra } from './episodes/steps/awaiting.ts';
 export { PILOT_PRIVACY_NOTE, STALE_CUT, gate2Approval, isPilot, type FinalDecision } from './episodes/service.ts';
+// THUMB-1 (SW-035): the two thumbnail styles drawn over a painted scene, for the Sample page's thumbnail preview.
+export { readBrandSvg } from './thumbnails/brand-art.ts';
+export { BIG_HEAD_SHARE, composeBannerScene, composeBigReaction, type PresenterDrawing, type SceneThumbnail, type SceneThumbnailInput } from './thumbnails/compose.ts';
+export { COSTUME_NAMES, COSTUME_TOPICS, POSE_FOR_EXPRESSION, REACTION_EXPRESSIONS } from './thumbnails/figure.ts';
+export { SCENE_PAINT_CAP_USD, SCENE_PAINT_TASK, SCENE_PROMPT_VERSION, paintScene, scenePriceUsd, scenePrompt, type PaintedScene } from './thumbnails/scene.ts';

@@ -36,6 +36,7 @@ import { channelFramingBlock } from './framing.ts';
 import { composeBannerScene, composeBigReaction, type SceneThumbnail } from './thumbnails/compose.ts';
 import { COSTUME_TOPICS, POSE_FOR_EXPRESSION, POSE_PROPS, REACTION_EXPRESSIONS } from './thumbnails/figure.ts';
 import { STICKER_HALO, haloed, meanLuma, opaqueBox, rasterisedVector } from './thumbnails/halo.ts';
+import { readBrandSvg } from './thumbnails/brand-art.ts';
 import { SCENE_PAINT_CAP_USD, paintScene, type PaintedScene } from './thumbnails/scene.ts';
 
 export { STICKER_HALO, meanLuma } from './thumbnails/halo.ts';
@@ -1254,18 +1255,8 @@ export class Packager {
    * A brand vector file from the channel's registry, exactly as registered (its bytes match the registered checksum),
    * as SVG text. An approved file only, unless `awaitingOk` (a topic costume: the owner sees every thumbnail at Gate 2).
    */
-  private async brandSvg(channelId: string, role: string, what: string, awaitingOk = false): Promise<{ svg: string } | { reason: string }> {
-    const file = (await channelBrandAssets(this.deps.db, channelId)).get(role);
-    if (!file) return { reason: `The brand registry has no ${what} (${role})` };
-    if (file.awaitingApproval && !awaitingOk) return { reason: `The ${what} awaits the owner's approval` };
-    if (file.mimeType !== 'image/svg+xml') return { reason: `The ${what} is not a vector file (${file.mimeType})` };
-    try {
-      const bytes = await this.deps.providers.storage.get(file.storageKey);
-      if (!file.checksumSha256 || sha256Hex(bytes) !== file.checksumSha256) return { reason: `The ${what}'s stored file does not match its registered checksum, so it is not drawn` };
-      return { svg: Buffer.from(bytes).toString('utf8') };
-    } catch (err) {
-      return { reason: `The ${what} could not be read (${errText(err)})` };
-    }
+  private brandSvg(channelId: string, role: string, what: string, awaitingOk = false): Promise<{ svg: string } | { reason: string }> {
+    return readBrandSvg(this.deps.db, this.deps.providers.storage, channelId, role, what, awaitingOk);
   }
 
   /**
