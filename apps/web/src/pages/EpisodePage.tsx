@@ -99,6 +99,7 @@ function Asked({ e }: { e: EpisodePageView }) {
       <p className="font-semibold text-stone-900">You asked for</p>
       <p>
         {e.storiesTarget} stories{e.topic ? ` on "${e.topic}"` : ''}
+        {e.suggest ? `, picked from ${e.suggest} suggestions` : ''}
       </p>
       {e.asked.length > 0 && (
         <ol className="list-decimal space-y-0.5 pl-5">
