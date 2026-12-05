@@ -524,6 +524,8 @@ export interface HealthView {
   /** What each check found, or why it failed (short; never a secret); null when not checked. */
   storageDetail: string | null;
   voiceDetail: string | null;
+  /** Anthology episodes are switched on (EPISODES_ENABLED): the New video sheet offers them. */
+  episodes?: boolean;
 }
 
 /**

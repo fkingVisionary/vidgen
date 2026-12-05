@@ -14,6 +14,7 @@ import { animationRoutes } from './routes/animation.ts';
 import { channelRoutes } from './routes/channels.ts';
 import { benchRoutes } from './routes/bench.ts';
 import { brandRoutes } from './routes/brand.ts';
+import { episodeRoutes } from './routes/episodes.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { judgeRoutes } from './routes/judge.ts';
@@ -104,6 +105,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await activityRoutes(app, c);
   registerBoardCache(app, c);
   await studioRoutes(app, c);
+  await episodeRoutes(app, c);
   await jobRoutes(app, c);
 
   const webDir = c.env.WEB_DIST_DIR ?? defaultWebDir();

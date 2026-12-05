@@ -1,5 +1,5 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
-import type { EpisodeView } from './contracts/episode.ts';
+import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodePickView, EpisodeView } from './contracts/episode.ts';
 import { statusIndex } from './pipeline.ts';
 import { PROGRESS_GATE_OF_STATUS, STATUS_STEP, STEP_SEED_SEC, type ProductionProgress, type ProductionsBoardView, type ProductionStep, type WaitingCode } from './production-progress.ts';
 
@@ -706,3 +706,54 @@ export type ProductionWithJourney = ProductionProgress & { journey: Journey; fra
 
 /** GET /api/productions: the board, each item with its journey and its newest frame. */
 export type ProductionsJourneyBoardView = Omit<ProductionsBoardView, 'items'> & { items: ProductionWithJourney[] };
+
+/** An episode's spend against its cap, in the shape the film cards' spend reads (capSource 'episode'). */
+export type EpisodeCost = ProductionProgress['cost'];
+
+/**
+ * One episode as GET /api/episodes lists it (Making's and Home's cards): its title (the theme, else the owner's topic,
+ * else "A new episode"), its journey, its newest frame, its spend against its cap, and its open hold's sentence.
+ */
+export interface EpisodeSummaryView {
+  id: string;
+  channel: { id: string; slug: string; name: string };
+  status: EpisodeStatus;
+  title: string;
+  theme: string | null;
+  topic: string | null;
+  storiesTarget: number;
+  pilot: boolean;
+  /** Not closed (closed: denied, published, rejected, cancelled). */
+  open: boolean;
+  hold: { sentence: string; at: string | null } | null;
+  journey: Journey;
+  /** The newest picture of the episode (its frame or a story), as /api/media/<id>, or null. */
+  frameUrl: string | null;
+  cost: EpisodeCost;
+  /** The episode's page: /episodes/<id>. */
+  href: string;
+  /** Since its status last changed. */
+  since: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Made by mock providers (a job of its frame ran on a mock). */
+  mock: boolean;
+}
+
+/**
+ * GET /api/episodes/:id: the episode (EpisodeView), and what the New video sheet's second step and the episode's page
+ * show: the owner's request (topic, brief, named stories with their sentences), the stories to pick (pinned first, in
+ * the owner's order, then by rank), the open hold with its choices, the journey, the spend and the newest frame.
+ */
+export interface EpisodePageView extends EpisodeView {
+  topic: string | null;
+  brief: string | null;
+  named: EpisodeNamedStoryView[];
+  picks: EpisodePickView[];
+  openHold: EpisodeOpenHoldView | null;
+  journey: Journey;
+  cost: EpisodeCost;
+  frameUrl: string | null;
+  since: string;
+  mock: boolean;
+}
