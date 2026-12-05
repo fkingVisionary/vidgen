@@ -43,6 +43,9 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  * narrator, SAY_WHAT_NARRATOR_MOTION). The owner's opening of 2026-12-06 (SW-033: a title flash, then a
  * 20-second spoiler-free intro, SAY_WHAT_OPENING) is in the profile's anthology format; a channel seeded before it
  * gets it only from a seed step that gives it once as a new guide version (withSayWhatOpening).
+ * The owner's story eras of 2026-12-06 (SW-036: modern, historic or a mix, SAY_WHAT_ERA, and figures dressed for their
+ * story's own time and place) are in the profile too; a channel seeded before them gets them once as a new guide
+ * version from the seed's last step (withEraMix, @docengine/animation).
  */
 
 /** The thumbnail styles (SW-035): banner-scene (the owner's drafts, the default), big-reaction, subject-dominant. */

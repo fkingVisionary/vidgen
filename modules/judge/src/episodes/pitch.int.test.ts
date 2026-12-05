@@ -1,4 +1,4 @@
-import { createChannel, seedSayWhat, setChannelProfile } from '@docengine/animation';
+import { createChannel, seedSayWhat, setChannelEra, setChannelProfile } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide, withSayWhatOpening } from '@docengine/channel';
 import { ChannelProfile, EpisodeSettings, openingStyleOf } from '@docengine/core';
 import type { PitchCandidate } from '@docengine/core';
@@ -8,7 +8,7 @@ import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type Obj
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { criterionKeysIn } from '../testing.ts';
-import { EPISODE_PITCH_TASK, EpisodePitchResult, PitchRaceError, THEME_REPEAT_HOLD, WEAK_PITCH_HOLD, createEpisodePitchStage } from './pitch.ts';
+import { EPISODE_PITCH_ERA_PROMPT_VERSION, EPISODE_PITCH_PROMPT_VERSION, EPISODE_PITCH_TASK, EpisodePitchResult, PitchRaceError, THEME_REPEAT_HOLD, WEAK_PITCH_HOLD, createEpisodePitchStage } from './pitch.ts';
 import { EPISODE_EVENTS, EpisodeService } from './service.ts';
 import { CountingSearch, FakePitchAI, SAY_WHAT_CRITERIA, experimentsPitch, pitchStory, themedPitch } from './testing.ts';
 
@@ -163,6 +163,51 @@ describe('EPISODE_PITCH', () => {
     // Each frame project is pinned to the guide its episode was pitched on, and the running episode keeps its own format.
     expect([await guideOf(first.frameProjectId), await guideOf(second.frameProjectId)]).toEqual([1, 2]);
     expect((await settingsOf(first.id)).format.parts.slice(0, 2)).toEqual([teaserParts.COLD_OPEN, teaserParts.INTRO]);
+  });
+
+  it('SW-036: an episode pitched before the era policy keeps its prompt and saved progress; one pitched after runs on the era-neutral prompt', async () => {
+    const s = setup();
+    // The channel as it was before SW-036: no era policy, period costume.
+    const { era: _era, ...commissioning } = SAY_WHAT_PROFILE.editorial!.commissioning!;
+    const before = ChannelProfile.parse({ ...SAY_WHAT_PROFILE, editorial: { ...SAY_WHAT_PROFILE.editorial, commissioning }, visual: { ...SAY_WHAT_PROFILE.visual, periodCostume: true } });
+    const ch = await createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(before) }, 'test');
+    const settingsOf = async (id: string) => EpisodeSettings.parse((await db.episode.findUniqueOrThrow({ where: { id } })).settings);
+    const checkpointOf = async (jobId: string) => ((await db.job.findUniqueOrThrow({ where: { id: jobId } })).checkpoint as { promptVersion?: string } | null)?.promptVersion;
+    const first = await s.episodes.pitch('say-what', 'owner');
+    expect((await settingsOf(first.id)).commissioning?.era).toBeUndefined();
+    s.ai.queue(experimentsPitch());
+    const a = await runPitch(s, first);
+    expect(a.job.status).toBe('SUCCEEDED');
+    await db.episode.update({ where: { id: first.id }, data: { status: 'PRODUCING' } });
+
+    // The owner's setting lands as a new guide version; the first episode keeps the commissioning it was pitched with.
+    const set = await setChannelEra(db, ch.channelId, { mix: 'mixed', recentYears: 50, maxBandShare: 0.6 }, 'test');
+    expect(set.version).toBe(2);
+    const second = await s.episodes.pitch('say-what', 'owner');
+    expect((await settingsOf(second.id)).commissioning?.era).toEqual({ mix: 'mixed', recentYears: 50, maxBandShare: 0.6 });
+    expect((await settingsOf(first.id)).commissioning?.era).toBeUndefined();
+    s.ai.queue(
+      themedPitch('Software updates that broke everything', [
+        story('The Orbiter Lost to Inches', 'Mars Climate Orbiter loss, 1999', '1990s', 'United States', 'ABSURD', 9),
+        story('The Bridge That Danced', 'Millennium Bridge wobble, 2000', '2000s', 'United Kingdom, London', 'ABSURD', 8.8),
+        story('Forty-Five Minutes', 'Knight Capital trading loss, 2012', '2010s', 'United States, New York', 'TRAGEDY', 8.7),
+        story('The Leap Second', 'Leap second outage, 2012', '2010s', 'Worldwide', 'MYSTERY', 8.5),
+        story('The Rocket That Flipped', 'Ariane 5 Flight 501, 1996', '1990s', 'French Guiana', 'TRAGEDY', 8.4),
+        story('The Phone Network Crash', 'AT&T long-distance network collapse, 1990', '1990s', 'United States', 'TRIUMPH', 8.2),
+        story('The Clock That Stopped', 'Year 2000 problem, 2000', '2000s', 'Worldwide', 'WONDER', 8),
+      ]),
+    );
+    const b = await runPitch(s, second);
+    expect(b.job.status).toBe('SUCCEEDED');
+    // The first runs on the prompt and the checkpoint version it always had, so nothing of it restarts.
+    expect(await checkpointOf(a.job.id)).toBe(EPISODE_PITCH_PROMPT_VERSION);
+    expect(await checkpointOf(b.job.id)).toBe(EPISODE_PITCH_ERA_PROMPT_VERSION);
+    const [old, mixed] = s.ai.requests.map((r) => r.system);
+    expect(old).not.toContain('Modern, historic or both');
+    expect(old).toContain('("Dyatlov Pass incident, 1959")');
+    expect(mixed).toContain('Modern, historic or both, as the theme decides');
+    expect(mixed).toContain('"Software updates that broke everything" (modern)');
+    expect(mixed).toContain('named, dated and sourced');
   });
 
   it("KI-387: on production's seeded channel, an episode pitched before the deploy keeps the teaser; the deploy's seed gives the opening as a new version, and the next pitch opens on the title flash", async () => {
