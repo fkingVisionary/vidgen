@@ -78,7 +78,29 @@ export { CHOREOGRAPHY_PROMPT_VERSION, castBrief, choreographyPrompt, choreograph
 export { NARRATION_FILE, TITLE_CARD_MS, TRANSITION_MS, assembleSpec, renderLookOf, tileShots, type AssembledSpec, type SpecScene } from './stage/spec.ts';
 export { castIndex, loadRenderInputs, sections, type RenderInputs } from './stage/inputs.ts';
 export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type RenderEstimate } from './stage/estimate.ts';
-export { DEFAULT_ANIMATION_RENDER_CONFIG, createAnimationRenderStage, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
+export { DEFAULT_ANIMATION_RENDER_CONFIG, NARRATOR_DIR, createAnimationRenderStage, mascotDownloads, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
+// The narrator (a profile with visual.narrator): his windows, step-asides, reactions and mouth, and the corner kept clear.
+export {
+  NARRATOR_ISSUE,
+  clearNarratorZone,
+  clearOfCornerX,
+  cornerOf,
+  mouthOffFrames,
+  narrate,
+  narratorIssueScenes,
+  narratorMouth,
+  narratorOf,
+  planNarrator,
+  presenterCheck,
+  presenterReport,
+  type ClearedCorner,
+  type NarrateInput,
+  type Narrated,
+  type NarratorPlan,
+  type NarratorPlanInput,
+  type NarratorScene,
+  type PlannedWindow,
+} from './stage/narrator.ts';
 export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';
 // The look bench: one channel's look on a fixed fixture, on its own bench channel, under one cap per run.
 export { BENCH_CHANNEL, LOOK_BENCH_PROFILES, LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, lookBenchCapRefusal, lookBenchJudgeEstimate, runLookBench, type BenchAnchor, type LookBenchOptions, type LookBenchProfile, type LookBenchProgress, type LookBenchResult } from './bench/look.ts';
