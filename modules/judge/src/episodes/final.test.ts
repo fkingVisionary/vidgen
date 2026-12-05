@@ -35,6 +35,7 @@ function cut(version: number, o: Partial<CutState> = {}): CutState {
     qaReportId: null,
     finalJudgementId: null,
     rejectedBy: null,
+    rejectedSource: null,
     rejectionReason: null,
     rejectionTarget: [],
     durationMs: 1_000_000,
@@ -141,7 +142,7 @@ describe('the FINAL pre-check routes each blocking finding by its target', () =>
   it('QA blocking findings send the cut back (rejected_by qa) while the send-backs last, then it is packaged and goes to Gate 2 with its faults', () => {
     const x = qaExtra({ report: { id: 'r1', blocking: [{ check: 'black', target: 'S1', segmentKey: 'S1', detail: 'black for 3 s' }], reviewDone: true }, package: null });
     expect(decideQa(snap(), x)).toMatchObject({ kind: 'act', action: { type: 'reject', by: 'qa', plan: { rejectionTarget: ['S1'] }, precheck: { fixes: [{ target: 'S1' }] } } });
-    const used = [cut(1, { status: 'REJECTED', rejectedBy: 'qa' }), cut(2)].map((c) => ({ ...c, id: `cut-${c.version}` }));
+    const used = [cut(1, { status: 'REJECTED', rejectedBy: 'qa', rejectedSource: 'qa' }), cut(2)].map((c) => ({ ...c, id: `cut-${c.version}` }));
     const later = qaExtra({ ...x, cuts: used, jobs: [{ id: 'qa-2', type: 'EPISODE_QA', status: 'SUCCEEDED', error: null, cutId: 'cut-2', createdAt: new Date() }] });
     expect(decideQa(snap(), later)).toMatchObject({ kind: 'act', action: { type: 'package' } });
     expect(decideQa(snap(), { ...later, package: { shortfall: null } })).toMatchObject({ kind: 'act', action: { type: 'gate2', faults: { fixes: [{ target: 'S1' }] } } });
@@ -245,14 +246,16 @@ describe('FINAL verdicts and send-back counting', () => {
     expect(decideQa(snap(), { ...judged(refused), frameGrantAt: new Date(2000) })).toMatchObject({ kind: 'act', action: { type: 'judge', again: true } });
   });
 
-  it("counts the Director's send-backs since the owner's last rejection; the owner's are not counted", () => {
-    const c = (version: number, status: string, rejectedBy: string | null) => ({ version, status, rejectedBy });
+  it("counts the Director's send-backs since the owner's last rejection, by the events' source; the owner's are not counted, whatever the owner is called", () => {
+    const c = (version: number, status: string, rejectedSource: 'owner' | 'qa' | 'judge' | null) => ({ version, status, rejectedSource });
     expect(sendBacksUsed([])).toBe(0);
     expect(sendBacksUsed([c(1, 'REJECTED', 'qa'), c(2, 'READY', null)])).toBe(1);
-    expect(sendBacksUsed([c(1, 'REJECTED', 'judge'), c(2, 'REJECTED', 'owner@example.com'), c(3, 'READY', null)])).toBe(0);
-    expect(sendBacksUsed([c(1, 'REJECTED', 'owner@example.com'), c(2, 'REJECTED', 'qa'), c(3, 'REJECTED', 'judge')])).toBe(2);
+    expect(sendBacksUsed([c(1, 'REJECTED', 'judge'), c(2, 'REJECTED', 'owner'), c(3, 'READY', null)])).toBe(0);
+    expect(sendBacksUsed([c(1, 'REJECTED', 'owner'), c(2, 'REJECTED', 'qa'), c(3, 'REJECTED', 'judge')])).toBe(2);
     const exhausted = judged({ verdict: 'SEND_BACK', fixes: [{ target: 'S1', instruction: 'a shot is black' }] });
-    expect(decideQa(snap(), { ...exhausted, cuts: [cut(1, { id: 'c0', status: 'REJECTED', rejectedBy: 'judge' }), cut(2, { id: 'cut-1' })] })).toMatchObject({ kind: 'act', action: { type: 'gate2', reason: expect.stringContaining('the send-backs are used up') } });
+    expect(decideQa(snap(), { ...exhausted, cuts: [cut(1, { id: 'c0', status: 'REJECTED', rejectedBy: 'judge', rejectedSource: 'judge' }), cut(2, { id: 'cut-1' })] })).toMatchObject({ kind: 'act', action: { type: 'gate2', reason: expect.stringContaining('the send-backs are used up') } });
+    // An owner whose actor name is 'judge' rejected cut 1 at Gate 2: it is the owner's, and the Judge may still send cut 2 back.
+    expect(decideQa(snap(), { ...exhausted, cuts: [cut(1, { id: 'c0', status: 'REJECTED', rejectedBy: 'judge', rejectedSource: 'owner' }), cut(2, { id: 'cut-1' })] })).toMatchObject({ kind: 'act', action: { type: 'reject', by: 'judge' } });
   });
 });
 

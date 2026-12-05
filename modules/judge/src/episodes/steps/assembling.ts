@@ -3,7 +3,7 @@ import { EpisodeCutManifest, type EpisodeCutStatus, type EpisodeSegmentRole, typ
 import type { Database, Job, Tx } from '@docengine/database';
 import { EPISODE_BUDGET_GRANTED } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec, type ResumeSnap } from '../director-ctx.ts';
-import { GATE2_REJECTED, Gate2RejectedData, MAKES_AGAIN, ROUTE_WORDS, fixesFromOwner, nextRoute, planRoutes, requestRoute, routedFix, startFix, type RoutedFix } from '../fix-routes.ts';
+import { EPISODE_FIX_ROUTED, GATE2_REJECTED, Gate2RejectedData, MAKES_AGAIN, ROUTE_WORDS, fixesFromOwner, nextRoute, planRoutes, requestRoute, routedFix, startFix, type FixSource, type RoutedFix } from '../fix-routes.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 
 /**
@@ -56,6 +56,8 @@ export interface CutState {
   qaReportId: string | null;
   finalJudgementId: string | null;
   rejectedBy: string | null;
+  /** Who sent it back, by the events (CountedCut): the owner at Gate 2, or the Director for QA or the Judge. */
+  rejectedSource: FixSource | null;
   rejectionReason: string | null;
   rejectionTarget: string[];
   durationMs: number | null;
@@ -110,6 +112,15 @@ export async function loadFinish(db: Database, snap: EpisodeSnapshot): Promise<F
   const { id: episodeId, orderVersion, frameProjectId } = snap.episode;
   const segments = await db.episodeSegment.findMany({ where: { episodeId, orderVersion }, orderBy: { position: 'asc' }, select: { segmentKey: true, role: true, position: true, status: true, assetId: true, inputHash: true, storyProjectId: true } });
   const rows = await db.episodeCut.findMany({ where: { episodeId }, orderBy: { version: 'asc' } });
+  // Who sent each rejected cut back, by the events: Gate 2's rejection is the owner's, else the fix's source.
+  const sent = await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: { in: [GATE2_REJECTED, EPISODE_FIX_ROUTED] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { type: true, data: true } });
+  const sourceOf = new Map<string, FixSource>();
+  for (const e of sent) {
+    const d = (e.data ?? {}) as { cutId?: unknown; source?: unknown };
+    if (typeof d.cutId !== 'string' || sourceOf.get(d.cutId) === 'owner') continue;
+    if (e.type === GATE2_REJECTED) sourceOf.set(d.cutId, 'owner');
+    else if (d.source === 'owner' || d.source === 'qa' || d.source === 'judge') sourceOf.set(d.cutId, d.source);
+  }
   const jobs = await db.job.findMany({ where: { projectId: frameProjectId, type: { in: ['EPISODE_ASSEMBLE', 'EPISODE_QA', 'EPISODE_FRAME_RENDER'] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, type: true, status: true, error: true, input: true, createdAt: true } });
   const cuts: CutState[] = rows.map((c) => {
     const m = EpisodeCutManifest.safeParse(c.manifest);
@@ -125,6 +136,7 @@ export async function loadFinish(db: Database, snap: EpisodeSnapshot): Promise<F
       qaReportId: c.qaReportId,
       finalJudgementId: c.finalJudgementId,
       rejectedBy: c.rejectedBy,
+      rejectedSource: c.status === 'REJECTED' ? (sourceOf.get(c.id) ?? null) : null,
       rejectionReason: c.rejectionReason,
       rejectionTarget: c.rejectionTarget,
       durationMs: c.durationMs,
@@ -248,7 +260,8 @@ export async function applyFix(ctx: DirectorCtx, snap: EpisodeSnapshot, s: Finis
     const hold: HoldSpec = { kind: 'final', code: 'cannot-send-back', key: `fix-unroutable:${cut.id}`, message: `Cut v${cut.version} was rejected, but nothing it targets (${cut.rejectionTarget.join(', ') || 'nothing'}) is in the running order: there is no fix to make`, choices: [{ action: 'CONTINUE', label: 'Go on: I have dealt with it' }] };
     return resumedFor(snap, hold.key) ? { wait: 'the owner dealt with the rejection' } : { hold };
   }
-  return startFix(ctx, { cutId: cut.id, plan, source: s.gate2 || !['qa', 'judge'].includes(cut.rejectedBy ?? '') ? 'owner' : (cut.rejectedBy as 'qa' | 'judge'), by: s.gate2?.by ?? cut.rejectedBy ?? 'owner', lockEpisode });
+  // The Director's own rejections start their fix in the same transaction: a rejected cut without one is the owner's.
+  return startFix(ctx, { cutId: cut.id, plan, source: 'owner', by: s.gate2?.by ?? cut.rejectedBy ?? 'owner', lockEpisode });
 }
 
 // ── What PRODUCING owes a sent-back cut (A5b2's PRODUCING calls these first, every look) ──

@@ -251,7 +251,7 @@ export function grantsOf(plan: Pick<FixPlan, 'routes'>, frameProjectId: string):
     if (r.projectId && (r.kind === 'STORY_VISUAL' || r.kind === 'STORY_WORDS')) add(r.projectId, less, `${r.segments.join(', ')}: ${ROUTE_WORDS[r.kind]}`);
     else if (less > 0) add(frameProjectId, less, ROUTE_WORDS[r.kind]);
   }
-  add(frameProjectId, FIX_TAIL_USD, 'QA and the FINAL verdict of the new cut');
+  add(frameProjectId, FIX_TAIL_USD, 'QA and the final review of the new cut');
   return [...out.values()].map((g) => ({ projectId: g.projectId, usd: g.usd, why: g.why.join('; ') }));
 }
 
@@ -259,19 +259,22 @@ export function grantsOf(plan: Pick<FixPlan, 'routes'>, frameProjectId: string):
 export interface CountedCut {
   version: number;
   status: string;
-  rejectedBy: string | null;
+  /**
+   * Who sent it back, by the events (never the actor's name, which an owner may share with 'qa' or 'judge'): 'owner'
+   * when Gate 2 recorded its rejection (GATE2_REJECTED), else its fix's source (EPISODE_FIX_ROUTED); null: neither.
+   */
+  rejectedSource: FixSource | null;
 }
 
 /**
- * The FINAL send-backs used (EPISODE_LOOPS.finalSendBacks): cuts the Director rejected (rejected_by 'qa' or 'judge')
- * since the owner's last rejection at Gate 2. The owner's own rejections are never counted, and each starts the count
- * again: a cut the owner sent back may be sent back once more before it reaches them.
+ * The FINAL send-backs used (EPISODE_LOOPS.finalSendBacks): cuts the Director rejected (source 'qa' or 'judge') since
+ * the owner's last rejection at Gate 2. The owner's own rejections are never counted, and each starts the count again:
+ * a cut the owner sent back may be sent back once more before it reaches them.
  */
 export function sendBacksUsed(cuts: readonly CountedCut[]): number {
-  const owner = cuts.filter((c) => c.status === 'REJECTED' && c.rejectedBy !== null && !DIRECTOR_REJECTERS.has(c.rejectedBy)).reduce((v, c) => Math.max(v, c.version), 0);
-  return cuts.filter((c) => c.version > owner && c.status === 'REJECTED' && c.rejectedBy !== null && DIRECTOR_REJECTERS.has(c.rejectedBy)).length;
+  const owner = cuts.filter((c) => c.status === 'REJECTED' && c.rejectedSource === 'owner').reduce((v, c) => Math.max(v, c.version), 0);
+  return cuts.filter((c) => c.version > owner && c.status === 'REJECTED' && (c.rejectedSource === 'qa' || c.rejectedSource === 'judge')).length;
 }
-const DIRECTOR_REJECTERS = new Set(['qa', 'judge']);
 
 /** Whether another FINAL send-back is allowed (else the cut goes to Gate 2 with its faults listed). */
 export const sendBackAllowed = (cuts: readonly CountedCut[]) => sendBacksUsed(cuts) < EPISODE_LOOPS.finalSendBacks;
@@ -414,7 +417,7 @@ export function fixBudgetHold(cut: { id: string; version: number }, plan: FixPla
     kind: 'budget',
     code: 'budget',
     key: `fix-budget:${cut.id}`,
-    message: `Cut v${cut.version} needs ${plan.routes.map((r) => ROUTE_WORDS[r.kind]).join('; ')}, which commits about ${usd(x)}: the episode has ${usd(check.committedUsd)} committed of its ${usd(check.capUsd)} cap, so nothing is started`,
+    message: `Cut v${cut.version} needs ${plan.routes.map((r) => ROUTE_WORDS[r.kind]).join('; ')}, which commits about ${usd(x)}: the episode has ${usd(check.committedUsd)} committed of its ${usd(check.capUsd)} cap, so nothing is started. Raise the episode's cap, then go on`,
     choices: [{ action: 'CONTINUE', label: 'Try the fix again: the episode can afford it now' }],
     numbers: { requestedUsd: x, committedUsd: check.committedUsd, capUsd: check.capUsd },
   };

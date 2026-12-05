@@ -13,8 +13,9 @@ import { episodeCostReport } from './costs.ts';
 import { EpisodeDirector, type AdvanceResult } from './director.ts';
 import { FINAL_TARGET_RULE, TOO_LARGE_PREFIX } from './final-artifact.ts';
 import { approvedStoryboard, assembled, fakeAnimation, fakePackager, PRODUCING_STAND_IN, qaDone, renderedEpisode, segmentRendered } from './finish-fixtures.ts';
-import { FIX_STALL_LOOKS, FIX_STALL_MS } from './steps/assembling.ts';
-import { EPISODE_FIX_ROUTED, EPISODE_PACKAGING_ESTIMATE_USD, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, NEW_CUT_FRAME_USD, routeBrief, routedFix } from './fix-routes.ts';
+import { FIX_STALL_LOOKS, FIX_STALL_MS, loadFinish } from './steps/assembling.ts';
+import { loadSnapshot } from './director-ctx.ts';
+import { EPISODE_FIX_ROUTED, EPISODE_PACKAGING_ESTIMATE_USD, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, NEW_CUT_FRAME_USD, routeBrief, routedFix, sendBacksUsed } from './fix-routes.ts';
 import { EpisodeService, STALE_CUT } from './service.ts';
 
 /**
@@ -330,6 +331,23 @@ describe('Gate 2', () => {
     expect(await eventsOf(f.frameProjectId, GATE2_REJECTED)).toHaveLength(1);
     await oneJudgementPerCut(f);
     await costsAddUp(f);
+  });
+
+  it("an owner whose name is 'judge' is the owner: their rejection is routed as theirs and spends no send-back (review nit)", async () => {
+    const s = studio();
+    const f = await renderedEpisode(db);
+    const { cut: v1 } = await throughQa(s, f);
+    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: v1.id, reason: 'The titles promise a ghost story, and it is not one (test).', target: ['PACKAGE'] }, 'judge');
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'ASSEMBLING' });
+    const fix = EpisodeFixRoutedData.parse((await eventsOf(f.frameProjectId, EPISODE_FIX_ROUTED))[0]!.data);
+    expect(fix).toMatchObject({ cutId: v1.id, source: 'owner', by: 'judge' });
+    const snap = (await loadSnapshot(db, f.episodeId))!;
+    const state = await loadFinish(db, snap);
+    expect(state.cuts.map((c) => [c.version, c.status, c.rejectedBy, c.rejectedSource])).toEqual([
+      [1, 'REJECTED', 'judge', 'owner'],
+      [2, 'ASSEMBLING', null, null],
+    ]);
+    expect(sendBacksUsed(state.cuts)).toBe(0);
   });
 
   it("a story's and a connective segment's pictures rejected together: the frame's fix is rendered once the story is made again; a failed render is asked again once, then the owner is told (review MUST-FIX 3)", async () => {

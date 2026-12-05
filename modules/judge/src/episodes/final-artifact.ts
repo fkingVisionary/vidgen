@@ -25,7 +25,7 @@ export const FINAL_ARTIFACT_KIND = 'episode_final' as const;
 
 /** What a too-large digest's judgement says (the Director's own, `precheck`): the hold and Gate 2 read it. */
 export const TOO_LARGE_PREFIX = 'The episode is too large to judge';
-export const tooLargeSummary = (chars: number) => `${TOO_LARGE_PREFIX}: its FINAL digest runs ${chars} characters, over the Judge's ${DIGEST_MAX_CHARS}. Watch it yourself at Gate 2.`;
+export const tooLargeSummary = (chars: number) => `${TOO_LARGE_PREFIX}: what the Judge reads of it for the final review runs ${chars} characters, over the Judge's ${DIGEST_MAX_CHARS}. Watch it yourself at Gate 2.`;
 
 /** How the Judge names a fix's target in this digest: the segment key, or PACKAGE (the Director routes by it). */
 export const FINAL_TARGET_RULE =

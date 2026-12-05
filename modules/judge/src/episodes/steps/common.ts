@@ -56,7 +56,7 @@ export function rewoundStoryHold(snap: Pick<EpisodeSnapshot, 'members' | 'resume
       kind: 'order',
       code: 'hold',
       key,
-      message: `Story ${m.candidateKey ? `${m.candidateKey} ` : ''}"${m.title}" was rewound by hand to ${m.status} on its own project, but it is rendered in the episode's running order: nothing starts on it until its Director reopens it, and the episode goes on with its render`,
+      message: `Story ${m.candidateKey ? `${m.candidateKey} ` : ''}"${m.title}" was rewound by hand on its own project to before its render, but it is rendered in the episode's running order: nothing starts on it until its Director reopens it, and the episode goes on with its render`,
       choices: [
         { action: 'CONTINUE', label: 'Go on with the story as it was rendered' },
         ...(snap.episode && snap.episode.status === 'APPROVED' ? [] : [{ action: 'REOPEN' as const, label: 'Reopen the story: make its render again from where it was rewound' }]),
