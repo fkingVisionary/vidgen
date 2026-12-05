@@ -169,8 +169,8 @@ export function SamplePage() {
                   'it cannot be priced'
                 ) : (
                   <>
-                    about {withLocal(dollars(total), total)} (voice {v.estimate.usd.voice === null ? 'unpriced' : dollars(v.estimate.usd.voice)}, AI direction and review {v.estimate.usd.ai === null ? 'unpriced' : dollars(v.estimate.usd.ai)}, pictures{' '}
-                    {v.estimate.usd.images === null ? 'unpriced' : dollars(v.estimate.usd.images)})
+                    about {withLocal(dollars(total), total)}: voice {v.estimate.usd.voice === null ? 'unpriced' : dollars(v.estimate.usd.voice)}, AI direction and review {v.estimate.usd.ai === null ? 'unpriced' : dollars(v.estimate.usd.ai)}, pictures{' '}
+                    {v.estimate.usd.images === null ? 'unpriced' : dollars(v.estimate.usd.images)}
                   </>
                 )}
                 . It stops before it would pass the limit.
@@ -268,7 +268,9 @@ function RunSection({ run }: { run: SampleRun }) {
   const r = run.result;
   if (!r) return <p className="text-sm text-stone-600">The sample finished, but its result cannot be read.</p>;
   const low = r.look.scenes.filter((s) => !s.ok);
-  const failed = r.checks.filter((c) => !c.ok);
+  // The music check is the Music line above (the render leaves it out of checksPassed too).
+  const failed = r.checks.filter((c) => !c.ok && c.name !== 'music');
+  const counted = r.checks.filter((c) => c.name !== 'music').length;
   return (
     <section className="space-y-3" data-sample-done>
       <VideoPlayer src={r.videoUrl} className="aspect-video w-full rounded-lg bg-black" />
@@ -297,7 +299,7 @@ function RunSection({ run }: { run: SampleRun }) {
         <Fact term="Subtitles">{r.captions ? `Burned in, ${r.captions.words} words.` : 'None: the channel’s guide has no subtitles.'}</Fact>
         <Fact term="Music">{r.music.played ? r.music.note : 'None: the channel has no music track the sample could use, so it is narration only.'}</Fact>
         <Fact term="Sound effects">None yet: they arrive with a later update, and samples get them by themselves.</Fact>
-        <Fact term="Checks">{failed.length === 0 ? `All ${r.checks.length} checks passed.` : `${failed.length} of ${r.checks.length} flagged: ${failed.map((c) => `${c.name} (${c.detail})`).join('; ')}.`}</Fact>
+        <Fact term="Checks">{failed.length === 0 ? `All ${counted} checks passed.` : `${failed.length} of ${counted} flagged: ${failed.map((c) => `${c.name} (${c.detail})`).join('; ')}.`}</Fact>
       </dl>
       <details>
         <summary className={summary}>Every check</summary>

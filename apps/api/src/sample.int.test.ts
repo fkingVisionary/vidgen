@@ -266,6 +266,7 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
     expect(head.headers['content-range']).toMatch(/^bytes 0-99\/\d+$/);
     expect(head.rawPayload.length).toBe(100);
     if (OUT) await dump('sample.mp4', (await s.call('GET', r.videoUrl)).rawPayload);
+    await dump('job-result.json', job.result);
 
     // No storyboard render row; the asset is the sample's; the channel's guide untouched.
     expect(await db.animationRender.count()).toBe(0);
