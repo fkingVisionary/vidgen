@@ -145,7 +145,7 @@ describe('the episode as a progress view (V4)', () => {
     expect(card!.progress.storiesLine).toBe('All 3 stories animated');
   });
 
-  it('a story render a restart stopped: it waits to carry on, then says the scene it resumed at (KI-23)', async () => {
+  it('a render a restart stopped: it waits to carry on, then says where it resumed (a story at its scene, the presenter at its part; KI-23)', async () => {
     const ep = await heldStage(db);
     const k1 = ep.stories[0]!;
     const script = await db.script.findFirstOrThrow({ where: { projectId: k1, status: 'APPROVED' } });
@@ -170,6 +170,21 @@ describe('the episode as a progress view (V4)', () => {
     noCodes(running);
     const [card] = await loadEpisodeSummaries(db, { open: true });
     expect(card!.progress.stories[0]!.doing).toBe('Animating: resumed at scene 7 of 12 after a restart');
+
+    // The presenter's parts: a frame render a restart stopped waits to carry on, then says the part it resumed at.
+    const fr = await frameRenderingStage(db);
+    await db.voicePronunciation.updateMany({ where: { term: { in: fr.names } }, data: { status: 'APPROVED' } });
+    const frameJob = await db.job.findFirstOrThrow({ where: { projectId: fr.frameProjectId, type: 'EPISODE_FRAME_RENDER' } });
+    await db.job.update({ where: { id: frameJob.id }, data: { status: 'QUEUED', checkpoint: { interrupted: new Date().toISOString() } } });
+    const frameWaits = await loadEpisodePage(db, fr.episodeId);
+    expect(frameWaits.progress.frame).toMatchObject({ state: 'WAIT', doing: W.wait.RESTART });
+    noCodes(frameWaits);
+    await db.job.update({ where: { id: frameJob.id }, data: { status: 'RUNNING', checkpoint: {}, startedAt: new Date() } });
+    expect((await loadEpisodePage(db, fr.episodeId)).progress.frame!.doing).toBe("Making the presenter's parts (2 of 5 done)");
+    await db.projectEvent.create({ data: { projectId: fr.frameProjectId, jobId: frameJob.id, type: EVENT.EPISODE_FRAME_RESUMED, message: 'Resumed at part 3 of 5 after a restart (test)', data: { episodeId: fr.episodeId, orderVersion: 1, part: 3, parts: 5, kept: 2 }, createdAt: new Date(Date.now() + 1_000) } });
+    const frameResumed = await loadEpisodePage(db, fr.episodeId);
+    expect(frameResumed.progress.frame).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts: resumed at part 3 of 5 after a restart" });
+    noCodes(frameResumed);
   });
 
   it('its channel paused: the page and the card lead with it; resumed at L0: they say the stories wait (KI-365, KI-366)', async () => {

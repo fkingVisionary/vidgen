@@ -147,6 +147,15 @@ describe('frameLaneOf: the presenter’s parts', () => {
     expect(made).toMatchObject({ state: 'DONE', done: 4, doing: W.frame.madeAll });
   });
 
+  it('a frame render a restart stopped: it waits to carry on, then says the part it resumed at (KI-23)', () => {
+    const f = { episodeStatus: 'PRODUCING' as const, status: 'VOICE_COMPLETE' as const, parts: [{ role: 'COLD_OPEN', status: 'RENDERED' } as const, { role: 'INTRO', status: 'RENDERED' } as const, ...parts.slice(2)] };
+    expect(frameLaneOf({ ...f, queued: ['EPISODE_FRAME_RENDER'], interrupted: true })).toMatchObject({ state: 'WAIT', doing: 'Waits to carry on after a restart' });
+    expect(frameLaneOf({ ...f, running: ['EPISODE_FRAME_RENDER'], resumed: { part: 3, parts: 4 } })).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts: resumed at part 3 of 4 after a restart" });
+    // Without a restart, as before.
+    expect(frameLaneOf({ ...f, queued: ['EPISODE_FRAME_RENDER'], interrupted: false })).toMatchObject({ doing: W.wait.QUEUED });
+    expect(frameLaneOf({ ...f, running: ['EPISODE_FRAME_RENDER'], resumed: null })).toMatchObject({ doing: "Making the presenter's parts (2 of 4 done)" });
+  });
+
   it('a failed part, an escalation and names wait for the owner or say it failed', () => {
     const f = { episodeStatus: 'PRODUCING' as const, status: 'VOICE_COMPLETE' as const };
     expect(frameLaneOf({ ...f, parts: [{ role: 'INTRO', status: 'FAILED' }] })).toMatchObject({ state: 'FAILED' });

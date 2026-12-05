@@ -29,7 +29,7 @@ import {
   type TimedCharacters,
 } from '@docengine/core';
 import type { CastSet, Prisma } from '@docengine/database';
-import { NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type FileStorageProvider } from '@docengine/providers';
 import { mixAudio, muxVideo, probeVideo, renderVideo, type EffectLevelRule, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { loadFrameById, type LoadedFrame } from '@docengine/script';
@@ -533,6 +533,7 @@ class FrameRenderRun {
           all = await prepareAll();
         }
       }
+      await this.resumeNote(episode.id, all, unchanged);
       let brandFetched = false;
       for (const prepared of all) {
         const segment = prepared.segment;
@@ -556,6 +557,10 @@ class FrameRenderRun {
         }
       }
       return this.summary(episode.id, false);
+    } catch (err) {
+      // A shutdown (a deploy): the next attempt carries on from the parts made and says where (KI-23).
+      if (ctx.signal.aborted) await this.markInterrupted();
+      throw err;
     } finally {
       await removeDir(this.dir);
     }
@@ -1343,11 +1348,52 @@ class FrameRenderRun {
     return file;
   }
 
+  /** This job's checkpoint as saved (an object; empty when none). */
+  private async savedCheckpoint(): Promise<{ segments?: Record<string, unknown>; interrupted?: string }> {
+    const row = await this.ctx.db.job.findUnique({ where: { id: this.ctx.job.id }, select: { checkpoint: true } });
+    return (row?.checkpoint && typeof row.checkpoint === 'object' && !Array.isArray(row.checkpoint) ? row.checkpoint : {}) as { segments?: Record<string, unknown>; interrupted?: string };
+  }
+
   /** jobs.checkpoint.segments[key]: what this job rendered (informative; the segment rows are what resumes). */
   private async checkpoint(key: string, value: { inputHash: string; assetId: string; durationMs: number }) {
-    const row = await this.ctx.db.job.findUnique({ where: { id: this.ctx.job.id }, select: { checkpoint: true } });
-    const saved = (row?.checkpoint && typeof row.checkpoint === 'object' && !Array.isArray(row.checkpoint) ? row.checkpoint : {}) as { segments?: Record<string, unknown> };
+    const saved = await this.savedCheckpoint();
     await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: { ...saved, segments: { ...(saved.segments ?? {}), [key]: value } } as Prisma.InputJsonValue } });
+  }
+
+  /**
+   * jobs.checkpoint.interrupted: a shutdown stopped this attempt (KI-23). The runner hands the job back; the episode's
+   * progress says it waits to carry on, and the next attempt says where it did (resumeNote). Never fails the job.
+   */
+  private async markInterrupted() {
+    try {
+      const saved = await this.savedCheckpoint();
+      await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: { ...saved, interrupted: new Date().toISOString() } as Prisma.InputJsonValue } });
+    } catch (err) {
+      this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'could not note the shutdown on the frame render job');
+    }
+  }
+
+  /**
+   * After a shutdown stopped an earlier attempt: the part it carries on at, as an EPISODE_FRAME_RESUMED event the
+   * episode's progress reads ("resumed at part 3 of 4 after a restart"). Said once (the note is cleared), and only when
+   * parts were made and some are left; the parts made are those unchanged, which the loop skips as before.
+   */
+  private async resumeNote(episodeId: string, all: readonly Prepared[], unchanged: (p: Prepared) => Promise<boolean>) {
+    const saved = await this.savedCheckpoint();
+    if (!saved.interrupted) return;
+    const { interrupted: _interrupted, ...rest } = saved;
+    await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: rest as Prisma.InputJsonValue } });
+    let kept = 0;
+    let part: number | null = null;
+    for (const [i, p] of all.entries()) {
+      if (await unchanged(p)) kept++;
+      else part ??= i + 1;
+    }
+    if (part === null || kept === 0) return;
+    const message = `Resumed at part ${part} of ${all.length} after a restart (${kept} already made)`;
+    const data = { episodeId, orderVersion: this.input.orderVersion, part, parts: all.length, kept };
+    await this.ctx.db.projectEvent.create({ data: { projectId: this.ctx.project.id, jobId: this.ctx.job.id, type: EVENT.EPISODE_FRAME_RESUMED, message, data } });
+    await this.ctx.progress(message, data);
   }
 }
 

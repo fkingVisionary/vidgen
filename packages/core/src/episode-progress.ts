@@ -97,6 +97,8 @@ export const EPISODE_PROGRESS_WORDS = {
     recording: "Recording the presenter's lines",
     recordingCheck: "The presenter's recording is being checked",
     making: "Making the presenter's parts ({done} of {total} done)",
+    /** The frame render carried on after a restart (KI-23). */
+    resumed: "Making the presenter's parts: resumed at part {part} of {parts} after a restart",
     madeAll: "All the presenter's parts are made",
     partsWait: "The presenter's parts are made once every story is animated",
     failed: "A part of the presenter's failed",
@@ -368,6 +370,9 @@ export interface FrameFacts {
   parts: readonly FramePartFacts[];
   escalation?: { kind: EscalationKind | 'other' } | null;
   names?: number;
+  /** Where its running frame render resumed after a restart, and whether its queued one waits after one (KI-23). */
+  resumed?: { part: number; parts: number } | null;
+  interrupted?: boolean;
 }
 
 export interface FrameLane {
@@ -429,8 +434,8 @@ export function frameLaneOf(f: FrameFacts): FrameLane {
   if (failed && !running.size && !queued.size) return lane(at, 'FAILED', w.failed);
   if (step === 'PARTS') {
     if (parts.includes('FAILED') && !running.has('EPISODE_FRAME_RENDER')) return lane(at, 'FAILED', w.failed);
-    if (running.has('EPISODE_FRAME_RENDER')) return lane(at, 'WORKING', fill(w.making, { done: made, total: parts.length }));
-    if (queued.has('EPISODE_FRAME_RENDER')) return lane(at, 'WAIT', EPISODE_PROGRESS_WORDS.wait.QUEUED);
+    if (running.has('EPISODE_FRAME_RENDER')) return lane(at, 'WORKING', f.resumed ? fill(w.resumed, f.resumed) : fill(w.making, { done: made, total: parts.length }));
+    if (queued.has('EPISODE_FRAME_RENDER')) return lane(at, 'WAIT', f.interrupted ? EPISODE_PROGRESS_WORDS.wait.RESTART : EPISODE_PROGRESS_WORDS.wait.QUEUED);
     return lane(at, 'WAIT', w.partsWait);
   }
   if (step === 'SCRIPT') return running.has('SCRIPT') ? lane(at, 'WORKING', w.writing) : lane(at, 'WAIT', queued.size ? EPISODE_PROGRESS_WORDS.wait.QUEUED : EPISODE_PROGRESS_WORDS.wait.TURN);
