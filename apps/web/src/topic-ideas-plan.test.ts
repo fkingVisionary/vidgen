@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SHEET_WORDS, chosenIdea, freshCostWords, ideasRow, pitchRequest, emptyDraft } from './episode-plan.ts';
+import { SHEET_WORDS, chosenIdea, freshCostWords, ideaOption, ideasRow, pitchRequest, emptyDraft } from './episode-plan.ts';
 
 /** The New video sheet's topic ideas (TOPICS-1): the dropdown's choice, what the row shows, and the cost words. */
 
@@ -14,6 +14,18 @@ describe('the dropdown', () => {
     expect(chosenIdea(IDEAS, '')).toBe('');
     expect(chosenIdea([], 'Hoaxes that fooled the world')).toBe('');
     expect(SHEET_WORDS.pickTopic).toBe('Pick a topic…');
+  });
+
+  it('shows each idea with its era span beside it for a channel with an era policy (ERA-1), the topic alone otherwise', () => {
+    const eras = { [IDEAS[0]!]: '2010s', [IDEAS[1]!]: '301 AD and 2008', [IDEAS[2]!]: ' ' };
+    expect(ideaOption(IDEAS[0]!, eras)).toBe('Fixes that made things worse · 2010s');
+    expect(ideaOption(IDEAS[1]!, eras)).toBe('Hoaxes that fooled the world · 301 AD and 2008');
+    // No era for it (blank, missing) or no era policy at all: the topic as before, word for word.
+    expect(ideaOption(IDEAS[2]!, eras)).toBe(IDEAS[2]);
+    expect(ideaOption('Lost cities', eras)).toBe('Lost cities');
+    expect(ideaOption(IDEAS[0]!, undefined)).toBe(IDEAS[0]);
+    // The value picked is the topic alone: the field and the request never carry the era.
+    expect(chosenIdea(IDEAS, IDEAS[1]!)).toBe(IDEAS[1]);
   });
 
   it('a picked idea is sent as the topic, as the owner typed it would be (nothing else changes)', () => {

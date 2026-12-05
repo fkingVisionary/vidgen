@@ -1,13 +1,14 @@
 import type { EpisodeReadinessView, EpisodeTopicIdeasView } from '@docengine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { topicIdeasApi } from '../../api.ts';
-import { SHEET_WORDS, chosenIdea, freshCostWords, ideasRow } from '../../episode-plan.ts';
+import { SHEET_WORDS, chosenIdea, freshCostWords, ideaOption, ideasRow } from '../../episode-plan.ts';
 
 /**
  * The topic ideas under "What's it about?" (TOPICS-1): a dropdown of the channel's unused topic ideas ("Pick a topic…");
  * choosing one fills the topic field, which stays editable, and nothing starts until Find stories. Beside it, "Fresh
  * ideas" (a new set made now, its cost said when the price table gives it). While the first set is made it says so;
- * when none could be made it says so, and the rest of the sheet works as before.
+ * when none could be made it says so, and the rest of the sheet works as before. A channel with an era policy (ERA-1)
+ * shows each idea's era span beside it ("· 2010s"), so the spread of modern and historic ideas is plain at a glance.
  */
 export function TopicIdeas({ slug, ideas, topic, onPick }: { slug: string; ideas: EpisodeTopicIdeasView; topic: string; onPick: (topic: string) => void }) {
   const qc = useQueryClient();
@@ -15,7 +16,7 @@ export function TopicIdeas({ slug, ideas, topic, onPick }: { slug: string; ideas
     mutationFn: () => topicIdeasApi.fresh(slug),
     onSuccess: (made) => {
       // The new set at once; readiness is read again for the rest (when it was made, its cost).
-      qc.setQueryData<EpisodeReadinessView>(['readiness', slug], (r) => (r ? { ...r, topicIdeas: { ...r.topicIdeas, topics: made.topics, mock: made.mock, making: false, failed: false } } : r));
+      qc.setQueryData<EpisodeReadinessView>(['readiness', slug], (r) => (r ? { ...r, topicIdeas: { ...r.topicIdeas, topics: made.topics, mock: made.mock, making: false, failed: false, ...(made.eras ? { eras: made.eras } : {}) } } : r));
       void qc.invalidateQueries({ queryKey: ['readiness', slug] });
     },
   });
@@ -51,7 +52,7 @@ export function TopicIdeas({ slug, ideas, topic, onPick }: { slug: string; ideas
                 </option>
                 {ideas.topics.map((t) => (
                   <option key={t} value={t} className="text-stone-900">
-                    {t}
+                    {ideaOption(t, ideas.eras)}
                   </option>
                 ))}
               </select>

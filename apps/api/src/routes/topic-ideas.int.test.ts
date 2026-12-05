@@ -1,7 +1,7 @@
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import type { EpisodeReadinessView, TopicIdeasFreshView } from '@docengine/core';
-import { MOCK_TOPIC_IDEAS, TOPIC_IDEAS_TASK } from '@docengine/judge';
+import { MOCK_ERA_TOPIC_IDEAS, MOCK_TOPIC_IDEAS, TOPIC_IDEAS_ERA_PROMPT_VERSION, TOPIC_IDEAS_ERA_TASK, TOPIC_IDEAS_PROMPT_VERSION, TOPIC_IDEAS_TASK } from '@docengine/judge';
 import { ALL_MOCK, ProviderError, createProviders, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type TextGenerationResult } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -16,7 +16,9 @@ import { parseEnv } from '../env.ts';
  * starts a set in the background (the MOCK AI answers with its registered placeholders, labelled MOCK), the refill
  * rule (fewer than five unused topics starts one set, never two at once), "Fresh ideas" (POST), and a bad answer
  * asked again once, then refused in plain words. A scripted AI stands in where an answer must be held or bad; nothing
- * is paid.
+ * is paid. The channel here is Say What? without its era policy (a channel asked, checked and stored as before);
+ * the last block is Say What? as it is now, with its era policy (ERA-1, SW-036): each topic with its era, the spread
+ * checked, a lopsided set asked again once and then evened.
  */
 
 const db = useTestDatabase();
@@ -120,7 +122,10 @@ async function start(o: { env?: Record<string, string>; ai?: AIProvider } = {}) 
   return { c, app, readiness, fresh, settled };
 }
 
-const sayWhat = (slug = 'say-what') => createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+/** Say What? without its era policy: how any channel without one is asked, checked and stored, as before ERA-1. */
+const { era: _era, ...commissioningBefore } = SAY_WHAT_PROFILE.editorial!.commissioning!;
+const NO_ERA = { ...SAY_WHAT_PROFILE, editorial: { ...SAY_WHAT_PROFILE.editorial!, commissioning: commissioningBefore } };
+const sayWhat = (slug = 'say-what', profile: typeof SAY_WHAT_PROFILE = NO_ERA) => createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(profile) }, 'test');
 const topicCalls = () => db.providerCall.findMany({ where: { operation: 'generateObject' }, orderBy: { startedAt: 'asc' } });
 
 describe('topic ideas on readiness', () => {
@@ -137,7 +142,11 @@ describe('topic ideas on readiness', () => {
     expect(Date.parse(after.generatedAt!)).not.toBeNaN();
     const calls = await topicCalls();
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ kind: 'AI', provider: 'mock', isMock: true, status: 'SUCCEEDED', costBasis: 'MOCK', projectId: null, jobId: null, request: expect.objectContaining({ task: TOPIC_IDEAS_TASK, channel: 'say-what', count: 15 }) });
+    expect(calls[0]).toMatchObject({ kind: 'AI', provider: 'mock', isMock: true, status: 'SUCCEEDED', costBasis: 'MOCK', projectId: null, jobId: null, request: expect.objectContaining({ task: TOPIC_IDEAS_TASK, channel: 'say-what', count: 15, promptVersion: TOPIC_IDEAS_PROMPT_VERSION }) });
+    expect(calls[0]!.request).not.toHaveProperty('era');
+    // Stored as before: the topics, strings only.
+    expect((await db.channelTopicIdeas.findUniqueOrThrow({ where: { channelId: ch.channelId } })).topics).toEqual(MOCK_TOPIC_IDEAS.topics);
+    expect(after).not.toHaveProperty('eras');
     expect(await db.channelTopicIdeas.findUniqueOrThrow({ where: { channelId: ch.channelId } })).toMatchObject({ mock: true, model: 'mock-model', makingSince: null, failedAt: null, requestedBy: 'dashboard' });
     // Read again: the stored set, nothing made.
     expect((await s.readiness()).topics).toEqual(after.topics);
@@ -266,5 +275,78 @@ describe('POST /api/channels/:ref/topic-ideas ("Fresh ideas")', () => {
     const res = await off.fresh();
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: 'NOT_FOUND', message: 'Episodes are switched off' });
+  });
+});
+
+describe('a channel with an era policy (ERA-1, SW-036: Say What? as it is now)', () => {
+  const sayWhatNow = (slug = 'say-what') => sayWhat(slug, SAY_WHAT_PROFILE);
+  const OLD = ['1650s', '1902', '17th century', '1518', '1850s', '1720s', '1890s', '1666', '1347', '1912', '1783', '1610s'];
+  const NEW = ['2019', '2008', '2010s', '1990s', '2021', '2015', '1980s', '2023'];
+  const withEras = (topics: readonly string[], eras: readonly string[]) => ({ topics: topics.map((topic, i) => ({ topic, era: eras[i % eras.length]! })) });
+  const erasOf = (x: { topics: { topic: string; era: string }[] }) => Object.fromEntries(x.topics.map((t) => [t.topic, t.era]));
+
+  it('with the MOCK AI: fifteen MOCK topics, each with its era, under its own task and prompt version; stored with their eras', async () => {
+    const s = await start();
+    const ch = await sayWhatNow();
+    expect(await s.readiness()).toEqual({ topics: [], generatedAt: null, making: true, failed: false, mock: false, costUsd: null });
+    const after = await s.settled();
+    expect(after).toMatchObject({ topics: MOCK_TOPIC_IDEAS.topics, eras: erasOf(MOCK_ERA_TOPIC_IDEAS), making: false, failed: false, mock: true, costUsd: 0 });
+    expect(after.eras![MOCK_TOPIC_IDEAS.topics[2]!]).toBe('301 AD and 2008');
+    const calls = await topicCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.request).toMatchObject({ task: TOPIC_IDEAS_ERA_TASK, channel: 'say-what', count: 15, promptVersion: TOPIC_IDEAS_ERA_PROMPT_VERSION, era: { mix: 'mixed', recentYears: 50, maxBandShare: 0.6 }, asked: null });
+    expect(calls[0]!.response).toMatchObject({ topics: 15, spread: { recent: 8, earlier: 6, mixed: 1, ok: true } });
+    expect((await db.channelTopicIdeas.findUniqueOrThrow({ where: { channelId: ch.channelId } })).topics).toEqual(MOCK_ERA_TOPIC_IDEAS.topics);
+    // Fresh ideas: the eras with the topics.
+    const fresh = await s.fresh();
+    expect(fresh.json<TopicIdeasFreshView>()).toEqual({ topics: MOCK_TOPIC_IDEAS.topics, eras: erasOf(MOCK_ERA_TOPIC_IDEAS), mock: true, costUsd: 0 });
+  });
+
+  it('a set that leans old is asked again once, the writer told why; the balanced second set is kept', async () => {
+    const lopsided = withEras(TOPICS, [...OLD, ...NEW.slice(0, 3)]);
+    const balanced = withEras(TOPICS, ['1902', '2019', '1650s', '2008', '301 AD and 2008', '2010s', '1518', '1990s', '17th century', '2021', '1850s', '2015', '1720s', '2023', '1980s']);
+    const ai = new ScriptedTopicAI().queue(lopsided, balanced);
+    const s = await start({ ai });
+    await sayWhatNow();
+    const res = await s.fresh();
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json<TopicIdeasFreshView>()).toEqual({ topics: TOPICS, eras: erasOf(balanced), mock: false, costUsd: 0.036 });
+    expect(ai.requests).toHaveLength(2);
+    expect(ai.requests.map((r) => r.task)).toEqual([TOPIC_IDEAS_ERA_TASK, TOPIC_IDEAS_ERA_TASK]);
+    expect(ai.requests[0]!.system).toContain('modern and historic stories alike');
+    expect(ai.requests[0]!.prompt).toContain('at most 9 of the 15 in either');
+    expect(ai.requests[0]!.prompt).not.toContain('ASKED AGAIN');
+    expect(ai.requests[1]!.prompt).toContain('YOUR LAST SET WAS ASKED AGAIN: 12 of the 15 (80%) sit before');
+    expect(ai.requests[1]!.prompt).toContain('give more from the last 50 years, very recent, well-documented stories included');
+    const calls = await topicCalls();
+    expect(calls.map((c) => [c.status, (c.request as { asked: string | null }).asked])).toEqual([
+      ['SUCCEEDED', null],
+      ['SUCCEEDED', 'again: the era spread'],
+    ]);
+  });
+
+  it('lopsided twice: the second set is cut to a spread the policy accepts (the last ideas of the full band left out)', async () => {
+    const eras = [...OLD.slice(0, 10), ...NEW.slice(0, 5)];
+    const ai = new ScriptedTopicAI().queue(withEras(TOPICS, [...OLD, ...NEW.slice(0, 3)]), withEras(TOPICS, eras));
+    const s = await start({ ai });
+    await sayWhatNow();
+    const made = (await s.fresh()).json<TopicIdeasFreshView>();
+    // 10 old of 15 (at most 9): two old ones are left out from the end of the old ones (13 kept: 8 old, at most round(7.8) = 8).
+    expect(made.topics).toEqual([...TOPICS.slice(0, 8), ...TOPICS.slice(10)]);
+    expect(made.topics).toHaveLength(13);
+    expect(Object.values(made.eras!)).toEqual([...OLD.slice(0, 8), ...NEW.slice(0, 5)]);
+    expect(await s.readiness()).toMatchObject({ topics: made.topics, eras: made.eras, failed: false });
+  });
+
+  it('lopsided twice with too few left once evened: refused in plain words (503), nothing stored', async () => {
+    const allOld = withEras(TOPICS, [...OLD, OLD[0]!, OLD[1]!, '2019']);
+    const ai = new ScriptedTopicAI().queue(allOld, allOld);
+    const s = await start({ ai });
+    await sayWhatNow();
+    const res = await s.fresh();
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ error: 'TOPIC_IDEAS_UNAVAILABLE', message: "Couldn't get topic ideas just now" });
+    expect(ai.requests).toHaveLength(2);
+    expect(await s.readiness()).toMatchObject({ topics: [], making: false, failed: true });
   });
 });

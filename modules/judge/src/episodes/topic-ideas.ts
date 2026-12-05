@@ -172,6 +172,14 @@ export const TOPIC_IDEAS_SYSTEM = [
   'Every topic must be one that many real, well-documented stories can fill, from different places and times. Never a topic that needs invented or exaggerated stories.',
 ].join('\n');
 
+/** The system for a channel with an era policy: the same, but each topic carries its era beside it (never in it). */
+export const TOPIC_IDEAS_ERA_SYSTEM = [
+  TOPIC_IDEAS_SYSTEM.split('\n')[0]!,
+  'You suggest topics only. Never name a story, a person, a place or a date in a topic: the studio researches the stories once the owner picks a topic. Beside each topic you give only its era: the year, decade or century its stories come from.',
+  TOPIC_IDEAS_SYSTEM.split('\n')[2]!,
+  'The channel tells modern and historic stories alike: a topic may be all modern, all historic, or both.',
+].join('\n');
+
 /** The never rules every channel's topics keep (its own hard failures and guide rules are added to them). */
 export const TOPIC_NEVER = [
   'listicle hype ("crazy", "insane", "you won\'t believe", "shocking")',
@@ -402,7 +410,7 @@ async function makeEraTopicIdeas(
             task: TOPIC_IDEAS_ERA_TASK,
             schema: EraTopicIdeasOutput,
             schemaName: 'EraTopicIdeas',
-            system: TOPIC_IDEAS_SYSTEM,
+            system: TOPIC_IDEAS_ERA_SYSTEM,
             messages: [{ role: 'user', content }],
             effort: 'low',
             maxTokens: MAX_TOKENS,
