@@ -1,6 +1,7 @@
-import { RenderStageParams, stageIssues, type AnimationRenderReport, type StageMotion } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type StageMotion } from '@docengine/core';
 import { longestStillMs } from '@docengine/render';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
+import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import type { SpecScene } from './spec.ts';
 import { groundProps, settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
@@ -28,6 +29,12 @@ import { groundProps, settleProps, type Ambient, type SetSurfaces } from './surf
  * Each step must leave a valid scene; one that would not is skipped for that
  * scene and noted (a camera key rounded 0.0001 past the set once failed a
  * whole video).
+ *
+ * With `narrator` (the channel's narrator on screen), each stage scene is also
+ * staged with his corner clear (clearNarratorZone), in `corners`: the final
+ * scenes keep their own staging, and the narrator's planner takes the cleared
+ * one for the scenes he is on screen in (a scene he steps aside for plays as
+ * the choreographer staged it). Without it nothing here changes.
  */
 export interface BuiltScenes {
   final: SpecScene[];
@@ -39,6 +46,8 @@ export interface BuiltScenes {
   notes: string[];
   /** What the prop precheck caught and did about it, per scene (empty: every object sits on something, at a plausible size). */
   caught: { id: string; shotKey: string | null; notes: string[] }[];
+  /** With `narrator`: each stage scene staged with his corner clear, or why it cannot be (absent without one). */
+  corners?: Map<string, ClearedCorner>;
 }
 
 export function buildScenes(a: {
@@ -57,6 +66,8 @@ export function buildScenes(a: {
   maxPropHeight?: number;
   /** A sprite's width against its height by its path (absent or null: the standing figure's nominal shape). */
   spriteAspect?: SpriteAspect;
+  /** The channel's narrator on screen: his height (the profile's) and the frame's width over its height (default 16:9). */
+  narrator?: { height: number; aspect?: number };
 }): BuiltScenes {
   const { has, maxHold, motion } = a;
   const stills: BuiltScenes['stills'] = [];
@@ -64,6 +75,8 @@ export function buildScenes(a: {
   const fallbacks: BuiltScenes['fallbacks'] = [];
   const caught: BuiltScenes['caught'] = [];
   const dressed = withSets(a.planned, has, a.anchorPath);
+  const corner = a.narrator ? narratorZone(a.narrator.height, a.narrator.aspect).reserved : null;
+  const corners = corner ? new Map<string, ClearedCorner>() : undefined;
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
@@ -96,9 +109,23 @@ export function buildScenes(a: {
     const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === grounded.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
+    if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
     return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
   });
-  return { final, stills, reports, fallbacks, notes: dressed.notes, caught };
+  return { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) };
+}
+
+/**
+ * A built stage scene with the narrator's corner clear. Clearing can ease a camera punch-in away; when that leaves the
+ * scene still for longer than `maxHold`, motion is added again and the corner cleared once more (kept only if clear).
+ */
+function clearedFor(params: RenderStageParams, sceneMs: number, corner: ReturnType<typeof narratorZone>['reserved'], o: { maxHold: number; motion: StageMotion; where: Parameters<typeof clearNarratorZone>[3]['surfaces']; aspect?: SpriteAspect }): ClearedCorner {
+  const opts = { fps: RENDER_LIMITS.fps, surfaces: o.where ?? null, ...(o.aspect ? { aspect: o.aspect } : {}) };
+  const c = clearNarratorZone(params, sceneMs, corner, opts);
+  if (!c.cleared || !c.changed || longestStillMs(c.params, sceneMs, o.motion) <= o.maxHold) return c;
+  const moved = ensureMotion(c.params, sceneMs, o.maxHold, o.motion);
+  const again = clearNarratorZone(moved.params, sceneMs, corner, opts);
+  return again.cleared ? { ...again, changed: true, notes: [...c.notes, ...again.notes, 'motion added again after the camera was eased'] } : c;
 }

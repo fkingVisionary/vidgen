@@ -1,8 +1,11 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-04 (late, UTC), at `e361283` for code: since `3c5adba`, LOOK3 (the cartoon look
-polished), PRES-1 (the narrator's contracts) and the YouTube client alias are merged. Production runs
-`e361283` once its current deploy finishes.
+Last updated: 2026-12-05 (UTC), at `b966229` for code. Production runs `b966229`: since `c6956ca` it gained
+PRES-3, PRES-5 and PRES-6 (the narrator on screen for Say What?, as guide v4), OPS-1 (the render probe), PITCH-1
+(the owner says how many stories to suggest, and asks for more), V3 (the New video button, the episode's page and
+its holds in owner words), and the before-Start warning when a channel's stories would wait at every step.
+Episodes are switched on (`EPISODES_ENABLED`, with `QA_MODEL` a model of its own). A5b2 and A5b3 (the Director from
+the running order to the finished cut and Gate 2) are built and reviewed, and merge next.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -18,37 +21,75 @@ Related docs:
 ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
 still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-04, late UTC)
+## Where things stand (2026-12-05 UTC)
 
 **Production.**
 - Railway: one app service and PostgreSQL, behind Basic auth. It runs
-  `e361283` once the current deploy finishes.
-- Episodes are off (`EPISODES_ENABLED` false). No anthology code runs
-  there.
-- Say What? is seeded (Stage 3) and at autonomy L0, so nothing spends on its
-  own. On the first deploy that carries LOOK2, the seed gives it the cartoon
-  look as guide v2, with its two anchors. Guide v1 is kept.
+  `b966229`. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
+  A$X" beside each US-dollar amount.
+- Episodes are on (`EPISODES_ENABLED` true since 2026-12-05 03:58 UTC, with
+  `QA_MODEL` set to a model none of the creators use; `EPISODES_AUTOPITCH`
+  stays off, SW-028). The New video button is on Home, Making and the
+  channel page. Nothing spends until the owner taps Start. An episode started
+  now is researched and scripted, then waits at the running order ("its step
+  is not built yet") until A5b2 and A5b3 ship; nothing is narrated or drawn
+  before then.
+- The autopilot is on (`AUTOPILOT_ENABLED`, seen in the boot log), but it
+  moves only channels above L0. Say What? is at L0 until the owner sets L1 on
+  its page; New video says so before Start (the stories of an episode started
+  at L0 would wait for the owner at every step).
+- The production render probe (OPS-1, 2026-12-05 02:49 UTC): 32 CPUs and
+  30.5 GB. A 5-minute story renders in about 5 minutes; the 3-story pilot's
+  renders take about 21 minutes in all (16 to 29).
+- Say What? is seeded (Stage 3). It has the cartoon look and the narrator on
+  screen as guide v4; the earlier versions are kept.
 - The fold is done (SW-026). History & Economics is archived and folded into
   Say What?: it was Say What?'s placeholder name at the very beginning
-  (SW-015). The Tulip Mania film is archived. Nothing was deleted, and both
-  can be brought back. The old channel's five pitched ideas are kept on its
-  page.
+  (SW-015). The Tulip Mania film is archived and is no longer the test
+  subject: the owner's first real video is the pilot episode. Nothing was
+  deleted, and both can be brought back.
 - The owner approved higher ceilings: `STUDIO_MAX_VIDEO_COST_USD` is 16 and
   `ANIMATION_MAX_COST_USD` is 5. `VOICE_MAX_CHARACTERS` is unchanged at
   12000.
 
-**Health at `e361283`.** Run by hand; there is no CI and no lint.
+**What the owner asked for on 2026-12-04 and 2026-12-05.**
+- One start-to-finish path for a video (SW-028): picking the stories and
+  tapping Start is the Gate 1 go-ahead; nothing starts on its own before the
+  pilot is out; the pilot goes out private, and from episode 2 Approve means
+  public ("for now").
+- To make an episode of about 5 stories and 30 minutes, or 3 to 5 to start
+  the channel, chosen when starting; and to REQUEST topics and exact stories,
+  not hope for similar ones. Done in the engine (A5b1 step 3, live): the
+  pitch takes `stories` (3 to the format's maximum, 6 on Say What?), a
+  `topic` (the episode's theme), `named` stories (each checked as real and
+  documented and pinned first in the owner's order, or the owner is asked:
+  keep looking, drop or swap) and a length inside the window for that count.
+  The screen to do it from the phone is V3 (building).
+
+**Building now (2026-12-05).**
+- V3, New video: the sheet (count, length, topic, named stories, brief, the
+  cap with A$, the YouTube connection line, "Find stories"), the episode's
+  page (pick the stories, Start = Gate 1, then the six-step rail and a lane
+  per story), the episode on Making and Home, Needs-you cards for "ready to
+  pick" and for holds, and the episode routes behind `EPISODES_ENABLED`.
+- A5b2: the Director from ORDERING through NARRATING and PRODUCING (running
+  order and its Judge, runtime checks, narration release, segments,
+  catalogue, frame script and frame render) to ASSEMBLING.
+- A5b3, in parallel: ASSEMBLING, QA, packaging, FINAL, AWAITING_APPROVAL and
+  Gate 2's "Not this one" routing; its end-to-end test is enabled once A5b2
+  merges.
+
+**Health at `d6a081d`.** Run by hand; there is no CI and no lint.
 - The serial typecheck is clean.
-- 3638 unit tests pass, in 189 files (5 skipped).
-- LOOK3's and PRES-1's integration files pass, run one at a time. One test
-  fake (the episode media's scripted set check) lacked LOOK3's new figure
-  checks; it was fixed at the merge (`5014db9`).
+- 3854 unit tests pass, in 205 files (5 skipped).
+- A5b1's integration files and their neighbours (21 files) pass, run one at
+  a time. One scheduler test checked a second tick before the first tick's
+  idea batch was written; the test was fixed (`c6956ca`).
+- PRES-3's integration files are being run one at a time.
 - The dashboard builds.
-- The last full integration run was at the A6 merge (`4c8c910`): 811
-  passed, 6 failed and 1 skipped, in 97 files. All six failures were test
-  fakes that predated LOOK2's place check, and one merge slip. They were
-  fixed (`a2a950e`) and re-run file by file since. No clean full
-  integration run is recorded.
+- The last full integration run was at the A6 merge (`4c8c910`). No clean
+  full integration run is recorded since; files are run one at a time at
+  each merge.
 
 **Owner actions outstanding.** The owner will do these later:
 - The YouTube client is on Railway as `YT_CLIENT_ID` and `YT_CLIENT_SECRET`
@@ -325,7 +366,7 @@ anthology episode has run on production.
 | Brand board (dashboard S1) | A read-only Brand section on each channel page, from the brand registry: logos, mascot, faces, poses, views, talking mouths, palette, fonts, tagline. `GET /api/channels/:ref/brand`; the media route serves brand vectors and fonts only for registry rows, with a locked-down SVG policy | `apps/api/src/routes/brand.int.test.ts`, `modules/channel/src/brand-view.test.ts`, `apps/web/src/brand-plan.test.ts` |
 | Channel lifecycle (dashboard S2) | Pause, archive (optionally folded into another channel) and bring back a channel; archive and bring back a film. Enforced on the server on every route that starts or spends, with one sentence per refusal (`packages/pipeline/src/holds.ts`); the queue skips a held channel's jobs; pausing or archiving sets L0. Every change recorded (`channel_status_changes`). Internal channels (the look bench's) are hidden from the owner's lists | `apps/api/src/channel-lifecycle.int.test.ts`; `apps/web/src/lifecycle-plan.test.ts` |
 | Progress model (dashboard S3) | `deriveProgress` (`packages/core/src/production-progress.ts`): 16 steps in 5 phases, a percentage of machine time, exactly one "waiting on" answer, health, time left from measured durations, cost against the cap. `GET /api/productions`, `GET /api/projects/:id/progress`, `GET /api/progress/durations` | `production-progress.test.ts` (golden file), `modules/judge/src/progress/*.test.ts`, `apps/api/src/routes/productions.int.test.ts` |
-| Anthology episodes (Stage 4) | A1 to A4, A4b, A5a, A6 and B1 to B6, behind `EPISODES_ENABLED`: see *Where things stand*. Built and tested, not wired: no Director, no route, the stages not registered | Unit and integration tests on mock providers and scripted fakes (`modules/judge/src/episodes/`, `modules/episode-media/`, `apps/api/src/autopilot-episode.int.test.ts`) |
+| Anthology episodes (Stage 4) | A1 to A4, A4b, A5a, A5b1, A6 and B1 to B6, behind `EPISODES_ENABLED`: see *Where things stand*. The EpisodeDirector drives an episode from Gate 1 through commissioning and scripting to ORDERING, where it waits for A5b2; no HTTP route yet (V3 adds them) | Unit and integration tests on mock providers and scripted fakes (`modules/judge/src/episodes/`, `modules/episode-media/`, `apps/api/src/autopilot-episode.int.test.ts`) |
 | Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). The *Say What?* channel, with durable storage only (`modules/animation/src/channel/say-what-seed.ts`): created at guide v1 and L0, then only filled in; the cartoon look written once as a new guide version with its two anchors (LOOK2, SW-021). An archived channel is left as it is | `app.int.test.ts`, run twice in container; `say-what-seed.int.test.ts` |
 | Deployment | Multi-stage Dockerfile, release script (migrate + seed) as Railway pre-deploy command, non-root runtime, build-time check that bundled imports resolve. Railway: one app service + PostgreSQL, settings in DEPLOYMENT.md (`railway.json` is kept but no longer read by Railway) | **Live on Railway**: migrations, seed, health check, Basic auth (401 without password), auto-deploy on push |
 | Local dev | `docker-compose.yml` (Postgres + test DB), `.env.example`, `pnpm dev` (API + Vite with proxy) | |

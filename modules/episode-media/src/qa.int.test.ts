@@ -11,10 +11,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type CutAssemblyRecord } from './assemble.ts';
 import { CONNECTIVE_TIMING, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
-import { EPISODE_QA_VERSION, createEpisodeQaStage, parseCues, type Cue, type EpisodeQaDeps, type EpisodeQaFinding } from './qa.ts';
-import { SCRIPTED_QA, TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
+import { EPISODE_QA_VERSION, createEpisodeQaStage, parseCues, type Cue, type EpisodeQaDeps, type EpisodeQaFinding, type PresenterCoverage } from './qa.ts';
+import { SCRIPTED_QA, TEST_NARRATOR, TEST_TARGET, createCut, narrateStoryRender, renderFrame, runFrameJob, seedEpisodeMedia, setFrameNarrator, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
-import { EPISODE_QA_TASK, capReviewFrames, type VisionReviewOutput } from './vision-review.ts';
+import { EPISODE_QA_NARRATOR_PROMPT_VERSION, EPISODE_QA_TASK, NARRATOR_BRAND_RULE, capReviewFrames, type VisionReviewOutput } from './vision-review.ts';
 
 /**
  * EPISODE_QA against a real database and ffmpeg, on mock storage: the cut of
@@ -146,7 +146,7 @@ interface ReportDoc {
   areas: Record<string, number>;
   manifestHash: string;
   review: { status: string; model: string; calls: number; frames: number; sheets: number; framesSampled: number; framesLeftOut: number; failures: string[]; estimatedUsd: number; ceilingUsd: number };
-  measured: { durationMs: number; segmentsMs: number; silence: { startMs: number; endMs: number }[]; captions: { cues: number; words: number; narrationWords: number }; loudness: { integratedLufs: number } };
+  measured: { durationMs: number; segmentsMs: number; silence: { startMs: number; endMs: number }[]; captions: { cues: number; words: number; narrationWords: number }; loudness: { integratedLufs: number }; presenter?: PresenterCoverage };
   copiedFrom?: { cutId: string; version: number; reportId: string };
 }
 
@@ -244,6 +244,8 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     const total = manifest.segments.reduce((n, s) => n + s.durationMs!, 0);
     expect(doc.measured).toMatchObject({ durationMs: total, segmentsMs: total, captions: { words: doc.measured.captions.narrationWords } });
     expect(Math.abs(doc.measured.loudness.integratedLufs + 14)).toBeLessThanOrEqual(0.5);
+    // A channel without the narrator on screen: no presenter fact, no presenter finding.
+    expect(doc.measured.presenter).toBeUndefined();
     // The narration's pauses at the joins are silences of 1.2 s or more, excused as they run across a boundary.
     const joins = manifest.segments.slice(1).map((s) => s.offsetMs!);
     const pauses = doc.measured.silence.filter((r) => r.endMs - r.startMs >= 1200);
@@ -268,6 +270,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(message.content).toContain('In March 1892, the town hall clock of Veldmoor');
     expect(req!.system).toContain('Illustrated only');
     expect(req!.system).toContain('yellow casing');
+    expect(req!.system).not.toContain(NARRATOR_BRAND_RULE);
     // Through the job's ledger, on the QA model.
     const calls = await db.providerCall.findMany({ where: { jobId: job.id } });
     expect(calls.map((c) => [c.operation, c.status, (c.request as { task?: string; model?: string }).task, (c.request as { model?: string }).model])).toEqual([['generateObject', 'SUCCEEDED', EPISODE_QA_TASK, QA_MODEL]]);
@@ -547,6 +550,56 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
       ['captions', 'ASSEMBLY', 'the captions have # words, the narration #: #% apart'],
     ]);
     expect(captions.warnings).toEqual([]);
+  });
+
+  it('measures the presenter’s time on screen where the channel has the narrator, and warns below its floor', { timeout: 120_000 }, async () => {
+    const { f, cutId, manifest } = await setup();
+    // The narrator in this test only: S1 rendered with him on screen all through, S2 without him (rendered before he was on).
+    await setFrameNarrator(db, f.frame.frameProjectId, { ...TEST_NARRATOR, minCoverage: 0 });
+    const s1 = f.renders.S1!;
+    await narrateStoryRender(db, s1, { key: 'S1', windows: [{ fromMs: 0, toMs: s1.durationMs }] });
+    const reviewer = finds();
+    const job = await qaJob(f, cutId, reviewer);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const { doc } = await reportOf(cutId);
+    // The reviewer is told he narrates from the corner, at the narrator prompt's version.
+    expect(reviewer.requests[0]!.system).toContain(`- ${NARRATOR_BRAND_RULE}`);
+    expect((await db.providerCall.findMany({ where: { jobId: job.id } })).map((c) => (c.request as { promptVersion?: number }).promptVersion)).toEqual([EPISODE_QA_NARRATOR_PROMPT_VERSION]);
+
+    // His full-frame scenes from each frame segment's report, the stories' narrator time from their renders' reports.
+    const durationOf = (key: string) => at(manifest, key).durationMs!;
+    const presenterMs = async (key: string) => {
+      const meta = (await db.mediaAsset.findUniqueOrThrow({ where: { id: at(manifest, key).assetId } })).metadata as { report: { scenes: { template: string; startMs: number; endMs: number }[] } };
+      return meta.report.scenes.filter((x) => x.template === 'presenter').reduce((n, x) => n + Math.min(x.endMs, durationOf(key)) - x.startMs, 0);
+    };
+    let fullFrameMs = 0;
+    for (const s of manifest.segments.filter((x) => x.role !== 'STORY')) fullFrameMs += await presenterMs(s.key);
+    const episodeMs = manifest.segments.reduce((n, s) => n + s.durationMs!, 0);
+    const storiesMs = Math.min(s1.durationMs, durationOf('S1'));
+    expect(doc.measured.presenter).toMatchObject({
+      coverage: +((fullFrameMs + storiesMs) / episodeMs).toFixed(4),
+      target: TEST_NARRATOR.targetCoverage,
+      min: 0,
+      episodeMs,
+      onMs: fullFrameMs + storiesMs,
+      fullFrameMs,
+      storiesMs,
+      // The cold open was rendered before he was on: no narrator over its clips.
+      coldOpenMs: 0,
+      unmeasured: ['S2'],
+    });
+    expect(doc.measured.presenter!.segments.find((x) => x.key === 'INTRO')).toMatchObject({ share: 1 });
+    // At or above the floor: a fact, no finding.
+    expect(of(doc, 'presenter-coverage')).toEqual([]);
+
+    // A floor above it: a warning aimed at the episode, never blocking.
+    await setFrameNarrator(db, f.frame.frameProjectId, { ...TEST_NARRATOR, targetCoverage: 0.95, minCoverage: 0.95 });
+    const v2 = await variantCut(f, cutId);
+    expect((await qaJob(f, v2.id)).status).toBe('SUCCEEDED');
+    const warned = (await reportOf(v2.id)).doc;
+    expect(of(warned, 'presenter-coverage')).toEqual(['presenter-coverage warning EPISODE ']);
+    expect(warned.blockingErrors.filter((x) => x.check === 'presenter-coverage')).toEqual([]);
+    expect(warned.warnings.find((x) => x.check === 'presenter-coverage')).toMatchObject({ area: 'visuals', measured: doc.measured.presenter!.coverage, threshold: 0.95 });
   });
 
   it('blocks on brand findings only, and fails closed when the reviewer does not answer', { timeout: 120_000 }, async () => {

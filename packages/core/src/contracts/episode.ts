@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OwnerHoldChoice } from '../episode-hold.ts';
 import {
   EPISODE_SEGMENT_ROLES,
   EPISODE_STATUSES,
@@ -82,6 +83,19 @@ export type CommissionBand = IdeaBand;
 
 /** A pilot tells fewer stories than the format's count (§5.7), never fewer than this. */
 export const PILOT_MIN_STORIES = 3;
+
+/** The most stories an episode's first pitch suggests when the owner says how many (EpisodePitchInput.suggest). */
+export const MAX_SUGGESTIONS = 12;
+
+/** Candidate keys run K1…K99 (CandidateKey): no story is pitched for an episode past the 99th. */
+export const MAX_CANDIDATE_NUMBER = 99;
+
+/**
+ * The owner's "suggest more" while the pitch waits for Gate 1 (EpisodeService.suggestMore): at most `asks` asks an
+ * episode (an ask whose job failed or was cancelled is not counted), each for `min` to `max` more stories, with a
+ * note of at most `noteMax` characters.
+ */
+export const SUGGEST_MORE = { asks: 3, min: 1, max: 8, noteMax: 500 } as const;
 
 /** A catalogue story's QA: its render passed the ANIMATION gate, then its episode passed final QA, or it was withdrawn. */
 export const CATALOGUE_QA_STATUSES = ['RENDER_PASSED', 'EPISODE_QA_PASSED', 'WITHDRAWN'] as const;
@@ -344,6 +358,30 @@ export const PitchTopic = PitchLine('a topic', 3, 120);
 /** A story the owner names, in their words ("Hanoi rat bounty, 1902"): it is pitched, and first, or the owner is told why not. */
 export const NamedStoryLine = PitchLine('a named story', 3, 200);
 
+/**
+ * The owner's note on an ask for more stories ("more from Asia, fewer disasters"): it steers the writer as the brief
+ * does, marked as their words and as data. Stored as the brief is (line terminators become line feeds, a tab a
+ * space, trimmed), at most SUGGEST_MORE.noteMax characters; empty is no note. Refused: any other control character
+ * and text that is not well formed.
+ */
+export const SuggestNote = z
+  .string()
+  .overwrite((note) => note.replace(LINE_TERMINATORS, '\n').replace(/\t/g, ' '))
+  .trim()
+  .max(SUGGEST_MORE.noteMax, `a note is at most ${SUGGEST_MORE.noteMax} characters`)
+  .superRefine((note, ctx) => {
+    const control = OTHER_CONTROL.exec(note);
+    if (control) ctx.addIssue({ code: 'custom', message: `a note is plain text: it holds a control character (U+${control[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})` });
+    if (LONE_SURROGATE.test(note)) ctx.addIssue({ code: 'custom', message: 'a note is plain text: it holds half of a character (a lone surrogate)' });
+  });
+
+/** How many stories the first pitch suggests (EpisodePitchInput.suggest): from the story count (the service checks) to MAX_SUGGESTIONS. */
+export const SuggestCount = z
+  .number()
+  .int('a suggestion count is a whole number')
+  .min(PILOT_MIN_STORIES, `to pick ${PILOT_MIN_STORIES} stories, ask for at least ${PILOT_MIN_STORIES} suggestions`)
+  .max(MAX_SUGGESTIONS, `the studio suggests at most ${MAX_SUGGESTIONS} stories: ask for ${MAX_SUGGESTIONS} or fewer`);
+
 /** A runtime the owner asks for (minutes): min to max, inside the window the format gives the story count (the service checks). */
 export const PitchRuntime = z
   .strictObject({ min: z.number().positive().max(600), max: z.number().positive().max(600) })
@@ -358,6 +396,10 @@ export const PitchRuntime = z
  * or they are told why it could not be and choose what to do), and a `runtimeMinutes` window. The service checks the
  * count, the runtime and the named stories against the format and the story count, and the topic against the
  * channel's open and recently denied themes.
+ *
+ * `suggest`: how many stories the first pitch suggests for the owner to pick from at Gate 1, from the story count
+ * (the service checks: "to pick 5 stories, ask for at least 5 suggestions") to MAX_SUGGESTIONS. Absent: the pitch
+ * asks for 6 to 8, as it always has.
  */
 export const EpisodePitchInput = z.strictObject({
   stories: z
@@ -383,8 +425,41 @@ export const EpisodePitchInput = z.strictObject({
     })
     .optional(),
   runtimeMinutes: PitchRuntime.optional(),
+  suggest: SuggestCount.optional(),
 });
 export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
+
+/**
+ * The owner asks for more stories while the pitch waits for Gate 1 (EpisodeService.suggestMore): `count` more (1 to
+ * 8), for the theme as it stands, steered by an optional note as the brief steers the pitch.
+ */
+export const EpisodeSuggestMoreInput = z.strictObject({
+  count: z
+    .number({ error: `say how many more stories to suggest (count: ${SUGGEST_MORE.min} to ${SUGGEST_MORE.max})` })
+    .int('a count of stories is a whole number')
+    .min(SUGGEST_MORE.min, `ask for at least ${SUGGEST_MORE.min} more story`)
+    .max(SUGGEST_MORE.max, `ask for at most ${SUGGEST_MORE.max} more stories at a time`),
+  note: SuggestNote.optional(),
+});
+export type EpisodeSuggestMoreInput = z.infer<typeof EpisodeSuggestMoreInput>;
+
+/** The ProjectEvent of the owner's ask for more stories (on the frame project): who asked, how many, and their note. */
+export const EPISODE_MORE_ASKED = 'EPISODE_MORE_ASKED';
+
+/**
+ * An EPISODE_MORE_ASKED event's data: the stories asked for (the owner's count, cut to the candidate keys left), the
+ * owner's count, their note, who asked, and the pitch's own hold (a weak pitch, Gate 1's to decide) set aside while the
+ * stories are found: the Director sets it again once the ask's job has ended.
+ */
+export const EpisodeMoreAskedData = z.looseObject({
+  episodeId: z.uuid(),
+  count: z.number().int().min(SUGGEST_MORE.min).max(SUGGEST_MORE.max),
+  requested: z.number().int().min(SUGGEST_MORE.min).max(SUGGEST_MORE.max),
+  note: z.string().nullable(),
+  held: z.string().nullable(),
+  by: z.string().min(1),
+});
+export type EpisodeMoreAskedData = z.infer<typeof EpisodeMoreAskedData>;
 
 /**
  * Gate 1: the owner approves the theme (optionally striking candidates, retired or not, and optionally putting
@@ -475,19 +550,30 @@ export type EpisodeFinalDecisionInput = z.infer<typeof EpisodeFinalDecisionInput
 
 // ── Job inputs (the Director enqueues them on the frame project) ─────────────
 
-/** EPISODE_PITCH: the initial themed pitch (theme + 6–8 candidates), or a top-up of candidates with the theme fixed. */
+/**
+ * EPISODE_PITCH: the initial themed pitch (theme + 6–8 candidates, or the owner's `suggest`: up to MAX_SUGGESTIONS),
+ * or a top-up of candidates with the theme fixed. A TOP_UP with `ask` is the owner's (EpisodeService.suggestMore,
+ * while the pitch waits for Gate 1): `ask` is its EPISODE_MORE_ASKED event, `note` the owner's note on it.
+ */
 export const EpisodePitchJobInput = z
   .strictObject({
     episodeId: z.uuid(),
     /** NAMED: one more look for a story the owner named that the pitch could not confirm (the owner's KEEP_LOOKING). */
     mode: z.enum(['INITIAL', 'TOP_UP', 'NAMED']),
-    want: z.number().int().min(1).max(8),
+    want: z.number().int().min(1).max(MAX_SUGGESTIONS),
     /** NAMED: the story's number in the owner's request (1 = the first named). */
     named: NamedNumber.optional(),
+    /** TOP_UP: the owner's ask for more stories it answers (its EPISODE_MORE_ASKED event's id). */
+    ask: z.uuid().optional(),
+    /** TOP_UP with `ask`: the owner's note on it, shown to the writer as their words. */
+    note: SuggestNote.pipe(z.string().min(1)).optional(),
   })
   .superRefine((d, ctx) => {
     if (d.mode === 'NAMED' && d.named === undefined) ctx.addIssue({ code: 'custom', message: 'a NAMED pitch says which story the owner named it looks for (named)', path: ['named'] });
     if (d.mode !== 'NAMED' && d.named !== undefined) ctx.addIssue({ code: 'custom', message: 'only a NAMED pitch names a story', path: ['named'] });
+    if (d.mode !== 'TOP_UP' && d.ask !== undefined) ctx.addIssue({ code: 'custom', message: "only a TOP_UP answers the owner's ask for more stories", path: ['ask'] });
+    if (d.ask === undefined && d.note !== undefined) ctx.addIssue({ code: 'custom', message: "a note comes with the owner's ask for more stories (ask)", path: ['note'] });
+    if (d.ask !== undefined && d.want > SUGGEST_MORE.max) ctx.addIssue({ code: 'custom', message: `the owner asks for at most ${SUGGEST_MORE.max} more stories at a time`, path: ['want'] });
   });
 export type EpisodePitchJobInput = z.infer<typeof EpisodePitchJobInput>;
 
@@ -540,14 +626,27 @@ export const PitchCandidate = z.strictObject({
 });
 export type PitchCandidate = z.infer<typeof PitchCandidate>;
 
-/** The themed pitch: a theme, why it works, and 6–8 candidate stories. */
+/**
+ * The themed pitch: a theme, why it works, and its candidate stories (6–8 as the writer is asked by default, up to
+ * MAX_SUGGESTIONS when the owner says how many: initialCandidateBounds gives what one pitch may return).
+ */
 export const PitchOutput = z.strictObject({
   theme: Text(120),
   logline: Text(300),
   whyItWorks: Text(800),
-  candidates: z.array(PitchCandidate).min(6).max(8),
+  candidates: z.array(PitchCandidate).min(PILOT_MIN_STORIES).max(MAX_SUGGESTIONS),
 });
 export type PitchOutput = z.infer<typeof PitchOutput>;
+
+/**
+ * How many stories a first pitch that asks for `count` may return: 6 to 8 when the owner said nothing (`count`
+ * absent, as always), else down to `count` below six and up to `count` above eight (the writer may fall short of a
+ * large ask by as much as it may of the default one).
+ */
+export function initialCandidateBounds(count?: number): { min: number; max: number } {
+  if (count === undefined) return { min: 6, max: 8 };
+  return { min: Math.min(6, count), max: Math.max(8, count) };
+}
 
 /** A top-up (inside the pitch job, or a repitch): more candidates for the theme as it stands. */
 export const PitchTopUpOutput = z.strictObject({ candidates: z.array(PitchCandidate).min(1).max(8) });
@@ -556,12 +655,14 @@ export type PitchTopUpOutput = z.infer<typeof PitchTopUpOutput>;
 /**
  * The pitch's output for a channel: every candidate's scores have exactly the commissioning profile's criterion keys.
  * With `named` (the stories the owner named, 1 or more), every candidate also says which of them it is (`named`: its
- * number, or null); without, the field is not asked for, and the schema is as it always was.
+ * number, or null); without, the field is not asked for, and the schema is as it always was. With `count` (the
+ * owner's `suggest`), a first pitch takes initialCandidateBounds(count) stories; without, 6 to 8.
  */
-export function pitchOutputFor(criterionKeys: readonly string[], mode: EpisodePitchJobInput['mode'] = 'INITIAL', named = 0) {
+export function pitchOutputFor(criterionKeys: readonly string[], mode: EpisodePitchJobInput['mode'] = 'INITIAL', named = 0, count?: number) {
   const scored = PitchCandidate.omit({ named: true }).extend({ scores: z.strictObject(Object.fromEntries(criterionKeys.map((k) => [k, PitchScore]))) });
   const candidate = named > 0 ? scored.extend({ named: z.number().int().min(1).max(named).nullable() }) : scored;
-  return mode === 'INITIAL' ? PitchOutput.extend({ candidates: z.array(candidate).min(6).max(8) }) : PitchTopUpOutput.extend({ candidates: z.array(candidate).min(1).max(8) });
+  const bounds = initialCandidateBounds(count);
+  return mode === 'INITIAL' ? PitchOutput.extend({ candidates: z.array(candidate).min(bounds.min).max(bounds.max) }) : PitchTopUpOutput.extend({ candidates: z.array(candidate).min(1).max(8) });
 }
 
 export const DEFAMATION_RISKS = ['NONE', 'LOW', 'HIGH'] as const;
@@ -717,6 +818,8 @@ export const EpisodeSettings = z.looseObject({
   topic: PitchTopic.optional(),
   /** The stories the owner named, in their order (absent: none): each is pitched and pinned first, or the owner is asked. */
   named: z.array(NamedStoryLine).min(1).max(12).optional(),
+  /** How many stories the owner asked the first pitch to suggest (absent: the pitch asks for 6 to 8). */
+  suggest: SuggestCount.optional(),
 });
 export type EpisodeSettings = z.infer<typeof EpisodeSettings>;
 
@@ -928,6 +1031,145 @@ export interface EpisodeView {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// ── The New video sheet (V3): what the dashboard reads before and after Gate 1 ──
+
+/** Why a channel cannot start an episode now (GET /api/channels/:ref/episodes/readiness). */
+export const EPISODE_READINESS_REFUSALS = ['NO_GUIDE', 'NOT_ANTHOLOGY', 'NO_EPISODE_BUDGET', 'ARCHIVED', 'OPEN_PITCH'] as const;
+export type EpisodeReadinessRefusal = (typeof EPISODE_READINESS_REFUSALS)[number];
+
+/** One story count the owner may ask for: the runtime window and the episode cap it gives. */
+export interface EpisodeCountOption {
+  stories: number;
+  /** scaledRuntimeWindow(format, stories). */
+  runtimeMinutes: MinuteRange;
+  /** scaledEpisodeCapUsd(the guide's episode cap, format, stories). */
+  episodeCapUsd: number;
+  /** Fewer stories than the format's count. */
+  pilot: boolean;
+}
+
+/**
+ * Whether a channel can start a video now, and what the New video sheet offers: for an anthology channel the story
+ * counts (each with its length and its cap), for a single-film channel its film's length and cap; and whether the
+ * publishing account is connected.
+ */
+export interface EpisodeReadinessView {
+  channel: { id: string; slug: string; name: string; status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED' };
+  /** What the channel makes: anthology episodes, or single films (its guide's default format; no guide: FILM). */
+  kind: 'EPISODE' | 'FILM';
+  /** An episode can be started now. */
+  ready: boolean;
+  /** Why not, in plain words (null: ready). OPEN_PITCH names the episode being pitched. */
+  refusal: { code: EpisodeReadinessRefusal; message: string; episodeId: string | null } | null;
+  /** The anthology format (null: the channel makes no episodes). */
+  format: { key: FormatKey; label: string; stories: { min: number; max: number }; count: number; totalMinutes: MinuteRange } | null;
+  /** One per story count from PILOT_MIN_STORIES to the format's maximum (empty: no format, or no episode budget). */
+  counts: EpisodeCountOption[];
+  /** A single film's length and its cap (null: the channel makes episodes, or has no guide). */
+  film: { minutes: MinuteRange; capUsd: number } | null;
+  /** The publishing account (the channel's connection). */
+  connection: { configured: boolean; connected: boolean; status: string | null };
+  /**
+   * Whether a started episode runs to the finished video on its own: the studio's autopilot is on and the channel is
+   * above L0. When not, its stories wait for the owner at every step; `message` says so in plain words (null: it runs).
+   * Starting stays allowed either way.
+   */
+  autonomy: { level: 'L0' | 'L1'; autopilot: boolean; runsOnItsOwn: boolean; message: string | null };
+}
+
+/** One story the owner named, as it stands, in plain words. */
+export interface EpisodeNamedStoryView {
+  /** Its number in the owner's request (1 = the first named). */
+  named: number;
+  line: string;
+  status: 'PINNED' | 'MISSING' | 'LOOKING' | 'DROPPED';
+  /** PINNED: the candidate in its place. */
+  key: string | null;
+  /** Pinned by the owner's swap. */
+  swapped: boolean;
+  /** MISSING, LOOKING: the owner's sentence (ownerNamedSentence): why it could not be confirmed, or that it is being looked for again. */
+  sentence: string | null;
+  lookedAgain: boolean;
+  /** Being looked for again (LOOKING while the hold does not ask about it): work in progress, nothing to answer yet. */
+  looking: boolean;
+}
+
+/** One story on the picking screen. */
+export interface EpisodePickView {
+  key: string;
+  title: string;
+  hook: string;
+  /** Where it happened (the candidate's region). */
+  place: string;
+  /** When (the candidate's era: "1902", "301 AD"). */
+  year: string;
+  rank: number;
+  status: EpisodeCandidateStatus;
+  /** The number of the story the owner named that it is (null: the pitch's own). */
+  named: number | null;
+  /** The owner named it and it was confirmed: it is in, first, in the owner's order. */
+  pinned: boolean;
+}
+
+/**
+ * The episode's open hold in the owner's words (ownerHold): its sentence naming each story by title, the raw reason
+ * for a "Details" fold, and the choices its escalation offered, each labelled with what it does and what it may spend.
+ */
+export interface EpisodeOpenHoldView {
+  kind: EpisodeHoldKind | null;
+  code: string | null;
+  /** The owner's sentence (ownerHold). */
+  sentence: string;
+  /** The raw reason, as the Director wrote it (null: nothing more than the sentence). */
+  details: string | null;
+  /** The escalation's message (null: the hold has no escalation event, as a weak pitch's). */
+  message: string | null;
+  choices: OwnerHoldChoice[];
+  at: string | null;
+  /** Gate 1 decides it (a pitch hold with no choices): approving the stories clears it. */
+  atGate1: boolean;
+}
+
+/** What the owner's ask for more stories did (EpisodeService.suggestMore): accepted, and the Director finds them. */
+export interface EpisodeSuggestedMore {
+  episodeId: string;
+  /** The stories asked for: the owner's count, cut to the candidate keys left (never past K99). */
+  asked: number;
+  /** The owner's count. */
+  requested: number;
+  note: string | null;
+  askedBy: string;
+  askedAt: string;
+  /** The EPISODE_MORE_ASKED event (the TOP_UP job's input names it: `ask`). */
+  askId: string;
+  /** Asks left for the episode after this one (SUGGEST_MORE.asks in all). */
+  asksLeft: number;
+}
+
+/** The owner's ask for more stories still being answered: no job yet (ASKED), or its TOP_UP job QUEUED or RUNNING. */
+export interface EpisodePendingTopUp {
+  askId: string;
+  /** The TOP_UP job (null: the Director has not queued it yet). */
+  jobId: string | null;
+  status: 'ASKED' | 'QUEUED' | 'RUNNING';
+  /** The stories asked for. */
+  count: number;
+  note: string | null;
+  askedBy: string;
+  askedAt: string;
+}
+
+/** The owner's asks for more stories on one episode, as a reader shows them (ownerTopUps). */
+export interface EpisodeOwnerTopUps {
+  /** The ask still being answered (null: none: "Suggest more" may be asked, while asks are left). */
+  pending: EpisodePendingTopUp | null;
+  /** Asks counted against SUGGEST_MORE.asks (an ask whose job failed or was cancelled is not). */
+  used: number;
+  left: number;
+  /** The newest ask once it has ended: how its job ended and how many stories it added (null: none ended yet). */
+  last: { askId: string; status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED'; added: number | null; error: string | null } | null;
 }
 
 /** One group of the episode's spend: a story (by candidate) or the frame, and a stage (job type, Judge gate or task). */

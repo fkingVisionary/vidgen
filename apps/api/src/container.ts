@@ -296,8 +296,10 @@ export function createContainer(
       projects,
       logger,
       nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director"),
+      // A5b2: the EPISODE verdict on the running order, and the frame's script and a story's tighten.
       // A5b3: the FINAL verdict, the package before it, and the services a fix route asks (a story or the frame revised, a story rendered again).
       judge,
+      scripts: projects,
       packager,
       fixes: { projects, animation, renderCeilingUsd: env.ANIMATION_MAX_COST_USD },
       videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD,

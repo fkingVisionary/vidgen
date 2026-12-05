@@ -1,0 +1,520 @@
+import { sayWhatGuide } from '@docengine/channel';
+import {
+  ChannelStyleGuideContent,
+  historyEconomicsGuide,
+  MOUTH_LEVEL,
+  NARRATOR_AWAY_REASONS,
+  NARRATOR_REACTIONS,
+  NARRATOR_TIMING,
+  NewChannelGuideContent,
+  RENDER_LIMITS,
+  RenderSpec,
+  RenderStageParams,
+  decodeMouthLevels,
+  narratorZone,
+  presenterMascotFilesIn,
+  type ChannelNarrator,
+  type DeliveryEmotion,
+  type RenderNarrator,
+  type StageActor,
+} from '@docengine/core';
+import { specFrames } from '@docengine/render';
+import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
+import { visualPolicy } from '../visual-policy.ts';
+import { buildScenes } from './build.ts';
+import { LOOK_PROMPT_VERSION, NARRATOR_LOOK_LINE, lookSystemPrompt } from './look.ts';
+import { CHOREOGRAPHY_PROMPT_VERSION, choreographySystemPrompt } from './prompts.ts';
+import { derivedCastPlan } from './direction.ts';
+import { spritesOf } from './motion.ts';
+import {
+  clearNarratorZone,
+  clearOfCornerX,
+  climaxShot,
+  colourLuma,
+  cornerFrames,
+  mouthOffFrames,
+  narrate,
+  narratorIssueScenes,
+  narratorMouth,
+  narratorOverlaps,
+  planNarrator,
+  presenterCheck,
+  presenterReport,
+  restFaceOf,
+  sceneHalo,
+  storyIssues,
+  type NarratorPlanInput,
+  type NarratorScene,
+} from './narrator.ts';
+import { planScenes } from './plan.ts';
+import { halfWidth } from './rules.ts';
+import { assembleSpec, type SpecScene } from './spec.ts';
+import type { CastIndex, ShotInput } from './types.ts';
+
+/**
+ * The narrator on screen, planned (SW-024, PRES-3): his windows at the cuts,
+ * the step-asides (required and optional, steered to the profile's target),
+ * the reactions table and its spacing, the rest face, his corner cleared of
+ * the story's people, props and pops with a zooming camera, the overlaps, the
+ * mouth and the report's presenter section.
+ */
+
+const NARRATOR: ChannelNarrator = { targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 };
+const corner = narratorZone(NARRATOR.height).reserved;
+const FPS = RENDER_LIMITS.fps;
+
+type PlanShot = NarratorPlanInput['shots'][number];
+const shot = (key: string, o: Partial<PlanShot> & { shotType?: ShotInput['spec']['shotType']; device?: ShotInput['spec']['uncertaintyDevice'] } = {}): PlanShot => {
+  const { shotType = 'MEDIUM', device = 'NONE', ...rest } = o;
+  return { key, spec: { shotType, uncertaintyDevice: device } as ShotInput['spec'], infoClass: 'RECONSTRUCTION', beatFunctions: [], beatTitle: null, beatKey: key, emotion: null, opener: false, ...rest };
+};
+
+/** Scenes tiling the video from 0: [id, length ms, template]; a stage scene's shot key is its id. */
+function scenesOf(list: readonly [string, number, string?][]): NarratorScene[] {
+  let at = 0;
+  return list.map(([id, ms, template = 'stage']) => {
+    const s = { id, shotKey: id === 'title' ? null : id, startMs: at, endMs: at + ms, template, params: {} };
+    at += ms;
+    return s;
+  });
+}
+
+/**
+ * A 60 s story: a title card, a map (7 s of required step-asides, 88% on screen without any optional one), a TURN beat
+ * at s5 and the story's last REVEAL beat (the climax) at s7.
+ */
+const story = scenesOf([
+  ['title', 3000, 'motion'],
+  ['s1', 6000],
+  ['s2', 6000],
+  ['s3', 4000, 'map'],
+  ['s4', 8000],
+  ['s5', 6000],
+  ['s6', 8000],
+  ['s7', 6000],
+  ['s8', 8000],
+  ['s9', 5000],
+]);
+const storyShots: PlanShot[] = [
+  shot('s1', { shotType: 'WIDE', opener: true, beatKey: 'b1', beatFunctions: ['ORIENTATION'] }),
+  shot('s2', { beatKey: 'b1', beatFunctions: ['ORIENTATION'] }),
+  shot('s3', { beatKey: 'b1', beatFunctions: ['ORIENTATION'] }),
+  shot('s4', { beatKey: 'b2', beatFunctions: ['STAKES'], emotion: 'TENSE' }),
+  shot('s5', { beatKey: 'b3', beatFunctions: ['TURN'] }),
+  shot('s6', { beatKey: 'b3', beatFunctions: ['TURN'] }),
+  shot('s7', { beatKey: 'b4', beatFunctions: ['REVEAL'] }),
+  shot('s8', { beatKey: 'b5', beatFunctions: ['CONSEQUENCE'] }),
+  shot('s9', { beatKey: 'b5', beatFunctions: ['CONSEQUENCE'] }),
+];
+const plan = (o: Partial<NarratorPlanInput> = {}) => planNarrator({ scenes: story, durationMs: 60_000, shots: storyShots, narrator: NARRATOR, ...o });
+const coverageOf = (p: ReturnType<typeof planNarrator>, durationMs = 60_000) => p.windows.reduce((n, w) => n + w.toMs - w.fromMs, 0) / durationMs;
+
+describe('the corner and what the choreographer is told', () => {
+  it('story figures stand right of x 0.27 beside the 0.42 narrator: his reserved corner plus half a 0.58 figure', () => {
+    expect(corner.x1).toBeCloseTo(0.177, 3);
+    expect(corner.y0).toBeCloseTo(0.525, 3);
+    expect(clearOfCornerX(0.42)).toBe(0.27);
+    expect(corner.x1 + halfWidth({ height: 0.58 })).toBeCloseTo(0.266, 3);
+  });
+
+  it("the look judge's NARRATOR: issues are his, the others the story's", () => {
+    const scores = [
+      { id: 'a', issues: ['NARRATOR: he covers the miller’s face'] },
+      { id: 'b', issues: ['spread the two dancers apart'] },
+      { id: 'c', issues: ['  narrator : covers the pop', 'the cart floats'] },
+    ];
+    expect(narratorIssueScenes(scores)).toEqual(['a', 'c']);
+    expect(storyIssues(scores[2]!.issues)).toEqual(['the cart floats']);
+  });
+});
+
+describe('the windows: required and optional step-asides', () => {
+  it('he steps aside for every scene that is not a stage (the title card, a map), and the windows switch at the cuts', () => {
+    const p = plan({ narrator: { ...NARRATOR, targetCoverage: 0.85 } });
+    expect(p.states).toEqual(['template', null, null, 'template', null, null, null, null, null, null]);
+    expect(p.windows.map(({ fromMs, toMs, enter, exit }) => ({ fromMs, toMs, enter, exit }))).toEqual([
+      { fromMs: 3000, toMs: 15_000, enter: 'slide', exit: 'slide' },
+      { fromMs: 19_000, toMs: 60_000, enter: 'slide', exit: 'cut' },
+    ]);
+    expect(p.taken).toEqual([]);
+    expect(p.away).toEqual({ template: 7000, zone: 0, look: 0, climax: 0, wide: 0, insert: 0 });
+  });
+
+  it('a stage scene whose corner cannot be cleared and one the look judge found him in the way in are required step-asides', () => {
+    const p = plan({ blocked: new Set(['s4']), look: new Set(['s9']), narrator: { ...NARRATOR, targetCoverage: 0.5 } });
+    expect(p.states[4]).toBe('zone');
+    expect(p.states[9]).toBe('look');
+    expect(p.away.zone).toBe(8000);
+    expect(p.away.look).toBe(5000);
+  });
+
+  it('a window touching the start or the end of the video cuts there; elsewhere he slides in and out', () => {
+    const member = scenesOf([['m1', 5000], ['m2', 4000, 'map'], ['m3', 6000]]);
+    const p = planNarrator({ scenes: member, durationMs: 15_000, shots: [shot('m1'), shot('m2'), shot('m3')], narrator: { ...NARRATOR, targetCoverage: 0.5 } });
+    expect(p.windows.map((w) => [w.fromMs, w.toMs, w.enter, w.exit])).toEqual([
+      [0, 5000, 'cut', 'slide'],
+      [9000, 15_000, 'slide', 'cut'],
+    ]);
+  });
+
+  it('a window is split where his halo changes, the halves touching with cut edges', () => {
+    const p = plan({ narrator: { ...NARRATOR, targetCoverage: 0.85 }, halo: (id) => id === 's2' });
+    expect(p.windows.slice(0, 2).map((w) => [w.fromMs, w.toMs, w.halo, w.enter, w.exit])).toEqual([
+      [3000, 9000, false, 'slide', 'cut'],
+      [9000, 15_000, true, 'cut', 'slide'],
+    ]);
+    // The report's runs still read one stretch on screen per window, and the tally does not change.
+    expect(p.runs.filter((r) => !r.reason)).toHaveLength(p.windows.length);
+  });
+
+  it('a window shorter than minWindowMs between two step-asides is merged into them', () => {
+    const scenes = scenesOf([['a', 5000, 'map'], ['b', 2000], ['c', 5000, 'chart'], ['d', 8000]]);
+    const p = planNarrator({ scenes, durationMs: 20_000, shots: ['a', 'b', 'c', 'd'].map((k) => shot(k)), narrator: { ...NARRATOR, targetCoverage: 0.3 } });
+    expect(2000).toBeLessThan(NARRATOR_TIMING.minWindowMs);
+    expect(p.states).toEqual(['template', 'template', 'template', null]);
+    expect(p.windows.map((w) => [w.fromMs, w.toMs])).toEqual([[12_000, 20_000]]);
+  });
+
+  it('an optional step-aside shorter than minAwayMs is not taken', () => {
+    const scenes = scenesOf([['a', 10_000], ['b', 1500], ['c', 10_000]]);
+    const p = planNarrator({ scenes, durationMs: 21_500, shots: [shot('a'), shot('b', { shotType: 'EXTREME_WIDE' }), shot('c')], narrator: { ...NARRATOR, targetCoverage: 0.5 } });
+    expect(1500).toBeLessThan(NARRATOR_TIMING.minAwayMs);
+    expect(p.states).toEqual([null, null, null]);
+    expect(p.taken).toEqual([]);
+  });
+});
+
+describe('steering toward the target coverage', () => {
+  it('the climax is the first shot of the story’s last TURN or REVEAL beat', () => {
+    expect(climaxShot(storyShots)).toBe('s7');
+    expect(climaxShot(storyShots.slice(0, 6))).toBe('s5');
+    expect(climaxShot([shot('x')])).toBeNull();
+  });
+
+  it('over target plus the slack, he steps aside for the climax first; then lands at most at target + 0.05', () => {
+    const p = plan();
+    // 88% on screen with the required step-asides alone: over 0.75 + 0.05.
+    expect(coverageOf(plan({ narrator: { ...NARRATOR, targetCoverage: 0.9 } }))).toBeCloseTo(53 / 60, 4);
+    expect(p.climax).toBe('s7');
+    expect(p.taken).toEqual([{ sceneId: 's7', reason: 'climax' }]);
+    expect(p.states[7]).toBe('climax');
+    const c = coverageOf(p);
+    expect(c).toBeLessThanOrEqual(NARRATOR.targetCoverage + NARRATOR_TIMING.coverageSlack);
+    expect(c).toBeGreaterThanOrEqual(NARRATOR.targetCoverage);
+  });
+
+  it('a lower target takes the next ranks (an establishing wide shot), never a run away longer than maxAwayMs for them', () => {
+    const shots = storyShots.map((s) => (s.key === 's2' ? { ...s, spec: { ...s.spec, shotType: 'INSERT' as const } } : s));
+    const p = plan({ shots, narrator: { ...NARRATOR, targetCoverage: 0.6 } });
+    // The climax, then s1 (a WIDE that opens its section: with the title card a 9 s run away); the insert s2 would join
+    // the title, s1 and the map into a 19 s run away, past maxAwayMs (15 s): it is not taken.
+    expect(p.taken).toEqual([
+      { sceneId: 's7', reason: 'climax' },
+      { sceneId: 's1', reason: 'wide' },
+    ]);
+    expect(p.states[2]).toBeNull();
+    const report = presenterReport(p, NARRATOR, 60_000, 0);
+    expect(report.longestAwayMs).toBeLessThanOrEqual(NARRATOR.maxAwayMs);
+    expect(report.coverage).toBeGreaterThanOrEqual(0.6);
+  });
+
+  it('a step-aside that takes him under the target is given up again (in reverse order)', () => {
+    // 88% without one; 0.8 + 0.05 is under it, so the climax is tried, which leaves 78%, under 0.8: given up.
+    const p = plan({ narrator: { ...NARRATOR, targetCoverage: 0.8 } });
+    expect(p.taken).toEqual([]);
+    expect(coverageOf(p)).toBeCloseTo(53 / 60, 4);
+  });
+
+  it('a story already under its target takes no optional step-aside, and required ones are never given up: the floor is the check’s', () => {
+    const scenes = scenesOf([['a', 10_000, 'map'], ['b', 8000], ['c', 10_000, 'document'], ['d', 6000, 'stage']]);
+    const shots = [shot('a'), shot('b', { shotType: 'EXTREME_WIDE' }), shot('c'), shot('d')];
+    const p = planNarrator({ scenes, durationMs: 34_000, shots, narrator: NARRATOR });
+    expect(p.taken).toEqual([]);
+    const report = presenterReport(p, NARRATOR, 34_000, 0);
+    expect(report.coverage).toBeCloseTo(14 / 34, 4);
+    const check = presenterCheck(report, scenes, p);
+    expect(check).toMatchObject({ name: 'presenter', ok: false });
+    expect(check.detail).toContain('on screen 41% of the story (target 75%, floor 60%)');
+  });
+});
+
+describe('the reactions table, the rest face and the spacing', () => {
+  const beatsAt = (p: ReturnType<typeof planNarrator>) => p.track.map((b) => [b.fromMs, b.expression, b.pose]);
+
+  it('the climax plays full frame, then he comes back shocked for 2.5 s; a TURN, a tense shot and the handover react by the table', () => {
+    const p = plan();
+    expect(beatsAt(p)).toEqual([
+      [0, 'default', 'front'],
+      // s1 opens his first window: the handover.
+      [3000, 'default', 'presenting'],
+      [5000, 'default', 'front'],
+      // s4: STAKES with a TENSE delivery, held for the shot.
+      [19_000, 'skeptical', 'front'],
+      // s5: the first shot of the TURN beat.
+      [27_000, 'shocked', 'shocked'],
+      [29_500, 'default', 'front'],
+      // s8: the first shot after the climax step-aside.
+      [47_000, 'shocked', 'shocked'],
+      [47_000 + NARRATOR_REACTIONS.climaxReturn.holdMs, 'default', 'front'],
+    ]);
+    expect(p.reactions.map((r) => [r.sceneId, r.key])).toEqual([
+      ['s1', 'handover'],
+      ['s4', 'tense'],
+      ['s5', 'turn'],
+      ['s8', 'climaxReturn'],
+    ]);
+  });
+
+  it('each row of the table, first match winning; never the mouthless neutral face', () => {
+    const rows: [Partial<PlanShot> & { device?: ShotInput['spec']['uncertaintyDevice'] }, string, string][] = [
+      [{ infoClass: 'UNCERTAIN', beatFunctions: ['INVESTIGATION'] }, 'skeptical', 'reading_question'],
+      [{ device: 'COMPETING_VERSIONS' }, 'skeptical', 'reading_question'],
+      [{ device: 'LABELLED_LEGEND', emotion: 'EXCITED' }, 'skeptical', 'shrug_laugh'],
+      [{ beatFunctions: ['INVESTIGATION'], emotion: 'EXCITED' }, 'investigating', 'investigating'],
+      [{ emotion: 'EXCITED' }, 'excited', 'presenting'],
+      [{ beatFunctions: ['ESCALATION'] }, 'excited', 'presenting'],
+      [{ beatFunctions: ['CONFLICT'], emotion: 'SOMBER' }, 'skeptical', 'front'],
+      [{ emotion: 'SOMBER' }, 'thinking', 'front'],
+      [{ emotion: 'REFLECTIVE' }, 'thinking', 'front'],
+    ];
+    for (const [o, expression, pose] of rows) {
+      // A plain shot first (the handover at the window's start), then the shot of the row 8 s later.
+      const scenes = scenesOf([['a', 8000], ['b', 8000]]);
+      const p = planNarrator({ scenes, durationMs: 16_000, shots: [shot('a', { emotion: 'NEUTRAL' }), shot('b', o)], narrator: NARRATOR });
+      expect(p.track.find((b) => b.fromMs === 8000), JSON.stringify(o)).toMatchObject({ expression, pose });
+      expect(p.track.every((b) => b.expression !== 'neutral')).toBe(true);
+    }
+  });
+
+  it('his rest face is thinking in a somber story (more than half its spine blocks SOMBER), else the default', () => {
+    expect(restFaceOf(['SOMBER', 'SOMBER', 'TENSE'])).toBe('thinking');
+    expect(restFaceOf(['SOMBER', 'TENSE'])).toBe('default');
+    expect(restFaceOf([])).toBe('default');
+    const somber: DeliveryEmotion[] = ['SOMBER', 'SOMBER', 'SOMBER', 'NEUTRAL'];
+    const p = plan({ emotions: somber });
+    expect(p.restFace).toBe('thinking');
+    expect(p.track[0]).toMatchObject({ fromMs: 0, expression: 'thinking', pose: 'front' });
+    // The handover keeps the rest face.
+    expect(p.track.find((b) => b.fromMs === 3000)).toMatchObject({ expression: 'thinking', pose: 'presenting' });
+  });
+
+  it('at most one reaction a shot, reactions at least 6 s apart, repeats dropped', () => {
+    // Twenty 2 s shots, each asking for a different reaction from the last.
+    const keys = Array.from({ length: 20 }, (_, i) => `r${i}`);
+    const scenes = scenesOf(keys.map((k) => [k, 2000] as [string, number]));
+    const shots = keys.map((k, i) => shot(k, i % 2 ? { emotion: 'EXCITED' } : { infoClass: 'UNCERTAIN' }));
+    const p = planNarrator({ scenes, durationMs: 40_000, shots, narrator: NARRATOR });
+    const starts = p.reactions.map((r) => r.fromMs);
+    expect(new Set(p.reactions.map((r) => r.sceneId)).size).toBe(p.reactions.length);
+    starts.slice(1).forEach((t, i) => expect(t - starts[i]!).toBeGreaterThanOrEqual(NARRATOR_TIMING.reactionGapMs));
+    expect(p.reactions.length).toBeGreaterThan(3);
+    // No beat repeats the one before it, and the track is in time order.
+    p.track.slice(1).forEach((b, i) => {
+      expect(b.fromMs).toBeGreaterThan(p.track[i]!.fromMs);
+      expect([b.expression, b.pose]).not.toEqual([p.track[i]!.expression, p.track[i]!.pose]);
+    });
+  });
+});
+
+describe('the corner cleared with a zooming camera', () => {
+  const actor = (id: string, x: number, height = 0.58, o: Partial<StageActor> = {}): StageActor => ({ id, poses: [{ atMs: 0, pose: 'base', sprite: `cast/characters/${id}/base.png` }], x, y: 0.95, height, enter: { atMs: 0, from: 'none' }, hops: [], talk: [], zIndex: 1, ...o }) as StageActor;
+  const scene = (o: Partial<RenderStageParams> = {}) =>
+    RenderStageParams.parse({ set: { colour: '#c8b89a', background: 'cast/sets/street.png' }, actors: [], props: [], pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }] }, effects: [], ...o });
+
+  it('moves the people right of the corner and eases a punch-in that would bring them back into it on screen', () => {
+    // A 1.6 punch-in looking right at 3 s: the actor at 0.2 (and even at 0.267) would fill the corner on screen.
+    const before = scene({
+      actors: [actor('miller', 0.2), actor('wife', 0.6)],
+      camera: {
+        keys: [
+          { atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' },
+          { atMs: 3000, zoom: 1.6, x: 0.05, y: 0, ease: 'smooth' },
+          { atMs: 6000, zoom: 1, x: 0, y: 0, ease: 'smooth' },
+        ],
+      },
+      pops: [{ atMs: 1000, untilMs: 4000, x: 0.12, y: 0.8, text: 'HELP!', size: 90, colour: '#ffffff', rotation: 0 }],
+    });
+    expect(cornerFrames(before, 8000, corner, FPS, 'clear').length).toBeGreaterThan(0);
+    const c = clearNarratorZone(before, 8000, corner, { fps: FPS });
+    expect(c.cleared).toBe(true);
+    expect(c.changed).toBe(true);
+    expect(c.params.actors[0]!.x).toBeGreaterThanOrEqual(corner.x1 + halfWidth({ height: 0.58 }));
+    expect(c.params.pops[0]!.x).toBeGreaterThan(corner.x1);
+    const punch = c.params.camera.keys[1]!;
+    // Looking further left, zoomed out toward 1, or both.
+    expect(punch.zoom < 1.6 || punch.x < 0.05).toBe(true);
+    expect(cornerFrames(c.params, 8000, corner, FPS, 'clear')).toEqual([]);
+    expect(c.notes.join('; ')).toMatch(/actor\(s\) moved right of the narrator's corner.*camera key\(s\) eased/);
+  });
+
+  it('a scene already clear is left as it is', () => {
+    const p = scene({ actors: [actor('miller', 0.5)] });
+    expect(clearNarratorZone(p, 5000, corner, { fps: FPS })).toEqual({ params: p, cleared: true, changed: false, notes: [] });
+  });
+
+  it('four actors at the tallest still fit right of the corner, spread apart', () => {
+    const p = scene({ actors: [0.08, 0.14, 0.2, 0.26].map((x, i) => actor(`a${i}`, x, 0.65)) });
+    const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
+    expect(c.cleared).toBe(true);
+    const xs = c.params.actors.map((a) => a.x);
+    expect(Math.min(...xs)).toBeGreaterThanOrEqual(corner.x1 + halfWidth({ height: 0.65 }) - 1e-9);
+    expect(Math.max(...xs) + halfWidth({ height: 0.65 })).toBeLessThanOrEqual(1);
+  });
+
+  it('a cast too wide to stand right of the corner is not cleared: he steps aside for the scene', () => {
+    const p = scene({ actors: [0.1, 0.3, 0.5, 0.7].map((x, i) => actor(`a${i}`, x, 0.65)) });
+    const c = clearNarratorZone(p, 5000, corner, { fps: FPS, aspect: () => 1.6 });
+    expect(c.cleared).toBe(false);
+    expect(c.params).toBe(p);
+    expect(c.notes[0]).toMatch(/do not fit right of the narrator's corner/);
+  });
+
+  it('a free prop resting in the corner is moved right of it; one riding a shape or flying through is left alone', () => {
+    const p = scene({
+      props: [
+        { id: 'jug', sprite: 'cast/props/jug.png', height: 0.15, keys: [{ atMs: 0, x: 0.08, y: 0.875 }], arc: 0, zIndex: 2, placement: 'rests' },
+        { id: 'stone', sprite: 'cast/props/stone.png', height: 0.08, keys: [{ atMs: 0, x: -0.1, y: 0.7 }, { atMs: 400, x: 0.6, y: 0.9 }], arc: 40, zIndex: 2, placement: 'moves' },
+      ],
+    });
+    const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
+    expect(c.cleared).toBe(true);
+    expect(c.params.props[0]!.keys[0]!.x).toBeGreaterThan(corner.x1);
+    expect(c.params.props[1]).toEqual(p.props[1]);
+  });
+
+  it('the overlaps count frames where his corner meets a story face, a pop or a name label while he is on screen', () => {
+    // A short figure whose face (the top 22%) reaches down into the corner.
+    const params = scene({ actors: [actor('child', 0.1, 0.45, { label: 'Frau Troffea' })] });
+    const scenes: NarratorScene[] = [{ id: 'a', shotKey: 'a', startMs: 0, endMs: 2000, template: 'stage', params }];
+    expect(narratorOverlaps(scenes, [{ fromMs: 0, toMs: 2000 }], corner, FPS)).toBe(60);
+    expect(narratorOverlaps(scenes, [{ fromMs: 1000, toMs: 2000 }], corner, FPS)).toBe(30);
+    expect(narratorOverlaps(scenes, [], corner, FPS)).toBe(0);
+    const cleared = clearNarratorZone(params, 2000, corner, { fps: FPS });
+    expect(narratorOverlaps([{ ...scenes[0]!, params: cleared.params }], [{ fromMs: 0, toMs: 2000 }], corner, FPS)).toBe(0);
+  });
+
+  it('his halo where the corner of the set is near-black: its picture’s luma (else its colour’s) under the time-of-day tint', () => {
+    const p = scene();
+    expect(sceneHalo(p, new Map([['cast/sets/street.png', 20]]))).toBe(true);
+    expect(sceneHalo(p, new Map([['cast/sets/street.png', 120]]))).toBe(false);
+    // A dusk grade darkens a mid-grey corner under the line.
+    expect(sceneHalo({ ...p, set: { ...p.set, tint: { colour: '#000000', opacity: 0.8 } } }, new Map([['cast/sets/street.png', 120]]))).toBe(true);
+    // No picture measured: the set's colour.
+    expect(colourLuma('#c8b89a')).toBeGreaterThan(100);
+    expect(sceneHalo({ ...p, set: { colour: '#0a0a0a' } }, new Map())).toBe(true);
+  });
+});
+
+describe('the mouth and the report', () => {
+  it('one mouth level a frame of the whole video, at rest where nothing is metered; the count of frames open with no word', () => {
+    expect(narratorMouth(null, [], 90)).toHaveLength(90);
+    expect([...narratorMouth(null, [{ startMs: 0, endMs: 1000 }], 90)].every((l) => l === MOUTH_LEVEL.rest)).toBe(true);
+    const levels = new Uint8Array(90).fill(MOUTH_LEVEL.closed);
+    // Open over a word (0.2–0.8 s) and again at 2.5 s, a second after the last word: 10 frames off.
+    levels.fill(MOUTH_LEVEL.open, 6, 24);
+    levels.fill(MOUTH_LEVEL.open, 75, 85);
+    const words = [{ startMs: 200, endMs: 800 }];
+    expect(mouthOffFrames(levels, [{ fromMs: 0, toMs: 3000 }], words, FPS)).toBe(10);
+    // Only while he is drawn.
+    expect(mouthOffFrames(levels, [{ fromMs: 0, toMs: 2000 }], words, FPS)).toBe(0);
+    // No word timings: not measured.
+    expect(mouthOffFrames(levels, [{ fromMs: 0, toMs: 3000 }], [], FPS)).toBeNull();
+  });
+
+  it("the report's presenter section: the tally of the windows, every reason away (summing to awayMs), the profile's target and floor", () => {
+    const p = plan();
+    const r = presenterReport(p, NARRATOR, 60_000, 0, 3);
+    expect(Object.keys(r.away).sort()).toEqual([...NARRATOR_AWAY_REASONS].sort());
+    expect(Object.values(r.away).reduce((a, b) => a + b, 0)).toBe(r.awayMs);
+    expect(r.onMs + r.awayMs).toBe(60_000);
+    expect(r).toMatchObject({ target: 0.75, min: 0.6, overlaps: 0, mouthOffFrames: 3, coverage: 0.7833, onMs: 47_000, awayMs: 13_000 });
+    // The runs tile the video in order: windows (no reason) and runs away (a reason each).
+    let at = 0;
+    for (const run of r.windows) {
+      expect(run.fromMs).toBe(at);
+      at = run.toMs;
+    }
+    expect(at).toBe(60_000);
+    expect(r.windows.filter((x) => x.reason).map((x) => x.reason)).toEqual(['template', 'template', 'climax']);
+    const check = presenterCheck(r, story, p);
+    expect(check).toEqual({ name: 'presenter', ok: true, detail: 'on screen 78% of the story (target 75%, floor 60%); longest away 6.0 s (the climax); 0 overlap(s) of his corner with a face, a pop or a label' });
+    expect(presenterCheck({ ...r, overlaps: 2 }, story, p).ok).toBe(false);
+  });
+});
+
+describe('narrate: the Say What? fixture with the narrator on', () => {
+  const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+  const f = SAY_WHAT_FIXTURE;
+  const empty: CastIndex = { characters: [], props: [], sets: [] };
+  const castPlan = derivedCastPlan({ shots: f.shots, subjects: f.subjects, cast: empty, period: f.period, visual: visualPolicy(sayWhat.profile) });
+  const planned = planScenes({ shots: f.shots, subjects: f.subjects, words: f.words, guide: sayWhat, cast: empty, plan: castPlan }, f.direction ? [f.direction] : []);
+  const all = new Set(planned.scenes.flatMap((s) => [s.params, s.fallback?.params].flatMap((x) => (x ? spritesOf(RenderStageParams.parse(x)) : []))));
+  const maxHold = sayWhat.pacing.maxStaticHoldMs;
+  const build = () => buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold, motion: 'cartoon', narrator: { height: NARRATOR.height } });
+  const assemble = (scenes: readonly SpecScene[], narrator?: RenderNarrator) => assembleSpec({ scenes, shots: f.shots, words: f.words, title: f.title, width: 1280, height: 720, titleMs: 1000, ...(narrator ? { narrator } : {}) });
+
+  it('without a narrator the build is what it was: no corners, the same scenes', () => {
+    const plain = buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold, motion: 'cartoon' });
+    const withCorners = build();
+    expect(plain.corners).toBeUndefined();
+    expect(withCorners.final).toEqual(plain.final);
+    expect(withCorners.corners!.size).toBe(planned.scenes.filter((s) => s.template === 'stage').length);
+  });
+
+  it('spec.narrator on the spec: windows at the cuts, the mouth one level a frame, no overlaps, the report and the check', () => {
+    const built = build();
+    const n = narrate({ final: built.final, stills: built.stills, reports: built.reports, corners: built.corners!, assemble, shots: f.shots, narrator: NARRATOR, files: presenterMascotFilesIn('mascot'), envelope: null, maxHold, motion: 'cartoon' });
+    const spec = RenderSpec.parse(JSON.parse(JSON.stringify(n.assembled.spec)));
+    expect(spec.narrator).toBeDefined();
+    expect(spec.narrator!.files.master).toBe('mascot/mascot_front.svg');
+    expect(decodeMouthLevels(spec.narrator!.mouth.levels).length).toBe(specFrames(spec));
+    expect(n.report.overlaps).toBe(0);
+    expect(n.report.mouthOffFrames).toBe(0);
+    expect(n.check.name).toBe('presenter');
+    expect(n.report.windows.at(-1)!.toMs).toBe(spec.durationMs);
+    // Each window starts and ends at a cut (or the video's start or end).
+    const cuts = new Set([0, spec.durationMs, ...spec.scenes.slice(1).map((s) => s.startMs)]);
+    for (const w of spec.narrator!.windows) {
+      expect(cuts.has(w.fromMs)).toBe(true);
+      expect(cuts.has(w.toMs)).toBe(true);
+    }
+    // The scenes keep their ids and times; those he is on screen in are clear of his corner at every frame.
+    expect(spec.scenes.map((s) => [s.id, s.startMs])).toEqual(assemble(built.final).spec.scenes.map((s) => [s.id, s.startMs]));
+    for (const [i, s] of spec.scenes.entries()) {
+      if (s.template !== 'stage' || n.plan.states[i] !== null) continue;
+      expect(cornerFrames(RenderStageParams.parse(s.params), s.endMs - s.startMs, corner, FPS, 'clear'), s.id).toEqual([]);
+    }
+  });
+});
+
+describe("the prompts' narrator sentences (only where the profile has a narrator)", () => {
+  // Say What?'s guide without the narrator (its channel file has him since PRES-6), and with him.
+  const canonical = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+  const { narrator: _narrator, ...plain } = canonical.profile.visual;
+  const sayWhat = { ...canonical, profile: { ...canonical.profile, visual: plain } };
+  const narrated = { ...sayWhat, profile: { ...sayWhat.profile, visual: { ...sayWhat.profile.visual, narrator: NARRATOR } } };
+
+  it('the look judge is told he is intended, and to start an issue about him with NARRATOR: (prompt version bumped)', () => {
+    expect(LOOK_PROMPT_VERSION).toBe('animation-look-judge-1.6-2026-12-04');
+    const p = lookSystemPrompt(narrated, true);
+    expect(p).toContain(`- ${NARRATOR_LOOK_LINE}`);
+    expect(NARRATOR_LOOK_LINE).toBe(
+      "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.",
+    );
+    // Without a narrator the prompt is what it was, word for word.
+    expect(lookSystemPrompt(sayWhat, true)).toBe(p.replace(`- ${NARRATOR_LOOK_LINE}\n`, ''));
+    expect(lookSystemPrompt(sayWhat, true)).not.toContain('NARRATOR');
+    expect(lookSystemPrompt(historyEconomicsGuide('2026-12-01T00:00:00.000Z'), true)).not.toContain('narrator');
+  });
+
+  it('the choreographer keeps the left fifth free below the shoulders, people, props and text right of x 0.27 (prompt version bumped)', () => {
+    expect(CHOREOGRAPHY_PROMPT_VERSION).toBe('animation-choreography-2.7-2026-12-04');
+    const p = choreographySystemPrompt(narrated);
+    expect(p).toContain('never appears in these scenes as a character, nor any character, pose or prop that looks like it: the renderer draws it small in the bottom-left corner as the narrator, so keep the left fifth of the frame below the shoulders free: people, props and text stand right of x 0.27 (code moves them if not).');
+    expect(p).not.toContain('it has its own segments.');
+    const plain = choreographySystemPrompt(sayWhat);
+    expect(plain).toContain('never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.');
+    expect(plain).not.toContain('x 0.27');
+  });
+});

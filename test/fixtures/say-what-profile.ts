@@ -17,10 +17,15 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  * - `brand.colors` are the four primary tokens: the profile test pins them
  *   (the canonical profile adds the two cel shades, which are for cel shading
  *   only).
+ * - `visual.narrator` is left out: the tests written before the switch-on
+ *   (PRES-6) run Say What? as it was stored before it, and change its
+ *   presence freely (a narrator needs a presenter-only stage). The canonical
+ *   profile has the narrator on screen (SW-024, SW-027); the narrator's own
+ *   tests turn it on.
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const canonical = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
-const { burnInCaptions: _burnInCaptions, ...visual } = canonical.visual!;
+const { burnInCaptions: _burnInCaptions, narrator: _narrator, ...visual } = canonical.visual!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 
 export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {

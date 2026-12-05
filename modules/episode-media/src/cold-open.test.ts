@@ -3,9 +3,13 @@ import {
   CLIP_EDGE_MS,
   clipExtractArgs,
   clipKeyOf,
+  clipNameOf,
+  clipSourceOf,
   clipWindow,
   coldOpenScenesOf,
+  cornerLumaArgs,
   firstShotMidMs,
+  parseCornerLuma,
   parseFrameClaimKey,
   selectColdOpenClips,
   spoilerLineMs,
@@ -140,5 +144,53 @@ describe('the clip and the still', () => {
   it('takes a transition’s still at the middle of the next story’s first shot', () => {
     expect(firstShotMidMs([{ startMs: 0, endMs: 4_000, shotKey: 'SH001' }, { startMs: 4_000, endMs: 9_000, shotKey: 'SH002' }])).toBe(2_000);
     expect(firstShotMidMs([{ startMs: 0, endMs: 1_000, shotKey: null }, { startMs: 1_000, endMs: 2_010, shotKey: 'SH001' }])).toBe(1_500);
+  });
+});
+
+describe('a clip under a story’s narrator (SW-024)', () => {
+  const clip = { renderId: 'r1', inMs: 10_033, outMs: 13_033 };
+
+  it('is rendered again without him where its range meets one of his windows, frames a..b of the render', () => {
+    // He stands in from 12 s to 20 s: the clip's last second meets him.
+    const source = clipSourceOf(clip, { windows: [{ fromMs: 12_000, toMs: 20_000 }] });
+    expect(source).toEqual({ kind: 'clean', frameRange: [301, 390] });
+    // Its frames are the clip's: 90 at 30 fps, as the cut's 3 s.
+    expect(source.kind === 'clean' && source.frameRange[1] - source.frameRange[0] + 1).toBe(90);
+    // At another frame rate, on that clock.
+    expect(clipSourceOf(clip, { windows: [{ fromMs: 0, toMs: 60_000 }] }, 25)).toEqual({ kind: 'clean', frameRange: [251, 325] });
+  });
+
+  it('is cut from the render as before where he is away, or the render has no narrator', () => {
+    expect(clipSourceOf(clip, null)).toEqual({ kind: 'cut' });
+    expect(clipSourceOf(clip, { windows: [] })).toEqual({ kind: 'cut' });
+    // Windows that end where the clip starts, or start where it ends, do not meet it.
+    expect(clipSourceOf(clip, { windows: [{ fromMs: 0, toMs: 10_033 }, { fromMs: 13_033, toMs: 30_000 }] })).toEqual({ kind: 'cut' });
+  });
+
+  it('is stored and named apart from the cut of the same range', () => {
+    const clean = clipSourceOf(clip, { windows: [{ fromMs: 0, toMs: 60_000 }] });
+    expect(clipKeyOf(clip, clean)).toBe('r1:10033-13033:clean');
+    expect(clipNameOf(clip, clean)).toBe('r1-10033-13033-clean');
+    // The cut's key and name are as before.
+    expect(clipKeyOf(clip, { kind: 'cut' })).toBe('r1:10033-13033');
+    expect(clipNameOf(clip)).toBe('r1-10033-13033');
+  });
+});
+
+describe('the light in the narrator’s corner of a clip', () => {
+  it('crops his reserved box and prints each frame’s mean luma', () => {
+    expect(cornerLumaArgs('clip.mp4', { x0: 0, x1: 0.18, y0: 0.5, y1: 1 }).join(' ')).toBe(
+      '-hide_banner -v error -i clip.mp4 -an -vf crop=w=iw*0.1800:h=ih*0.5000:x=iw*0.0000:y=ih*0.5000,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=- -f null -',
+    );
+  });
+
+  it('averages the frames and stretches the video range to the full one', () => {
+    const out = (ys: number[]) => ys.map((y, i) => `frame:${i} pts:${i * 512} pts_time:${i / 30}\nlavfi.signalstats.YAVG=${y}\n`).join('');
+    expect(parseCornerLuma(out([16, 16]))).toBe(0);
+    expect(parseCornerLuma(out([235]))).toBe(255);
+    expect(parseCornerLuma(out([40, 46]))).toBeCloseTo(((43 - 16) * 255) / 219, 6);
+    // Out of range values are clamped; no frame read is null.
+    expect(parseCornerLuma(out([10]))).toBe(0);
+    expect(parseCornerLuma('')).toBeNull();
   });
 });

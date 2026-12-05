@@ -59,6 +59,11 @@ export interface RuntimeStory {
   sec: number;
   /** episode_candidates.commission_score: who is weakest. */
   commissionScore: number;
+  /**
+   * Its script is not cut for the runtime (TIGHTEN never names it): it is storyboarded or rendered already (a render
+   * stands for its narration: cutting it would throw the render away), or it was tightened once in this order version.
+   */
+  fixed?: boolean;
 }
 
 export interface RuntimeContext {
@@ -160,7 +165,7 @@ export function longestStory<S extends RuntimeStory>(stories: readonly S[]): S {
  * | below min                   | ADD_STORY (PROMOTE_STANDBY when one is held)   | ESCALATE              |
  * | min to min + 25% (inclusive)| STANDBY (IN_WINDOW when one is already held)   | IN_WINDOW             |
  * | above that, up to max       | IN_WINDOW                                      | IN_WINDOW             |
- * | above max                   | TIGHTEN the longest (ESCALATE when it cannot)  | DROP the weakest      |
+ * | above max                   | TIGHTEN the longest not `fixed` (ESCALATE when it cannot) | DROP the weakest |
  *
  * TIGHTEN is given only when the longest story can lose the excess and stay at or above the format's story minimum
  * (tightenToSec, `floorHit` false); otherwise the check is ESCALATE, which is no adjustment.
@@ -195,8 +200,9 @@ export function estimateAction(ctx: RuntimeContext, stories: readonly RuntimeSto
  * | below min, no standby, below the limit| ADD_STORY                                |
  * | below min at the story limit          | ESCALATE                                 |
  * | above max with one story more         | DROP the weakest                         |
- * | above max with the pitched count      | TIGHTEN the longest                      |
+ * | above max with the pitched count      | TIGHTEN the longest not `fixed`          |
  * | the same, the cut below the minimum   | ESCALATE (the longest cannot lose the excess above the story minimum) |
+ * | the same, every story `fixed`         | ESCALATE (no story's script may be cut)  |
  *
  * The story limit is one story more than pitched, and never more than the format's stories.max (§5.6's "fewer than
  * stories.max stories" with §5.7's "adds one story"; for a five-story Say What? episode the two are the same, six).
@@ -301,13 +307,16 @@ function short(ctx: RuntimeContext, stories: readonly RuntimeStory[]): [RuntimeA
 }
 
 /**
- * Above the window: drop the weakest of more stories than were pitched; tighten the longest otherwise. When the
- * longest cannot lose the excess above the story minimum, no story can: the rules allow no drop at the pitched
- * count, so the check escalates.
+ * Above the window: drop the weakest of more stories than were pitched; tighten the longest otherwise, among the
+ * stories that may be cut (not `fixed`). When that one cannot lose the excess above the story minimum, no shorter one
+ * can; when every story is fixed, none can be cut: the rules allow no drop at the pitched count, so the check
+ * escalates.
  */
 function long(stage: RuntimeCheckStage, ctx: RuntimeContext, stories: readonly RuntimeStory[], t: Totals): [RuntimeAction, string | null] {
   if (stories.length > ctx.pitchedStories) return ['DROP', weakestStory(stories).key];
-  const longest = longestStory(stories);
+  const open = stories.filter((s) => !s.fixed);
+  if (!open.length) return ['ESCALATE', null];
+  const longest = longestStory(open);
   return tightenTarget(stage, ms(longest.sec), t.totalMs, t.maxMs, ctx.settings.format).floorHit ? ['ESCALATE', null] : ['TIGHTEN', longest.key];
 }
 

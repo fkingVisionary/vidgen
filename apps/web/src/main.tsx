@@ -37,6 +37,8 @@ const ChannelPage = page(() => import('./pages/ChannelPage.tsx'), 'ChannelPage')
 const WritingPage = page(() => import('./pages/WritingPage.tsx'), 'WritingPage');
 const VoiceProfilesPage = page(() => import('./pages/VoiceProfilesPage.tsx'), 'VoiceProfilesPage');
 const VisualProfilesPage = page(() => import('./pages/VisualProfilesPage.tsx'), 'VisualProfilesPage');
+const NewVideoPage = page(() => import('./pages/NewVideoPage.tsx'), 'NewVideoPage');
+const EpisodePage = page(() => import('./pages/EpisodePage.tsx'), 'EpisodePage');
 
 /** Once the first page is up, fetch the five tabs' code while the browser is idle, so a tap on a tab is quick. */
 function preloadTabs() {
@@ -63,6 +65,9 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/" element={<InboxPage />} />
             <Route path="/inbox" element={<ToHome />} />
             <Route path="/making" element={<MakingPage />} />
+            {/* New video (SW-028): the sheet, and an episode's page while its stories are picked and once it is made. */}
+            <Route path="/new" element={<NewVideoPage />} />
+            <Route path="/episodes/:id" element={<EpisodePage />} />
             <Route path="/money" element={<MoneyPage />} />
             <Route path="/more" element={<MorePage />} />
             <Route path="/more/system" element={<SystemPage />} />

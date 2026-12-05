@@ -30,10 +30,11 @@ afterEach(async () => {
 
 type Projects = ConstructorParameters<typeof EpisodeDirector>[0]['projects'];
 
-function director(o: { owner?: string; projects?: Projects; nudged?: string[]; handlers?: EpisodeDirectorDeps['handlers']; sweepLimit?: number } = {}): EpisodeDirector {
+function director(o: { owner?: string; projects?: Projects; nudged?: string[]; handlers?: EpisodeDirectorDeps['handlers']; sweepLimit?: number; scripts?: EpisodeDirectorDeps['scripts'] } = {}): EpisodeDirector {
   const d = new EpisodeDirector({
     db,
     projects: o.projects ?? new ProjectService({ db }),
+    ...(o.scripts ? { scripts: o.scripts } : {}),
     ...(o.owner ? { owner: o.owner } : {}),
     ...(o.handlers ? { handlers: o.handlers } : {}),
     ...(o.sweepLimit ? { sweepLimit: o.sweepLimit } : {}),
@@ -234,7 +235,7 @@ describe('a finished story rewound by hand', () => {
   it('holds the episode (order, hold) for the owner, once per rewind; their go on leaves the story as it was rendered', async () => {
     const f = await seedEpisodeFrame(db, { stories: 3 });
     const [one, two] = f.stories as [(typeof f.stories)[number], (typeof f.stories)[number]];
-    const d = director();
+    const d = director({ scripts: new ProjectService({ db }) });
     // Both stories finished: their segments are rendered. Story two is where its render left it; story one was rewound
     // by a person on its own project to its script gate (not reopened by its Director).
     await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId, storyProjectId: { in: [one.projectId, two.projectId] } }, data: { status: 'RENDERED' } });
@@ -249,7 +250,7 @@ describe('a finished story rewound by hand', () => {
     expect((await episodeRow(f.episodeId)).status).toBe('PRODUCING');
 
     await new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20 }).resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
-    expect(await d.advance(f.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: 'the episode is producing: its step is not built yet (A5b2)' });
+    expect(await d.advance(f.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: "2 of 3 stories are rendered (S3 is not yet); the frame's script for running order v1 is being written" });
     expect(await events(f.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
     // Rewound again (a new phase run): held again.
     await db.project.update({ where: { id: one.projectId }, data: { status: 'STORY_REVIEW', phaseSeq: { increment: 1 } } });
@@ -271,7 +272,8 @@ describe('the status events', () => {
     }
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'SCRIPTING', waiting: '0 of 3 scripts are approved' });
     for (const key of ['K1', 'K2', 'K3']) await scriptApproved(db, await storyOf(db, ep.episodeId, key));
-    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'ORDERING', waiting: 'the episode is ordering: its step is not built yet (A5b2)' });
+    // ORDERING writes the order and checks its runtime; this Director has no Judge wired, so it holds the order (A5b2).
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'ORDERING', waiting: 'The Director cannot judge the running order: it has no Judge wired. Restart the service with the episode wiring' });
 
     const changes = (await events(ep.frameProjectId, EPISODE_STATUS_CHANGED)).map((e) => EpisodeStatusChangedData.parse(e.data));
     expect(changes.map((c) => [c.from, c.to, c.by])).toEqual([

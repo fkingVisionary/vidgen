@@ -1,4 +1,4 @@
-import type { BeatFunction, CastBasis, ChannelStyleGuideContent, ContinuitySpec, ScriptBlockClass, ShotSpec, ShotSubjectDetail, VisualTreatment } from '@docengine/core';
+import type { BeatFunction, CastBasis, ChannelStyleGuideContent, ContinuitySpec, DeliveryEmotion, ScriptBlockClass, ShotSpec, ShotSubjectDetail, VisualTreatment } from '@docengine/core';
 
 /**
  * The pure inputs of the animated render's planning: the storyboard's shots
@@ -30,6 +30,10 @@ export interface ShotInput {
   /** The functions of the shot's visual beat (for the music cue plan). */
   beatFunctions: BeatFunction[];
   beatTitle: string | null;
+  /** The storyboard beat the shot belongs to (where a beat starts: the narrator's reactions); absent: not said. */
+  beatKey?: string;
+  /** The delivery emotion of the spine block over the shot's midpoint (the narrator's reactions); absent or null: not said. */
+  emotion?: DeliveryEmotion | null;
   /** A sourced image attached to the shot (a document, an archival image), as a public-dir path; null: none. */
   sourcedImage: string | null;
   /** Revision 2: the first shot of its section (a text/motion treatment may be a chapter card only here). */

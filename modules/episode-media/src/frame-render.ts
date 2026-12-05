@@ -5,14 +5,21 @@ import { dirname, join } from 'node:path';
 import { CastLibrary, eligibleTracks, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
 import { BrandRegistryError, brandRole, channelBrandAssets, presenterMascotAssets, type RegisteredBrandAsset } from '@docengine/channel';
 import {
+  AnimationPublicFile,
   EpisodeFrameRenderJobInput,
   EpisodeScriptMeta,
   CastQaRecord,
   NarrationTimelineEntry,
   RENDER_LIMITS,
+  RenderSpec,
+  decodeMouthLevels,
+  narratorMouthOffFrames,
+  narratorTally,
+  narratorZone,
+  type ChannelNarrator,
   type EpisodeSegmentRole,
   type MusicCue as PlannedMusicCue,
-  type RenderSpec,
+  type NarratorSpan,
   type RenderStylePack,
 } from '@docengine/core';
 import type { CastSet, Prisma } from '@docengine/database';
@@ -25,26 +32,31 @@ import {
   clipExtractArgs,
   clipKeyOf,
   clipNameOf,
+  clipSourceOf,
   coldOpenScenesOf,
+  cornerLumaArgs,
   firstShotMidMs,
+  parseCornerLuma,
   selectColdOpenClips,
   spoilerShotKeys,
   stillArgs,
+  type ClipSource,
   type ColdOpenSelection,
   type ColdOpenStory,
 } from './cold-open.ts';
 import {
   CONNECTIVE_TIMING,
   FRAME_PUBLIC,
-  FRAME_RENDER_VERSION,
   PRESENTER_SETS,
   TRANSITION_BACKDROP,
   backdropSetOf,
   buildColdOpenSpec,
   buildPresenterSpec,
+  coldOpenHalo,
   coldOpenSceneSpans,
   connectiveTailMs,
   dryTailMs,
+  frameRenderVersionOf,
   lowerThirdOf,
   parseFrameFixes,
   presenterSegmentMs,
@@ -59,7 +71,7 @@ import {
   type PresenterSetName,
 } from './presenter-spec.ts';
 import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
-import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg, secs } from './tools.ts';
+import { ffmpegBin, fileSha256, hashOf, meterFrames, removeDir, rendererVersion, run, runFfmpeg, secs } from './tools.ts';
 
 /**
  * EPISODE_FRAME_RENDER (design §7.9): the connective segments of one running
@@ -85,6 +97,17 @@ import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg,
  *
  * A cold-open clip (VIDEO_CLIP) and a transition's still (IMAGE) are stored
  * on the frame project keyed by their source range, so a re-run reuses them.
+ *
+ * The narrator on screen (SW-024). A story rendered with him carries him in
+ * its corner: a clip range that meets one of his windows is not cut from the
+ * render's file but rendered again, on the CPU (no provider call), from the
+ * render's stored spec without `narrator`, its public directory rebuilt from
+ * the render's report.publicFiles, frames a..b only (renderVideo's
+ * frameRange); it is stored as a clip of its own. A transition's still taken
+ * where he stands is rendered again the same way (its one frame), so the
+ * presenter never stands over a second one. Where the channel has a
+ * narrator, the cold open draws him over its clips (buildColdOpenSpec), his
+ * halo per clip from the light in his corner of it (coldOpenHalo).
  * Each segment asset records its caption words (on the narration slice's
  * clock) and its narration offset in its metadata: the assembler's captions
  * read them.
@@ -252,6 +275,14 @@ export const sliceArgs = (src: string, out: string, o: { startMs: number; endMs:
 
 interface StoryRender {
   key: string;
+  /** The render's stored spec as written (rendered again from it, without the narrator, for a clean clip). */
+  spec: unknown;
+  /** Its frame rate (the spec's). */
+  fps: number;
+  /** The narrator's windows in it (ms on its clock); null: rendered without him. */
+  narrator: { windows: NarratorSpan[] } | null;
+  /** Every stored file its silent render read from its public directory (report.publicFiles); null: the report lists none. */
+  publicFiles: AnimationPublicFile[] | null;
   /** Its place in the running order. */
   position: number;
   title: string;
@@ -266,9 +297,12 @@ interface StoryRender {
 }
 
 const RenderedSpec = z.looseObject({
+  fps: z.number().optional(),
   durationMs: z.number(),
   scenes: z.array(z.looseObject({ id: z.string(), shotKey: z.string().nullable().optional(), startMs: z.number(), endMs: z.number() })),
+  narrator: z.looseObject({ windows: z.array(z.looseObject({ fromMs: z.number(), toMs: z.number() })) }).optional(),
 });
+const RenderedPublicFiles = z.looseObject({ publicFiles: z.array(AnimationPublicFile).optional() });
 
 interface SegmentRow {
   id: string;
@@ -297,10 +331,17 @@ interface Prepared {
   durationMs: number;
   /** The tail after the narration (the cold open's closing beat): the role's own, or a dry join's shortened one. */
   tailMs: number;
+  /** The version it is hashed and reported with (frameRenderVersionOf). */
+  version: string;
+  /** The cold open's: the channel's narrator, who speaks it over its clips; null otherwise. */
+  narrator: Pick<ChannelNarrator, 'height'> | null;
+  /** How each of the selection's clips is made (in its order): cut from its render, or rendered again without the narrator. */
+  sources: ClipSource[];
   overrides: FrameOverrides;
   unapplied: string[];
   fixes: string[];
-  backdrop: { set: PresenterSetName; imageAssetId: string; storageKey: string } | { still: { renderId: string; atMs: number; storyKey: string } };
+  /** A transition's still: `clean` names the frame of the story's render to render again without its narrator, where he stands at atMs. */
+  backdrop: { set: PresenterSetName; imageAssetId: string; storageKey: string } | { still: { renderId: string; atMs: number; storyKey: string; clean?: [number, number] } };
   lowerThird: { kicker: string; title: string } | null;
   selection: ColdOpenSelection | null;
   spans: ReturnType<typeof coldOpenSceneSpans> | null;
@@ -333,6 +374,8 @@ class FrameRenderRun {
   private refusal: string | null = null;
   /** The fixes each segment's current asset was rendered with, by segment row (fixesOf). */
   private readonly standing = new Map<string, string[]>();
+  /** A story render's public directory, rebuilt from its report's publicFiles, by render id (memberPublicDir). */
+  private readonly memberDirs = new Map<string, string>();
 
   constructor(
     private readonly ctx: StageContext,
@@ -375,8 +418,8 @@ class FrameRenderRun {
     // The renderer's version is an input of every segment's hash: a hash without it would skip a segment a new renderer draws differently.
     const renderer = await rendererVersion();
     if (!renderer) throw new NonRetryableError("The renderer's version cannot be read (the render package's dependencies): no segment is hashed without it");
+    // The version is each segment's own (frameRenderVersionOf): prepare adds it.
     const common = {
-      version: FRAME_RENDER_VERSION,
       renderer,
       limits: RENDER_LIMITS,
       size: { width: this.width, height: this.height },
@@ -503,6 +546,10 @@ class FrameRenderRun {
       if (!spec.success) throw new NonRetryableError(`${s.segmentKey}'s render ${render.id} has no readable spec`);
       out.push({
         key: s.segmentKey,
+        spec: render.spec,
+        fps: spec.data.fps ?? RENDER_LIMITS.fps,
+        narrator: spec.data.narrator ? { windows: spec.data.narrator.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })) } : null,
+        publicFiles: RenderedPublicFiles.safeParse(render.report).data?.publicFiles ?? null,
         position: s.position,
         title: render.project.title,
         index: i + 1,
@@ -678,6 +725,8 @@ class FrameRenderRun {
     let tailMs = ownTailMs;
     let durationMs: number;
     let selection: ColdOpenSelection | null = null;
+    let sources: ClipSource[] = [];
+    let narrator: Prepared['narrator'] = null;
     let spans: Prepared['spans'] = null;
     let lowerThird: Prepared['lowerThird'] = null;
     let backdrop: Prepared['backdrop'];
@@ -686,6 +735,13 @@ class FrameRenderRun {
       durationMs = spans.closer.endMs;
       const claimsOf = new Map(part.blocks.map((b) => [b.key, b.claimKeys] as const));
       selection = selectColdOpenClips(coldOpenScenesOf(spans.spans, (k) => claimsOf.get(k) ?? []), await this.coldOpenStories(a.stories));
+      // A range that meets a story's narrator is rendered again without him; the channel's narrator speaks the cold open.
+      sources = selection.clips.map((c) => {
+        const story = a.stories.find((s) => s.renderId === c.renderId)!;
+        return clipSourceOf(c, story.narrator, story.fps);
+      });
+      const own = a.guide.content.profile.visual.narrator;
+      narrator = own ? { height: own.height } : null;
       const name = backdropSetOf(role, overrides)!;
       backdrop = { set: name, ...(await this.presenterSet(name, a.guide)) };
     } else {
@@ -695,7 +751,13 @@ class FrameRenderRun {
         if (!next) throw new NonRetryableError(`${segment.segmentKey} has no story after it`);
         lowerThird = lowerThirdOf('TRANSITION', { channelName: a.episode.channelName, tagline: null, theme: a.episode.theme, story: { index: next.index, count: a.stories.length, title: next.title } });
         const name = backdropSetOf(role, overrides);
-        backdrop = name ? { set: name, ...(await this.presenterSet(name, a.guide)) } : { still: { renderId: next.renderId, atMs: firstShotMidMs(next.scenes), storyKey: next.key } };
+        if (name) backdrop = { set: name, ...(await this.presenterSet(name, a.guide)) };
+        else {
+          // A still where the story's narrator stands is rendered again without him: the presenter never stands over a second one.
+          const atMs = firstShotMidMs(next.scenes);
+          const source = clipSourceOf({ inMs: atMs, outMs: atMs + 1000 / next.fps }, next.narrator, next.fps);
+          backdrop = { still: { renderId: next.renderId, atMs, storyKey: next.key, ...(source.kind === 'clean' ? { clean: source.frameRange } : {}) } };
+        }
       } else {
         lowerThird = lowerThirdOf(role, { channelName: a.episode.channelName, tagline: a.guide.content.profile.identity.tagline ?? null, theme: a.episode.theme });
         const name = backdropSetOf(role, overrides)!;
@@ -727,8 +789,11 @@ class FrameRenderRun {
       } else durationMs = presenterSegmentMs(role, part, tailMs);
       plan = planFor(durationMs, spans?.closer.startMs);
     }
+    // The version moves only where the picture can differ from episode-frame.2's: his cold open, or a clip made without a story's narrator.
+    const version = frameRenderVersionOf(!!narrator || sources.some((x) => x.kind === 'clean') || ('still' in backdrop && !!backdrop.still.clean));
     const inputs = {
       ...a.common,
+      version,
       segment: { key: segment.segmentKey, role },
       narration: {
         blocks: part.blocks.map((b) => ({ key: b.key, startMs: rel(b.startMs), endMs: rel(b.endMs), presenter: b.presenter, claimKeys: b.claimKeys })),
@@ -736,15 +801,22 @@ class FrameRenderRun {
         takes: part.takes.map((t) => ({ generationId: t.generationId, startMs: rel(t.startMs), endMs: rel(t.endMs) })),
         lengthMs: part.endMs - part.startMs,
       },
-      backdrop: 'set' in backdrop ? { set: backdrop.set, imageAssetId: backdrop.imageAssetId } : { still: { renderId: backdrop.still.renderId, atMs: backdrop.still.atMs } },
+      backdrop: 'set' in backdrop ? { set: backdrop.set, imageAssetId: backdrop.imageAssetId } : { still: { renderId: backdrop.still.renderId, atMs: backdrop.still.atMs, ...(backdrop.still.clean ? { clean: true } : {}) } },
       lowerThird,
-      clips: selection ? { clips: selection.clips.map((c) => ({ sceneKey: c.sceneKey, renderId: c.renderId, shotKey: c.shotKey, inMs: c.inMs, outMs: c.outMs, title: c.storyTitle })), fallbacks: selection.fallbacks.map((f) => f.sceneKey) } : null,
+      clips: selection
+        ? {
+            clips: selection.clips.map((c, i) => ({ sceneKey: c.sceneKey, renderId: c.renderId, shotKey: c.shotKey, inMs: c.inMs, outMs: c.outMs, title: c.storyTitle, ...(sources[i]?.kind === 'clean' ? { clean: true } : {}) })),
+            fallbacks: selection.fallbacks.map((f) => f.sceneKey),
+          }
+        : null,
+      // The channel's narrator over the cold open (his height is all of the profile's narrator that the picture shows).
+      ...(narrator ? { narrator } : {}),
       music: plan.cues.map((c) => ({ trackId: c.trackId, assetId: a.tracks.find((t) => t.id === c.trackId)?.assetId ?? null, startMs: c.startMs, endMs: c.endMs, offsetMs: c.offsetMs, fadeInMs: c.fadeInMs, fadeOutMs: c.fadeOutMs, role: c.role })),
       fixes,
       // A dry join's shortened tail makes another picture (a segment with its own tail hashes as before).
       ...(tailMs !== ownTailMs ? { tailMs } : {}),
     };
-    return { segment, part, role, durationMs, tailMs, overrides, unapplied, fixes, backdrop, lowerThird, selection, spans, cues: plan.cues, inputs, hash: hashOf(inputs) };
+    return { segment, part, role, durationMs, tailMs, version, narrator, sources, overrides, unapplied, fixes, backdrop, lowerThird, selection, spans, cues: plan.cues, inputs, hash: hashOf(inputs) };
   }
 
   private async storyFile(story: Pick<StoryRender, 'renderId' | 'storageKey'>): Promise<string> {
@@ -804,6 +876,7 @@ class FrameRenderRun {
 
     // The backdrop.
     let backdrop: PresenterBackdrop;
+    let cleanStill: { storyKey: string; renderId: string; atMs: number; frameRange: [number, number]; frames: number; renderMs: number } | null = null;
     if ('set' in p.backdrop) {
       const image = FRAME_PUBLIC.backdrop(PRESENTER_SETS[p.backdrop.set].key);
       await this.storage.getToFile(p.backdrop.storageKey, join(a.pub, image), { signal: ctx.signal });
@@ -813,14 +886,23 @@ class FrameRenderRun {
       const story = a.stories.find((s) => s.renderId === still.renderId)!;
       const image = FRAME_PUBLIC.still(key);
       const file = join(a.pub, image);
+      const clean = still.clean;
       await this.derived({
         kind: 'IMAGE',
-        key: `${still.renderId}@${still.atMs}`,
+        key: `${still.renderId}@${still.atMs}${clean ? ':clean' : ''}`,
         file,
         mimeType: 'image/png',
         ext: 'png',
-        make: async () => void (await runFfmpeg(stillArgs(await this.storyFile(story), file, still.atMs), ctx.signal)),
-        metadata: { role: 'transition-still', renderId: still.renderId, atMs: still.atMs, storyKey: still.storyKey },
+        make: clean
+          ? async () => {
+              // The one frame, rendered again without the narrator, then taken as the still.
+              const frame = join(this.dir, 'out', `${key}.still-clean.mp4`);
+              await mkdir(dirname(frame), { recursive: true });
+              cleanStill = { storyKey: still.storyKey, renderId: still.renderId, atMs: still.atMs, frameRange: clean, ...(await this.cleanClip(story, clean, frame)) };
+              await runFfmpeg(stillArgs(frame, file, 0), ctx.signal);
+            }
+          : async () => void (await runFfmpeg(stillArgs(await this.storyFile(story), file, still.atMs), ctx.signal)),
+        metadata: { role: 'transition-still', renderId: still.renderId, atMs: still.atMs, storyKey: still.storyKey, ...(clean ? { clean: true, frameRange: clean } : {}) },
       });
       backdrop = { image, ...TRANSITION_BACKDROP };
     }
@@ -829,26 +911,33 @@ class FrameRenderRun {
     const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides, tailMs: p.tailMs };
     let built: ConnectiveSpec;
     const clipIds: string[] = [];
+    const cleanClips: { storyKey: string; renderId: string; inMs: number; outMs: number; frameRange: [number, number]; frames: number; renderMs: number }[] = [];
     if (p.role === 'COLD_OPEN') {
       const clips = new Map<string, ColdOpenSceneClip>();
-      for (const c of p.selection!.clips) {
+      for (const [i, c] of p.selection!.clips.entries()) {
         const story = a.stories.find((s) => s.renderId === c.renderId)!;
-        const video = FRAME_PUBLIC.clip(clipNameOf(c));
+        const source = p.sources[i] ?? { kind: 'cut' };
+        const video = FRAME_PUBLIC.clip(clipNameOf(c, source));
         const file = join(a.pub, video);
         clipIds.push(
           await this.derived({
             kind: 'VIDEO_CLIP',
-            key: clipKeyOf(c),
+            key: clipKeyOf(c, source),
             file,
             mimeType: 'video/mp4',
             ext: 'mp4',
-            make: async () => void (await runFfmpeg(clipExtractArgs(await this.storyFile(story), file, c.inMs, c.outMs), ctx.signal)),
-            metadata: { role: 'cold-open-clip', renderId: c.renderId, storyKey: c.storyKey, shotKey: c.shotKey, inMs: c.inMs, outMs: c.outMs },
+            make:
+              source.kind === 'clean'
+                ? async () => void cleanClips.push({ storyKey: c.storyKey, renderId: c.renderId, inMs: c.inMs, outMs: c.outMs, frameRange: source.frameRange, ...(await this.cleanClip(story, source.frameRange, file)) })
+                : async () => void (await runFfmpeg(clipExtractArgs(await this.storyFile(story), file, c.inMs, c.outMs), ctx.signal)),
+            metadata: { role: 'cold-open-clip', renderId: c.renderId, storyKey: c.storyKey, shotKey: c.shotKey, inMs: c.inMs, outMs: c.outMs, ...(source.kind === 'clean' ? { clean: true, frameRange: source.frameRange } : {}) },
           }),
         );
-        clips.set(c.sceneKey, { video, inMs: 0, outMs: c.outMs - c.inMs, storyTitle: c.storyTitle });
+        // His halo over the clip: the light in his corner of it, as he will stand on it.
+        const halo = p.narrator ? { halo: coldOpenHalo(await this.cornerLuma(file, p.narrator.height), p.narrator.height, this.width / this.height) } : {};
+        clips.set(c.sceneKey, { video, inMs: 0, outMs: c.outMs - c.inMs, storyTitle: c.storyTitle, ...halo });
       }
-      built = buildColdOpenSpec({ ...common, clips, backdrop });
+      built = buildColdOpenSpec({ ...common, clips, backdrop, ...(p.narrator ? { narrator: p.narrator } : {}) });
     } else {
       built = buildPresenterSpec({ ...common, role: p.role, backdrop, lowerThird: p.lowerThird });
     }
@@ -895,8 +984,9 @@ class FrameRenderRun {
       narrationMs: p.part.endMs - p.part.startMs,
       words: p.part.words.map((w) => ({ text: w.text, startMs: w.startMs - p.part.startMs, endMs: w.endMs - p.part.startMs })),
     };
+    const narrated = spec.narrator;
     const report = {
-      frameRenderVersion: FRAME_RENDER_VERSION,
+      frameRenderVersion: p.version,
       voiceAssemblyId: a.assemblyId,
       narrationStartMs: p.part.startMs,
       narrationEndMs: p.part.endMs,
@@ -917,6 +1007,22 @@ class FrameRenderRun {
       ...(p.tailMs !== connectiveTailMs(p.role) ? { ownTailMs: connectiveTailMs(p.role) } : {}),
       music: { cues: p.cues.map((c) => ({ trackId: c.trackId, startMs: c.startMs, endMs: c.endMs, role: c.role, tone: c.tone })), levels: mix.music, loudness: { integratedLufs: mix.loudness.integratedLufs, truePeakDb: mix.loudness.truePeakDb } },
       render: { frames: r.frames, framesPerSecond: r.framesPerSecond, renderMs: Math.round(r.renderMs), bundleMs: Math.round(r.bundleMs) },
+      // The clips this job rendered again without a story's narrator (a stored one reused is not listed), and how long each took.
+      ...(cleanClips.length ? { cleanClips } : {}),
+      // The transition's still, rendered again without the story's narrator by this job (a stored one reused is not listed).
+      ...(cleanStill ? { cleanStill } : {}),
+      // The narrator over the cold open: his windows (ms on the segment's clock), his time on screen, his mouth against the words heard.
+      ...(narrated
+        ? {
+            narrator: {
+              height: narrated.height,
+              windows: narrated.windows,
+              onMs: narratorTally(narrated.windows, spec.durationMs).onMs,
+              coverage: +narratorTally(narrated.windows, spec.durationMs).coverage.toFixed(4),
+              mouthOffFrames: narratorMouthOffFrames(decodeMouthLevels(narrated.mouth.levels), narrated.windows, built.words, spec.fps),
+            },
+          }
+        : {}),
     };
     const mock = ctx.usedMockProvider() || ctx.providers.storage.info.mock || this.narrationMock;
     const sizeBytes = BigInt((await stat(out)).size);
@@ -957,13 +1063,59 @@ class FrameRenderRun {
     }
     await this.checkpoint(key, { inputHash: p.hash, assetId, durationMs });
     this.rendered.push(key);
-    await ctx.progress(`${key}: rendered, ${(durationMs / 1000).toFixed(1)} s${p.selection ? `, ${p.selection.clips.length} clip(s), ${p.selection.fallbacks.length} presenter fallback(s)` : ''}${p.unapplied.length ? `; ${p.unapplied.length} fix(es) named nothing the builder changes` : ''}`, {
+    await ctx.progress(`${key}: rendered, ${(durationMs / 1000).toFixed(1)} s${p.selection ? `, ${p.selection.clips.length} clip(s)${cleanClips.length ? ` (${cleanClips.length} rendered again without the narrator)` : ''}, ${p.selection.fallbacks.length} presenter fallback(s)` : ''}${narrated ? `, the narrator on screen ${narrated.windows.length} time(s)` : ''}${p.unapplied.length ? `; ${p.unapplied.length} fix(es) named nothing the builder changes` : ''}`, {
       segmentKey: key,
       assetId,
       inputHash: p.hash,
       unappliedFixes: p.unapplied,
     });
     return true;
+  }
+
+  /**
+   * A clip rendered again without the narrator: frames a..b of a story render, from its stored spec with `narrator`
+   * removed, in its own public directory (memberPublicDir). CPU only: no provider is called. Returns its frame count
+   * and how long it took.
+   */
+  private async cleanClip(story: StoryRender, frameRange: [number, number], out: string): Promise<{ frames: number; renderMs: number }> {
+    const { ctx } = this;
+    const parsed = RenderSpec.safeParse(story.spec);
+    if (!parsed.success) {
+      const why = parsed.error.issues.slice(0, 2).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+      throw new NonRetryableError(`${story.key}'s render ${story.renderId} shows the narrator where the cold open cuts it, and its spec cannot be rendered again without him (${why})`);
+    }
+    const { narrator: _narrator, ...clean } = parsed.data;
+    const publicDir = await this.memberPublicDir(story);
+    const render = this.deps.render ?? renderVideo;
+    const t0 = Date.now();
+    const r = await render(clean, {
+      outFile: out,
+      publicDir,
+      frameRange,
+      signal: ctx.signal,
+      ...(this.deps.concurrency ? { concurrency: this.deps.concurrency } : {}),
+      ...(this.deps.browserExecutable ? { browserExecutable: this.deps.browserExecutable } : {}),
+    });
+    const expected = frameRange[1] - frameRange[0] + 1;
+    if (r.frames !== expected) throw new Error(`${story.key}'s clip ${frameRange[0]}..${frameRange[1]} was rendered with ${r.frames} frame(s), not ${expected}`);
+    return { frames: r.frames, renderMs: Math.round(Date.now() - t0) };
+  }
+
+  /** A story render's public directory, rebuilt once per job from its report's publicFiles (each to its path, from its storage key). */
+  private async memberPublicDir(story: StoryRender): Promise<string> {
+    const known = this.memberDirs.get(story.renderId);
+    if (known) return known;
+    if (!story.publicFiles?.length) throw new NonRetryableError(`${story.key}'s render ${story.renderId} shows the narrator where the cold open cuts it, but its report lists no public files: it cannot be rendered again without him (render the story again)`);
+    const dir = join(this.dir, 'members', story.renderId);
+    for (const f of story.publicFiles) await this.storage.getToFile(f.storageKey, join(dir, f.path), { signal: this.ctx.signal });
+    this.memberDirs.set(story.renderId, dir);
+    return dir;
+  }
+
+  /** A clip's mean luma inside the narrator's reserved corner (cornerLumaArgs), over every frame; null when none could be read. */
+  private async cornerLuma(file: string, height: number): Promise<number | null> {
+    const { stdout } = await run(ffmpegBin(), cornerLumaArgs(file, narratorZone(height, this.width / this.height).reserved), this.ctx.signal);
+    return parseCornerLuma(stdout);
   }
 
   /** The frame's assembled narration, written once per job. */

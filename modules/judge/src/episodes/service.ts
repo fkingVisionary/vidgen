@@ -38,6 +38,8 @@ import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedDat
 import { loadGuardSnapshot, themeGuard, themeWhy } from './guard.ts';
 import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, unanswered, writeNamed, type NamedStory } from './named.ts';
 import { recordEpisodeStatus } from './status-events.ts';
+import { EPISODE_MORE_ASKED, EpisodeMoreAskedData, EpisodeSuggestMoreInput, MAX_CANDIDATE_NUMBER, SUGGEST_MORE, holdSentenceOf, type EpisodeSuggestedMore } from '@docengine/core';
+import { askCounted, askOpen, readOwnerAsks } from './steps/pitching.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -303,7 +305,8 @@ export class EpisodeService {
    * the theme guard refuses — an open episode's theme, or one denied lately — is a 409 that says why), `named` (the
    * stories the owner wants, at most as many as the episode tells: each is pitched, checked, and pinned first, or
    * asked about: named.ts) and `runtimeMinutes` (within the window the format gives the story count, else a 409). All
-   * three are snapshotted into the settings and recorded on EPISODE_CREATED.
+   * three are snapshotted into the settings and recorded on EPISODE_CREATED. So is `suggest`, how many stories the
+   * first pitch suggests (from the story count, else a 409 "To pick 5 stories, ask for at least 5 suggestions", to 12).
    */
   async pitch(channelRef: string, actor: string, raw: EpisodePitchInput = {}): Promise<PitchedEpisode> {
     const input = EpisodePitchInput.parse(raw ?? {});
@@ -324,6 +327,8 @@ export class EpisodeService {
       throw new ConflictError(`An episode on ${channel.name} tells ${PILOT_MIN_STORIES} to ${format.stories!.max} stories: ${stories} is not pitched (its anthology format tells at most ${format.stories!.max} stories)`);
     }
     if (input.named && input.named.length > stories) throw new ConflictError(`An episode of ${stories} stories has room for ${stories} named stories, not ${input.named.length}: name fewer, or ask for more stories`);
+    // The stories to pick from: at least as many as the episode tells.
+    if (input.suggest !== undefined && input.suggest < stories) throw new ConflictError(`To pick ${stories} stories, ask for at least ${stories} suggestions`);
     const window = scaledRuntimeWindow(format, stories);
     const asked = input.runtimeMinutes;
     if (asked && (asked.min < window.min || asked.max > window.max)) {
@@ -348,12 +353,14 @@ export class EpisodeService {
       ...(input.brief ? { brief: input.brief } : {}),
       ...(input.topic ? { topic: input.topic } : {}),
       ...(input.named ? { named: input.named } : {}),
+      ...(input.suggest !== undefined ? { suggest: input.suggest } : {}),
     });
     const request = [
       settings.brief ? `With the owner's brief (${settings.brief.length} characters): it names the stories to consider first, and changes no rule` : null,
       settings.topic ? `The owner asked for the topic "${settings.topic}": it is the theme` : null,
       settings.named ? `The owner named ${settings.named.length} ${settings.named.length === 1 ? 'story' : 'stories'}, each pitched and put first: ${settings.named.map((l) => `"${shortLine(l)}"`).join(', ')}` : null,
       asked ? `The owner asked for ${asked.min}–${asked.max} minutes` : null,
+      settings.suggest ? `The owner asked for ${settings.suggest} stories to pick from` : null,
     ].filter((x): x is string => x !== null);
 
     const id = uuidv7();
@@ -402,13 +409,14 @@ export class EpisodeService {
               ...(settings.topic ? { topic: settings.topic } : {}),
               ...(settings.named ? { named: settings.named } : {}),
               ...(asked ? { runtimeAsked: asked } : {}),
+              ...(settings.suggest ? { suggest: settings.suggest } : {}),
             }),
           },
         });
         await recordEpisodeStatus(tx, { frameProjectId: frame.id, episodeId: id, from: null, to: 'PITCHING', reason: `made to be pitched for ${channel.name}`, by: actor });
         return row;
       });
-      this.logger.info({ channel: channel.slug, episodeId: id, stories, actor, ...(settings.brief ? { brief: true } : {}), ...(settings.topic ? { topic: true } : {}), ...(settings.named ? { named: settings.named.length } : {}) }, 'episode made to be pitched');
+      this.logger.info({ channel: channel.slug, episodeId: id, stories, actor, ...(settings.brief ? { brief: true } : {}), ...(settings.topic ? { topic: true } : {}), ...(settings.named ? { named: settings.named.length } : {}), ...(settings.suggest ? { suggest: settings.suggest } : {}) }, 'episode made to be pitched');
       return toPitched(episode, guide.version);
     } catch (err) {
       // Another pitch of the channel won the race (the partial unique index refused this one): a 409, even when the
@@ -420,6 +428,78 @@ export class EpisodeService {
       }
       throw err;
     }
+  }
+
+  /**
+   * The owner asks for more stories while the pitch waits for Gate 1 ("Suggest more"): `count` more (1 to 8), for the
+   * theme as it stands, steered by an optional note as the brief steers the pitch. Recorded as an EPISODE_MORE_ASKED
+   * event on the frame project (who asked, how many, the note), in one transaction under the frame project's lock, then
+   * the episode's; then the Director is nudged, and it runs one TOP_UP pitch job for the ask (steps/pitching.ts). Its
+   * stories join the pickable ones, ranked after them; the episode stays PITCHED.
+   *
+   * Refused (409, plain words): an episode still being pitched or whose theme Gate 1 decided; a channel that is not
+   * active; a story the owner named still to be answered, or a hold the owner must answer (a weak pitch's hold, Gate
+   * 1's to decide, is set aside instead, and set again once the stories are in); an ask still being answered ("We're
+   * already finding more stories: they will appear here": a double tap asks once); SUGGEST_MORE.asks asks already (an
+   * ask whose job failed or was cancelled is not counted); and no candidate key left (K99). A count past the keys left
+   * is cut to them (`asked`).
+   */
+  async suggestMore(episodeId: string, raw: EpisodeSuggestMoreInput, actor: string): Promise<EpisodeSuggestedMore> {
+    const input = EpisodeSuggestMoreInput.parse(raw);
+    const { db } = this.deps;
+    const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
+    if (!found) throw new NotFoundError('Episode', episodeId);
+    const note = input.note?.trim() || null;
+    const result = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
+      const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channel: { select: { name: true, status: true } } } });
+      if (episode.status === 'PITCHING') throw new ConflictError(`Episode ${episodeId} is still being pitched: ask for more stories once its first suggestions are in`);
+      if (episode.status !== 'PITCHED') throw new ConflictError(`The theme of episode ${episodeId} was already decided (the episode is ${episode.status.toLowerCase()}): more stories are suggested only while the pitch waits for Gate 1`);
+      if (episode.channel.status !== 'ACTIVE') throw new ConflictError(`${episode.channel.name} is ${episode.channel.status.toLowerCase()}: nothing new starts in it until it is active again`);
+      const named = await readNamed(tx, episode.frameProjectId);
+      const open = named ? unanswered(named.stories) : [];
+      if (open.length) {
+        throw new ConflictError(`Episode ${episodeId} waits for your answer on ${open.length === 1 ? 'a story' : `${open.length} stories`} you named: ${open.map((s) => `"${shortLine(s.line)}"`).join(', ')}. Answer that first, then ask for more stories`);
+      }
+      // A hold: the pitch's own (a weak pitch: no escalation, or the Director's with no choice) is Gate 1's to decide,
+      // so it is set aside while the stories are found; any other waits for the owner's answer.
+      let held: string | null = null;
+      if (episode.holdReason) {
+        const escalation = episode.heldAt ? await tx.projectEvent.findFirst({ where: { projectId: episode.frameProjectId, type: EPISODE_ESCALATED, createdAt: episode.heldAt }, orderBy: { id: 'desc' } }) : null;
+        const data = EpisodeEscalatedData.safeParse(escalation?.data);
+        const ownHold = escalation ? data.success && data.data.kind === 'pitch' && data.data.choices.length === 0 : episode.holdReason.startsWith(PITCH_HOLD_PREFIX);
+        if (!ownHold) throw new ConflictError(`Episode ${episodeId} is held (${holdSentenceOf(episode.holdReason)}): answer the hold first, then ask for more stories`);
+        held = episode.holdReason;
+      }
+      const asks = await readOwnerAsks(tx, episode.frameProjectId);
+      if (asks.some(askOpen)) throw new ConflictError("We're already finding more stories: they will appear here");
+      const used = asks.filter(askCounted).length;
+      if (used >= SUGGEST_MORE.asks) throw new ConflictError(`You have asked for more stories ${SUGGEST_MORE.asks} times on this episode, the most there is: pick from the stories suggested so far`);
+      const keys = await tx.episodeCandidate.findMany({ where: { episodeId }, select: { candidateKey: true } });
+      const room = MAX_CANDIDATE_NUMBER - Math.max(0, ...keys.map((c) => Number(c.candidateKey.slice(1)) || 0));
+      if (room < 1) throw new ConflictError(`Episode ${episodeId} has used every candidate key (K1–K${MAX_CANDIDATE_NUMBER}): no more stories are suggested for it`);
+      const asked = Math.min(input.count, room);
+      // The hold an earlier ask set aside that the Director has not set again yet: this ask carries it.
+      const last = asks.at(-1);
+      if (!held && last?.held && !last.restored) held = last.held;
+      if (episode.holdReason) await tx.episode.update({ where: { id: episodeId }, data: { holdReason: null, heldAt: null } });
+      const data = EpisodeMoreAskedData.parse({ episodeId, count: asked, requested: input.count, note, held, by: actor });
+      const stories = `${asked} more ${asked === 1 ? 'story' : 'stories'}`;
+      const event = await tx.projectEvent.create({
+        data: {
+          projectId: episode.frameProjectId,
+          type: EPISODE_MORE_ASKED,
+          message: `${actor} asked for ${stories} for "${episode.theme}"${asked < input.count ? ` (${input.count} asked: the candidate keys left)` : ''}${note ? `: "${note}"` : ''}${episode.holdReason ? `. The pitch's hold (${holdSentenceOf(episode.holdReason)}) is set aside until they are in` : ''}`.slice(0, 2000),
+          data: json(data),
+        },
+        select: { id: true, createdAt: true },
+      });
+      return { episodeId, asked, requested: input.count, note, askedBy: actor, askedAt: event.createdAt.toISOString(), askId: event.id, asksLeft: SUGGEST_MORE.asks - used - 1 } satisfies EpisodeSuggestedMore;
+    });
+    this.logger.info({ episodeId, asked: result.asked, askId: result.askId, actor }, 'the owner asked for more stories');
+    this.nudge(episodeId);
+    return result;
   }
 
   /**
@@ -472,6 +552,8 @@ export class EpisodeService {
       const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channelGuide: { select: { version: true } } } });
       if (episode.status === 'PITCHING') throw new ConflictError(`Episode ${episodeId} is still being pitched: Gate 1 decides its theme once the pitch is in`);
       if (episode.status !== 'PITCHED') throw new ConflictError(`The theme of episode ${episodeId} was already decided: the episode is ${episode.status.toLowerCase()}`);
+      // The owner's "Suggest more" still being answered (suggestMore takes the same locks): its job's work is not wasted.
+      if ((await readOwnerAsks(tx, episode.frameProjectId)).some(askOpen)) throw new ConflictError("We're still finding more stories for this episode: pick once they are in");
       const now = new Date();
       const named = await readNamed(tx, episode.frameProjectId);
       const open = named ? unanswered(named.stories) : [];

@@ -398,7 +398,8 @@ export function JourneyRail({ j }: { j: Journey }) {
               <span className={`relative z-10 flex size-7 items-center justify-center rounded-full text-[13px] font-bold ${NODE[s.state]}`} aria-hidden="true">
                 {s.state === 'NOW' ? <span className="block size-2 rounded-full bg-white" /> : NODE_GLYPH[s.state]}
               </span>
-              <span className="tracking-[-0.01em] whitespace-nowrap">{JOURNEY_WORDS.stops[s.stop]}</span>
+              {/* On a narrow phone (360 px) every other label sits a line lower, so neighbouring labels never touch. */}
+              <span className={`tracking-[-0.01em] whitespace-nowrap ${i % 2 === 1 ? 'max-[420px]:mt-3.5' : ''}`}>{JOURNEY_WORDS.stops[s.stop]}</span>
             </div>
           );
         })}
