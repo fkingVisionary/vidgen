@@ -178,7 +178,7 @@ Built as planned, with these notes:
 | 5 | **DONE in Stage 4 B3 (merged `36a6a6c`).** A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. Built: the rig (nods, antenna sway, breathing, face swaps with a cross-fade, the mouth track, pose dissolves), the presenter and clip templates, the lower third and the logo sting, with golden-still tests. The talking mouths it uses are approved (SW-014, 2026-12-03): skeptical closes to a short flat line; at rest every face is its canonical file, tested at 1080p; the mouth talks with restraint and follows the narration's word and character timings when it has them (`packages/render/src/mouth.ts`). | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
-## Stage 4: the anthology (IN PROGRESS: A1 to A4, A4b, A5a, A5b1, A6 and B1 to B6 merged; A5b2 and A5b3 built and reviewed, merging; the routes live in V3; J planned)
+## Stage 4: the anthology (IN PROGRESS: A1 to A4, A4b, A5a, A5b1, A6 and B1 to B6 merged; A5b2 and A5b3 LIVE on production 2026-12-05; the routes live in V3; Gate 2's screen in V5; J planned)
 
 The design is [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md)
 (v2, revised after an adversarial critique; its Appendix A answers each
@@ -197,8 +197,8 @@ Where each package stands:
 | A4b | DONE (`2704fd4`) | The guard hardened (SW-018), the owner's brief on a pitch (SW-017), stories put first at Gate 1 (SW-023) |
 | A5a | DONE (`26fc79e`) | The Director's foundations: running order, runtime rules, episode budget, cost report |
 | A5b1 | DONE (`c0b7e3a`, live with `c6956ca`) | The EpisodeDirector's skeleton: its lease and sweep, one job per step, commissioning by rank under the budget, the decision ledger, replacements, holds and resume; it drives an episode from Gate 1 to ORDERING. After review: auto-pitch off by default (`EPISODES_AUTOPITCH`), an escalated commission held for the owner, a story rewound by hand held visibly. The owner's request is binding: a `topic`, `named` stories (checked, pinned first, or asked about) and any story count from 3 to the format's maximum (6), with the length and cap scaled |
-| A5b2 | IN PROGRESS | Ordering, narrating, producing: the running order and its judgement, the runtime checkpoints, the narration release, the story and frame lanes, the frame render |
-| A5b3 | IN PROGRESS (built beside A5b2; its end-to-end test after A5b2 merges) | Assembling, QA, awaiting Gate 2: cuts, QA re-runs, packaging, the final verdict, Gate 2's reject path, the cost report frozen at publication |
+| A5b2 | DONE (live 2026-12-05, `65c5bbc`) | Ordering, narrating, producing: the running order and its judgement, the runtime checkpoints, the narration release, the story and frame lanes, the frame render |
+| A5b3 | DONE (live 2026-12-05, `0fd455d`; the e2e walks the pilot from its pitch to PUBLISHED on mocks) | Assembling, QA, awaiting Gate 2: cuts, QA re-runs, packaging, the final verdict, Gate 2's reject path, the cost report frozen at publication |
 | A6 | DONE (`4c8c910`) | The Autopilot's episode rules |
 | A7 | SPLIT into the journey packages | The pitch, Gate 1, resume and read routes and the Needs-you cards are V3; the episode on the board and its page V4; Gate 2 V5; the step-in cards V6 |
 | B1, B2, B3, B4 | DONE | FFmpeg primitives, streamed storage, the presenter rig, the episode script writer |
@@ -349,7 +349,10 @@ packages:
 | V3 | DONE (live 2026-12-05, `16377cc`; the before-Start autonomy warning `b966229`) | New video: choose the story count (3-6), the length, a topic and the exact stories; Find stories; pick and Start (= Gate 1); the episode's page, its card on Making and Home, Needs-you cards for "ready to pick" and holds; the episode routes |
 | V4 | PLANNED | The episode on the board and its page in full (lanes as A5b2 moves them) |
 | V2 | PLANNED | The video page for single films |
-| V5 | PLANNED | Watch and approve, and Out (episodes with A5b3) |
+| V5 | IN PROGRESS | Watch and approve, and Out (episodes with A5b3) |
+| SAMPLE-1 | DONE (live 2026-12-05, `65c5bbc`) | A 30-second sample of a channel's look and voice from its page, through the real story render; cap $3 by default |
+| SFX-1 | DONE (live with this merge) | Subtle sound effects in a channel's story mix (SW-030, docs/design/SOUND_EFFECTS.md); on for Say What? as guide v5 |
+| TOPICS-1 | IN PROGRESS | Topic ideas generated per channel from its profile, stored, in a dropdown under "What's it about?" on New video; "Fresh ideas" makes a new set |
 | V6 | PLANNED | Step-in cards on the page (pronunciations, over the cap, swap a story) |
 | V7 | PLANNED | Tidy the old paths |
 

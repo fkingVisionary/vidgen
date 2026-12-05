@@ -1,11 +1,12 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at `b966229` for code. Production runs `b966229`: since `c6956ca` it gained
-PRES-3, PRES-5 and PRES-6 (the narrator on screen for Say What?, as guide v4), OPS-1 (the render probe), PITCH-1
-(the owner says how many stories to suggest, and asks for more), V3 (the New video button, the episode's page and
-its holds in owner words), and the before-Start warning when a channel's stories would wait at every step.
-Episodes are switched on (`EPISODES_ENABLED`, with `QA_MODEL` a model of its own). A5b2 and A5b3 (the Director from
-the running order to the finished cut and Gate 2) are built and reviewed, and merge next.
+Last updated: 2026-12-05 (UTC), at the SFX-1 merge for code, which production runs. Since `b966229` production
+gained A5b2 and A5b3 (the EpisodeDirector from the running order through narration, pictures, assembly, the
+episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
+channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
+v5). Before that: PRES-3/5/6 (the narrator on screen, guide v4), OPS-1, PITCH-1, V3 and the before-Start warning.
+Being built: V5 (the screen where the owner watches the finished episode and taps Approve) and TOPICS-1 (topic
+ideas, generated per channel, in a dropdown on New video).
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -25,15 +26,27 @@ still describes V1 (KNOWN_ISSUES KI-96).
 
 **Production.**
 - Railway: one app service and PostgreSQL, behind Basic auth. It runs
-  `b966229`. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
+  the SFX-1 merge. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
   A$X" beside each US-dollar amount.
 - Episodes are on (`EPISODES_ENABLED` true since 2026-12-05 03:58 UTC, with
   `QA_MODEL` set to a model none of the creators use; `EPISODES_AUTOPITCH`
   stays off, SW-028). The New video button is on Home, Making and the
   channel page. Nothing spends until the owner taps Start. An episode started
-  now is researched and scripted, then waits at the running order ("its step
-  is not built yet") until A5b2 and A5b3 ship; nothing is narrated or drawn
-  before then.
+  now is made end to end (researched, scripted, ordered, narrated, drawn,
+  assembled and checked) and then waits for the owner's Approve (Gate 2).
+  The screen for that tap is V5, being built; until it ships the episode
+  waits at its finished cut. Approve cannot upload until YouTube is
+  connected: publishing is MOCK on production until `TOKEN_ENCRYPTION_KEY`
+  is set and the channel's account is connected.
+- The sample (SAMPLE-1): Channels → a channel → "Make a 30-second sample"
+  renders a fixed story with the real voice, pictures and renderer, about
+  $1-4 and 5-15 minutes. The owner asked to see one before the pilot; none
+  has been made yet.
+- Sound effects (SFX-1, SW-030): Say What?'s story renders get an ambience
+  bed per place and a few spot effects, well under the voice, generated per
+  render (`SFX_REUSE_ACROSS_VIDEOS` stays off until the owner confirms reuse
+  under the provider's terms, KI-322). Guide v5 carries the setting; Say
+  What?'s new projects and its sample use it.
 - The autopilot is on (`AUTOPILOT_ENABLED`, seen in the boot log), but it
   moves only channels above L0. Say What? is at L0 until the owner sets L1 on
   its page; New video says so before Start (the stories of an episode started

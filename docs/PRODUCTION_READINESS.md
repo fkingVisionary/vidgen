@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 (UTC), at `d6a081d`; production runs `c6956ca`. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 (UTC), at the SFX-1 merge, which production runs. The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -11,8 +11,11 @@ the first version.
   from Gate 1 to the running order (A5b1, live). The New video screen with
   the episode routes and cards (V3) is live, and episodes are on in
   production (`EPISODES_ENABLED` true since 2026-12-05). The rest of the
-  Director (A5b2, A5b3) is built and reviewed and merges next; until then an
-  episode is researched and scripted and waits at the running order.
+  Director (A5b2, A5b3) is live since 2026-12-05: an episode is made end to
+  end on production and waits at Gate 2, whose screen (V5) is being built.
+  No episode has run on production yet; the end-to-end test runs on mocks.
+- A 30-second sample (SAMPLE-1) and sound effects (SFX-1, guide v5) are
+  live; the owner has not made a sample yet.
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,
   8, 6, 7 and 6 against 6 ($0.10).
