@@ -478,6 +478,10 @@ export const api = {
   // ── The brand board ──────────────────────────────────────────────────────
   /** A channel's brand set, read-only: its files by group with their approval, its colours, fonts and tagline. */
   channelBrand: (ref: string) => request<import('@docengine/core').ChannelBrandView>('GET', `/api/channels/${encodeURIComponent(ref)}/brand`),
+  /** COSTUME-2: the owner approves or removes a topic costume, or approves every one waiting. */
+  decideCostume: (ref: string, key: string, decision: 'approve' | 'remove') =>
+    request<import('@docengine/core').ChannelBrandView>('POST', `/api/channels/${encodeURIComponent(ref)}/brand/costumes/${encodeURIComponent(key)}/${decision}`),
+  approveAllCostumes: (ref: string) => request<import('@docengine/core').ChannelBrandView>('POST', `/api/channels/${encodeURIComponent(ref)}/brand/costumes/approve-all`),
   // ── Progress: where each video is, how far along, who has it, since when, at what cost ──
   /** The board: every film with its progress, in the board's order, with the counts (how many need you) and the same per channel. */
   productions: (q: { channel?: string; view?: ProductionsBoardView['view']; archived?: boolean; internal?: boolean; limit?: number } = {}) =>

@@ -123,6 +123,7 @@ export const ATTENTION_GROUP_OF: Readonly<Record<AttentionKind, AttentionGroup>>
   NEXT_STEP: 'DECISION',
   GATE_2_FILM: 'DECISION',
   GATE_1_IDEA: 'DECISION',
+  COSTUMES_WAITING: 'DECISION',
   GATE_1_EPISODE: 'DECISION',
   GATE_2_EPISODE: 'DECISION',
 };
@@ -194,6 +195,7 @@ export const ATTENTION_WORDS = {
     UPLOAD_FAILED: 'Not published',
     STALLED: 'Stalled',
     CHANNEL_ERROR: 'Publishing account error',
+    COSTUMES_WAITING: 'Costumes waiting for your OK',
     GATE_1_EPISODE: 'A new episode: pick its stories',
     EPISODE_PRONUNCIATION: 'Names to pronounce',
     EPISODE_HOLD: 'An episode on hold',
@@ -210,6 +212,8 @@ export const ATTENTION_WORDS = {
   sentences: {
     GATE_1_IDEA: 'Approve it to start its research, or deny it',
     CHANNEL_ERROR: 'Its publishing account must be connected again. Nothing of it can be uploaded until then',
+    /** COSTUME-2: the channel's topic costumes waiting on its Brand page; thumbnails may wear them meanwhile. */
+    COSTUMES_WAITING: 'Approve or remove them on the Brand page. Thumbnails may wear them until you do',
     /** A pitched episode waiting for Gate 1 (V3): its stories are picked on its page. */
     GATE_1_EPISODE: 'Your stories are ready to pick',
     /** A finished episode waiting for Gate 2 (V5): it is watched, and approved or not, on its page. */
@@ -220,6 +224,8 @@ export const ATTENTION_WORDS = {
     DECIDE_IDEA: 'Decide',
     /** A failed upload's card opens the video on Home, where it is approved again (or not): it approves nothing itself. */
     OPEN_VIDEO: 'Open the video',
+    /** The costumes' card (COSTUME-2) opens the channel's Brand page at its costumes. */
+    SEE_COSTUMES: 'See the costumes',
     /** An episode's card (V3) opens the episode's page. */
     PICK_STORIES: 'Pick the stories',
     OPEN_EPISODE: 'Open the episode',

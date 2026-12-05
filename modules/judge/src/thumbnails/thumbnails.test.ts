@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_PROFILE, brandRole, sayWhatBrandFile } from '@docengine/channel';
+import { SAY_WHAT_APPROVED_COSTUMES, SAY_WHAT_COSTUME_FILES, SAY_WHAT_PROFILE, brandRole, sayWhatBrandFile } from '@docengine/channel';
 import { ChannelProfile, THUMBNAIL_COSTUMES, type PresenterHeadExpression, type PresenterPoseFile } from '@docengine/core';
 import { MockImageProvider } from '@docengine/providers';
 import sharp from 'sharp';
@@ -112,13 +112,14 @@ describe('the vector figure', () => {
     expect(pose('shocked')).toBe(shocked);
   });
 
-  it('has every costume as a vector piece in the master units, awaiting the owner', () => {
+  it("has every costume as a vector piece in the master units: THUMB-1's approved by the owner (SW-035, 2026-12-06), COSTUME-2's awaiting", () => {
     expect(SAY_WHAT_COSTUME_FILES.map((f) => f.role)).toEqual(THUMBNAIL_COSTUMES.map((c) => `costume.${c}`));
     for (const f of SAY_WHAT_COSTUME_FILES) {
       const svg = read(f.path);
       expect(svg, f.role).toMatch(/<svg[^>]*viewBox="0 0 1000 1400"/);
       expect(svg, f.role).toContain('id="costume"');
-      expect(f).toMatchObject({ kind: 'VECTOR', approval: 'awaiting-owner', approvedBy: null });
+      if ((SAY_WHAT_APPROVED_COSTUMES as readonly string[]).includes(f.role.slice('costume.'.length))) expect(f).toMatchObject({ kind: 'VECTOR', approval: 'approved', approvedBy: { decision: 'SW-035', date: '2026-12-06' } });
+      else expect(f).toMatchObject({ kind: 'VECTOR', approval: 'awaiting-owner', approvedBy: null });
     }
   });
 });
@@ -211,11 +212,16 @@ describe("the Packager's words for each layout", () => {
     expect(system).toMatch(/keyWord/);
     expect(system).toMatch(/expression/);
     for (const c of THUMBNAIL_COSTUMES) expect(system).toContain(c);
+    expect(system).toContain('- costumeDesign: for big-reaction, the costume designed for this episode alone');
     expect(system).toContain('a magnifying glass');
+    // COSTUME-2: the fallback list is the channel's library as it stands (a designed piece too, a removed one never: costumeOffers).
+    const withDesigned = episodePackageSystemPrompt(sayWhat, [{ key: 'gen-1920s-air-mail-pilots-leather-helmet', about: "a 1920s air-mail pilot's leather helmet (designed for an earlier episode)", origin: 'generated', status: 'awaiting-owner' }]);
+    expect(withDesigned).toContain("gen-1920s-air-mail-pilots-leather-helmet (a 1920s air-mail pilot's leather helmet (designed for an earlier episode))");
+    expect(withDesigned).not.toContain('detective-fedora');
     // A channel without them: the brief as it was (the default profile's words untouched).
     const before = episodePackageSystemPrompt({ ...sayWhat, thumbnail: { ...sayWhat.thumbnail, layouts: ['subject-dominant', 'mascot-reaction', 'character-side'] } });
     expect(before).not.toMatch(/keyWord|costume|banner-scene/);
-    expect(EPISODE_PACKAGE_PROMPT_VERSION).toBe('studio-package-episode-1.2-2026-12-06');
+    expect(EPISODE_PACKAGE_PROMPT_VERSION).toBe('studio-package-episode-1.3-2026-12-06');
   });
 
   it("parses each thumbnail's key word, expression and costume, null when not given", () => {
@@ -224,7 +230,7 @@ describe("the Packager's words for each layout", () => {
       ...base,
       thumbnails: [
         { layout: 'banner-scene', text: 'RATS PAID IN TAILS', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, keyWord: 'TAILS', expression: 'shocked' },
-        { layout: 'big-reaction', text: 'BACKFIRED', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, expression: 'excited', costume: 'explorer-hat' },
+        { layout: 'big-reaction', text: 'BACKFIRED', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, expression: 'excited', costume: 'explorer-hat', costumeDesign: { name: "a 1900s colonial rat-catcher's cap", setting: 'Hanoi, 1902' } },
         { layout: 'subject-dominant', text: 'RAT FARMS', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null },
       ],
     });
@@ -233,7 +239,10 @@ describe("the Packager's words for each layout", () => {
       [null, 'excited', 'explorer-hat'],
       [null, null, null],
     ]);
-    expect(() => EpisodePackageOutput.parse({ ...base, thumbnails: [{ layout: 'big-reaction', text: 'X', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, costume: 'jester-hat' }] })).toThrow();
+    expect(out.thumbnails.map((t) => t.costumeDesign)).toEqual([null, { name: "a 1900s colonial rat-catcher's cap", setting: 'Hanoi, 1902' }, null]);
+    // The fallback is any key: code checks it against the channel's library (a designed piece's key is not in a list).
+    expect(EpisodePackageOutput.parse({ ...base, thumbnails: [{ layout: 'big-reaction', text: 'X', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, costume: 'gen-rat-cap' }] }).thumbnails[0]!.costume).toBe('gen-rat-cap');
+    expect(() => EpisodePackageOutput.parse({ ...base, thumbnails: [{ layout: 'big-reaction', text: 'X', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, costumeDesign: { name: 'x' } }] })).toThrow();
   });
 });
 

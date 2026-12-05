@@ -171,6 +171,8 @@ export const ATTENTION_KINDS = [
   'STAGE_GATE',
   /** A step only the owner starts (L0, the Autopilot off), one to start again, or the whole-script narration. */
   'NEXT_STEP',
+  /** A channel's topic costumes waiting for the owner's OK on its Brand page (COSTUME-2). */
+  'COSTUMES_WAITING',
   // Escalations, by their kind.
   'JUDGE_ESCALATED',
   'SEND_BACK_LIMIT',

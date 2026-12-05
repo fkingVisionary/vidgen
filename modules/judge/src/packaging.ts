@@ -9,7 +9,7 @@ import {
   HISTORY_ECONOMICS_PROFILE,
   PRESENTER_HEAD_EXPRESSIONS,
   PRESENTER_POSE_FILES,
-  THUMBNAIL_COSTUMES,
+  COSTUME_KEY,
   THUMBNAIL_LAYOUTS,
   THUMBNAIL_LAYOUT_WORDS,
   type ChannelBrand,
@@ -21,12 +21,11 @@ import {
   type PayOffCheckView,
   type PresenterHeadExpression,
   type PresenterPoseFile,
-  type ThumbnailCostume,
   type ThumbnailLayout,
   type VideoPackageView,
 } from '@docengine/core';
 import { libraryCaller, type CallProvider } from '@docengine/animation';
-import { brandRole, channelBrandAssets, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
+import { brandRole, channelBrandAssets, configScriptStyle, costumeLibrary, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
 import { ConflictError, NotFoundError, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type ProviderSet } from '@docengine/providers';
@@ -34,7 +33,9 @@ import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
 import { channelFramingBlock } from './framing.ts';
 import { composeBannerScene, composeBigReaction, type SceneThumbnail } from './thumbnails/compose.ts';
-import { COSTUME_TOPICS, POSE_FOR_EXPRESSION, POSE_PROPS, REACTION_EXPRESSIONS } from './thumbnails/figure.ts';
+import { EPISODE_COSTUME_CAP_USD } from './thumbnails/costume-maker.ts';
+import { HAND_MADE_OFFERS, costumeDesigners, costumeForThumbnail, costumeOffers, type CostumeChoice, type CostumeOffer, type CostumeRecord } from './thumbnails/costume-service.ts';
+import { POSE_FOR_EXPRESSION, POSE_PROPS, REACTION_EXPRESSIONS } from './thumbnails/figure.ts';
 import { STICKER_HALO, haloed, meanLuma, opaqueBox, rasterisedVector } from './thumbnails/halo.ts';
 import { readBrandSvg } from './thumbnails/brand-art.ts';
 import { SCENE_PAINT_CAP_USD, paintScene, type PaintedScene } from './thumbnails/scene.ts';
@@ -540,6 +541,12 @@ export interface PackagerDeps {
   /** The image provider paints an episode's thumbnail scene (THUMB-1); without one, the thumbnails use the story's own picture. */
   providers: Pick<ProviderSet, 'ai' | 'storage'> & Partial<Pick<ProviderSet, 'image'>>;
   model?: string;
+  /**
+   * The models an episode's costume design uses (COSTUME-2): the drawing's, the Judge's vision model and the image
+   * edit's (undefined: the drawing the Packager's own model, the Judge the provider's default, the edit the channel's
+   * image model).
+   */
+  costumeModels?: { draw?: string; judge?: string; paint?: string };
   logger?: Logger;
 }
 
@@ -925,16 +932,18 @@ export class Packager {
     const layouts = thumbnailLayoutsFor(profile.thumbnail);
     const rules = { maxWords: profile.thumbnail.maxWords, layouts };
     const call = libraryCaller(db, providers as ProviderSet, { projectId: frameProjectId });
+    // COSTUME-2: the channel's costume library as it stands (approved and awaiting pieces), for big-reaction's fallback.
+    const costumes = layouts.includes('big-reaction') ? await costumeOffers(db, episode.channelId) : HAND_MADE_OFFERS;
     const recentTitles = (await db.publication.findMany({ where: { channelId: episode.channelId, status: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 12, select: { title: true } })).map((p) => p.title);
     let claimed = false;
     // SW-033: an episode that opens on its title, read aloud, is published under it; the Packager's titles are not offered.
     const spoken = material.openingTitle;
     const ask = async (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) => {
       const input = { theme: episode.theme, logline: episode.logline, channel: episode.channel.name, stories: material.stories, coldOpen: material.coldOpen, recentTitles, ...(spoken ? { title: spoken } : {}), ...extra };
-      if (claimed) return this.askEpisodePackager(call, cut.id, round, profile, input);
+      if (claimed) return this.askEpisodePackager(call, cut.id, round, profile, costumes, input);
       // This run's first call claims the cut: nothing is paid for a package another run is paying for.
       claimed = true;
-      return this.claimAndAsk(cut, frameProjectId, (onStarted) => this.askEpisodePackager(call, cut.id, round, profile, input, onStarted));
+      return this.claimAndAsk(cut, frameProjectId, (onStarted) => this.askEpisodePackager(call, cut.id, round, profile, costumes, input, onStarted));
     };
 
     // The options: an earlier cut's package's, unless the package was sent back or the stories changed since; else the Packager's.
@@ -983,7 +992,7 @@ export class Packager {
     short = shortOf(titles.length, thumbs.filter((t) => t.paysOff).length, spoken ? 1 : EPISODE_MIN_TITLES);
 
     // The thumbnails: a frame of the story's own video, the presenter from the approved vector files.
-    const variants: (StoredVariant & { story: string; claimKeys: string[]; mascotPose: PresenterPoseFile | null; halo: boolean; expression?: PresenterHeadExpression | null; costume?: ThumbnailCostume | null; keyWord?: string | null; scene?: SceneRecord })[] = [];
+    const variants: (StoredVariant & { story: string; claimKeys: string[]; mascotPose: PresenterPoseFile | null; halo: boolean; expression?: PresenterHeadExpression | null; costume?: string | null; keyWord?: string | null; scene?: SceneRecord; costumeRecord?: CostumeRecord })[] = [];
     const skipped: { layout: string; reason: string }[] = layouts.filter((l) => !thumbs.some((t) => t.layout === l)).map((layout) => ({ layout, reason: 'The Packager proposed no thumbnail in this layout' }));
     // A run that fails from here on (a pose file, a frame of the video, the database) leaves no thumbnail behind: no
     // package names the ones it composed, so they are removed with it.
@@ -1001,6 +1010,8 @@ export class Packager {
         const poses = new Map<string, { svg: Uint8Array } | { reason: string }>();
         // THUMB-1: the painted scene, one call a package, made for the first of its layouts that needs it.
         let scene: PaintedScene | null = null;
+        // COSTUME-2: big-reaction's costume, designed once a package (the same design asked again is the same costume).
+        const costumeChoices = new Map<string, CostumeChoice>();
         for (const option of thumbs) {
           const layout = option.layout!;
           const story = material.stories.find((s) => s.key === option.story) ?? material.stories.find((s) => option.claimKeys[0]?.startsWith(`${s.key}:`)) ?? material.stories[0]!;
@@ -1021,8 +1032,18 @@ export class Packager {
               if (scene.note) notes.push(`Thumbnail scene: ${scene.note}`);
             }
             let putKey: string | null = null;
+            let worn: CostumeChoice | null = null;
+            if (layout === 'big-reaction' && (option.costumeDesign || option.costume)) {
+              const ask = JSON.stringify([option.costumeDesign?.name ?? null, option.costumeDesign?.setting ?? null, option.costume ?? null]);
+              worn = costumeChoices.get(ask) ?? null;
+              if (!worn) {
+                worn = await this.episodeCostume(episode.channelId, call, profile, option, { theme: episode.theme, cutId: cut.id });
+                costumeChoices.set(ask, worn);
+                if (worn.record.note) notes.push(`Costume: ${worn.record.note}`);
+              }
+            }
             try {
-              const drawn = await this.sceneThumbnail(episode.channelId, layout, option, scene.png ?? keyArt.get(story.key)!.png, profile.thumbnail, cut.id);
+              const drawn = await this.sceneThumbnail(episode.channelId, layout, option, scene.png ?? keyArt.get(story.key)!.png, profile.thumbnail, cut.id, worn);
               if ('reason' in drawn) {
                 skipped.push({ layout, reason: drawn.reason });
                 continue;
@@ -1034,9 +1055,10 @@ export class Packager {
               putKey = storageKey;
               const sceneRecord: SceneRecord = { source: scene.source, mock: scene.mock, costUsd: scene.costUsd, providerCallId: scene.providerCallId, capUsd: SCENE_PAINT_CAP_USD };
               const chosen = { mascotPose: drawn.pose, expression: drawn.expression, costume: drawn.costume, keyWord: drawn.keyWord };
-              await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(drawn.t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock || scene.mock, metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord } as unknown as Prisma.InputJsonValue } });
+              const costumeRecord = worn ? { costumeRecord: worn.record } : {};
+              await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(drawn.t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock || scene.mock || (worn?.record.mock ?? false), metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord, ...costumeRecord } as unknown as Prisma.InputJsonValue } });
               putKey = null;
-              variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord });
+              variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord, ...costumeRecord });
             } catch (err) {
               if (putKey) await providers.storage.delete(putKey).catch(() => undefined);
               skipped.push({ layout, reason: `It could not be composed (${errText(err)})` });
@@ -1178,7 +1200,7 @@ export class Packager {
   }
 
   /** The Packager's call for an episode (through the ledger). `onStarted` is called once the call's ledger row exists, before the model is asked. */
-  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, input: EpisodePackagePromptInput, onStarted?: () => void): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
+  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, costumes: readonly CostumeOffer[], input: EpisodePackagePromptInput, onStarted?: () => void): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
     const { providers } = this.deps;
     let callId: string | null = null;
     const r = await call(
@@ -1190,7 +1212,7 @@ export class Packager {
           task: EPISODE_PACKAGE_TASK,
           schema: EpisodePackageOutput,
           schemaName: 'EpisodePackage',
-          system: episodePackageSystemPrompt(profile),
+          system: episodePackageSystemPrompt(profile, costumes),
           messages: [{ role: 'user', content: episodePackagePrompt(input) }],
           effort: 'medium',
           maxTokens: EPISODE_PACKAGE_MAX_TOKENS,
@@ -1234,7 +1256,7 @@ export class Packager {
       const options: EpisodeOption[] = [];
       const lost: CheckedEpisodeOption[] = [];
       for (const o of paid) {
-        const base = { kind: o.kind, text: o.text, round: 0, ...(o.kind === 'thumbnail' ? { layout: o.layout ?? undefined, mascotPose: o.mascotPose, keyWord: o.keyWord ?? null, expression: o.expression ?? null, costume: o.costume ?? null } : {}) };
+        const base = { kind: o.kind, text: o.text, round: 0, ...(o.kind === 'thumbnail' ? { layout: o.layout ?? undefined, mascotPose: o.mascotPose, keyWord: o.keyWord ?? null, expression: o.expression ?? null, costume: o.costume ?? null, costumeDesign: o.costumeDesign ?? null } : {}) };
         const keys = o.claimKeys.map((k) => claimNow.get(o.claimRefs.find((r) => r.key === k)?.claimId ?? '') ?? null);
         const story = o.kind === 'thumbnail' ? keyNow.get(before.find((x) => x.key === o.story)?.projectId ?? '') : undefined;
         const gone = o.claimKeys.filter((_, i) => keys[i] === null);
@@ -1260,6 +1282,40 @@ export class Packager {
   }
 
   /**
+   * big-reaction's costume (COSTUME-2): a generated costume of the library already made to this design (an earlier cut
+   * of the episode, or an episode asking for the very same) is worn again, unless the owner removed it; else the design
+   * is made by the channel's designers (profile.thumbnail.costumes) through the frame project's ledger, capped at
+   * EPISODE_COSTUME_CAP_USD, and the best above the bar is registered awaiting the owner; else the fallback library
+   * piece the Packager named; else none. Never throws.
+   */
+  private async episodeCostume(channelId: string, call: CallProvider, profile: ChannelProfile, option: EpisodeOption, at: { theme: string; cutId: string }): Promise<CostumeChoice> {
+    const { db, providers } = this.deps;
+    const design = option.costumeDesign ?? null;
+    try {
+      if (design) {
+        const made = (await costumeLibrary(db, channelId)).find((e) => e.origin === 'generated' && e.name !== null && e.name.toLowerCase() === design.name.trim().toLowerCase());
+        if (made && made.status !== 'removed') {
+          const file = await this.brandSvg(channelId, made.role, `"${made.key}" costume`, true);
+          if ('svg' in file) {
+            const designers = costumeDesigners(profile.thumbnail);
+            return { svg: file.svg, key: made.key, design: null, record: { design: { name: design.name, setting: design.setting ?? null }, fallback: option.costume ?? null, key: made.key, source: 'library', designers, costUsd: 0, capUsd: EPISODE_COSTUME_CAP_USD, estimateUsd: null, providerCallIds: [], candidates: [], winner: null, mock: false, note: `the library's ${made.key}, designed before to this very design, worn again` } };
+          }
+        }
+      }
+      const models = this.deps.costumeModels ?? {};
+      const paint = models.paint ?? profile.production.imageModel ?? undefined;
+      return await costumeForThumbnail(
+        { db, storage: providers.storage, ai: providers.ai, image: providers.image ?? null, call, models: { ...(models.draw ?? this.deps.model ? { draw: models.draw ?? this.deps.model } : {}), ...(models.judge ? { judge: models.judge } : {}), ...(paint ? { paint } : {}) } },
+        channelId,
+        { design, fallback: option.costume ?? null, theme: at.theme, requestedFor: `episode cut ${at.cutId}`, designers: costumeDesigners(profile.thumbnail), capUsd: EPISODE_COSTUME_CAP_USD, seed: seedOf(at.cutId) },
+      );
+    } catch (err) {
+      this.logger.warn({ channelId, err: errText(err) }, 'the costume could not be had');
+      return { svg: null, key: null, design: null, record: { design: design ? { name: design.name, setting: design.setting ?? null } : null, fallback: option.costume ?? null, key: null, source: 'none', designers: [], costUsd: 0, capUsd: EPISODE_COSTUME_CAP_USD, estimateUsd: null, providerCallIds: [], candidates: [], winner: null, mock: false, note: `The costume could not be had (${errText(err)}): drawn without a costume` } };
+    }
+  }
+
+  /**
    * A thumbnail in one of THUMB-1's layouts: the presenter from his approved pose with an expression's face (the
    * option's, else the pose's own; big-reaction's default is the strongest reaction), a topic costume on his head for
    * big-reaction, the words with the key word, over the scene; nothing else in the frame (no side figures).
@@ -1271,7 +1327,8 @@ export class Packager {
     picture: Uint8Array | null,
     style: ChannelThumbnail,
     seed: string,
-  ): Promise<{ t: SceneThumbnail; pose: PresenterPoseFile; expression: PresenterHeadExpression | null; costume: ThumbnailCostume | null; keyWord: string | null; notes: string[] } | { reason: string }> {
+    worn: Pick<CostumeChoice, 'svg' | 'key'> | null = null,
+  ): Promise<{ t: SceneThumbnail; pose: PresenterPoseFile; expression: PresenterHeadExpression | null; costume: string | null; keyWord: string | null; notes: string[] } | { reason: string }> {
     const notes: string[] = [];
     let expression = option.expression ?? (layout === 'big-reaction' ? REACTION_EXPRESSIONS[0]! : null);
     const pose = option.mascotPose ?? (expression ? POSE_FOR_EXPRESSION[expression] : (DEFAULT_POSE[layout] ?? 'shocked'));
@@ -1285,15 +1342,9 @@ export class Packager {
         expression = null;
       } else face = head.svg;
     }
-    let costume: ThumbnailCostume | null = layout === 'big-reaction' ? (option.costume ?? null) : null;
-    let costumeSvg: string | null = null;
-    if (costume) {
-      const c = await this.brandSvg(channelId, brandRole.costume(costume), `"${costume}" costume`, true);
-      if ('reason' in c) {
-        notes.push(`The ${layout} thumbnail is drawn without its costume: ${c.reason}`);
-        costume = null;
-      } else costumeSvg = c.svg;
-    }
+    // The costume found or designed for it (COSTUME-2: episodeCostume); none for the other layouts.
+    const costume = layout === 'big-reaction' && worn?.svg ? worn.key : null;
+    const costumeSvg = costume ? worn!.svg : null;
     const words = option.text.toUpperCase().split(/\s+/).filter(Boolean);
     const keyWord = layout === 'banner-scene' && option.keyWord && words.some((w) => w.replace(/[^\p{L}\p{N}]/gu, '') === option.keyWord!.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '')) ? option.keyWord : null;
     const input = { scene: picture, presenter: { pose: poseFile.svg, face, costume: costumeSvg }, text: option.text, keyWord, seed: `${seed}:${layout}`, fontFamily: style.fontFamily, background: style.background };
@@ -1348,8 +1399,12 @@ export class Packager {
 // proposed publishing date (§10.5). A single film's package is made as before (package() above).
 
 export const EPISODE_PACKAGE_TASK = 'studio.package.episode';
-/** 1.2 (THUMB-1): the two new layouts' words, the key word, the presenter's face and the topic costume. */
-export const EPISODE_PACKAGE_PROMPT_VERSION = 'studio-package-episode-1.2-2026-12-06';
+/**
+ * 1.2 (THUMB-1): the two new layouts' words, the key word, the presenter's face and the topic costume. 1.3 (COSTUME-2):
+ * big-reaction's costume designed for the episode (costumeDesign), the fallback from the channel's costume library as it
+ * stands (approved and awaiting pieces, by key). A profile without big-reaction gets the same prompt as 1.2.
+ */
+export const EPISODE_PACKAGE_PROMPT_VERSION = 'studio-package-episode-1.3-2026-12-06';
 const EPISODE_PACKAGE_MAX_TOKENS = 6000;
 /** The title options an episode's package asks for (§10.1). */
 export const EPISODE_TITLE_OPTIONS = 5;
@@ -1412,8 +1467,14 @@ export const EpisodePackageOutput = z
               keyWord: z.string().trim().min(1).max(40).nullable().default(null),
               /** banner-scene and big-reaction: the presenter's face (null: the pose's own; big-reaction: shocked). */
               expression: z.enum(PRESENTER_HEAD_EXPRESSIONS).nullable().default(null),
-              /** big-reaction: the topic costume on his head (null: none). */
-              costume: z.enum(THUMBNAIL_COSTUMES).nullable().default(null),
+              /** big-reaction: the closest piece of the channel's costume library, the fallback (null: none). Checked against the library by code. */
+              costume: z.string().trim().min(1).max(60).nullable().default(null),
+              /** big-reaction: the costume designed for this episode alone (COSTUME-2; null: none). */
+              costumeDesign: z
+                .object({ name: z.string().trim().min(3).max(100), setting: z.string().trim().max(160).nullable().default(null) })
+                .strict()
+                .nullable()
+                .default(null),
             })
             .strict(),
         )
@@ -1444,7 +1505,7 @@ export const layoutMinWords = (layout: ThumbnailLayout | undefined) => (layout &
 const wordsRange = (min: number, max: number) => (min >= max ? (NUMBER_WORDS[max] ?? String(max)) : min === 1 ? wordsAllowed(max) : `${NUMBER_WORDS[min] ?? min} to ${NUMBER_WORDS[max] ?? max}`);
 
 /** The lines a profile with THUMB-1's layouts adds to the thumbnails' instructions (none without them: the prompt is as before). */
-function sceneLayoutRules(layouts: readonly ThumbnailLayout[], maxWords: number): string[] {
+function sceneLayoutRules(layouts: readonly ThumbnailLayout[], maxWords: number, costumes: readonly CostumeOffer[]): string[] {
   const own = layouts.filter((l) => THUMBNAIL_LAYOUT_WORDS[l]);
   if (!own.length) return [];
   const big = layouts.includes('big-reaction');
@@ -1452,12 +1513,17 @@ function sceneLayoutRules(layouts: readonly ThumbnailLayout[], maxWords: number)
     `- words per layout: ${own.map((l) => `${l} ${wordsRange(layoutMinWords(l), layoutMaxWords(l, maxWords))}`).join('; ')}; each layout's words its own, never another's.`,
     ...(layouts.includes('banner-scene') ? ['- keyWord: for banner-scene, the one word of its text that gets its own line, the biggest (the twist: "THE TRAIN THAT / DISAPPEARED"); null for the other layouts.'] : []),
     `- expression: the presenter's face (${PRESENTER_HEAD_EXPRESSIONS.join(', ')}) for ${own.join(' and ')}, the strongest reaction to the words${big ? ' (big-reaction: shocked, excited or skeptical beat neutral)' : ''}; null for the other layouts. Hand props come only with a pose: ${Object.entries(POSE_PROPS).map(([pose, prop]) => `${pose} holds ${prop}`).join(', ')}.`,
-    ...(big ? [`- costume: for big-reaction, the topic costume on the presenter's head that says the episode's theme in half a second, or null when none fits (never a costume for its own sake): ${THUMBNAIL_COSTUMES.map((c) => `${c} (${COSTUME_TOPICS[c]})`).join('; ')}; null for the other layouts.`] : []),
+    ...(big
+      ? [
+          `- costumeDesign: for big-reaction, the costume designed for this episode alone, on the presenter's head, that says its theme, setting and period in half a second: {name: the costume named exactly, with its era, trade and look ("a 1920s air-mail pilot's leather helmet with goggles", "a 1960s mission-control headset"), setting: the stories' place and period}. A headpiece he wears (a hat, helmet, cap, crown, headset, goggles pushed up), never a mask over his face; never text, insignia, a brand, or national, ethnic or religious dress; never one that mocks a group. Null for the other layouts.`,
+          `- costume: for big-reaction, the closest piece of the channel's costume library, worn if the design cannot be made, or null when none fits: ${costumes.map((c) => `${c.key} (${c.about})`).join('; ')}; null for the other layouts.`,
+        ]
+      : []),
   ];
 }
 
 /** The episode Packager's instructions: the channel's identity, the honest-curiosity rules with claim keys, the channel's layouts. */
-export function episodePackageSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial' | 'thumbnail'>): string {
+export function episodePackageSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial' | 'thumbnail'>, costumes: readonly CostumeOffer[] = HAND_MADE_OFFERS): string {
   const t = profile.thumbnail;
   const mascot = t.mascot !== 'none';
   const layouts = thumbnailLayoutsFor(t);
@@ -1478,7 +1544,7 @@ export function episodePackageSystemPrompt(profile: Pick<ChannelProfile, 'identi
 - text: ${wordsAllowed(t.maxWords)} huge words that add to the titles, never repeat one (an emotion, a number, a twist: "IT WAS A SCAM", "$6 → $50").
 - claimKeys: as for titles; the words must be true of the claims cited.
 - story: the key of the story whose picture it shows (S1…).
-- mascotPose: ${mascot ? `the presenter's pose (${PRESENTER_POSE_FILES.join(', ')}) for a layout with the presenter, the strongest reaction to the words; null for subject-dominant` : 'always null (this channel draws no presenter on thumbnails)'}.${mascot ? sceneLayoutRules(layouts, t.maxWords).map((l) => `\n${l}`).join('') : ''}`,
+- mascotPose: ${mascot ? `the presenter's pose (${PRESENTER_POSE_FILES.join(', ')}) for a layout with the presenter, the strongest reaction to the words; null for subject-dominant` : 'always null (this channel draws no presenter on thumbnails)'}.${mascot ? sceneLayoutRules(layouts, t.maxWords, costumes).map((l) => `\n${l}`).join('') : ''}`,
     `TAGS: up to 15, the searches this episode answers.`,
     `NOTES: up to five short notes for the owner on why these choices should be clicked.`,
   ]
@@ -1582,6 +1648,21 @@ export function episodePackagePrompt(a: EpisodePackagePromptInput): string {
 
 // ── The pays-off check (§10.4) ───────────────────────────────────────────────
 
+/** The costume the Packager designed for an episode's big-reaction thumbnail (COSTUME-2). */
+export interface CostumeDesignAsk {
+  name: string;
+  setting: string | null;
+}
+
+/** A stored costume design, read back (null: none, or not one). */
+function designAskOf(v: unknown): CostumeDesignAsk | null {
+  const d = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  return typeof d.name === 'string' && d.name.trim() ? { name: d.name.slice(0, 100), setting: typeof d.setting === 'string' ? d.setting.slice(0, 160) : null } : null;
+}
+
+/** A stable number from a text (a design's seed). */
+const seedOf = (s: string) => Number.parseInt(createHash('sha256').update(s).digest('hex').slice(0, 8), 16);
+
 /** A title or thumbnail option with the claims it rests on. */
 export interface EpisodeOption {
   kind: 'title' | 'thumbnail';
@@ -1593,7 +1674,10 @@ export interface EpisodeOption {
   /** banner-scene: the key word; banner-scene and big-reaction: the face; big-reaction: the costume (THUMB-1). */
   keyWord?: string | null;
   expression?: PresenterHeadExpression | null;
-  costume?: ThumbnailCostume | null;
+  /** big-reaction: the library piece the Packager named as the fallback (a key of the channel's costume library). */
+  costume?: string | null;
+  /** big-reaction: the costume designed for this episode (COSTUME-2): what it is, and its setting and period. */
+  costumeDesign?: CostumeDesignAsk | null;
   /** 0: copied from an earlier cut's package; 1: the Packager's call; 2: its repair. */
   round?: number;
 }
@@ -1939,7 +2023,8 @@ export interface StoredEpisodeOption {
   /** THUMB-1's choices for its layouts (absent: none, or stored before them). */
   keyWord?: string | null;
   expression?: PresenterHeadExpression | null;
-  costume?: ThumbnailCostume | null;
+  costume?: string | null;
+  costumeDesign?: CostumeDesignAsk | null;
   round: number;
   /**
    * What each claim key was when the package was made: the research claim's row and its story's project. Keys are
@@ -1966,7 +2051,8 @@ export function episodePackageOptions(payOffCheck: unknown): StoredEpisodeOption
         mascotPose: (PRESENTER_POSE_FILES as readonly unknown[]).includes(i.mascotPose) ? (i.mascotPose as PresenterPoseFile) : null,
         ...(typeof i.keyWord === 'string' ? { keyWord: i.keyWord } : {}),
         ...((PRESENTER_HEAD_EXPRESSIONS as readonly unknown[]).includes(i.expression) ? { expression: i.expression as PresenterHeadExpression } : {}),
-        ...((THUMBNAIL_COSTUMES as readonly unknown[]).includes(i.costume) ? { costume: i.costume as ThumbnailCostume } : {}),
+        ...(typeof i.costume === 'string' && COSTUME_KEY.test(i.costume) ? { costume: i.costume } : {}),
+        ...(designAskOf(i.costumeDesign) ? { costumeDesign: designAskOf(i.costumeDesign) } : {}),
         round: typeof i.round === 'number' ? i.round : 1,
         claimRefs: (Array.isArray(i.claimRefs) ? i.claimRefs : []).map(recordOf).flatMap((r) => (typeof r.key === 'string' && typeof r.claimId === 'string' && typeof r.storyProjectId === 'string' ? [{ key: r.key, claimId: r.claimId, storyProjectId: r.storyProjectId }] : [])),
       },
@@ -1986,6 +2072,7 @@ const storedOption = (o: CheckedEpisodeOption, claims: ReadonlyMap<string, Episo
   ...(o.keyWord ? { keyWord: o.keyWord } : {}),
   ...(o.expression ? { expression: o.expression } : {}),
   ...(o.costume ? { costume: o.costume } : {}),
+  ...(o.costumeDesign ? { costumeDesign: o.costumeDesign } : {}),
   round: o.round ?? 1,
   claimRefs: o.claimKeys.flatMap((key) => {
     const c = claims.get(key);
@@ -2306,6 +2393,6 @@ const sha256Hex = (b: Uint8Array) => createHash('sha256').update(b).digest('hex'
 function optionsOf(out: EpisodePackageOutput, round: number): EpisodeOption[] {
   return [
     ...out.titles.map((t): EpisodeOption => ({ kind: 'title', text: t.text, claimKeys: t.claimKeys, round })),
-    ...out.thumbnails.map((t): EpisodeOption => ({ kind: 'thumbnail', text: t.text, claimKeys: t.claimKeys, layout: t.layout, story: t.story.trim().toUpperCase(), mascotPose: t.mascotPose, keyWord: t.keyWord ?? null, expression: t.expression ?? null, costume: t.costume ?? null, round })),
+    ...out.thumbnails.map((t): EpisodeOption => ({ kind: 'thumbnail', text: t.text, claimKeys: t.claimKeys, layout: t.layout, story: t.story.trim().toUpperCase(), mascotPose: t.mascotPose, keyWord: t.keyWord ?? null, expression: t.expression ?? null, costume: t.costume ?? null, costumeDesign: t.costumeDesign ?? null, round })),
   ];
 }

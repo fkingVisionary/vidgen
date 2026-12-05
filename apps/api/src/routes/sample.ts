@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
+import { CostumePreviewService } from '../costume-preview.ts';
 import { ThumbnailPreviewService } from '../thumbnail-preview.ts';
 import { TitlePreviewService } from '../title-preview.ts';
 
@@ -107,6 +108,32 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
     const actor = actorOf(req);
     const view = await thumbnails.start(ref, req.body ?? {}, actor);
     req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, spentUsd: view.preview?.spentUsd, actor }, 'thumbnail preview drawn');
+    return reply.code(200).send(view);
+  });
+
+  // The Costume preview (COSTUME-2; costume-preview.ts): a topic or setting, the candidates of every designer available,
+  // their Judge's scores and costs, the one an episode would wear; the owner may keep one into the library. Capped at
+  // $0.60 a preview and recorded on the sample project's ledger, made while the request waits.
+  //   GET  /api/channels/:ref/costume-preview → 200 CostumePreviewView
+  //   POST /api/channels/:ref/costume-preview { topic, costume?, maxCostUsd? } → 200 CostumePreviewView
+  //   POST /api/channels/:ref/costume-preview/keep { previewId, label } → 200 CostumePreviewView (the candidate registered approved)
+  const costumes = new CostumePreviewService({ db: c.db, projects: c.projects, providers: c.providers, models: { draw: c.env.PACKAGER_MODEL ?? c.env.AI_MODEL, judge: c.env.JUDGE_MODEL ?? c.env.AI_MODEL } });
+
+  app.get('/api/channels/:ref/costume-preview', async (req) => costumes.view(ChannelParams.parse(req.params).ref));
+
+  app.post('/api/channels/:ref/costume-preview', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const actor = actorOf(req);
+    const view = await costumes.start(ref, req.body ?? {}, actor);
+    req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, spentUsd: view.preview?.spentUsd, pick: view.preview?.pick, actor }, 'costume preview made');
+    return reply.code(200).send(view);
+  });
+
+  app.post('/api/channels/:ref/costume-preview/keep', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const actor = actorOf(req);
+    const view = await costumes.keep(ref, req.body ?? {}, actor);
+    req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, actor }, 'costume kept from the preview');
     return reply.code(200).send(view);
   });
 

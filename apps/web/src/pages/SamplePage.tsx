@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
+import { CostumePreview } from '../components/CostumePreview.tsx';
 import { ThumbnailPreview } from '../components/ThumbnailPreview.tsx';
 import { SoundPreview } from '../components/SoundPreview.tsx';
 import { TitlePreview } from '../components/TitlePreview.tsx';
@@ -17,6 +18,7 @@ import { aboutLocal, setDisplayCurrency, withLocal } from '../format.ts';
  * the sound preview (components/SoundPreview.tsx: the newest sample mixed again with real sound effects, with its cue list)
  * the title intro preview (components/TitlePreview.tsx): an episode's 3 to 5 second title flash for a typed title; and the
  * thumbnail preview (components/ThumbnailPreview.tsx, SW-035): the two thumbnail styles for the sample's story or a topic.
+ * The costume preview (components/CostumePreview.tsx, COSTUME-2): an episode's costume designed for a topic, judged.
  */
 
 type Status = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
@@ -243,6 +245,7 @@ export function SamplePage() {
 
       <TitlePreview channelRef={ref} />
       <ThumbnailPreview channelRef={ref} />
+      <CostumePreview channelRef={ref} />
     </div>
   );
 }
