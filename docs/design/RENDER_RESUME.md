@@ -69,7 +69,7 @@ The chunk's **digest** is the sha256 of the canonical JSON of:
    sha256 of the file's bytes. The narration enters through the spec (its
    words, the narrator's mouth levels).
 
-Not keyed directly, though the brief named them: the guide version and the
+Not keyed directly, though they are inputs of the render: the guide version and the
 audio. What a guide version changes reaches the frames only through the
 spec (its style pack, its scenes), and the narration only through the
 spec's words and the narrator's mouth levels; the chunks are silent. Keying
