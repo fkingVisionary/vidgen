@@ -581,3 +581,12 @@ export const topicIdeasApi = {
   /** "Fresh ideas": a new set made now, replacing the stored one. 409 while one is being made; 503 when none could be made. */
   fresh: (ref: string) => request<import('@docengine/core').TopicIdeasFreshView>('POST', `/api/channels/${encodeURIComponent(ref)}/topic-ideas`, {}),
 };
+
+/** V4: what an episode's page plays while it is made. */
+export const episodeMediaApi = {
+  /**
+   * The narration timeline a story's animation was timed on (GET /api/voice/assemblies/:id/timeline, the URL the
+   * episode's page gives): its words, on the narration's clock, are the animation's captions.
+   */
+  timeline: (url: string) => request<import('@docengine/core').NarrationTimelineView>('GET', url),
+};

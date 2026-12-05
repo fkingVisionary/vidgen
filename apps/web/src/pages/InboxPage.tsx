@@ -13,6 +13,7 @@ import { PackagePanel } from '../components/package.tsx';
 import { VideoPlayer } from '../components/player.tsx';
 import { PublishControl } from '../components/publish.tsx';
 import { clockOffset } from '../making-plan.ts';
+import { boardRefetchMs } from '../episode-plan.ts';
 import { withLocal } from '../format.ts';
 
 const VERDICT_TONE: Record<string, string> = { PASS: 'bg-emerald-100 text-emerald-800', SEND_BACK: 'bg-amber-100 text-amber-800', ESCALATE: 'bg-red-100 text-red-800' };
@@ -42,7 +43,7 @@ export function InboxPage() {
   // Being made: the open episodes (none while episodes are switched off); every film is on Making.
   // Episodes are read only while they are switched on (the health says so): no episode route is called otherwise.
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
-  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 30_000, enabled: health.data?.episodes === true });
+  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: (q) => boardRefetchMs(q.state.data), enabled: health.data?.episodes === true });
   const beingMade = episodes.data ?? [];
   const d = inbox.data;
   useRunningBatches((d?.batches ?? []).filter((b) => b.status === 'RUNNING').map((b) => b.id));

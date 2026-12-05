@@ -2,6 +2,16 @@ import type { EpisodePickView } from '@docengine/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   JUST_ASKED_MS,
+  PROGRESS_FAST_MS,
+  PROGRESS_FINDING_MS,
+  PROGRESS_SLOW_MS,
+  boardRefetchMs,
+  captionsVtt,
+  cardNeeds,
+  episodeRefetchMs,
+  orderWidths,
+  runtimeScale,
+  storyCells,
   barWords,
   canSuggestMore,
   choiceCost,
@@ -219,5 +229,72 @@ describe('suggest more', () => {
     expect(canSuggestMore(t({ left: 0 }))).toBe(false);
     expect(canSuggestMore(t({ pending: { askId: 'a', jobId: null, status: 'ASKED', count: 2, note: null, askedBy: 'o', askedAt: '' } }))).toBe(false);
     expect(canSuggestMore({ topUps: null })).toBe(false);
+  });
+});
+
+// ── V4: the episode being made ───────────────────────────────────────────────
+
+describe('episodeRefetchMs and boardRefetchMs (design §4.3)', () => {
+  const page = (status: string, o: { running?: boolean; queued?: boolean; needs?: number } = {}) => ({ status, named: [], topUps: null, progress: { activity: { running: !!o.running, queued: !!o.queued }, needsYou: Array.from({ length: o.needs ?? 0 }) } });
+  it('5 s while a job runs or waits, or a card is open; 30 s otherwise; never once it ended', () => {
+    expect(episodeRefetchMs(page('PRODUCING', { running: true }))).toBe(PROGRESS_FAST_MS);
+    expect(episodeRefetchMs(page('PRODUCING', { queued: true }))).toBe(PROGRESS_FAST_MS);
+    expect(episodeRefetchMs(page('NARRATING', { needs: 1 }))).toBe(PROGRESS_FAST_MS);
+    expect(episodeRefetchMs(page('NARRATING'))).toBe(PROGRESS_SLOW_MS);
+    for (const s of ['DENIED', 'REJECTED', 'CANCELLED', 'PUBLISHED']) expect(episodeRefetchMs(page(s, { running: true }))).toBe(false);
+    expect(episodeRefetchMs(page('PITCHING'))).toBe(PROGRESS_FINDING_MS);
+    expect(episodeRefetchMs(undefined)).toBe(PROGRESS_SLOW_MS);
+  });
+  it('the board reads fast while any open episode moves or asks', () => {
+    expect(boardRefetchMs([page('PRODUCING'), page('NARRATING', { running: true })])).toBe(PROGRESS_FAST_MS);
+    expect(boardRefetchMs([page('PRODUCING'), page('CANCELLED', { running: true })])).toBe(PROGRESS_SLOW_MS);
+    expect(boardRefetchMs(undefined)).toBe(PROGRESS_SLOW_MS);
+  });
+});
+
+describe('orderWidths', () => {
+  it('each part as wide as its seconds, a short part never under the minimum, adding up to 100', () => {
+    const w = orderWidths([20, 20, 300, 10, 300, 10, 300, 20]);
+    expect(w.reduce((n, x) => n + x, 0)).toBeCloseTo(100, 6);
+    expect(Math.min(...w)).toBeCloseTo(4, 6);
+    expect(w[2]).toBeCloseTo(w[4]!, 6);
+    expect(orderWidths([])).toEqual([]);
+    expect(orderWidths([0, 0])).toEqual([50, 50]);
+  });
+});
+
+describe('runtimeScale', () => {
+  it('puts the window and the markers on one scale with room either side', () => {
+    const s = runtimeScale({ minSec: 900, maxSec: 1290 }, [1060, 1400]);
+    expect(s.window.left).toBeGreaterThan(0);
+    expect(s.window.left + s.window.width).toBeLessThan(s.marks[1]!);
+    expect(s.marks[1]).toBeLessThan(100);
+    expect(s.marks[0]).toBeGreaterThan(s.window.left);
+  });
+});
+
+describe('captionsVtt', () => {
+  it('cuts each part into short cues, never across parts, moved by where the narration starts', () => {
+    const vtt = captionsVtt(
+      [
+        { words: [{ word: 'In', startMs: 0, endMs: 200 }, { word: '1902', startMs: 200, endMs: 800 }, { word: 'Hanoi', startMs: 800, endMs: 1200 }, { word: 'paid.', startMs: 1200, endMs: 1500 }, { word: 'Rats', startMs: 1600, endMs: 1900 }] },
+        { words: [{ word: 'Then', startMs: 2500, endMs: 2800 }] },
+      ],
+      400,
+    );
+    expect(vtt).toBe('WEBVTT\n\n00:00:00.400 --> 00:00:01.900\nIn 1902 Hanoi paid.\n\n00:00:02.000 --> 00:00:02.300\nRats\n\n00:00:02.900 --> 00:00:03.200\nThen\n');
+    expect(captionsVtt([{ words: [] }], 0)).toBeNull();
+  });
+});
+
+describe('the card: a story’s cells and what waits for the owner', () => {
+  it('cells: the done steps, the one it is at as it stands, then the rest', () => {
+    expect(storyCells({ done: 3, total: 7, state: 'WAIT' })).toEqual(['DONE', 'DONE', 'DONE', 'WAIT', 'TODO', 'TODO', 'TODO']);
+    expect(storyCells({ done: 7, total: 7, state: 'DONE' })).toEqual(Array(7).fill('DONE'));
+  });
+  it('lists the hold by its sentence and every other card by its title, never a gate the now line already says, three at most', () => {
+    const n = (kind: 'GATE_1' | 'HOLD' | 'NAMES' | 'STORY' | 'GATE_2', title: string, detail: string | null = null) => ({ kind, title, detail });
+    expect(cardNeeds([n('GATE_2', 'Watch'), n('HOLD', 'The episode is on hold', 'Replace it or decide.'), n('NAMES', 'Check 2 names')])).toEqual({ lines: ['Replace it or decide.', 'Check 2 names'], more: 0 });
+    expect(cardNeeds([n('NAMES', 'a'), n('NAMES', 'b'), n('STORY', 'c'), n('STORY', 'd'), n('STORY', 'e')])).toEqual({ lines: ['a', 'b', 'c'], more: 2 });
   });
 });
