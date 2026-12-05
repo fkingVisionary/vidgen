@@ -226,7 +226,7 @@ export const ERA_TOPIC_FORMATS = [
 
 /** The shapes for a channel of modern stories only (an era policy of 'modern'): the same kinds of topic, in our own times. */
 export const MODERN_TOPIC_FORMATS = [
-  'superlatives: the worst, strangest, costliest or most expensive of something in our own times',
+  'superlatives: the worst, strangest, deadliest or most expensive of something in our own times',
   'things that turned out to be true',
   'mysteries finally solved',
   'places almost no one may visit',
