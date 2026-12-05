@@ -161,7 +161,7 @@ describe('POST and GET /api/ops/render-probe', () => {
       const job = await renderJob(type);
       const refused = await app.inject({ method: 'POST', url: '/api/ops/render-probe', payload: { seconds: 10 } });
       expect(refused.statusCode, type).toBe(409);
-      expect(refused.json()).toMatchObject({ error: 'RENDER_RUNNING', message: expect.stringContaining(`A ${type} job is running (job ${job.id})`) });
+      expect(refused.json()).toMatchObject({ error: 'RENDER_RUNNING', message: expect.stringContaining(`An ${type} job is running (job ${job.id})`) });
       await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', lockedAt: null, completedAt: new Date(Date.now() - 60_000) } });
     }
     expect(probe.calls).toHaveLength(0);

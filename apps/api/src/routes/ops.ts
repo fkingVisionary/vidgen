@@ -141,7 +141,7 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
     }
     if (job) {
       running = null;
-      throw new DomainError(`A ${job.type} job is running (job ${job.id}): the probe does not compete with real work; start it again once nothing renders`, 409, 'RENDER_RUNNING');
+      throw new DomainError(`An ${job.type} job is running (job ${job.id}): the probe does not compete with real work; start it again once nothing renders`, 409, 'RENDER_RUNNING');
     }
     req.log.info({ seconds: run.seconds, actor: run.startedBy }, 'render probe started');
     slot.done = execute(run, controller)
