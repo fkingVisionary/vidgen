@@ -269,13 +269,14 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
   // 6. The code pre-check (§5.4, Q1).
   const pre = precheckOrder(ordered, settings.format, { orderVersion: v, forbiddenPairs: forbidden });
   if (pre.kind === 'avoidable') {
+    // The owner's "go on" first: answering the hold also resets the rounds, which must not send the order back again.
+    const key = `order-rounds:v${v}`;
+    const resumed = resumedFor(snap, key, 'PROCEED');
+    if (resumed) return { kind: 'act', action: { kind: 'OVERRIDE', orderVersion: v, resumeId: resumed.id, judgementId: null, why: 'the owner went on with the order code would have sent back' }, why: 'the owner went on with the running order' };
     if (used < EPISODE_LOOPS.episodeSendBacks) {
       const reason = `code sent running order v${v} back (§5.4): ${pre.problems.join('; ')}`;
       return { kind: 'act', action: { kind: 'WRITE_ORDER', from: v, order: pre.order, search: pre.search, reason, forbiddenPairs: [...forbidden, ...pre.pairs], sentBack: { by: 'code', judgementId: null, forbiddenPairs: pre.pairs, proposal: null, reason: pre.problems.join('; ') } }, why: reason };
     }
-    const key = `order-rounds:v${v}`;
-    const resumed = resumedFor(snap, key, 'PROCEED');
-    if (resumed) return { kind: 'act', action: { kind: 'OVERRIDE', orderVersion: v, resumeId: resumed.id, judgementId: null, why: 'the owner went on with the order code would have sent back' }, why: 'the owner went on with the running order' };
     return { kind: 'hold', hold: { kind: 'order', code: 'rounds-exhausted', key, message: `Running order v${v} has ${pre.problems.join('; ')}, and its ${EPISODE_LOOPS.episodeSendBacks} send-backs are used`, choices: orderChoices(snap, view), numbers: { roundsUsed: used, rounds: EPISODE_LOOPS.episodeSendBacks } } };
   }
 
