@@ -2,8 +2,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { SAY_WHAT_CHANNEL, SAY_WHAT_NARRATOR, resolveChannelConfig } from '@docengine/channel';
-import { AnimationRenderReport, CARTOON_STYLE_PACK, NARRATOR_AWAY_REASONS, PRESENTER_HEAD_EXPRESSIONS, PRESENTER_MOUTH_KEYS, PRESENTER_POSE_FILES, RenderSpec, RenderStageParams, SCOPE_END, decodeMouthLevels, narratorTally, presenterMascotFilesIn } from '@docengine/core';
+import { SAY_WHAT_CHANNEL, SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_FRAMING, SAY_WHAT_NARRATOR_LIVING, resolveChannelConfig } from '@docengine/channel';
+import { AnimationRenderReport, CARTOON_STYLE_PACK, NARRATOR_AWAY_REASONS, PRESENTER_HEAD_EXPRESSIONS, PRESENTER_MOUTH_KEYS, PRESENTER_POSE_FILES, RenderSpec, RenderStageParams, SCOPE_END, decodeMouthLevels, narratorTally, narratorZone, presenterMascotFilesIn } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type AIProvider, type ImageProvider, type ImageRequest, type ImageResult, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { specFrames } from '@docengine/render';
@@ -27,8 +27,9 @@ import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, lookBe
 /**
  * The Say What? look bench: the Dancing Plague fixture on its own bench
  * channel in the channel's cut-out cartoon look, with the cartoon look's
- * approved anchor files, the fixture's direction (poses, pops, a thought
- * bubble, an insert card), MOCK images and storage and a scripted vision
+ * approved anchor files, the fixture's direction (since SW-031: the story's
+ * people in every shot, a pose for what each does, no words on the picture),
+ * MOCK images and storage and a scripted vision
  * model (every picture passes its QA, every set has a low step to rest things
  * on, the look judge scores every scene 7), a real Remotion render at 320×180
  * and real ffmpeg frame sampling. No paid call. The production say-what
@@ -125,7 +126,7 @@ async function channelState(slug: string) {
 const ledgerOf = (runId: string) => db.providerCall.findMany({ where: { request: { path: ['lookBench'], equals: runId } }, orderBy: [{ startedAt: 'asc' }, { id: 'asc' }] });
 
 describe('the Say What? look benchmark (MOCK images and storage, scripted vision)', () => {
-  it("draws the fixture in the channel's cartoon look with its approved anchors, paints a pose for what each person does, and stages the pops, the insert card and the resting shoes", { timeout: 300_000 }, async () => {
+  it("draws the fixture in the channel's cartoon look with its approved anchors, paints a pose for what each person does, and stages the story's people in every shot with no words on the picture (SW-031)", { timeout: 300_000 }, async () => {
     const seeded = await seedSayWhat(db, new MockStorageProvider(), { voice: VOICE });
     if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
     const before = await channelState(SAY_WHAT_CHANNEL.slug);
@@ -164,21 +165,49 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
 
     // ── The cast: groups as single people, the presenter never painted, a pose for what each person does ──
     const keys = (kind: string) => r.cast.filter((c) => c.kind === kind).map((c) => c.key).sort();
-    expect(keys('character')).toEqual(['the-dancers-of-strasbourg-1', 'the-dancers-of-strasbourg-2', 'the-dancers-of-strasbourg-3', 'the-physician', 'the-seamstress', 'the-town-musician']);
+    // The later tale's teller and listeners and the shrine's priest are the story's people too (SW-031: people in every shot).
+    expect(keys('character')).toEqual([
+      'the-dancers-of-strasbourg-1',
+      'the-dancers-of-strasbourg-2',
+      'the-dancers-of-strasbourg-3',
+      'the-listeners-at-the-market-1',
+      'the-listeners-at-the-market-2',
+      'the-listeners-at-the-market-3',
+      'the-pamphlet-seller',
+      'the-physician',
+      'the-seamstress',
+      'the-shrine-priest',
+      'the-town-musician',
+    ]);
     expect(keys('pose')).toEqual([
       'the-dancers-of-strasbourg-1/dancing',
+      'the-dancers-of-strasbourg-1/taking-shoes',
+      'the-dancers-of-strasbourg-1/worn-out',
       'the-dancers-of-strasbourg-2/dancing',
+      'the-dancers-of-strasbourg-2/worn-out',
       'the-dancers-of-strasbourg-3/dancing',
+      'the-dancers-of-strasbourg-3/worn-out',
+      'the-listeners-at-the-market-1/gasping',
+      'the-listeners-at-the-market-1/listening',
+      'the-listeners-at-the-market-2/gasping',
+      'the-listeners-at-the-market-2/listening',
+      'the-listeners-at-the-market-3/doubtful',
+      'the-listeners-at-the-market-3/listening',
+      'the-pamphlet-seller/arms-wide',
+      'the-pamphlet-seller/telling-tale',
       'the-physician/holding-paper',
       'the-physician/shrugging',
       'the-seamstress/dancing',
       'the-seamstress/exhausted',
+      'the-shrine-priest/blessing',
+      'the-shrine-priest/holding-out-shoes',
       'the-town-musician/playing-fiddle',
       'the-town-musician/wiping-brow',
     ]);
-    expect(keys('prop')).toEqual(['lost-wooden-clog', 'pair-of-small-red-shoes']);
-    // Four places, four sets (the legend's insert card needs none).
-    expect(keys('set')).toEqual(['set-a-physician-s-study', 'set-a-town-square-of-half-timbered-houses', 'set-a-wooden-stage-in-the-town', 'set-the-empty-chapel-of-a-saint-s']);
+    // The red shoes are held in the priest's pose: no object stands alone.
+    expect(keys('prop')).toEqual([]);
+    // Five places, five sets: every shot shows its people in their place (no insert card).
+    expect(keys('set')).toEqual(['set-a-market-corner-of-a-later', 'set-a-physician-s-study', 'set-a-town-square-of-half-timbered-houses', 'set-a-wooden-stage-in-the-town', 'set-the-chapel-of-a-saint-s-shrine']);
     expect(r.cast.every((c) => c.status === 'APPROVED')).toBe(true);
     expect(r.cast.map((c) => c.key).join(' ')).not.toMatch(/presenter/);
     expect(images.painted.every((p) => !/presenter|mascot|television/i.test(p.prompt))).toBe(true);
@@ -194,7 +223,8 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     const judge = ai.calls.filter((c) => c.task === 'animation.look-judge');
     expect(judge).toHaveLength(2);
     expect(judge.every((c) => c.labels[0] === 'STYLE ANCHOR' && c.system.includes('The STYLE ANCHOR image is the approved look'))).toBe(true);
-    expect(judge.every((c) => c.system.includes('sunburst insert card'))).toBe(true);
+    // Since SW-031 an empty shot is told through its people (no insert card), and floating words are a defect.
+    expect(judge.every((c) => !c.system.includes('sunburst insert card') && c.system.includes('- FLOATING WORDS are a defect on this channel'))).toBe(true);
     // The channel's guide has the narrator on screen, so the judge is told he is intended; the bench's own video does
     // not draw him (KI-241): his look is judged on a story render through the job (the last test).
     expect(judge.every((c) => c.system.includes(`- ${NARRATOR_LOOK_LINE}`))).toBe(true);
@@ -220,45 +250,59 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     const staged = (id: string) => r.staging!.find((s) => s.shot === id)!;
     expect(r.staging!.map((s) => [s.shot, s.source, s.set])).toEqual([
       ['SH001', 'choreography', 'set-a-town-square-of-half-timbered-houses'],
-      ['SH002', 'choreography', 'insert card'],
-      ['SH003', 'choreography', 'set-the-empty-chapel-of-a-saint-s'],
+      ['SH002', 'choreography', 'set-a-market-corner-of-a-later'],
+      ['SH003', 'choreography', 'set-the-chapel-of-a-saint-s-shrine'],
       ['SH004', 'choreography', 'set-a-physician-s-study'],
       ['SH005', 'choreography', 'set-a-wooden-stage-in-the-town'],
     ]);
+    // People in every shot, and no words on the picture: no pops, no bubbles.
+    for (const s of r.staging!) expect([s.shot, s.actors.length > 0, s.pops, s.shapes]).toEqual([s.shot, true, [], []]);
     expect(staged('SH001').actors.map((a) => [a.character, a.poses])).toEqual([
       ['the-seamstress', ['dancing', 'exhausted']],
       ['the-dancers-of-strasbourg-1', ['dancing']],
       ['the-dancers-of-strasbourg-2', ['dancing']],
       ['the-dancers-of-strasbourg-3', ['dancing']],
     ]);
-    expect(staged('SH001').pops).toEqual(['STRASBOURG, 1518', '!!']);
-    // The clog is shown large on its card, never over a street.
-    expect(staged('SH002')).toMatchObject({ actors: [], props: [{ prop: 'lost-wooden-clog', height: 0.44, x: 0.5, y: 0.44, placement: 'rests' }], pops: ['THE LEGEND SAYS…', '15 A DAY?', '?'] });
-    // The shoes rest on the step the set has (their bottom on its top edge), under a "?" (nobody is there to think: no bubble).
-    expect(staged('SH003')).toMatchObject({ actors: [], props: [{ prop: 'pair-of-small-red-shoes', height: 0.11, x: 0.5, y: 0.745, placement: 'rests' }], pops: ['?'], shapes: [] });
-    // The one thought bubble is the physician's, with his diagnosis in it.
-    expect(staged('SH004')).toMatchObject({ actors: [{ character: 'the-physician', poses: ['holding-paper', 'shrugging'] }], props: [], pops: ['HOT BLOOD?', '!!'], shapes: ['bubble'] });
-    expect(staged('SH005')).toMatchObject({ actors: [{ character: 'the-town-musician', poses: ['playing-fiddle', 'wiping-brow'] }, { character: 'the-seamstress', poses: ['dancing', 'exhausted'] }], pops: ['STILL DANCING!'] });
+    // The later tale, told: the pamphlet seller tells it to listeners, who gasp at it; one doubts it.
+    expect(staged('SH002').actors.map((a) => [a.character, a.poses])).toEqual([
+      ['the-pamphlet-seller', ['telling-tale', 'arms-wide']],
+      ['the-listeners-at-the-market-1', ['listening', 'gasping']],
+      ['the-listeners-at-the-market-2', ['listening', 'gasping']],
+      ['the-listeners-at-the-market-3', ['listening', 'doubtful']],
+    ]);
+    // The worn-out dancers at the shrine as the priest holds out the red shoes.
+    expect(staged('SH003').actors.map((a) => [a.character, a.poses])).toEqual([
+      ['the-shrine-priest', ['holding-out-shoes', 'blessing']],
+      ['the-dancers-of-strasbourg-1', ['worn-out', 'taking-shoes']],
+      ['the-dancers-of-strasbourg-2', ['worn-out']],
+      ['the-dancers-of-strasbourg-3', ['worn-out']],
+    ]);
+    expect(staged('SH003').props).toEqual([]);
+    // The physician holds up his paper, then shrugs: no thought bubble with his diagnosis in it.
+    expect(staged('SH004')).toMatchObject({ actors: [{ character: 'the-physician', poses: ['holding-paper', 'shrugging'] }], props: [] });
+    expect(staged('SH005')).toMatchObject({ actors: [{ character: 'the-town-musician', poses: ['playing-fiddle', 'wiping-brow'] }, { character: 'the-seamstress', poses: ['dancing', 'exhausted'] }] });
     // The prop precheck ran in the build and caught nothing: no object hangs over a place, none is larger than a prop can be.
     expect([...r.notes, ...r.staging!.flatMap((s) => s.notes)].filter((n) => /left out: it would hang|made smaller and set down/.test(n))).toEqual([]);
     expect(one.staging).toEqual(JSON.parse(JSON.stringify(r.staging)));
     // The spec that was rendered is that staging, with the channel's own render look and no bare stage.
     const scene = (id: string) => one.spec.scenes.find((s) => s.id === id)!;
-    expect(scene('SH002')).toMatchObject({ template: 'stage', params: { set: { colour: '#f6c453', pattern: 'sunburst' }, actors: [] } });
-    expect(scene('SH002').params.set!.background).toBeUndefined();
-    for (const id of ['SH001', 'SH003', 'SH004', 'SH005']) expect(scene(id).params.set!.background, id).toMatch(/^cast\/sets\/set-/);
+    for (const id of ['SH001', 'SH002', 'SH003', 'SH004', 'SH005']) {
+      expect(scene(id).template, id).toBe('stage');
+      expect(scene(id).params.set!.background, id).toMatch(/^cast\/sets\/set-/);
+      expect(scene(id).params.pops, id).toEqual([]);
+    }
     expect(one.spec.style).toEqual(JSON.parse(JSON.stringify(guide.content.profile.visual.render)));
     expect(one.spec).not.toHaveProperty('narrator');
     expect(one.spec.style.motion ?? 'cartoon').toBe('cartoon');
     // One surfaces reading per set, kept on the set (the anchor's tavern is style only: never a stand-in set, so never read).
-    expect(ai.calls.filter((c) => c.task === 'animation.set-surfaces')).toHaveLength(4);
+    expect(ai.calls.filter((c) => c.task === 'animation.set-surfaces')).toHaveLength(5);
     expect(one.files).not.toContain('public/cast/anchor/set.png');
     // Each set was asked for as its own place, with the anchor as a style swatch, and checked for being that place.
     const sets = images.painted.filter((p) => p.prompt.startsWith('background scene of ONE place: '));
-    expect(sets).toHaveLength(4);
+    expect(sets).toHaveLength(5);
     expect(sets.every((p) => p.references === 1 && p.prompt.includes('The reference image is a DIFFERENT place, given ONLY for its drawing style'))).toBe(true);
     expect(ai.calls.some((c) => c.task === 'animation.cast-qa' && c.system.includes('- rightPlace (SETS ONLY, else null)'))).toBe(true);
-    expect((await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-empty-chapel-of-a-saint-s' } })).surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] });
+    expect((await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-chapel-of-a-saint-s-shrine' } })).surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] });
 
     // Every paid call went through the ledger, tagged with the run: the sets first, then people, poses and objects.
     const calls = await ledgerOf('run-1');
@@ -279,17 +323,17 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
   });
 
   it("holds the look judge back from the start; at a tight cap the cast stops at what is left, and the run stops before rendering: a shot whose set could not be paid for is never shown in another shot's place", { timeout: 300_000 }, async () => {
-    // A picture costs $0.001 and a vision check about $0.01, and the judge's estimate is held back: $0.03 is left.
-    // The first sets and their checks fit; then the checks do not (pictures DRAFT, unchecked), then the pictures do
-    // not (OVER_BUDGET; a pose whose character was never painted is MISSING). Say What?'s places are each story's
-    // own, so the shots whose set was not painted and checked fail the run, with the reason; nothing is rendered,
-    // and what was held back for the judge is not spent.
+    // A picture costs $0.001 and a vision check about $0.01, and the judge's estimate is held back: $0.015 is left.
+    // The first set and its check fit; then the checks do not (pictures DRAFT, unchecked), then the pictures do not
+    // (OVER_BUDGET; a pose whose character was never painted is MISSING). Say What?'s places are each story's own
+    // (since SW-031 every shot has its set: no insert card), so the shots whose set was not painted and checked fail
+    // the run, with the reason; nothing is rendered, and what was held back for the judge is not spent.
     const ai = new ScriptedVision(1e-6, 5e-6);
     const price = 0.001;
     const images = new RecordedImages(price);
     const judge = lookBenchJudgeEstimate({ providers: { ai }, profile: 'say-what' }).usd!;
     expect(judge).toBeGreaterThan(0.02);
-    const cap = Math.ceil((judge + 0.03) * 1e4) / 1e4;
+    const cap = Math.ceil((judge + 0.015) * 1e4) / 1e4;
     const reports: LookBenchProgress[] = [];
     const failure = await bench({ ...createProviders(ALL_MOCK), ai, image: images }, { runId: 'capped', maxCostUsd: cap, onProgress: (p) => reports.push(p) }).then(
       () => null,
@@ -313,16 +357,17 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     // Once the cast is refused, nothing more is painted: every item after the first refusal is refused too.
     expect(statuses.slice(first).every((s) => s === 'OVER_BUDGET' || s === 'MISSING')).toBe(true);
     expect(images.painted).toHaveLength(first);
-    // The shots that cannot be shown: each one whose own set is not painted and checked, and the insert card without its clog.
+    // The shots that cannot be shown: each one whose own set is not painted and checked.
     const statusOf = (kind: string, key: string) => r.cast.find((c) => c.kind === kind && c.key === key)?.status ?? 'MISSING';
-    const setOf: Record<string, string> = { SH001: 'set-a-town-square-of-half-timbered-houses', SH003: 'set-the-empty-chapel-of-a-saint-s', SH004: 'set-a-physician-s-study', SH005: 'set-a-wooden-stage-in-the-town' };
-    const expected = SAY_WHAT_BENCH_SHOTS.map((x) => x.key).filter((id) => (id === 'SH002' ? !['APPROVED', 'DRAFT'].includes(statusOf('prop', 'lost-wooden-clog')) : statusOf('set', setOf[id]!) !== 'APPROVED'));
+    const setOf: Record<string, string> = { SH001: 'set-a-town-square-of-half-timbered-houses', SH002: 'set-a-market-corner-of-a-later', SH003: 'set-the-chapel-of-a-saint-s-shrine', SH004: 'set-a-physician-s-study', SH005: 'set-a-wooden-stage-in-the-town' };
+    const expected = SAY_WHAT_BENCH_SHOTS.map((x) => x.key).filter((id) => statusOf('set', setOf[id]!) !== 'APPROVED');
     expect(expected.length).toBeGreaterThan(0);
     const shots = (failure as NeverBlankError).shots;
     expect(shots.map((x) => x.id)).toEqual(expected);
     for (const shot of shots) expect(shot.why).toMatch(/could not be had \(.+\), and a shot is never shown in another shot's place$/);
     expect(shots.some((x) => x.why.includes(`over the run's cap of $${cap}`))).toBe(true);
-    expect(shots.filter((x) => x.id !== 'SH002' && statusOf('set', setOf[x.id]!) === 'DRAFT').every((x) => x.why.includes('its picture was not checked by the asset QA'))).toBe(true);
+    expect(shots.filter((x) => statusOf('set', setOf[x.id]!) === 'DRAFT').every((x) => x.why.includes('its picture was not checked by the asset QA'))).toBe(true);
+    expect(shots.some((x) => statusOf('set', setOf[x.id]!) === 'DRAFT')).toBe(true);
     expect(r.notes).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^the look judge's estimate \(\$[\d.]+\) was held back from the start/),
@@ -429,6 +474,8 @@ class NarratorRunAI extends FakeStoryboardAI {
       }),
       newCast: { characters: [], poses: [{ character: 'bulb-trader', pose: 'point', description: null }], props: [], sets: [] },
     };
+    // Pops off (Say What?'s guide v6, SW-031): its answer schema has no pops field, so the scenes leave them out.
+    if ((req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops')) return answer({ ...out, scenes: out.scenes.map(({ pops: _pops, ...scene }) => scene) });
     return answer(out);
   }
 }
@@ -473,7 +520,8 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     const seeded = await seedSayWhat(db, providers.storage, { voice: VOICE });
     if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
     const channelGuide = await getEffectiveGuide(db, seeded.channelId);
-    expect(channelGuide.content.profile.visual.narrator).toEqual(SAY_WHAT_NARRATOR);
+    // Guide v6 (SW-031): living, the lively mouth, bigger and a bit off the screen.
+    expect(channelGuide.content.profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
     const guidesBefore = await db.channelStyleGuide.count({ where: { channelId: seeded.channelId } });
 
     // A two-shot storyboard of a 20-second opening audition (MOCK voice), then the project put in the channel (pinned to
@@ -517,6 +565,7 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     const narrator = spec.narrator!;
     expect(narrator).toBeDefined();
     expect(narrator.height).toBe(SAY_WHAT_NARRATOR.height);
+    expect({ scale: narrator.scale, bleed: narrator.bleed }).toEqual(SAY_WHAT_NARRATOR_FRAMING);
     expect(narrator.files).toEqual(presenterMascotFilesIn(NARRATOR_DIR));
     expect(decodeMouthLevels(narrator.mouth.levels).length).toBe(specFrames(spec));
     expect(narrator.windows.length).toBeGreaterThan(0);
@@ -541,9 +590,11 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     // His whole vector set was fetched from the registry the seed filled.
     const mascot = (report.publicFiles ?? []).filter((f) => f.path.startsWith(`${NARRATOR_DIR}/`));
     expect(mascot).toHaveLength(1 + PRESENTER_HEAD_EXPRESSIONS.length + PRESENTER_POSE_FILES.length + PRESENTER_MOUTH_KEYS.length);
-    // The trader the choreographer stood in his corner stands clear of it wherever he is on screen.
+    // The trader the choreographer stood in his corner stands clear of his larger corner wherever he is on screen.
     const on = (x: { startMs: number; endMs: number }) => narrator.windows.some((w) => w.fromMs <= x.startMs && w.toMs >= x.endMs);
-    for (const x of spec.scenes.filter((y) => y.template === 'stage' && on(y))) expect(RenderStageParams.parse(x.params).actors[0]!.x, x.id).toBeGreaterThanOrEqual(0.266);
+    const corner = narratorZone(narrator, spec.width / spec.height).reserved;
+    expect(corner.x1).toBeCloseTo(0.242, 3);
+    for (const x of spec.scenes.filter((y) => y.template === 'stage' && on(y))) expect(RenderStageParams.parse(x.params).actors[0]!.x, x.id).toBeGreaterThan(corner.x1);
 
     // The mock judge: told he is intended (and how to name him in the way), it scored every scene and found nothing,
     // so the render ran once (no NARRATOR: step-aside, no second render).
@@ -554,7 +605,7 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     expect(Object.keys(report.stepsMs)).not.toContain('render.2');
     expect(pr.away.look).toBe(0);
     // The choreographer was told to keep his corner free.
-    expect(ai.animationCalls.filter((c) => c.task === 'animation.choreograph').every((c) => c.system.includes('right of x 0.27'))).toBe(true);
+    expect(ai.animationCalls.filter((c) => c.task === 'animation.choreograph').every((c) => c.system.includes('right of x 0.33'))).toBe(true);
     // Nothing of the channel's guide was changed to get here.
     expect(await db.channelStyleGuide.count({ where: { channelId: seeded.channelId } })).toBe(guidesBefore);
   });
