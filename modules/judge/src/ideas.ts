@@ -20,7 +20,7 @@ import {
 import { libraryCaller, setProjectChannel } from '@docengine/animation';
 import { ChannelConfigError, channelConfigById, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/database';
-import { ConflictError, NotFoundError, assertChannelAllows, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, captureFact, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { attentionQueue, retryEstimator, unavailableAttention } from './attention.ts';
@@ -524,6 +524,8 @@ export class IdeasService {
     if (idea.status !== 'PITCHED') throw new ConflictError(`"${idea.title}" was already decided (${idea.status.toLowerCase()})`);
     if (input.decision === 'DENY') {
       const row = await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'DENIED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() }, include: { channel: channelSelect } });
+      // The learning loop's record (docs/design/LEARNING_LOOP.md §3.2).
+      await captureFact(db, { idea: ideaId }, { live: true });
       return toIdeaView(row);
     }
     // Approving starts paid research: not in a channel that is paused or archived (denying, above, is always allowed).
@@ -544,6 +546,7 @@ export class IdeasService {
       await assertChannelAllows(tx, idea.channelId, 'IDEA_APPROVAL', { lock: true });
       const claimed = await tx.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
       if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
+      await captureFact(tx, { idea: ideaId }, { live: true });
       const project = await projects.createProject(
         {
           title: idea.title,

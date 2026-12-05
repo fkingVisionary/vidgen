@@ -207,7 +207,8 @@ export type AddGuideRuleInput = z.infer<typeof AddGuideRuleInput>;
 
 /** What a review note is about: a render (by id) or anything else, by a free reference. */
 export const ReviewNoteTarget = z.object({
-  kind: z.enum(['render', 'storyboard', 'cast', 'other']),
+  /** sample and episode: the sample page's and Watch and approve's notes (docs/design/LEARNING_LOOP.md §5.3). */
+  kind: z.enum(['render', 'storyboard', 'cast', 'sample', 'episode', 'other']),
   ref: Text(200),
 });
 export type ReviewNoteTarget = z.infer<typeof ReviewNoteTarget>;

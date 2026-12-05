@@ -1233,6 +1233,37 @@ leaned Say What? to the past, then the fix).
   stored set kept until it is refilled or the owner taps "Fresh ideas"
   (KI-433); history only keeps the period costume.
 
+## SW-037: Every owner decision is recorded, with an optional one-tap reason
+
+Date: 2026-12-05. Decided by: the owner (the learning loop, LEARNING_LOOP.md
+§3); built in LEARN-0 (Phase 0, capture only).
+
+- Every decision path writes one record of the owner's decision to
+  `owner_decisions`, inside its own transaction. The record holds what was
+  decided on, the Judge's verdict at the time (a copy), what the machine
+  proposed, the choice, the agreement computed by code (§4.1), and an
+  optional reason (chips and words). A record mirrors one durable fact, by
+  a unique source key, so a retry writes nothing twice.
+- Capture never blocks or changes a decision. A failed write is logged, and
+  the reconciler (`modules/learning`) writes it later. The reconciler runs
+  once as the backfill (the pilot's Gate 1 included) and every 24 h after.
+- The "Why?" row comes after the decision, never before. It is one tap,
+  skipped in one tap, and never blocks anything. It is asked always after an
+  overrule of the Judge, otherwise at most twice a day, and not at all for
+  two weeks after five skips in a row. LEARN-0 shows it after Gate 1's
+  Start and Gate 2's Approve, and on the sample page. Only those decisions
+  are ever asked. Gate 1's deny and Gate 2's "Not this one" keep their
+  required line, with the same chips added above it.
+- Work made with stand-ins (a mock or a scripted provider) is recorded and
+  never learned from. Neither is a decision taken by the Judge.
+- Nothing learns yet. No prompt, threshold or decision changed.
+- What the task left open, decided by the builder: LEARNING_LOOP.md §3.7.
+  These include the `recorded_at` column and no foreign keys; Gate 1's taste
+  chips; the picks' definition; one Gate 2 rejection record per targeted
+  segment; the mock rule; the film package's key by value; reasons shared by
+  siblings; and the reconciler's timing. Open issues: KI-405 to KI-415.
+- **Built** (LEARN-0, 2026-12-05).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

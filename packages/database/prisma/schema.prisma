@@ -3479,3 +3479,123 @@ model CatalogueStory {
   @@index([storyKey])
   @@map("catalogue_stories")
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The learning loop's capture (docs/design/LEARNING_LOOP.md §3, Phase 0)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// What kind of owner decision a record mirrors (DECISION_KINDS in packages/core/src/contracts/owner-decision.ts).
+enum OwnerDecisionKind {
+  GATE1_PICK
+  GATE1_NOT_PICKED
+  GATE1_STRIKE
+  GATE1_DENY
+  IDEA_DECISION
+  HOLD_ANSWER
+  PRONUNCIATION
+  GATE2_APPROVE
+  GATE2_REJECT
+  TITLE_PICK
+  THUMBNAIL_PICK
+  STAGE_GATE
+  STORYBOARD_DECISION
+  SHOT_DECISION
+  SCRIPT_EDIT
+  SECTION_REVIEW
+  TAKE_DECISION
+  NOTE
+  EXAMPLE_DECISION
+  RULE_DECISION
+  SUGGESTION_DECISION
+  CANCEL
+}
+
+/// Where it was decided: the progress model's steps (PRODUCTION_STEPS), plus SAMPLE and LIBRARY.
+enum OwnerDecisionStage {
+  DISCOVER
+  GATE_1
+  RESEARCH
+  EVALUATE
+  COMMISSION
+  SCRIPT
+  SCRIPT_QA
+  NARRATE
+  PLAN_VISUALS
+  GENERATE_VISUALS
+  EDIT
+  RENDER
+  INDEPENDENT_QA
+  PACKAGE
+  GATE_2
+  PUBLISH
+  SAMPLE
+  LIBRARY
+}
+
+/// How the owner's decision compares with the Judge (or the machine's first proposal), computed by code at write.
+enum OwnerDecisionAgreement {
+  AGREE
+  OWNER_KEPT
+  OWNER_REJECTED
+  NONE
+}
+
+/// Whether the "Why?" row was shown: ASKED, SKIPPED (tapped away), REQUIRED (the decision demands a reason), NOT_ASKED.
+enum OwnerDecisionReasonAsked {
+  ASKED
+  SKIPPED
+  REQUIRED
+  NOT_ASKED
+}
+
+/// One owner decision, with the Judge's verdict at the time and an optional one-tap reason. Append-only but for the
+/// reason (PATCH /api/decisions/:id/reason, for seven days). Each row mirrors a durable fact (source_key, unique): a
+/// second write is a no-op, so retries and the reconciler (modules/learning) never write it twice. No foreign keys:
+/// the record outlives the rows it mirrors (judgements cascade with their project), and keeps its own copy of the
+/// Judge's verdict. Phase 0 only records: nothing decides from these rows.
+model OwnerDecision {
+  id              String                   @id @default(uuid(7)) @db.Uuid
+  /// The durable fact it mirrors: approval:<id>, event:<id>, ledger:<decisionKey>, pronunciation:<id>:<updatedAt>, …
+  /// (DECISION_SOURCES); several records of one fact share the part before '#'.
+  sourceKey       String                   @unique @map("source_key")
+  channelId       String?                  @map("channel_id") @db.Uuid
+  episodeId       String?                  @map("episode_id") @db.Uuid
+  projectId       String?                  @map("project_id") @db.Uuid
+  stage           OwnerDecisionStage
+  kind            OwnerDecisionKind
+  /// What was decided on: a candidate, a script version, a render, a cut, a package, a name.
+  artifactKind    String?                  @map("artifact_kind")
+  artifactId      String?                  @map("artifact_id")
+  artifactVersion Int?                     @map("artifact_version")
+  /// The guide version the artifact was made under.
+  guideVersion    Int?                     @map("guide_version")
+  /// The Judge's verdict at the time (null: none). Not a foreign key: `judge` keeps a copy.
+  judgementId     String?                  @map("judgement_id") @db.Uuid
+  /// { gate, verdict, score, rubricVersion, scores: { criterion: score }, precheck }.
+  judge           Json?
+  /// What the machine proposed when it was not the Judge: the pitch estimate, the pass's pronunciation, the Packager's
+  /// first title, the default thumbnail.
+  machine         Json?
+  /// The owner's choice: { action, detail }.
+  choice          Json
+  agreement       OwnerDecisionAgreement   @default(NONE)
+  /// The owner's words and the chips tapped (WHY_CHIPS).
+  reason          String?
+  reasonTags      String[]                 @default([]) @map("reason_tags")
+  reasonAsked     OwnerDecisionReasonAsked @default(NOT_ASKED) @map("reason_asked")
+  actor           String
+  /// When the decision was made (the fact's own time).
+  createdAt       DateTime                 @map("created_at") @db.Timestamptz(3)
+  reasonAt        DateTime?                @map("reason_at") @db.Timestamptz(3)
+  /// Made with a stand-in provider or in a rehearsal: kept, and never used for learning.
+  mock            Boolean                  @default(false)
+  /// When the row was written (the backfill writes old decisions late).
+  recordedAt      DateTime                 @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  @@index([channelId, createdAt])
+  @@index([episodeId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([actor, reasonAsked, createdAt])
+  @@index([kind, createdAt])
+  @@map("owner_decisions")
+}

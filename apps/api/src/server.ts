@@ -42,6 +42,8 @@ async function main() {
   if (env.WORKER_ENABLED) c.runner.start();
   // The ideas scheduler keeps autonomous channels' ideas topped up (only with the autopilot on).
   if (env.WORKER_ENABLED) c.ideasScheduler.start();
+  // Owner decision records: the backfill on the first start after LEARN-0 ships, then a nightly rebuild (idempotent).
+  if (env.WORKER_ENABLED) c.decisionReconciler.start();
   // Uploads what the person approved at Gate 2, when it is due (only with publishing credentials set).
   if (env.WORKER_ENABLED) c.publisher.start();
   // The EpisodeDirector's sweep runs where the job runner runs, only with EPISODES_ENABLED.

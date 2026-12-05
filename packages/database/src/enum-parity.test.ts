@@ -77,6 +77,10 @@ const PAIRS: Record<string, readonly string[]> = {
   EpisodeSegmentRole: core.EPISODE_SEGMENT_ROLES,
   EpisodeSegmentStatus: core.EPISODE_SEGMENT_STATUSES,
   EpisodeCutStatus: core.EPISODE_CUT_STATUSES,
+  OwnerDecisionKind: core.DECISION_KINDS,
+  OwnerDecisionStage: core.DECISION_STAGES,
+  OwnerDecisionAgreement: core.DECISION_AGREEMENTS,
+  OwnerDecisionReasonAsked: core.REASON_ASKED,
 };
 
 describe('Prisma enums ↔ core enums', () => {

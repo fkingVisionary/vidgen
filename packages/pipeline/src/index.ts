@@ -1,4 +1,5 @@
 export * from './errors.ts';
+export * from './decisions.ts';
 export * from './events.ts';
 export * from './holds.ts';
 export * from './logger.ts';

@@ -1,4 +1,6 @@
-import { SampleService, SoundPreviewService } from '@docengine/animation';
+import { SampleService, SoundPreviewService, addReviewNote } from '@docengine/animation';
+import { SampleNoteInput, WHY_CHIPS, type DecisionRef } from '@docengine/core';
+import { NotFoundError, captureFact, primaryDecision } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
@@ -50,6 +52,12 @@ import { TitlePreviewService } from '../title-preview.ts';
  *                                      409 NO_SAMPLE / PREVIEW_RUNNING / SAMPLE_RUNNING / RENDER_RUNNING / OVER_CAP / CONFLICT
  *
  * It runs on the job runner as an ANIMATION_RENDER job of the sample project (input `soundPreview`).
+ *
+ * The owner's word on a finished sample (docs/design/LEARNING_LOOP.md §3.4, §5.3): the sample's "Why?" row.
+ *
+ *   POST /api/channels/:ref/sample/notes  { sampleId, tags?, reason? } → 201 { noteId, ownerDecision }: a review note
+ *                                      on the sample (target kind `sample`), recorded as the owner's NOTE with its chips
+ *                                      404: no such sample of the channel
  */
 
 const ChannelParams = z.object({ ref: z.string().min(1).max(200) });
@@ -108,6 +116,21 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
     const view = await thumbnails.start(ref, req.body ?? {}, actor);
     req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, spentUsd: view.preview?.spentUsd, actor }, 'thumbnail preview drawn');
     return reply.code(200).send(view);
+  });
+
+  app.post('/api/channels/:ref/sample/notes', async (req, reply): Promise<{ noteId: string; ownerDecision: DecisionRef | null } | undefined> => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = SampleNoteInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const job = await c.db.job.findUnique({ where: { id: input.sampleId }, select: { type: true, projectId: true, project: { select: { channel: { select: { id: true, slug: true } } } } } });
+    const channel = job?.project.channel;
+    if (!job || job.type !== 'ANIMATION_RENDER' || !channel || (channel.slug !== ref && channel.id !== ref)) throw new NotFoundError('Sample', input.sampleId);
+    const tags = input.tags ?? [];
+    const words = [tags.map((t) => WHY_CHIPS[t].label).join('; '), input.reason ?? ''].filter(Boolean).join('. ');
+    const note = await addReviewNote(c.db, channel.id, { target: { kind: 'sample', ref: input.sampleId }, text: words, projectId: job.projectId }, actor, { capture: false });
+    const captured = await captureFact(c.db, { note: note.id }, { live: true, logger: req.log, reason: { text: input.reason ?? null, tags } });
+    req.log.info({ channel: channel.slug, sampleId: input.sampleId, noteId: note.id, tags, words: !!input.reason, actor }, 'a note on the sample');
+    return reply.code(201).send({ noteId: note.id, ownerDecision: primaryDecision(captured) });
   });
 
   app.post('/api/channels/:ref/sample', async (req, reply) => {

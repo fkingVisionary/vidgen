@@ -31,6 +31,7 @@ COPY modules/animation/package.json modules/animation/
 COPY modules/channel/package.json modules/channel/
 COPY modules/episode-media/package.json modules/episode-media/
 COPY modules/judge/package.json modules/judge/
+COPY modules/learning/package.json modules/learning/
 COPY modules/research/package.json modules/research/
 COPY modules/story/package.json modules/story/
 COPY modules/script/package.json modules/script/
@@ -63,6 +64,7 @@ COPY --from=build /app/modules/animation/package.json modules/animation/
 COPY --from=build /app/modules/channel/package.json modules/channel/
 COPY --from=build /app/modules/episode-media/package.json modules/episode-media/
 COPY --from=build /app/modules/judge/package.json modules/judge/
+COPY --from=build /app/modules/learning/package.json modules/learning/
 COPY --from=build /app/modules/research/package.json modules/research/
 COPY --from=build /app/modules/story/package.json modules/story/
 COPY --from=build /app/modules/script/package.json modules/script/

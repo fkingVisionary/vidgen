@@ -577,7 +577,7 @@ export const episodesApi = {
   /** One episode, as its page shows it. */
   episode: (id: string) => request<import('@docengine/core').EpisodePageView>('GET', `/api/episodes/${encodeURIComponent(id)}`),
   /** Gate 1: approve with the picked stories first, or turn them down with a reason. */
-  decide: (id: string, input: import('@docengine/core').EpisodeDecisionInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/decision`, input),
+  decide: (id: string, input: import('@docengine/core').EpisodeDecisionInput) => request<{ status: string; ownerDecision?: import('@docengine/core').DecisionRef | null }>('POST', `/api/episodes/${encodeURIComponent(id)}/decision`, input),
   /** The owner's answer to the open hold: one of the choices it offers. */
   resume: (id: string, input: import('@docengine/core').EpisodeResumeInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/resume`, input),
   /** Stops the episode (KI-367): its queued work is cancelled, running work finishes. A 409 says why not in plain words. */
@@ -588,7 +588,7 @@ export const episodesApi = {
   final: (id: string) => request<import('@docengine/core').EpisodeFinalView>('GET', `/api/episodes/${encodeURIComponent(id)}/final`),
   /** Gate 2: approve (the picked title and thumbnail, the privacy and date) or "Not this one" (what is wrong and where). A 409 or 400 says why not. */
   decideFinal: (id: string, input: import('@docengine/core').EpisodeFinalDecisionInput) =>
-    request<{ final: import('@docengine/core').EpisodeFinalView }>('POST', `/api/episodes/${encodeURIComponent(id)}/final`, input),
+    request<{ decision: { ownerDecision?: import('@docengine/core').DecisionRef | null }; final: import('@docengine/core').EpisodeFinalView }>('POST', `/api/episodes/${encodeURIComponent(id)}/final`, input),
   /** Making's Out tab: the episodes going out next and the ones out. Empty while episodes are switched off. */
   out: async (): Promise<import('@docengine/core').EpisodesOutView> => {
     try {
@@ -613,4 +613,14 @@ export const episodeMediaApi = {
    * episode's page gives): its words, on the narration's clock, are the animation's captions.
    */
   timeline: (url: string) => request<import('@docengine/core').NarrationTimelineView>('GET', url),
+};
+
+/**
+ * The learning loop's capture (LEARN-0, docs/design/LEARNING_LOOP.md §3.4): the "Why?" row's answer to a decision
+ * just made (chips, a line, or a skip; never needed, never blocking), and the owner's word on a sample.
+ */
+export const decisionsApi = {
+  reason: (id: string, input: import('@docengine/core').DecisionReasonInput) => request<import('@docengine/core').OwnerDecision>('PATCH', `/api/decisions/${encodeURIComponent(id)}/reason`, input),
+  sampleNote: (ref: string, input: import('@docengine/core').SampleNoteInput) =>
+    request<{ noteId: string; ownerDecision: import('@docengine/core').DecisionRef | null }>('POST', `/api/channels/${encodeURIComponent(ref)}/sample/notes`, input),
 };

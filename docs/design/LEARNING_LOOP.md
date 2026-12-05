@@ -1,7 +1,7 @@
 # The learning loop: design
 
-Date: 2026-12-05. Status: **PLANNED** (package LEARN in
-[IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md)). Nothing in this document is built.
+Date: 2026-12-05. Status: Phase 0 (Capture) **BUILT** (LEARN-0, 2026-12-05; what was built and decided: §3.7).
+Phases 1 to 3 **PLANNED** (package LEARN in [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md)).
 
 The owner asked:
 
@@ -309,6 +309,100 @@ the pilot. After that it runs nightly. Records rebuilt this way have `reason_ask
 
 It changes no decision, no prompt and no threshold. It only records. Its owner-facing part is the "Why?" row,
 the notes box on the sample page and an optional "Note for next time" on Watch and approve (§5.3).
+
+### 3.7 As built (LEARN-0, 2026-12-05)
+
+Phase 0 is built as §3.1 to §3.6 describe, with these choices and limits (DECISIONS.md SW-037; open issues
+KI-405 to KI-415).
+
+**Where it lives.**
+- The contract, the chips, the ask policy and agreement: `packages/core/src/contracts/owner-decision.ts`.
+- Capture and the record builders: `packages/pipeline/src/decisions.ts`.
+- The reconciler: `modules/learning/src/reconcile.ts`.
+- The routes:
+  - `GET /api/decisions` and `PATCH /api/decisions/:id/reason` (`apps/api/src/routes/decisions.ts`);
+  - `POST /api/channels/:ref/sample/notes` (`apps/api/src/routes/sample.ts`).
+- The row: `apps/web/src/components/WhyRow.tsx`.
+
+**The table.**
+- `owner_decisions`, as §3.1, with one more column: `recorded_at`, when the row was written. `created_at` is the
+  decision's own time (the fact's), so a backfilled record sorts where its decision happened.
+- It has no foreign keys: a record outlives the rows it mirrors.
+- The migration (`20261215090000_owner_decisions`) is additive: four enum types and the table.
+
+**Capture.**
+- `captureFact(client, fact, opts)` builds a fact's records and writes each once (`skipDuplicates` on the unique
+  `source_key`).
+- Live paths call it inside their own transaction, under a savepoint of its own. It never throws and never spoils
+  the caller's transaction: what fails is logged, and the reconciler writes it later.
+- The reconciler uses the same builders, so a rebuilt record is the one the path would have written.
+- Records from one fact share the part of the key before `#` (a Gate 1 start: `event:<id>#K4`).
+- The writing examples' capture is in their route (`apps/api/src/routes/writing.ts`); the other paths capture in
+  their service.
+
+**Source keys.**
+- `approval:<id>`, `event:<id>[#<part>]`, `ledger:strike:<episode>:<key>`, `pronunciation:<id>:<updatedAt>`,
+  `storyboard-decision:<id>`, `note:<id>` and `note:<id>:<RULED|DISMISSED>`, `example:<id>:<status>:<version>`.
+- `idea:<id>:<decidedAt>`: an idea's status moves on after its decision (APPROVED, then STARTED), so it is named by
+  when it was decided.
+- A film package's pick before Gate 2 is `package:<id>:<title|thumbnail>:<value>`, one record per value picked.
+  The package keeps only its latest pick, at its `updated_at`, with actor `owner`. An episode's picks are Gate 2's.
+
+**What each path records** (beyond §3.2's table):
+- *Gate 1 picks.* The picks are the stories the episode starts with: the stories the owner named, then those put
+  first, then the pitch's order, up to the story count the episode was made with. Struck stories are left out.
+  The picks and the stories left share one key group.
+- *Gate 2 reject.* One GATE2_REJECT for the cut, plus one per targeted story segment.
+  - A segment is linked to its story's ANIMATION verdict ("the picture") or SCRIPT verdict ("the words").
+  - When the owner names no kind, it defaults to the words for a connective segment and to the picture for a
+    story.
+- *Hold answers* come from `EPISODE_RESUMED` alone; ACCEPT is a hold answer. The `replace:` ledger rows are
+  read as a hold answer's detail, not as records of their own.
+- *Voice takes.* TAKE_DECISION's action is read from the event's message (KI-408).
+- *Not recorded.* SUGGESTION_DECISION, whose card is Phase 2's.
+
+**Agreement.**
+- §4.1's comparisons are made at write, by code: Gate 2 approve and reject, a hold's ACCEPT and CONTINUE, a film's
+  stage gate, and the machine's first proposal for a pronunciation, a title and a thumbnail.
+- A mismatch with a machine proposal is OWNER_REJECTED, but it is never an overrule of the Judge.
+- Every other kind is NONE. A Gate 1 pick is compared later, by Phase 1.
+
+**Mock records.**
+- A record is `mock` when any creative provider call (AI, voice, image) of its projects was made on a mock or a
+  scripted provider.
+- A sample note uses its job's own flag.
+- Mock records are kept and never learned from (`isLearnable`: not mock, and not decided by the Judge).
+
+**The "Why?" row** is built where the brief asked:
+- *Gate 1.* After Start (GATE1_PICK). The chips are taste chips added for Gate 1 ("Makes me curious", "Fresh
+  story", "Good to look at"), pointing at the commissioning criteria (§4.1).
+- *Gate 2.* After Approve (GATE2_APPROVE). When the owner approved over the Judge's hold, the question says so.
+- *The sample page.* Chips and one line, saved as a review note on the sample (target `sample`). The note's text is
+  the chips' labels, then the words.
+- *The required reasons.* Gate 1's deny and Gate 2's "Not this one" show the same chips above their existing line.
+  The chips are added to the record; the words stay the decision's own.
+
+How it is asked and answered:
+- Only those kinds are ever asked (`WHY_ROW_KINDS`). A record asked where no row is shown would count as a skip,
+  back the asking off and use up the day's two asks.
+- Each chip tap is sent at once. "Say more…" opens one line; Skip and Done close the row. The row disappears when
+  the owner leaves the page, and a reload drops it (KI-412).
+- A reason given on one record goes to its siblings of the same kind (all the stories picked).
+- A PATCH can clear a reason (`{ tags: [] }`, `{ reason: '' }`). An unanswered asked row counts as skipped once a
+  later decision is made.
+
+Not built:
+- the row on holds, names and title cards;
+- Watch and approve's "Note for next time" (§5.3);
+- the Activity feed's way to change a reason later. That is API only for now (KI-410, KI-411).
+
+**The reconciler.**
+- It starts 30 s after the process starts, then runs every 24 h: in the worker, and in the server where
+  `WORKER_ENABLED`.
+- A run already going is joined. A second run writes nothing, and it never changes a record that exists.
+- Its first run is the backfill: the pilot's Gate 1, and everything decided before LEARN-0 shipped.
+- Rebuilt records are NOT_ASKED. A reason given only in the row (the chips, words after the decision) is not in any
+  fact and cannot be rebuilt (KI-407). The required reasons are part of their fact and are rebuilt.
 
 ---
 

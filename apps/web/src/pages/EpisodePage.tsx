@@ -1,4 +1,4 @@
-import { EPISODE_NOT_STOPPABLE, topUpEstimateUsd, type EpisodePageView, type JourneyTone } from '@docengine/core';
+import { EPISODE_NOT_STOPPABLE, topUpEstimateUsd, whyChipsFor, type EpisodePageView, type JourneyTone, type WhyChipKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -10,6 +10,7 @@ import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, 
 import { ChannelNote, CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNow, RunningOrder, RuntimeWindow, StoryLanes } from '../components/episode/EpisodeProgress.tsx';
 import { JourneyRail, MockLabel } from '../components/progress.tsx';
 import { ConfirmSheet } from '../components/lifecycle.tsx';
+import { PendingWhy, WhyChips, rememberWhy, sendWhyTags } from '../components/WhyRow.tsx';
 import {
   JUST_ASKED_MS,
   MORE_DEFAULT,
@@ -71,6 +72,7 @@ export function EpisodePage() {
   return (
     <div className="space-y-5" data-episode-page={e!.status}>
       <Header e={e!} picking={picking} />
+      <PendingWhy scope={e!.id} />
       {e!.status === 'PITCHING' && <Finding e={e!} />}
       {e!.status === 'PITCHED' && <Picking key={e!.id} e={e!} onStartedElsewhere={() => setNotice(SHEET_WORDS.startedAlready)} />}
       {!picking && <Following e={e!} notice={notice} />}
@@ -103,6 +105,7 @@ function Final({ e }: { e: EpisodePageView }) {
   return (
     <div className={mode === 'WATCH' ? '-mt-2 space-y-3' : 'space-y-5'} data-episode-page={e.status} data-final={mode ?? 'none'}>
       {mode === 'WATCH' ? <WatchHeader e={e} ready={v?.cut?.stale !== true} /> : <Header e={e} picking={false} />}
+      <PendingWhy scope={e.id} />
       {q.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {q.isError && <p className="text-sm break-words text-red-700">Could not load the finished episode: {plainRefusal(q.error.message)}</p>}
       {v && mode === 'WATCH' && <WatchApprove v={v} />}
@@ -256,6 +259,7 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
   const [tapped, setPicked] = useState<string[]>([]);
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState('');
+  const [denyTags, setDenyTags] = useState<WhyChipKey[]>([]);
   // Start stays pressed once it is accepted, until the page has read the episode again (and moves on).
   const [started, setStarted] = useState(false);
   const once = useOnce();
@@ -279,7 +283,8 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
     Promise.all([qc.invalidateQueries({ queryKey: ['episode', e.id] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
   const start = useMutation({
     mutationFn: () => episodesApi.decide(e.id, { decision: 'APPROVE', ...(picked.length ? { first: picked } : {}) }),
-    onSuccess: async () => {
+    onSuccess: async (r) => {
+      rememberWhy(e.id, r.ownerDecision, whyChipsFor({ kind: 'GATE1_PICK' }));
       setStarted(true);
       await refresh();
     },
@@ -294,7 +299,8 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
   });
   const deny = useMutation({
     mutationFn: () => episodesApi.decide(e.id, { decision: 'DENY', reason: reason.trim() }),
-    onSuccess: () => {
+    onSuccess: (r) => {
+      sendWhyTags(r.ownerDecision, denyTags);
       void refresh();
       void qc.invalidateQueries({ queryKey: ['readiness'] });
       void navigate(`/new?channel=${encodeURIComponent(e.channel.slug)}&from=${e.id}`);
@@ -355,6 +361,7 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
               if (!denialProblem(reason)) once.run(() => deny.mutate());
             }}
           >
+            <WhyChips chips={whyChipsFor({ kind: 'GATE1_DENY' })} selected={denyTags} onChange={setDenyTags} />
             <label htmlFor="deny-reason" className="block text-sm font-semibold text-stone-900">
               {SHEET_WORDS.notTheseReason}
             </label>

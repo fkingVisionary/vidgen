@@ -1,0 +1,18 @@
+{
+  "name": "@docengine/learning",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The learning loop (docs/design/LEARNING_LOOP.md). Phase 0: the reconciler that rebuilds owner decision records from the durable facts (the backfill, then nightly). Records only: nothing here decides, prompts or sets a threshold.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docengine/core": "workspace:*",
+    "@docengine/database": "workspace:*",
+    "@docengine/pipeline": "workspace:*"
+  }
+}

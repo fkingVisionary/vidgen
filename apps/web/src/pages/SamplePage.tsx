@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router';
 import { ThumbnailPreview } from '../components/ThumbnailPreview.tsx';
 import { SoundPreview } from '../components/SoundPreview.tsx';
 import { TitlePreview } from '../components/TitlePreview.tsx';
+import { SampleWhy } from '../components/WhyRow.tsx';
 import { VideoPlayer } from '../components/player.tsx';
 import { primary, secondary, summary } from '../components/ui.ts';
 import { aboutLocal, setDisplayCurrency, withLocal } from '../format.ts';
@@ -42,6 +43,7 @@ interface SampleResult {
 }
 interface SampleRun {
   id: string;
+  jobId?: string;
   status: Status;
   story: string | null;
   requestedBy: string;
@@ -154,6 +156,7 @@ export function SamplePage() {
       )}
 
       {run && <RunSection run={run} />}
+      {run?.status === 'DONE' && !again && run.jobId && <SampleWhy key={run.jobId} channelRef={ref} sampleId={run.jobId} />}
 
       {run?.status === 'DONE' && !again && (
         <button type="button" className={`${secondary} min-h-11 w-full sm:w-auto`} onClick={() => setAgain(true)}>

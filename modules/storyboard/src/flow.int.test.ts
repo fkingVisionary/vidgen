@@ -121,6 +121,15 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
 
     const v2 = await s.storyboards.edit(storyboardId, { expectedVersion: 1, ops: [{ op: 'updateShot', shotKey: c!.shotKey!, patch: { description: 'The harbour at first light, empty quays (test).' } }], note: 'Calmer opening (test).' }, 'editor');
     expect(v2).toMatchObject({ version: 2, carried: 2 });
+    // The learning loop's records (docs/design/LEARNING_LOOP.md §3.2): each decision on the desk once, none for a carried one.
+    const recorded = await db.ownerDecision.findMany({ where: { projectId, kind: { in: ['SHOT_DECISION', 'STORYBOARD_DECISION'] } }, orderBy: [{ createdAt: 'asc' }, { sourceKey: 'asc' }] });
+    expect(recorded.map((r) => [r.kind, (r.choice as { action: string }).action, r.reason, r.artifactVersion])).toEqual([
+      ['SHOT_DECISION', 'APPROVED', 'Good (test).', 1],
+      ['SHOT_DECISION', 'REJECTED', null, 1],
+      ['SHOT_DECISION', 'APPROVED', null, 1],
+      ['STORYBOARD_DECISION', 'CHANGES_REQUESTED', 'Calmer (test).', 1],
+    ]);
+    expect(recorded[0]).toMatchObject({ stage: 'PLAN_VISUALS', artifactKind: 'shot', artifactId: a!.id, actor: 'reviewer', reasonAsked: 'NOT_ASKED' });
     expect(await snapshot(storyboardId)).toBe(before);
     expect((await db.storyboard.findUniqueOrThrow({ where: { id: storyboardId } })).status).toBe('SUPERSEDED');
     // Its page says what was decided on it and what superseded it: changes were requested, it was never approved.

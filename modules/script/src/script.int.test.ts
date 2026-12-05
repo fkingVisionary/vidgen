@@ -1,5 +1,5 @@
 import { QualityReport, ScriptContent, runtimeTarget, type JobType } from '@docengine/core';
-import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
+import { JobRunner, PostgresJobQueue, ProjectService, captureFact, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, type ProviderSet } from '@docengine/providers';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -173,6 +173,22 @@ describe('script engine (fake AI, real database)', () => {
     expect(approval).toMatchObject({ scriptId: v1.row.id, gate: 'SCRIPT', decision: 'APPROVED' });
     expect(await statusOf(projectId)).toBe('SCRIPT_APPROVED');
     expect((await version(projectId, 1)).row.status).toBe('APPROVED');
+    // The learning loop's records (docs/design/LEARNING_LOOP.md §3.2): each edit and section decision once, with the
+    // approvals; captured again, nothing more.
+    const recorded = await db.ownerDecision.findMany({ where: { projectId }, orderBy: [{ createdAt: 'asc' }, { sourceKey: 'asc' }] });
+    expect(recorded.map((r) => [r.kind, (r.choice as { action: string }).action])).toEqual([
+      ['STAGE_GATE', 'APPROVED'],
+      ['SCRIPT_EDIT', 'EDIT'],
+      ['SCRIPT_EDIT', 'EDIT'],
+      ['SCRIPT_EDIT', 'REORDER'],
+      ['SECTION_REVIEW', 'REJECTED'],
+      ['SECTION_REVIEW', 'APPROVED'],
+      ['STAGE_GATE', 'APPROVED'],
+    ]);
+    expect(recorded[1]).toMatchObject({ stage: 'SCRIPT', artifactKind: 'script', artifactId: v1.row.id, artifactVersion: 1, machine: { generatedText: target.text }, actor: 'editor', reasonAsked: 'NOT_ASKED' });
+    expect(recorded[4]).toMatchObject({ stage: 'SCRIPT_QA', reason: 'Too slow (test).' });
+    for (const r of recorded.filter((x) => x.sourceKey.startsWith('event:'))) expect((await captureFact(db, { event: r.sourceKey.slice('event:'.length) }, { live: true })).every((c) => !c.created)).toBe(true);
+    expect(await db.ownerDecision.count({ where: { projectId } })).toBe(recorded.length);
     // An approved version is not edited.
     await expect(s.editing.editBlock(target.id, { text: 'Changed (test).' }, 'editor')).rejects.toThrow(/edited while the project is in SCRIPT_REVIEW/);
     // Nothing proceeds to voice automatically.

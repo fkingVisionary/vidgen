@@ -2,6 +2,7 @@ import { AnimationService, createAnimationRenderStage, setProjectChannel } from 
 import { createDatabase, type Database } from '@docengine/database';
 import { createEpisodeAssembleStage, createEpisodeFrameRenderStage, createEpisodeQaStage } from '@docengine/episode-media';
 import { Autopilot, EpisodeDirector, EpisodeService, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, TOPIC_IDEAS_MOCK_FIXTURES, YouTubeClient, createEpisodePitchStage, frameCapUsd, tokenKey } from '@docengine/judge';
+import { DecisionReconciler } from '@docengine/learning';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
@@ -42,6 +43,8 @@ export interface AppContainer {
   packager: Packager;
   publisher: Publisher;
   ideasScheduler: IdeasScheduler;
+  /** Rebuilds missing owner decision records from the durable facts (LEARNING_LOOP §3.5): 30 s after start, then daily. */
+  decisionReconciler: DecisionReconciler;
   /** Anthology episodes: pitching, Gate 1 and the owner's answers to holds (null unless EPISODES_ENABLED). */
   episodes: EpisodeService | null;
   /**
@@ -332,6 +335,7 @@ export function createContainer(
       ...(env.EPISODES_ENABLED ? { episodes: true, ideas: env.IDEAS_AUTOGENERATE } : {}),
     },
   );
+  const decisionReconciler = new DecisionReconciler({ db, logger });
   const runner = new JobRunner({
     db,
     queue,
@@ -368,6 +372,7 @@ export function createContainer(
     autopilot,
     ideas,
     ideasScheduler,
+    decisionReconciler,
     episodes,
     director,
     packager,
@@ -377,6 +382,7 @@ export function createContainer(
     connectivity,
     async close() {
       ideasScheduler.stop();
+      await decisionReconciler.stop();
       director?.stop();
       autopilot.stop();
       publisher.stop();

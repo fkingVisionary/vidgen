@@ -19,6 +19,7 @@ export * from './contracts/infographic.ts';
 export * from './contracts/judge.ts';
 export * from './contracts/music.ts';
 export * from './contracts/narrator.ts';
+export * from './contracts/owner-decision.ts';
 export * from './contracts/render-spec.ts';
 export * from './contracts/research.ts';
 export * from './contracts/script.ts';
