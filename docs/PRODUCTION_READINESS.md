@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 (UTC), at INTEG-2 on staging (not yet live: NARR-1, SOUND-2, TITLE-1 and INTRO-1); before it, the PILOT-FIX-2 merge (the last small things before the pilot), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -34,7 +34,7 @@ the first version.
   Stop button, Resume at the level before a pause, and holds that name the
   failed step in plain words. PILOT-FIX-2 puts the pronunciation pass's
   proposal and a one-tap "Use this" beside each name left for the owner.
-- The pilot's opening (SW-033) is on staging, not yet live: a 3-5 s title
+- The pilot's opening (SW-033) is live since `5c99183`: a 3-5 s title
   flash that reads the title, then a 15-25 s intro that spoils no story
   (INTRO-1, TITLE-1), with the narrator's blink cuts (NARR-1) and more
   sound-effect flair (SOUND-2). Deployed, the seed gives production's
