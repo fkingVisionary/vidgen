@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, episodesApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
+import { Uploading, WatchApprove, WentOut } from '../components/episode/WatchApprove.tsx';
+import { WATCH_WORDS, finalMode } from '../episode-final-plan.ts';
 import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, WorkingCard, bigButton } from '../components/episode/sheet.tsx';
 import { JourneyLanes, JourneyRail, JourneySpend, MockLabel } from '../components/progress.tsx';
 import {
@@ -62,12 +64,66 @@ export function EpisodePage() {
     );
   }
   const picking = e!.status === 'PITCHING' || e!.status === 'PITCHED';
+  if (FINAL_STATUSES.has(e!.status)) return <Final e={e!} />;
   return (
     <div className="space-y-5" data-episode-page={e!.status}>
       <Header e={e!} picking={picking} />
       {e!.status === 'PITCHING' && <Finding e={e!} />}
       {e!.status === 'PITCHED' && <Picking key={e!.id} e={e!} onStartedElsewhere={() => setNotice(SHEET_WORDS.startedAlready)} />}
       {!picking && <Following e={e!} notice={notice} />}
+    </div>
+  );
+}
+
+/** Gate 2 and after (V5): Watch and approve, the upload going on, and what went out. */
+const FINAL_STATUSES = new Set(['AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED']);
+
+function Final({ e }: { e: EpisodePageView }) {
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ['episode-final', e.id],
+    queryFn: () => episodesApi.final(e.id),
+    refetchInterval: (query) => {
+      const mode = query.state.data ? finalMode(query.state.data) : null;
+      return mode === 'UPLOADING' ? 4_000 : mode === 'OUT' ? 60_000 : 15_000;
+    },
+  });
+  const status = q.data?.status;
+  // The episode moved on (approved, out, or sent back): its page is read again.
+  useEffect(() => {
+    if (status && status !== e.status) void qc.invalidateQueries({ queryKey: ['episode', e.id] });
+  }, [status, e.status, e.id, qc]);
+  const v = q.data;
+  const mode = v ? finalMode(v) : null;
+  return (
+    <div className="space-y-5" data-episode-page={e.status} data-final={mode ?? 'none'}>
+      {mode === 'WATCH' ? <WatchHeader e={e} /> : <Header e={e} picking={false} />}
+      {q.isPending && <p className="text-sm text-stone-500">Loading…</p>}
+      {q.isError && <p className="text-sm break-words text-red-700">Could not load the finished episode: {plainRefusal(q.error.message)}</p>}
+      {v && mode === 'WATCH' && <WatchApprove v={v} />}
+      {v && mode === 'UPLOADING' && <Uploading v={v} />}
+      {v && mode === 'OUT' && <WentOut v={v} />}
+      {v && mode === null && <Following e={e} notice={null} />}
+    </div>
+  );
+}
+
+/** Watch and approve's header (05): back, the episode's title, "Ready to watch". */
+function WatchHeader({ e }: { e: EpisodePageView }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <Link to="/making" className="flex min-h-11 min-w-0 items-center gap-2 text-stone-900" aria-label={`Back to Making: ${e.theme || e.topic || SHEET_WORDS.title}`}>
+        <svg viewBox="0 0 24 24" className="size-5 shrink-0" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M19 12H5M11 6l-6 6 6 6" />
+        </svg>
+        <h1 className="min-w-0 truncate text-xl font-semibold">{e.theme || e.topic || SHEET_WORDS.title}</h1>
+      </Link>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {e.mock && <MockLabel />}
+        <span className="rounded-full bg-amber-100 px-2.5 py-1 text-sm font-medium text-amber-900" data-chip>
+          {WATCH_WORDS.chip}
+        </span>
+      </div>
     </div>
   );
 }
@@ -458,7 +514,8 @@ const DOT: Record<JourneyTone, string> = {
 /** Once started: the now sentence, the six steps with a lane per story, any hold as one card, and the spend against the cap. */
 function Following({ e, notice }: { e: EpisodePageView; notice: string | null }) {
   const { now } = e.journey;
-  const second = now.more ?? (now.left ? `${now.left[0]!.toUpperCase()}${now.left.slice(1)}.` : null);
+  // What the Director waits for, in plain words, while no hold is open (V5); else the journey's own second line.
+  const second = (!e.openHold && e.waiting?.sentence) || (now.more ?? (now.left ? `${now.left[0]!.toUpperCase()}${now.left.slice(1)}.` : null));
   return (
     <>
       {notice && (

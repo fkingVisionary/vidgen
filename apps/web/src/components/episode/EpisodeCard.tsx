@@ -71,7 +71,8 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
       </div>
       <JourneyMini j={j} />
       <p className={`text-sm leading-snug break-words ${NOW_TEXT[j.now.tone]}`} data-now>
-        {j.now.sentence}
+        {/* What the Director waits for, in plain words, while no hold is open (V5). */}
+        {(!e.hold && e.waiting?.sentence) || j.now.sentence}
       </p>
       {e.hold && <p className="text-xs leading-snug break-words text-amber-900">{e.hold.sentence}</p>}
       {j.lanes.length > 0 && <Lanes lanes={j.lanes} />}

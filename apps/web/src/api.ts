@@ -560,4 +560,18 @@ export const episodesApi = {
   resume: (id: string, input: import('@docengine/core').EpisodeResumeInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/resume`, input),
   /** "Suggest more" while the stories wait for the owner: one more pitch for `count` (1 to 8) stories. 202; a 409 says why not in plain words. */
   suggest: (id: string, input: { count: number; note?: string }) => request<{ episodeId: string; asked: number }>('POST', `/api/episodes/${encodeURIComponent(id)}/suggest`, input),
+  /** Watch and approve (V5): everything the page shows and sends at Gate 2. */
+  final: (id: string) => request<import('@docengine/core').EpisodeFinalView>('GET', `/api/episodes/${encodeURIComponent(id)}/final`),
+  /** Gate 2: approve (the picked title and thumbnail, the privacy and date) or "Not this one" (what is wrong and where). A 409 or 400 says why not. */
+  decideFinal: (id: string, input: import('@docengine/core').EpisodeFinalDecisionInput) =>
+    request<{ final: import('@docengine/core').EpisodeFinalView }>('POST', `/api/episodes/${encodeURIComponent(id)}/final`, input),
+  /** Making's Out tab: the episodes going out next and the ones out. Empty while episodes are switched off. */
+  out: async (): Promise<import('@docengine/core').EpisodesOutView> => {
+    try {
+      return await request<import('@docengine/core').EpisodesOutView>('GET', '/api/episodes/out');
+    } catch (err) {
+      if (episodesOff(err)) return { next: [], out: [] };
+      throw err;
+    }
+  },
 };

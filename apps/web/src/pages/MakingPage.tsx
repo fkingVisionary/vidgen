@@ -4,6 +4,8 @@ import { Link, useSearchParams } from 'react-router';
 import { api, episodesApi } from '../api.ts';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { EpisodeCard } from '../components/episode/EpisodeCard.tsx';
+import { NextEpisodeCard, OutCard } from '../components/episode/OutCard.tsx';
+import { WATCH_WORDS, episodeCounts, episodeMatches, nextEpisodeChannels } from '../episode-final-plan.ts';
 import { ProductionCard, useBoard } from '../components/progress.tsx';
 import { BOARD_FILTERS, NO_CHANNEL, channelChips, channelKey, filterCounts, groupByChannel, matchesFilter, orderForBoard, parseFilter, type BoardFilter } from '../making-plan.ts';
 
@@ -15,6 +17,9 @@ const chipOff = `${chip} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-
  * Making: every production as a card, grouped by channel. What waits on you first, then what failed, then what is
  * working, then the rest by most recent change. Each card says where the video is in the six plain steps (the
  * journey). /making?filter=needs-you&channel=say-what
+ *
+ * The filters count the open episodes too, and Out (08) lists what is going out next and what went out: each episode
+ * with its link and its final cost (listed only: moving or unscheduling one is not here), then the films out.
  */
 export function MakingPage() {
   const { query: board } = useBoard();
@@ -23,6 +28,9 @@ export function MakingPage() {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 15_000, enabled: health.data?.episodes === true });
   const openEpisodes = episodes.data ?? [];
+  const out = useQuery({ queryKey: ['episodes', 'out'], queryFn: episodesApi.out, refetchInterval: 60_000, enabled: health.data?.episodes === true });
+  const outEpisodes = out.data?.out ?? [];
+  const nextEpisodes = out.data?.next ?? [];
   const [params, setParams] = useSearchParams();
   const filter = parseFilter(params.get('filter'));
   const channelParam = params.get('channel');
@@ -39,9 +47,14 @@ export function MakingPage() {
   const showChips = chips.length > 1;
   const channel = showChips && channelParam !== null && chips.some((c) => c.key === channelParam) ? channelParam : null;
   const inChannel = useMemo(() => (d ? orderForBoard(d.items.filter((p) => channel === null || channelKey(p) === channel)) : []), [d, channel]);
-  const counts = filterCounts(inChannel);
+  const filmCounts = filterCounts(inChannel);
+  const epCounts = episodeCounts(openEpisodes, outEpisodes.length);
+  const counts = Object.fromEntries(BOARD_FILTERS.map((f) => [f.key, filmCounts[f.key] + epCounts[f.key]])) as Record<BoardFilter, number>;
   const shown = inChannel.filter((p) => matchesFilter(p, filter));
   const groups = d ? groupByChannel(d.channels, shown, true) : [];
+  const shownEpisodes = openEpisodes.filter((e) => episodeMatches(e, filter));
+  const anything = (d?.items.length ?? 0) > 0 || openEpisodes.length > 0 || outEpisodes.length > 0 || nextEpisodes.length > 0;
+  const outView = filter === 'done';
 
   return (
     <div className="space-y-4">
@@ -55,13 +68,63 @@ export function MakingPage() {
         </div>
       </div>
 
-      {openEpisodes.length > 0 && (
-        <section className="space-y-2" data-episodes>
+      {anything && (
+        <div className="grid grid-cols-4 gap-1 rounded-lg bg-stone-100 p-1" role="group" aria-label="Show" data-board-filters>
+          {BOARD_FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              aria-pressed={filter === f.key}
+              onClick={() => set('filter', f.key satisfies BoardFilter)}
+              className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-1 text-xs leading-tight font-medium sm:flex-row sm:gap-1.5 sm:text-sm ${filter === f.key ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600'}`}
+            >
+              <span className="truncate">{f.label}</span>
+              <span className={`tabular-nums ${f.key === 'needs-you' && counts[f.key] > 0 ? 'font-semibold text-amber-800' : 'text-stone-600'}`}>{counts[f.key]}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {outView && (health.data?.episodes === true || nextEpisodes.length > 0) && (
+        <section className="space-y-2" data-going-out-next>
+          <h2 className="text-lg font-semibold">{WATCH_WORDS.goingOutNext}</h2>
+          {nextEpisodes.length === 0 ? (
+            <p className="text-sm text-stone-600">{WATCH_WORDS.nothingScheduled}</p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {nextEpisodes.map((o) => (
+                <OutCard key={o.episodeId} o={o} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {outView && outEpisodes.length > 0 && (
+        <section className="space-y-2" data-out-episodes>
           <h2 className="flex items-center gap-x-2 text-lg font-semibold">
-            Episodes <span className="text-sm font-normal text-stone-500 tabular-nums">{openEpisodes.length}</span>
+            {WATCH_WORDS.out} <span className="font-normal text-stone-500 tabular-nums">{outEpisodes.length}</span>
           </h2>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {openEpisodes.map((e) => (
+            {outEpisodes.map((o) => (
+              <OutCard key={o.episodeId} o={o} />
+            ))}
+          </div>
+          {nextEpisodeChannels(openEpisodes, outEpisodes).map((ch) => (
+            <NextEpisodeCard key={ch.slug} channel={ch} />
+          ))}
+        </section>
+      )}
+
+      {outView && outEpisodes.length === 0 && shown.length === 0 && <p className="text-sm text-stone-600">Nothing is out yet.</p>}
+
+      {!outView && shownEpisodes.length > 0 && (
+        <section className="space-y-2" data-episodes>
+          <h2 className="flex items-center gap-x-2 text-lg font-semibold">
+            Episodes <span className="text-sm font-normal text-stone-500 tabular-nums">{shownEpisodes.length}</span>
+          </h2>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {shownEpisodes.map((e) => (
               <EpisodeCard key={e.id} e={e} />
             ))}
           </div>
@@ -74,10 +137,10 @@ export function MakingPage() {
 
       {d && d.items.length > 0 && (
         <>
-          {/* Under the episodes, the films have a heading of their own: the filter's counts are theirs. */}
-          {openEpisodes.length > 0 && (
+          {/* Under the episodes, the films have a heading of their own. */}
+          {(openEpisodes.length > 0 || outEpisodes.length > 0) && (shown.length > 0 || !outView) && (
             <h2 className="flex items-center gap-x-2 pt-2 text-lg font-semibold" data-films-heading>
-              Films <span className="text-sm font-normal text-stone-500 tabular-nums">{d.items.length}</span>
+              Films <span className="text-sm font-normal text-stone-500 tabular-nums">{shown.length}</span>
             </h2>
           )}
           {showChips && (
@@ -94,22 +157,7 @@ export function MakingPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-4 gap-1 rounded-lg bg-stone-100 p-1" role="group" aria-label="Show">
-            {BOARD_FILTERS.map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                aria-pressed={filter === f.key}
-                onClick={() => set('filter', f.key satisfies BoardFilter)}
-                className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-1 text-xs leading-tight font-medium sm:flex-row sm:gap-1.5 sm:text-sm ${filter === f.key ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600'}`}
-              >
-                <span className="truncate">{f.label}</span>
-                <span className={`tabular-nums ${f.key === 'needs-you' && counts[f.key] > 0 ? 'font-semibold text-amber-800' : 'text-stone-600'}`}>{counts[f.key]}</span>
-              </button>
-            ))}
-          </div>
-
-          {shown.length === 0 && <p className="text-sm text-stone-600">Nothing to show under this filter.</p>}
+          {shown.length === 0 && shownEpisodes.length === 0 && !outView && <p className="text-sm text-stone-600">Nothing to show under this filter.</p>}
 
           {groups.map((g) => (
             <section key={g.key} className="space-y-2" data-channel={g.key || 'none'}>
