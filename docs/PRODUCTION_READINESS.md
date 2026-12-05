@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 (UTC), at the SCENE-2 merge (SW-032), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 (UTC), at the PILOT-DRY merge (the pilot rehearsed on mocks), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -23,6 +23,12 @@ the first version.
   render whose staging check still fails is re-rendered once, then held for
   the owner with the shot and the rule named. The pilot
   waits for a new sample on guide v6.
+- PILOT-DRY rehearsed the pilot on mocks from Find stories to Gate 2 and
+  fixed six places it would have stopped without telling the owner. Real
+  content and real cost are not proven by it: scripts, research and
+  pictures were scripted or MOCK. On production (32 CPUs, 32 GB, 100 GB of
+  temporary disk) its memory and disk warnings do not bite: the OPS-1 probe
+  peaked at about 9 GB, and assembly needs about 2.5 GB.
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,
   8, 6, 7 and 6 against 6 ($0.10).
@@ -174,7 +180,7 @@ Items stay unchecked until done and recorded in STATUS.md.
 **Measure before the first episode**
 - [ ] One clean research run, costed from the ledger
 - [ ] One full story narration: characters, cost, seconds of audio
-- [ ] Render throughput at 1920×1080 on the production instance (fps, peak memory, MB per minute)
+- [ ] Render throughput at 1920×1080 on the production instance (fps, peak memory, MB per minute). OPS-1: a 5-minute story in about 5 minutes; Railway's metrics show the probe's peak at about 9 GB of 32
 
 **Licences (KI-81)**
 - [ ] Monetised use of the PM Music Emporium tracks confirmed, or those tracks excluded

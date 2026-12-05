@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at the SCENE-2 merge (SW-032), which production runs once deployed. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
+Last updated: 2026-12-05 (UTC), at the PILOT-DRY merge (the pilot rehearsed on mocks), which production runs once deployed. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
 gained A5b2 and A5b3 (the EpisodeDirector from the running order through narration, pictures, assembly, the
 episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
 channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
@@ -16,6 +16,15 @@ running order, runtime and cost against the cap), and stops Home offering an epi
 SCENE-2 (SW-032) makes the pilot match the sample: the lively mouth on the voice's character times in every Say
 What? render including the cold open and presenter, one narrator size across the episode, and a staging check that
 still fails after one re-render held for the owner rather than passed.
+PILOT-DRY rehearsed the 3-story pilot from Find stories to Gate 2 through the real server, worker, Director and
+renderer, on mocks and scripted content (the app's MOCK model cannot write a script good enough to pass). It found
+six places the pilot would have stopped without telling the owner and fixed each with a test: a story's own
+escalation, names left by the pronunciation pass, a render the Judge will not pass (KI-360), a story over its share
+of the budget (now "Give it more"), the next story not starting after a render, and a stall hold that said "error".
+Approve is refused in plain words on a server with no publishing client, and episode captions keep the narration's
+punctuation. Run D took 2 h 03 min on 4 CPUs (about 6.5 to 7 h estimated on production, mostly model, voice and
+picture work at concurrency 1) and recorded US$7.63 at list prices, a floor, not a forecast. It leaves KI-365 to
+KI-372 open; scripts/rehearsal/ holds the kit.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
