@@ -7,6 +7,7 @@ import {
   PRESENTER_POSE_FILES,
   type ChannelNarrator,
   type ChannelProfileInput,
+  type ChannelSfx,
   type ChannelStylePack,
   type CreateChannelInput,
   type MusicTone,
@@ -29,7 +30,9 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  * new guide version (the earlier versions stay as they are): the look
  * (SW-021; a channel seeded with the first look, SAY_WHAT_FIRST_LOOK, gets
  * it) and the narrator on screen (SW-024 with the defaults of SW-027; a
- * channel none of whose versions has had one gets SAY_WHAT_NARRATOR).
+ * channel none of whose versions has had one gets SAY_WHAT_NARRATOR). The
+ * owner's sound effects of 2026-12-05 are given the same way (SW-030: a
+ * channel none of whose versions has had them gets SAY_WHAT_SFX).
  */
 
 export const SAY_WHAT_CHANNEL = {
@@ -200,6 +203,29 @@ export const SAY_WHAT_NARRATOR_DECISION = { decision: 'SW-024', defaults: 'SW-02
  */
 export const SAY_WHAT_NARRATOR = { targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 } as const satisfies ChannelNarrator;
 
+// ── Sound effects (SW-030) ───────────────────────────────────────────────────
+
+/** The owner's wish for subtle sound effects, with the lead's defaults (SW-030, SFX-1). */
+export const SAY_WHAT_SFX_DECISION = { decision: 'SW-030', date: '2026-12-05' } as const;
+
+/**
+ * Sound effects in every story's mix (SW-030): an ambience bed for each place and a few spot effects on the actions on
+ * screen, "a background addition that you wouldn't notice until it's not there". The bed sits 30 dB below the voice
+ * under speech and 18 dB below between it; a spot effect 20 dB below the voice, at most four a minute; beds fade in and
+ * out over 300-800 ms; the narrator's first 2.5 s of each section stay clear; and a measure more than 2 dB short of its
+ * target fails the render's 'sfx-levels' check.
+ */
+export const SAY_WHAT_SFX = {
+  ambience: { underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 18 },
+  spot: { dbBelowVoice: 20, maxPerMinute: 4 },
+  fadeMs: { min: 300, max: 800 },
+  toleranceDb: 2,
+  sectionClearMs: 2500,
+} as const satisfies ChannelSfx;
+
+/** A copy of the sound effects setting a profile may hold (the constant is frozen). */
+export const sayWhatSfx = (): ChannelSfx => JSON.parse(JSON.stringify(SAY_WHAT_SFX)) as ChannelSfx;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -333,6 +359,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
     },
     production: { videoCapUsd: SAY_WHAT_VIDEO_CAP_USD, animationCapUsd: null, imageModel: null, lookThreshold: null, episodeCapUsd: SAY_WHAT_EPISODE_CAP_USD },
     publishing: { categoryId: '27', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.', honestTitles: true },
+    // Subtle sound effects in every story's mix (SW-030).
+    sfx: sayWhatSfx(),
   };
 }
 

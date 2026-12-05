@@ -5,6 +5,7 @@ import {
   ChannelEditorial,
   ChannelFormat,
   ChannelProfile,
+  ChannelSfx,
   CommissioningProfile,
   HISTORY_ECONOMICS_PROFILE,
   LOOK_THRESHOLD_RANGE,
@@ -425,5 +426,54 @@ describe("a channel's episode budget", () => {
     for (const bad of [0, 0.99, 1000.01, -110, '110']) expect(NewChannelProfile.safeParse(withCap(bad)).success, String(bad)).toBe(false);
     expect(ChannelProfile.parse({ production: { episodeCapUsd: null } }).production.episodeCapUsd).toBeNull();
     expect(ChannelProfile.safeParse({ production: { episodeCapUsd: 0 } }).success).toBe(false);
+  });
+});
+
+describe('sound effects (SW-030)', () => {
+  const SFX = { ambience: { underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 18 }, spot: { dbBelowVoice: 20, maxPerMinute: 4 }, fadeMs: { min: 300, max: 800 }, toleranceDb: 2, sectionClearMs: 2500 };
+  const withSfx = (sfx: unknown) => ({ ...SAY_WHAT_PROFILE_V1, sfx });
+
+  it('are absent from the defaults, History & Economics and every version stored before them, which read back unchanged', () => {
+    expect(ChannelProfile.parse({})).not.toHaveProperty('sfx');
+    expect(HISTORY_ECONOMICS_PROFILE).not.toHaveProperty('sfx');
+    expect(JSON.stringify(ChannelProfile.parse({}))).toBe(JSON.stringify(HISTORY_ECONOMICS_PROFILE));
+    const sayWhat = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+    expect(sayWhat).not.toHaveProperty('sfx');
+    expect(JSON.stringify(ChannelProfile.parse(JSON.parse(JSON.stringify(sayWhat))))).toBe(JSON.stringify(sayWhat));
+    const guide = historyEconomicsGuide('2026-11-30T00:00:00.000Z');
+    expect(JSON.stringify(ChannelStyleGuideContent.parse(JSON.parse(JSON.stringify(guide))))).toBe(JSON.stringify(guide));
+  });
+
+  it("parse on any channel and read back the same (the lead's defaults: 30 and 18 dB for ambience, 20 dB for a spot effect)", () => {
+    const p = NewChannelProfile.parse(withSfx(SFX));
+    expect(p.sfx).toEqual(SFX);
+    expect(ChannelProfile.parse(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    // Nothing else is needed: History & Economics' defaults with sound effects parse too.
+    expect(ChannelProfile.parse({ sfx: SFX }).sfx).toEqual(SFX);
+  });
+
+  it('keep between speech at or above under speech and the fades in order, every field stated and in range, strict', () => {
+    const s = (over: Record<string, unknown>) => ChannelSfx.safeParse({ ...SFX, ...over });
+    expect(s({ ambience: { underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 30 } }).success).toBe(true);
+    expect(issues(s({ ambience: { underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 24 } }))).toEqual(['ambience.betweenSpeechDbBelowVoice: ambience between speech is set quieter than under speech (between speech is the louder of the two)']);
+    expect(issues(s({ fadeMs: { min: 900, max: 800 } }))).toEqual(['fadeMs.min: fadeMs.min is above fadeMs.max']);
+    for (const ok of [{ spot: { dbBelowVoice: 10, maxPerMinute: 0 } }, { spot: { dbBelowVoice: 60, maxPerMinute: 12 } }, { toleranceDb: 0 }, { toleranceDb: 6 }, { sectionClearMs: 0 }, { sectionClearMs: 10_000 }, { fadeMs: { min: 50, max: 3000 } }]) {
+      expect(s(ok).success, JSON.stringify(ok)).toBe(true);
+    }
+    for (const bad of [
+      { ambience: { underSpeechDbBelowVoice: 11, betweenSpeechDbBelowVoice: 8 } },
+      { ambience: { underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 5 } },
+      { spot: { dbBelowVoice: 9, maxPerMinute: 4 } },
+      { spot: { dbBelowVoice: 20, maxPerMinute: 13 } },
+      { spot: { dbBelowVoice: 20, maxPerMinute: 2.5 } },
+      { toleranceDb: 6.5 },
+      { sectionClearMs: -1 },
+      { fadeMs: { min: 40, max: 800 } },
+    ]) {
+      expect(s(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    const { toleranceDb: _t, ...noTolerance } = SFX;
+    expect(ChannelSfx.safeParse(noTolerance).success).toBe(false);
+    expect(issues(ChannelProfile.safeParse(withSfx({ ...SFX, volume: 1 })))).toEqual(['sfx: Unrecognized key: "volume"']);
   });
 });
