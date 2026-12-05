@@ -1,6 +1,7 @@
 # Sound effects in a story's mix: design
 
-Date: 2026-12-05. Status: the lead's defaults (SFX-1), built. Decision:
+Date: 2026-12-05. Status: the lead's defaults (SFX-1), built; "a little
+more flair" (SOUND-2, 2026-12-06), built (below, "Flair"). Decision:
 [DECISIONS SW-030](../DECISIONS.md).
 
 The owner's words: "I think sound effects are extremely important, just very
@@ -172,6 +173,101 @@ to the episode frame render's mix, and the same `sfx-levels` check there
 (KI-324). A Say What? story inside an episode is a story render, so it has
 its effects; the bed fades out with the story.
 
+## Flair (SOUND-2)
+
+The owner on 2026-12-06, after the guide v6 sample ("really really strong
+... super happy with it"): "Obviously maybe a little more flair sound effects
+and music and it's finished."
+
+**What changes, Say What? only.** The seed gives the channel new `sfx`
+numbers once, as a new guide version on top of its newest (production: v7,
+on v6), when its newest version still has SW-030's first numbers
+(`SAY_WHAT_SFX_V1`); a channel the seed makes from now on has them from its
+version 1. Earlier versions are never edited, so a project pinned to v5 or
+v6 keeps the subtle mix. History & Economics has no `sfx`: nothing changes
+for it (its prompts, plan, mix and goldens are byte for byte what they were).
+
+| | SW-030 (v5, v6) | Flair (v7) |
+|---|---|---|
+| Spot effect | 20 dB under the voice | 15 dB under the voice, only in the narrator's pauses |
+| Ambience under speech | 30 dB under the voice | 25 dB |
+| Ambience between speech | 18 dB under the voice | 16 dB |
+| Spot effects a minute | at most 4 | at most 6 (the actions at most 4), never two within 2 s |
+| Kinds | the choreographer's actions | the actions, plus a whoosh on a change of place, a small impact on a punch-in, a pop where a prop appears |
+
+**Where the flair comes from: code, from the scenes as staged.** No new
+prompt, no new answer field (the choreographer's prompt is the same as v6's:
+its actions keep four a minute). `sfx/flair.ts` reads the render spec:
+
+- a *whoosh* on a cut to another place (a scene whose set differs from the
+  one before), leading into the cut by 200 ms and ending at it;
+- an *impact* (a small soft cartoon thump) on a reveal: a camera key that
+  snaps in by at least 0.15 of zoom over the one before;
+- a *pop* where a prop shows up at least 300 ms into its shot.
+
+Each is one fixed sound (a 1.5 s generation keyed like any other), so a
+render makes at most three, reused for every whoosh, impact and pop; with
+`SFX_REUSE_ACROSS_VIDEOS` on they are made once ever. The estimate's upper
+bound counts the actions at four long spots a minute plus the three flair
+sounds once ($0.609 for five minutes at the list price, $0.60 before). The
+KI-323 billing question is unchanged: generation stays cached and reused.
+
+**Never masking a word.** The gate is the level itself: a profile whose
+spot figure is louder than `SPOT_OVER_SPEECH_DB` (20 dB, SW-030's spot
+figure) has flair, and then every spot effect, the choreographer's actions
+too, is moved into a pause of the narrator's: the pause its moment is in,
+else the next one within 1.2 s (the beat after its word), else the end of
+one that ended within 400 ms before it (a whoosh tries that first). It plays
+for at most its length and ends where the next word starts; a pause needs
+room for 250 ms. A spot with no pause near is left out ("no pause near its
+moment: it would play over the narrator's words"), never laid over the
+words. The narrator's first words of a section stay clear as before: a
+whoosh into a section ends at its cut. A profile at 20 dB or quieter (v5,
+v6) plans exactly as SFX-1 did.
+
+**The check.** `sfx-levels` gains, with flair, the rule for a spot effect
+over a spoken word: where a spot overlaps a word by more than 30 ms, its
+measured peak ratio less what its fades take off there must be at least 20
+dB under the voice (`SPOT_OVER_SPEECH_DB`, within the tolerance). That is an
+upper bound of its loudness over the word, before the mixer's duck under the
+voice lowers it further. The report's `sfx.flair` holds the kinds placed,
+the spot effects and beds a minute, and any spot over a word; the `sfx`
+check's detail says the density and the kinds.
+
+**Density.** At most 6 spot effects in any minute (`spot.maxPerMinute`),
+the choreographer's actions at most 4 of them (`ACTION_SPOTS_PER_MINUTE`),
+never two starting within 2 s (`FLAIR_SPACING_MS`), none on top of another.
+When more want a place, the actions keep theirs first, then whooshes,
+impacts and pops, the earlier first. About one every ten seconds at the
+most: a beat on the edits, never a busy track.
+
+**Measured (MOCK, before and after, the same story).** A 66 s story of three
+sections in espeak-ng speech (14 sentences, their phrases matched to the
+speech's own pauses), 8 scenes in 5 places with a punch-in and a prop in
+each, scripted actions on every other scene; the real planner and mixer;
+the MOCK provider's synthetic beds and actions and synthetic stand-ins for
+the whoosh, impact and pop. No music (the library is empty on production).
+
+| | Before (v6 numbers) | After (v7 flair) |
+|---|---|---|
+| Spot effects | 3 (3 actions): 2.7 a minute | 7 (3 actions, 3 whooshes, 1 impact): 6.3 a minute over 66 s, never more than 6 in a minute |
+| Beds | 6: 5.4 a minute | 6: 5.4 a minute |
+| Spots over a spoken word | 3 (294 to 500 ms each, 20.7 dB under) | none |
+| Spot level | 20.7 dB under the voice | 15.7 dB under the voice |
+| Beds under speech / between | 30.7 / 19.6 dB | 25.7 / 17.5 dB |
+| All effects under speech / between | 26.8 / 18.3 dB | 21.1 / 15.3 dB |
+| `sfx-levels` | passes | passes |
+| Mix loudness, true peak | -14.18 LUFS, -1.06 dBTP | -14.19 LUFS, -1.03 dBTP |
+
+Left out in the after mix, as the rules say: the 9 pops and 1 impact that
+fell mid-phrase or on a section's first words (no pause near), 2 whooshes
+on top of an action in the same pause, and 4 impacts and 1 pop over the
+density. Under a stand-in score (a third mix: a music bed 24 dB under the
+voice under speech and 16 dB in the gaps, as the mixer's rule sets it) the
+effects bus is held at least 1 dB under the music in every 3 s window, so
+the mixer lowered the beds to 32 dB under the voice and the spots under the
+music to 22 dB: with a score the flair sits back under it, as SW-030 asks.
+
 ## The profile setting
 
 `profile.sfx` (packages/core `ChannelSfx`), optional: absent is off. It is
@@ -180,10 +276,10 @@ sibling of `musicTone` would need a new column of `channel_style_guides`.
 
 | Field | Say What? | Range |
 |---|---|---|
-| `ambience.underSpeechDbBelowVoice` | 30 | 12 to 60 |
-| `ambience.betweenSpeechDbBelowVoice` | 18 | 6 to 60, not above the under-speech figure |
-| `spot.dbBelowVoice` | 20 | 10 to 60 |
-| `spot.maxPerMinute` | 4 | 0 to 12 (0: beds only) |
+| `ambience.underSpeechDbBelowVoice` | 30 (25 with flair, v7) | 12 to 60 |
+| `ambience.betweenSpeechDbBelowVoice` | 18 (16 with flair, v7) | 6 to 60, not above the under-speech figure |
+| `spot.dbBelowVoice` | 20 (15 with flair, v7: under 20 turns the flair on) | 10 to 60 |
+| `spot.maxPerMinute` | 4 (6 with flair, v7) | 0 to 12 (0: beds only) |
 | `fadeMs.min`, `fadeMs.max` | 300, 800 | 50 to 3,000 |
 | `toleranceDb` | 2 | 0 to 6 |
 | `sectionClearMs` | 2,500 | 0 to 10,000 |
@@ -200,7 +296,8 @@ until someone moves them to the new one.
 ## Where it lives
 
 - `modules/animation/src/sfx/`: the plan from the choreographer's answers
-  (`plan.ts`), generation and where sounds are kept (`library.ts`, the
+  (`plan.ts`), the flair's moments, pauses and over-speech rule
+  (`flair.ts`), generation and where sounds are kept (`library.ts`, the
   switch's `SoundScope`), the choreographer's
   sound paragraph and schema (`prompt.ts`), the checks (`checks.ts`).
 - `packages/render/src/effects.ts`: the effect level rule and its
