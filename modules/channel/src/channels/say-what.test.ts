@@ -24,6 +24,8 @@ import {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_BRAND_SET,
   SAY_WHAT_EPISODE_CAP_USD,
+  SAY_WHAT_ERA,
+  SAY_WHAT_ERA_DECISION,
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
@@ -120,6 +122,21 @@ describe('the canonical Say What? profile against its bible', () => {
       expect(failures).toContain(phrase);
       expect(c.hardFailures[failure]!.toLowerCase()).toContain(phrase.replace('rights/policy', 'rights or policy').split(' ').slice(-3).join(' '));
     }
+  });
+
+  it('tells modern and historic stories alike, its topic ideas spread across the last 50 years and before (§1, §3, SW-036)', () => {
+    expect(profile.editorial.commissioning.era).toEqual(SAY_WHAT_ERA);
+    expect(SAY_WHAT_ERA.mix).toBe('mixed');
+    expect(tableRows(section('## 1. Identity')).find(([label]) => label === 'Eras')![1]).toContain('Modern and historic alike');
+    const eras = section('## 3. Commissioning profile').replace(/\s+/g, ' ');
+    expect(eras).toContain('**Story eras (SW-036):** any: modern and historic stories alike.');
+    expect(eras).toContain(`"Modern" is the last ${SAY_WHAT_ERA.recentYears} years`);
+    expect(eras).toContain(`no more than ${SAY_WHAT_ERA.maxBandShare * 100}% of a set from either side`);
+    // The owner's words, and the date the seed's note gives.
+    const sw036 = decision(SAY_WHAT_ERA_DECISION.decision).replace(/\s+/g, ' ');
+    expect(sw036).toContain(`Date: ${SAY_WHAT_ERA_DECISION.date}.`);
+    expect(sw036).toContain("it's only taking old stories when it can be a mixture of modern and old yanno or all one or the other");
+    expect(sw036).toContain('so we have to future proof the system');
   });
 
   it('is the five-story anthology of 25–36 minutes with its parts (§2)', () => {

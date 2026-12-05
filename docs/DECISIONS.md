@@ -1162,6 +1162,77 @@ the Brand page.
   figures; its prompt version stays 1.2 (not yet live).
 - **Built** (THUMB-1, 2026-12-06).
 
+## SW-036: Story eras: modern and historic alike on Say What?, a setting every channel has
+
+Date: 2026-12-06. Decided by: the owner: "we aren't only exclusively doing
+historic videos yanno like some of our stories can be modern I fear that's a
+way the system has leaned to heavily for say what it's only taking old
+stories when it can be a mixture of modern and old yanno or all one or the
+other". And, on the same day, of the setting: "This is just specifically to
+say what other channel may want to do history etc yanno so we have to future
+proof the system". Built by ERA-1 (docs/design/ERA_MIX.md: the audit of what
+leaned Say What? to the past, then the fix).
+
+- **A channel's story eras** are a setting of its commissioning
+  (`editorial.commissioning.era`, an `EraPolicy`): **any** (modern and
+  historic alike, `mixed`), **history only** (`historic`) or **modern only**
+  (`modern`); "modern" is the last `recentYears` years (default 50, the
+  boundary itself a setting); an optional span of years (`years.from`,
+  `years.to`, BC allowed: "before 1900" is `to: 1899`); for any, the most of
+  a topic set either side of the line may hold (`maxBandShare`, default 0.6)
+  and an optional target share for the modern side (`modernShare`). It is
+  chosen in plain words ("Story eras: any / history only / modern only") when
+  a channel is made and on the channel page; each change is a new guide
+  version (`setChannelEra`, `PUT /api/channels/:ref/guide/era`).
+- **Say What? is any**, 50 years, 60%. A future history channel would be
+  history only, or any with years up to 1899; a tech or true-crime channel
+  modern only.
+- **A channel without the setting** (History & Economics, and every channel
+  made without choosing one) behaves exactly as before: the same prompts,
+  word for word, the same prompt versions, the same costume rule.
+- **The topic ideas** each carry an era label ("1902", "2010s", "301 AD and
+  2008") shown in the dropdown beside the topic. For any, the spread check
+  is deterministic (`eraSpread`, @docengine/core): no more than 60% of a set
+  on either side of the line (an idea whose stories sit on both sides counts
+  half on each), every label giving a year, a decade, a century or the
+  present. A set that fails is asked for once more with the reason; a second
+  failure is evened (`balancedByEra`: the last ideas of the heavy side are
+  left out) or refused if too few are left. History only and modern only
+  check the span only: an idea outside it is dropped.
+- **The prompts are era-neutral** for a channel with the setting: the topic
+  ideas, the episode pitch, the commissioning judge, the single-film ideas
+  and research name modern and historic examples side by side, or only those
+  of the channel's span. Research prefers the records a recent story lives in
+  (courts, regulators and public agencies, wire services, journals) and
+  drops History & Economics' Dutch archives from its preferred list.
+- **Evidence as strict for a recent story:** named, dated and sourced (court
+  records, official reports, published data, reporting by a named outlet on a
+  stated date); never rumour, social media posts or unattributed reports;
+  never a laugh at a living private person.
+- **Visual and sound take the era from the story.** Any and modern only turn
+  the period-costume rule off (`visual.periodCostume: false`): a figure wears
+  the clothes of its story's own time and place, no "period" wording in the
+  cast and stage fallbacks. History only keeps it on. The sound examples
+  name modern places beside historic ones.
+- **Unchanged:** the approved look (SW-021: the style anchors, its wording,
+  the palette), the white screen, the logo, the tagline, the music's tones,
+  and the pilot's stories. The style anchors that are period pieces, "comedic
+  history web animation" in the look's wording, the classical-only music and
+  the 1518 sample are listed as the owner's decisions in
+  docs/design/ERA_MIX.md.
+- **One guide version:** the seed's last step (`withEraMix`, after the
+  thumbnails' step) gives a seeded Say What? channel the setting once, with
+  the period-costume rule off (note `era SW-036: …`); a channel whose
+  versions have had a setting, or a person's channel, is left alone. Earlier
+  versions are never edited: the pilot's projects and episode are pinned to
+  theirs, so nothing of them restarts.
+- What the task left open, decided by the builder: the 50 years and the 60%;
+  the era label as the model's words read by a parser (year, decade,
+  century, BC/AD, "present"), a decade or century on the line sitting where
+  most of it is; the check on a set as it is made only (KI-432); the current
+  stored set kept until it is refilled or the owner asks for new ideas
+  (KI-433); history only keeps the period costume.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
