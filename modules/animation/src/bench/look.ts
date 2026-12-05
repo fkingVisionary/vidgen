@@ -23,7 +23,8 @@ import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, type CastNeed } from '../stage/types.ts';
-import { anchorIsStyleOnly, cartoonWithoutGuide, visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
+import { surfacesFor } from '../stage/staging.ts';
 import { benchCap, type BenchCap } from './cap.ts';
 import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_FIXTURE, type BenchFixture } from './fixtures.ts';
 
@@ -336,7 +337,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   const guide = await getEffectiveGuide(db, channelId);
   live.guideVersion = guide.version;
   const cast = await castIndex(db, channelId);
-  const plan = derivedCastPlan({ shots: fixture.shots, subjects: fixture.subjects, cast, period: fixture.period, visual: visualPolicy(guide.content.profile) });
+  const plan = derivedCastPlan({ shots: fixture.shots, subjects: fixture.subjects, cast, period: fixture.period, visual: visualPolicy(guide.content.profile), people: !!stagingRules(guide.content.profile)?.people });
   // The fixture's direction (when it has one) is planned as a choreographer's answer is: its poses are checked
   // requests, its scenes go through every staging rule, and each keeps its simple staging behind it.
   const planned = planScenes({ shots: fixture.shots, subjects: fixture.subjects, words: fixture.words, guide: guide.content, cast, plan }, fixture.direction ? [fixture.direction] : []);
@@ -507,7 +508,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     if (meta?.width && meta.height) aspects.set(path, meta.width / meta.height);
   }
   const build = (light: ReadonlyMap<string, Ambient | null>, rests: ReadonlyMap<string, SetSurfaces | null>) =>
-    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: rests, maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {}) });
+    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {}) });
   // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
   // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
   // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are

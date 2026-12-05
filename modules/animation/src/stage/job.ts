@@ -33,7 +33,7 @@ import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
-import { anchorIsStyleOnly, cartoonWithoutGuide, visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { INFORMATION_CHECKS, effectCues, sfxChecks, type SfxReport } from '../sfx/checks.ts';
 import { ensureSounds } from '../sfx/library.ts';
@@ -65,7 +65,8 @@ import { cornerLumaOf, cornerOf, narrate, narratorIssueScenes, narratorOf, story
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { MAX_PROP_HEIGHT, choreographed, planScenes, type PlannedScene } from './plan.ts';
-import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
@@ -267,7 +268,11 @@ class RenderRun {
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
     const staged = inputs.shots.filter(choreographed);
     const parts = callGroups(staged);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}`);
+    // The channel's staging rules (SW-031): people in every shot, no floating words, props grounded; checked before the
+    // render, a shot that breaks one re-staged once (the 'precheck' calls). Every other render is what it was.
+    const staging = stagingRules(inputs.guide.content.profile);
+    const prechecks = staging ? ['precheck', 'precheck.2', 'precheck.3', 'precheck.4'] : [];
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
     const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
@@ -315,6 +320,23 @@ class RenderRun {
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
     let built = this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects);
     const specHashOf = (spec: unknown) => sha(spec);
+
+    // 6b. The channel's staging rules on the scenes as built (SW-031), before anything is rendered: a shot that breaks
+    // one is sent back to the choreographer once with the reasons (the re-staging call, in runs, under the ceiling), and
+    // what still breaks one after it fails the render's checks.
+    const restagedBefore: string[] = [];
+    if (staging) {
+      const problems = this.stagingProblems(built, inputs);
+      if (problems.length) {
+        const fixes = stagingFixes(problems);
+        await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${problems.map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems });
+        const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, castPlan, lib, cast, built, maxHold, 'precheck'));
+        if (restaged) {
+          built = restaged.built;
+          restagedBefore.push(...fixes.keys());
+        } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling or the call failed); the render goes on and its checks say so', { step: 'precheck' });
+      }
+    }
 
     // 7. Files: sprites and sets, sourced images, the narration, the music.
     const dir = await mkdtemp(join(tmpdir(), 'docengine-animation-'));
@@ -528,6 +550,8 @@ class RenderRun {
         ...(built.narrated ? [built.narrated.check] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
+        // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
+        ...stagingChecks(staging, staging ? this.stagingProblems(built, inputs) : [], restagedBefore),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -785,7 +809,9 @@ class RenderRun {
     // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
     const narrator = narratorOf(inputs.guide.content.profile);
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
-    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized, ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, aspect: cfg.width / cfg.height } } : {}) });
+    // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops.
+    const surfaces = surfacesFor(this.surfaces, stagingRules(inputs.guide.content.profile));
+    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, aspect: cfg.width / cfg.height } } : {}) });
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({
@@ -829,7 +855,7 @@ class RenderRun {
       r.endMs = sc.endMs;
     }
     if (assembled.spec.scenes[0]!.id === 'title') reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated };
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught };
   }
 
   /**
@@ -913,7 +939,7 @@ class RenderRun {
     const { ctx, cfg } = this;
     const anchored = { character: !!this.anchors.character, set: !!this.anchors.set };
     const system = artDirectionSystemPrompt(inputs.guide.content, anchored);
-    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast });
+    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people });
     const Saved = z.object({ output: ArtDirectionOutput.nullable(), note: z.string().nullable() });
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
@@ -949,7 +975,7 @@ class RenderRun {
       }
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
-    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast, visual: visualPolicy(inputs.guide.content.profile) };
+    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people };
     const plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
     return plan;
@@ -963,7 +989,9 @@ class RenderRun {
     const stepName = step ?? `choreograph.${section}`;
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const sound = sfxOf(inputs.guide.content.profile) !== null;
-    const schema = choreographySchema(inputs.guide.content) as typeof ChoreographyOutput;
+    // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
+    const popFree = popFreeSchema(inputs.guide.content);
+    const schema = (popFree ?? choreographySchema(inputs.guide.content)) as typeof ChoreographyOutput;
     let called = false;
     const saved = await this.steps.step(stepName, sound ? (CalledWithSound as unknown as typeof Called) : Called, async () => {
       called = true;
@@ -994,7 +1022,8 @@ class RenderRun {
               }),
             { request: { task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step, attempt }, summarize: (x) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) }) },
           );
-          return { output: r.object, model: r.meta.model ?? null, note: attempt > 1 ? `section ${section}: the first answer did not match the schema; the second did` : null };
+          // An answer without pops is kept as every answer is read: each scene with an empty pops list.
+          return { output: popFree ? withEmptyPops(r.object) : r.object, model: r.meta.model ?? null, note: attempt > 1 ? `section ${section}: the first answer did not match the schema; the second did` : null };
         } catch (err) {
           if (err instanceof ProviderError && isSchemaMismatch(err)) {
             if (attempt === 1) {
@@ -1011,6 +1040,8 @@ class RenderRun {
     });
     if (!called) await ctx.progress(`Choreographing section ${section}: the saved answer of an earlier attempt is reused (no model call)`, { step: stepName, reused: true });
     if (saved.note) await ctx.progress(saved.note, { step: stepName });
+    // Each answered scene, for the staging checks (the newest answer for a shot wins).
+    for (const scene of saved.output?.scenes ?? []) this.answered.set(scene.shotKey, scene);
     // Each scene's sound (the newest answer for a shot wins: a re-staging's replaces the first).
     if (sound) for (const scene of saved.output?.scenes ?? []) {
       const answer = (scene as { sound?: SceneSoundOutput }).sound;
@@ -1022,6 +1053,15 @@ class RenderRun {
 
   /** With sound effects: each answered scene's sound, by shot. */
   private readonly sounds = new Map<string, SceneSoundOutput>();
+  /** Each answered scene by shot (the newest answer wins), for the staging checks. */
+  private readonly answered = new Map<string, { pops?: readonly { text: string }[] }>();
+
+  /** The channel's staging rules (SW-031) on a build's scenes: what breaks one, per shot (none without the rules). */
+  private stagingProblems(built: Pick<Built, 'final' | 'caught'>, inputs: RenderInputs): StagingProblem[] {
+    const rules = stagingRules(inputs.guide.content.profile);
+    if (!rules) return [];
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules) });
+  }
 
   /** The planned sounds (the render's own, or the shared library's: SFX_REUSE_ACROSS_VIDEOS), generated under the ceiling, into the work directory as the mixer's effects. */
   private async sounds_(plan: ReturnType<typeof planSounds>, dir: string) {
@@ -1449,16 +1489,16 @@ class RenderRun {
   }
 
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
-  private async restage(failing: readonly LookSceneScore[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number): Promise<{ built: Built } | null> {
+  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' = 'restage'): Promise<{ built: Built } | null> {
     const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
     if (!shots.length) return null;
-    const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? f.issues : [`scored ${f.score}/10: stage it more clearly`]]));
+    const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
     // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
     const outputs: ChoreographyOutput[] = [];
     for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
       const n = i / CHOREOGRAPHY_SHOTS_PER_CALL;
       const run = shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL);
-      const output = await this.choreograph(n ? `restage.${n + 1}` : 'restage', run, inputs, title, plan, fixes, n ? `restage.${n + 1}` : 'restage');
+      const output = await this.choreograph(n ? `${step}.${n + 1}` : step, run, inputs, title, plan, fixes, n ? `${step}.${n + 1}` : step);
       if (output) outputs.push(output);
     }
     if (!outputs.length) return null;

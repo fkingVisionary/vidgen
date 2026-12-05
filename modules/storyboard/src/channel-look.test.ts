@@ -1,5 +1,6 @@
 import { ARCHIVAL_PREFERENCE_LABELS, CHANNEL_VISUAL_PRESETS, ChannelProfile, HISTORY_ECONOMICS_PROFILE, NewChannelProfile, VISUAL_PROFILE_PRESETS, VISUAL_SELECTION_MODE_LABELS, VisualStyleProfileConfig, visualPreset, type VisualBeatContent } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE } from '../../channel/src/channels/say-what.ts';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { checkOptions } from './approaches.ts';
 import type { StoryboardDraft, StoryboardFacts } from './draft.ts';
@@ -312,5 +313,26 @@ describe('a look that never uses archival material, shot by shot', () => {
     const other = usual();
     const own = planned(other).draft;
     expect(applyEdits(own, [{ op: 'setTreatment', shotKey: own.shots[0]!.key, treatment: 'ARCHIVAL_IMAGE' }], other).draft.shots[0]!.treatment).toBe('ARCHIVAL_IMAGE');
+  });
+});
+
+describe("the people rule (a channel's visual.staging asks for people in every shot, SW-031)", () => {
+  it('is said to the planning calls only when asked, and nothing else of the prompts changes', () => {
+    for (const build of [beatsSystemPrompt, shotsSystemPrompt, repairSystemPrompt]) {
+      const off = build(history, 'illustrated true-story documentary');
+      const on = build(history, 'illustrated true-story documentary', true);
+      expect(build(history, 'illustrated true-story documentary', false)).toBe(off);
+      expect(off).not.toContain('PEOPLE IN EVERY SHOT');
+      expect(on.startsWith(off)).toBe(true);
+      const added = on.slice(off.length);
+      expect(added).toMatch(/^\n\nPEOPLE IN EVERY SHOT \(the channel's rule\)\n/);
+      for (const w of ['at least one person from the story', 'No empty streets', 'townsfolk staring at the shoes left at a shrine', 'a pamphlet seller telling the tale to a crowd', 'a clerk at a ledger', 'the action field empty', 'resting on the floor or a table, or held', 'no floating words']) expect(added).toContain(w);
+    }
+  });
+
+  it("is Say What?'s since its scenes (guide v6), not its first profile's and not History & Economics'", () => {
+    expect(ChannelProfile.parse(SAY_WHAT_PROFILE).visual.staging?.peopleInEveryShot).toBe(true);
+    expect(NewChannelProfile.parse(SAY_WHAT_PROFILE_V1).visual.staging).toBeUndefined();
+    expect(HISTORY_ECONOMICS_PROFILE.visual.staging).toBeUndefined();
   });
 });

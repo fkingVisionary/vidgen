@@ -16,7 +16,7 @@ import { summaryLine } from './log.ts';
 import { applyBeatRevisions, applyRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { resolveVisualProduction } from './profiles.ts';
-import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
+import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 import { beatsPrompt, repairPrompt, shotsPrompt } from './render.ts';
 import { BeatsOutput, RepairOutput, ShotsOutput } from './schemas.ts';
 import { contentOf, loadStoryboard, lockProject, saveVersion, usedShotKeys, type LoadedStoryboard } from './store.ts';
@@ -69,12 +69,19 @@ class StoryboardRun {
   private style: ScriptStyleProfile = scriptStyleProfile(null);
   /** What the channel's storyboards are told the film is (its profile's visual.framing). */
   private framing = DEFAULT_STORYBOARD_FRAMING;
+  /** Whether the channel asks for people in every shot (its profile's visual.staging, SW-031): the prompts then say so. */
+  private people = false;
+  /** The prompts' version: the people rule is a prompt of its own, so saved progress made without it is not reused. */
+  private get promptVersion(): string {
+    return this.people ? `${PROMPT_VERSION}+${STORYBOARD_PEOPLE_VERSION}` : PROMPT_VERSION;
+  }
 
   async run(): Promise<Record<string, unknown>> {
     const { ctx } = this;
     const config = await resolveChannelConfig(ctx.db, ctx.project.id);
     this.style = configScriptStyle(config);
     this.framing = config.profile.visual.framing ?? DEFAULT_STORYBOARD_FRAMING;
+    this.people = config.profile.visual.staging?.peopleInEveryShot === true;
     const parsed = StoryboardJobInput.safeParse(ctx.job.input ?? {});
     if (!parsed.success) throw new NonRetryableError(`The storyboard job's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
     const input = parsed.data;
@@ -87,7 +94,7 @@ class StoryboardRun {
     const title = `${ctx.project.title} — ${ctx.project.topic}`;
     const sequences = [...new Set(facts.spine.blocks.map((b) => b.sequence))];
     const batched = facts.spine.blocks.length > BEATS_BATCH_BLOCKS;
-    this.steps = new StepCheckpoint(ctx, storyboardSteps(sequences, batched), PROMPT_VERSION);
+    this.steps = new StepCheckpoint(ctx, storyboardSteps(sequences, batched), this.promptVersion);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the storyboard engine was ignored; starting again');
     const n = facts.spine.narration;
     await ctx.progress(
@@ -144,7 +151,7 @@ class StoryboardRun {
       });
       await this.ceiling.check();
       const beats = draft.beats.filter((b) => toRepair.includes(b.key));
-      const out = await this.call('repair', 'storyboard.repair', RepairOutput, 'StoryboardRepair', repairSystemPrompt(facts.profile.effective, this.framing), repairPrompt(facts, { title, beats, shots: draft.shots, subjects: draft.subjects, approach: draft.approach, findings: planned.qa, partition: needRepair }), (x) => ({ beats: x.beats.length, shots: x.beats.reduce((s, b) => s + b.shots.length, 0) }), `a repair of ${toRepair.join(', ')}`);
+      const out = await this.call('repair', 'storyboard.repair', RepairOutput, 'StoryboardRepair', repairSystemPrompt(facts.profile.effective, this.framing, this.people), repairPrompt(facts, { title, beats, shots: draft.shots, subjects: draft.subjects, approach: draft.approach, findings: planned.qa, partition: needRepair }), (x) => ({ beats: x.beats.length, shots: x.beats.reduce((s, b) => s + b.shots.length, 0) }), `a repair of ${toRepair.join(', ')}`);
       // Only the beats it was asked to repair: an answer for another beat is dropped.
       for (const r of out.beats.filter((b) => !toRepair.includes(b.beatKey))) notes.push(droppedNote(`repair of ${r.beatKey}`, 'the replacement', 'the repair was not asked to re-plan this beat'));
       const repaired = applyRepair(draft, { beats: out.beats.filter((b) => toRepair.includes(b.beatKey)) }, facts, notes, { partition: needRepair, usedKeys: used });
@@ -189,7 +196,7 @@ class StoryboardRun {
 
   /** S2: the beats call, or one per section on a long scope (each told the subjects proposed before it). */
   private async beats(facts: StoryboardFacts, title: string, sequences: readonly number[], batched: boolean, candidates: StoryboardInputs['candidates']): Promise<BeatsOutput> {
-    const system = beatsSystemPrompt(facts.profile.effective, this.framing);
+    const system = beatsSystemPrompt(facts.profile.effective, this.framing, this.people);
     const summarize = (x: BeatsOutput) => ({ beats: x.beats.length, subjects: x.subjects.length });
     if (!batched) {
       await this.ceiling.check();
@@ -218,7 +225,7 @@ class StoryboardRun {
     for (const n of sequences) {
       const section = beats.filter((b) => sequenceOf(b) === n);
       await this.ceiling.check();
-      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`);
+      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing, this.people), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`);
       let next = draft;
       if (replan && out.beats.length) next = { ...next, beats: applyBeatRevisions(next.beats, out.beats.filter((r) => section.some((b) => b.key === r.beatKey)), next.approach, facts, notes) };
       const sectionBeats = next.beats.filter((b) => section.some((x) => x.key === b.key));
@@ -272,7 +279,7 @@ class StoryboardRun {
             ...(cfg.models[kind] ? { model: cfg.models[kind] } : {}),
             signal: ctx.signal,
           }),
-        { request: { task, step, promptVersion: PROMPT_VERSION }, summarize: (x) => summarize(x.object) },
+        { request: { task, step, promptVersion: this.promptVersion }, summarize: (x) => summarize(x.object) },
       );
       return { output: r.object, model: r.meta.model ?? 'the provider default' };
     });
@@ -297,7 +304,7 @@ class StoryboardRun {
       requestedBy: input.requestedBy,
       jobId: ctx.job.id,
       models: { ...this.models },
-      promptVersion: PROMPT_VERSION,
+      promptVersion: this.promptVersion,
     };
     return ctx.db.$transaction(async (tx) => {
       await lockProject(tx, ctx.project.id);

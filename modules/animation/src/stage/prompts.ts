@@ -3,7 +3,7 @@ import { clearOfCornerX } from './narrator.ts';
 import { routeOf, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
-import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
 import { soundSection } from '../sfx/prompt.ts';
 
 /**
@@ -17,13 +17,21 @@ import { soundSection } from '../sfx/prompt.ts';
 export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.7-2026-12-04';
 
 /**
+ * Added to the render's checkpoint version when the channel has staging rules (SW-031): its prompts, its answer
+ * schema (no pops field when pops are off) and its checks before the render differ, so saved answers without them
+ * are not reused. A channel without staging rules keeps CHOREOGRAPHY_PROMPT_VERSION's prompts byte for byte.
+ */
+export const STAGING_PROMPT_VERSION = 'staging-1';
+
+/**
  * How the stage translates film language, taught by examples: the cut-out
  * period cartoon's own (the guide acts it out), else neutral ones for a guide
  * in every scene, else the cut-out cartoon's own devices acted by the shot's
  * people (the flat look without a stand-in), else neutral ones with no
  * stand-in.
  */
-function translation(v: VisualPolicy): string {
+function translation(v: VisualPolicy, s: StagingRules | null = null): string {
+  if (s && cartoonWithoutGuide(v)) return stagedTranslation(s);
   if (cutOutExamples(v)) return `TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.`;
   const way = `TRANSLATE each shot into characters acting it out in a set, the way ${withArticle(v.medium)} would.`;
   if (guideInEveryScene(v)) return `${way} A page of an old text → the guide holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the guide stands in it and looks around; a legend → the guide tells it with a doubtful shrug.`;
@@ -33,19 +41,56 @@ function translation(v: VisualPolicy): string {
 }
 
 /**
+ * The cut-out cartoon without a guide under the channel's staging rules (SW-031): with people in every shot, an
+ * absence, a legend, a record or a lone object is told through the story's people; with pops off, nothing is told
+ * with words on the picture (a bubble holds a drawn thing, never words).
+ */
+function stagedTranslation(s: StagingRules): string {
+  const parts = [
+    'A crowd that cannot stop dancing → three dancers mid-step, arms flung up, dazed faces, hopping on the beat',
+    'a musician → drawn sawing at his fiddle, one foot tapping',
+    'a sale going wrong → the auctioneer raises his hammer, then the same man in tears',
+    `a page of an old text → a character of the shot (a clerk, a reader) holds up a small paper and squints at it${s.pops ? ', a pop names it' : ''}`,
+    'hands passing an object → two characters, one hands it to the other',
+    s.pops
+      ? 'a thought or a wish → a thought bubble holding the thing, over the head of the person who thinks it (code draws its tail to them)'
+      : 'a thought or a wish → a thought bubble holding the thing itself (a drawn prop, never words), over the head of the person who thinks it (code draws its tail to them)',
+    s.pops ? 'someone asleep or waiting → "z z z" pops' : 'someone asleep or waiting → eyes shut, head drooping, a slow nod',
+    `a price or a comparison → the two things side by side (a balance scale between them when the cast has one), ${s.pops ? 'a big "!!" on the heavy one' : 'the people weighing them, the heavy one sinking'}`,
+    s.people
+      ? 'a lone object → held up, handed over or stared at by the people of the shot, or resting on the floor or a table in front of them at its real size'
+      : `a lone object → it rests on a table or the floor of the set at its real size, or alone on an INSERT CARD${s.pops ? ' with a pop naming it' : ''}`,
+    s.people
+      ? 'something missing, an empty place or nobody recorded (ABSENCE) → the people around the gap: townsfolk staring at the shoes left at a shrine, a clerk turning the pages of a ledger and finding nothing'
+      : `an empty street at night → the street itself, the camera moving across it${s.pops ? ', "?" pops' : ''}`,
+    s.people
+      ? `a legend or a later tale → a teller (a pamphlet seller, a storyteller) telling it to a few wide-eyed listeners${s.pops ? ` under a "${LEGEND_POP}" pop` : ''}`
+      : `a legend → its figures act it out${s.pops ? ` under a "${LEGEND_POP}" pop` : ' while the narration carries the doubt'}`,
+    ...(s.people ? ['a record or a document → a clerk at a ledger, or a reader holding the paper'] : []),
+  ];
+  return `TRANSLATE each shot into characters acting it out in a set, the way a comedic cut-out cartoon would. ${parts.join('; ')}.`;
+}
+
+/**
  * The flat look without a stand-in: every person is drawn doing what the shot
  * says (a pose and a face per action, painted by the pose painter), and a lone
  * object may be shown on an insert card. Empty for every other policy.
  */
-function liveliness(v: VisualPolicy): string {
+function liveliness(v: VisualPolicy, s: StagingRules | null = null): string {
   if (!cartoonWithoutGuide(v)) return '';
+  if (s?.people)
+    return `
+- EVERY PERSON ACTS: nobody stands facing the viewer in the base drawing while the narration says they dance, play, shout, sleep or weep. Give each actor a pose for what they do in this shot, with the face that goes with it (newCast.poses, e.g. pose "dancing": "mid-dance, one knee up, both arms flung in the air, a dazed open-mouthed face"; pose "telling": "one arm flung wide, mouth open mid-tale, eyebrows raised"), and change the pose when the action changes. A pose is one person: a held instrument, tool or paper is drawn into it.
+- NO INSERT CARDS: every shot has its people; a lone object is shown in their hands or in front of them, never alone on a card.`;
   return `
 - EVERY PERSON ACTS: nobody stands facing the viewer in the base drawing while the narration says they dance, play, shout, sleep or weep. Give each actor a pose for what they do in this shot, with the face that goes with it (newCast.poses, e.g. pose "dancing": "mid-dance, one knee up, both arms flung in the air, a dazed open-mouthed face"; pose "weeping": "shoulders slumped, both hands over the face, big tears flying"), and change the pose when the action changes. A pose is one person: a held instrument, tool or paper is drawn into it.
 - THE INSERT CARD: a shot about ONE object and nobody (a bulb, a shoe, a coin) may be an insert card: set null, no actors, that one prop at x 0.5 with placement "rests", and a pop naming it; code draws the sunburst behind it and shows the object large. Never an empty card, never two objects on one, and never for a shot that has people.`;
 }
 
 /** Who stands on the stage: a character in every scene (the guide stands in), or only the people the shot shows. */
-function onStage(v: VisualPolicy, narrator: ChannelNarrator | null): string {
+function onStage(v: VisualPolicy, narrator: ChannelNarrator | null, s: StagingRules | null = null): string {
+  if (s?.people && !guideInEveryScene(v))
+    return `- PEOPLE IN EVERY SHOT: every shot shows at least one person of the story on stage for most of the shot, doing what the narration says: never an empty set. An ABSENCE shot (the record shows nobody, or something is missing) is told through the people around it: onlookers who stare at what is left or what is missing, never anyone doing what the record does not show. A legend or a later tale is told by a teller to listeners (a pamphlet seller to a small crowd); a record or a document is a clerk at a ledger or a reader holding it. Use the shot's subjects; a shot with none takes the story's people from the cast (a townsperson, a clerk, a teller and listeners). Never add a stand-in for a real person who cannot be shown.${presenterLine(v, narrator)}`;
   if (guideInEveryScene(v)) return `- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.${presenterLine(v, narrator)}`;
   return `- WHO IS ON STAGE: the people the shot shows, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, stage the place and its objects (a prop, a camera move across the set): never add a stand-in character, and an ABSENCE shot has no actors at all.${presenterLine(v, narrator)}`;
 }
@@ -66,7 +111,9 @@ const presenterLine = (v: VisualPolicy, narrator: ChannelNarrator | null): strin
  * pops, a sunburst for a title beat), or an illustrated stage's, which acts
  * calmly (its renderer draws no hops, bounces or squash).
  */
-function sceneParts(v: VisualPolicy): string {
+function sceneParts(v: VisualPolicy, s: StagingRules | null = null): string {
+  if (s && cartoonWithoutGuide(v))
+    return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour${s.people ? '' : '; the only scene without one is the insert card for a lone object'}), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over)${s.pops ? ', comic pops ("!", "?", "!!", "z z z", a date, a two-word label)' : ''}, simple shapes (a plank, a thought bubble${s.pops ? '' : ' holding a drawn thing'}) and camera beats (punch-ins, pans, cuts back out).`;
   if (cartoonWithoutGuide(v)) return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; the only scene without one is the insert card for a lone object), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", "!!", "z z z", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).`;
   if (flatLook(v)) return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).`;
   return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour, never a pattern), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out), props on keyframed paths (carried, set down, handed over, dropped), pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (slow pushes in, pans, cuts back out). The stage acts calmly, never like a cartoon: leave hops empty and add no slapstick; a figure changes pose, an object moves, the camera moves.`;
@@ -76,6 +123,8 @@ function sceneParts(v: VisualPolicy): string {
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
   const v = visualPolicy(guide.profile);
+  const s = stagingRules(guide.profile);
+  if (s) return stagedSystemPrompt(guide, v, s, rules);
   return `You are the choreographer of ${withArticle(v.descriptor)}: you stage storyboard shots as ${flatLook(v) ? 'comic' : 'illustrated'} scenes in which the characters ACT ON THE NARRATION.
 
 THE LOOK
@@ -104,6 +153,59 @@ THE RULES OF EVIDENCE
 - A REAL person (a storyboard subject marked REAL PERSON) is never given a likeness: only a character of basis REAL_LABELLED, drawn as a generic ${v.periodCostume ? 'period ' : ''}figure ("genericFigure", which must not name them), and shown with a name label. Real groups and roles (a crowd of buyers, a notary) are GENERIC figures.
 - A FICTION subject (a composite${guideInEveryScene(v) ? ", the viewer's stand-in" : ''}) is a FICTION character. Fiction never interacts with real people: it may observe them or stand near, never speak to, touch, hand anything to or trade with them.
 - An ABSENCE shot shows no people at all: stage the place, objects and pops only.
+- A shot marked DOCUMENT is a character holding up or reading a paper: a POSE drawn holding it (e.g. pose "holding-paper": "holding a small sheet of paper up in both hands, reading it"), never a loose sheet in the air and never a real archival record; code labels it "Illustration".
+- Respect each shot's must-show and must-avoid lists, its mood and its information class. Never add a fact the narration does not say.
+
+THE CHANNEL'S RULES
+${rules || '- (none yet)'}
+
+${soundSection(guide)}Return one scene per shot given (shotKey as given), and the newCast items the scenes use.`;
+}
+
+/**
+ * The system prompt of a channel with staging rules (SW-031): the same stage, with people in every shot, no words on
+ * the picture where pops are off (the answer has no pops field) and props on the floor or a table where the channel
+ * grounds them. A channel without staging rules never reaches here: its prompt is choreographySystemPrompt's own.
+ */
+function stagedSystemPrompt(guide: ChannelStyleGuideContent, v: VisualPolicy, s: StagingRules, rules: string): string {
+  const mode = onScreenTextOf(guide);
+  const words = !s.pops
+    ? '- NO WORDS ON THE PICTURE: the answer has no pops, and nothing you stage may carry words: no label, date, banner, sign, "?" or "!", and no words in a thought or speech bubble (the captions carry the narration; floating words look cheap). NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds; a thought bubble may hold a drawn prop, never words.'
+    : `- NO WORDS ON THE PICTURE${mode === 'words' ? ' EXCEPT SHORT POPS: pops are two to four words, never a paragraph' : mode === 'marks' ? ' EXCEPT "!" OR "?" POPS' : ': leave pops empty (the captions carry the narration; floating labels look cheap)'}. NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds${mode === 'words' ? '; a thought bubble no bigger than a fifth of the frame may hold a pop or a prop' : '; leave shapes empty unless a thought bubble holds a prop'}.`;
+  const gravity = s.grounded
+    ? '- PROPS OBEY GRAVITY. Every prop has a placement: "rests" (it stands on the floor, the ground or a table top: code puts it on the floor or the table under its x, so give only a sensible x; never on a wall, a window sill, a ledge or a high shelf) or "moves" (thrown, dropped, slid, tossed: its path is yours, and where it stops inside the frame code lands it on the floor or a table; it may also fly out of the frame). Nothing hangs in the air, and nothing sits on a window or a wall.'
+    : '- PROPS OBEY GRAVITY. Every prop has a placement: "rests" (it stands on a table, counter, shelf or the floor: code puts it on the surface under its x, so give only a sensible x) or "moves" (thrown, dropped, slid, tossed: its path is yours, and where it stops inside the frame code lands it on a surface; it may also fly out of the frame). Nothing hangs in the air.';
+  const absence = s.people
+    ? '- An ABSENCE shot shows the people around the absence (onlookers, the townsfolk, a clerk), never anyone doing what the record does not show.'
+    : `- An ABSENCE shot shows no people at all: stage the place, objects${s.pops ? ' and pops' : ''} only.`;
+  return `You are the choreographer of ${withArticle(v.descriptor)}: you stage storyboard shots as ${flatLook(v) ? 'comic' : 'illustrated'} scenes in which the characters ACT ON THE NARRATION.
+
+THE LOOK
+${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
+
+THE STAGE
+${sceneParts(v, s)}
+- Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
+- STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child${flatLook(v) ? ' or a deliberate size joke' : ''}); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
+- THIS IS ${flatLook(v) ? 'A CARTOON' : 'AN ILLUSTRATED STAGE'}, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: ${translation(v, s)}
+${onStage(v, guide.profile.visual.narrator ?? null, s)}${liveliness(v, s)}
+${words} Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
+${gravity}
+- A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand"). Never put a prop next to a hand to fake holding it.
+- Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
+- Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
+- Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
+- Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
+
+THE CAST
+- The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing; core poses: ${CAST_POSE_KEYS.join(', ')}.
+- In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).
+- Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. ${s.pops ? 'Words on screen are pops (or the captions), added in the edit.' : 'The only words on screen are the captions.'}
+
+THE RULES OF EVIDENCE
+- A REAL person (a storyboard subject marked REAL PERSON) is never given a likeness: only a character of basis REAL_LABELLED, drawn as a generic ${v.periodCostume ? 'period ' : ''}figure ("genericFigure", which must not name them), and shown with a name label. Real groups and roles (a crowd of buyers, a notary) are GENERIC figures.
+- A FICTION subject (a composite${guideInEveryScene(v) ? ", the viewer's stand-in" : ''}) is a FICTION character. Fiction never interacts with real people: it may observe them or stand near, never speak to, touch, hand anything to or trade with them.
+${absence}
 - A shot marked DOCUMENT is a character holding up or reading a paper: a POSE drawn holding it (e.g. pose "holding-paper": "holding a small sheet of paper up in both hands, reading it"), never a loose sheet in the air and never a real archival record; code labels it "Illustration".
 - Respect each shot's must-show and must-avoid lists, its mood and its information class. Never add a fact the narration does not say.
 
@@ -147,13 +249,13 @@ function subjectLine(s: SubjectInput, detail: ShotInput['subjects'][number]['det
 }
 
 /** One shot as the brief describes it, with the words heard over it and their ids. */
-export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects: ReadonlyMap<string, SubjectInput>): string {
+export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects: ReadonlyMap<string, SubjectInput>, people = false): string {
   const spec = shot.spec;
   const heard = wordsOver(words, shot);
-  const people = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail) : null)).filter((x): x is string => x !== null);
+  const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail) : null)).filter((x): x is string => x !== null);
   const document = routeOf(shot.treatment) === 'document';
   return [
-    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? ' (NO PEOPLE)' : ''}` : ''}`,
+    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
     line('  what is seen', spec.description),
     line('  purpose', spec.purpose),
     line('  composition', spec.composition),
@@ -161,7 +263,7 @@ export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects
     line('  mood', spec.mood),
     line('  lighting', spec.lighting),
     spec.objects.length ? `  objects: ${spec.objects.map((o) => o.name).join(', ')}` : null,
-    people.length ? `  subjects:\n${people.join('\n')}` : '  subjects: none',
+    cast.length ? `  subjects:\n${cast.join('\n')}` : people ? "  subjects: none (stage the story's people from the cast: a teller and listeners, onlookers, a clerk)" : '  subjects: none',
     spec.mustShow.length ? `  must show: ${spec.mustShow.map((m) => m.detail).join('; ')}` : null,
     spec.mustAvoid.length ? `  must avoid: ${spec.mustAvoid.map((m) => m.text).join('; ')}` : null,
     spec.overlays.length ? `  overlays: ${spec.overlays.map((o) => `${o.kind} "${o.text}"`).join('; ')}` : null,
@@ -193,6 +295,6 @@ export function choreographyPrompt(a: {
     '',
     a.plan ? planBrief(a.plan, a.cast) : `${castBrief(a.cast)}\n(no cast plan: new characters may be requested, one person each with a costume and features)`,
     '',
-    ...a.shots.map((s) => shotBrief(s, a.words, subjects)),
+    ...a.shots.map((s) => shotBrief(s, a.words, subjects, stagingRules(a.guide.profile)?.people ?? false)),
   ].join('\n');
 }

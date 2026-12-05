@@ -21,8 +21,10 @@ import { promptStyleOf } from './service.ts';
  * the anchor. History & Economics, whose set anchor is one of its own places,
  * is asked and checked exactly as before (its golden files hold every word).
  *
- * The four prompts below are the ones the cast library builds for the look
- * bench's Say What? fixture: they are this channel's prompt snapshots.
+ * The prompts below are the ones the cast library builds for the look
+ * bench's Say What? fixture: they are this channel's prompt snapshots (the
+ * prop is the red shoes the first sample's chapel had on its own; since its
+ * scenes, SW-031, the priest holds them in his pose).
  */
 
 const sayWhat = { content: ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide())) };
@@ -54,10 +56,10 @@ describe("Say What?'s cast prompts (the bench fixture): the anchor is given for 
   });
 
   it('a set: the place first and in full, what the reference is for, then the look without its figure words', () => {
-    const chapel = need('set', 'set-the-empty-chapel-of-a-saint-s');
+    const chapel = need('set', 'set-the-chapel-of-a-saint-s-shrine');
     const p = setPrompt(style, chapel.spec.description);
     expect(p.prompt).toBe(
-      `background scene of ONE place: The empty chapel of a saint's shrine, a small stone chapel with a vaulted ceiling and a carved wooden altar on a wide stone step, racks of votive candles and a narrow arched window. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition. Drawn in the reference's cartoon drawing style: ${OBJECT_LOOK}, simple flat background, wide shot, flat even lighting, empty stage for cartoon characters, no characters, no people, no text`,
+      `background scene of ONE place: The chapel of a saint's shrine, a small stone chapel with a vaulted ceiling and a carved wooden altar on a wide stone step, racks of votive candles and a narrow arched window. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition. Drawn in the reference's cartoon drawing style: ${OBJECT_LOOK}, simple flat background, wide shot, flat even lighting, empty stage for cartoon characters, no characters, no people, no text`,
     );
     // No figure words in a set (they draw people into it), and nothing asks for "exactly the same" picture.
     expect(p.prompt).not.toMatch(/heads|arms and legs|dot eyes|exactly the same/);
@@ -65,18 +67,19 @@ describe("Say What?'s cast prompts (the bench fixture): the anchor is given for 
   });
 
   it('a prop: the object alone, in the line of the reference and nothing that is in it', () => {
-    const shoes = need('prop', 'pair-of-small-red-shoes');
-    expect(propPrompt(style, shoes.spec.description).prompt).toBe(
+    const shoes = 'a single pair of small red shoes, a period object';
+    expect(propPrompt(style, shoes).prompt).toBe(
       `a single inanimate object drawn as a simple 2D cartoon prop, matching the line and the way of colouring of the reference image (the reference is another picture, given only for its drawing style: draw nothing that is in it): ${OBJECT_LOOK}. The object: a single pair of small red shoes, a period object. Just the object, it is not a character: no face, no eyes, no mouth, no arms, no legs. No people, no hands, no text, isolated, ${SPRITE}`,
     );
   });
 
-  it('the four places of the fixture are four different prompts, each opening with its own place', () => {
+  it('the five places of the fixture are five different prompts, each opening with its own place', () => {
     const sets = needs.filter((n): n is Extract<CastNeed, { kind: 'set' }> => n.kind === 'set');
     const openings = [...new Set(sets.map((s) => setPrompt(style, s.spec.description).prompt.split('. Draw this place')[0]))];
     expect(openings).toEqual([
       'background scene of ONE place: A town square of half-timbered houses in the July heat, a wide cobbled square with a stone fountain in the middle and market stalls with striped awnings along one side',
-      "background scene of ONE place: The empty chapel of a saint's shrine, a small stone chapel with a vaulted ceiling and a carved wooden altar on a wide stone step, racks of votive candles and a narrow arched window",
+      'background scene of ONE place: A market corner of a later year, a trestle table under a striped awning at the edge of a cobbled square, half-timbered houses behind',
+      "background scene of ONE place: The chapel of a saint's shrine, a small stone chapel with a vaulted ceiling and a carved wooden altar on a wide stone step, racks of votive candles and a narrow arched window",
       "background scene of ONE place: A physician's study, a small wood-panelled room with a heavy oak desk of glass flasks and a brass balance, shelves of leather-bound books and a tall-backed chair",
       'background scene of ONE place: A wooden stage in the town square, a low platform of rough planks on barrels with bunting strung between two poles and the half-timbered houses of the square behind',
     ]);
