@@ -377,6 +377,38 @@ export {
   type PitchedEpisode,
   type ThemeDecision,
 } from './episodes/service.ts';
+// TOPICS-1: the channel's topic ideas for the New video sheet (made from its guide, stored, refilled in the background).
+export {
+  MAKING_STALE_MS,
+  MOCK_TOPIC_IDEAS,
+  REFILL_BELOW,
+  REFILL_PAUSE_MS,
+  TOPIC_IDEAS_ASKED,
+  TOPIC_IDEAS_BUSY,
+  TOPIC_IDEAS_FAILED,
+  TOPIC_IDEAS_MOCK_FIXTURES,
+  TOPIC_IDEAS_PROMPT_VERSION,
+  TOPIC_IDEAS_SYSTEM,
+  TOPIC_IDEAS_TASK,
+  TOPIC_MAX_CHARS,
+  TopicIdeasFailedError,
+  TopicIdeasOutput,
+  TopicIdeasService,
+  USED_LOOKBACK,
+  isMaking,
+  isUsedTopic,
+  lastFailed,
+  makeTopicIdeas,
+  refillDue,
+  topicIdeasPrompt,
+  topicKey,
+  unusedTopics,
+  usedTopics,
+  type MadeTopicIdeas,
+  type TopicChannel,
+  type TopicIdeasDeps,
+  type TopicIdeasPromptInput,
+} from './episodes/topic-ideas.ts';
 // A5b1: the EpisodeDirector (ANTHOLOGY_EPISODES §1.8): its loop, lease and sweep, the context its handlers act through,
 // the ledger's derivations, the replacement rule and the handlers' dispatch table.
 export { DIRECTOR_AGAIN_MS, DIRECTOR_SWEEP_MS, EpisodeDirector, isClosed, type AdvanceResult, type DirectorOutcome, type EpisodeDirectorDeps } from './episodes/director.ts';

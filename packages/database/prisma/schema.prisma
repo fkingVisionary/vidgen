@@ -2590,8 +2590,37 @@ model Channel {
   assets                 MediaAsset[]
   episodes               Episode[]
   commissioningDecisions CommissioningDecision[]
+  topicIdeas             ChannelTopicIdeas?
 
   @@map("channels")
+}
+
+/// The channel's topic ideas for the New video sheet (TOPICS-1): one set per channel, made by the AI provider from the
+/// channel's guide (its subjects, personality and never rules) and replaced by the next set. A few words each, never
+/// stories (the research finds those once a topic is picked). The provider calls are in provider_calls (no project).
+/// `making_since` is the claim that keeps two sets from being made at once.
+model ChannelTopicIdeas {
+  channelId   String    @id @map("channel_id") @db.Uuid
+  /// string[]: the set's topics in the order made (empty until the first set is made).
+  topics      Json      @default("[]")
+  /// When the current set was made (null: none yet).
+  generatedAt DateTime? @map("generated_at") @db.Timestamptz(3)
+  /// The model that answered (as the ledger records it).
+  model       String?
+  mock        Boolean   @default(false)
+  /// What the set cost from the price table (its calls, a retry included); null: unpriced, or none yet.
+  costUsd     Decimal?  @map("cost_usd") @db.Decimal(14, 6)
+  /// Who asked for the current set or the one being made (the owner's actor; readiness for a refill).
+  requestedBy String?   @map("requested_by")
+  /// Set while a set is being made (the claim); null: none is.
+  makingSince DateTime? @map("making_since") @db.Timestamptz(3)
+  /// The last attempt that failed, and why (cleared by the next set made).
+  failedAt    DateTime? @map("failed_at") @db.Timestamptz(3)
+  failure     String?
+
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@map("channel_topic_ideas")
 }
 
 /// Append-only: every change of a channel's status (pause, resume, archive, bring back), with who, when and why.

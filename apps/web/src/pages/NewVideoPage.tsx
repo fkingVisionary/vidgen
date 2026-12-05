@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, api, episodesApi, episodesOff, lifecycleApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
 import { SheetBar, Stepper, bigButton } from '../components/episode/sheet.tsx';
+import { TopicIdeas } from '../components/episode/TopicIdeas.tsx';
 import {
   SHEET_WORDS,
   SUGGEST_MAX,
@@ -62,6 +63,8 @@ export function NewVideoPage() {
     queryFn: () => episodesApi.readiness(live!.slug),
     enabled: live !== null && episodesOn === true,
     retry: (n, err) => !episodesOff(err) && n < 1,
+    // While the channel's topic ideas are being made, read again until they are in.
+    refetchInterval: (q) => (q.state.data?.topicIdeas?.making ? 1_500 : false),
   });
   const connection = useQuery({ queryKey: ['connection', live?.slug], queryFn: () => api.connection(live!.slug), enabled: live !== null });
   const previous = useQuery({ queryKey: ['episode', from], queryFn: () => episodesApi.episode(from!), enabled: from !== null && kind === 'EPISODE' && episodesOn === true });
@@ -293,6 +296,7 @@ function EpisodeStepOne({ r, connection, initial, setAside }: { r: EpisodeReadin
         note={setAside ? SHEET_WORDS.topicSetAside(setAside) : SHEET_WORDS.topicNote}
       >
         <input id="sheet-topic" className={box} value={d.topic} maxLength={120} placeholder={SHEET_WORDS.topicPlaceholder} onChange={(e) => set({ topic: e.target.value })} data-field="topic" />
+        <TopicIdeas slug={r.channel.slug} ideas={r.topicIdeas} topic={d.topic} onPick={(topic) => set({ topic })} />
       </Field>
 
       <Field label={SHEET_WORDS.stories} problem={problemOf('stories')}>

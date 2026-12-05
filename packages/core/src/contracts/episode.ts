@@ -1077,6 +1077,35 @@ export interface EpisodeReadinessView {
    * Starting stays allowed either way.
    */
   autonomy: { level: 'L0' | 'L1'; autopilot: boolean; runsOnItsOwn: boolean; message: string | null };
+  /** The channel's topic ideas for "What's it about?" (TOPICS-1): its unused ones, and whether a set is being made. */
+  topicIdeas: EpisodeTopicIdeasView;
+}
+
+/**
+ * A channel's topic ideas as the New video sheet reads them (TOPICS-1): topics only (a few words each, never stories),
+ * made by the AI provider from the channel's guide and stored, so the list opens at once and costs nothing per visit.
+ * Reading readiness starts a set in the background when the channel has none or fewer than five unused ones.
+ */
+export interface EpisodeTopicIdeasView {
+  /** The stored set's topics no episode of the channel was pitched with yet, in the order made. */
+  topics: string[];
+  /** When the stored set was made (null: none yet). */
+  generatedAt: string | null;
+  /** A set is being made now (the sheet says "Getting topic ideas…" while it has none). */
+  making: boolean;
+  /** The last attempt failed and no set was made since. */
+  failed: boolean;
+  /** The stored set came from the MOCK AI provider. */
+  mock: boolean;
+  /** What the stored set cost by the price table (its calls, a retry included): what "Fresh ideas" may spend. Null: unpriced, or none yet. */
+  costUsd: number | null;
+}
+
+/** POST /api/channels/:ref/topic-ideas: the fresh set (its unused topics), whether it is MOCK, and what it cost (null: unpriced). */
+export interface TopicIdeasFreshView {
+  topics: string[];
+  mock: boolean;
+  costUsd: number | null;
 }
 
 /** One story the owner named, as it stands, in plain words. */
