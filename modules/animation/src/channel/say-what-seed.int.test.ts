@@ -770,8 +770,9 @@ async function beforeTheSfx(channelId: string) {
   return guides;
 }
 const SFX_VERSION_NOTE = `${SAY_WHAT_SFX_NOTE}: subtle ambience and spot effects under every story (the owner's decision of 2026-12-05, SW-030, with the lead's defaults); the earlier versions keep the stories without them for whatever is pinned to them`;
+// The step gives the channel the newest numbers (SOUND-3's since this change), so its line says them.
 const gaveSfx = (version: number) =>
-  `Gave the channel its sound effects as guide v${version} (SW-030, with the lead's defaults: ambience 25 dB under the voice under speech and 16 dB between, spot effects 15 dB under it and at most 6 a minute); its earlier versions are unchanged, so a project pinned to one renders without them`;
+  `Gave the channel its sound effects as guide v${version} (SW-030, with the lead's defaults: ambience 26 dB under the voice under speech and 18 dB between, spot effects 16 dB under it and at most 6 a minute); its earlier versions are unchanged, so a project pinned to one renders without them`;
 
 describe('seedSayWhat and the sound effects (SW-030)', () => {
   it("gives production's channel its sound effects once, as a guide version on top of its narrator's; the earlier versions and what is pinned to them are untouched", async () => {
