@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ChannelProfile } from '@docengine/core';
 import type { StageContext } from '@docengine/pipeline';
 import { ProviderError, type ObjectGenerationRequest } from '@docengine/providers';
@@ -5,14 +6,18 @@ import type { ContactSheet, FrameSample } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MAX_REVIEW_COST_USD,
+  EPISODE_QA_NARRATOR_PROMPT_VERSION,
+  EPISODE_QA_PROMPT_VERSION,
   EPISODE_QA_TASK,
   MAX_REVIEW_FRAMES,
   MAX_REVIEW_SHEETS,
+  NARRATOR_BRAND_RULE,
   REVIEW_MAX_TOKENS,
   SHEETS_PER_CALL,
   VisionReviewOutput,
   brandRulesOf,
   capReviewFrames,
+  episodeQaPromptVersion,
   placeFinding,
   reviewCallTokens,
   reviewFrames,
@@ -80,8 +85,9 @@ function budgetOf(o: { perCall?: number | null; ceilingUsd?: number; spent?: num
   return { budget, asked, made };
 }
 
-const review = (ctx: StageContext, retry = false, b = budgetOf(), over: { sheets?: ContactSheet[]; frames?: ReviewFrame[] } = {}) =>
+const review = (ctx: StageContext, retry = false, b = budgetOf(), over: { sheets?: ContactSheet[]; frames?: ReviewFrame[]; narrator?: boolean } = {}) =>
   reviewFrames(ctx, {
+    ...(over.narrator !== undefined ? { narrator: over.narrator } : {}),
     qaModel: 'test-qa-model',
     sheets: over.sheets ?? sheets,
     frames: over.frames ?? frames,
@@ -334,5 +340,54 @@ describe('the frame-sample vision review', () => {
         { S1: 'The Clock That Ran Backwards' },
       ),
     ).toEqual(['COLD_OPEN (cold open) 00:00–00:07', 'S1 (story: "The Clock That Ran Backwards") 00:07–05:07']);
+  });
+});
+
+describe('the vision review with the narrator on screen (SW-024)', () => {
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  const rex = { name: 'Rex', aliases: ['the TV'], look: 'a retro TV with a face' };
+  const narrated = (presenter: typeof rex | null) => {
+    const p = profile(presenter) as unknown as { identity: unknown; visual: Record<string, unknown> };
+    return { ...p, visual: { ...p.visual, narrator: { targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 } } } as unknown as Pick<ChannelProfile, 'identity' | 'visual'>;
+  };
+
+  it('asks a channel without him the prompt it asked before, byte for byte, at version 1', () => {
+    const rules = brandRulesOf(profile(rex));
+    // Recorded from the code before the narrator (episode-media at be9e8d1): the rules and the whole system prompt.
+    expect(sha(JSON.stringify(rules))).toBe('6549903f0249a2226c14e6882610cbbddb5c840c30b4163b57fe26d64737d47a');
+    expect(sha(reviewSystemPrompt(rules))).toBe('4897858a6901b13fbd49e0f49506e7f9457b04e6a98c66b00e77ee89812d2fcf');
+    expect(reviewSystemPrompt(rules, { narrator: false })).toBe(reviewSystemPrompt(rules));
+    expect(rules).not.toContain(NARRATOR_BRAND_RULE);
+    expect(episodeQaPromptVersion(false)).toBe(EPISODE_QA_PROMPT_VERSION);
+    expect(EPISODE_QA_PROMPT_VERSION).toBe(1);
+  });
+
+  it('tells the reviewer he narrates from the corner, and words off-model-mascot for him, at version 2', () => {
+    const rules = brandRulesOf(narrated(rex));
+    expect(rules).toEqual([...brandRulesOf(profile(rex)).slice(0, 3), NARRATOR_BRAND_RULE, ...brandRulesOf(profile(rex)).slice(3)]);
+    expect(NARRATOR_BRAND_RULE).toBe("In story segments and over the cold open's clips the presenter stands small in the bottom-left corner as the narrator; that is intended.");
+    const system = reviewSystemPrompt(rules, { narrator: true });
+    expect(system).toContain(`- ${NARRATOR_BRAND_RULE}`);
+    expect(system).toContain("- off-model-mascot: the presenter is drawn wrongly (shape, colours, face, proportions), mirrored, or covers a story character's face or the words on the picture;");
+    expect(system).not.toContain('or appears where it must not');
+    // Only the off-model line and the rule differ from the prompt without him.
+    const before = reviewSystemPrompt(brandRulesOf(profile(rex))).split('\n');
+    const after = system.split('\n');
+    expect(after.filter((l) => !before.includes(l))).toEqual([after.find((l) => l.startsWith('- off-model-mascot'))!, `- ${NARRATOR_BRAND_RULE}`]);
+    expect(episodeQaPromptVersion(true)).toBe(EPISODE_QA_NARRATOR_PROMPT_VERSION);
+    expect(EPISODE_QA_NARRATOR_PROMPT_VERSION).toBe(2);
+    // A channel without a presenter has no presenter rules at all (the profile allows the narrator only with one).
+    expect(brandRulesOf(narrated(null)).some((r) => r.includes('presenter'))).toBe(false);
+  });
+
+  it('sends the narrator prompt and books it at its version; without him, version 1 as before', async () => {
+    const withHim = contextOf(() => ({ findings: [] }));
+    await review(withHim.ctx, false, budgetOf(), { narrator: true });
+    expect(withHim.requests.every((r) => r.system === reviewSystemPrompt(['Illustrated only.'], { narrator: true }))).toBe(true);
+    expect(withHim.ledger.map((x) => (x as { request: { promptVersion: number } }).request.promptVersion)).toEqual([2, 2]);
+    const without = contextOf(() => ({ findings: [] }));
+    await review(without.ctx, false, budgetOf(), { narrator: false });
+    expect(without.requests.every((r) => r.system === reviewSystemPrompt(['Illustrated only.']))).toBe(true);
+    expect(without.ledger.map((x) => (x as { request: { promptVersion: number } }).request.promptVersion)).toEqual([1, 1]);
   });
 });

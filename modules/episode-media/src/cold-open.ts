@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, TRANSITION_MS } from '@docengine/core';
+import { RENDER_LIMITS, TRANSITION_MS, type NarratorBox, type NarratorSpan } from '@docengine/core';
 import { PAYOFF_SHARE } from '@docengine/script';
 import { frameAt, frameMs, secs } from './tools.ts';
 
@@ -24,6 +24,12 @@ import { frameAt, frameMs, secs } from './tools.ts';
  *
  * The member render has no burned-in captions and its sound is never used,
  * so a clip shows neither the story's caption words nor its narration.
+ *
+ * A story rendered with the narrator on screen (SW-024) carries him in its
+ * corner, his mouth moving with the story's narration. A range that meets
+ * one of his windows is never cut from the render's file: it is rendered
+ * again from the render's stored spec without him (clipSourceOf), so the
+ * cold open never shows two narrators, nor one mouthing words nobody hears.
  */
 
 /** A story's last share of narration whose shots a cold open never shows: its payoff (the frame writer's rule). */
@@ -216,10 +222,46 @@ export function selectColdOpenClips(scenes: readonly ColdOpenScene[], stories: r
   return { clips, fallbacks };
 }
 
-/** A clip's identity: a re-run that wants the same range of the same render reuses the stored clip. */
-export const clipKeyOf = (c: Pick<ColdOpenClipChoice, 'renderId' | 'inMs' | 'outMs'>) => `${c.renderId}:${c.inMs}-${c.outMs}`;
+/** How a clip is made from its story's render: cut from the render's file by ffmpeg, or rendered again from its spec without the narrator. */
+export type ClipSource = { kind: 'cut' } | { kind: 'clean'; frameRange: [number, number] };
+
+/**
+ * How a clip is made: 'clean' when its range meets one of the narrator's windows in its story's render (the render's
+ * frames a..b on its own clock, both included, are rendered again from its spec without him); 'cut' otherwise, as
+ * before (a render without the narrator, or a range where he is away).
+ */
+export function clipSourceOf(c: Pick<ColdOpenClipChoice, 'inMs' | 'outMs'>, narrator: { windows: readonly NarratorSpan[] } | null, fps: number = RENDER_LIMITS.fps): ClipSource {
+  if (!narrator?.windows.some((w) => w.fromMs < c.outMs && w.toMs > c.inMs)) return { kind: 'cut' };
+  const a = frameAt(c.inMs, fps);
+  const b = Math.max(a, frameAt(c.outMs, fps) - 1);
+  return { kind: 'clean', frameRange: [a, b] };
+}
+
+/** A clip's identity: a re-run that wants the same range of the same render reuses the stored clip. A clip rendered again without the narrator is its own. */
+export const clipKeyOf = (c: Pick<ColdOpenClipChoice, 'renderId' | 'inMs' | 'outMs'>, source: ClipSource = { kind: 'cut' }) => `${c.renderId}:${c.inMs}-${c.outMs}${source.kind === 'clean' ? ':clean' : ''}`;
 /** Its file name in the render's public directory (FRAME_PUBLIC.clip). */
-export const clipNameOf = (c: Pick<ColdOpenClipChoice, 'renderId' | 'inMs' | 'outMs'>) => `${c.renderId}-${c.inMs}-${c.outMs}`;
+export const clipNameOf = (c: Pick<ColdOpenClipChoice, 'renderId' | 'inMs' | 'outMs'>, source: ClipSource = { kind: 'cut' }) => `${c.renderId}-${c.inMs}-${c.outMs}${source.kind === 'clean' ? '-clean' : ''}`;
+
+/**
+ * ffmpeg arguments printing each frame's mean luma inside a box of the frame (fractions of its width and height) to
+ * stdout, as the signalstats filter reads it (YAVG: the Y plane on its own range). parseCornerLuma reads the output.
+ */
+export const cornerLumaArgs = (input: string, box: NarratorBox) => {
+  const n = (x: number) => Math.min(1, Math.max(0, x)).toFixed(4);
+  const crop = `crop=w=iw*${n(box.x1 - box.x0)}:h=ih*${n(box.y1 - box.y0)}:x=iw*${n(box.x0)}:y=ih*${n(box.y0)}`;
+  return ['-hide_banner', '-v', 'error', '-i', input, '-an', '-vf', `${crop},signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-`, '-f', 'null', '-'];
+};
+
+/**
+ * The mean luma (Rec. 709, 0..255) over every frame cornerLumaArgs printed, its video range (16–235, as the renderer
+ * and the clip cut encode) stretched to the full range the narrator's halo rule reads; null when no frame was read.
+ */
+export function parseCornerLuma(stdout: string): number | null {
+  const values = [...stdout.matchAll(/lavfi\.signalstats\.YAVG=([0-9.]+)/g)].map((m) => Number(m[1]));
+  if (!values.length) return null;
+  const y = values.reduce((a, b) => a + b, 0) / values.length;
+  return Math.min(255, Math.max(0, ((y - 16) * 255) / 219));
+}
 
 /**
  * The clip cut from a member render, frame-accurate: video only, re-encoded
