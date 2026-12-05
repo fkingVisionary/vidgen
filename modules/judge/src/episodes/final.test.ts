@@ -4,6 +4,7 @@ import { snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import type { ResumeSnap } from './director-ctx.ts';
 import { fixesFromJudge, fixesFromOwner, fixesFromQa, grantsOf, kindOfInstruction, planRoutes, sendBacksUsed, targetsOf, type RoutableSegment } from './fix-routes.ts';
 import { ASSEMBLER_VERSION, FIX_STALL_LOOKS, FIX_STALL_MS, decideAssembling, fixDecision, manifestHashOf, manifestOf, producingFixDecision, type CutState, type FinishState, type SegmentState } from './steps/assembling.ts';
+import { PILOT_PRIVACY_NOTE, gate2Approval } from './service.ts';
 import { decideQa, type QaExtra } from './steps/qa.ts';
 
 const ORDER: RoutableSegment[] = [
@@ -342,5 +343,16 @@ describe('PRODUCING on a sent-back cut', () => {
     // A route still to ask for comes first (a failed render asked again).
     const failed = { ...state({ live: false, lastAt: at(60) }), fix: { ...fix, requested: [false], failed: [{ count: 1, lastError: 'stopped' }] } };
     expect(producingFixDecision(snap('PRODUCING'), failed)).toMatchObject({ kind: 'act', action: { type: 'request-fix', route: 0 } });
+  });
+});
+
+describe('SW-028: the pilot goes out private; from episode 2 the owner\'s choice passes through', () => {
+  it('the pilot is sent private with no publish time, whatever the owner sent, and says why; a later episode is sent as it came', () => {
+    const at = '2026-12-10T17:00:00.000Z';
+    const sent = { decision: 'APPROVE' as const, cutId: '00000000-0000-7000-8000-00000000000c', title: 'The town that lived 41 days backwards', privacy: 'public' as const, publishAt: at };
+    expect(gate2Approval(sent, true)).toEqual({ input: { decision: 'APPROVE', cutId: sent.cutId, title: sent.title, privacy: 'private' }, privacyNote: PILOT_PRIVACY_NOTE });
+    expect(gate2Approval({ decision: 'APPROVE', cutId: sent.cutId }, true)).toEqual({ input: { decision: 'APPROVE', cutId: sent.cutId, privacy: 'private' }, privacyNote: 'the pilot, SW-028' });
+    expect(gate2Approval(sent, false)).toEqual({ input: sent, privacyNote: null });
+    expect(gate2Approval({ decision: 'APPROVE', cutId: sent.cutId }, false)).toEqual({ input: { decision: 'APPROVE', cutId: sent.cutId }, privacyNote: null });
   });
 });

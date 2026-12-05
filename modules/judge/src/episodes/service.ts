@@ -20,6 +20,7 @@ import {
   statusIndex,
   type ChannelFormat,
   type CommissioningStage,
+  type EpisodeApproveInput,
   type EpisodeCandidateStatus,
   type EpisodeHoldKind,
   type EpisodeResumeAction,
@@ -90,6 +91,29 @@ export interface EpisodeServiceDeps {
 }
 
 /** What came of the owner's Gate 2 decision (decideFinal). */
+/** Why the pilot goes out private, in the approval's words. */
+export const PILOT_PRIVACY_NOTE = 'the pilot, SW-028';
+
+/**
+ * SW-028, the owner's decision: "the pilot goes out private; from episode 2, Approve means public". The pilot (no
+ * other episode of its channel published yet) is sent to the Publisher private and with no publish time, whatever the
+ * owner sent (it uploads private at once), and the approval's words say why. From the channel's second episode the
+ * owner's input passes through unchanged.
+ */
+export function gate2Approval(input: EpisodeApproveInput, pilot: boolean): { input: EpisodeApproveInput; privacyNote: string | null } {
+  if (!pilot) return { input, privacyNote: null };
+  const { publishAt: _publishAt, ...rest } = input;
+  return { input: { ...rest, privacy: 'private' }, privacyNote: PILOT_PRIVACY_NOTE };
+}
+
+/** The pilot: no publication of another episode of the channel is PUBLISHED. */
+export async function isPilot(db: Database, channelId: string, episodeId: string): Promise<boolean> {
+  const [row] = await db.$queryRaw<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM publications p JOIN episode_cuts c ON c.id = p.episode_cut_id
+     WHERE p.channel_id = ${channelId}::uuid AND p.status = 'PUBLISHED' AND c.episode_id <> ${episodeId}::uuid`;
+  return (row?.n ?? 0) === 0;
+}
+
 export type FinalDecision =
   | { decision: 'APPROVE'; episodeId: string; cutId: string; publication: Awaited<ReturnType<Publisher['approveEpisode']>> }
   | { decision: 'REJECT'; episodeId: string; cutId: string; cutVersion: number; target: string[]; status: EpisodeStatus; withdrawn: number };
@@ -690,7 +714,8 @@ export class EpisodeService {
 
   /**
    * Gate 2 (docs/design/ANTHOLOGY_EPISODES.md §9.5): the owner's decision on the episode's newest cut. APPROVE is the
-   * Publisher's (approveEpisode: the cut and the episode to APPROVED, its publication). REJECT (a reason, a target, a
+   * Publisher's (approveEpisode: the cut and the episode to APPROVED, its publication), with SW-028 applied first
+   * (gate2Approval: the channel's pilot goes out private, at once, whatever was sent). REJECT (a reason, a target, a
    * kind for a segment) in one transaction, the cut's row locked first, then the frame project and the episode (the
    * Publisher's order): the cut's publication that has not started is withdrawn (one uploading or published is a 409,
    * and nothing is changed); the Approval REJECTED with the reason and the cut; the cut REJECTED by the owner, with its
@@ -704,7 +729,10 @@ export class EpisodeService {
     const { db } = this.deps;
     if (input.decision === 'APPROVE') {
       if (!this.deps.publisher) throw new ConflictError('Approving an episode needs the Publisher, and none is configured here');
-      const publication = await this.deps.publisher.approveEpisode(episodeId, input, actor);
+      const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { channelId: true } });
+      if (!episode) throw new NotFoundError('Episode', episodeId);
+      const sent = gate2Approval(input, await isPilot(db, episode.channelId, episodeId));
+      const publication = await this.deps.publisher.approveEpisode(episodeId, sent.input, actor, sent.privacyNote ? { privacyNote: sent.privacyNote } : {});
       this.nudge(episodeId);
       return { decision: 'APPROVE', episodeId, cutId: input.cutId, publication };
     }

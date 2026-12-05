@@ -16,6 +16,7 @@ import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatCh
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, loadEpisodeEvidence } from './packaging.ts';
 import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
+import { EpisodeService, isPilot } from './episodes/service.ts';
 import { YouTubeClient, seal } from './youtube.ts';
 
 /**
@@ -1798,6 +1799,65 @@ describe('an interrupted or unanswered upload never blocks the owner, and is nev
     } finally {
       for (const dir of [leftover, running, unrelated]) rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("SW-028 at Gate 2: the pilot goes out private; from the channel's second episode the owner's choice passes through (EpisodeService.decideFinal)", () => {
+  it("the pilot is sent private and at once, whatever the owner sent; the next episode is sent as the owner chose; one that omits the privacy gets the channel's default", async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const service = new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 15, publisher: s.publisher });
+    const decide = async (e: { episode: { id: string }; cut: { id: string } }, chosen: Partial<EpisodeApproveInput>) => {
+      const d = await service.decideFinal(e.episode.id, approval(e.cut.id, chosen), 'owner');
+      if (d.decision !== 'APPROVE') throw new Error('not an approval');
+      await s.publisher.settled();
+      const [notes] = (await db.approval.findMany({ where: { episodeCutId: e.cut.id, gate: 'FINAL_VIDEO' } })).map((a) => a.notes);
+      return { publication: await db.publication.findUniqueOrThrow({ where: { id: d.publication.id } }), notes: notes!, session: platform.sessions().at(-1)! };
+    };
+    const later = new Date(Date.now() + 3 * 24 * 3_600_000);
+
+    // The pilot: public at a time of the owner's is sent private, at once.
+    const pilot = await gate2Episode(s);
+    const one = await decide(pilot, { privacy: 'public', publishAt: later.toISOString() });
+    expect(one.publication).toMatchObject({ status: 'PUBLISHED', privacy: 'private', publishAt: null });
+    expect(one.session.status).toMatchObject({ privacyStatus: 'private' });
+    expect(one.session.status).not.toHaveProperty('publishAt');
+    expect(one.notes).toMatch(/, private \(the pilot, SW-028\), no publish time given: it uploads now and is private as soon as the upload ends$/);
+
+    // The second episode of the channel (the pilot is published): what the owner chose passes through.
+    resetPlatform();
+    const second = await gate2Episode(s, { channel: pilot.channel, connected: false });
+    const two = await decide(second, { privacy: 'public', publishAt: later.toISOString() });
+    expect(two.publication).toMatchObject({ privacy: 'public', publishAt: later });
+    expect(two.session.status).toMatchObject({ privacyStatus: 'private', publishAt: later.toISOString() });
+    expect(two.notes).toMatch(new RegExp(`, public, public at ${later.toISOString().replace(/[.]/g, '[.]')}$`));
+    expect(two.notes).not.toContain('SW-028');
+
+    // A third that omits the privacy and the time: the channel's default privacy (Say What?'s is private), uploaded now.
+    resetPlatform();
+    const third = await gate2Episode(s, { channel: pilot.channel, connected: false });
+    const three = await decide(third, {});
+    expect(three.publication).toMatchObject({ privacy: 'private', publishAt: null });
+    expect(three.session.status).toMatchObject({ privacyStatus: 'private' });
+    expect(three.notes).toMatch(/, private, no publish time given: it uploads now and is private as soon as the upload ends$/);
+  });
+
+  it("the pilot is the channel's until one of its episodes is published: a pilot whose upload failed leaves the next one the pilot", async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const service = new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 15, publisher: s.publisher });
+    const first = await gate2Episode(s);
+    const d1 = await service.decideFinal(first.episode.id, approval(first.cut.id, { privacy: 'public' }), 'owner');
+    await s.publisher.settled();
+    if (d1.decision !== 'APPROVE') throw new Error('not an approval');
+    await db.publication.update({ where: { id: d1.publication.id }, data: { status: 'FAILED', error: 'refused by the platform (test)' } });
+    resetPlatform();
+    const next = await gate2Episode(s, { channel: first.channel, connected: false });
+    const d2 = await service.decideFinal(next.episode.id, approval(next.cut.id, { privacy: 'public' }), 'owner');
+    if (d2.decision !== 'APPROVE') throw new Error('not an approval');
+    expect(d2.publication).toMatchObject({ privacy: 'private', publishAt: null });
+    // The episode's own earlier publication does not make it the second: approved again, it is still the pilot.
+    expect(await isPilot(db, first.channel.channelId, first.episode.id)).toBe(true);
   });
 });
 
