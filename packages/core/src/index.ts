@@ -38,3 +38,4 @@ export * from './production-progress.ts';
 export * from './journey.ts';
 export * from './attention.ts';
 export * from './episode-hold.ts';
+export * from './episode-final.ts';

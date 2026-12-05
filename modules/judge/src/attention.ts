@@ -268,7 +268,8 @@ export function connectionCard(c: AttentionConnection): AttentionCard {
  * which offers no choice, is decided there too, and says why in its detail), one for a hold the owner answers (the
  * Director's, with its choices, in the owner's words: ownerHold). Its button opens the episode's page, where both are
  * answered. Null: nothing of it waits on the owner: a story the owner named being looked for again, or more stories
- * the owner asked for being found, is work in progress, and a paused channel's episode cannot be started.
+ * the owner asked for being found, is work in progress, and a paused channel's episode cannot be started. A finished
+ * episode at Gate 2 with no hold to answer has its own card (V5: gate2Card).
  */
 export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   const href = `/episodes/${e.id}`;
@@ -277,6 +278,8 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   const looking = e.named.some((s) => s.status === 'LOOKING' && !choices.some((c) => c.named === s.named));
   const pickable = e.status === 'PITCHED' && choices.length === 0 && !looking && !e.findingMore && e.channelStatus === 'ACTIVE';
   const answer = held && choices.length > 0;
+  // Gate 2 (V5): a finished episode waits for the owner to watch it, and approve it or say what is wrong.
+  if (!answer && e.status === 'AWAITING_APPROVAL') return gate2Card(e, href);
   if (!pickable && !answer) return null;
   const kind = answer ? 'EPISODE_HOLD' : 'GATE_1_EPISODE';
   const hold = held
@@ -303,6 +306,27 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
     since: answer ? (e.heldAt ?? e.statusAt) : e.statusAt,
     code: null,
     actions: [answer ? link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, href) : link('CHOOSE_STORIES', ATTENTION_WORDS.actions.PICK_STORIES, href)],
+    mock: e.mock,
+  };
+}
+
+/** A finished episode at Gate 2 (V5): "Your episode is ready to watch", opening its page (Watch and approve). */
+function gate2Card(e: AttentionEpisode, href: string): AttentionCard {
+  const kind = 'GATE_2_EPISODE';
+  return {
+    id: `${kind}:${e.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    subject: { type: 'PRODUCTION', id: e.id, title: e.title, href },
+    production: { kind: 'EPISODE', id: e.id, slug: `episode-${e.id}`, title: e.title, href },
+    episode: { id: e.id, title: e.title, href },
+    channel: e.channel,
+    label: ATTENTION_WORDS.kinds[kind],
+    sentence: ATTENTION_WORDS.sentences.GATE_2_EPISODE,
+    detail: null,
+    since: e.statusAt,
+    code: null,
+    actions: [link('WATCH_VIDEO', ATTENTION_WORDS.actions.WATCH_EPISODE, href)],
     mock: e.mock,
   };
 }
@@ -395,7 +419,7 @@ const Escalation = z.looseObject({ kind: z.enum(EPISODE_HOLD_KINDS), code: z.str
 const NamedLines = z.array(z.looseObject({ named: z.number(), line: z.string(), status: z.string() }));
 
 /**
- * The open episodes that may wait on the owner, in one statement: pitched (Gate 1), or held. With each, its hold's
+ * The open episodes that may wait on the owner, in one statement: pitched (Gate 1), finished (Gate 2, V5), or held. With each, its hold's
  * escalation (the EPISODE_ESCALATED event at its held_at), its stories' titles, the stories the owner named as they
  * stand, when its status last changed, and whether the owner's ask for more stories is being answered (an
  * EPISODE_MORE_ASKED with no EPISODE_PITCH job for it that has ended: askOpen, as ownerTopUps reads it, in SQL since
@@ -448,7 +472,7 @@ async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionE
       LEFT JOIN LATERAL (
         SELECT max(x.created_at) AS at FROM project_events x WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_STATUS_CHANGED') st ON true
      WHERE e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED')
-       AND (e.status::text = 'PITCHED' OR e.hold_reason IS NOT NULL)
+       AND (e.status::text IN ('PITCHED', 'AWAITING_APPROVAL') OR e.hold_reason IS NOT NULL)
        AND c.status::text <> 'ARCHIVED' AND NOT c.internal
      ORDER BY e.created_at`;
   return rows.map((r) => {

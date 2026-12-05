@@ -42,9 +42,10 @@ import {
 } from '@docengine/core';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
-import { EPISODE_NAMED_STORIES, NamedStoriesData, STEP_ESTIMATES_USD, capsFor, effectiveLevel, ownerTopUps, type NamedStory } from '@docengine/judge';
+import { EPISODE_DIRECTOR_WAITING, EPISODE_NAMED_STORIES, NamedStoriesData, STEP_ESTIMATES_USD, capsFor, effectiveLevel, ownerTopUps, type NamedStory } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
+import { waitingData, waitingViewOf, type StoryTitles, type WaitingData } from './episode-words.ts';
 import { mediaUrl } from './media.ts';
 
 /**
@@ -194,6 +195,8 @@ interface Loaded {
   /** By frame project: when the owner last answered a hold. */
   resumedAt: Map<string, Date>;
   escalation: Map<string, { at: Date; data: EpisodeEscalatedData }>;
+  /** By frame project: the Director's newest wait sentence for the episode (EPISODE_DIRECTOR_WAITING, V5). */
+  waiting: Map<string, WaitingData>;
   /** By episode: whether a job of it (its frame or a story) is running, or queued with none running for it. */
   jobs: Map<string, { running: boolean; queued: boolean }>;
   /** By episode (PITCHED): the owner's asks for more stories (ownerTopUps). */
@@ -213,13 +216,31 @@ const group = <T, K>(rows: readonly T[], key: (r: T) => K): Map<K, T[]> => {
   return m;
 };
 
+/** What the episodes have spent, by episode (one statement): every provider call of their projects. */
+async function spendRows(db: Database, idList: Prisma.Sql): Promise<Loaded['spend']> {
+  const rows = await db.$queryRaw<{ episode_id: string; total: string | null; estimated: boolean | null; unpriced: number }[]>`
+    SELECT p.episode_id, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd, 0))::text AS total,
+           bool_or(pc.cost_basis = 'ESTIMATED') AS estimated, (count(*) FILTER (WHERE pc.cost_basis = 'UNPRICED'))::int AS unpriced
+      FROM provider_calls pc JOIN projects p ON p.id = pc.project_id
+     WHERE p.episode_id IN (${idList})
+     GROUP BY p.episode_id`;
+  return new Map(rows.map((s) => [s.episode_id, { spent: Math.round(num(s.total) * 100) / 100, estimated: s.estimated === true, unpriced: s.unpriced }]));
+}
+
+/** The episodes' spend against their caps (V5's Watch and approve and Out tab), in one statement. */
+export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<EpisodeRow, 'id' | 'episodeCapUsd'>[]): Promise<Map<string, EpisodeCost>> {
+  if (episodes.length === 0) return new Map();
+  const spend = await spendRows(db, Prisma.join(episodes.map((e) => Prisma.sql`${e.id}::uuid`)));
+  return new Map(episodes.map((e) => [e.id, costOf(e, spend)]));
+}
+
 /**
  * The rows of these episodes (already read with EPISODE_INCLUDE): eight more statements, whatever their number, and
  * for each pitched one its owner's asks for more stories (ownerTopUps: one open pitch a channel at most).
  */
 async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
   const now = new Date();
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
@@ -237,12 +258,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
         FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.status IN ('QUEUED', 'RUNNING')
        GROUP BY p.episode_id, p.id`,
-    db.$queryRaw<{ episode_id: string; total: string | null; estimated: boolean | null; unpriced: number }[]>`
-      SELECT p.episode_id, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd, 0))::text AS total,
-             bool_or(pc.cost_basis = 'ESTIMATED') AS estimated, (count(*) FILTER (WHERE pc.cost_basis = 'UNPRICED'))::int AS unpriced
-        FROM provider_calls pc JOIN projects p ON p.id = pc.project_id
-       WHERE p.episode_id IN (${idList})
-       GROUP BY p.episode_id`,
+    spendRows(db, idList),
     db.$queryRaw<{ episode_id: string; id: string }[]>`
       SELECT DISTINCT ON (p.episode_id) p.episode_id, a.id
         FROM media_assets a JOIN projects p ON p.id = a.project_id
@@ -257,7 +273,12 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
       (SELECT DISTINCT ON (e.project_id) e.project_id, e.type, e.data, e.created_at
          FROM project_events e JOIN episodes ep ON ep.frame_project_id = e.project_id
         WHERE ep.id IN (${idList}) AND e.type = ${EPISODE_ESCALATED} AND e.created_at = ep.held_at
-        ORDER BY e.project_id, e.id DESC)`,
+        ORDER BY e.project_id, e.id DESC)
+      UNION ALL
+      (SELECT DISTINCT ON (e.project_id) e.project_id, e.type, e.data, e.created_at
+         FROM project_events e JOIN episodes ep ON ep.frame_project_id = e.project_id
+        WHERE ep.id IN (${idList}) AND e.type = ${EPISODE_DIRECTOR_WAITING} AND e.data ->> 'episodeId' = ep.id::text
+        ORDER BY e.project_id, e.created_at DESC, e.id DESC)`,
     db.$queryRaw<{ episode_id: string }[]>`
       SELECT DISTINCT p.episode_id FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.is_mock`,
@@ -267,13 +288,17 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
   const statusAt = new Map<string, Date>();
   const resumedAt = new Map<string, Date>();
   const escalation = new Map<string, { at: Date; data: EpisodeEscalatedData }>();
+  const waiting = new Map<string, WaitingData>();
   for (const ev of events) {
     if (ev.type === EPISODE_NAMED_STORIES) {
       const d = NamedStoriesData.safeParse(ev.data);
       if (d.success) named.set(ev.project_id, { at: ev.created_at, stories: d.data.stories });
     } else if (ev.type === EPISODE_STATUS_CHANGED) statusAt.set(ev.project_id, ev.created_at);
     else if (ev.type === EPISODE_RESUMED) resumedAt.set(ev.project_id, ev.created_at);
-    else {
+    else if (ev.type === EPISODE_DIRECTOR_WAITING) {
+      const w = waitingData(ev.data, ev.created_at);
+      if (w) waiting.set(ev.project_id, w);
+    } else {
       const d = EpisodeEscalatedData.safeParse(ev.data);
       if (d.success) escalation.set(ev.project_id, { at: ev.created_at, data: d.data });
     }
@@ -303,12 +328,13 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
         rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: running.has(p.id), queued: queued.has(p.id), waitsForYou: false })),
       ]),
     ),
-    spend: new Map(spend.map((s) => [s.episode_id, { spent: Math.round(num(s.total) * 100) / 100, estimated: s.estimated === true, unpriced: s.unpriced }])),
+    spend,
     frames: new Map(frames.map((f) => [f.episode_id, mediaUrl(f.id)])),
     named,
     statusAt,
     resumedAt,
     escalation,
+    waiting,
     jobs: moving,
     topUps: new Map(topUps.filter((t): t is readonly [string, EpisodeOwnerTopUps] => t[1] !== null)),
     mock: new Set(mock.map((m) => m.episode_id)),
@@ -475,7 +501,7 @@ export function picksOf(candidates: readonly Pick<CandidateView, 'candidateKey' 
     .sort((a, b) => (a.pinned ? a.named! : Number.POSITIVE_INFINITY) - (b.pinned ? b.named! : Number.POSITIVE_INFINITY) || a.rank - b.rank);
 }
 
-function costOf(e: EpisodeRow, spend: Loaded['spend']): EpisodeCost {
+function costOf(e: Pick<EpisodeRow, 'id' | 'episodeCapUsd'>, spend: Loaded['spend']): EpisodeCost {
   const s = spend.get(e.id) ?? { spent: 0, estimated: false, unpriced: 0 };
   const cap = num(e.episodeCapUsd);
   return { spentUsd: s.spent, capUsd: cap, capSource: 'episode', capError: null, committedUsd: null, expectedTotalUsd: null, over: s.spent > cap, enforced: true, includesEstimates: s.estimated, unpricedCalls: s.unpriced };
@@ -515,6 +541,17 @@ function episodeView(e: EpisodeRow, l: Loaded, extra: { decisions?: Map<string, 
 const journeyOf = (e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null): Journey =>
   deriveEpisodeJourney({ episode: view, stories: l.stories.get(view.id) ?? [], left: null, activity: activityOf(e, l, hold) });
 
+/** The episode's stories' titles by candidate key and by the segment key that tells each (the wait sentence names them). */
+function storyTitles(e: EpisodeRow, l: Loaded): StoryTitles {
+  const candidates = l.candidates.get(e.id) ?? [];
+  const byId = new Map(candidates.map((c) => [c.id, c.title]));
+  const segments = (l.segments.get(e.id) ?? []).flatMap((s) => (s.candidateId && byId.has(s.candidateId) ? [[s.segmentKey, byId.get(s.candidateId)!] as const] : []));
+  return { ...titlesOf(candidates), ...Object.fromEntries(segments) };
+}
+
+/** The Director's newest wait sentence, while the episode is not held and still at the status it was written for (V5). */
+const waitingOf = (e: EpisodeRow, l: Loaded) => waitingViewOf(e, l.waiting.get(e.frameProjectId) ?? null, storyTitles(e, l), l.now);
+
 /** The open hold of a listed episode. */
 const holdOf = (e: EpisodeRow, l: Loaded) => openHoldOf(e, l.escalation.get(e.frameProjectId), titlesOf(l.candidates.get(e.id) ?? []), l.named.get(e.frameProjectId)?.stories ?? []);
 
@@ -534,6 +571,7 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
     pilot: view.pilot,
     open: isOpen(e.status),
     hold: hold ? { sentence: hold.sentence, at: hold.at } : null,
+    waiting: waitingOf(e, l),
     journey: journeyOf(e, view, l, hold),
     frameUrl: l.frames.get(e.id) ?? null,
     cost: costOf(e, l.spend),
@@ -599,6 +637,7 @@ export async function loadEpisodePage(db: Database, id: string): Promise<Episode
     named,
     picks: picksOf(view.candidates, namedStories),
     openHold,
+    waiting: waitingOf(row, l),
     journey: journeyOf(row, view, l, openHold),
     cost: costOf(row, l.spend),
     frameUrl: l.frames.get(row.id) ?? null,

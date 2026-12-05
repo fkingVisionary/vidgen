@@ -310,4 +310,34 @@ describe("an episode's cards (V3)", () => {
     expect(cards[0]!.sentence).toBe('The next step of this episode keeps stopping with the same error, so it is not tried again on its own.');
     expect(attention).toEqual({ count: 2, productions: 0, running: 0, serverNow: CTX.now });
   });
+  it('a finished episode at Gate 2 (V5): one card, ready to watch, opening its page; the badge counts it; a hold with choices comes first', () => {
+    const ready = episodeCard(episode({ status: 'AWAITING_APPROVAL', statusAt: ago(12) }));
+    expect(ready).toEqual({
+      id: `GATE_2_EPISODE:${ID}`,
+      kind: 'GATE_2_EPISODE',
+      group: 'DECISION',
+      subject: { type: 'PRODUCTION', id: ID, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      production: { kind: 'EPISODE', id: ID, slug: `episode-${ID}`, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      episode: { id: ID, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      channel: { id: 'c1', slug: 'say-what', name: 'Say What?' },
+      label: 'A finished episode: watch it',
+      sentence: 'Your episode is ready to watch',
+      detail: null,
+      since: ago(12),
+      code: null,
+      actions: [link('WATCH_VIDEO', 'Watch and approve', `/episodes/${ID}`)],
+      mock: false,
+    });
+    // Plain words: no status names, codes or gate numbers.
+    expect(`${ready!.label} ${ready!.sentence}`).not.toMatch(/AWAITING|APPROVAL|Gate|GATE/);
+    // Approved (uploading) or published: nothing waits on the owner.
+    expect(episodeCard(episode({ status: 'APPROVED' }))).toBeNull();
+    expect(episodeCard(episode({ status: 'PUBLISHED' }))).toBeNull();
+    // A hold with choices on it is answered first; one without choices does not hide the card.
+    expect(episodeCard(episode({ ...namedHold(), status: 'AWAITING_APPROVAL' }))).toMatchObject({ kind: 'EPISODE_HOLD' });
+    expect(episodeCard(episode({ status: 'AWAITING_APPROVAL', holdReason: 'job-failed: stopped', heldAt: ago(3) }))).toMatchObject({ kind: 'GATE_2_EPISODE' });
+    const { cards, attention } = deriveAttention({ serverNow: CTX.now, films: [], ideas: [], connections: [], episodes: [episode({ status: 'AWAITING_APPROVAL' }), episode({ id: 'e2', status: 'APPROVED' })], home: HOME });
+    expect(cards.map((c) => c.kind)).toEqual(['GATE_2_EPISODE']);
+    expect(attention.count).toBe(1);
+  });
 });
