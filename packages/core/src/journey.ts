@@ -1,6 +1,7 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodeOwnerTopUps, EpisodePickView, EpisodeView } from './contracts/episode.ts';
 import type { EpisodeWaitingView } from './episode-final.ts';
+import type { EpisodeProgressSummaryView, EpisodeProgressView } from './episode-progress.ts';
 import { statusIndex } from './pipeline.ts';
 import { PROGRESS_GATE_OF_STATUS, STATUS_STEP, STEP_SEED_SEC, type ProductionProgress, type ProductionsBoardView, type ProductionStep, type WaitingCode } from './production-progress.ts';
 
@@ -785,6 +786,8 @@ export interface EpisodeSummaryView {
   updatedAt: string;
   /** Made by mock providers (a job of its frame ran on a mock). */
   mock: boolean;
+  /** V4: the now sentence, what needs the owner, each story's line and whether a job is moving (episode-progress.ts). */
+  progress: EpisodeProgressSummaryView;
 }
 
 /**
@@ -818,4 +821,6 @@ export interface EpisodePageView extends EpisodeView {
   frameUrl: string | null;
   since: string;
   mock: boolean;
+  /** V4: the page as a progress view (episode-progress.ts): now, needs you, the lanes, the order, runtime and cost. */
+  progress: EpisodeProgressView;
 }
