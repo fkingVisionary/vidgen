@@ -37,7 +37,7 @@ afterEach(async () => {
 const PILOT_TITLES = ['The Hanoi rat bounty', "Diocletian's price edict", 'The Kipper- und Wipperzeit'];
 const PACKAGE_TITLES = ['Hanoi paid a bounty for every rat tail', 'The emperor who fixed every price', 'When Germany clipped its own coins'];
 
-async function start(extra: Record<string, string> = {}) {
+async function start(extra: Record<string, string> = {}, o: { noPublishingClient?: boolean } = {}) {
   const env = parseEnv({
     DATABASE_URL: process.env.TEST_DATABASE_URL!,
     NODE_ENV: 'test',
@@ -50,7 +50,7 @@ async function start(extra: Record<string, string> = {}) {
   });
   const platform = scriptedPlatform();
   const providers = createProviders(ALL_MOCK);
-  const c = createContainer(env, pino({ level: 'silent' }), { db, providers, youtube: new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: platform.fetch }) });
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers, ...(o.noPublishingClient ? {} : { youtube: new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: platform.fetch }) }) });
   const app = await buildApp(c);
   open.push({ app, c });
   const get = (url: string) => app.inject({ method: 'GET', url });
@@ -221,6 +221,24 @@ describe('Watch and approve (V5)', () => {
     // Connected, but long uploads not allowed yet: why, plainly.
     await connectChannel(db, g.frame.channel.channelId, s.key, { longUploads: null });
     expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ canApprove: false, cannotApprove: expect.stringMatching(/^Your YouTube account cannot take videos over 15 minutes yet/) });
+  });
+
+  it('a server with no publishing client: Approve is refused in the words the page shows, nothing is recorded or queued (PILOT-DRY)', async () => {
+    const s = await start({}, { noPublishingClient: true });
+    const g = await s.atGate2();
+    const v = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(v).toMatchObject({ canApprove: false, cannotApprove: 'Publishing to YouTube is not set up on this server yet', canSendBack: true, account: { configured: false, connected: true } });
+    for (const body of [{ decision: 'APPROVE', cutId: g.cut.id, privacy: 'private' }, { decision: 'APPROVE', cutId: g.cut.id }]) {
+      const refused = await s.post(final(g.episodeId), body);
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toEqual({ error: 'CONFLICT', message: 'Publishing to YouTube is not set up on this server yet' });
+    }
+    expect(await db.episode.findUniqueOrThrow({ where: { id: g.episodeId } })).toMatchObject({ status: 'AWAITING_APPROVAL' });
+    expect(await db.publication.count({ where: { episodeCutId: g.cut.id } })).toBe(0);
+    expect(s.platform.sessions).toEqual([]);
+    // "Not this one" still works without a publishing client.
+    const back = await s.post(final(g.episodeId), { decision: 'REJECT', cutId: g.cut.id, reason: 'The opening says too little about the rats.', target: ['COLD_OPEN'], kind: 'words' });
+    expect(back.statusCode, back.body.slice(0, 400)).toBe(200);
   });
 
   it('"Not this one": refused without a cut (400) or for a cut no longer waiting (409); a good one sends the episode back to production', async () => {

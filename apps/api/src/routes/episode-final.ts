@@ -1,4 +1,4 @@
-import { EpisodeFinalDecisionInput, type EpisodeFinalView, type EpisodesOutView } from '@docengine/core';
+import { EPISODE_FINAL_WORDS, EpisodeFinalDecisionInput, type EpisodeFinalView, type EpisodesOutView } from '@docengine/core';
 import { isPilot, type EpisodeService, type FinalDecision } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -60,10 +60,13 @@ export async function episodeFinalRoutes(app: FastifyInstance, c: AppContainer):
     const id = episodeId(req.params);
     const actor = actorOf(req);
     const input = EpisodeFinalDecisionInput.parse(req.body ?? {});
-    if (input.decision === 'APPROVE' && !input.privacy) {
+    if (input.decision === 'APPROVE') {
       const episode = await c.db.episode.findUnique({ where: { id }, select: { channelId: true } });
       if (!episode) throw new NotFoundError('Episode', id);
-      if (!(await isPilot(c.db, episode.channelId, id))) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: PRIVACY_REQUIRED });
+      // A server with no publishing client cannot upload: the approval is refused in the page's words (PILOT-DRY), not
+      // recorded and left waiting on an upload that is never tried.
+      if (!(await c.publisher.connection(episode.channelId)).configured) return reply.code(409).send({ error: 'CONFLICT', message: EPISODE_FINAL_WORDS.cannot.notConfigured });
+      if (!input.privacy && !(await isPilot(c.db, episode.channelId, id))) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: PRIVACY_REQUIRED });
     }
     const decision = await episodes.decideFinal(id, input, actor);
     req.log.info({ actor, episodeId: id, decision: decision.decision, cutId: decision.cutId }, 'episode Gate 2 decided from the dashboard');
