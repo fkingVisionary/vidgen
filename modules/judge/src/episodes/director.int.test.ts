@@ -244,7 +244,7 @@ describe('a finished story rewound by hand', () => {
 
     expect(await d.advance(f.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 1, status: 'PRODUCING' });
     const [held] = (await events(f.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
-    expect(held).toMatchObject({ kind: 'order', code: 'hold', key: `story-rewound:${one.projectId}:${phaseSeq}`, status: 'PRODUCING', choices: [{ action: 'CONTINUE', label: 'Go on with the story as it was rendered' }] });
+    expect(held).toMatchObject({ kind: 'order', code: 'hold', key: `story-rewound:${one.projectId}:${phaseSeq}`, status: 'PRODUCING', choices: [{ action: 'CONTINUE', label: 'Go on with the story as it was rendered' }, { action: 'REOPEN', label: 'Reopen the story: make its render again from where it was rewound' }] });
     expect((await episodeRow(f.episodeId)).holdReason).toMatch(/^order: Story P1 "[^"]+" was rewound by hand to SCRIPT_REVIEW on its own project, but it is rendered in the episode's running order: /);
     expect((await episodeRow(f.episodeId)).status).toBe('PRODUCING');
 
