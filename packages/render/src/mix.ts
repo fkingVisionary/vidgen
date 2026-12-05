@@ -19,6 +19,7 @@ import {
   speechFromGaps,
   voiceLevelLufs,
 } from './loudness.ts';
+import { levelEffects, type EffectCue, type EffectLevelReport, type EffectLevelRule, type PlannedEffect } from './effects.ts';
 
 /**
  * Audio mix, mux and the post-render check, on ffmpeg/ffprobe (spawned with
@@ -36,6 +37,11 @@ import {
  * the target through an oversampled limiter at the true-peak ceiling,
  * measure the result and correct the gain until it is within
  * LOUDNESS_TOLERANCE_LU. Output: 48 kHz stereo AAC 192k.
+ *
+ * Sound effects (effects.ts), when given: ambience beds and spot effects,
+ * each set by measurement under the voice and the music the same way, on
+ * their own bus, side-chain-ducked under the voice with the music's own
+ * settings and mixed in. Without them the graph is exactly the one above.
  */
 
 export const LOUDNESS_TOLERANCE_LU = 0.3;
@@ -123,6 +129,12 @@ export interface MusicLevelReport {
   ok: boolean;
 }
 
+/** The sound effects of a mix and the figures they keep (a channel's `sfx` setting). */
+export interface MixEffects {
+  cues: readonly EffectCue[];
+  rule: EffectLevelRule;
+}
+
 export interface MixAudioOptions {
   narration: string;
   /** V1 single bed (see MusicBed); combined with `cues` when both are given. */
@@ -135,6 +147,8 @@ export interface MixAudioOptions {
   truePeak?: number;
   /** Length of the mix (default: the narration's); the narration is padded with silence or cut to it. */
   durationMs?: number;
+  /** Sound effects (absent: the mix is exactly as without them). */
+  effects?: MixEffects;
   signal?: AbortSignal;
 }
 
@@ -154,6 +168,8 @@ export interface MixAudioResult {
   passes: number;
   /** Null without music. */
   music: MusicLevelReport | null;
+  /** Present only when effects were asked for: their levels (null when there were none to place). */
+  effects?: EffectLevelReport | null;
 }
 
 // ── Process helper ───────────────────────────────────────────────────────────
@@ -235,7 +251,7 @@ const num6 = (n: number) => String(+n.toPrecision(6));
  * track offset (looped input), cut to the cue, enveloped, delayed to its
  * start (relative to `originMs`) and padded to `padSec`.
  */
-export const cueChain = (input: number, c: PlannedCue, offsetSec: number, originMs: number, padSec: number, label: string) => {
+export const cueChain = (input: number, c: Pick<PlannedCue, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs' | 'speechGainDb' | 'gapGainDb' | 'gaps'>, offsetSec: number, originMs: number, padSec: number, label: string) => {
   const delay = Math.max(0, c.startMs - originMs);
   return (
     `[${input}:a]${STEREO},atrim=start=${num(offsetSec)}:duration=${num(cueLen(c))},asetpts=N/SR/TB,` +
@@ -247,27 +263,62 @@ export const cueChain = (input: number, c: PlannedCue, offsetSec: number, origin
 
 const voiceChain = (d: string) => `[0:a]${STEREO},apad,atrim=0:${d},asetpts=N/SR/TB`;
 
+/** The duck under the voice: the music bus's, and the effects bus's (the same, so it lowers both alike). */
+const DUCK = 'sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400';
+
+/** The effects' chains (inputs from `first`), summed into [label]: a bed from its loop, a spot effect once. */
+const effectBus = (effects: readonly PlannedEffect[], first: number, durationSec: number, label: string) => {
+  const chains = effects.map((e, j) => cueChain(first + j, e, 0, 0, durationSec, `e${j}`));
+  if (effects.length === 1) return { parts: chains, label: 'e0' };
+  return { parts: [...chains, `${effects.map((_, j) => `[e${j}]`).join('')}amix=inputs=${effects.length}:normalize=0:duration=longest[${label}]`], label };
+};
+
 /**
  * The filter graph up to [mix]: narration (input 0) fitted to the duration,
  * plus each cue (input i + 1, offsets in seconds already wrapped to the
- * track), summed, sidechain-ducked under the voice and mixed in.
+ * track), summed, sidechain-ducked under the voice and mixed in; then the
+ * sound effects (inputs after the cues), likewise on their own bus.
  */
-export const mixGraph = (durationSec: number, cues: readonly PlannedCue[] = [], offsetsSec: readonly number[] = []) => {
+export const mixGraph = (durationSec: number, cues: readonly PlannedCue[] = [], offsetsSec: readonly number[] = [], effects: readonly PlannedEffect[] = []) => {
   const d = num(durationSec);
-  if (!cues.length) return `${voiceChain(d)}[mix]`;
+  if (!cues.length && !effects.length) return `${voiceChain(d)}[mix]`;
+  if (!effects.length) {
+    const chains = cues.map((c, i) => cueChain(i + 1, c, offsetsSec[i] ?? sec(c.offsetMs), 0, durationSec, `c${i}`));
+    const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
+    const busLabel = cues.length > 1 ? 'm' : 'c0';
+    return [
+      `${voiceChain(d)},asplit=2[v][sc]`,
+      ...chains,
+      ...bus,
+      `[${busLabel}][sc]${DUCK}[md]`,
+      `[v][md]amix=inputs=2:normalize=0:duration=first[mix]`,
+    ].join(';');
+  }
+  const fx = effectBus(effects, cues.length + 1, durationSec, 'x');
+  if (!cues.length) return [`${voiceChain(d)},asplit=2[v][sx]`, ...fx.parts, `[${fx.label}][sx]${DUCK}[xd]`, `[v][xd]amix=inputs=2:normalize=0:duration=first[mix]`].join(';');
   const chains = cues.map((c, i) => cueChain(i + 1, c, offsetsSec[i] ?? sec(c.offsetMs), 0, durationSec, `c${i}`));
   const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
   const busLabel = cues.length > 1 ? 'm' : 'c0';
   return [
-    `${voiceChain(d)},asplit=2[v][sc]`,
+    `${voiceChain(d)},asplit=3[v][sc][sx]`,
     ...chains,
     ...bus,
-    `[${busLabel}][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md]`,
-    `[v][md]amix=inputs=2:normalize=0:duration=first[mix]`,
+    ...fx.parts,
+    `[${busLabel}][sc]${DUCK}[md]`,
+    `[${fx.label}][sx]${DUCK}[xd]`,
+    `[v][md][xd]amix=inputs=3:normalize=0:duration=first[mix]`,
   ].join(';');
 };
 
-const inputs = (narration: string, cues: readonly Pick<MusicCue, 'file'>[]) => ['-i', narration, ...cues.flatMap((c) => ['-stream_loop', '-1', '-i', c.file])];
+/** An effect's input: a bed looped, a spot effect once. */
+const effectInput = (e: Pick<EffectCue, 'file' | 'loop'>) => (e.loop ? ['-stream_loop', '-1', '-i', e.file] : ['-i', e.file]);
+
+const inputs = (narration: string, cues: readonly Pick<MusicCue, 'file'>[], effects: readonly Pick<EffectCue, 'file' | 'loop'>[] = []) => [
+  '-i',
+  narration,
+  ...cues.flatMap((c) => ['-stream_loop', '-1', '-i', c.file]),
+  ...effects.flatMap(effectInput),
+];
 
 const loudnormJson = (targetLufs: number, truePeak: number) => `loudnorm=I=${num(targetLufs)}:TP=${num(truePeak)}:LRA=11:print_format=json`;
 
@@ -276,6 +327,7 @@ interface MixArgsBase {
   cues?: readonly PlannedCue[];
   /** Per cue: the track offset in seconds, wrapped to the track's length. */
   offsetsSec?: readonly number[];
+  effects?: readonly PlannedEffect[];
   durationSec: number;
 }
 
@@ -283,9 +335,9 @@ interface MixArgsBase {
 export const measureMixArgs = (o: MixArgsBase & { targetLufs: number; truePeak: number }) => [
   '-hide_banner',
   '-nostats',
-  ...inputs(o.narration, o.cues ?? []),
+  ...inputs(o.narration, o.cues ?? [], o.effects),
   '-filter_complex',
-  `${mixGraph(o.durationSec, o.cues, o.offsetsSec)};[mix]${loudnormJson(o.targetLufs, o.truePeak)}[out]`,
+  `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects)};[mix]${loudnormJson(o.targetLufs, o.truePeak)}[out]`,
   '-map',
   '[out]',
   '-f',
@@ -307,9 +359,9 @@ export const renderMixArgs = (o: MixArgsBase & { gainDb: number; truePeak: numbe
     '-v',
     'error',
     '-y',
-    ...inputs(o.narration, o.cues ?? []),
+    ...inputs(o.narration, o.cues ?? [], o.effects),
     '-filter_complex',
-    `${mixGraph(o.durationSec, o.cues, o.offsetsSec)};[mix]${chain}[out]`,
+    `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects)};[mix]${chain}[out]`,
     '-map',
     '[out]',
     '-t',
@@ -372,6 +424,12 @@ export const cuePcmArgs = (c: PlannedCue, offsetSec: number) => {
     '[out]',
     ...RAW_PCM,
   ];
+};
+
+/** One effect alone as raw PCM, from the 100 ms block its start falls in (so its blocks line up with the voice's). */
+export const effectPcmArgs = (e: PlannedEffect) => {
+  const origin = Math.floor(e.startMs / MUSIC_LEVEL_RULE.blockMs) * MUSIC_LEVEL_RULE.blockMs;
+  return ['-hide_banner', '-v', 'error', ...effectInput(e), '-filter_complex', cueChain(0, e, 0, origin, sec(e.endMs - origin), 'out'), '-map', '[out]', ...RAW_PCM];
 };
 
 /** The V1 bed as cues: one per segment, track time = timeline time (looped), V1's fades, gainDb as the ceiling. */
@@ -465,14 +523,35 @@ const mediaDuration = async (file: string, signal?: AbortSignal) => {
   return d;
 };
 
-/** A cue's block energies on the output timeline (zeros before and after it). */
-const meterCue = async (c: PlannedCue, offsetSec: number, durationMs: number, signal?: AbortSignal) => {
-  const e = await meter(cuePcmArgs(c, offsetSec), signal);
+/** A stem's block energies (metered from the block its start falls in) placed on the output timeline (zeros before and after it). */
+const onTimeline = (e: Float64Array, startMs: number, durationMs: number) => {
   const blocks = Math.ceil(durationMs / MUSIC_LEVEL_RULE.blockMs);
-  const lead = Math.floor(c.startMs / MUSIC_LEVEL_RULE.blockMs);
+  const lead = Math.floor(startMs / MUSIC_LEVEL_RULE.blockMs);
   const full = new Float64Array(blocks);
   full.set(e.subarray(0, Math.max(0, blocks - lead)), lead);
   return full;
+};
+
+/** A cue's block energies on the output timeline (zeros before and after it). */
+const meterCue = async (c: PlannedCue, offsetSec: number, durationMs: number, signal?: AbortSignal) => onTimeline(await meter(cuePcmArgs(c, offsetSec), signal), c.startMs, durationMs);
+
+/** The narration measured: its speech gaps, speech, block energies (prefix sums) and level. */
+export interface VoiceAnalysis {
+  gaps: Span[];
+  speech: Span[];
+  voice: Float64Array;
+  voiceLufs: number | null;
+  speechSource: 'words' | 'silencedetect';
+}
+
+const analyseVoice = async (o: { narration: string; durationMs: number; words?: readonly Span[] | undefined; signal?: AbortSignal | undefined }): Promise<VoiceAnalysis> => {
+  const durationSec = o.durationMs / 1000;
+  const gaps = o.words
+    ? gapsFromWords(o.words, o.durationMs)
+    : parseSilences((await run(ffmpegBin(), silenceArgs(o.narration, durationSec), o.signal)).stderr, o.durationMs).filter((g) => g.endMs - g.startMs > MUSIC_LEVEL_RULE.gapMinMs - 50);
+  const speech = speechFromGaps(gaps, o.durationMs);
+  const voice = prefixSums(await meter(voicePcmArgs(o.narration, durationSec), o.signal));
+  return { gaps, speech, voice, voiceLufs: voiceLevelLufs(voice, speech), speechSource: o.words ? 'words' : 'silencedetect' };
 };
 
 /** The music bus's block energies: the cues' summed (different tracks are uncorrelated, so energies add). */
@@ -496,17 +575,13 @@ export const planMusicLevels = async (o: {
   cues: readonly MusicCue[];
   durationMs: number;
   words?: readonly Span[];
+  /** The narration already measured (the mixer measures it once for the music and the effects). */
+  voice?: VoiceAnalysis;
   signal?: AbortSignal;
-}): Promise<{ planned: PlannedCue[]; offsetsSec: number[]; report: MusicLevelReport }> => {
-  const durationSec = o.durationMs / 1000;
+}): Promise<{ planned: PlannedCue[]; offsetsSec: number[]; report: MusicLevelReport; energies: Float64Array }> => {
   const problems = cueProblems(o.cues, o.durationMs);
   if (problems.length) throw new Error(problems.join('; '));
-  const gaps = o.words
-    ? gapsFromWords(o.words, o.durationMs)
-    : parseSilences((await run(ffmpegBin(), silenceArgs(o.narration, durationSec), o.signal)).stderr, o.durationMs).filter((g) => g.endMs - g.startMs > MUSIC_LEVEL_RULE.gapMinMs - 50);
-  const speech = speechFromGaps(gaps, o.durationMs);
-  const voice = prefixSums(await meter(voicePcmArgs(o.narration, durationSec), o.signal));
-  const voiceLufs = voiceLevelLufs(voice, speech);
+  const { gaps, speech, voice, voiceLufs } = o.voice ?? (await analyseVoice(o));
   const trackSec = new Map<string, number>();
   for (const c of o.cues) if (!trackSec.has(c.file)) trackSec.set(c.file, await mediaDuration(c.file, o.signal));
   const offsetsSec = o.cues.map((c) => +(sec(c.offsetMs) % trackSec.get(c.file)!).toFixed(3));
@@ -548,6 +623,7 @@ export const planMusicLevels = async (o: {
     bus = busRatios();
   }
   const planned: PlannedCue[] = states.map((st) => ({ ...st.base, ...st.gains }));
+  const energies = busEnergies(states.map((s) => s.energies), blocks);
   const reports: MusicCueReport[] = states.map((st, i) => ({
     index: i,
     id: st.base.id ?? null,
@@ -574,7 +650,32 @@ export const planMusicLevels = async (o: {
       bus: { speechRatioDb: round(bus.speechRatioDb), gapRatioDb: round(bus.gapRatioDb), ok: ratiosPass(bus) },
       ok: reports.every((r) => r.ok) && ratiosPass(bus),
     },
+    energies,
   };
+};
+
+/** Sets every sound effect's levels by measurement against the voice and the music (effects.ts). */
+export const planEffectLevels = async (o: {
+  narration: string;
+  effects: MixEffects;
+  durationMs: number;
+  words?: readonly Span[];
+  voice?: VoiceAnalysis;
+  music?: { planned: readonly PlannedCue[]; energies: Float64Array } | null;
+  signal?: AbortSignal;
+}): Promise<{ planned: PlannedEffect[]; report: EffectLevelReport }> => {
+  const v = o.voice ?? (await analyseVoice(o));
+  return levelEffects({
+    cues: o.effects.cues,
+    rule: o.effects.rule,
+    durationMs: o.durationMs,
+    voice: v.voice,
+    voiceLufs: v.voiceLufs,
+    speech: v.speech,
+    gaps: v.gaps,
+    ...(o.music?.planned.length ? { music: { energies: o.music.energies, cues: o.music.planned } } : {}),
+    meter: async (e) => onTimeline(await meter(effectPcmArgs(e), o.signal), e.startMs, o.durationMs),
+  });
 };
 
 export const mixAudio = async (opts: MixAudioOptions): Promise<MixAudioResult> => {
@@ -584,8 +685,12 @@ export const mixAudio = async (opts: MixAudioOptions): Promise<MixAudioResult> =
   const durationMs = Math.round(durationSec * 1000);
   await mkdir(dirname(resolve(opts.out)), { recursive: true });
   const cues = [...(opts.music ? bedCues(opts.music, durationMs) : []), ...(opts.cues ?? [])];
-  const levels = cues.length ? await planMusicLevels({ narration: opts.narration, cues, durationMs, words: opts.words, signal: opts.signal }) : null;
-  const base = { narration: opts.narration, cues: levels?.planned ?? [], offsetsSec: levels?.offsetsSec ?? [], durationSec };
+  const fxCues = opts.effects?.cues ?? [];
+  // With effects the narration is measured once for both; without, exactly as before.
+  const voice = fxCues.length ? await analyseVoice({ narration: opts.narration, durationMs, words: opts.words, signal: opts.signal }) : undefined;
+  const levels = cues.length ? await planMusicLevels({ narration: opts.narration, cues, durationMs, words: opts.words, ...(voice ? { voice } : {}), signal: opts.signal }) : null;
+  const fx = fxCues.length && opts.effects ? await planEffectLevels({ narration: opts.narration, effects: opts.effects, durationMs, words: opts.words, voice, music: levels, signal: opts.signal }) : null;
+  const base = { narration: opts.narration, cues: levels?.planned ?? [], offsetsSec: levels?.offsetsSec ?? [], ...(fx ? { effects: fx.planned } : {}), durationSec };
   const measured = parseLoudnorm((await run(ffmpegBin(), measureMixArgs({ ...base, targetLufs, truePeak }), opts.signal)).stderr);
   let gainDb = targetLufs - measured.integratedLufs;
   let loudness = measured;
@@ -598,7 +703,7 @@ export const mixAudio = async (opts: MixAudioOptions): Promise<MixAudioResult> =
     if (Math.abs(miss) <= LOUDNESS_TOLERANCE_LU) break;
     gainDb += miss;
   }
-  return { out: opts.out, durationSec, loudness, gainDb: +gainDb.toFixed(2), passes, music: levels?.report ?? null };
+  return { out: opts.out, durationSec, loudness, gainDb: +gainDb.toFixed(2), passes, music: levels?.report ?? null, ...(opts.effects ? { effects: fx?.report ?? null } : {}) };
 };
 
 export const muxVideo = async (video: string, audio: string, out: string, signal?: AbortSignal): Promise<void> => {

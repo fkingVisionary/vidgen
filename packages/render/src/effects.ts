@@ -1,0 +1,328 @@
+/**
+ * Sound effect levels (SW-030, docs/design/SOUND_EFFECTS.md), as maths on
+ * measured stems: the same 100 ms K-weighted blocks as the music's
+ * (loudness.ts), so a window's loudness is a mean of block energies.
+ *
+ * - An ambience bed: in every short-term (3 s) window under speech, at least
+ *   `ambience.underSpeechDbBelowVoice` under the voice in the same window;
+ *   in the speech gaps, at least `ambience.betweenSpeechDbBelowVoice` under
+ *   the voice's level (its loudness over all speech). It rises in a gap and
+ *   drops back before speech, as a music cue does.
+ * - A spot effect: its loudest momentary (400 ms) window at least
+ *   `spot.dbBelowVoice` under the voice's level.
+ * - All effects together: under speech at least the smaller of the two
+ *   speech figures under the voice, in the gaps the smaller of the two gap
+ *   figures; and wherever music plays (inside a cue, between its fades),
+ *   never above the music bus in any short-term window.
+ *
+ * The mixer aims every effect at its figure; a measure more than
+ * `toleranceDb` short of it fails (the render's 'sfx-levels' check), and
+ * the effects bus must never be above the music at all. Measured before the
+ * side-chain duck, which lowers the music and the effects alike.
+ */
+
+import {
+  type BlockWindow,
+  type CueGains,
+  type CueRatios,
+  correctGains,
+  cueRatios,
+  MUSIC_GAIN_LIMITS,
+  MUSIC_LEVEL_RULE,
+  type Span,
+  regionWindows,
+  windowLufs,
+  prefixSums,
+  ratiosPass,
+} from './loudness.ts';
+
+export type EffectRole = 'ambience' | 'spot';
+
+/** A sound effect placed on the output timeline. */
+export interface EffectCue {
+  /** Local audio file (any format ffmpeg reads). */
+  file: string;
+  startMs: number;
+  endMs: number;
+  role: EffectRole;
+  /** Loop the file to fill the cue (an ambience bed); a spot effect plays once. */
+  loop: boolean;
+  fadeInMs: number;
+  fadeOutMs: number;
+  /** Echoed in the report. */
+  id?: string;
+}
+
+/** The level figures (dB below the voice): a channel's `sfx` profile setting satisfies it. */
+export interface EffectLevelRule {
+  ambience: { underSpeechDbBelowVoice: number; betweenSpeechDbBelowVoice: number };
+  spot: { dbBelowVoice: number };
+  toleranceDb: number;
+}
+
+/** An effect with its levels and the gaps its envelope rises in (a spot effect has one level and none). */
+export interface PlannedEffect extends EffectCue, CueGains {
+  gaps: Span[];
+}
+
+/** A spot effect's loudness window (momentary loudness). */
+export const MOMENTARY_MS = 400;
+/** How far under the music the effects bus is aimed (it fails only above it). */
+export const UNDER_MUSIC_MARGIN_DB = 1;
+/** Measure → correct rounds after the first setting. */
+export const MAX_EFFECT_PASSES = 3;
+/** A correction lowers by the shortfall plus this. */
+const CORRECTION_MARGIN_DB = 0.3;
+/** An effect within this of its figure is on it (no further correction). */
+const AIM_SLACK_DB = 0.1;
+
+export interface EffectReport {
+  index: number;
+  id: string | null;
+  file: string;
+  role: EffectRole;
+  startMs: number;
+  endMs: number;
+  speechGainDb: number;
+  gapGainDb: number;
+  /** An ambience bed: dB under the voice under speech (short-term) and under the voice's level in the gaps; null where it plays in neither. */
+  speechRatioDb: number | null;
+  gapRatioDb: number | null;
+  /** A spot effect: dB its loudest 400 ms is under the voice's level (null for a bed, or silent). */
+  peakRatioDb: number | null;
+  ok: boolean;
+  /** Measure-and-set rounds taken. */
+  passes: number;
+}
+
+export interface EffectLevelReport {
+  rule: EffectLevelRule & { busSpeechDb: number; busGapDb: number; momentaryMs: number; windowMs: number; gapMinMs: number };
+  /** The voice's loudness over all speech; null if the narration is silent. */
+  voiceLufs: number | null;
+  effects: EffectReport[];
+  /** All effects together (before the duck): under the voice, and the smallest margin under the music bus where music plays (null: they never sound together). */
+  bus: CueRatios & { belowMusicDb: number | null; ok: boolean };
+  ok: boolean;
+}
+
+/** The figures all effects together keep: the smaller of the beds' and the spot effects' (they may sound at once). */
+export const busTargets = (rule: EffectLevelRule) => ({
+  speechDb: Math.min(rule.ambience.underSpeechDbBelowVoice, rule.spot.dbBelowVoice),
+  gapDb: Math.min(rule.ambience.betweenSpeechDbBelowVoice, rule.spot.dbBelowVoice),
+});
+
+/** Effect checks: inside the timeline, fades fit. */
+export const effectProblems = (cues: readonly EffectCue[], durationMs: number): string[] =>
+  cues.flatMap((c, i) => {
+    const name = `Sound effect ${c.id ?? i}`;
+    const p: string[] = [];
+    if (!(c.startMs >= 0 && c.endMs > c.startMs && c.endMs <= durationMs)) p.push(`${name} must lie inside 0..${durationMs} ms`);
+    if (c.fadeInMs < 0 || c.fadeOutMs < 0) p.push(`${name} has a negative fade`);
+    if (c.fadeInMs + c.fadeOutMs > c.endMs - c.startMs) p.push(`${name}'s fades are longer than the effect`);
+    return p;
+  });
+
+/** The loudest momentary (400 ms) loudness of a stem around a span, from prefixSums of its block energies (-Infinity: silent). */
+export const peakMomentaryLufs = (fx: Float64Array, span: Span, blockMs: number = MUSIC_LEVEL_RULE.blockMs): number => {
+  const len = Math.max(1, Math.round(MOMENTARY_MS / blockMs));
+  const from = Math.max(0, Math.floor(span.startMs / blockMs) - len + 1);
+  const to = Math.ceil(span.endMs / blockMs);
+  let peak = -Infinity;
+  for (let a = from; a < to; a++) peak = Math.max(peak, windowLufs(fx, a, a + len));
+  return peak;
+};
+
+/** A spot effect's ratio: the voice's level less its loudest 400 ms (null: no voice level, or silent). */
+export const spotRatio = (fx: Float64Array, voiceLevel: number | null, span: Span): number | null => {
+  const peak = peakMomentaryLufs(fx, span);
+  return voiceLevel === null || peak === -Infinity ? null : voiceLevel - peak;
+};
+
+const clampGain = (g: number) => +Math.min(MUSIC_GAIN_LIMITS.max, Math.max(MUSIC_GAIN_LIMITS.min, g)).toFixed(2);
+
+/** A bed's gains from its ratios measured at 0 dB (a ratio grows by exactly the gain taken off): on its figures, never louder under speech than in the gaps. */
+export const bedGains = (raw: CueRatios, rule: EffectLevelRule): CueGains => {
+  const speech = raw.speechRatioDb === null ? null : clampGain(raw.speechRatioDb - rule.ambience.underSpeechDbBelowVoice);
+  const gap = raw.gapRatioDb === null ? null : clampGain(raw.gapRatioDb - rule.ambience.betweenSpeechDbBelowVoice);
+  const s = speech ?? gap ?? 0;
+  const g = gap ?? s;
+  return { speechGainDb: Math.min(s, g), gapGainDb: g };
+};
+
+/** A spot effect's gain from its ratio at 0 dB. */
+export const spotGains = (raw: number | null, rule: EffectLevelRule): CueGains => {
+  const g = raw === null ? 0 : clampGain(raw - rule.spot.dbBelowVoice);
+  return { speechGainDb: g, gapGainDb: g };
+};
+
+/** What an effect measured: a bed's two ratios, a spot effect's peak ratio. */
+export interface EffectMeasure {
+  ratios: CueRatios;
+  peakRatioDb: number | null;
+}
+
+const bedRule = (rule: EffectLevelRule, slackDb: number) => ({ speechDb: rule.ambience.underSpeechDbBelowVoice - slackDb, gapDb: rule.ambience.betweenSpeechDbBelowVoice - slackDb });
+
+/** Whether an effect is within `slackDb` of its figures (the tolerance: the check; a small slack: on target). */
+export const effectPasses = (role: EffectRole, m: EffectMeasure, rule: EffectLevelRule, slackDb: number = rule.toleranceDb): boolean =>
+  role === 'ambience' ? ratiosPass(m.ratios, bedRule(rule, slackDb)) : m.peakRatioDb === null || m.peakRatioDb >= rule.spot.dbBelowVoice - slackDb;
+
+/** Gains lowered onto the figures from a measure short of them (never raised). */
+export const correctEffect = (role: EffectRole, g: CueGains, m: EffectMeasure, rule: EffectLevelRule): CueGains => {
+  if (role === 'ambience') return correctGains(g, m.ratios, CORRECTION_MARGIN_DB, bedRule(rule, 0));
+  const short = m.peakRatioDb !== null && m.peakRatioDb < rule.spot.dbBelowVoice ? rule.spot.dbBelowVoice - m.peakRatioDb + CORRECTION_MARGIN_DB : 0;
+  const v = clampGain(g.speechGainDb - short);
+  return { speechGainDb: v, gapGainDb: v };
+};
+
+/** The short-term windows inside each music cue's body (between its fades): where the effects must stay under the music. */
+export const musicWindows = (music: readonly { startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }[]): BlockWindow[] => {
+  const out = new Map<string, BlockWindow>();
+  for (const m of music) {
+    const body = { startMs: m.startMs + m.fadeInMs, endMs: m.endMs - m.fadeOutMs };
+    if (body.endMs - body.startMs < MUSIC_LEVEL_RULE.blockMs) continue;
+    for (const w of regionWindows(body, body)) out.set(`${w[0]}:${w[1]}`, w);
+  }
+  return [...out.values()].sort((a, b) => a[0] - b[0]);
+};
+
+/** The smallest music − effects (dB) over windows where both sound; null when they never do. */
+export const belowMusic = (musicBus: Float64Array, fxBus: Float64Array, windows: readonly BlockWindow[]): { db: number | null; short: BlockWindow[] } => {
+  let db: number | null = null;
+  const short: BlockWindow[] = [];
+  for (const w of windows) {
+    const fx = windowLufs(fxBus, w[0], w[1]);
+    const music = windowLufs(musicBus, w[0], w[1]);
+    if (fx === -Infinity || music === -Infinity) continue;
+    const d = music - fx;
+    db = db === null ? d : Math.min(db, d);
+    if (d < UNDER_MUSIC_MARGIN_DB) short.push(w);
+  }
+  return { db, short };
+};
+
+/** Energies summed (different sounds are uncorrelated, so energies add). */
+const sumEnergies = (stems: readonly Float64Array[], blocks: number) => {
+  const out = new Float64Array(blocks);
+  for (const e of stems) for (let i = 0; i < blocks && i < e.length; i++) out[i]! += e[i]!;
+  return out;
+};
+
+export interface EffectLevelInput {
+  cues: readonly EffectCue[];
+  rule: EffectLevelRule;
+  durationMs: number;
+  /** prefixSums of the voice's block energies on the timeline, and its speech and gaps. */
+  voice: Float64Array;
+  voiceLufs: number | null;
+  speech: readonly Span[];
+  gaps: readonly Span[];
+  /** The music bus's block energies (before the duck) and its cues, when there is music. */
+  music?: { energies: Float64Array; cues: readonly { startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }[] };
+  /** An effect's block energies on the output timeline at the given gains (an ffmpeg decode in the mixer; scripted in tests). */
+  meter: (e: PlannedEffect) => Promise<Float64Array>;
+}
+
+/**
+ * Sets every effect's levels by measurement and reports the measured ratios:
+ * each effect measured at 0 dB and put on its figures, re-measured and
+ * lowered while short; then all together under the voice and under the
+ * music, lowering the effects that sound where the sum is short.
+ */
+export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: PlannedEffect[]; report: EffectLevelReport }> => {
+  const problems = effectProblems(o.cues, o.durationMs);
+  if (problems.length) throw new Error(problems.join('; '));
+  const { rule } = o;
+  const blocks = Math.ceil(o.durationMs / MUSIC_LEVEL_RULE.blockMs);
+  const round = (n: number | null) => (n === null ? null : +n.toFixed(1) + 0);
+  const gapsIn = (c: Span) => o.gaps.filter((g) => g.endMs > c.startMs && g.startMs < c.endMs);
+
+  const plan = async (cue: EffectCue) => {
+    const base = { ...cue, gaps: cue.role === 'ambience' ? gapsIn(cue) : [] };
+    const measure = async (g: CueGains) => {
+      const energies = await o.meter({ ...base, ...g });
+      const fx = prefixSums(energies);
+      const m: EffectMeasure =
+        cue.role === 'ambience' ? { ratios: cueRatios(o.voice, fx, o.voiceLufs, o.speech, o.gaps, cue), peakRatioDb: null } : { ratios: { speechRatioDb: null, gapRatioDb: null }, peakRatioDb: spotRatio(fx, o.voiceLufs, cue) };
+      return { energies, m };
+    };
+    const raw = (await measure({ speechGainDb: 0, gapGainDb: 0 })).m;
+    let gains = cue.role === 'ambience' ? bedGains(raw.ratios, rule) : spotGains(raw.peakRatioDb, rule);
+    let got = await measure(gains);
+    let passes = 1;
+    while (!effectPasses(cue.role, got.m, rule, AIM_SLACK_DB) && passes < MAX_EFFECT_PASSES) {
+      gains = correctEffect(cue.role, gains, got.m, rule);
+      got = await measure(gains);
+      passes++;
+    }
+    return { base, gains, measure, ...got, passes };
+  };
+  // One effect at a time: each measurement is an ffmpeg decode.
+  const states: Awaited<ReturnType<typeof plan>>[] = [];
+  for (const cue of o.cues) states.push(await plan(cue));
+
+  // All together: under the voice, and under the music where it plays.
+  const targets = busTargets(rule);
+  const windows = o.music ? musicWindows(o.music.cues) : [];
+  const busOf = () => sumEnergies(states.map((s) => s.energies), blocks);
+  const measureBus = () => {
+    const bus = busOf();
+    const ratios = cueRatios(o.voice, prefixSums(bus), o.voiceLufs, o.speech, o.gaps, { startMs: 0, endMs: o.durationMs });
+    const under = o.music ? belowMusic(prefixSums(o.music.energies), prefixSums(bus), windows) : { db: null, short: [] };
+    return { ratios, under };
+  };
+  let bus = measureBus();
+  const touches = (s: Span, w: BlockWindow) => s.startMs < w[1] * MUSIC_LEVEL_RULE.blockMs && s.endMs > w[0] * MUSIC_LEVEL_RULE.blockMs;
+  for (let pass = 1; pass < MAX_EFFECT_PASSES; pass++) {
+    const voiceShort = !ratiosPass(bus.ratios, { speechDb: targets.speechDb - AIM_SLACK_DB, gapDb: targets.gapDb - AIM_SLACK_DB });
+    if (!voiceShort && !bus.under.short.length) break;
+    const voiceCut = (r: number | null, t: number) => (r !== null && r < t ? t - r + CORRECTION_MARGIN_DB : 0);
+    const cutDb = Math.max(voiceCut(bus.ratios.speechRatioDb, targets.speechDb), voiceCut(bus.ratios.gapRatioDb, targets.gapDb));
+    const musicCutDb = bus.under.db !== null && bus.under.db < UNDER_MUSIC_MARGIN_DB ? UNDER_MUSIC_MARGIN_DB - bus.under.db + CORRECTION_MARGIN_DB : 0;
+    for (const st of states) {
+      // Lowered: every effect when the sum is too loud for the voice, and the ones sounding where it is above the music.
+      const cut = Math.max(voiceShort ? cutDb : 0, bus.under.short.some((w) => touches(st.base, w)) ? musicCutDb : 0);
+      if (cut <= 0) continue;
+      st.gains = { speechGainDb: clampGain(st.gains.speechGainDb - cut), gapGainDb: clampGain(st.gains.gapGainDb - cut) };
+      Object.assign(st, await st.measure(st.gains));
+      st.passes++;
+    }
+    bus = measureBus();
+  }
+
+  const planned: PlannedEffect[] = states.map((st) => ({ ...st.base, ...st.gains }));
+  const effects: EffectReport[] = states.map((st, i) => ({
+    index: i,
+    id: st.base.id ?? null,
+    file: st.base.file,
+    role: st.base.role,
+    startMs: st.base.startMs,
+    endMs: st.base.endMs,
+    ...st.gains,
+    speechRatioDb: round(st.m.ratios.speechRatioDb),
+    gapRatioDb: round(st.m.ratios.gapRatioDb),
+    peakRatioDb: round(st.m.peakRatioDb),
+    ok: effectPasses(st.base.role, st.m, rule),
+    passes: st.passes,
+  }));
+  const busOk = ratiosPass(bus.ratios, { speechDb: targets.speechDb - rule.toleranceDb, gapDb: targets.gapDb - rule.toleranceDb }) && (bus.under.db === null || bus.under.db >= 0);
+  return {
+    planned,
+    report: {
+      rule: {
+        ambience: { underSpeechDbBelowVoice: rule.ambience.underSpeechDbBelowVoice, betweenSpeechDbBelowVoice: rule.ambience.betweenSpeechDbBelowVoice },
+        spot: { dbBelowVoice: rule.spot.dbBelowVoice },
+        toleranceDb: rule.toleranceDb,
+        busSpeechDb: targets.speechDb,
+        busGapDb: targets.gapDb,
+        momentaryMs: MOMENTARY_MS,
+        windowMs: MUSIC_LEVEL_RULE.windowMs,
+        gapMinMs: MUSIC_LEVEL_RULE.gapMinMs,
+      },
+      voiceLufs: o.voiceLufs === null ? null : +o.voiceLufs.toFixed(2),
+      effects,
+      bus: { speechRatioDb: round(bus.ratios.speechRatioDb), gapRatioDb: round(bus.ratios.gapRatioDb), belowMusicDb: round(bus.under.db), ok: busOk },
+      ok: effects.every((e) => e.ok) && busOk,
+    },
+  };
+};
