@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="welding-mask" data-antennae="over">
+  <title>Say What? topic costume: welding mask flipped up</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="translate(0 0)">
+    <path id="welding-pivot-right" fill="#6E737C" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 180 306 C 180 287.2, 195.2 272, 214 272 C 232.8 272, 248 287.2, 248 306 C 248 324.8, 232.8 340, 214 340 C 195.2 340, 180 324.8, 180 306 Z"/>
+    <path id="welding-pivot-left" fill="#6E737C" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 752 306 C 752 287.2, 767.2 272, 786 272 C 804.8 272, 820 287.2, 820 306 C 820 324.8, 804.8 340, 786 340 C 767.2 340, 752 324.8, 752 306 Z"/>
+    <path id="welding-shell" fill="#3E4652" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 220 302 C 204 190, 300 74, 500 70 C 700 74, 796 190, 780 302 C 640 272, 360 272, 220 302 Z"/>
+    <path id="welding-shell-shade" fill="#2C333D" d="M 660 96 C 752 140, 794 214, 778 300 C 750 294, 726 290, 704 288 C 720 220, 704 148, 660 96 Z"/>
+    <path id="welding-shell-glint" fill="#5C6676" d="M 270 232 C 290 168, 340 120, 410 96 C 360 138, 330 182, 312 236 Z"/>
+    <path fill="none" stroke="#6E737C" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 236 292 C 380 266, 620 266, 764 292"/>
+    <path id="welding-window" fill="#1E1E26" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 420 118 L 580 118 C 594 118, 602 126, 602 140 L 602 184 C 602 198, 594 206, 580 206 L 420 206 C 406 206, 398 198, 398 184 L 398 140 C 398 126, 406 118, 420 118 Z"/>
+    <path id="welding-glass" fill="#1B4D3E" d="M 424 134 L 576 134 L 576 190 L 424 190 Z"/>
+    <path id="welding-glass-glint" fill="#4E8C74" d="M 436 180 L 470 140 L 490 140 L 456 180 Z"/>
+  </g>
+</svg>

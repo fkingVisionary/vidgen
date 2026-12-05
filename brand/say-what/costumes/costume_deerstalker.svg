@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="deerstalker" data-antennae="over">
+  <title>Say What? topic costume: deerstalker cap</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. #costume-front is drawn over the antennae (a bill or a visor in front of them). A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-4 500 290) translate(500 300) scale(1.08) translate(-500 -300)">
+    <path id="deer-dome" fill="#C9A46A" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 252 300 C 242 196, 338 134, 500 134 C 662 134, 758 196, 748 300 C 580 288, 420 288, 252 300 Z"/>
+    <path fill="none" stroke="#8A6A3A" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 274 196 C 400 176, 600 176, 726 196 M 260 246 C 400 228, 600 228, 740 246"/>
+    <path fill="none" stroke="#8A6A3A" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 380 156 C 362 200, 354 250, 354 290 M 500 136 C 500 190, 500 240, 500 288 M 620 156 C 638 200, 646 250, 646 290"/>
+    <path fill="none" stroke="#A9864E" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 316 180 C 302 220, 296 260, 298 296 M 440 140 C 432 190, 428 240, 428 288 M 560 140 C 568 190, 572 240, 572 288 M 684 180 C 698 220, 704 260, 702 296"/>
+    <path id="deer-flap-right" fill="#B8935A" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 262 262 C 250 214, 276 170, 328 156 L 352 222 C 322 236, 296 252, 262 262 Z"/>
+    <path id="deer-flap-left" fill="#B8935A" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 738 262 C 750 214, 724 170, 672 156 L 648 222 C 678 236, 704 252, 738 262 Z"/>
+    <path id="deer-bow-right" fill="#7A5A2E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 496 134 C 462 104, 430 112, 432 138 C 446 150, 474 146, 496 134 Z"/>
+    <path id="deer-bow-left" fill="#7A5A2E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 504 134 C 538 104, 570 112, 568 138 C 554 150, 526 146, 504 134 Z"/>
+    <path id="deer-bow-knot" fill="#7A5A2E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 486 134 C 486 127.4, 492.3 122, 500 122 C 507.7 122, 514 127.4, 514 134 C 514 140.6, 507.7 146, 500 146 C 492.3 146, 486 140.6, 486 134 Z"/>
+  </g>
+  <g id="costume-front" transform="rotate(-4 500 290) translate(500 300) scale(1.08) translate(-500 -300)">
+    <path id="deer-peak" fill="#B8935A" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 330 292 C 400 282, 600 282, 670 292 C 660 318, 600 332, 500 332 C 400 332, 340 318, 330 292 Z"/>
+    <path fill="none" stroke="#8A6A3A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M 360 302 C 440 296, 560 296, 640 302"/>
+  </g>
+</svg>

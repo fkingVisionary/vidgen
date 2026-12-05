@@ -67,14 +67,19 @@ export function swapFace(base: string, head: string): string {
 /** Whether a costume file asks for the antennae to be drawn again over it. */
 export const antennaeOver = (costume: string): boolean => !/data-antennae="under"/.test(costume);
 
-/** The base with a costume at the end of its #head (and the antennae again over a hat). */
+/**
+ * The base with a costume at the end of its #head: its #costume layer, the antennae again over it when it asks for them
+ * (a hat they come through), then its #costume-front layer, if it has one, over the antennae (a bill or a visor in front
+ * of their stalks).
+ */
 export function wearCostume(base: string, costume: string): string {
   const head = elementSpan(base, 'head');
   const piece = elementOf(costume, 'costume');
   if (!head || !piece) throw new Error('the costume cannot be worn: the figure has no #head or the costume no #costume');
   const antennae = antennaeOver(costume) ? elementOf(base.slice(head.start, head.end), 'antennae') : null;
+  const front = elementOf(costume, 'costume-front');
   const close = base.lastIndexOf('</g>', head.end);
-  const added = `${piece}${antennae ? withoutIds(antennae) : ''}`;
+  const added = `${piece}${antennae ? withoutIds(antennae) : ''}${front ?? ''}`;
   return base.slice(0, close) + added + base.slice(close);
 }
 
@@ -130,6 +135,30 @@ export const COSTUME_NAMES: Record<ThumbnailCostume, string> = {
   'captain-cap': "a captain's cap",
   'hard-hat': 'a hard hat',
   'lab-goggles': 'lab goggles',
+  'police-cap': 'a peaked police-style cap (no insignia)',
+  'firefighter-helmet': "a firefighter's helmet",
+  'astronaut-helmet': "an astronaut's helmet",
+  'aviator-cap': "a 1920s aviator's leather cap with goggles",
+  'chef-toque': "a chef's toque",
+  'surgeon-cap': "a surgeon's cap, the mask hanging from one ear",
+  'reporter-fedora': "a news reporter's fedora with a press card",
+  'baseball-cap': 'a baseball cap',
+  beanie: 'a knitted beanie with a pom-pom',
+  headset: 'a headset with a microphone',
+  'vr-headset': 'a VR headset pushed up on the forehead',
+  sunglasses: 'sunglasses pushed up on the head',
+  'graduation-cap': 'a graduation cap',
+  'party-hat': 'a party hat',
+  'hazmat-hood': 'a hazmat suit hood',
+  'scuba-mask': 'a scuba mask and snorkel pushed up on the forehead',
+  'welding-mask': 'a welding mask flipped up',
+  'viking-helmet': 'a horned Viking-style helmet',
+  'knight-helmet': "a knight's helmet, the visor up",
+  crown: 'a crown',
+  'pirate-hat': "a pirate's tricorn hat",
+  'cowboy-hat': 'a cowboy hat',
+  deerstalker: 'a deerstalker cap',
+  'banker-visor': "a banker's green eyeshade visor",
 };
 
 /** What each costume says about a topic (the Packager's list). */
@@ -142,6 +171,30 @@ export const COSTUME_TOPICS: Record<ThumbnailCostume, string> = {
   'captain-cap': 'ships, the sea, voyages, shipwrecks',
   'hard-hat': 'building, engineering, disasters of construction',
   'lab-goggles': 'science, inventions, experiments, medicine',
+  'police-cap': 'crimes, heists, manhunts, the law, true crime',
+  'firefighter-helmet': 'fires, rescues, disasters, explosions',
+  'astronaut-helmet': 'space, rockets, the Moon, satellites, aliens',
+  'aviator-cap': 'early flight, pilots, air races, lost flights, 1900s-1930s',
+  'chef-toque': 'food, restaurants, recipes, food scandals',
+  'surgeon-cap': 'medicine, hospitals, surgery, doctors, pandemics',
+  'reporter-fedora': 'journalism, newspapers, hoaxes, scoops, propaganda',
+  'baseball-cap': 'sport, everyday modern life, America, fans',
+  beanie: 'winter, cold places, modern street life, polar trips',
+  headset: 'call centres, gaming, radio, air traffic, tech support, scams by phone',
+  'vr-headset': 'virtual reality, video games, the internet, tech fads',
+  sunglasses: 'celebrities, Hollywood, influencers, summer, cool cons',
+  'graduation-cap': 'schools, universities, exams, degrees, prodigies',
+  'party-hat': 'celebrations, records, lottery wins, birthdays, weird festivals',
+  'hazmat-hood': 'chemicals, radiation, outbreaks, toxic disasters',
+  'scuba-mask': 'diving, the deep sea, sunken wrecks, treasure underwater',
+  'welding-mask': 'factories, industry, metal, inventions built by hand',
+  'viking-helmet': 'Vikings, Norse sagas, raids, the early Middle Ages',
+  'knight-helmet': 'the Middle Ages, castles, knights, crusades, sieges',
+  crown: 'kings and queens, royals, empires, successions',
+  'pirate-hat': 'pirates, treasure, privateers, the high seas',
+  'cowboy-hat': 'the Wild West, outlaws, ranches, gold rushes, oil',
+  deerstalker: 'Victorian mysteries, puzzles, sleuthing, unsolved cases',
+  'banker-visor': 'money, banks, accounting, frauds, markets, crashes',
 };
 
 export const isCostume = (v: unknown): v is ThumbnailCostume => typeof v === 'string' && (THUMBNAIL_COSTUMES as readonly string[]).includes(v);

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="viking-helmet" data-antennae="over">
+  <title>Say What? topic costume: horned Viking-style helmet</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-4 500 290) translate(500 300) scale(1.04) translate(-500 -300)">
+    <path id="viking-horn-right" fill="#F5EBD7" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 298 246 C 232 248, 172 206, 156 116 C 150 80, 178 72, 190 100 C 210 152, 252 178, 316 182 Z"/>
+    <path id="viking-horn-left" fill="#F5EBD7" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 702 246 C 768 248, 828 206, 844 116 C 850 80, 822 72, 810 100 C 790 152, 748 178, 684 182 Z"/>
+    <path fill="none" stroke="#C9B58E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 236 204 C 246 190, 250 176, 250 162 M 186 168 C 200 158, 206 144, 206 130"/>
+    <path fill="none" stroke="#C9B58E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 764 204 C 754 190, 750 176, 750 162 M 814 168 C 800 158, 794 144, 794 130"/>
+    <path id="viking-dome" fill="#A7B1BC" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 262 300 C 252 196, 348 132, 500 132 C 652 132, 748 196, 738 300 C 580 288, 420 288, 262 300 Z"/>
+    <path id="viking-dome-shade" fill="#86909B" d="M 654 150 C 716 186, 748 238, 736 298 C 712 296, 696 294, 684 294 C 690 236, 680 190, 654 150 Z"/>
+    <path id="viking-dome-glint" fill="#D3DAE2" d="M 300 232 C 316 196, 350 168, 400 152 C 368 178, 346 206, 334 240 Z"/>
+    <path id="viking-ridge" fill="#B87333" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 478 136 L 522 136 L 526 262 L 474 262 Z"/>
+    <path id="viking-rim" fill="#B87333" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 252 268 C 420 252, 580 252, 748 268 L 750 306 C 580 292, 420 292, 250 306 Z"/>
+    <path id="viking-rivet-1" fill="#7A4A1E" d="M 311 286 C 311 281.6, 315 278, 320 278 C 325 278, 329 281.6, 329 286 C 329 290.4, 325 294, 320 294 C 315 294, 311 290.4, 311 286 Z"/>
+    <path id="viking-rivet-2" fill="#7A4A1E" d="M 401 280 C 401 275.6, 405 272, 410 272 C 415 272, 419 275.6, 419 280 C 419 284.4, 415 288, 410 288 C 405 288, 401 284.4, 401 280 Z"/>
+    <path id="viking-rivet-3" fill="#7A4A1E" d="M 581 280 C 581 275.6, 585 272, 590 272 C 595 272, 599 275.6, 599 280 C 599 284.4, 595 288, 590 288 C 585 288, 581 284.4, 581 280 Z"/>
+    <path id="viking-rivet-4" fill="#7A4A1E" d="M 671 286 C 671 281.6, 675 278, 680 278 C 685 278, 689 281.6, 689 286 C 689 290.4, 685 294, 680 294 C 675 294, 671 290.4, 671 286 Z"/>
+    <path id="viking-nasal" fill="#A7B1BC" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 484 296 L 516 296 L 512 326 C 506 332, 494 332, 488 326 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="police-cap" data-antennae="over">
+  <title>Say What? topic costume: peaked police-style cap (no insignia)</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. #costume-front is drawn over the antennae (a bill or a visor in front of them). A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-4 500 290) translate(500 300) scale(1.1) translate(-500 -300)">
+    <path id="police-crown" fill="#24324F" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 240 280 C 226 214, 296 158, 500 154 C 704 158, 774 214, 760 280 C 600 266, 400 266, 240 280 Z"/>
+    <path id="police-crown-glint" fill="#3A4C72" d="M 262 262 C 262 224, 302 196, 382 180 C 334 206, 318 234, 322 262 Z"/>
+    <path id="police-band" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 270 246 C 420 234, 580 234, 730 246 L 734 296 C 580 284, 420 284, 266 296 Z"/>
+    <path fill="none" stroke="#C7CCD6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M 290 256 C 420 246, 580 246, 710 256"/>
+    <path id="police-badge" fill="#D7DCE4" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 500 176 C 528 186, 546 186, 556 182 C 558 222, 546 252, 500 272 C 454 252, 442 222, 444 182 C 454 186, 472 186, 500 176 Z"/>
+    <path id="police-badge-inner" fill="#AEB6C2" d="M 500 200 C 516 206, 526 206, 532 204 C 532 228, 524 244, 500 256 C 476 244, 468 228, 468 204 C 474 206, 484 206, 500 200 Z"/>
+  </g>
+  <g id="costume-front" transform="rotate(-4 500 290) translate(500 300) scale(1.1) translate(-500 -300)">
+    <path id="police-visor" fill="#121218" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 280 292 C 380 282, 620 282, 720 292 C 706 322, 626 338, 500 338 C 374 338, 294 322, 280 292 Z"/>
+    <path id="police-visor-glint" fill="#3D3D4A" d="M 350 300 C 420 296, 470 296, 520 298 C 470 306, 420 310, 362 312 Z"/>
+  </g>
+</svg>

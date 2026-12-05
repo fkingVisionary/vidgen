@@ -431,11 +431,55 @@ export const PRESENTER_THUMBNAIL_LAYOUTS: readonly ThumbnailLayout[] = ['mascot-
 /** How many words each layout takes, at most (the profile's maxWords caps them too) and at least. */
 export const THUMBNAIL_LAYOUT_WORDS: Partial<Record<ThumbnailLayout, { min: number; max: number }>> = { 'banner-scene': { min: 2, max: 4 }, 'big-reaction': { min: 1, max: 2 } };
 /**
- * The topic costumes the brand set can draw on the presenter's head (THUMB-1): separate vector pieces over his
- * approved art (brand/say-what/costumes), registered awaiting the owner's approval.
+ * The hand-made topic costumes the brand set can draw on the presenter's head: separate vector pieces over his
+ * approved art (brand/say-what/costumes), registered awaiting the owner's approval. THUMB-1's eight, then COSTUME-2's
+ * twenty-four (modern and historic). A channel's library also holds the costumes drawn for it on demand
+ * (GENERATED_COSTUME_PREFIX): its keys are not in this list.
  */
-export const THUMBNAIL_COSTUMES = ['detective-fedora', 'explorer-hat', 'miner-helmet', 'laurel-wreath', 'top-hat', 'captain-cap', 'hard-hat', 'lab-goggles'] as const;
+export const THUMBNAIL_COSTUMES = [
+  'detective-fedora',
+  'explorer-hat',
+  'miner-helmet',
+  'laurel-wreath',
+  'top-hat',
+  'captain-cap',
+  'hard-hat',
+  'lab-goggles',
+  // COSTUME-2: jobs and uniforms
+  'police-cap',
+  'firefighter-helmet',
+  'astronaut-helmet',
+  'aviator-cap',
+  'chef-toque',
+  'surgeon-cap',
+  'reporter-fedora',
+  // modern everyday
+  'baseball-cap',
+  'beanie',
+  'headset',
+  'vr-headset',
+  'sunglasses',
+  'graduation-cap',
+  'party-hat',
+  // tech and hazard
+  'hazmat-hood',
+  'scuba-mask',
+  'welding-mask',
+  // history and adventure
+  'viking-helmet',
+  'knight-helmet',
+  'crown',
+  'pirate-hat',
+  'cowboy-hat',
+  'deerstalker',
+  // money and business
+  'banker-visor',
+] as const;
 export type ThumbnailCostume = (typeof THUMBNAIL_COSTUMES)[number];
+/** A costume drawn for a channel on demand (COSTUME-2) has a key with this prefix ("gen-aviator-leather-helmet"). */
+export const GENERATED_COSTUME_PREFIX = 'gen-';
+/** A costume's key in a channel's library: a hand-made one's, or a generated one's (lowercase words and hyphens). */
+export const COSTUME_KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** How the code composes the thumbnail; the defaults are the composition the packager draws today. */
 export const ChannelThumbnail = z.strictObject({

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="graduation-cap" data-antennae="over">
+  <title>Say What? topic costume: graduation cap</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-5 500 290)">
+    <path id="grad-skull" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 316 300 C 314 262, 330 232, 362 224 L 638 224 C 670 232, 686 262, 684 300 C 600 290, 400 290, 316 300 Z"/>
+    <path id="grad-board-edge" fill="#15151B" stroke="#0B0B0E" stroke-width="16" stroke-linejoin="round" d="M 166 190 L 500 252 L 834 190 L 834 212 L 500 274 L 166 212 Z"/>
+    <path id="grad-board" fill="#33333C" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 166 190 L 500 128 L 834 190 L 500 252 Z"/>
+    <path id="grad-board-glint" fill="#4A4A56" d="M 214 190 L 500 136 L 524 141 L 240 195 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" d="M 500 190 C 610 194, 730 200, 806 214 C 816 240, 816 280, 810 304"/>
+    <path fill="none" stroke="#E53935" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 500 190 C 610 194, 730 200, 806 214 C 816 240, 816 280, 810 304"/>
+    <path id="grad-button" fill="#E53935" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 480 190 C 480 183.4, 489 178, 500 178 C 511 178, 520 183.4, 520 190 C 520 196.6, 511 202, 500 202 C 489 202, 480 196.6, 480 190 Z"/>
+    <path id="grad-tassel" fill="#E53935" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 794 296 L 826 296 L 840 384 L 780 384 Z"/>
+    <path fill="none" stroke="#9E2124" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 796 330 L 790 376 M 810 330 L 810 376 M 824 330 L 830 376"/>
+  </g>
+</svg>

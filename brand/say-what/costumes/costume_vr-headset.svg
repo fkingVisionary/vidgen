@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="vr-headset" data-antennae="under">
+  <title>Say What? topic costume: VR headset pushed up on the forehead</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="under": the antennae stay where they are, behind it. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-3 500 290) translate(500 300) scale(1.12) translate(-500 -300)">
+    <path id="vr-strap" fill="#3A3A46" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 192 282 C 330 262, 670 262, 808 282 L 810 318 C 670 300, 330 300, 190 318 Z"/>
+    <path id="vr-body" fill="#F4F4F7" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 340 198 L 660 198 C 690 198, 708 216, 708 246 L 708 270 C 708 300, 690 314, 660 314 L 340 314 C 310 314, 292 300, 292 270 L 292 246 C 292 216, 310 198, 340 198 Z"/>
+    <path id="vr-body-shade" fill="#D4DAE2" d="M 296 282 C 300 302, 316 312, 340 312 L 660 312 C 684 312, 700 302, 704 282 C 600 292, 400 292, 296 282 Z"/>
+    <path id="vr-panel" fill="#26262E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 356 218 L 644 218 C 664 218, 678 230, 678 250 L 678 262 C 678 282, 664 292, 644 292 L 356 292 C 336 292, 322 282, 322 262 L 322 250 C 322 230, 336 218, 356 218 Z"/>
+    <path id="vr-panel-glint" fill="#56657E" d="M 352 232 L 470 232 L 436 278 L 344 278 C 338 268, 338 240, 352 232 Z"/>
+    <path fill="none" stroke="#4FC3F7" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 560 270 L 640 270"/>
+  </g>
+</svg>

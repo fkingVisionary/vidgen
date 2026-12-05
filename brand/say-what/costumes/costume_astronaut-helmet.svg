@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="astronaut-helmet" data-antennae="under">
+  <title>Say What? topic costume: astronaut's helmet</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="under": the antennae stay where they are, behind it. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="translate(0 0)">
+    <path id="astro-collar" fill="#E9EDF2" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 196 790 C 300 860, 700 860, 804 790 L 826 862 C 700 944, 300 944, 174 862 Z"/>
+    <path id="astro-collar-shade" fill="#C3CCD6" d="M 182 850 C 300 924, 700 924, 818 850 L 826 862 C 700 944, 300 944, 174 862 Z"/>
+    <path id="astro-light-red" fill="#E53935" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 284 868 C 284 861.4, 291.2 856, 300 856 C 308.8 856, 316 861.4, 316 868 C 316 874.6, 308.8 880, 300 880 C 291.2 880, 284 874.6, 284 868 Z"/>
+    <path id="astro-light-blue" fill="#1E88E5" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 684 868 C 684 861.4, 691.2 856, 700 856 C 708.8 856, 716 861.4, 716 868 C 716 874.6, 708.8 880, 700 880 C 691.2 880, 684 874.6, 684 868 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" d="M 104 446 C 104 218.5, 281.3 34, 500 34 C 718.7 34, 896 218.5, 896 446 C 896 673.5, 718.7 858, 500 858 C 281.3 858, 104 673.5, 104 446 Z"/>
+    <path fill="none" stroke="#DDE7F0" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" d="M 104 446 C 104 218.5, 281.3 34, 500 34 C 718.7 34, 896 218.5, 896 446 C 896 673.5, 718.7 858, 500 858 C 281.3 858, 104 673.5, 104 446 Z"/>
+    <path id="astro-glint" fill="#FFFFFF" d="M 196 320 C 214 216, 284 134, 392 98 C 318 152, 262 226, 238 326 Z"/>
+    <path id="astro-glint-2" fill="#FFFFFF" d="M 832 500 C 838 560, 830 620, 806 676 C 812 620, 816 560, 816 500 Z"/>
+  </g>
+</svg>

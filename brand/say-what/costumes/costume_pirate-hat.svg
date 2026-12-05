@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="pirate-hat" data-antennae="over">
+  <title>Say What? topic costume: pirate's tricorn hat</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-5 500 290)">
+    <path id="pirate-hat" fill="#1E1E26" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 150 250 C 190 196, 262 186, 320 214 C 380 146, 620 146, 680 214 C 738 186, 810 196, 850 250 C 818 268, 784 298, 762 322 C 650 300, 560 324, 500 338 C 440 324, 350 300, 238 322 C 216 298, 182 268, 150 250 Z"/>
+    <path fill="none" stroke="#F5A623" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" d="M 176 248 C 214 214, 270 208, 322 232 M 678 232 C 730 208, 786 214, 824 248"/>
+    <path id="pirate-hat-glint" fill="#3A3A46" d="M 360 210 C 400 178, 450 166, 500 166 C 450 178, 410 196, 382 222 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" d="M 444 220 L 556 286 M 556 220 L 444 286"/>
+    <path fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" d="M 444 220 L 556 286 M 556 220 L 444 286"/>
+    <path id="pirate-skull" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 500 196 C 532 196, 552 218, 552 242 C 552 260, 540 268, 530 272 L 530 286 L 470 286 L 470 272 C 460 268, 448 260, 448 242 C 448 218, 468 196, 500 196 Z"/>
+    <path id="pirate-eye-right" fill="#0B0B0E" d="M 471 240 C 471 233.4, 475.9 228, 482 228 C 488.1 228, 493 233.4, 493 240 C 493 246.6, 488.1 252, 482 252 C 475.9 252, 471 246.6, 471 240 Z"/>
+    <path id="pirate-eye-left" fill="#0B0B0E" d="M 507 240 C 507 233.4, 511.9 228, 518 228 C 524.1 228, 529 233.4, 529 240 C 529 246.6, 524.1 252, 518 252 C 511.9 252, 507 246.6, 507 240 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 490 276 L 490 286 M 510 276 L 510 286"/>
+  </g>
+</svg>

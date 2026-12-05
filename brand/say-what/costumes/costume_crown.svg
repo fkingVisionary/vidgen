@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="crown" data-antennae="over">
+  <title>Say What? topic costume: crown</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-6 500 290) translate(500 300) scale(1.22) translate(-500 -300)">
+    <path id="crown-points" fill="#F5A623" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 304 240 L 286 140 L 370 196 L 412 124 L 456 192 L 500 108 L 544 192 L 588 124 L 630 196 L 714 140 L 696 240 C 580 228, 420 228, 304 240 Z"/>
+    <path id="crown-points-shade" fill="#D4861B" d="M 630 196 L 714 140 L 696 240 C 670 238, 650 236, 630 234 Z"/>
+    <path id="crown-band" fill="#F5A623" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 300 300 L 304 236 C 420 226, 580 226, 696 236 L 700 300 C 580 290, 420 290, 300 300 Z"/>
+    <path id="crown-band-shade" fill="#D4861B" d="M 640 230 L 696 236 L 700 298 C 680 296, 660 294, 640 293 Z"/>
+    <path id="crown-pearl-1" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 271 134 C 271 126.3, 277.7 120, 286 120 C 294.3 120, 301 126.3, 301 134 C 301 141.7, 294.3 148, 286 148 C 277.7 148, 271 141.7, 271 134 Z"/>
+    <path id="crown-pearl-2" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 397 118 C 397 110.3, 403.7 104, 412 104 C 420.3 104, 427 110.3, 427 118 C 427 125.7, 420.3 132, 412 132 C 403.7 132, 397 125.7, 397 118 Z"/>
+    <path id="crown-pearl-3" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 483 102 C 483 93.2, 490.6 86, 500 86 C 509.4 86, 517 93.2, 517 102 C 517 110.8, 509.4 118, 500 118 C 490.6 118, 483 110.8, 483 102 Z"/>
+    <path id="crown-pearl-4" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 573 118 C 573 110.3, 579.7 104, 588 104 C 596.3 104, 603 110.3, 603 118 C 603 125.7, 596.3 132, 588 132 C 579.7 132, 573 125.7, 573 118 Z"/>
+    <path id="crown-pearl-5" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 699 134 C 699 126.3, 705.7 120, 714 120 C 722.3 120, 729 126.3, 729 134 C 729 141.7, 722.3 148, 714 148 C 705.7 148, 699 141.7, 699 134 Z"/>
+    <path id="crown-gem-red" fill="#E53935" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 474 264 C 474 253, 485.6 244, 500 244 C 514.4 244, 526 253, 526 264 C 526 275, 514.4 284, 500 284 C 485.6 284, 474 275, 474 264 Z"/>
+    <path id="crown-gem-blue" fill="#1E88E5" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 376 266 C 376 257.2, 384.1 250, 394 250 C 403.9 250, 412 257.2, 412 266 C 412 274.8, 403.9 282, 394 282 C 384.1 282, 376 274.8, 376 266 Z"/>
+    <path id="crown-gem-green" fill="#43A047" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 588 266 C 588 257.2, 596.1 250, 606 250 C 615.9 250, 624 257.2, 624 266 C 624 274.8, 615.9 282, 606 282 C 596.1 282, 588 274.8, 588 266 Z"/>
+  </g>
+</svg>

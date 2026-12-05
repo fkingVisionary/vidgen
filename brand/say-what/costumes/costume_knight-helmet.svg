@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="knight-helmet" data-antennae="over">
+  <title>Say What? topic costume: knight's helmet, the visor up</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="translate(0 0)">
+    <path id="knight-cheek-right" fill="#B0BAC5" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 250 290 C 214 370, 206 450, 222 530 C 240 548, 270 548, 284 530 C 280 450, 280 370, 286 300 Z"/>
+    <path id="knight-cheek-left" fill="#B0BAC5" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 760 290 C 806 370, 816 450, 806 530 C 798 546, 788 548, 782 530 C 782 450, 782 370, 778 300 Z"/>
+    <path id="knight-dome" fill="#B0BAC5" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 250 310 C 240 190, 340 124, 500 124 C 660 124, 760 190, 750 310 C 590 296, 410 296, 250 310 Z"/>
+    <path id="knight-dome-shade" fill="#8E99A6" d="M 664 146 C 730 186, 762 244, 748 306 C 724 304, 708 302, 692 300 C 700 238, 690 186, 664 146 Z"/>
+    <path id="knight-visor" fill="#C9D1DA" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 296 254 C 336 196, 436 170, 500 170 C 564 170, 664 196, 704 254 C 640 240, 560 234, 500 234 C 440 234, 360 240, 296 254 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" d="M 372 216 L 456 204 M 544 204 L 628 216"/>
+    <path fill="none" stroke="#8E99A6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M 500 172 L 500 232"/>
+    <path id="knight-plume" fill="#E53935" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 470 130 C 440 70, 470 26, 530 24 C 600 22, 650 64, 640 128 C 610 104, 580 104, 556 116 C 530 104, 500 110, 470 130 Z"/>
+    <path id="knight-plume-shade" fill="#B9282B" d="M 590 108 C 612 102, 630 108, 640 122 C 646 96, 634 70, 614 56 C 622 80, 614 98, 590 108 Z"/>
+    <path id="knight-plume-socket" fill="#8E99A6" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 520 112 L 580 112 L 576 136 L 524 136 Z"/>
+    <path id="knight-rim" fill="#8E99A6" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 244 286 C 420 270, 580 270, 756 286 L 758 318 C 580 302, 420 302, 242 318 Z"/>
+    <path id="knight-rivet-1" fill="#5E6875" d="M 321 298 C 321 293.6, 325 290, 330 290 C 335 290, 339 293.6, 339 298 C 339 302.4, 335 306, 330 306 C 325 306, 321 302.4, 321 298 Z"/>
+    <path id="knight-rivet-2" fill="#5E6875" d="M 491 292 C 491 287.6, 495 284, 500 284 C 505 284, 509 287.6, 509 292 C 509 296.4, 505 300, 500 300 C 495 300, 491 296.4, 491 292 Z"/>
+    <path id="knight-rivet-3" fill="#5E6875" d="M 661 298 C 661 293.6, 665 290, 670 290 C 675 290, 679 293.6, 679 298 C 679 302.4, 675 306, 670 306 C 665 306, 661 302.4, 661 298 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="party-hat" data-antennae="under">
+  <title>Say What? topic costume: party hat</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="under": the antennae stay where they are, behind it. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(12 500 290) translate(500 300) scale(1.3) translate(-500 -300)">
+    <path id="party-cone" fill="#29B6F6" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 418 296 L 500 112 L 582 296 C 552 304, 448 304, 418 296 Z"/>
+    <path id="party-cone-shade" fill="#0288D1" d="M 500 112 L 582 296 C 566 300, 548 302, 530 302 Z"/>
+    <path id="party-dot-1" fill="#FFFFFF" d="M 456 256 C 456 249.4, 462.3 244, 470 244 C 477.7 244, 484 249.4, 484 256 C 484 262.6, 477.7 268, 470 268 C 462.3 268, 456 262.6, 456 256 Z"/>
+    <path id="party-dot-2" fill="#FFFFFF" d="M 516 214 C 516 207.9, 521.4 203, 528 203 C 534.6 203, 540 207.9, 540 214 C 540 220.1, 534.6 225, 528 225 C 521.4 225, 516 220.1, 516 214 Z"/>
+    <path id="party-dot-3" fill="#FFFFFF" d="M 475 182 C 475 176.5, 479.9 172, 486 172 C 492.1 172, 497 176.5, 497 182 C 497 187.5, 492.1 192, 486 192 C 479.9 192, 475 187.5, 475 182 Z"/>
+    <path id="party-dot-4" fill="#FFFFFF" d="M 504 146 C 504 142.1, 507.6 139, 512 139 C 516.4 139, 520 142.1, 520 146 C 520 149.9, 516.4 153, 512 153 C 507.6 153, 504 149.9, 504 146 Z"/>
+    <path id="party-dot-5" fill="#FFFFFF" d="M 541 266 C 541 260.5, 545.9 256, 552 256 C 558.1 256, 563 260.5, 563 266 C 563 271.5, 558.1 276, 552 276 C 545.9 276, 541 271.5, 541 266 Z"/>
+    <path id="party-trim" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 400 290 L 420 272 L 440 292 L 460 274 L 480 294 L 500 274 L 520 294 L 540 274 L 560 294 L 580 272 L 600 290 L 598 310 C 560 320, 440 320, 402 310 Z"/>
+    <path id="party-pom" fill="#E53935" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 522 108 Q 526.8 119.1 515.6 123.6 Q 511.1 134.8 500 130 Q 488.9 134.8 484.4 123.6 Q 473.2 119.1 478 108 Q 473.2 96.9 484.4 92.4 Q 488.9 81.2 500 86 Q 511.1 81.2 515.6 92.4 Q 526.8 96.9 522 108 Z"/>
+  </g>
+</svg>

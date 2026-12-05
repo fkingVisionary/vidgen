@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="cowboy-hat" data-antennae="over">
+  <title>Say What? topic costume: cowboy hat</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(5 500 290)">
+    <path id="cowboy-brim" fill="#A8743C" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 130 230 C 150 270, 210 292, 300 292 C 400 292, 600 292, 700 292 C 790 292, 850 270, 870 230 C 878 264, 862 310, 812 324 C 700 342, 300 342, 188 324 C 138 310, 122 264, 130 230 Z"/>
+    <path id="cowboy-brim-shade" fill="#8A5C2C" d="M 188 324 C 300 342, 700 342, 812 324 C 760 318, 700 314, 500 314 C 300 314, 240 318, 188 324 Z"/>
+    <path id="cowboy-crown" fill="#B98547" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 300 290 C 290 210, 310 140, 360 120 C 400 108, 440 140, 500 130 C 560 140, 600 108, 640 120 C 690 140, 710 210, 700 290 C 580 280, 420 280, 300 290 Z"/>
+    <path id="cowboy-crown-shade" fill="#9C6C36" d="M 640 124 C 684 146, 704 206, 698 288 C 682 287, 666 286, 650 285 C 660 220, 656 164, 640 124 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" d="M 500 134 C 494 160, 494 190, 500 214"/>
+    <path id="cowboy-band" fill="#5C3A20" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 302 252 C 420 240, 580 240, 698 252 L 700 288 C 580 278, 420 278, 300 288 Z"/>
+  </g>
+</svg>

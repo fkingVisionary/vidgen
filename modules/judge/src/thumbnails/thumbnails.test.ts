@@ -233,7 +233,7 @@ describe("the Packager's words for each layout", () => {
       [null, 'excited', 'explorer-hat'],
       [null, null, null],
     ]);
-    expect(() => EpisodePackageOutput.parse({ ...base, thumbnails: [{ layout: 'big-reaction', text: 'X', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, costume: 'crown' }] })).toThrow();
+    expect(() => EpisodePackageOutput.parse({ ...base, thumbnails: [{ layout: 'big-reaction', text: 'X', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null, costume: 'jester-hat' }] })).toThrow();
   });
 });
 

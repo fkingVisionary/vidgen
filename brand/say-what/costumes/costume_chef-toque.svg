@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="chef-toque" data-antennae="over">
+  <title>Say What? topic costume: chef's toque</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-3 500 290)">
+    <path id="toque-puff" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 330 226 C 262 214, 244 146, 288 110 C 298 58, 368 38, 410 62 C 440 22, 524 18, 552 56 C 594 26, 672 40, 682 96 C 742 118, 742 204, 670 222 Z"/>
+    <path id="toque-puff-shade" fill="#E3E9F0" d="M 682 100 C 726 124, 732 190, 672 214 C 690 180, 694 140, 682 100 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 410 66 C 398 100, 402 132, 420 156"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 552 60 C 562 94, 558 126, 540 150"/>
+    <path id="toque-band" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 320 300 L 330 212 C 420 204, 580 204, 670 212 L 680 300 C 580 292, 420 292, 320 300 Z"/>
+    <path id="toque-band-shade" fill="#DCE3EA" d="M 624 208 L 670 212 L 678 296 C 662 295, 646 294, 630 293 Z"/>
+    <path fill="none" stroke="#B8C2CE" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M 380 214 L 376 292 M 440 210 L 438 290 M 500 208 L 500 290 M 560 210 L 562 290 M 620 214 L 624 292"/>
+  </g>
+</svg>

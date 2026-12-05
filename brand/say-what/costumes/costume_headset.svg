@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="headset" data-antennae="over">
+  <title>Say What? topic costume: headset with a microphone</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="translate(0 0)">
+    <path id="headset-band" fill="#3A3A46" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 168 430 C 160 300, 250 214, 500 212 C 750 214, 840 300, 832 430 L 796 430 C 800 320, 732 250, 500 248 C 268 250, 200 320, 204 430 Z"/>
+    <path fill="none" stroke="#6A6A78" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M 214 360 C 240 290, 330 238, 500 234 C 670 238, 760 290, 786 360"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" d="M 190 540 C 198 620, 232 680, 286 702"/>
+    <path fill="none" stroke="#3A3A46" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" d="M 190 540 C 198 620, 232 680, 286 702"/>
+    <path id="headset-mic" fill="#26262E" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 266 704 C 266 691.8, 279.4 682, 296 682 C 312.6 682, 326 691.8, 326 704 C 326 716.2, 312.6 726, 296 726 C 279.4 726, 266 716.2, 266 704 Z"/>
+    <path id="headset-cup-right" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 126 476 C 126 428.5, 148.4 390, 176 390 C 203.6 390, 226 428.5, 226 476 C 226 523.5, 203.6 562, 176 562 C 148.4 562, 126 523.5, 126 476 Z"/>
+    <path id="headset-cup-right-ring" fill="#E53935" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 144 476 C 144 448.4, 155.6 426, 170 426 C 184.4 426, 196 448.4, 196 476 C 196 503.6, 184.4 526, 170 526 C 155.6 526, 144 503.6, 144 476 Z"/>
+    <path id="headset-cup-left" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 774 476 C 774 428.5, 796.4 390, 824 390 C 851.6 390, 874 428.5, 874 476 C 874 523.5, 851.6 562, 824 562 C 796.4 562, 774 523.5, 774 476 Z"/>
+    <path id="headset-cup-left-ring" fill="#E53935" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 804 476 C 804 448.4, 815.6 426, 830 426 C 844.4 426, 856 448.4, 856 476 C 856 503.6, 844.4 526, 830 526 C 815.6 526, 804 503.6, 804 476 Z"/>
+    <path id="headset-glint" fill="#6A6A78" d="M 146 430 C 150 412, 160 400, 172 394 C 164 412, 160 430, 158 450 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="firefighter-helmet" data-antennae="over">
+  <title>Say What? topic costume: firefighter's helmet (no insignia)</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(4 500 290) translate(500 300) scale(1.06) translate(-500 -300)">
+    <path id="fire-brim" fill="#B71C1C" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 150 318 C 190 262, 810 262, 850 318 C 862 340, 836 352, 800 344 C 690 322, 310 322, 200 344 C 164 352, 138 340, 150 318 Z"/>
+    <path id="fire-dome" fill="#E53935" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 268 300 C 258 190, 352 128, 500 128 C 648 128, 742 190, 732 300 C 580 288, 420 288, 268 300 Z"/>
+    <path id="fire-dome-shade" fill="#B9282B" d="M 652 148 C 714 182, 744 236, 730 298 C 708 296, 694 294, 682 294 C 688 236, 678 188, 652 148 Z"/>
+    <path fill="none" stroke="#9E2124" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 380 150 C 350 200, 336 250, 334 294"/>
+    <path fill="none" stroke="#9E2124" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 620 150 C 650 200, 664 250, 666 294"/>
+    <path id="fire-comb" fill="#C7CCD6" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 476 128 C 476 112, 524 112, 524 128 L 528 290 C 510 288, 490 288, 472 290 Z"/>
+    <path id="fire-shield" fill="#1E1E26" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 426 156 C 458 140, 542 140, 574 156 L 580 266 C 552 282, 448 282, 420 266 Z"/>
+    <path fill="none" stroke="#F2AE00" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M 444 170 C 470 160, 530 160, 556 170 L 560 256 C 536 266, 464 266, 440 256 Z"/>
+  </g>
+</svg>

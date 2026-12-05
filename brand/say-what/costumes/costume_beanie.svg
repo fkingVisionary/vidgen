@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="beanie" data-antennae="over">
+  <title>Say What? topic costume: knitted beanie with a pom-pom</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(4 500 290)">
+    <path id="beanie-pom" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 544 112 Q 555.2 129.9 535.6 137.9 Q 534.1 159 513.6 153.8 Q 500 170.1 486.4 153.8 Q 465.9 159 464.4 137.9 Q 444.8 129.9 456 112 Q 444.8 94.1 464.4 86.1 Q 465.9 65 486.4 70.2 Q 500 53.9 513.6 70.2 Q 534.1 65 535.6 86.1 Q 555.2 94.1 544 112 Z"/>
+    <path id="beanie-dome" fill="#E53935" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 236 300 C 226 190, 330 132, 500 132 C 670 132, 774 190, 764 300 Z"/>
+    <path id="beanie-dome-shade" fill="#B9282B" d="M 664 152 C 730 188, 768 240, 762 296 C 738 296, 722 296, 706 296 C 708 236, 694 190, 664 152 Z"/>
+    <path fill="none" stroke="#9E2124" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M 400 146 C 380 196, 370 246, 368 292"/>
+    <path fill="none" stroke="#9E2124" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M 500 136 C 500 190, 500 244, 500 292"/>
+    <path fill="none" stroke="#9E2124" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M 600 146 C 620 196, 630 246, 632 292"/>
+    <path id="beanie-cuff" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 212 262 C 360 240, 640 240, 788 262 C 798 290, 794 314, 782 332 C 640 312, 360 312, 218 332 C 206 314, 202 290, 212 262 Z"/>
+    <path fill="none" stroke="#C9D3DE" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M 260 262 L 262 326 M 310 256 L 311 320 M 360 252 L 360 316 M 410 249 L 410 314 M 460 248 L 460 312 M 510 248 L 510 312 M 560 249 L 560 313 M 610 251 L 610 315 M 660 254 L 659 318 M 710 258 L 708 322 M 750 262 L 748 326"/>
+    <path fill="none" stroke="#E53935" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" d="M 222 290 C 360 270, 640 270, 778 290"/>
+  </g>
+</svg>

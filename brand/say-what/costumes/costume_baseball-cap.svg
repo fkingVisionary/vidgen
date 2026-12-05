@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="baseball-cap" data-antennae="over">
+  <title>Say What? topic costume: baseball cap</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. #costume-front is drawn over the antennae (a bill or a visor in front of them). A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-4 500 290) translate(500 300) scale(1.08) translate(-500 -300)">
+    <path id="cap-crown" fill="#2D6CDF" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 262 300 C 250 200, 340 142, 500 142 C 660 142, 750 200, 738 300 C 580 290, 420 290, 262 300 Z"/>
+    <path id="cap-crown-shade" fill="#1F55B8" d="M 650 160 C 712 192, 744 240, 736 298 C 712 296, 696 294, 684 294 C 690 238, 680 194, 650 160 Z"/>
+    <path id="cap-crown-glint" fill="#5B8EF0" d="M 322 226 C 338 194, 372 168, 420 156 C 392 180, 372 206, 356 238 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 496 150 C 466 200, 440 250, 426 290"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 504 150 C 534 200, 560 250, 574 290"/>
+    <path id="cap-button" fill="#1F55B8" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 472 146 C 472 138.3, 484.5 132, 500 132 C 515.5 132, 528 138.3, 528 146 C 528 153.7, 515.5 160, 500 160 C 484.5 160, 472 153.7, 472 146 Z"/>
+  </g>
+  <g id="costume-front" transform="rotate(-4 500 290) translate(500 300) scale(1.08) translate(-500 -300)">
+    <path id="cap-bill" fill="#2458C2" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 250 290 C 320 272, 680 272, 750 290 C 770 300, 760 324, 728 332 C 640 346, 360 346, 272 332 C 240 324, 230 300, 250 290 Z"/>
+    <path id="cap-bill-glint" fill="#5B8EF0" d="M 318 292 C 420 280, 580 280, 682 290 C 580 292, 420 294, 324 302 Z"/>
+  </g>
+</svg>
