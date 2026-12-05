@@ -2,9 +2,11 @@ import { ATTENTION_WORDS, HOME_ANCHORS } from '@docengine/core';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link } from 'react-router';
-import { api } from '../api.ts';
+import { api, episodesApi } from '../api.ts';
 import { listNotes } from '../attention-plan.ts';
 import { AttentionQueue } from '../components/attention.tsx';
+import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
+import { EpisodeCard } from '../components/episode/EpisodeCard.tsx';
 import { IdeaCard } from '../components/ideas.tsx';
 import { useAnchor } from '../components/NextStep.tsx';
 import { PackagePanel } from '../components/package.tsx';
@@ -37,6 +39,9 @@ function useRunningBatches(ids: readonly string[]) {
 
 export function InboxPage() {
   const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 30_000 });
+  // Being made: the open episodes (none while episodes are switched off); every film is on Making.
+  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 30_000 });
+  const beingMade = episodes.data ?? [];
   const d = inbox.data;
   useRunningBatches((d?.batches ?? []).filter((b) => b.status === 'RUNNING').map((b) => b.id));
   const offsetMs = clockOffset(d?.attention?.serverNow, inbox.dataUpdatedAt);
@@ -45,12 +50,30 @@ export function InboxPage() {
   useAnchor(d !== undefined);
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">{ATTENTION_WORDS.title}</h1>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold">{ATTENTION_WORDS.title}</h1>
+        <NewVideoButton />
+      </div>
       {inbox.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {inbox.isError && <p className="text-sm text-red-700">Could not load the inbox: {inbox.error.message}</p>}
       {d && (
         <>
           <AttentionQueue inbox={d} offsetMs={offsetMs} />
+          {beingMade.length > 0 && (
+            <section className="space-y-3" data-being-made>
+              <h2 className="text-lg font-semibold">
+                Being made <span className="text-sm font-normal text-stone-500 tabular-nums">{beingMade.length}</span>
+              </h2>
+              <div className="grid gap-3 lg:grid-cols-2">
+                {beingMade.map((e) => (
+                  <EpisodeCard key={e.id} e={e} />
+                ))}
+              </div>
+              <Link to="/making" className="inline-flex min-h-11 items-center text-sm text-stone-600 underline">
+                Everything being made
+              </Link>
+            </section>
+          )}
           <section className="space-y-3 border-t border-stone-200 pt-5" data-inbox-ideas>
             <div>
               <h2 className="text-lg font-semibold">

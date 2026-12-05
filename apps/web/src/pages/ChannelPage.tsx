@@ -23,6 +23,7 @@ import {
   type UploadForm,
 } from '../animation-plan.ts';
 import { BrandSection } from '../components/brand.tsx';
+import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
 import { ChannelStateBanner } from '../components/lifecycle.tsx';
@@ -75,7 +76,7 @@ export function ChannelPage() {
       <BrandSection channelRef={ref} />
       {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
       {!archived && <ConnectionSection channelRef={ref} />}
-      {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSoonSection name={name} format={anthologyOf(guide.data)!} /> : <IdeasSection channelRef={ref} />}
+      {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSection name={name} slug={channel?.slug ?? ref} format={anthologyOf(guide.data)!} active={channel?.status === 'ACTIVE'} /> : <IdeasSection channelRef={ref} />}
       {!archived && <ScriptStyleSection guide={guide.data} />}
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} frozen={archived} />
@@ -200,19 +201,16 @@ function anthologyOf(guide: EffectiveGuideView): AnthologyFormat | null {
 
 /**
  * An anthology channel makes episodes, not single films, so the single-film Ideas agent is not offered here: its ideas
- * would each become a one-story video. Episodes are started from New video (journey V3), which is being built.
+ * would each become a one-story video. An episode is started from the New video sheet, which this section opens.
  */
-function EpisodesSoonSection({ name, format }: { name: string; format: AnthologyFormat }) {
+function EpisodesSection({ name, slug, format, active }: { name: string; slug: string; format: AnthologyFormat; active: boolean }) {
   const stories = format.stories ? `${format.stories.min}–${format.stories.max} true stories` : 'several true stories';
   return (
     <Section title="Episodes">
-      <div className="space-y-2 text-sm text-stone-700">
-        <p>
-          {name} makes episodes: {stories}, {format.totalMinutes.min}–{format.totalMinutes.max} minutes in all.
-        </p>
-        <p>You will start one from the New video button: choose how many stories and how long, then type the topic or the exact stories you want. That button is being built now.</p>
-        <p className="text-xs text-stone-500">The ideas button for single videos is not shown here, because each of its ideas would become a one-story video.</p>
-      </div>
+      <p className="text-sm text-stone-700">
+        {name} makes episodes of {stories}, {format.totalMinutes.min}–{format.totalMinutes.max} minutes in all{active ? ': start one here.' : '.'}
+      </p>
+      {active && <NewVideoButton channel={slug} />}
     </Section>
   );
 }

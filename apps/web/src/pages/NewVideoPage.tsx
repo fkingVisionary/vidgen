@@ -1,0 +1,311 @@
+import { type ChannelListItemView, type EpisodeReadinessView, type MinuteRange } from '@docengine/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { ApiError, api, episodesApi, episodesOff, lifecycleApi } from '../api.ts';
+import { ChannelMark } from '../components/episode/ChannelMark.tsx';
+import { SheetBar, bigButton } from '../components/episode/sheet.tsx';
+import {
+  SHEET_WORDS,
+  barWords,
+  countOption,
+  emptyDraft,
+  minutesWords,
+  pitchProblems,
+  pitchRequest,
+  plainRefusal,
+  prefillFrom,
+  refusalField,
+  setLength,
+  validationField,
+  type PitchDraft,
+  type PitchField,
+} from '../episode-plan.ts';
+
+/**
+ * New video (SW-028, mockup 02): one sheet for one start-to-finish path. For an anthology channel, step one says what
+ * the owner wants (how many stories, the length that gives, a topic, the stories they want, anything else for the
+ * writer) and "Find stories" starts the episode, which opens its page (step two: picking the stories). For a
+ * single-film channel, today's route: the film is made and its research started. /new?channel=<slug>&from=<episode>
+ */
+export function NewVideoPage() {
+  const [params, setParams] = useSearchParams();
+  const channels = useQuery({ queryKey: ['channels', 'list', 'active'], queryFn: () => lifecycleApi.channels() });
+  const active = (channels.data?.items ?? []).filter((c) => c.status === 'ACTIVE' && !c.internal);
+  const wanted = params.get('channel');
+  const channel = active.find((c) => c.slug === wanted) ?? active[0] ?? null;
+  const from = params.get('from');
+  const [choosing, setChoosing] = useState(false);
+  const readiness = useQuery({
+    queryKey: ['readiness', channel?.slug],
+    queryFn: () => episodesApi.readiness(channel!.slug),
+    enabled: channel !== null,
+    retry: (n, err) => !episodesOff(err) && n < 1,
+  });
+  const connection = useQuery({ queryKey: ['connection', channel?.slug], queryFn: () => api.connection(channel!.slug), enabled: channel !== null });
+  const previous = useQuery({ queryKey: ['episode', from], queryFn: () => episodesApi.episode(from!), enabled: from !== null && readiness.data?.kind === 'EPISODE' });
+
+  const choose = (slug: string) => {
+    const next = new URLSearchParams();
+    next.set('channel', slug);
+    setParams(next, { replace: true });
+    setChoosing(false);
+  };
+
+  const off = readiness.isError && episodesOff(readiness.error);
+  const kind: 'EPISODE' | 'FILM' | null = readiness.data?.kind ?? (off ? 'FILM' : null);
+  const r = readiness.data;
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <Link to="/" className="inline-flex min-h-11 items-center gap-1 text-sm text-stone-500 hover:underline">
+          ← Home
+        </Link>
+        <h1 className="text-2xl font-semibold">{SHEET_WORDS.title}</h1>
+        {channel && (
+          <div className="mt-1 flex items-center gap-2 text-sm text-stone-700" data-sheet-for>
+            <ChannelMark name={channel.name} />
+            <p className="min-w-0 flex-1 break-words">
+              For <b className="font-semibold text-stone-900">{channel.name}</b>
+              {kind && ` · ${kind === 'EPISODE' ? SHEET_WORDS.forEpisode : SHEET_WORDS.forFilm}`}
+            </p>
+            {active.length > 1 && (
+              <button type="button" className="inline-flex min-h-11 shrink-0 items-center px-1 text-sm text-stone-600 underline" aria-expanded={choosing} onClick={() => setChoosing(!choosing)} data-change-channel>
+                {SHEET_WORDS.change}
+              </button>
+            )}
+          </div>
+        )}
+        {choosing && <ChannelChoice channels={active} current={channel?.slug ?? null} onChoose={choose} />}
+      </div>
+
+      {channels.isPending && <p className="text-sm text-stone-500">Loading…</p>}
+      {channels.isError && <p className="text-sm break-words text-red-700">Could not load the channels: {channels.error.message}</p>}
+      {channels.data && !channel && (
+        <p className="text-sm text-stone-700">
+          There is no active channel to make a video for. <Link to="/channels" className="underline">Channels</Link>
+        </p>
+      )}
+      {channel && readiness.isPending && <p className="text-sm text-stone-500">Loading…</p>}
+      {channel && readiness.isError && !off && <p className="text-sm break-words text-red-700">Could not read the channel: {plainRefusal(readiness.error.message)}</p>}
+
+      {channel && r && kind === 'EPISODE' && !r.ready && <NotReady r={r} />}
+      {channel && r && kind === 'EPISODE' && r.ready && (from === null || !previous.isPending) && (
+        <EpisodeStepOne
+          key={`${channel.slug}:${previous.data?.id ?? ''}`}
+          r={r}
+          connection={connection.data ?? null}
+          initial={previous.data ? prefillFrom(previous.data, countOption(r.counts, previous.data.storiesTarget)?.runtimeMinutes ?? null) : emptyDraft(r.counts[0]?.stories ?? 3)}
+          again={previous.data !== undefined && previous.data.topic !== null}
+        />
+      )}
+      {channel && kind === 'FILM' && (r?.ready === false && r.refusal?.code !== 'NOT_ANTHOLOGY' && r.refusal?.code !== 'NO_GUIDE' ? <NotReady r={r} /> : <FilmStepOne key={channel.slug} channel={channel} film={r?.film ?? null} connection={connection.data ?? null} />)}
+    </div>
+  );
+}
+
+function ChannelChoice({ channels, current, onChoose }: { channels: readonly ChannelListItemView[]; current: string | null; onChoose: (slug: string) => void }) {
+  return (
+    <ul className="mt-2 divide-y divide-stone-100 rounded-lg border border-stone-200 bg-white" aria-label="Channels">
+      {channels.map((c) => (
+        <li key={c.id}>
+          <button type="button" onClick={() => onChoose(c.slug)} className="flex min-h-11 w-full items-center gap-2 px-3 text-left text-sm" aria-current={c.slug === current ? 'true' : undefined}>
+            <ChannelMark name={c.name} />
+            <span className={`min-w-0 flex-1 break-words ${c.slug === current ? 'font-semibold' : ''}`}>{c.name}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Why the channel cannot start an episode now, in its words; an episode already being pitched is linked. */
+function NotReady({ r }: { r: EpisodeReadinessView }) {
+  return (
+    <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950" data-not-ready={r.refusal?.code}>
+      <p className="break-words">{r.refusal?.message}.</p>
+      {r.refusal?.episodeId && (
+        <Link to={`/episodes/${r.refusal.episodeId}`} className="inline-flex min-h-11 items-center font-medium underline">
+          Open it
+        </Link>
+      )}
+      {r.refusal?.code === 'NO_EPISODE_BUDGET' && (
+        <Link to={`/channels/${r.channel.slug}`} className="inline-flex min-h-11 items-center font-medium underline">
+          Open the channel
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function Field({ label, htmlFor, note, problem, children }: { label: string; htmlFor?: string; note?: ReactNode; problem?: string | null; children: ReactNode }) {
+  return (
+    <div className="space-y-1">
+      <label htmlFor={htmlFor} className="block text-sm font-semibold text-stone-900">
+        {label}
+      </label>
+      {children}
+      {note && <p className="text-xs leading-snug text-stone-600">{note}</p>}
+      {problem && (
+        <p role="alert" className="text-sm break-words text-red-700" data-problem>
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const box = 'w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-base placeholder:text-stone-400 focus:border-stone-900 focus:outline-none';
+
+/** The refusal the server gave, under the field it is about (or in the bar). */
+function refusalOf(err: unknown): { field: PitchField; message: string } | null {
+  if (!(err instanceof ApiError)) return err instanceof Error ? { field: 'general', message: err.message } : null;
+  if (err.status === 400) return validationField(err.body) ?? { field: 'general', message: plainRefusal(err.message) };
+  const message = plainRefusal((err.body as { message?: string } | null)?.message ?? err.message);
+  return { field: refusalField(message), message: `${message}.` };
+}
+
+/** Step one for an anthology channel: what the owner wants, and "Find stories". */
+function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadinessView; connection: { configured: boolean; connected: boolean } | null; initial: PitchDraft; again: boolean }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [d, setD] = useState<PitchDraft>(initial);
+  const [lengthOpen, setLengthOpen] = useState(initial.minMinutes !== '');
+  const option = countOption(r.counts, d.stories) ?? r.counts[0]!;
+  const window = option.runtimeMinutes;
+  const problems = pitchProblems(d, window);
+  const start = useMutation({
+    mutationFn: () => episodesApi.pitch(r.channel.slug, pitchRequest(d)),
+    onSuccess: (ep) => {
+      void qc.invalidateQueries({ queryKey: ['episodes'] });
+      void qc.invalidateQueries({ queryKey: ['readiness'] });
+      void qc.invalidateQueries({ queryKey: ['inbox'] });
+      void navigate(ep.href);
+    },
+  });
+  const refused = start.isError ? refusalOf(start.error) : null;
+  const problemOf = (f: PitchField) => problems[f] ?? (refused?.field === f ? refused.message : null);
+  const set = (patch: Partial<PitchDraft>) => {
+    setD({ ...d, ...patch });
+    if (start.isError) start.reset();
+  };
+  const bar = barWords({ stories: d.stories, window: setLength(d) ?? window, capUsd: option.episodeCapUsd });
+  const blocked = Object.keys(problems).length > 0;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!blocked) start.mutate();
+  };
+
+  return (
+    <form onSubmit={submit} className="space-y-5" data-step-one>
+      <h2 className="text-lg font-semibold">{SHEET_WORDS.stepOne}</h2>
+
+      <Field label={SHEET_WORDS.stories} problem={problemOf('stories')}>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={SHEET_WORDS.stories}>
+          {r.counts.map((c) => (
+            <button
+              key={c.stories}
+              type="button"
+              role="radio"
+              aria-checked={d.stories === c.stories}
+              onClick={() => set({ stories: c.stories, minMinutes: '', maxMinutes: '' })}
+              className={`inline-flex min-h-11 min-w-12 items-center justify-center rounded-full px-4 text-base font-semibold tabular-nums ${d.stories === c.stories ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50'}`}
+              data-count={c.stories}
+            >
+              {c.stories}
+            </button>
+          ))}
+        </div>
+        <p className="text-sm text-stone-700">
+          {d.stories} stories run {minutesWords(window)} in all.{' '}
+          {!lengthOpen && (
+            <button type="button" className="inline-flex min-h-11 items-center text-sm text-stone-600 underline" onClick={() => setLengthOpen(true)} data-set-length>
+              {SHEET_WORDS.setLength}
+            </button>
+          )}
+        </p>
+      </Field>
+
+      {lengthOpen && (
+        <Field label={SHEET_WORDS.setLength} note={`Between ${window.min} and ${window.max} minutes for ${d.stories} stories. ${SHEET_WORDS.lengthNote}`} problem={problemOf('length')}>
+          <div className="flex items-center gap-2">
+            <input aria-label="Shortest, minutes" inputMode="decimal" className={`${box} w-24`} value={d.minMinutes} placeholder={String(window.min)} onChange={(e) => set({ minMinutes: e.target.value })} />
+            <span className="text-stone-500">to</span>
+            <input aria-label="Longest, minutes" inputMode="decimal" className={`${box} w-24`} value={d.maxMinutes} placeholder={String(window.max)} onChange={(e) => set({ maxMinutes: e.target.value })} />
+            <span className="text-sm text-stone-600">min</span>
+          </div>
+        </Field>
+      )}
+
+      <Field
+        label={SHEET_WORDS.topic}
+        htmlFor="sheet-topic"
+        problem={problemOf('topic')}
+        note={again && d.topic.trim() ? 'A topic you turned down is not pitched again for 90 days: change it, or leave it empty for the writer to choose.' : null}
+      >
+        <input id="sheet-topic" className={box} value={d.topic} maxLength={120} placeholder={SHEET_WORDS.topicPlaceholder} onChange={(e) => set({ topic: e.target.value })} data-field="topic" />
+      </Field>
+
+      <Field label={SHEET_WORDS.named} htmlFor="sheet-named" note={`${SHEET_WORDS.namedNote} At most ${d.stories}.`} problem={problemOf('named')}>
+        <textarea id="sheet-named" className={`${box} min-h-28`} rows={Math.max(3, Math.min(6, d.stories))} value={d.named} placeholder={'Hanoi rat bounty, 1902\nDiocletian’s price edict, 301 AD'} onChange={(e) => set({ named: e.target.value })} data-field="named" />
+      </Field>
+
+      <Field label={SHEET_WORDS.brief} htmlFor="sheet-brief" problem={problemOf('brief')}>
+        <textarea id="sheet-brief" className={`${box} min-h-20`} rows={2} value={d.brief} maxLength={2000} onChange={(e) => set({ brief: e.target.value })} data-field="brief" />
+      </Field>
+
+      <SheetBar what={bar.what} cost={bar.cost} connection={connection} connectHref={`/api/channels/${encodeURIComponent(r.channel.slug)}/youtube/connect`} error={refused?.field === 'general' ? refused.message : null}>
+        <button type="submit" className={bigButton} disabled={blocked || start.isPending} data-find-stories>
+          {start.isPending ? 'Starting…' : SHEET_WORDS.findStories}
+        </button>
+      </SheetBar>
+    </form>
+  );
+}
+
+/** Step one for a single-film channel: today's route (the film is made, then its research is started). */
+function FilmStepOne({ channel, film, connection }: { channel: ChannelListItemView; film: EpisodeReadinessView['film']; connection: { configured: boolean; connected: boolean } | null }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [title, setTitle] = useState('');
+  const [topic, setTopic] = useState('');
+  const start = useMutation({
+    mutationFn: async () => {
+      const p = await api.createProject({ title: title.trim(), topic: topic.trim(), channel: channel.slug });
+      await api.enqueueJob(p.id, { type: 'RESEARCH' });
+      return p;
+    },
+    onSuccess: (p) => {
+      void qc.invalidateQueries({ queryKey: ['projects'] });
+      void qc.invalidateQueries({ queryKey: ['productions'] });
+      void navigate(`/projects/${p.slug}`);
+    },
+  });
+  const minutes: MinuteRange = film?.minutes ?? { min: channel.targetMinutesMin, max: channel.targetMinutesMax };
+  const bar = barWords({ stories: null, window: minutes, capUsd: film?.capUsd ?? null });
+  const ready = title.trim().length > 0 && topic.trim().length > 0;
+  return (
+    <form
+      className="space-y-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) start.mutate();
+      }}
+      data-film-step
+    >
+      <h2 className="text-lg font-semibold">{SHEET_WORDS.filmTitle}</h2>
+      <Field label={SHEET_WORDS.filmTitleLabel} htmlFor="film-title">
+        <input id="film-title" className={box} value={title} maxLength={200} placeholder="The South Sea Bubble" onChange={(e) => setTitle(e.target.value)} />
+      </Field>
+      <Field label={SHEET_WORDS.filmTopicLabel} htmlFor="film-topic">
+        <input id="film-topic" className={box} value={topic} maxLength={500} placeholder="What the film is about" onChange={(e) => setTopic(e.target.value)} />
+      </Field>
+      <SheetBar what={bar.what} cost={bar.cost} connection={connection} connectHref={`/api/channels/${encodeURIComponent(channel.slug)}/youtube/connect`} error={start.isError ? plainRefusal(start.error.message) : null}>
+        <button type="submit" className={bigButton} disabled={!ready || start.isPending}>
+          {start.isPending ? 'Starting…' : SHEET_WORDS.start}
+        </button>
+      </SheetBar>
+    </form>
+  );
+}

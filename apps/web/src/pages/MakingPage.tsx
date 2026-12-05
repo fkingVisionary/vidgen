@@ -1,5 +1,9 @@
+import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { episodesApi } from '../api.ts';
+import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
+import { EpisodeCard } from '../components/episode/EpisodeCard.tsx';
 import { ProductionCard, useBoard } from '../components/progress.tsx';
 import { BOARD_FILTERS, NO_CHANNEL, channelChips, channelKey, filterCounts, groupByChannel, matchesFilter, orderForBoard, parseFilter, type BoardFilter } from '../making-plan.ts';
 
@@ -14,6 +18,9 @@ const chipOff = `${chip} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-
  */
 export function MakingPage() {
   const { query: board } = useBoard();
+  // The open episodes, above the films (none while episodes are switched off).
+  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 15_000 });
+  const openEpisodes = episodes.data ?? [];
   const [params, setParams] = useSearchParams();
   const filter = parseFilter(params.get('filter'));
   const channelParam = params.get('channel');
@@ -36,16 +43,32 @@ export function MakingPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-end justify-between gap-3">
+      <div className="flex items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Making</h1>
-        <Link to="/projects" className="inline-flex min-h-11 items-center text-sm text-stone-600 underline hover:text-stone-900">
-          See as a table
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link to="/projects" className="inline-flex min-h-11 items-center text-sm text-stone-600 underline hover:text-stone-900">
+            See as a table
+          </Link>
+          <NewVideoButton />
+        </div>
       </div>
+
+      {openEpisodes.length > 0 && (
+        <section className="space-y-2" data-episodes>
+          <h2 className="flex items-center gap-x-2 text-lg font-semibold">
+            Episodes <span className="text-sm font-normal text-stone-500 tabular-nums">{openEpisodes.length}</span>
+          </h2>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {openEpisodes.map((e) => (
+              <EpisodeCard key={e.id} e={e} />
+            ))}
+          </div>
+        </section>
+      )}
 
       {board.isPending && <p className="text-sm text-stone-500">Loading what is being made…</p>}
       {board.isError && <p className="text-sm break-words text-red-700">Could not load what is being made: {board.error.message}</p>}
-      {d && d.items.length === 0 && <p className="text-sm text-stone-600">Nothing is being made yet.</p>}
+      {d && d.items.length === 0 && openEpisodes.length === 0 && <p className="text-sm text-stone-600">Nothing is being made yet.</p>}
 
       {d && d.items.length > 0 && (
         <>
