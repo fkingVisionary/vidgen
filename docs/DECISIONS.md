@@ -1230,7 +1230,7 @@ leaned Say What? to the past, then the fix).
   the era label as the model's words read by a parser (year, decade,
   century, BC/AD, "present"), a decade or century on the line sitting where
   most of it is; the check on a set as it is made only (KI-432); the current
-  stored set kept until it is refilled or the owner asks for new ideas
+  stored set kept until it is refilled or the owner taps "Fresh ideas"
   (KI-433); history only keeps the period costume.
 
 ## Found in code, not yet written up

@@ -261,7 +261,7 @@ setting: none of these moves for it, so nothing of the pilot restarts.
 | Version | Where it is read | Moves for | Restarts |
 |---|---|---|---|
 | Say What?'s guide: one new version from `withEraMix` | Projects pin a version and are never re-pinned; an episode snapshots its commissioning at pitch time | New episodes and projects | Nothing: earlier versions are unchanged |
-| Topic ideas: task `episode.topic-ideas.era`, `topic-ideas-1.1-era-2026-12-06` | The model call's ledger row | The next set made for a channel with the setting | Nothing (no checkpoint). The stored set stays until it is refilled or the owner asks for new ideas (KI-433) |
+| Topic ideas: task `episode.topic-ideas.era`, `topic-ideas-1.1-era-2026-12-06` | The model call's ledger row | The next set made for a channel with the setting | Nothing (no checkpoint). The stored set stays until it is refilled or the owner taps "Fresh ideas" (KI-433) |
 | `episode-pitch-1.3-era-2026-12-06` (`pitchPromptVersion`) | The pitch job's checkpoint and its ledger | An episode pitched on a guide with the setting | Nothing: an episode pitched before keeps `episode-pitch-1.3-2026-12-04` for its repitches and top-ups (tested: `pitch.int.test.ts`, SW-036) |
 | `commission.1-era` (`commissionPromptVersion`) | The commissioning judge's ledger row | A story on a guide with the setting | Nothing (no checkpoint) |
 | `studio-ideas-1.0-era-2026-12-06` | The Ideas agent's ledger row | A batch for a channel with the setting | Nothing |
