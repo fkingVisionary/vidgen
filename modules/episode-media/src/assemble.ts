@@ -171,6 +171,69 @@ export interface SegmentNarrationWords {
 const CONNECTIVE = new Set<EpisodeSegmentRole>(['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION']);
 const captionText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
 const RenderReport = z.looseObject({ narrationOffsetMs: z.number().optional() });
+/** What a frame part's render report says of the narration it was cut from. */
+const FramePartReport = z.looseObject({ voiceAssemblyId: z.string().nullish(), narrationStartMs: z.number().optional() });
+
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const wordKey = (startMs: number, word: string) => `${startMs}|${word}`;
+
+/** Where `word` stands as a whole word in `text` from `from` on (not inside a longer word), or -1. */
+function findWord(text: string, word: string, from: number): number {
+  for (let at = text.indexOf(word, from); at >= 0; at = text.indexOf(word, at + 1)) {
+    const before = at > 0 ? text[at - 1]! : ' ';
+    const after = at + word.length < text.length ? text[at + word.length]! : ' ';
+    if (!LETTER_OR_DIGIT.test(before) && !LETTER_OR_DIGIT.test(after)) return at;
+  }
+  return -1;
+}
+
+/**
+ * The narration's words as written in their sentences, punctuation included (PILOT-DRY). The voice's timed words carry
+ * none ("up" for "up,"), so an episode's captions ran its sentences together with no full stop or comma, and the cue
+ * builder, which breaks a cue at a sentence end or a clause, never could. Each word takes the marks next to it up to
+ * the next space or word ("“Alkmaar”,", "time—"); a mark standing alone (" — ") goes on the word before it, or on the
+ * first word when none is before it; performance tags are left out. A word not found in its entry's text keeps its
+ * own form. Keyed by the word's start on the timeline's clock and the word.
+ */
+export function punctuatedWords(entries: readonly { text: string; words: readonly { word: string; startMs: number }[] }[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const marksOnly = (piece: string) => piece.length > 0 && !LETTER_OR_DIGIT.test(piece);
+  for (const e of entries) {
+    // Tags blanked in place, so every word's offset stands.
+    const text = e.text.replace(/\[[^\]]*\]/g, (m) => ' '.repeat(m.length));
+    const placed: { key: string; start: number; end: number }[] = [];
+    let cursor = 0;
+    for (const w of e.words) {
+      const at = findWord(text, w.word, cursor);
+      if (at < 0) continue;
+      placed.push({ key: wordKey(w.startMs, w.word), start: at, end: at + w.word.length });
+      cursor = at + w.word.length;
+    }
+    if (!placed.length) continue;
+    const lead = placed.map(() => '');
+    const tail = placed.map(() => '');
+    for (let i = 0; i <= placed.length; i++) {
+      const gap = text.slice(i === 0 ? 0 : placed[i - 1]!.end, i < placed.length ? placed[i]!.start : text.length);
+      const pieces = gap.split(/\s+/);
+      if (i === 0) {
+        // Before the first word: everything goes on it.
+        lead[0] = pieces.filter(marksOnly).join('');
+      } else if (i === placed.length) {
+        tail[i - 1] += pieces.filter(marksOnly).join('');
+      } else if (pieces.length === 1) {
+        // No space between two words ("time—and"): the marks go on the word before.
+        if (marksOnly(pieces[0]!)) tail[i - 1] += pieces[0]!;
+      } else {
+        // The piece touching the word before, and any standing alone, go on it; the piece touching this word, on this one.
+        const last = pieces.at(-1)!;
+        tail[i - 1] += pieces.slice(0, -1).filter(marksOnly).join('');
+        if (marksOnly(last)) lead[i] += last;
+      }
+    }
+    placed.forEach((p, i) => out.set(p.key, `${lead[i]}${text.slice(p.start, p.end)}${tail[i]}`));
+  }
+  return out;
+}
 
 /**
  * A manifest segment's narration words (§8.4): a story's from its render's narration (the render's voice assembly,
@@ -187,7 +250,14 @@ export async function segmentNarrationWords(db: Database, s: Pick<EpisodeManifes
     const asset = await db.mediaAsset.findUnique({ where: { id: s.assetId }, select: { metadata: true } });
     const meta = FrameSegmentAssetMeta.safeParse(asset?.metadata);
     if (!meta.success) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} records no narration words: render the frame again`);
-    return { words: tidy(meta.data.words), narrationOffsetMs: meta.data.narrationOffsetMs, ...(meta.data.narrationMs !== undefined ? { narrationMs: meta.data.narrationMs } : {}) };
+    // The part's words are on its own clock: on the frame narration's they start at the part's narration start.
+    const report = FramePartReport.safeParse((asset?.metadata as { report?: unknown } | null)?.report);
+    const frameAssembly = report.success && report.data.voiceAssemblyId ? await db.voiceAssembly.findUnique({ where: { id: report.data.voiceAssemblyId }, select: { timeline: true } }) : null;
+    const frameTimeline = z.array(NarrationTimelineEntry).safeParse(frameAssembly?.timeline);
+    const marks = frameTimeline.success ? punctuatedWords(frameTimeline.data) : new Map<string, string>();
+    const at = report.success ? (report.data.narrationStartMs ?? 0) : 0;
+    const words = meta.data.words.map((w) => ({ ...w, text: marks.get(wordKey(w.startMs + at, w.text)) ?? w.text }));
+    return { words: tidy(words), narrationOffsetMs: meta.data.narrationOffsetMs, ...(meta.data.narrationMs !== undefined ? { narrationMs: meta.data.narrationMs } : {}) };
   }
   const render = await db.animationRender.findFirst({ where: { assetId: s.assetId }, orderBy: { createdAt: 'desc' }, select: { id: true, voiceAssemblyId: true, report: true } });
   if (!render?.voiceAssemblyId) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} is no render's with a narration`);
@@ -195,7 +265,8 @@ export async function segmentNarrationWords(db: Database, s: Pick<EpisodeManifes
   const timeline = z.array(NarrationTimelineEntry).safeParse(assembly?.timeline);
   if (!timeline.success) throw new NonRetryableError(`${s.key}'s narration timeline cannot be read`);
   const offset = row?.narrationOffsetMs ?? RenderReport.safeParse(render.report).data?.narrationOffsetMs ?? 0;
-  return { words: tidy(timeline.data.flatMap((e) => e.words.map((w) => ({ text: w.word, startMs: w.startMs, endMs: w.endMs })))), narrationOffsetMs: offset };
+  const marks = punctuatedWords(timeline.data);
+  return { words: tidy(timeline.data.flatMap((e) => e.words.map((w) => ({ text: marks.get(wordKey(w.startMs, w.word)) ?? w.word, startMs: w.startMs, endMs: w.endMs })))), narrationOffsetMs: offset };
 }
 
 /**
