@@ -7,6 +7,31 @@
 export { createEpisodeFrameRenderStage, DEFAULT_FRAME_CAP_USD, DEFAULT_MAX_SET_COST_USD, FrameSegmentAssetMeta, STING_LOGO_ROLES, type EpisodeFrameRenderDeps, type SegmentWord } from './frame-render.ts';
 export { FRAME_FIX_DIRECTIVES, FRAME_RENDER_VERSION, PRESENTER_SET_NAMES, UNNARRATED_FRAME_RENDER_VERSION, frameRenderVersionOf, parseFrameFixes, type FrameOverrides, type PresenterSetName } from './presenter-spec.ts';
 export { selectColdOpenClips, SPOILER_SHARE, type ColdOpenSelection } from './cold-open.ts';
+export {
+  TITLE_FLASH_BOUNDARY,
+  TITLE_FLASH_MAX_PEOPLE,
+  TITLE_FLASH_MAX_PROPS,
+  TITLE_FLASH_SOUNDS,
+  TITLE_FLASH_THEME_KEYS,
+  TITLE_FLASH_THEMES,
+  TITLE_FLASH_TIMING,
+  buildTitleFlashSpec,
+  chooseFlashCast,
+  chooseTitleFlashTheme,
+  titleFlashMs,
+  titleFlashSounds,
+  type FlashCastChoice,
+  type FlashCharacter,
+  type FlashProp,
+  type FlashSound,
+  type FlashWord,
+  type TitleFlashInput,
+  type TitleFlashSpec,
+  type TitleFlashThemeChoice,
+  type TitleFlashThemeKey,
+} from './title-flash.ts';
+export { FLASH_PUBLIC, libraryCastOf, openingStyleOf, storyCastOf, type FlashCastGroup, type FlashFile } from './frame-render-flash.ts';
+export { TITLE_PREVIEW_CAP_USD, TITLE_PREVIEW_MAX_CHARS, TitlePreviewJobInput, TitlePreviewRequest, isTitlePreviewInput, titlePreviewLines, titlePreviewSoundsUsd } from './frame-render-preview.ts';
 export { ASSEMBLE_STEPS, CutAssemblyRecord, createEpisodeAssembleStage, cutJobPrefix, cutManifestHash, EPISODE_ASSEMBLER_VERSION, type AssembleStep, type EpisodeAssembleDeps } from './assemble.ts';
 export {
   AV_TOLERANCE_MS,

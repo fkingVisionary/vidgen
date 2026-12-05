@@ -16,6 +16,7 @@ import { Grade, Grain } from './parts.tsx';
 import { makeTheme, SceneFramesProvider, ThemeProvider } from './theme.tsx';
 import { boundaryShade, type SceneTiming, sceneOpacity, sceneTimings, specFrames } from './timing.ts';
 import { TimelineScene } from './timeline.tsx';
+import { TitleFlashScene } from './title-flash.tsx';
 
 const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
   switch (scene.template) {
@@ -37,6 +38,8 @@ const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
       return <PresenterScene params={scene.params} />;
     case 'clip':
       return <ClipScene params={scene.params} />;
+    case 'title-flash':
+      return <TitleFlashScene params={scene.params} />;
   }
 };
 

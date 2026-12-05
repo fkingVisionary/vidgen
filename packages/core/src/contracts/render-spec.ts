@@ -33,7 +33,7 @@ export const RENDER_SPEC_VERSION = 2;
 /** Versions RenderSpec still parses (each is upgraded to RENDER_SPEC_VERSION). */
 export const RENDER_SPEC_READABLE_VERSIONS = [1, 2] as const;
 
-export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion', 'stage', 'presenter', 'clip'] as const;
+export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion', 'stage', 'presenter', 'clip', 'title-flash'] as const;
 export type RenderTemplate = (typeof RENDER_TEMPLATES)[number];
 
 /** cut: hard; fade: cross-fade with an overlapping neighbour, else from/to black over transitionMs; dip: through black over transitionMs. */
@@ -662,6 +662,112 @@ export const RenderClipParams = z
   .refine((c) => c.outMs > c.inMs, { message: 'The clip ends before it starts', path: ['outMs'] });
 export type RenderClipParams = z.infer<typeof RenderClipParams>;
 
+// ── The title flash (an episode's COLD_OPEN with style TITLE_FLASH, SW-033) ──
+//
+// A 3-5 second opening: the episode's title in huge heavy letters, stacked
+// line by line, each word animating onto the screen as the narrator reads it,
+// over a themed stage, with one to three of the episode's own story people
+// standing in front, a prop or two on the floor, and at the end the people
+// running off. Times are ms from the scene's start; positions 0..1 of the
+// frame. The renderer draws it in the brand's title font and the colours the
+// spec names; it adds the acting (overshoot, bob, the run's bounce).
+
+/** How a word arrives: slams down from big, pops up from small, slides in from a side, or drops from above. */
+export const TITLE_FLASH_ENTRANCES = ['slam', 'pop', 'slide-left', 'slide-right', 'drop'] as const;
+export type TitleFlashEntrance = (typeof TITLE_FLASH_ENTRANCES)[number];
+
+/** The stage behind the title: turning rays in two tones, or a spotlight pool on a dark floor. */
+export const TITLE_FLASH_BACKDROPS = ['rays', 'spotlight'] as const;
+export type TitleFlashBackdrop = (typeof TITLE_FLASH_BACKDROPS)[number];
+
+export const TitleFlashWord = z.object({
+  /** As spoken (the renderer shows it in capitals). */
+  text: Text(40),
+  /** When it lands: its entrance plays over the frames just before, so the hit falls on the spoken onset. */
+  atMs: Ms,
+  /** Its line, 0 at the top; a line's words in reading order. */
+  line: z.number().int().min(0).max(5),
+  entrance: z.enum(TITLE_FLASH_ENTRANCES),
+  /** Drawn in the accent colour (the line's key word). */
+  accent: z.boolean(),
+});
+export type TitleFlashWord = z.infer<typeof TitleFlashWord>;
+
+/** One of the episode's people: a stand pose, then the run (the walk pose, facing right unflipped). */
+export const TitleFlashActor = z.object({
+  id: StageId,
+  stand: RenderAsset,
+  run: RenderAsset,
+  /** Feet, 0..1 of the frame. */
+  x: Unit,
+  y: z.number().min(0.5).max(1.1),
+  /** Sprite height, a fraction of the frame height. */
+  height: z.number().min(0.1).max(0.8),
+  /** Springs up from below the floor, or slides in from a side, at atMs. */
+  enter: z.object({ atMs: Ms, from: z.enum(['left', 'right', 'bottom']) }),
+  /** Runs off towards that side from atMs, bouncing (the run), until out of the frame. */
+  runOff: z.object({ atMs: Ms, to: z.enum(['left', 'right']) }),
+  /** Mirror the stand pose (face the middle). */
+  flip: z.boolean(),
+  zIndex: Z,
+});
+export type TitleFlashActor = z.infer<typeof TitleFlashActor>;
+
+/** A prop of the episode resting on the floor (its bottom at y), dropping in at atMs. */
+export const TitleFlashProp = z.object({ id: StageId, sprite: RenderAsset, x: Unit, y: z.number().min(0.5).max(1), height: z.number().min(0.04).max(0.5), atMs: Ms, flip: z.boolean() });
+export type TitleFlashProp = z.infer<typeof TitleFlashProp>;
+
+const TitleFlashParamsObject = z.object({
+  backdrop: z.object({ kind: z.enum(TITLE_FLASH_BACKDROPS), colour: Colour, second: Colour, floor: Colour, floorY: z.number().min(0.6).max(1) }),
+  /** The title's font (a bundled brand family) and its colours. */
+  font: FontFamily,
+  colours: z.object({ text: Colour, accent: Colour, outline: Colour }),
+  /** The block the stacked lines fill: centre x, top and bottom y, width (0..1 of the frame); a line's height is at most maxLine of the frame. */
+  block: z.object({ x: Unit, top: Unit, bottom: Unit, width: z.number().gt(0).max(1), maxLine: z.number().min(0.05).max(0.4) }),
+  words: z.array(TitleFlashWord).min(1).max(24),
+  actors: z.array(TitleFlashActor).max(3),
+  props: z.array(TitleFlashProp).max(3),
+  /** A small shake of the whole frame on each slam (design px; 0: none). */
+  shakePx: z.number().min(0).max(24),
+});
+
+const titleFlashShapeIssues = (p: z.infer<typeof TitleFlashParamsObject>): StageIssue[] => {
+  const out: StageIssue[] = [];
+  if (!ascending(p.words.map((w) => w.atMs), false)) out.push({ path: ['words'], message: 'Words are out of time order' });
+  if (!ascending(p.words.map((w) => w.line), false)) out.push({ path: ['words'], message: 'Lines are out of order' });
+  if (p.block.bottom <= p.block.top) out.push({ path: ['block', 'bottom'], message: 'The block ends above its top' });
+  const ids = new Set<string>();
+  [...p.actors, ...p.props].forEach((x, i) => {
+    if (ids.has(x.id)) out.push({ path: [i < p.actors.length ? 'actors' : 'props', i < p.actors.length ? i : i - p.actors.length, 'id'], message: `Duplicate id "${x.id}"` });
+    ids.add(x.id);
+  });
+  p.actors.forEach((a, i) => {
+    if (a.runOff.atMs <= a.enter.atMs) out.push({ path: ['actors', i, 'runOff', 'atMs'], message: 'The actor runs off before it enters' });
+  });
+  return out;
+};
+
+const titleFlashTimeIssues = (p: z.infer<typeof TitleFlashParamsObject>, sceneMs: number): StageIssue[] => {
+  const times: [number, (string | number)[]][] = [
+    ...p.words.map((w, i): [number, (string | number)[]] => [w.atMs, ['words', i, 'atMs']]),
+    ...p.actors.flatMap((a, i): [number, (string | number)[]][] => [
+      [a.enter.atMs, ['actors', i, 'enter', 'atMs']],
+      [a.runOff.atMs, ['actors', i, 'runOff', 'atMs']],
+    ]),
+    ...p.props.map((pr, i): [number, (string | number)[]] => [pr.atMs, ['props', i, 'atMs']]),
+  ];
+  return times.filter(([t]) => t > sceneMs).map(([t, path]) => ({ path, message: `${t} ms is after the scene's end (${sceneMs} ms)` }));
+};
+
+/** The title flash's params (see the section comment). */
+export const RenderTitleFlashParams = TitleFlashParamsObject.superRefine((p, ctx) => {
+  for (const i of titleFlashShapeIssues(p)) ctx.addIssue({ code: 'custom', path: i.path, message: i.message });
+});
+export type RenderTitleFlashParams = z.infer<typeof RenderTitleFlashParams>;
+
+/** Every issue of a title flash of the given length (ms). */
+export const titleFlashIssues = (params: RenderTitleFlashParams, sceneMs: number): StageIssue[] => [...titleFlashShapeIssues(params), ...titleFlashTimeIssues(params, sceneMs)];
+
 /**
  * A spec's boundary (§7.7 of the anthology design): its own fade in from
  * black over its first frames and dip to black over its last, drawn over
@@ -705,6 +811,9 @@ export const RenderScene = z.discriminatedUnion('template', [
   SceneBase.extend({ template: z.literal('clip'), params: RenderClipParams }).superRefine((s, ctx) => {
     const short = s.endMs - s.startMs - (s.params.outMs - s.params.inMs);
     if (short > RENDER_LIMITS.clipShortfallMs) ctx.addIssue({ code: 'custom', path: ['params', 'outMs'], message: `The clip is ${short} ms shorter than its scene (it would freeze)` });
+  }),
+  SceneBase.extend({ template: z.literal('title-flash'), params: RenderTitleFlashParams }).superRefine((s, ctx) => {
+    for (const i of titleFlashTimeIssues(s.params, s.endMs - s.startMs)) ctx.addIssue({ code: 'custom', path: ['params', ...i.path], message: i.message });
   }),
 ]);
 export type RenderScene = z.infer<typeof RenderScene>;

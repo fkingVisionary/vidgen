@@ -52,16 +52,14 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * channel's narrator and without the lively mouth keeps episode-frame.3 or .2
  * (frameRenderVersionOf), and is not rendered again.
  *
- * NARR-1 (SW-034, no fades on the mascot) changed mascot-rig.ts, presenter.tsx,
- * narrator-motion.ts and narrator-overlay.tsx: a change of face is a blink
- * cut and a change of pose a squash and a hard swap, in every presenter
- * segment and on the cold open's narrator. That is a picture a viewer sees,
- * so it needs a new FRAME_RENDER_VERSION; TITLE-1 moves it in the same
- * release, and NARR-1 records only its new digest here. Record the digest
- * again over both once they are merged.
+ * episode-frame.5 (SW-033, the title flash): a cold open whose format part has style TITLE_FLASH is drawn by
+ * title-flash.tsx (its motion in title-flash-motion.ts, laid in by episode.tsx) from the spec title-flash.ts builds;
+ * the three joined SOURCES (their timing, themes and motion constants are in them). The segments episode-frame.4
+ * named move to episode-frame.5 with it: NARR-1's blink cut (SW-034) changes the narrator's picture without a bump of its own; the digest is recorded over both.
+ * A segment without the flash, the narrator or the lively mouth keeps episode-frame.3 or .2.
  */
 
-/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
+/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
 const SOURCES = [
   '../../../packages/render/src/compositions/presenter.tsx',
   '../../../packages/render/src/compositions/clip.tsx',
@@ -72,7 +70,10 @@ const SOURCES = [
   '../../../packages/render/src/compositions/mascot-rig.ts',
   '../../../packages/render/src/compositions/timing.ts',
   '../../../packages/render/src/mouth.ts',
+  '../../../packages/render/src/compositions/title-flash.tsx',
+  '../../../packages/render/src/compositions/title-flash-motion.ts',
   './presenter-spec.ts',
+  './title-flash.ts',
 ];
 
 /** The timing and look constants a segment is built with (those of other packages too). */
@@ -94,7 +95,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.4', digest: '75bf53ad64f15e65856e5ff194439900ff9b6c86f27df8ad67bb978dfe69fbf6' };
+const RECORDED = { version: 'episode-frame.5', digest: 'c8246b6a4519c90c825fcf8fa5bcc32f5e45c6332e518c4b80c6748c87239f10' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

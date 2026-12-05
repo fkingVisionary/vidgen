@@ -81,6 +81,9 @@ export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type
 export { DEFAULT_ANIMATION_RENDER_CONFIG, NARRATOR_DIR, createAnimationRenderStage, mascotDownloads, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
 // The render's checks that only inform (never counted in checksPassed, never a failed check to the Judge: KI-320).
 export { INFORMATION_CHECKS } from './sfx/checks.ts';
+// The sound effects library, for the episode's title flash (SW-033): its whooshes, impacts and sting.
+export { ensureSounds, type EnsuredSounds, type SoundFile, type SoundLibraryDeps, type SoundScope } from './sfx/library.ts';
+export { SFX_CACHE_VERSION, sfxCacheKey, type PlannedSound } from './sfx/plan.ts';
 // The narrator (a profile with visual.narrator): his windows, step-asides, reactions and mouth, and the corner kept clear.
 export {
   NARRATOR_ISSUE,
@@ -111,5 +114,5 @@ export { BENCH_CHANNEL, LOOK_BENCH_PROFILES, LookBenchCapError, SAY_WHAT_BENCH_C
 // A channel's sample: about 30 seconds of the channel's output, made by the ANIMATION_RENDER job from a fixed story narrated in the job.
 export { SAMPLE_DEFAULT_CAP_USD, SAMPLE_FIXTURES, SampleJobInput, isSampleInput, sampleFixtureOf, type SampleFixtureKey } from './sample/contract.ts';
 export { SAMPLE_BLOCKING_JOBS, SampleService, StartSampleBody, busyReason, overCap, ownerFailure, sampleCap, type SampleEstimate, type SampleResult, type SampleRunView, type SampleRefusal, type SampleServiceDeps, type SampleStatus, type SampleView } from './sample/service.ts';
-export { narrationEstimate, sampleTakes, sampleVoice, voiceUsd, type SampleLine, type SampleNarration, type SampleVoice } from './sample/narration.ts';
+export { narrateSample, narrationEstimate, sampleTakes, sampleVoice, voiceUsd, type SampleLine, type SampleNarration, type SampleVoice } from './sample/narration.ts';
 export { SAMPLE_LEAD_MS, SAMPLE_TAIL_MS, linesOf, nominalLines, sampleRenderInputs } from './sample/inputs.ts';
