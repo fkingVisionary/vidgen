@@ -1105,7 +1105,9 @@ Date: 2026-12-06. Decided by: the owner, with two sets of reference pictures
 (their own drafts, and another channel's thumbnails): "I think we need to be
 able to make both kind of thumbnails but [the other channel's] are very strong
 but I assume because if the recognisable character". Built by THUMB-1
-(docs/design/THUMBNAILS.md).
+(docs/design/THUMBNAILS.md). The owner, on the six stand-in renders without side figures (2026-12-06):
+"Yeah those thumbnails are super strong". The costumes still wait for their tap on
+the Brand page.
 
 - **banner-scene**, Say What?'s default, matches the owner's drafts: the
   presenter from his approved vector art, big on the left third, cropped at
