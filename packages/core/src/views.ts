@@ -526,6 +526,17 @@ export interface HealthView {
   voiceDetail: string | null;
 }
 
+/**
+ * GET /api/display: the owner's own currency, shown approximately beside every US-dollar amount (DISPLAY_CURRENCY,
+ * DISPLAY_FX_RATE). Display configuration, not a secret. `rate` is how many of `currency` one US dollar buys; null:
+ * no rate is set, and nothing extra is shown.
+ */
+export interface DisplayCurrencyView {
+  /** ISO 4217 code ("AUD"). */
+  currency: string;
+  rate: number | null;
+}
+
 // ---------------------------------------------------------------------------
 // Script Engine
 // ---------------------------------------------------------------------------

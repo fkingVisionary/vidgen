@@ -42,7 +42,7 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
 import { ChangeReportView } from './editorial.tsx';
-import { formatUsd } from '../format.ts';
+import { formatUsd, withLocal } from '../format.ts';
 import { ClaimRefs, Section } from './evidence.tsx';
 
 /**
@@ -507,7 +507,7 @@ function Comparison({ cmp, scripts }: { cmp: ScriptCompareView; scripts: readonl
             {row('Runtime', fmtClock(a.estimatedDurationSec), fmtClock(b.estimatedDurationSec))}
             {row('Blocks', facts.a.blocks, facts.b.blocks)}
             {row('Quality gate', gate(facts.a), gate(facts.b))}
-            {row('Model cost', facts.a.cost.calls ? `${formatUsd(facts.a.cost.totalUsd)} · ${facts.a.cost.calls} calls` : '—', facts.b.cost.calls ? `${formatUsd(facts.b.cost.totalUsd)} · ${facts.b.cost.calls} calls` : '—')}
+            {row('Model cost', facts.a.cost.calls ? `${withLocal(formatUsd(facts.a.cost.totalUsd), facts.a.cost.totalUsd)} · ${facts.a.cost.calls} calls` : '—', facts.b.cost.calls ? `${withLocal(formatUsd(facts.b.cost.totalUsd), facts.b.cost.totalUsd)} · ${facts.b.cost.calls} calls` : '—')}
             {SCRIPT_SCORES.filter((k) => facts.a.scores[k] !== undefined || facts.b.scores[k] !== undefined).map((k) => row(`${SCRIPT_SCORE_LABELS[k]} (model judgment)`, facts.a.scores[k] ?? '—', facts.b.scores[k] ?? '—'))}
             {CLASS_ORDER.filter((k) => facts.a.classWords[k] || facts.b.classWords[k]).map((k) => row(`${SCRIPT_BLOCK_CLASS_LABELS[k]} (words)`, facts.a.classWords[k] ?? 0, facts.b.classWords[k] ?? 0))}
           </tbody>

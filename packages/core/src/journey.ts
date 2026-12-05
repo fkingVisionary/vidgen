@@ -1,0 +1,708 @@
+import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
+import type { EpisodeView } from './contracts/episode.ts';
+import { statusIndex } from './pipeline.ts';
+import { PROGRESS_GATE_OF_STATUS, STATUS_STEP, STEP_SEED_SEC, type ProductionProgress, type ProductionsBoardView, type ProductionStep, type WaitingCode } from './production-progress.ts';
+
+/**
+ * The journey (decision SW-028; scratch design "One video, start to finish", §1): one plain vocabulary for where a
+ * video is, for an owner who reads it on a phone. Every video follows one path of six steps, Stories, Research,
+ * Writing, Voice, Pictures and Finish, and then it is Out.
+ *
+ * - Each of the progress model's sixteen entries lands in exactly one of the seven stops (STEP_JOURNEY).
+ * - Each stop has one state: done, now (the machine is on it), waiting for you, failed, waiting (held, its turn, a
+ *   set time) or not yet.
+ * - A film has one lane. An episode has one lane per story, plus its own steps (the pitch, the order, the cut).
+ * - The "now" sentence is one line read in a second. It says only what the progress model knows: a time is said as
+ *   "about" (from the measured or seeded durations the model already used), or not at all.
+ *
+ * Pure: a film's journey is read from its ProductionProgress; an episode's from the merged episode contracts and its
+ * stories' rows. Every word is in JOURNEY_WORDS (one table: the dashboard never invents its own).
+ */
+
+// ── The steps ────────────────────────────────────────────────────────────────
+
+/** The six steps every video follows. */
+export const JOURNEY_STEPS = ['STORIES', 'RESEARCH', 'WRITING', 'VOICE', 'PICTURES', 'FINISH'] as const;
+export type JourneyStep = (typeof JOURNEY_STEPS)[number];
+
+/** The six steps and Out (where it goes out: the flag at the end of the rail). */
+export const JOURNEY_STOPS = [...JOURNEY_STEPS, 'OUT'] as const;
+export type JourneyStop = (typeof JOURNEY_STOPS)[number];
+
+/** Where each of the sixteen entries of the progress model lands. */
+export const STEP_JOURNEY: Readonly<Record<ProductionStep, JourneyStop>> = {
+  DISCOVER: 'STORIES',
+  GATE_1: 'STORIES',
+  RESEARCH: 'RESEARCH',
+  EVALUATE: 'RESEARCH',
+  COMMISSION: 'RESEARCH',
+  SCRIPT: 'WRITING',
+  SCRIPT_QA: 'WRITING',
+  NARRATE: 'VOICE',
+  PLAN_VISUALS: 'PICTURES',
+  GENERATE_VISUALS: 'PICTURES',
+  EDIT: 'PICTURES',
+  RENDER: 'PICTURES',
+  INDEPENDENT_QA: 'FINISH',
+  PACKAGE: 'FINISH',
+  GATE_2: 'FINISH',
+  PUBLISH: 'OUT',
+};
+
+/**
+ * DONE; NOW: the machine is on it (working, in the queue, the Judge, the Autopilot); YOU: only the owner can move it;
+ * FAILED: it failed or is stuck; WAITING: held on purpose, waiting its turn or a set time; TODO: not yet.
+ */
+export const JOURNEY_STATES = ['DONE', 'NOW', 'YOU', 'FAILED', 'WAITING', 'TODO'] as const;
+export type JourneyState = (typeof JOURNEY_STATES)[number];
+
+/** What the "now" sentence is about: a stop's state, or ENDED (archived, turned down, cancelled). */
+export type JourneyTone = Exclude<JourneyState, 'TODO'> | 'ENDED';
+
+// ── The shapes ───────────────────────────────────────────────────────────────
+
+export interface JourneyStopView {
+  stop: JourneyStop;
+  state: JourneyState;
+  /** Of the stop's own work, 0–100: what the current step's bar fills. 100 only when DONE. */
+  percent: number;
+  /** An episode's stories through this stop ("2 of 3"). Not produced for a film. */
+  count?: { done: number; total: number };
+}
+
+/** One cell of a lane: a story (or the film) at one of the six steps. */
+export interface JourneyCell {
+  step: JourneyStep;
+  state: JourneyState;
+  percent: number;
+}
+
+export interface JourneyLane {
+  /** The told order: 1, 2, 3 (a film's one lane is 1). */
+  n: number;
+  /** The story's (or the film's) project; null for a slot no story fills yet. */
+  projectId: string | null;
+  title: string;
+  /** When and where a story is set ("1902", "301 AD"); null for a film. */
+  era: string | null;
+  /** Six cells, under the six steps (Out has none). */
+  cells: JourneyCell[];
+  /** The lane's own state, and its word ("done", "animating", "waits its turn", "waits for you", "failed"). */
+  state: JourneyState;
+  word: string;
+}
+
+export interface JourneyNow {
+  tone: JourneyTone;
+  /** What is happening, plainly: "Animating", "Writing story 2 of 3", "Waiting for you: approve the script". */
+  text: string;
+  /** Machine work left, as an estimate ("about 1 h 40 min left"); null when nothing honest can be said. */
+  left: string | null;
+  /** The one line: the text, then what is left ("Writing story 2 of 3 · about 10 min left"). */
+  sentence: string;
+  /** A second line for the video's page ("About 1 h 40 min left. Nothing needs you."), or null. */
+  more: string | null;
+}
+
+export interface Journey {
+  kind: 'FILM' | 'EPISODE';
+  /** The stop it stands at (Out once it goes out). */
+  stop: JourneyStop;
+  /** Seven: the six steps, then Out. */
+  stops: JourneyStopView[];
+  /** A film: one. An episode: one per story, in the told order (none before its stories are picked). */
+  lanes: JourneyLane[];
+  now: JourneyNow;
+  /** The card's chip: "Working", "The Judge", "You", "Failed", "Stuck", "On hold", "Out". */
+  badge: string;
+  /** What it is: "film", "pilot · 3 stories", "episode · 4 stories". */
+  what: string;
+}
+
+// ── The words (one table) ────────────────────────────────────────────────────
+
+/**
+ * Every word of the journey that reaches the owner. {braces} are filled by the journey: {doing}, {noun}, {Noun},
+ * {thing}, {judging} by the step it stands at (the tables below), {reason} by the progress model's reason.
+ */
+export const JOURNEY_WORDS = {
+  stops: { STORIES: 'Stories', RESEARCH: 'Research', WRITING: 'Writing', VOICE: 'Voice', PICTURES: 'Pictures', FINISH: 'Finish', OUT: 'Out' } satisfies Record<JourneyStop, string>,
+  /** A state as a screen reader hears a step of the rail. */
+  states: { DONE: 'done', NOW: 'in progress', YOU: 'waiting for you', FAILED: 'failed', WAITING: 'waiting', TODO: 'not yet' } satisfies Record<JourneyState, string>,
+  /** What the machine is doing at each entry, as a sentence ("Animating"). */
+  doing: {
+    DISCOVER: 'Finding stories',
+    GATE_1: 'Picking the stories',
+    RESEARCH: 'Researching',
+    EVALUATE: 'Checking the research',
+    COMMISSION: 'Checking the research',
+    SCRIPT: 'Writing the script',
+    SCRIPT_QA: 'Checking the script',
+    NARRATE: 'Recording the voice',
+    PLAN_VISUALS: 'Planning the pictures',
+    GENERATE_VISUALS: 'Drawing the cast',
+    EDIT: 'Staging the scenes',
+    RENDER: 'Animating',
+    INDEPENDENT_QA: 'Checking the video',
+    PACKAGE: 'Making the title and thumbnail',
+    GATE_2: 'Getting it ready to watch',
+    PUBLISH: 'Uploading',
+  } satisfies Record<ProductionStep, string>,
+  /** Finer than the entry where the job says more (the Writing step runs three jobs before the script). */
+  doingJob: { STORY_MINING: 'Finding the story in the research', STORY_ARCHITECTURE: 'Planning the story', SCRIPT: 'Writing the script' } satisfies Partial<Record<JobType, string>>,
+  /** The work of each entry, as a sentence names it ("start the research"). */
+  noun: {
+    DISCOVER: 'the stories',
+    GATE_1: 'the stories',
+    RESEARCH: 'the research',
+    EVALUATE: 'the research check',
+    COMMISSION: 'the research',
+    SCRIPT: 'the script',
+    SCRIPT_QA: 'the script check',
+    NARRATE: 'the voice',
+    PLAN_VISUALS: 'the storyboard',
+    GENERATE_VISUALS: 'the animation',
+    EDIT: 'the animation',
+    RENDER: 'the animation',
+    INDEPENDENT_QA: 'the final check',
+    PACKAGE: 'the title and thumbnail',
+    GATE_2: 'your approval',
+    PUBLISH: 'the upload',
+  } satisfies Record<ProductionStep, string>,
+  /** What is decided at each entry ("approve the script"). */
+  thing: {
+    DISCOVER: 'the stories',
+    GATE_1: 'the stories',
+    RESEARCH: 'the research',
+    EVALUATE: 'the research',
+    COMMISSION: 'the research',
+    SCRIPT: 'the story plan',
+    SCRIPT_QA: 'the script',
+    NARRATE: 'the voice',
+    PLAN_VISUALS: 'the storyboard',
+    GENERATE_VISUALS: 'the pictures',
+    EDIT: 'the pictures',
+    RENDER: 'the animation',
+    INDEPENDENT_QA: 'the video',
+    PACKAGE: 'the video',
+    GATE_2: 'the video',
+    PUBLISH: 'the upload',
+  } satisfies Record<ProductionStep, string>,
+  /** What the Judge does at each entry ("The Judge is reading the script"). */
+  judging: {
+    DISCOVER: 'looking at the stories',
+    GATE_1: 'looking at the stories',
+    RESEARCH: 'checking the research',
+    EVALUATE: 'checking the research',
+    COMMISSION: 'checking the research',
+    SCRIPT: 'reading the story plan',
+    SCRIPT_QA: 'reading the script',
+    NARRATE: 'listening to the voice',
+    PLAN_VISUALS: 'looking at the storyboard',
+    GENERATE_VISUALS: 'looking at the pictures',
+    EDIT: 'looking at the pictures',
+    RENDER: 'watching the video',
+    INDEPENDENT_QA: 'watching the video',
+    PACKAGE: 'watching the video',
+    GATE_2: 'watching the video',
+    PUBLISH: 'watching the video',
+  } satisfies Record<ProductionStep, string>,
+  /** The "now" sentence of a film, by what the progress model says it waits on. */
+  now: {
+    PUBLISHED: 'Out: published',
+    ARCHIVED: 'Archived',
+    JOB_FAILED: '{Noun} failed',
+    RENDER_FAILED: 'The animation failed',
+    UPLOAD_FAILED: 'The upload failed',
+    BUDGET_STOP: 'Waiting for you: it reached its spending cap',
+    GATE_RESEARCH: 'Waiting for you: approve the research',
+    GATE_STORY_SELECTION: 'Waiting for you: choose the stories to tell',
+    GATE_STORY: 'Waiting for you: approve the story plan',
+    GATE_SCRIPT: 'Waiting for you: approve the script',
+    GATE_VOICE: 'Waiting for you: approve the voice',
+    GATE_STORYBOARD: 'Waiting for you: approve the storyboard',
+    GATE_VISUALS: 'Waiting for you: approve the pictures',
+    GATE_2: 'Finished: ready to watch',
+    GATE_2_UNPACKAGED: 'Finished: ready to watch',
+    GATE_2_UNJUDGED: 'Finished: ready to watch',
+    GATE_2_SENT_BACK: 'Finished, but the Judge has doubts: watch it',
+    GATE_2_ESCALATED: 'Finished: the Judge asks you to watch it',
+    START: 'Waiting for you: start {noun}',
+    RESTART: 'Waiting for you: start {noun} again',
+    AUTOPILOT_OFF_GATE: 'Waiting for you: approve {thing}',
+    AUTOPILOT_OFF_START: 'Waiting for you: start {noun}',
+    JUDGE_ESCALATED: 'Waiting for you: the Judge passed you {thing}',
+    SEND_BACK_LIMIT: 'Waiting for you: decide on {thing}',
+    JUDGE_UNAVAILABLE: 'Waiting for you: the Judge could not check {thing}',
+    CONFIG: 'Waiting for you: fix the channel guide',
+    DECISION_STUCK: 'Waiting for you: take a look',
+    NOTHING_TO_JUDGE: 'Waiting for you: take a look',
+    CANNOT_START: 'Waiting for you: {noun} could not start',
+    CANNOT_APPROVE: 'Waiting for you: take a look at {thing}',
+    CANNOT_SEND_BACK: 'Waiting for you: take a look at {thing}',
+    PRONUNCIATION: 'Waiting for you: check how to say some names',
+    NARRATION_BLOCKED: 'Waiting for you: the voice cannot start',
+    NO_NARRATION: 'Waiting for you: voice the whole script',
+    RENDER_BLOCKED: 'Waiting for you: the animation cannot start',
+    HELD: 'Waiting for you: it is on hold',
+    ESCALATED: 'Waiting for you: take a look',
+    CHANNEL_PAUSED: 'On hold: {reason}',
+    RUNNING: '{doing}',
+    SLOW: '{doing}, slower than usual',
+    WORKER_SILENT: '{doing}; it went quiet and is retried on its own',
+    UPLOADING: 'Uploading',
+    QUEUED_NEXT: '{Noun} starts next',
+    QUEUED_BEHIND_ONE: '{Noun} starts after 1 other job',
+    QUEUED_BEHIND: '{Noun} starts after {ahead} other jobs',
+    RETRY: 'Trying {noun} again',
+    UPLOAD_QUEUED: 'Approved: waiting to upload',
+    JUDGING: 'The Judge is {judging}',
+    STARTING: 'Starting {noun}',
+    REDOING: "Redoing {noun} with the Judge's fixes",
+    EPISODE_HOLD: 'Waiting for the other stories',
+    GOES_PUBLIC: 'Uploaded: it goes public at the set time',
+    UPLOAD_WAITING: 'Waiting to upload: the platform asked for a pause',
+    IDLE: 'Stuck: nothing is moving',
+    NO_WORKER: 'Stuck: nothing is taking work',
+    WORKER_GONE: 'Stuck: {noun} stopped and did not restart',
+    UPLOAD_STUCK: 'Stuck: the upload is not moving',
+  } satisfies Record<WaitingCode, string>,
+  /** "(try 2 of 3)", after a retry's sentence. */
+  attempt: ' (try {attempt} of {max})',
+  /** The page's second line. */
+  more: {
+    nothingNeedsYou: 'Nothing needs you.',
+    leftNothingNeedsYou: '{Left}. Nothing needs you.',
+    slow: 'It is taking longer than usual. Nothing needs you.',
+    afterYou: '{Left} of work after that.',
+    failed: 'Nothing moves until it is tried again.',
+    stuck: 'Nothing moves until it is nudged.',
+    paused: 'It carries on when the channel is active again.',
+    held: 'Nothing moves until you answer.',
+    goesOn: '{Stories} {goes} on.',
+  },
+  /** "about 1 h 40 min left". */
+  left: { about: 'about {span} left', underAMinute: 'under a minute left' },
+  /** The card's chip. */
+  badge: { WORKING: 'Working', JUDGE: 'The Judge', YOU: 'You', FAILED: 'Failed', STUCK: 'Stuck', ON_HOLD: 'On hold', WAITING: 'Waiting', SCHEDULED: 'Scheduled', OUT: 'Out', ENDED: 'Ended', ARCHIVED: 'Archived' },
+  /** A lane's word while the machine works on it, by the entry it stands at. */
+  laneDoing: {
+    DISCOVER: 'being picked',
+    GATE_1: 'being picked',
+    RESEARCH: 'researching',
+    EVALUATE: 'research check',
+    COMMISSION: 'research check',
+    SCRIPT: 'being written',
+    SCRIPT_QA: 'script check',
+    NARRATE: 'being voiced',
+    PLAN_VISUALS: 'storyboarding',
+    GENERATE_VISUALS: 'animating',
+    EDIT: 'animating',
+    RENDER: 'animating',
+    INDEPENDENT_QA: 'final check',
+    PACKAGE: 'finishing',
+    GATE_2: 'finishing',
+    PUBLISH: 'going out',
+  } satisfies Record<ProductionStep, string>,
+  lane: { DONE: 'done', YOU: 'waits for you', FAILED: 'failed', STUCK: 'stuck', TURN: 'waits its turn', HELD: 'on hold', TODO: 'not started', EMPTY: 'Story {n}' },
+  what: { film: 'film', pilot: 'pilot · {stories}', episode: 'episode · {stories}' },
+  /** An episode's own sentences, by its status (the stories' steps are said by their lanes). */
+  episode: {
+    PITCHING: 'Finding stories',
+    PITCHED: 'Waiting for you: approve the stories',
+    DENIED: 'Not made: you turned the stories down',
+    ORDERING: 'Putting the stories in order',
+    ASSEMBLING: 'Putting the video together',
+    QA: 'The Judge is watching the video',
+    AWAITING_APPROVAL: 'Finished: ready to watch',
+    APPROVED: 'Approved: going out',
+    PUBLISHED: 'Out: published',
+    REJECTED: 'Not going out: you turned it down',
+    CANCELLED: 'Cancelled',
+    HELD: 'Waiting for you: it is on hold',
+    NEXT: 'Getting the next step ready',
+  },
+  /** What the stories at one step are doing ("Writing story 2 of 3"). */
+  storiesDoing: { STORIES: 'Picking', RESEARCH: 'Researching', WRITING: 'Writing', VOICE: 'Voicing', PICTURES: 'Animating', FINISH: 'Finishing', OUT: 'Sending out' } satisfies Record<JourneyStop, string>,
+  storiesYou: '{Stories} {waits} for you',
+  storiesFailed: '{Stories} failed',
+} as const;
+
+const fill = (template: string, vars: Readonly<Record<string, string | number>>): string => template.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key] ?? ''));
+const upper = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+
+/** "1 h 40 min", "45 min", "3 h", "2 days": a span as the journey says it, rounded so it never reads as exact. */
+export function journeySpan(seconds: number): string {
+  const min = Math.max(1, Math.round(seconds / 60));
+  if (min < 15) return `${min} min`;
+  if (min < 60) {
+    const m = Math.round(min / 5) * 5;
+    return m >= 60 ? '1 h' : `${m} min`;
+  }
+  if (min < 10 * 60) {
+    const tens = Math.round(min / 10) * 10;
+    const h = Math.floor(tens / 60);
+    const m = tens % 60;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+  const hours = Math.round(min / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.round(hours / 24)} days`;
+}
+
+/** "about 1 h 40 min left", "under a minute left"; null without an estimate. */
+export function aboutLeft(left: Pick<NonNullable<ProductionProgress['timing']['left']>, 'midSec'> | null | undefined): string | null {
+  if (!left || !(left.midSec > 0)) return null;
+  if (left.midSec < 45) return JOURNEY_WORDS.left.underAMinute;
+  return fill(JOURNEY_WORDS.left.about, { span: journeySpan(left.midSec) });
+}
+
+/** "1 and 2", "1, 2 and 4". */
+const list = (ns: readonly number[]): string => (ns.length <= 1 ? ns.join('') : `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`);
+
+/**
+ * The stories a sentence is about, in its words: "story 2 of 3", "stories 1 and 2 of 3", "all 3 stories", "the
+ * story" (an episode of one). `of` leaves the total off ("story 2").
+ */
+export function storiesWords(ns: readonly number[], total: number, of = true): string {
+  if (total === 1 && ns.length === 1) return 'the story';
+  if (ns.length === total && total > 1) return `all ${total} stories`;
+  const which = ns.length === 1 ? `story ${ns[0]}` : `stories ${list(ns)}`;
+  return of ? `${which} of ${total}` : which;
+}
+
+/** "Story 2 waits", "Stories 2 and 3 wait": the verb agrees with the stories. */
+const agrees = (ns: readonly number[], singular: string, plural: string): string => (ns.length === 1 ? singular : plural);
+
+// ── A film ───────────────────────────────────────────────────────────────────
+
+/** The tone of a film's "now", from who the progress model says has it. */
+export function filmTone(p: Pick<ProductionProgress, 'finished' | 'waitingOn'>): JourneyTone {
+  const w = p.waitingOn;
+  if (p.finished || w.code === 'PUBLISHED') return 'DONE';
+  if (w.code === 'ARCHIVED') return 'ENDED';
+  switch (w.who) {
+    case 'WORKER':
+    case 'QUEUE':
+    case 'JUDGE':
+    case 'AUTOPILOT':
+      return 'NOW';
+    case 'FAILURE':
+    case 'STALLED':
+      return 'FAILED';
+    case 'EPISODE':
+    case 'SCHEDULE':
+      return 'WAITING';
+    case 'NOBODY':
+      return 'DONE';
+    default:
+      return w.code === 'CHANNEL_PAUSED' ? 'WAITING' : 'YOU';
+  }
+}
+
+/** A stop's share of its work done, weighed by each entry's machine work at the seeds. */
+function stopPercent(p: Pick<ProductionProgress, 'steps'>, stop: JourneyStop, state: JourneyState): number {
+  if (state === 'DONE') return 100;
+  let w = 0;
+  let got = 0;
+  for (const s of p.steps) {
+    if (STEP_JOURNEY[s.step] !== stop) continue;
+    const weight = STEP_SEED_SEC[s.step];
+    w += weight;
+    got += weight * (s.status === 'DONE' ? 100 : s.percent);
+  }
+  return w > 0 ? Math.min(99, Math.floor(got / w)) : 0;
+}
+
+/** The film's now: its sentence from the progress model's own facts, with "about" for the time or nothing. */
+function filmNow(p: ProductionProgress, tone: JourneyTone): JourneyNow {
+  const w = p.waitingOn;
+  const step = p.step;
+  const job = p.activity?.jobType ?? null;
+  const doing = (job && (JOURNEY_WORDS.doingJob as Partial<Record<JobType, string>>)[job]) || JOURNEY_WORDS.doing[step];
+  const noun = JOURNEY_WORDS.noun[step];
+  // The number of jobs ahead is in the reason ("Queued behind 3 jobs"): the one fact the sentence borrows from it.
+  const ahead = w.code === 'QUEUED_BEHIND' ? (/\d+/.exec(w.reason)?.[0] ?? '') : '';
+  let text = fill(JOURNEY_WORDS.now[w.code], { doing, noun, Noun: upper(noun), thing: JOURNEY_WORDS.thing[step], judging: JOURNEY_WORDS.judging[step], reason: w.reason, ahead });
+  if (w.code === 'RETRY' && p.activity?.attempt && p.activity.maxAttempts) text += fill(JOURNEY_WORDS.attempt, { attempt: p.activity.attempt, max: p.activity.maxAttempts });
+  // Time is said only while the machine works, and never for a job already slower than usual (no estimate holds then).
+  const slow = p.timing.slow || w.code === 'SLOW';
+  const left = tone === 'NOW' && !slow ? aboutLeft(p.timing.left) : null;
+  const after = tone === 'YOU' && w.who === 'OWNER' ? aboutLeft(p.timing.left) : null;
+  let more: string | null = null;
+  if (tone === 'NOW') more = slow ? JOURNEY_WORDS.more.slow : left ? fill(JOURNEY_WORDS.more.leftNothingNeedsYou, { Left: upper(left) }) : JOURNEY_WORDS.more.nothingNeedsYou;
+  else if (tone === 'YOU' && after && p.timing.left && p.timing.left.midSec >= 600) more = fill(JOURNEY_WORDS.more.afterYou, { Left: upper(after.replace(/ left$/, '')) });
+  else if (tone === 'FAILED') more = w.who === 'STALLED' ? JOURNEY_WORDS.more.stuck : JOURNEY_WORDS.more.failed;
+  else if (tone === 'WAITING' && w.code === 'CHANNEL_PAUSED') more = JOURNEY_WORDS.more.paused;
+  return { tone, text, left, sentence: left ? `${text} · ${left}` : text, more };
+}
+
+function filmBadge(p: Pick<ProductionProgress, 'waitingOn'>, tone: JourneyTone): string {
+  const b = JOURNEY_WORDS.badge;
+  switch (tone) {
+    case 'NOW':
+      return p.waitingOn.who === 'JUDGE' ? b.JUDGE : b.WORKING;
+    case 'YOU':
+      return b.YOU;
+    case 'FAILED':
+      return p.waitingOn.who === 'STALLED' ? b.STUCK : b.FAILED;
+    case 'WAITING':
+      return p.waitingOn.code === 'CHANNEL_PAUSED' ? b.ON_HOLD : p.waitingOn.who === 'SCHEDULE' ? b.SCHEDULED : b.WAITING;
+    case 'DONE':
+      return b.OUT;
+    case 'ENDED':
+      return b.ARCHIVED;
+  }
+}
+
+/** A lane's word: what its current cell says. */
+function laneWord(state: JourneyState, step: ProductionStep | null, opts: { stuck?: boolean; held?: boolean } = {}): string {
+  const l = JOURNEY_WORDS.lane;
+  switch (state) {
+    case 'DONE':
+      return l.DONE;
+    case 'NOW':
+      return step ? JOURNEY_WORDS.laneDoing[step] : l.TODO;
+    case 'YOU':
+      return l.YOU;
+    case 'FAILED':
+      return opts.stuck ? l.STUCK : l.FAILED;
+    case 'WAITING':
+      return opts.held ? l.HELD : l.TURN;
+    case 'TODO':
+      return l.TODO;
+  }
+}
+
+/** A film's journey: its seven stops, its one lane and its "now", read from its progress. */
+export function deriveJourney(p: ProductionProgress): Journey {
+  const tone = filmTone(p);
+  const at = STEP_JOURNEY[p.step];
+  const current: JourneyState = tone === 'ENDED' ? 'WAITING' : tone;
+  const stops: JourneyStopView[] = JOURNEY_STOPS.map((stop) => {
+    const own = p.steps.filter((s) => STEP_JOURNEY[s.step] === stop);
+    const state: JourneyState = tone === 'DONE' ? 'DONE' : stop === at ? current : own.length > 0 && own.every((s) => s.status === 'DONE') ? 'DONE' : 'TODO';
+    return { stop, state, percent: stopPercent(p, stop, state) };
+  });
+  const cells: JourneyCell[] = stops.filter((s): s is JourneyStopView & { stop: JourneyStep } => s.stop !== 'OUT').map((s) => ({ step: s.stop, state: s.state, percent: s.percent }));
+  const open = cells.find((c) => c.state !== 'DONE');
+  const laneState = open?.state ?? 'DONE';
+  const lane: JourneyLane = {
+    n: 1,
+    projectId: p.id,
+    title: p.title,
+    era: null,
+    cells,
+    state: laneState,
+    word: laneWord(laneState, open && open.step === at ? p.step : null, { stuck: p.waitingOn.who === 'STALLED', held: p.waitingOn.code === 'CHANNEL_PAUSED' || tone === 'ENDED' }),
+  };
+  return { kind: 'FILM', stop: at, stops, lanes: [lane], now: filmNow(p, tone), badge: filmBadge(p, tone), what: JOURNEY_WORDS.what.film };
+}
+
+// ── An episode ───────────────────────────────────────────────────────────────
+
+/** One story of an episode as the journey reads it: its project's row and whether anything of it is moving. */
+export interface EpisodeJourneyStory {
+  /** The story's project (kind EPISODE_STORY). */
+  projectId: string;
+  status: ProjectStatus;
+  failedFromStatus?: ProjectStatus | null;
+  /** A job of the story is queued or running. */
+  working?: boolean;
+  /** Something about the story waits for the owner (a decision only they can make). */
+  waitsForYou?: boolean;
+}
+
+/** What an episode's journey reads: the merged episode contracts, and each story's own row. */
+export interface EpisodeJourneyInput {
+  episode: Pick<EpisodeView, 'status' | 'storiesTarget' | 'pilot' | 'hold' | 'candidates' | 'segments'>;
+  stories: readonly EpisodeJourneyStory[];
+  /** Machine work left as the progress model estimates it; absent or null: nothing is said about time. */
+  left?: ProductionProgress['timing']['left'];
+}
+
+/** Where an episode's own status stands among the stops. */
+export const EPISODE_STATUS_STOP: Readonly<Record<EpisodeStatus, JourneyStop>> = {
+  PITCHING: 'STORIES',
+  PITCHED: 'STORIES',
+  DENIED: 'STORIES',
+  COMMISSIONING: 'RESEARCH',
+  SCRIPTING: 'WRITING',
+  ORDERING: 'WRITING',
+  NARRATING: 'VOICE',
+  PRODUCING: 'PICTURES',
+  ASSEMBLING: 'FINISH',
+  QA: 'FINISH',
+  AWAITING_APPROVAL: 'FINISH',
+  APPROVED: 'OUT',
+  PUBLISHED: 'OUT',
+  REJECTED: 'FINISH',
+  CANCELLED: 'STORIES',
+};
+
+const ENDED_EPISODE: ReadonlySet<EpisodeStatus> = new Set(['DENIED', 'REJECTED', 'CANCELLED']);
+/** The statuses whose step is said by the stories' lanes. */
+const LANE_STATUSES: ReadonlySet<EpisodeStatus> = new Set(['COMMISSIONING', 'SCRIPTING', 'NARRATING', 'PRODUCING']);
+const STEP_INDEX = (s: JourneyStop) => JOURNEY_STOPS.indexOf(s);
+
+interface StoryLane extends JourneyLane {
+  /** The entry the story stands at (its lane's word), or null. */
+  at: ProductionStep | null;
+}
+
+/** One story's six cells. */
+function storyLane(n: number, c: EpisodeJourneyInput['episode']['candidates'][number] | null, story: EpisodeJourneyStory | null, input: EpisodeJourneyInput, finish: JourneyState): StoryLane {
+  const cells: JourneyCell[] = JOURNEY_STEPS.map((step) => ({ step, state: 'TODO', percent: 0 }));
+  const set = (upTo: JourneyStep, state: JourneyState) => {
+    const i = JOURNEY_STEPS.indexOf(upTo);
+    for (const [j, cell] of cells.entries()) {
+      if (j < i) Object.assign(cell, { state: 'DONE', percent: 100 });
+      else if (j === i) Object.assign(cell, { state, percent: state === 'DONE' ? 100 : 0 });
+    }
+  };
+  let at: ProductionStep | null = null;
+  if (!c) {
+    // A slot no story fills yet.
+  } else if (!story) {
+    set('RESEARCH', c.status === 'RESEARCHING' ? 'NOW' : 'TODO');
+    at = c.status === 'RESEARCHING' ? 'RESEARCH' : null;
+  } else {
+    const failed = story.status === 'FAILED';
+    const eff: ProjectStatus = failed ? (story.failedFromStatus && story.failedFromStatus !== 'FAILED' ? story.failedFromStatus : 'RESEARCHING') : story.status;
+    at = STATUS_STEP[eff as Exclude<ProjectStatus, 'FAILED'>];
+    if (!failed && statusIndex(eff) >= statusIndex('STORYBOARD_APPROVED')) {
+      // A story's pictures are its segment of the running order: rendered, failed, being rendered, or waiting its turn.
+      const segs = input.episode.segments.filter((s) => s.role === 'STORY' && s.status !== 'SUPERSEDED' && (s.storyProjectId === story.projectId || (c && s.candidateId === c.id)));
+      const pictures: JourneyState = segs.some((s) => s.status === 'FAILED') ? 'FAILED' : segs.length > 0 && segs.every((s) => s.status === 'RENDERED') ? 'DONE' : story.working ? 'NOW' : 'WAITING';
+      at = 'RENDER';
+      set('PICTURES', pictures);
+      if (pictures === 'DONE') set('FINISH', finish);
+    } else {
+      const stop = STEP_JOURNEY[at] as JourneyStep;
+      const gate = PROGRESS_GATE_OF_STATUS[eff] !== undefined;
+      // The Director moves an episode's stories: a story at a gate is the Judge's, at a milestone it waits its turn.
+      const state: JourneyState = failed ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working || gate ? 'NOW' : 'WAITING';
+      set(stop, state);
+    }
+  }
+  const open = cells.find((x) => x.state !== 'DONE' && x.step !== 'FINISH') ?? null;
+  const state: JourneyState = open ? open.state : 'DONE';
+  const title = c ? c.title : fill(JOURNEY_WORDS.lane.EMPTY, { n });
+  return { n, projectId: story?.projectId ?? c?.projectId ?? null, title, era: c?.era ? c.era : null, cells, state, word: laneWord(state, at), at };
+}
+
+/**
+ * An episode's journey: its own steps (the pitch, the order, the cut, out), one lane per story in the told order, and
+ * its "now". Runs on the merged episode contracts and the stories' rows: no Director is needed to read it.
+ */
+export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
+  const e = input.episode;
+  const total = Math.max(1, e.storiesTarget);
+  const ended = ENDED_EPISODE.has(e.status);
+  const held = e.hold !== null && !ended && e.status !== 'PUBLISHED';
+
+  // The lanes: the stories holding a slot (accepted, or in research for one), in the running order once there is
+  // one and by rank before it, then any slot no story fills yet. Nothing before the stories are picked.
+  const storyOf = new Map(input.stories.map((s) => [s.projectId, s]));
+  const position = new Map<string, number>();
+  for (const s of e.segments) if (s.role === 'STORY' && s.status !== 'SUPERSEDED') position.set(s.candidateId ?? s.storyProjectId ?? '', s.position);
+  const pos = (c: (typeof e.candidates)[number]) => position.get(c.id) ?? (c.projectId ? position.get(c.projectId) : undefined) ?? Number.POSITIVE_INFINITY;
+  const picked = e.candidates
+    .filter((c) => c.status === 'ACCEPTED' || c.status === 'RESEARCHING')
+    .sort((a, b) => (a.status === 'ACCEPTED' ? 0 : 1) - (b.status === 'ACCEPTED' ? 0 : 1) || a.rank - b.rank)
+    .slice(0, total)
+    .sort((a, b) => pos(a) - pos(b) || a.rank - b.rank);
+  const finishState: JourneyState = e.status === 'APPROVED' || e.status === 'PUBLISHED' ? 'DONE' : e.status === 'AWAITING_APPROVAL' ? 'YOU' : e.status === 'ASSEMBLING' || e.status === 'QA' ? (held ? 'YOU' : 'NOW') : 'TODO';
+  const lanesStarted = STEP_INDEX(EPISODE_STATUS_STOP[e.status]) >= STEP_INDEX('RESEARCH') || (e.status === 'CANCELLED' && picked.length > 0);
+  const lanes: StoryLane[] = lanesStarted
+    ? Array.from({ length: total }, (_, i) => {
+        const c = picked[i] ?? null;
+        return storyLane(i + 1, c, c?.projectId ? (storyOf.get(c.projectId) ?? null) : null, input, finishState);
+      })
+    : [];
+
+  // Where the episode stands: by its status, and for a cancelled one, the first step not every story is through.
+  let at = EPISODE_STATUS_STOP[e.status];
+  if (e.status === 'CANCELLED' && lanes.length) at = JOURNEY_STEPS.find((step) => lanes.some((l) => l.cells.find((x) => x.step === step)!.state !== 'DONE')) ?? 'FINISH';
+  const ai = STEP_INDEX(at);
+  const cellAt = (l: JourneyLane, stop: JourneyStop) => l.cells.find((x) => x.step === stop) ?? null;
+  const numbers = (state: JourneyState) => lanes.filter((l) => cellAt(l, at)?.state === state).map((l) => l.n);
+
+  // The now.
+  const w = JOURNEY_WORDS;
+  let tone: JourneyTone;
+  let text: string;
+  let more: string | null = null;
+  if (ended) {
+    tone = 'ENDED';
+    text = w.episode[e.status as 'DENIED' | 'REJECTED' | 'CANCELLED'];
+  } else if (held) {
+    tone = 'YOU';
+    text = w.episode.HELD;
+    more = w.more.held;
+  } else if (LANE_STATUSES.has(e.status)) {
+    const working = numbers('NOW');
+    const you = numbers('YOU');
+    const failed = numbers('FAILED');
+    const goesOn = (ns: number[]) => (ns.length ? fill(w.more.goesOn, { Stories: upper(storiesWords(ns, total, false)), goes: agrees(ns, 'goes', 'go') }) : null);
+    if (you.length) {
+      tone = 'YOU';
+      text = fill(w.storiesYou, { Stories: upper(storiesWords(you, total, false)), waits: agrees(you, 'waits', 'wait') });
+      more = goesOn(working);
+    } else if (failed.length) {
+      tone = 'FAILED';
+      text = fill(w.storiesFailed, { Stories: upper(storiesWords(failed, total, false)) });
+      more = goesOn(working) ?? w.more.failed;
+    } else if (working.length) {
+      tone = 'NOW';
+      text = `${w.storiesDoing[at]} ${storiesWords(working, total)}`;
+    } else {
+      tone = 'NOW';
+      text = w.episode.NEXT;
+    }
+  } else {
+    const own = e.status as Exclude<EpisodeStatus, 'DENIED' | 'REJECTED' | 'CANCELLED' | 'COMMISSIONING' | 'SCRIPTING' | 'NARRATING' | 'PRODUCING'>;
+    tone = own === 'PITCHED' || own === 'AWAITING_APPROVAL' ? 'YOU' : own === 'PUBLISHED' ? 'DONE' : 'NOW';
+    text = w.episode[own];
+  }
+  const left = tone === 'NOW' ? aboutLeft(input.left) : null;
+  if (tone === 'NOW') more = left ? fill(w.more.leftNothingNeedsYou, { Left: upper(left) }) : w.more.nothingNeedsYou;
+  const now: JourneyNow = { tone, text, left, sentence: left ? `${text} · ${left}` : text, more };
+
+  // The stops.
+  const current: JourneyState = tone === 'ENDED' ? 'WAITING' : tone;
+  const stops: JourneyStopView[] = JOURNEY_STOPS.map((stop, i) => {
+    const laneStop = stop !== 'STORIES' && stop !== 'FINISH' && stop !== 'OUT' && lanes.length > 0;
+    const doneLanes = laneStop ? lanes.filter((l) => cellAt(l, stop)?.state === 'DONE').length : 0;
+    let state: JourneyState;
+    if (e.status === 'PUBLISHED') state = 'DONE';
+    else if (ended) state = i < ai ? 'DONE' : i === ai && e.status !== 'CANCELLED' ? current : 'TODO';
+    else state = i < ai ? 'DONE' : i === ai ? current : 'TODO';
+    const percent = state === 'DONE' ? 100 : laneStop ? Math.min(99, Math.floor((100 * doneLanes) / lanes.length)) : 0;
+    return { stop, state, percent, ...(laneStop ? { count: { done: doneLanes, total: lanes.length } } : {}) };
+  });
+
+  const b = w.badge;
+  const badge = tone === 'NOW' ? (e.status === 'QA' ? b.JUDGE : b.WORKING) : tone === 'YOU' ? b.YOU : tone === 'FAILED' ? b.FAILED : tone === 'DONE' ? b.OUT : b.ENDED;
+  const stories = `${total} ${total === 1 ? 'story' : 'stories'}`;
+  return {
+    kind: 'EPISODE',
+    stop: at,
+    stops,
+    lanes: lanes.map(({ at: _at, ...lane }) => lane),
+    now,
+    badge,
+    what: fill(e.pilot ? w.what.pilot : w.what.episode, { stories }),
+  };
+}
+
+// ── What the routes carry ────────────────────────────────────────────────────
+
+/**
+ * A production as GET /api/productions and GET /api/projects/:id/progress carry it: the progress model's answer, its
+ * journey, and its newest frame (the most recent picture of it the media route serves, as /api/media/<id>, or null).
+ */
+export type ProductionWithJourney = ProductionProgress & { journey: Journey; frameUrl: string | null };
+
+/** GET /api/productions: the board, each item with its journey and its newest frame. */
+export type ProductionsJourneyBoardView = Omit<ProductionsBoardView, 'items'> & { items: ProductionWithJourney[] };

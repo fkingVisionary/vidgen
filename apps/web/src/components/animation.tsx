@@ -23,7 +23,7 @@ import {
   speedText,
   type VersionChoice,
 } from '../animation-plan.ts';
-import { formatDate, formatLength } from '../format.ts';
+import { formatDate, formatLength, withLocal } from '../format.ts';
 import { pickable } from '../lifecycle-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { VideoPlayer } from './player.tsx';
@@ -165,10 +165,10 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                   {e.shots} shots: {e.stageShots} staged as cartoon scenes, {e.mappedShots} drawn as maps, charts, timelines or titles.
                 </li>
                 <li>
-                  {e.aiCalls} model call{e.aiCalls === 1 ? '' : 's'} at most (the art director, one choreography per section, a check of every new picture, the cast review, the look review and one re-staging){e.aiUsd !== null ? `, about $${e.aiUsd.toFixed(2)}` : ''}.
+                  {e.aiCalls} model call{e.aiCalls === 1 ? '' : 's'} at most (the art director, one choreography per section, a check of every new picture, the cast review, the look review and one re-staging){e.aiUsd !== null ? `, about ${withLocal(`$${e.aiUsd.toFixed(2)}`, e.aiUsd)}` : ''}.
                 </li>
                 <li>
-                  {e.newImages} new character, pose, prop or set image{e.newImages === 1 ? '' : 's'} the channel’s library lacks{e.imagesUsd !== null ? `, about $${e.imagesUsd.toFixed(2)}` : ''} (an upper estimate: the rest is reused).
+                  {e.newImages} new character, pose, prop or set image{e.newImages === 1 ? '' : 's'} the channel’s library lacks{e.imagesUsd !== null ? `, about ${withLocal(`$${e.imagesUsd.toFixed(2)}`, e.imagesUsd)}` : ''} (an upper estimate: the rest is reused).
                 </li>
                 <li>{e.eligibleTracks ? `${e.eligibleTracks} music track${e.eligibleTracks === 1 ? '' : 's'} the channel allows.` : 'No music track the channel allows: the video would be narration only.'}</li>
                 <li>Rendering, the mix and the checks run on our own server: no charge.</li>
@@ -418,7 +418,7 @@ export function RenderDetail({ render: r, channel }: { render: AnimationRenderVi
       <p className="text-xs text-stone-500">
         Requested {formatDate(r.createdAt)}
         {r.createdBy ? ` by ${r.createdBy}` : ''}
-        {r.finishedAt ? ` · finished ${formatDate(r.finishedAt)}` : ''} · estimate {r.estimateUsd !== null ? `$${r.estimateUsd.toFixed(2)}` : 'not priced'}, at most ${r.maxCostUsd.toFixed(2)}
+        {r.finishedAt ? ` · finished ${formatDate(r.finishedAt)}` : ''} · estimate {r.estimateUsd !== null ? withLocal(`$${r.estimateUsd.toFixed(2)}`, r.estimateUsd) : 'not priced'}, at most {withLocal(`$${r.maxCostUsd.toFixed(2)}`, r.maxCostUsd)}
       </p>
       {r.status === 'FAILED' && r.error && (
         <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>

@@ -1,5 +1,6 @@
 import { takesAllApproved, type ChosenRunInput, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
 import { renderState } from './animation-plan.ts';
+import { withLocal } from './format.ts';
 
 /**
  * A project's next step, for a producer who should not need instructions:
@@ -43,7 +44,7 @@ export interface RenderHint {
   estimateUsd: number | null;
 }
 
-const dollars = (n: number) => `$${n.toFixed(2)}`;
+const dollars = (n: number) => withLocal(`$${n.toFixed(2)}`, n);
 
 /**
  * The next step, with the autopilot in front for a project whose channel is

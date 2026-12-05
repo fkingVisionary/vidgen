@@ -45,6 +45,7 @@ import { ArchitectureV2 } from '../components/architecture-v2.tsx';
 import { OpportunitiesTab } from '../components/opportunities.tsx';
 import { NO_PREFERENCES, PreferenceFields, RevisePanel, VersionHistory, VersionRecord, preferencesInput, useStoryRequest, type PreferenceState } from '../components/revision.tsx';
 import { AngleEditor, CandidateStory, DualScores, WhyCompelling } from '../components/story-v2.tsx';
+import { AboutLocal } from '../components/progress.tsx';
 import { formatDate, formatUsd } from '../format.ts';
 
 type Tab = 'candidates' | 'selection' | 'angles' | 'architecture' | 'opportunities' | 'quality' | 'runs';
@@ -1060,6 +1061,7 @@ function RunsTab({ view: v }: { view: StoryView }) {
         <Section title={`Story mining — pack v${v.pack.version}`}>
           <p className="text-2xl font-semibold tabular-nums">
             {formatUsd(v.pack.cost.totalUsd)}
+            <AboutLocal usd={v.pack.cost.totalUsd} />
             {v.pack.cost.includesEstimates && <span className="ml-2 align-middle text-xs font-normal text-amber-700">estimated</span>}
           </p>
           <p className="text-xs text-stone-500">{v.pack.cost.calls} provider call(s) by the job that produced this pack (failed attempts included)</p>
@@ -1071,6 +1073,7 @@ function RunsTab({ view: v }: { view: StoryView }) {
         <Section title={`Story architecture — v${v.architecture.version}`}>
           <p className="text-2xl font-semibold tabular-nums">
             {formatUsd(v.architecture.cost.totalUsd)}
+            <AboutLocal usd={v.architecture.cost.totalUsd} />
             {v.architecture.cost.includesEstimates && <span className="ml-2 align-middle text-xs font-normal text-amber-700">estimated</span>}
           </p>
           <p className="text-xs text-stone-500">{v.architecture.cost.calls} provider call(s)</p>
@@ -1081,6 +1084,7 @@ function RunsTab({ view: v }: { view: StoryView }) {
         <Section title={`Angle exploration ${v.exploration.version}`}>
           <p className="text-2xl font-semibold tabular-nums">
             {formatUsd(v.exploration.cost.totalUsd)}
+            <AboutLocal usd={v.exploration.cost.totalUsd} />
             {v.exploration.cost.includesEstimates && <span className="ml-2 align-middle text-xs font-normal text-amber-700">estimated</span>}
           </p>
           <p className="text-xs text-stone-500">{v.exploration.cost.calls} provider call(s)</p>

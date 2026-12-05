@@ -239,6 +239,14 @@ const STEP_SLICES: Readonly<Record<ProductionStep, readonly StepSlice[]>> = {
   PUBLISH: [whole('UPLOAD')],
 };
 
+/**
+ * Each entry's machine work at the seeds (seconds; a gate of the owner's and Gate 2 weigh nothing): what the journey
+ * (journey.ts) weighs its steps' own shares by when it fills one of its six steps.
+ */
+export const STEP_SEED_SEC: Readonly<Record<ProductionStep, number>> = Object.fromEntries(
+  PRODUCTION_STEPS.map((step) => [step, STEP_SLICES[step].reduce((sum, x) => sum + (x.to - x.from) * PROGRESS_UNIT_DEFINITIONS[x.unit].seedSec, 0)]),
+) as Record<ProductionStep, number>;
+
 /** Expected machine time of a unit, as a range, and whether it was measured. */
 export interface UnitDuration {
   /** 25th percentile, seconds. */

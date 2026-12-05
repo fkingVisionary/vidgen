@@ -169,3 +169,19 @@ describe('storyboard and visual pricing settings', () => {
     expect(() => parseEnv({ ...base, VISUAL_PRICE_OVERRIDES: '{not json', ARCHIVAL_USD_PER_ITEM: '25' })).toThrow(/VISUAL_PRICE_OVERRIDES: .*\n.*ARCHIVAL_USD_PER_ITEM: /);
   });
 });
+
+describe("the owner's own currency", () => {
+  it('is AUD with no rate by default: nothing extra is shown', () => {
+    const env = parseEnv(base);
+    expect(env.DISPLAY_CURRENCY).toBe('AUD');
+    expect(env.DISPLAY_FX_RATE).toBeUndefined();
+    expect(parseEnv({ ...base, DISPLAY_FX_RATE: '' }).DISPLAY_FX_RATE).toBeUndefined();
+  });
+
+  it('takes a currency code and a plain positive rate, and refuses anything else', () => {
+    expect(parseEnv({ ...base, DISPLAY_CURRENCY: ' nzd ', DISPLAY_FX_RATE: '1.7' })).toMatchObject({ DISPLAY_CURRENCY: 'NZD', DISPLAY_FX_RATE: 1.7 });
+    expect(() => parseEnv({ ...base, DISPLAY_CURRENCY: 'A$' })).toThrow(/DISPLAY_CURRENCY/);
+    expect(() => parseEnv({ ...base, DISPLAY_FX_RATE: '0' })).toThrow(/DISPLAY_FX_RATE/);
+    expect(() => parseEnv({ ...base, DISPLAY_FX_RATE: '1,45' })).toThrow(/DISPLAY_FX_RATE/);
+  });
+});

@@ -29,7 +29,7 @@ import {
   type VoiceSettingValue,
   type VoiceTakeConfigView,
 } from '@docengine/core';
-import { formatUsd } from './format.ts';
+import { formatUsd, withLocal } from './format.ts';
 
 /**
  * The Voice page's arithmetic, kept out of the components: chunk sizes in
@@ -195,7 +195,8 @@ export function plansEstimate(plans: readonly VoicePlanView[]): Estimate {
   };
 }
 
-export const costWords = (e: Pick<Estimate, 'costUsd' | 'mock'>) => (e.mock ? 'MOCK voice: no cost' : e.costUsd === null ? 'cost unknown (no price yet)' : `~$${e.costUsd < 0.01 ? e.costUsd.toFixed(4) : e.costUsd.toFixed(2)} estimated`);
+export const costWords = (e: Pick<Estimate, 'costUsd' | 'mock'>) =>
+  e.mock ? 'MOCK voice: no cost' : e.costUsd === null ? 'cost unknown (no price yet)' : `${withLocal(`~$${e.costUsd < 0.01 ? e.costUsd.toFixed(4) : e.costUsd.toFixed(2)}`, e.costUsd)} estimated`;
 
 // ── Comparisons ──────────────────────────────────────────────────────────────
 
@@ -233,7 +234,7 @@ export function costText(characters: number, reported: readonly { name: string; 
 
 /** A take's cost: "~$0.0126 (estimated) · sent 157 characters · provider reported 17 (character-cost header)". */
 export function takeCostText(c: VoiceCostView): string {
-  const usd = c.actualUsd !== null ? formatUsd(c.actualUsd) : c.estimatedUsd !== null ? `~${formatUsd(c.estimatedUsd)}` : 'unpriced';
+  const usd = c.actualUsd !== null ? withLocal(formatUsd(c.actualUsd), c.actualUsd) : c.estimatedUsd !== null ? withLocal(`~${formatUsd(c.estimatedUsd)}`, c.estimatedUsd) : 'unpriced';
   return `${usd}${c.basis ? ` (${c.basis.toLowerCase()})` : ''}${c.characters !== null ? ` · ${costText(c.characters, c.reported)}` : ''}`;
 }
 

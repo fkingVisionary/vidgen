@@ -15,7 +15,7 @@ import { api } from '../api.ts';
 import { SourceTypeBadge, VerdictBadge } from '../components/badges.tsx';
 import { ProjectNav, hasStoryPage } from '../components/ProjectNav.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section } from '../components/evidence.tsx';
-import { formatDate, formatUsd } from '../format.ts';
+import { formatDate, formatUsd, withLocal } from '../format.ts';
 
 type Tab = 'claims' | 'sources' | 'story' | 'questions' | 'quality';
 
@@ -78,7 +78,7 @@ export function ResearchPage() {
         </div>
         <ProjectNav project={p} />
         <p className="mt-2 text-xs text-stone-500">
-          Generated {formatDate(d.createdAt)} · {String(d.stats.models ? (d.stats.models as string[]).join(', ') : '')} · research cost {formatUsd(d.cost.totalUsd)}
+          Generated {formatDate(d.createdAt)} · {String(d.stats.models ? (d.stats.models as string[]).join(', ') : '')} · research cost {withLocal(formatUsd(d.cost.totalUsd), d.cost.totalUsd)}
           {d.cost.includesEstimates ? ' (estimated)' : ''} over {d.cost.calls} provider calls
         </p>
       </div>

@@ -1,10 +1,11 @@
 import { findChannel } from '@docengine/animation';
-import type { ProductionProgress, ProductionsBoardView, ProgressDurationsView } from '@docengine/core';
+import type { DisplayCurrencyView, ProductionWithJourney, ProductionsJourneyBoardView, ProgressDurationsView } from '@docengine/core';
 import { BOARD_VIEWS, ProgressDurations, productionProgress, productionsBoard, type ProgressDeps } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContainer } from '../container.ts';
+import { withJourney } from '../progress/journey.ts';
 import { findProject } from '../views.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
@@ -49,6 +50,12 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
  * - GET /api/projects/:id/progress: one film's card, with each step's start and end.
  * - GET /api/progress/durations: where the estimates come from. Each unit of machine work with the time expected of
  *   it, marked MEASURED (from how many real runs, of which channel or of every film) or SEED, and every measured row.
+ * - GET /api/display: the owner's own currency and the rate the dashboard shows "about A$X" beside a US-dollar
+ *   amount with (DISPLAY_CURRENCY, DISPLAY_FX_RATE); without a rate, nothing extra is shown.
+ *
+ * Each card of the board and the film's own card also carry its journey (the six plain steps and Out, a lane per
+ * story, the one-line "now" sentence: packages/core journey.ts) and its newest frame, both added beside the progress
+ * model's fields (nothing of the card is removed or changed).
  */
 export async function productionRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   // One measured table for the process, kept ten minutes: the board, the card and the durations route share it. When
@@ -56,14 +63,15 @@ export async function productionRoutes(app: FastifyInstance, c: AppContainer): P
   const durations = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
   const deps = progressDeps(c, durations);
 
-  app.get('/api/productions', async (req): Promise<ProductionsBoardView> => {
+  app.get('/api/productions', async (req): Promise<ProductionsJourneyBoardView> => {
     const q = BoardQuery.parse(req.query ?? {});
     // A misspelt channel is not "nothing needs you": it is no such channel (404, as the durations route answers).
     const channel = q.channel ? await findChannel(c.db, q.channel) : null;
-    return productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
+    const board = await productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
+    return { ...board, items: await withJourney(c.db, board.items) };
   });
 
-  app.get('/api/projects/:id/progress', async (req): Promise<ProductionProgress> => {
+  app.get('/api/projects/:id/progress', async (req): Promise<ProductionWithJourney> => {
     const { id } = ProjectParams.parse(req.params);
     const project = await findProject(c.db, id);
     if (!project) throw new NotFoundError('Project', id);
@@ -71,7 +79,7 @@ export async function productionRoutes(app: FastifyInstance, c: AppContainer): P
     if (project.kind !== 'FILM') throw new ConflictError(`${project.title} is part of an anthology episode: its progress is shown on its episode, which is not built yet`);
     const progress = await productionProgress(deps, project.id);
     if (!progress) throw new NotFoundError('Project', id);
-    return progress;
+    return (await withJourney(c.db, [progress]))[0]!;
   });
 
   app.get('/api/progress/durations', async (req): Promise<ProgressDurationsView> => {
@@ -79,4 +87,6 @@ export async function productionRoutes(app: FastifyInstance, c: AppContainer): P
     const channel = q.channel ? await findChannel(c.db, q.channel) : null;
     return durations.view(channel ? { id: channel.id, slug: channel.slug, name: channel.name } : null);
   });
+
+  app.get('/api/display', async (): Promise<DisplayCurrencyView> => ({ currency: c.env.DISPLAY_CURRENCY, rate: c.env.DISPLAY_FX_RATE ?? null }));
 }

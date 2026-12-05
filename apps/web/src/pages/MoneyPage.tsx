@@ -1,5 +1,5 @@
 import { Link } from 'react-router';
-import { MockLabel, useBoard } from '../components/progress.tsx';
+import { AboutLocal, MockLabel, useBoard } from '../components/progress.tsx';
 import { moneyGroups, usd } from '../making-plan.ts';
 
 /**
@@ -28,6 +28,7 @@ export function MoneyPage() {
             <p className="shrink-0 text-right text-sm tabular-nums">
               <span className="font-semibold">{usd(g.spentUsd)}</span>
               {g.capUsd > 0 && <span className="text-stone-500"> of {usd(g.capUsd)}</span>}
+              <AboutLocal usd={g.spentUsd} {...(g.capUsd > 0 ? { ofUsd: g.capUsd } : {})} className="block text-xs text-stone-500" />
             </p>
           </div>
           <ul className="divide-y divide-stone-100">
@@ -42,6 +43,7 @@ export function MoneyPage() {
                     <span className="block text-xs text-stone-500">
                       {r.capUsd === null ? 'no cap' : `of ${usd(r.capUsd)}${r.over ? ', over' : ''}${r.enforced ? '' : ', not enforced'}`}
                       {r.estimated && ', part estimated'}
+                      <AboutLocal usd={r.spentUsd} ofUsd={r.capUsd} className="block" />
                     </span>
                   </span>
                 </Link>
