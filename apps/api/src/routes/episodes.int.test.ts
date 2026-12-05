@@ -172,6 +172,21 @@ describe('the episode routes', () => {
       expect((await s.get('/api/channels/nowhere/episodes/readiness')).statusCode).toBe(404);
     });
 
+    it('says before Start whether the episode runs on its own: the autopilot off, the channel at L0, and at L1', async () => {
+      const off = await start();
+      const ch = await sayWhat();
+      await db.channel.update({ where: { id: ch.channelId }, data: { autonomyLevel: 'L1' } });
+      const r0 = await off.ok<EpisodeReadinessView>(await off.get('/api/channels/say-what/episodes/readiness'));
+      expect(r0).toMatchObject({ ready: true, autonomy: { level: 'L1', autopilot: false, runsOnItsOwn: false, message: expect.stringContaining("The studio's autopilot is switched off") } });
+      const on = await start({ AUTOPILOT_ENABLED: 'true' });
+      const r1 = await on.ok<EpisodeReadinessView>(await on.get('/api/channels/say-what/episodes/readiness'));
+      expect(r1.autonomy).toEqual({ level: 'L1', autopilot: true, runsOnItsOwn: true, message: null });
+      await db.channel.update({ where: { id: ch.channelId }, data: { autonomyLevel: 'L0' } });
+      const r2 = await on.ok<EpisodeReadinessView>(await on.get('/api/channels/say-what/episodes/readiness'));
+      // Still ready: Start stays allowed; the owner is told the stories will wait for them.
+      expect(r2).toMatchObject({ ready: true, autonomy: { level: 'L0', autopilot: true, runsOnItsOwn: false, message: expect.stringContaining('Say What? is set to L0') } });
+    });
+
     it('a channel with an episode being pitched: not ready, naming it', async () => {
       const s = await start();
       await sayWhat();

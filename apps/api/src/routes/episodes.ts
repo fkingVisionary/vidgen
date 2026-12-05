@@ -40,7 +40,7 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.get('/api/channels/:ref/episodes/readiness', async (req, reply): Promise<EpisodeReadinessView | undefined> => {
     if (!service(reply)) return;
     const { ref } = ChannelParams.parse(req.params);
-    return episodeReadiness({ db: c.db, videoCeilingUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, connection: (channelId) => c.publisher.connection(channelId) }, ref);
+    return episodeReadiness({ db: c.db, videoCeilingUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, connection: (channelId) => c.publisher.connection(channelId), autopilotEnabled: c.env.AUTOPILOT_ENABLED }, ref);
   });
 
   /** Starts an episode: EpisodePitchInput ({ stories?, topic?, named?, brief?, runtimeMinutes?, capUsd? }). 201 with the episode. */

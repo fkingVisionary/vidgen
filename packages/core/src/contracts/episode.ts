@@ -1065,6 +1065,12 @@ export interface EpisodeReadinessView {
   film: { minutes: MinuteRange; capUsd: number } | null;
   /** The publishing account (the channel's connection). */
   connection: { configured: boolean; connected: boolean; status: string | null };
+  /**
+   * Whether a started episode runs to the finished video on its own: the studio's autopilot is on and the channel is
+   * above L0. When not, its stories wait for the owner at every step; `message` says so in plain words (null: it runs).
+   * Starting stays allowed either way.
+   */
+  autonomy: { level: 'L0' | 'L1'; autopilot: boolean; runsOnItsOwn: boolean; message: string | null };
 }
 
 /** One story the owner named, as it stands, in plain words. */

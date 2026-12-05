@@ -274,6 +274,17 @@ function EpisodeStepOne({ r, connection, initial, setAside }: { r: EpisodeReadin
 
   return (
     <form onSubmit={submit} className="space-y-6" data-step-one>
+      {r.autonomy && !r.autonomy.runsOnItsOwn && r.autonomy.message && (
+        <div className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm leading-snug break-words text-amber-950" data-waits-for-you={r.autonomy.autopilot ? 'L0' : 'autopilot-off'}>
+          <p>{r.autonomy.message}</p>
+          {r.autonomy.autopilot && (
+            <Link to={`/channels/${encodeURIComponent(r.channel.slug)}#autonomy`} className="inline-flex min-h-11 items-center font-semibold underline">
+              Open {r.channel.name}'s autonomy setting
+            </Link>
+          )}
+        </div>
+      )}
+
       <Field
         label={SHEET_WORDS.topic}
         htmlFor="sheet-topic"

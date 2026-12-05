@@ -42,7 +42,7 @@ import {
 } from '@docengine/core';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
-import { EPISODE_NAMED_STORIES, NamedStoriesData, STEP_ESTIMATES_USD, capsFor, ownerTopUps, type NamedStory } from '@docengine/judge';
+import { EPISODE_NAMED_STORIES, NamedStoriesData, STEP_ESTIMATES_USD, capsFor, effectiveLevel, ownerTopUps, type NamedStory } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
 import { mediaUrl } from './media.ts';
@@ -84,6 +84,22 @@ export interface ReadinessDeps {
   /** STUDIO_MAX_VIDEO_COST_USD: a film's cap is its channel's within it. */
   videoCeilingUsd: number;
   connection: (channelId: string) => Promise<{ configured: boolean; connected: boolean; status: string | null }>;
+  /** AUTOPILOT_ENABLED: the Autopilot moves a channel's stories at L1 (unset: on). */
+  autopilotEnabled?: boolean;
+}
+
+/**
+ * Whether a started episode runs on its own: its stories are moved by the Autopilot, which acts only when it is on and
+ * only for a channel above L0. When it does not, the owner is told before Start, in plain words.
+ */
+export function episodeAutonomy(name: string, level: Parameters<typeof effectiveLevel>[0], autopilot: boolean): EpisodeReadinessView['autonomy'] {
+  const effective = effectiveLevel(level);
+  const message = !autopilot
+    ? `The studio's autopilot is switched off, so once you tap Start the stories of this episode wait for you at every step.`
+    : effective === 'L0'
+      ? `${name} is set to L0 (you approve every step), so once you tap Start its stories wait for you at every step. Set it to L1 on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.`
+      : null;
+  return { level: effective, autopilot, runsOnItsOwn: message === null, message };
 }
 
 /**
@@ -135,6 +151,7 @@ export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promis
     counts,
     film: anthology ? null : { minutes: config.minutes, capUsd: caps.videoUsd },
     connection,
+    autonomy: episodeAutonomy(name, channel.autonomyLevel, deps.autopilotEnabled ?? true),
   };
 }
 
