@@ -349,7 +349,7 @@ packages:
 | V3 | DONE (live 2026-12-05, `16377cc`; the before-Start autonomy warning `b966229`) | New video: choose the story count (3-6), the length, a topic and the exact stories; Find stories; pick and Start (= Gate 1); the episode's page, its card on Making and Home, Needs-you cards for "ready to pick" and holds; the episode routes |
 | V4 | PLANNED | The episode on the board and its page in full (lanes as A5b2 moves them) |
 | V2 | PLANNED | The video page for single films |
-| V5 | IN PROGRESS | Watch and approve, and Out (episodes with A5b3) |
+| V5 | DONE (live 2026-12-05) | Watch and approve, and Out (episodes with A5b3) |
 | SAMPLE-1 | DONE (live 2026-12-05, `65c5bbc`) | A 30-second sample of a channel's look and voice from its page, through the real story render; cap $3 by default |
 | SFX-1 | DONE (live with this merge) | Subtle sound effects in a channel's story mix (SW-030, docs/design/SOUND_EFFECTS.md); on for Say What? as guide v5 |
 | TOPICS-1 | DONE (live 2026-12-05) | Topic ideas generated per channel from its profile, stored, in a dropdown under "What's it about?" on New video; "Fresh ideas" makes a new set |
