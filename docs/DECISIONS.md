@@ -604,6 +604,15 @@ Date: 2026-12-04. Decided by: the owner.
   picture.
 - The design (coverage target, layouts, checks) is written before it is
   built; other channels keep their own presence setting.
+- **Built** (PRES-6, 2026-12-05): Say What?'s profile has the narrator on
+  screen with the defaults of SW-027 (`visual.narrator`: target 0.75, floor
+  0.60, height 0.42, longest time away 15 s), so every story render of the
+  channel draws him. The seed gives him once, as a new guide version, to a
+  Say What? channel none of whose versions has had him: production's channel
+  (guide v1 the first look, v2 the cartoon look) gets him as guide v3 on its
+  next deploy, and a channel made from now on has him from its version 1.
+  The earlier versions are kept, so a project pinned to one renders without
+  him.
 
 ## SW-025: Small drawing defects are caught and cleaned automatically
 

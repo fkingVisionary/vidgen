@@ -3,23 +3,30 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { BrandRegistryError, channelBrandAssets, presenterMascotAssets, type BrandFileRef, type PresenterMascotAssets } from '@docengine/channel';
 import {
   AnimationRenderJobInput,
   CastQaRecord,
+  PRESENTER_HEAD_EXPRESSIONS,
+  PRESENTER_MOUTH_KEYS,
+  PRESENTER_POSE_FILES,
   RenderStageParams,
+  presenterMascotFilesIn,
   roundUsd,
   type AnimationCheck,
+  type AnimationPublicFile,
   type AnimationRenderReport,
   type CastPlanReport,
   type CastQaReport,
   type CastReviewReport,
   type LookReviewReport,
   type LookSceneScore,
+  type RenderNarrator,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort } from '@docengine/providers';
-import { mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue } from '@docengine/render';
+import { meterFrames, mixAudio, muxVideo, probeVideo, renderVideo, type LoudnessEnvelope, type MusicCue as MixCue } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
@@ -50,12 +57,13 @@ import {
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
+import { cornerLumaOf, cornerOf, narrate, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { MAX_PROP_HEIGHT, choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type SpecScene } from './spec.ts';
+import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
 
 /**
@@ -142,6 +150,20 @@ export const narrationArgs = (src: string, out: string, offsetMs: number, durati
 
 const sha = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
+/** Where the narrator's vector set sits in a render's public directory (spec.narrator.files name it there). */
+export const NARRATOR_DIR = 'mascot';
+
+/** The narrator's vector set as public-dir paths (presenterMascotFilesIn(NARRATOR_DIR)) with the registered file each is fetched from. */
+export function mascotDownloads(mascot: PresenterMascotAssets, dir = NARRATOR_DIR): { path: string; ref: BrandFileRef }[] {
+  const files = presenterMascotFilesIn(dir);
+  return [
+    { path: files.master, ref: mascot.master },
+    ...PRESENTER_HEAD_EXPRESSIONS.map((e) => ({ path: files.heads[e], ref: mascot.heads[e] })),
+    ...PRESENTER_POSE_FILES.map((p) => ({ path: files.poses[p], ref: mascot.poses[p] })),
+    ...PRESENTER_MOUTH_KEYS.map((k) => ({ path: files.mouths[k], ref: mascot.mouths[k] })),
+  ];
+}
+
 /**
  * Whether a paid call estimated at `usd` still fits under the render's
  * ceiling, given what it has spent. A call without a price (null) never
@@ -214,6 +236,9 @@ class RenderRun {
     if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
     if (!inputs.storyboard.row.voiceAssemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
     this.guideContent = inputs.guide.content;
+    // The channel's narrator on screen (SW-024): his approved vector set is checked before anything is paid for.
+    const narrator = narratorOf(inputs.guide.content.profile);
+    const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
     const staged = inputs.shots.filter(choreographed);
     const parts = callGroups(staged);
     this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}`);
@@ -270,11 +295,14 @@ class RenderRun {
     try {
       const pub = join(dir, 'public');
       const fetched = new Set<string>();
+      // Every stored file the render reads from its public directory (the report's publicFiles, where he is on screen).
+      const publicFiles = new Map<string, string>();
       const fetchFiles = async () => {
         for (const [path, key] of cast.files) {
           if (fetched.has(`${path}\u0000${key}`)) continue;
           await this.download(key, join(pub, path));
           fetched.add(`${path}\u0000${key}`);
+          publicFiles.set(path, key);
         }
       };
       await this.timed('files', async () => {
@@ -283,8 +311,29 @@ class RenderRun {
           await mkdir(dirname(join(pub, ANCHOR_SET_PATH)), { recursive: true });
           await writeFile(join(pub, ANCHOR_SET_PATH), this.lastResortSet.bytes);
         }
-        for (const [path, a] of inputs.sourced) await this.download(a.storageKey, join(pub, path));
+        for (const [path, a] of inputs.sourced) {
+          await this.download(a.storageKey, join(pub, path));
+          publicFiles.set(path, a.storageKey);
+        }
+        // The narrator's vector set into pub/mascot, as spec.narrator.files names it.
+        for (const f of mascot ?? []) {
+          await this.download(f.ref.storageKey, join(pub, f.path));
+          publicFiles.set(f.path, f.ref.storageKey);
+        }
       });
+
+      // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
+      if (narrator) {
+        await this.timed('narration', () => this.placeNarration(built.assembled, dir, inputs.storyboard.row.voiceAssemblyId!));
+        built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+      }
+      if (built.narrated) {
+        const { report: p, plan: np } = built.narrated;
+        await ctx.progress(
+          `Narrator: on screen ${Math.round(p.coverage * 100)}% of the story (target ${Math.round(p.target * 100)}%, floor ${Math.round(p.min * 100)}%) in ${np.windows.length} window(s); ${np.taken.length} optional step-aside(s); ${p.overlaps} overlap(s)`,
+          { step: 'narrator', coverage: p.coverage, windows: np.windows.length, taken: np.taken, overlaps: p.overlaps },
+        );
+      }
 
       // 8. The silent render (checkpointed in storage).
       let silent = join(dir, 'silent.mp4');
@@ -299,21 +348,35 @@ class RenderRun {
         look.rounds = 1;
         look.scenes = judged.scores;
         look.notes.push(...judged.notes);
-        const failing = judged.scores.filter((x) => !x.ok && x.shotKey && staged.some((sh) => sh.key === x.shotKey));
-        if (failing.length) {
-          const restaged = await this.timed('restage', () => this.restage(failing, inputs, title, castPlan, lib, cast, built, maxHold));
-          if (restaged) {
-            await fetchFiles();
-            built = restaged.built;
+        // The narrator in the way of a scene he is on screen in (an issue starting "NARRATOR:"): code steps him aside for
+        // it (reason 'look') and the video is rendered again, with no choreography call; his issues are no re-staging fix.
+        const onScreen = new Set(built.narrated ? built.narrated.plan.windows.flatMap((w) => w.scenes) : []);
+        const away = narrator ? narratorIssueScenes(judged.scores).filter((id) => onScreen.has(id)) : [];
+        for (const id of away) this.lookAway.add(id);
+        const failing = judged.scores
+          .filter((x) => !x.ok && x.shotKey && staged.some((sh) => sh.key === x.shotKey))
+          .map((x) => (narrator ? { ...x, issues: storyIssues(x.issues) } : x))
+          .filter((x) => !narrator || x.issues.length > 0 || !away.includes(x.id));
+        if (failing.length || away.length) {
+          const restaged = failing.length ? await this.timed('restage', () => this.restage(failing, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
+          if (failing.length && !restaged && away.length) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
+          if (restaged || away.length) {
+            if (restaged) {
+              await fetchFiles();
+              built = restaged.built;
+            } else built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+            if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (rendered again, not re-staged)`);
             silent = join(dir, 'silent-2.mp4');
             render = await this.renderSilent('render.2', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
-            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, lib, new Set(failing.map((f) => f.id))));
+            const redone = new Set([...failing.map((f) => f.id), ...away]);
+            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, lib, redone));
             look.rounds = 2;
             if (again) look.notes.push(...again.notes);
             look.scenes = look.scenes.map((x) => {
-              if (!failing.some((f) => f.id === x.id)) return x;
+              if (!redone.has(x.id)) return x;
+              const wasRestaged = !!restaged && failing.some((f) => f.id === x.id);
               const next = again?.scores.find((y) => y.id === x.id);
-              return next ? { ...next, restaged: true } : { ...x, restaged: true, issues: [...x.issues, 'not judged again (the second look call could not be made)'] };
+              return next ? { ...next, restaged: wasRestaged } : { ...x, restaged: wasRestaged, issues: [...x.issues, 'not judged again (the second look call could not be made)'] };
             });
           } else look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
         }
@@ -341,11 +404,16 @@ class RenderRun {
         this.steps.step('mix', MixStep, async () => {
           mixedNow = true;
           await ctx.progress(narrationOnly ? 'Mixing: narration only (no eligible music for the channel)' : `Mixing: narration + ${cuePlan.cues.length} music cue(s) (${Math.round(cuePlan.coverage * 100)}% of the video)`, { step: 'mix', cues: cuePlan.cues.length });
-          const audio = await this.cfg.narrationAudio(inputs.storyboard.row.voiceAssemblyId!);
-          const src = join(dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
-          await writeFile(src, audio.bytes);
-          const narration = join(pub, NARRATION_FILE);
-          await runFfmpeg(narrationArgs(src, narration, assembled.offsetMs, spec.durationMs), ctx.signal);
+          // Where the narrator's mouth was metered, the narration is already on the output timeline: it is reused.
+          const placed = this.narration && this.narration.offsetMs === assembled.offsetMs && this.narration.durationMs === spec.durationMs ? this.narration.file : null;
+          let narration = placed;
+          if (!narration) {
+            const audio = await this.cfg.narrationAudio(inputs.storyboard.row.voiceAssemblyId!);
+            const src = join(dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
+            await writeFile(src, audio.bytes);
+            narration = join(pub, NARRATION_FILE);
+            await runFfmpeg(narrationArgs(src, narration, assembled.offsetMs, spec.durationMs), ctx.signal);
+          }
           const cues: MixCue[] = [];
           for (const c of cuePlan.cues) {
             const track = used.find((t) => t.id === c.trackId)!;
@@ -383,6 +451,8 @@ class RenderRun {
           ok: look.ran ? look.ok : ctx.providers.ai.info.mock,
           detail: look.ran ? (look.ok ? `every judged scene scores ${threshold}+ of 10` : `${lookFailing.length} scene(s) below ${threshold}: ${lookFailing.map((x) => `${x.id} (${x.score})`).join(', ')}`) : look.notes.join('; '),
         },
+        // The narrator on screen: at least the profile's floor, his corner meeting no face, pop or label.
+        ...(built.narrated ? [built.narrated.check] : []),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -449,6 +519,8 @@ class RenderRun {
         guide: { id: inputs.guide.guideId, version: inputs.guide.version },
         // A member segment says where its narration starts (the Director's segment row and the episode's captions read it).
         ...(renderVariantOf(ctx.project.kind) === 'EPISODE_MEMBER' ? { variant: 'EPISODE_MEMBER' as const, narrationOffsetMs: assembled.offsetMs } : {}),
+        // The narrator: his measures, and every stored file the render read (an episode renders a member's clips again without him).
+        ...(built.narrated ? { presenter: built.narrated.report, publicFiles: await this.publicFilesOf(publicFiles) } : {}),
       };
       await ctx.db.$transaction(async (tx) => {
         await tx.animationRender.update({
@@ -474,6 +546,53 @@ class RenderRun {
   private readonly surfaces = new Map<string, SetSurfaces | null>();
   /** Background path → the light its sprites are graded with (null: none). */
   private readonly ambient = new Map<string, Ambient | null>();
+  /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
+  private readonly cornerLuma = new Map<string, number | null>();
+  /** With a narrator: the scenes the look judge found him in the way in (he steps aside for them, reason 'look'). */
+  private readonly lookAway = new Set<string>();
+  /** With a narrator: the narration placed on the output timeline (its file outside the public directory) and metered. */
+  private narration: { offsetMs: number; durationMs: number; file: string; envelope: LoudnessEnvelope } | null = null;
+  private narrationSource: string | null = null;
+
+  /** The narrator's approved vector set from the channel's brand registry (as the episode's frame render reads it), as public-dir downloads. */
+  private async mascot(channelId: string): Promise<{ path: string; ref: BrandFileRef }[]> {
+    let assets: PresenterMascotAssets;
+    try {
+      assets = presenterMascotAssets(await channelBrandAssets(this.ctx.db, channelId));
+    } catch (err) {
+      if (err instanceof BrandRegistryError) throw new NonRetryableError(`The channel's profile puts its narrator on screen, but ${err.message.replace(/^The/, 'the')}`);
+      throw err;
+    }
+    const files = mascotDownloads(assets);
+    const awaiting = files.filter((f) => f.ref.awaitingApproval);
+    if (awaiting.length) throw new NonRetryableError(`The narrator's files ${awaiting.map((f) => f.path).join(', ')} await the owner's approval: they are not used as approved art`);
+    return files;
+  }
+
+  /** The narration on the output timeline of `assembled` (fetched once), metered for the narrator's mouth; the mix reuses the file. */
+  private async placeNarration(assembled: AssembledSpec, dir: string, assemblyId: string): Promise<void> {
+    const { ctx } = this;
+    const at = { offsetMs: assembled.offsetMs, durationMs: assembled.spec.durationMs };
+    if (this.narration?.offsetMs === at.offsetMs && this.narration.durationMs === at.durationMs) return;
+    if (!this.narrationSource) {
+      const audio = await this.cfg.narrationAudio(assemblyId);
+      this.narrationSource = join(dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
+      await writeFile(this.narrationSource, audio.bytes);
+    }
+    const file = join(dir, 'narration-timeline.wav');
+    await runFfmpeg(narrationArgs(this.narrationSource, file, at.offsetMs, at.durationMs), ctx.signal);
+    this.narration = { ...at, file, envelope: await meterFrames(file, ctx.signal) };
+  }
+
+  /** The report's publicFiles: every stored file fetched into the public directory, the set anchor's included when it was used. */
+  private async publicFilesOf(fetched: ReadonlyMap<string, string>): Promise<AnimationPublicFile[]> {
+    const out = [...fetched].map(([path, storageKey]) => ({ path, storageKey }));
+    if (this.lastResortSet) {
+      const row = await this.ctx.db.mediaAsset.findUnique({ where: { id: this.lastResortSet.assetId }, select: { storageKey: true } });
+      if (row) out.push({ path: ANCHOR_SET_PATH, storageKey: row.storageKey });
+    }
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
 
   /**
    * The surfaces of every set this render may show (and the set anchor): kept on the set row once read (a vision
@@ -483,16 +602,22 @@ class RenderRun {
     const { ctx, cfg } = this;
     const paths = [...cast.files.keys()].filter((p) => needOfPath(p)?.kind === 'set');
     if (this.lastResortSet) paths.push(ANCHOR_SET_PATH);
+    const narrator = this.guideContent ? narratorOf(this.guideContent.profile) : null;
     for (const path of paths) {
-      if (!this.ambient.has(path)) {
+      // With a narrator, the light of his corner in the set too (his halo where it is near-black).
+      const corner = narrator && !this.cornerLuma.has(path) ? cornerOf(narrator.height, cfg.width, cfg.height) : null;
+      if (!this.ambient.has(path) || corner) {
         // The set's own light, measured from its picture (no model call): the cast is graded to it.
+        const lit = this.ambient.has(path);
         try {
           const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
-          this.ambient.set(path, await ambientOf(bytes));
+          if (!lit) this.ambient.set(path, await ambientOf(bytes));
+          if (corner) this.cornerLuma.set(path, await cornerLumaOf(bytes, corner, cfg.width / cfg.height));
         } catch (err) {
           ctx.signal.throwIfAborted();
           ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set light could not be measured');
-          this.ambient.set(path, null);
+          if (!this.ambient.has(path)) this.ambient.set(path, null);
+          if (corner) this.cornerLuma.set(path, null);
         }
       }
       if (this.surfaces.has(path)) continue;
@@ -559,26 +684,54 @@ class RenderRun {
     // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
     // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were).
     const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {};
-    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized, ...(aspects ? { spriteAspect: (path: string) => aspects.get(path) ?? null } : {}) });
-    const assembled = assembleSpec({
-      scenes: final,
-      shots: inputs.shots,
-      words: inputs.words,
-      title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic },
-      width: cfg.width,
-      height: cfg.height,
-      titleMs: cfg.titleMs,
-      ...look,
-      // An anthology episode's story is a member segment (§6.5): no title card, no burned-in captions.
-      variant: renderVariantOf(ctx.project.kind),
-    });
+    // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
+    const narrator = narratorOf(inputs.guide.content.profile);
+    const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
+    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized, ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, aspect: cfg.width / cfg.height } } : {}) });
+    const { stills, reports, fallbacks } = built;
+    const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
+      assembleSpec({
+        scenes,
+        shots: inputs.shots,
+        words: inputs.words,
+        title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic },
+        width: cfg.width,
+        height: cfg.height,
+        titleMs: cfg.titleMs,
+        ...look,
+        // An anthology episode's story is a member segment (§6.5): no title card, no burned-in captions.
+        variant: renderVariantOf(ctx.project.kind),
+        ...(n ? { narrator: n } : {}),
+      });
+    // His windows, step-asides, reactions and mouth planned over the assembled scenes, and the spec again with spec.narrator.
+    const narrated = narrator
+      ? narrate({
+          final: built.final,
+          stills,
+          reports,
+          corners: built.corners ?? new Map(),
+          assemble,
+          shots: inputs.shots,
+          narrator,
+          files: presenterMascotFilesIn(NARRATOR_DIR),
+          look: this.lookAway,
+          lumas: this.cornerLuma,
+          emotions: inputs.emotions ?? [],
+          envelope: this.narration?.envelope ?? null,
+          maxHold,
+          motion,
+          ...(spriteAspect ? { aspect: spriteAspect } : {}),
+        })
+      : null;
+    const final = narrated ? narrated.final : built.final;
+    const assembled = narrated ? narrated.assembled : assemble(final);
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
       r.startMs = sc.startMs;
       r.endMs = sc.endMs;
     }
     if (assembled.spec.scenes[0]!.id === 'title') reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks };
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated };
   }
 
   /**

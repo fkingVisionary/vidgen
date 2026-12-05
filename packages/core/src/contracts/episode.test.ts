@@ -13,9 +13,16 @@ import {
   EpisodePitchJobInput,
   EpisodeResumeInput,
   EpisodeSettings,
+  EpisodeMoreAskedData,
+  EpisodeSuggestMoreInput,
+  MAX_CANDIDATE_NUMBER,
+  MAX_SUGGESTIONS,
   PILOT_MIN_STORIES,
+  PitchOutput,
   RunningOrder,
+  SUGGEST_MORE,
   formatStoryCount,
+  initialCandidateBounds,
   ownerHoldSentence,
   pitchOutputFor,
   scaledEpisodeCapUsd,
@@ -412,5 +419,96 @@ describe('ownerHoldSentence', () => {
     );
     expect(ownerHoldSentence('the owner sees it at Gate 1')).toBe('the owner sees it when you pick the stories');
     expect(ownerHoldSentence('budget: The episode is over its cap.')).toBe('The episode is over its cap.');
+  });
+});
+
+describe("the owner's suggestions: how many to pick from, and more at Gate 1 (PITCH-1)", () => {
+  const candidate = (n: number) => ({
+    title: `Story number ${n}`,
+    subjectKey: `Subject ${n}, 1959`,
+    hook: 'Nine hikers left their tent in the night.',
+    premise: 'What the investigators found, and what they never explained.',
+    angle: 'Told from the search party.',
+    evidenceNotes: 'The criminal case file and the diaries are published.',
+    subject: 'mysteries',
+    era: '1950s',
+    region: 'Russia',
+    tone: 'MYSTERY' as const,
+    scores: { curiosity: 7 },
+    risks: [],
+    newEvidence: null,
+  });
+  const pitch = (n: number) => ({ theme: 'Vanished', logline: 'Five people who were never found.', whyItWorks: 'Every story has a turn.', candidates: Array.from({ length: n }, (_, i) => candidate(i + 1)) });
+
+  it('takes `suggest` on a pitch: a whole number from 3 to 12, optional, and snapshotted only when given', () => {
+    expect(MAX_SUGGESTIONS).toBe(12);
+    expect(EpisodePitchInput.parse({ stories: 5, suggest: 10 })).toEqual({ stories: 5, suggest: 10 });
+    expect(EpisodePitchInput.parse({ suggest: 12 }).suggest).toBe(12);
+    expect(EpisodePitchInput.parse({}).suggest).toBeUndefined();
+    const issue = (v: unknown) => EpisodePitchInput.safeParse({ suggest: v }).error?.issues.map((i) => i.message);
+    expect(issue(13)).toEqual(['the studio suggests at most 12 stories: ask for 12 or fewer']);
+    expect(issue(2)).toEqual([`to pick ${PILOT_MIN_STORIES} stories, ask for at least ${PILOT_MIN_STORIES} suggestions`]);
+    expect(issue(7.5)).toEqual(['a suggestion count is a whole number']);
+    expect(issue('10')).toHaveLength(1);
+    const base = { format: ANTHOLOGY, commissioning: SAY_WHAT.editorial.commissioning, pilot: false, runtimeMinutes: { min: 25, max: 36 } };
+    expect(EpisodeSettings.parse({ ...base, suggest: 10 }).suggest).toBe(10);
+    expect('suggest' in EpisodeSettings.parse(base)).toBe(false);
+    expect(EpisodeSettings.safeParse({ ...base, suggest: 13 }).success).toBe(false);
+  });
+
+  it('a first pitch takes 6 to 8 stories unless the owner said how many: then down to that count below six and up to it above eight, never past 12', () => {
+    const keys = ['curiosity'];
+    expect(initialCandidateBounds()).toEqual({ min: 6, max: 8 });
+    expect(initialCandidateBounds(10)).toEqual({ min: 6, max: 10 });
+    expect(initialCandidateBounds(12)).toEqual({ min: 6, max: 12 });
+    expect(initialCandidateBounds(3)).toEqual({ min: 3, max: 8 });
+    expect(initialCandidateBounds(7)).toEqual({ min: 6, max: 8 });
+    // Absent: the bounds as they always were.
+    expect(pitchOutputFor(keys).safeParse(pitch(8)).success).toBe(true);
+    expect(pitchOutputFor(keys).safeParse(pitch(9)).success).toBe(false);
+    expect(pitchOutputFor(keys).safeParse(pitch(5)).success).toBe(false);
+    // Ten asked: ten are taken, and as few as six.
+    expect(pitchOutputFor(keys, 'INITIAL', 0, 10).parse(pitch(10)).candidates).toHaveLength(10);
+    expect(pitchOutputFor(keys, 'INITIAL', 0, 10).safeParse(pitch(6)).success).toBe(true);
+    expect(pitchOutputFor(keys, 'INITIAL', 0, 10).safeParse(pitch(11)).success).toBe(false);
+    expect(pitchOutputFor(keys, 'INITIAL', 0, 12).safeParse(pitch(12)).success).toBe(true);
+    expect(pitchOutputFor(keys, 'INITIAL', 0, 3).safeParse(pitch(3)).success).toBe(true);
+    expect(pitchOutputFor(keys, 'INITIAL', 0, 3).safeParse(pitch(2)).success).toBe(false);
+    // The stored shape widens only: every output stored before (6 to 8) still parses, and 12 does; 13 never.
+    for (const n of [3, 6, 8, 12]) expect(PitchOutput.safeParse(pitch(n)).success).toBe(true);
+    expect(PitchOutput.safeParse(pitch(13)).success).toBe(false);
+    expect(PitchOutput.safeParse(pitch(2)).success).toBe(false);
+  });
+
+  it("asks for 1 to 8 more stories with a note of at most 500 characters, stored as a brief is", () => {
+    expect(SUGGEST_MORE).toEqual({ asks: 3, min: 1, max: 8, noteMax: 500 });
+    expect(EpisodeSuggestMoreInput.parse({ count: 3 })).toEqual({ count: 3 });
+    expect(EpisodeSuggestMoreInput.parse({ count: 8, note: '  More from Asia,\r\n\tfewer disasters  ' })).toEqual({ count: 8, note: 'More from Asia,\n fewer disasters' });
+    expect(EpisodeSuggestMoreInput.parse({ count: 1, note: '   ' }).note).toBe('');
+    const issue = (v: unknown) => EpisodeSuggestMoreInput.safeParse(v).error?.issues.map((i) => i.message);
+    expect(issue({ count: 0 })).toEqual(['ask for at least 1 more story']);
+    expect(issue({ count: 9 })).toEqual(['ask for at most 8 more stories at a time']);
+    expect(issue({ count: 2.5 })).toEqual(['a count of stories is a whole number']);
+    expect(issue({})).toEqual(['say how many more stories to suggest (count: 1 to 8)']);
+    expect(issue({ count: 2, note: 'x'.repeat(501) })).toEqual(['a note is at most 500 characters']);
+    expect(issue({ count: 2, note: 'bad\u0000note' })).toEqual(['a note is plain text: it holds a control character (U+0000)']);
+    expect(issue({ count: 2, extra: true })).toHaveLength(1);
+    expect(EpisodeSuggestMoreInput.parse({ count: 2, note: 'x'.repeat(500) }).note).toHaveLength(500);
+  });
+
+  it("a TOP_UP pitch job may answer the owner's ask (with its note); a first pitch may ask for up to 12", () => {
+    const ask = '0b8f1a52-3d4e-4f6a-8b9c-0d1e2f3a4b5c';
+    expect(EpisodePitchJobInput.parse({ episodeId: EPISODE_ID, mode: 'INITIAL', want: 12 }).want).toBe(12);
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'INITIAL', want: 13 }).success).toBe(false);
+    expect(EpisodePitchJobInput.parse({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 3, ask, note: 'More from Asia' })).toEqual({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 3, ask, note: 'More from Asia' });
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'INITIAL', want: 8, ask }).success).toBe(false);
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 3, note: 'More from Asia' }).success).toBe(false);
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 9, ask }).success).toBe(false);
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 3, ask, note: '' }).success).toBe(false);
+    // The Director's own repitch, as before.
+    expect(EpisodePitchJobInput.parse({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 4 })).toEqual({ episodeId: EPISODE_ID, mode: 'TOP_UP', want: 4 });
+    expect(MAX_CANDIDATE_NUMBER).toBe(99);
+    expect(EpisodeMoreAskedData.parse({ episodeId: EPISODE_ID, count: 3, requested: 3, note: null, held: null, by: 'owner' })).toMatchObject({ count: 3, by: 'owner' });
+    expect(EpisodeMoreAskedData.safeParse({ episodeId: EPISODE_ID, count: 9, requested: 9, note: null, held: null, by: 'owner' }).success).toBe(false);
   });
 });

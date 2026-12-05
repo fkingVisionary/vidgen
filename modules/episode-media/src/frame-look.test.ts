@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CONNECTIVE_BOUNDARY, RENDER_LIMITS, TRANSITION_MS } from '@docengine/core';
+import { CONNECTIVE_BOUNDARY, NARRATOR_LAYOUT, NARRATOR_LIMITS, NARRATOR_TIMING, RENDER_LIMITS, TRANSITION_MS } from '@docengine/core';
+import { HALO } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEXT, MAX_DRY_JOIN_MS, MIN_TAIL_MS, TRANSITION_BACKDROP } from './presenter-spec.ts';
 
@@ -18,12 +19,22 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  *    version and digest in RECORDED;
  *  - it is not (a comment, a rename, a refactor that draws the same frames):
  *    record the new digest and leave the version.
+ *
+ * episode-frame.3 (the narrator on screen, SW-024): the cold open of a
+ * channel with a narrator draws him from his corner over its clips
+ * (narrator-overlay.tsx, laid over the scenes by episode.tsx), the clip's
+ * lower third moves to the right (clip.tsx), and a clip that met a story's
+ * narrator is rendered again without him. Both files joined SOURCES, and the
+ * narrator's rules joined CONSTANTS. A segment without the narrator is drawn
+ * as before and still hashed with episode-frame.2 (frameRenderVersionOf).
  */
 
-/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene. */
+/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
 const SOURCES = [
   '../../../packages/render/src/compositions/presenter.tsx',
   '../../../packages/render/src/compositions/clip.tsx',
+  '../../../packages/render/src/compositions/narrator-overlay.tsx',
+  '../../../packages/render/src/compositions/episode.tsx',
   '../../../packages/render/src/compositions/lower-third.tsx',
   '../../../packages/render/src/compositions/mascot-rig.ts',
   '../../../packages/render/src/compositions/timing.ts',
@@ -32,9 +43,23 @@ const SOURCES = [
 ];
 
 /** The timing and look constants a segment is built with (those of other packages too). */
-const CONSTANTS = { CONNECTIVE_TIMING, TRANSITION_BACKDROP, CLIP_VIGNETTE, MAX_DRY_JOIN_MS, MIN_TAIL_MS, LOWER_THIRD_TEXT, CONNECTIVE_BOUNDARY, TRANSITION_MS, presenter: RENDER_LIMITS.presenter, minSceneMs: RENDER_LIMITS.minSceneMs, fps: RENDER_LIMITS.fps };
+const CONSTANTS = {
+  CONNECTIVE_TIMING,
+  TRANSITION_BACKDROP,
+  CLIP_VIGNETTE,
+  MAX_DRY_JOIN_MS,
+  MIN_TAIL_MS,
+  LOWER_THIRD_TEXT,
+  CONNECTIVE_BOUNDARY,
+  TRANSITION_MS,
+  presenter: RENDER_LIMITS.presenter,
+  minSceneMs: RENDER_LIMITS.minSceneMs,
+  fps: RENDER_LIMITS.fps,
+  // The cold open's narrator: his corner, his windows' rules and slides, his halo's threshold.
+  narrator: { NARRATOR_LIMITS, NARRATOR_LAYOUT, NARRATOR_TIMING, nearBlackLuma: HALO.nearBlackLuma },
+};
 
-const RECORDED = { version: 'episode-frame.2', digest: 'a8f1738f2c813eb67588f1d989829962cac71df5f96614a2a8279f6379402303' };
+const RECORDED = { version: 'episode-frame.3', digest: 'ff394039920bef165cdf788f7ca2e133d362f29ba5f20b5fd3406df44e09df02' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

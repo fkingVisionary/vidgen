@@ -7,6 +7,7 @@ import {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_CHANNEL,
   SAY_WHAT_FIRST_LOOK,
+  SAY_WHAT_NARRATOR,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PROFILE,
   SAY_WHAT_STYLE_PACK,
@@ -16,10 +17,25 @@ import {
   channelBrandAssets,
   presenterMascotAssets,
   resolveChannelConfig,
+  sayWhatBrandFile,
   sayWhatGuide,
   sayWhatProfile,
 } from '@docengine/channel';
-import { CARTOON_STYLE_PACK, DEFAULT_PACING_RULES, HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_PROFILE, NewChannelProfile, PresenterMascotFiles, VoiceProfileOrigin, readProfileConfig } from '@docengine/core';
+import {
+  CARTOON_STYLE_PACK,
+  DEFAULT_PACING_RULES,
+  HISTORY_ECONOMICS_CHANNEL,
+  HISTORY_ECONOMICS_PROFILE,
+  NewChannelProfile,
+  PRESENTER_HEAD_EXPRESSIONS,
+  PRESENTER_MOUTH_KEYS,
+  PRESENTER_POSE_FILES,
+  PresenterMascotFiles,
+  VoiceProfileOrigin,
+  presenterMascotFilesIn,
+  readProfileConfig,
+  type ChannelProfileInput,
+} from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { ALL_MOCK, MockStorageProvider, createProviders, type PutOptions, type StorageProvider } from '@docengine/providers';
@@ -28,8 +44,9 @@ import { libraryDefault } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { PAINTED_ROW_FREES_KEY, importPresenterMaster, isImportedVectorMaster } from '../cast/import.ts';
+import { NARRATOR_DIR, mascotDownloads } from '../stage/job.ts';
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
-import { SAY_WHAT_LOOK_NOTE, brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
+import { SAY_WHAT_LOOK_NOTE, SAY_WHAT_NARRATOR_NOTE, brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
 import { seedAnimationLibrary } from './seed.ts';
 import { createChannel, getEffectiveGuide, setChannelProfile, setProjectChannel } from './service.ts';
 
@@ -118,11 +135,42 @@ const personMade = () => createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhat
 const ANCHORS = 2;
 const anchorSha = (role: 'character' | 'set') => createHash('sha256').update(readFileSync(CARTOON_ANCHOR_FILES[role])).digest('hex');
 
+/** The narrator's mascot folder: every file a story render with him fetches (master, heads, poses, talking mouths). */
+const NARRATOR_FILES = 1 + PRESENTER_HEAD_EXPRESSIONS.length + PRESENTER_POSE_FILES.length + PRESENTER_MOUTH_KEYS.length;
+
+/**
+ * Every file the narrator's render asks for (the animation job's mascotDownloads over presenterMascotAssets, the way
+ * its mascot step reads the channel's registry before it stages anything) resolves: registered by its role, approved
+ * (none awaiting the owner, which would stop every story render: KI-249), stored under its key with the registered
+ * checksum, and the brand folder's file of the same name under brand/say-what/.
+ */
+async function expectNarratorFilesResolve(channelId: string, storage: StorageProvider): Promise<void> {
+  const registry = await channelBrandAssets(db, channelId);
+  const downloads = mascotDownloads(presenterMascotAssets(registry));
+  const want = presenterMascotFilesIn(NARRATOR_DIR);
+  expect(downloads.map((d) => d.path).sort()).toEqual([want.master, ...Object.values(want.heads), ...Object.values(want.poses), ...Object.values(want.mouths)].sort());
+  expect(downloads).toHaveLength(NARRATOR_FILES);
+  const byAsset = new Map([...registry.values()].map((a) => [a.assetId, a]));
+  for (const { path, ref } of downloads) {
+    expect(ref.awaitingApproval, path).toBe(false);
+    const registered = byAsset.get(ref.assetId)!;
+    expect(registered.storageKey, path).toBe(ref.storageKey);
+    const file = sayWhatBrandFile(registered.role);
+    expect(file.path, registered.role).toBe(`brand/say-what/${path}`);
+    expect(file).toMatchObject({ kind: 'VECTOR', approval: 'approved' });
+    const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: ref.assetId } });
+    expect(row.metadata, registered.role).toMatchObject({ approval: 'approved', approvedBy: `${file.approvedBy!.decision} (${file.approvedBy!.date})`, source: file.path });
+    expect(row.checksumSha256, registered.role).toBe(fileSha(file.path));
+    expect(createHash('sha256').update(await storage.get(ref.storageKey)).digest('hex'), registered.role).toBe(fileSha(file.path));
+  }
+}
+
 describe('seedSayWhat on an empty database', () => {
   it('creates the channel at L0 with its voice bound, its look and the look\'s anchors, its brand files registered and its presenter imported', async () => {
     const storage = new MockStorageProvider();
     const r = await seed(storage);
-    expect(r).toMatchObject({ skipped: false, slug: 'say-what', created: true, uploaded: FILES, registered: FILES, voiceFamilyCreated: true, presenterImported: true, look: { version: 2, lookChanged: false }, notes: [] });
+    // Made with the narrator on screen in its version 1 (SW-024): no version of its own for him.
+    expect(r).toMatchObject({ skipped: false, slug: 'say-what', created: true, uploaded: FILES, registered: FILES, voiceFamilyCreated: true, presenterImported: true, look: { version: 2, lookChanged: false }, narrator: null, notes: [] });
 
     // The channel: guide version 1, autonomy L0, its own voice bound.
     const channel = await db.channel.findUniqueOrThrow({ where: { slug: 'say-what' } });
@@ -138,7 +186,8 @@ describe('seedSayWhat on an empty database', () => {
     expect(guide.content.visualStyle).toEqual({ ...SAY_WHAT_STYLE_PACK, anchors: r.look!.anchors });
     expect(guide.content.visualStyle.promptFragment).toBe(CARTOON_STYLE_PACK.promptFragment);
     expect(guide.content.pacing.onScreenText).toBe('words');
-    expect(guide.content.profile.visual).toMatchObject({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'presenter-only' });
+    expect(guide.content.profile.visual).toMatchObject({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'presenter-only', narrator: SAY_WHAT_NARRATOR });
+    expect((guides[0]!.profile as { visual: { narrator?: unknown } }).visual.narrator).toEqual(SAY_WHAT_NARRATOR);
     // The anchors: the cartoon look's approved drawings (the files History & Economics was seeded with), in this channel's library.
     for (const role of ['character', 'set'] as const) {
       const anchor = await db.mediaAsset.findUniqueOrThrow({ where: { id: r.look!.anchors[role] } });
@@ -233,6 +282,21 @@ describe('seedSayWhat on an empty database', () => {
     partial.delete('mascot.head.skeptical');
     partial.delete('mascot.mouth.thinking_half');
     expect(() => presenterMascotAssets(partial)).toThrow("The brand registry lacks 2 file(s) of the presenter's vector set: mascot.head.skeptical, mascot.mouth.thinking_half");
+  });
+
+  it("registers every file the narrator's render asks for, approved and stored: his mascot folder resolves (KI-249)", async () => {
+    const storage = new MockStorageProvider();
+    const r = await seed(storage);
+    await expectNarratorFilesResolve(r.channelId, storage);
+    // The mouths are approved on their own (SW-014), the rest with the set (SW-013): 18 and 12 of the 30.
+    const approvals = (await Promise.all(mascotDownloads(presenterMascotAssets(await channelBrandAssets(db, r.channelId))).map((d) => db.mediaAsset.findUniqueOrThrow({ where: { id: d.ref.assetId } })))).map((row) => meta(row).approvedBy);
+    expect(approvals.filter((a) => a === 'SW-014 (2026-12-03)')).toHaveLength(PRESENTER_MOUTH_KEYS.length);
+    expect(approvals.filter((a) => a === 'SW-013 (2026-12-03)')).toHaveLength(NARRATOR_FILES - PRESENTER_MOUTH_KEYS.length);
+    // A deploy after storage lost one of them stores it again under its key: the folder resolves again.
+    const lost = (await channelBrandAssets(db, r.channelId)).get('mascot.mouth.shocked_open')!;
+    await storage.delete(lost.storageKey);
+    expect(await seed(storage)).toMatchObject({ uploaded: 1, narrator: null });
+    await expectNarratorFilesResolve(r.channelId, storage);
   });
 
   it('skips this deploy when storage cannot take the brand files as it makes the channel: nothing written, and the next deploy makes it', async () => {
@@ -477,6 +541,214 @@ describe("seedSayWhat and the look the owner decided (SW-021)", () => {
     expect(runs.filter((r) => r.look)).toHaveLength(1);
     expect(await counts()).toEqual({ ...before, guides: before.guides + 1, assets: before.assets + ANCHORS, visualFamilies: before.visualFamilies + 1, visualVersions: before.visualVersions + 1 });
     expect((await getEffectiveGuide(db, channelId)).version).toBe(2);
+  });
+});
+
+/** A stored profile (as a row holds it) without the narrator on screen: every version written before the switch-on. */
+function withoutNarrator(profile: unknown): Prisma.InputJsonValue {
+  const p = profile as { visual: Record<string, unknown> };
+  const { narrator: _narrator, ...visual } = p.visual;
+  return { ...p, visual } as Prisma.InputJsonValue;
+}
+const narratorOf = (row: { profile: unknown }) => (row.profile as { visual: { narrator?: unknown } }).visual.narrator;
+const LOOK_VERSION_NOTE = `${SAY_WHAT_LOOK_NOTE}: the cut-out cartoon look and its approved style anchors (the owner's decision of 2026-12-04); the earlier versions keep the first look for whatever is pinned to them`;
+const NARRATOR_VERSION_NOTE = `${SAY_WHAT_NARRATOR_NOTE}: the presenter narrates every story from his corner of the frame (the owner's decision of 2026-12-04, SW-024, with the defaults of SW-027); the earlier versions keep him to his own segments for whatever is pinned to them`;
+const gaveNarrator = (version: number) =>
+  `Gave the channel its narrator on screen as guide v${version} (SW-024, with the defaults of SW-027: on screen for 75% of each story with a 60% floor, 0.42 of the frame's height, away at most 15 s by choice); its earlier versions are unchanged, so a project pinned to one renders without him`;
+
+/**
+ * The database as production has it before the switch-on: Say What? seeded before the owner decided the look (v1,
+ * the first look, by the seed), given the cartoon look and its anchors by a later deploy (v2, the seed's, marked with
+ * the look's decision), no version with a narrator, its 45 brand files registered and approved. Made by seeding, then
+ * putting both versions back to what those deploys wrote.
+ */
+async function asProductionHasIt(storage: StorageProvider): Promise<{ channelId: string; v1: Awaited<ReturnType<typeof db.channelStyleGuide.findFirstOrThrow>>; v2: Awaited<ReturnType<typeof db.channelStyleGuide.findFirstOrThrow>> }> {
+  const r = await seed(storage);
+  const illustrated = await ensureVisualPreset(db, SAY_WHAT_FIRST_LOOK.visualPreset, 'seed');
+  const [first, second] = await db.channelStyleGuide.findMany({ where: { channelId: r.channelId }, orderBy: { version: 'asc' } });
+  const firstVisual = (withoutNarrator(first!.profile) as { visual: Record<string, unknown> }).visual;
+  const v1 = await db.channelStyleGuide.update({
+    where: { id: first!.id },
+    data: {
+      visualStyle: { ...SAY_WHAT_FIRST_LOOK.stylePack, bannedLooks: FIRST_BANNED_LOOKS, anchors: { character: null, set: null } },
+      pacing: DEFAULT_PACING_RULES,
+      profile: { ...(withoutNarrator(first!.profile) as object), visual: { ...firstVisual, ...SAY_WHAT_FIRST_LOOK.visual, visualProfileFamilyId: illustrated.id } } as Prisma.InputJsonValue,
+    },
+  });
+  const v2 = await db.channelStyleGuide.update({ where: { id: second!.id }, data: { profile: withoutNarrator(second!.profile), note: LOOK_VERSION_NOTE } });
+  expect([narratorOf(v1), narratorOf(v2)]).toEqual([undefined, undefined]);
+  return { channelId: r.channelId, v1, v2 };
+}
+
+describe('seedSayWhat and the narrator on screen (SW-024, the defaults of SW-027)', () => {
+  it("gives production's channel the narrator once, as guide v3 on top of the look's v2; v1, v2 and what is pinned to them are untouched", async () => {
+    const storage = new MockStorageProvider();
+    const { channelId, v1, v2 } = await asProductionHasIt(storage);
+    // A project pinned to version 2 before the deploy (a story already under way).
+    const pinned = await new ProjectService({ db }).createProject(tulipInput, 'test');
+    await setProjectChannel(db, pinned.id, 'say-what');
+    expect(await resolveChannelConfig(db, pinned.id)).toMatchObject({ guide: { version: 2 } });
+    const before = await counts();
+
+    const r = await seed(storage);
+    expect(r).toMatchObject({ created: false, uploaded: 0, registered: 0, voiceFamilyCreated: false, presenterImported: false, look: null, narrator: { version: 3, narrator: SAY_WHAT_NARRATOR } });
+    // The deploy log says what it did (the API's seed prints each note).
+    expect(r.notes).toEqual([gaveNarrator(3)]);
+    // One new version, the seed's, marked with the decision, on top of v2; v1 and v2 are byte for byte what they were.
+    const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+    expect(guides).toHaveLength(3);
+    expect(guides[0]).toEqual(v1);
+    expect(guides[1]).toEqual(v2);
+    expect(guides[2]).toMatchObject({ version: 3, createdBy: 'seed', basedOnId: v2.id, note: NARRATOR_VERSION_NOTE });
+    // Its content is v2's with the narrator: nothing else of the guide changes.
+    const before2 = await getEffectiveGuide(db, channelId);
+    expect(before2.version).toBe(3);
+    const was = (await db.channelStyleGuide.findUniqueOrThrow({ where: { id: v2.id } })).profile as { visual: object };
+    expect(JSON.parse(JSON.stringify(guides[2]!.profile))).toEqual({ ...was, visual: { ...was.visual, narrator: SAY_WHAT_NARRATOR } });
+    for (const k of ['visualStyle', 'captionStyle', 'musicTone', 'pacing', 'rules', 'scriptStyle'] as const) expect(guides[2]![k], k).toEqual(v2[k]);
+    // setChannelProfile's checks hold for it, with nothing pending; every file his render fetches resolves.
+    expect(await setChannelProfile(db, 'say-what', { profile: before2.content.profile }, 'editor')).toMatchObject({ changed: false, pending: [] });
+    await expectNarratorFilesResolve(channelId, storage);
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 1 });
+
+    // The project pinned to version 2 keeps it, and renders without him; a project put in the channel now has him.
+    const kept = await resolveChannelConfig(db, pinned.id);
+    expect(kept).toMatchObject({ pinned: true, guide: { version: 2 } });
+    expect(kept.profile.visual.narrator).toBeUndefined();
+    const later = await new ProjectService({ db }).createProject({ ...tulipInput, title: 'Tulip Mania, again' }, 'test');
+    await setProjectChannel(db, later.id, 'say-what');
+    expect(await resolveChannelConfig(db, later.id)).toMatchObject({ pinned: true, guide: { version: 3 }, profile: { visual: { narrator: SAY_WHAT_NARRATOR, presence: 'presenter-only' } } });
+
+    // Every later deploy writes nothing.
+    const after = await counts();
+    for (let deploy = 0; deploy < 2; deploy++) expect(await seed(storage)).toMatchObject({ created: false, look: null, narrator: null, notes: [] });
+    expect(await counts()).toEqual(after);
+    expect(await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } })).toEqual(guides);
+  });
+
+  it('a channel seeded before the look was decided gets both in one deploy (v2 the look, v3 the narrator), then nothing', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId, v1 } = await seededBeforeTheDecision(storage);
+    const plain = await db.channelStyleGuide.update({ where: { id: v1.id }, data: { profile: withoutNarrator(v1.profile) } });
+    const r = await seed(storage);
+    expect(r).toMatchObject({ look: { version: 2, lookChanged: true }, narrator: { version: 3, narrator: SAY_WHAT_NARRATOR } });
+    expect(r.notes).toEqual([gaveNarrator(3)]);
+    const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+    expect(guides.map((g) => [g.version, g.createdBy, g.note?.split(':')[0] ?? null, narratorOf(g) ?? null])).toEqual([
+      [1, 'seed', 'first version', null],
+      [2, 'seed', SAY_WHAT_LOOK_NOTE, null],
+      [3, 'seed', SAY_WHAT_NARRATOR_NOTE, SAY_WHAT_NARRATOR],
+    ]);
+    expect(guides[0]).toEqual(plain);
+    expect((await getEffectiveGuide(db, channelId)).content.profile.visual).toMatchObject({ lighting: 'flat-even', shading: 'none', narrator: SAY_WHAT_NARRATOR });
+    const after = await counts();
+    expect(await seed(storage)).toMatchObject({ look: null, narrator: null, notes: [] });
+    expect(await counts()).toEqual(after);
+  });
+
+  it('does it once: a narrator a person takes out afterwards stays out', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    expect((await seed(storage)).narrator).toMatchObject({ version: 3 });
+    // A person takes him off the story scenes (a new version of their own).
+    const v3 = await getEffectiveGuide(db, channelId);
+    const { narrator: _narrator, ...visual } = v3.content.profile.visual;
+    expect((await setChannelProfile(db, 'say-what', { profile: { ...v3.content.profile, visual } }, 'editor')).guide.version).toBe(4);
+    const before = await counts();
+    const r = await seed(storage);
+    expect(r).toMatchObject({ narrator: null, look: null });
+    expect(r.notes).toEqual(["The channel had its narrator on screen in guide v3 (SW-024); its newest version (v4) has none, a person's change: left as it is"]);
+    expect(await counts()).toEqual(before);
+    expect((await getEffectiveGuide(db, channelId)).content.profile.visual.narrator).toBeUndefined();
+  });
+
+  it('a narrator a person set with their own numbers before the switch-on is theirs: no version, nothing to say', async () => {
+    const storage = new MockStorageProvider();
+    const again = await asProductionHasIt(storage);
+    const own = { targetCoverage: 0.8, minCoverage: 0.5, height: 0.35, maxAwayMs: 10_000 };
+    const v2 = await getEffectiveGuide(db, again.channelId);
+    await setChannelProfile(db, 'say-what', { profile: { ...v2.content.profile, visual: { ...v2.content.profile.visual, narrator: own } } }, 'editor');
+    const mine = await counts();
+    expect(await seed(storage)).toMatchObject({ narrator: null, notes: [] });
+    expect(await counts()).toEqual(mine);
+    expect((await getEffectiveGuide(db, again.channelId)).content.profile.visual.narrator).toEqual(own);
+  });
+
+  it('leaves a channel a person made without him as they made it, saying why', async () => {
+    // A channel a person made (its version 1 is theirs), with no narrator: its files filled in, its guide left as it is.
+    const plain = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as ChannelProfileInput & { visual: { narrator?: unknown } };
+    delete plain.visual.narrator;
+    const made = await createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide(plain) }, 'editor');
+    const r = await seed();
+    expect(r).toMatchObject({ channelId: made.channelId, registered: FILES, presenterImported: true, narrator: null });
+    expect(r.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.map((f) => f.role)), 'The channel was made by a person, not by the seed: its narrator on screen (SW-024) is theirs to set, and is left as it is']);
+    expect(await db.channelStyleGuide.count({ where: { channelId: made.channelId } })).toBe(1);
+  });
+
+  it("leaves the seed's channel whose stage a person changed (characters acting in every scene), saying why", async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    const v2 = await getEffectiveGuide(db, channelId);
+    await setChannelProfile(db, 'say-what', { profile: { ...v2.content.profile, visual: { ...v2.content.profile.visual, presence: 'every-scene' } } }, 'editor');
+    const before = await counts();
+    const staged = await seed(storage);
+    expect(staged.narrator).toBeNull();
+    expect(staged.notes).toEqual(['The channel\'s stage is a person\'s (its presence is "every-scene"): the narrator on screen (SW-024) needs a presenter-only stage and a presenter, and is left for them to set']);
+    expect(await counts()).toEqual(before);
+  });
+
+  it('waits for every file his render needs: one awaiting approval, or one not registered while storage is down, is noted and left for the next deploy', async () => {
+    const storage = new BlipStorage();
+    const { channelId } = await asProductionHasIt(storage);
+    const registry = await channelBrandAssets(db, channelId);
+    // A talking mouth registered ahead of its approval: every story render with him would stop (KI-249).
+    const mouth = registry.get('mascot.mouth.thinking_open')!;
+    const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: mouth.assetId } });
+    await db.mediaAsset.update({ where: { id: mouth.assetId }, data: { metadata: { ...meta(row), approval: 'awaiting-owner' } } });
+    const before = await counts();
+    const waiting = await seed(storage);
+    expect(waiting.narrator).toBeNull();
+    expect(waiting.notes).toEqual(["The narrator on screen (SW-024) is left for the next deploy: 1 file(s) of the presenter's vector set await the owner's approval: mascot.mouth.thinking_open, and a story render with him needs every one registered and approved"]);
+    expect(await counts()).toEqual(before);
+    await db.mediaAsset.update({ where: { id: mouth.assetId }, data: { metadata: meta(row) } });
+
+    // A head's row deleted, with storage down: it cannot be registered again this deploy, so he waits too.
+    const head = registry.get('mascot.head.skeptical')!;
+    await db.mediaAsset.delete({ where: { id: head.assetId } });
+    storage.down = true;
+    const down = await seed(storage);
+    expect(down.narrator).toBeNull();
+    expect(down.notes).toEqual([
+      expect.stringMatching(STORAGE_FAILED),
+      `The profile's reference does not hold: Media asset ${head.assetId} not found`,
+      "The narrator on screen (SW-024) is left for the next deploy: the brand registry lacks 1 file(s) of the presenter's vector set: mascot.head.skeptical, and a story render with him needs every one registered and approved",
+    ]);
+    expect((await getEffectiveGuide(db, channelId)).version).toBe(2);
+    // Storage back: the head is registered again and the narrator given in the same deploy.
+    storage.down = false;
+    const next = await seed(storage);
+    expect(next).toMatchObject({ registered: 1, narrator: { version: 3 } });
+    expect(next.notes).toEqual([registeredNote(['mascot.head.skeptical']), `The profile's reference does not hold: Media asset ${head.assetId} not found`, gaveNarrator(3)]);
+    await expectNarratorFilesResolve(channelId, storage);
+  });
+
+  it('a look a person archived is noted, never a failed deploy; two deploys at once make one version', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    const family = (await getEffectiveGuide(db, channelId)).content.profile.visual.visualProfileFamilyId!;
+    await db.visualProfileFamily.update({ where: { id: family }, data: { archivedAt: new Date() } });
+    const archived = await seed(storage);
+    expect(archived.narrator).toBeNull();
+    expect(archived.notes).toEqual(['The profile\'s reference does not hold: The visual profile "Cut-out Cartoon" is archived', 'The narrator on screen (SW-024) could not be set: The visual profile "Cut-out Cartoon" is archived']);
+    expect((await getEffectiveGuide(db, channelId)).version).toBe(2);
+    await db.visualProfileFamily.update({ where: { id: family }, data: { archivedAt: null } });
+
+    const before = await counts();
+    const runs = await Promise.all([seed(storage), seed(storage)]);
+    expect(runs.filter((r) => r.narrator)).toHaveLength(1);
+    expect(runs.find((r) => r.narrator)!.narrator).toEqual({ version: 3, narrator: SAY_WHAT_NARRATOR });
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 1 });
+    expect((await getEffectiveGuide(db, channelId)).version).toBe(3);
   });
 });
 

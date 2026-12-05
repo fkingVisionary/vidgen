@@ -5,7 +5,7 @@
  * EPISODES_ENABLED) and the Director queues their jobs.
  */
 export { createEpisodeFrameRenderStage, DEFAULT_FRAME_CAP_USD, DEFAULT_MAX_SET_COST_USD, FrameSegmentAssetMeta, STING_LOGO_ROLES, type EpisodeFrameRenderDeps, type SegmentWord } from './frame-render.ts';
-export { FRAME_FIX_DIRECTIVES, FRAME_RENDER_VERSION, PRESENTER_SET_NAMES, parseFrameFixes, type FrameOverrides, type PresenterSetName } from './presenter-spec.ts';
+export { FRAME_FIX_DIRECTIVES, FRAME_RENDER_VERSION, PRESENTER_SET_NAMES, UNNARRATED_FRAME_RENDER_VERSION, frameRenderVersionOf, parseFrameFixes, type FrameOverrides, type PresenterSetName } from './presenter-spec.ts';
 export { selectColdOpenClips, SPOILER_SHARE, type ColdOpenSelection } from './cold-open.ts';
 export { ASSEMBLE_STEPS, CutAssemblyRecord, createEpisodeAssembleStage, cutJobPrefix, cutManifestHash, EPISODE_ASSEMBLER_VERSION, type AssembleStep, type EpisodeAssembleDeps } from './assemble.ts';
 export {
@@ -18,9 +18,12 @@ export {
   QA_AREAS,
   QA_SCORE_USE,
   STORY_LENGTH_FACTORS,
+  presenterCoverage,
   type EpisodeQaCheck,
   type EpisodeQaDeps,
   type EpisodeQaFinding,
+  type PresenterCoverage,
+  type PresenterTime,
   type QaArea,
 } from './qa.ts';
-export { BRAND_BLOCKING_KINDS, DEFAULT_MAX_REVIEW_COST_USD, EPISODE_QA_PROMPT_VERSION, EPISODE_QA_TASK, MAX_REVIEW_FRAMES, MAX_REVIEW_SHEETS, VISION_FINDING_KINDS, VisionReviewOutput, type VisionFindingKind } from './vision-review.ts';
+export { BRAND_BLOCKING_KINDS, DEFAULT_MAX_REVIEW_COST_USD, EPISODE_QA_NARRATOR_PROMPT_VERSION, EPISODE_QA_PROMPT_VERSION, EPISODE_QA_TASK, NARRATOR_BRAND_RULE, MAX_REVIEW_FRAMES, MAX_REVIEW_SHEETS, VISION_FINDING_KINDS, VisionReviewOutput, type VisionFindingKind } from './vision-review.ts';

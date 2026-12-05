@@ -649,7 +649,7 @@ export function stageFromChoreography(
   // The presenter (drawn from its own master, in its own segments) is never cast in a story scene, whatever the presence.
   const presenterActor = (a: SceneOutput['actors'][number]) => isPresenter(v, a.character, indexChar(a.character)?.name, requested.characters.get(a.character)?.spec.name) || presenterSubject(v, a.subjectKey ? subjects.get(a.subjectKey) : undefined);
   const onStage = v.presenter ? scene.actors.filter((a) => !presenterActor(a)) : scene.actors;
-  if (onStage.length < scene.actors.length) notes.push(`${scene.actors.length - onStage.length} actor(s) of the channel's presenter removed: the presenter appears only in its own segments`);
+  if (onStage.length < scene.actors.length) notes.push(`${scene.actors.length - onStage.length} actor(s) of the channel's presenter removed: the presenter appears only in its own segments${ctx.guide?.profile.visual.narrator ? ' and as the narrator in his corner of the story scenes, never as a character in them' : ''}`);
   const cast = absence ? (everyScene ? onStage.filter((a) => isGuide(a.character)) : []) : onStage;
   if (absence && cast.length < onStage.length) notes.push(`${shot.key} is an ABSENCE shot: ${onStage.length - cast.length} actor(s) of the record removed (${everyScene ? 'only the guide may stand in it' : 'nobody stands in it on this channel'})`);
   const placed: { actor: RuledActor; standing: Standing }[] = [];

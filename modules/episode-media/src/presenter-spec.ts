@@ -1,5 +1,7 @@
 import {
   CONNECTIVE_BOUNDARY,
+  NARRATOR_LIMITS,
+  NARRATOR_TIMING,
   PRESENTER_EXPRESSIONS,
   PRESENTER_PLACEMENTS,
   PRESENTER_POSES,
@@ -8,16 +10,21 @@ import {
   RenderSpec,
   TRANSITION_MS,
   encodeMouthLevels,
+  narratorCutMs,
+  narratorZone,
   presenterMascotFilesIn,
+  type ChannelNarrator,
   type PresenterBeat,
   type PresenterExpression,
   type PresenterPlacement,
   type PresenterPose,
+  type RenderNarrator,
+  type RenderNarratorWindow,
   type RenderPresenterParams,
   type RenderScene,
   type RenderStylePack,
 } from '@docengine/core';
-import { shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
+import { needsHalo, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
 import { frameAt, frameMs } from './tools.ts';
 
 /**
@@ -41,10 +48,26 @@ import { frameAt, frameMs } from './tools.ts';
  * hash, so a bump renders every connective segment again. The hash covers a segment's data, not the code that draws
  * it. Bump it with any visible change to these builders, to CONNECTIVE_TIMING and the constants beside it, or to what
  * packages/render draws for a presenter or clip scene (compositions/presenter.tsx, clip.tsx, lower-third.tsx,
- * mascot-rig.ts, timing.ts and mouth.ts). frame-look.test.ts fails when any of those changes until the change is
- * looked at and its digest recorded again.
+ * mascot-rig.ts, timing.ts and mouth.ts) or over any scene (episode.tsx, narrator-overlay.tsx). frame-look.test.ts
+ * fails when any of those changes until the change is looked at and its digest recorded again.
+ *
+ * episode-frame.3 (the narrator on screen, SW-024) changes only a cold open that draws him or that shows a clip
+ * rendered again without a story's narrator, and a transition over a still rendered again without him
+ * (frameRenderVersionOf). Every other segment is drawn exactly as under episode-frame.2 and is still hashed with it,
+ * so nothing already rendered is rendered again for it.
  */
-export const FRAME_RENDER_VERSION = 'episode-frame.2';
+export const FRAME_RENDER_VERSION = 'episode-frame.3';
+
+/** The version a segment the narrator change does not touch is hashed and reported with: its picture is episode-frame.2's to the pixel. */
+export const UNNARRATED_FRAME_RENDER_VERSION = 'episode-frame.2';
+
+/**
+ * The version a segment is hashed and reported with: FRAME_RENDER_VERSION when its picture can differ from
+ * episode-frame.2's for the same data (a cold open with the channel's narrator over its clips, or with a clip rendered
+ * again without a story's narrator; a transition's still rendered again without him); UNNARRATED_FRAME_RENDER_VERSION
+ * otherwise.
+ */
+export const frameRenderVersionOf = (narrated: boolean): string => (narrated ? FRAME_RENDER_VERSION : UNNARRATED_FRAME_RENDER_VERSION);
 
 /** Where a connective segment's files sit in the render's public directory. */
 export const FRAME_PUBLIC = {
@@ -98,6 +121,29 @@ export function dryTailMs(a: { tailMs: number; durationMs: number; soundEndMs: n
 export const TRANSITION_BACKDROP = { darken: 0.4, blurPx: 8 } as const;
 /** A cold-open clip's vignette (0..1). */
 export const CLIP_VIGNETTE = 0.35;
+
+/**
+ * The share of the light a clip's vignette lets through at a point of the frame (x, y: fractions of its width and
+ * height): the clip template's radial gradient (clip.tsx), an ellipse at the centre reaching the corners, clear to
+ * (60 − 18v)% of the way out, then darkening to black at opacity 0.8v at the corners.
+ */
+export function clipVignetteLight(x: number, y: number, vignette: number = CLIP_VIGNETTE): number {
+  if (!(vignette > 0)) return 1;
+  const r = Math.SQRT2 * Math.hypot(x - 0.5, y - 0.5);
+  const clear = (60 - 18 * vignette) / 100;
+  return 1 - 0.8 * vignette * Math.min(1, Math.max(0, (r - clear) / (1 - clear)));
+}
+
+/**
+ * Whether the narrator needs his halo (SW-013) over a cold-open clip: the clip's mean luma inside his reserved corner
+ * (Rec. 709, 0..255; null: not measured), under the vignette at his figure's centre, is near-black (needsHalo, the
+ * planner's rule for a story's set).
+ */
+export function coldOpenHalo(cornerLuma: number | null, height: number, aspect: number): boolean {
+  if (cornerLuma === null) return false;
+  const { figure } = narratorZone(height, aspect);
+  return needsHalo(cornerLuma * clipVignetteLight((figure.x0 + figure.x1) / 2, (figure.y0 + figure.y1) / 2));
+}
 
 /**
  * The channel library sets the presenter stands in (made once per channel through the cast-set pipeline, §7.6). A
@@ -417,7 +463,7 @@ export interface PresenterSpecInput extends SpecCommon {
 
 const segmentWords = (n: PartNarration, offsetMs: number) => n.timings.words.map((w) => ({ startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.max(0, Math.round(w.endMs + offsetMs)) }));
 
-function specOf(a: SpecCommon, scenes: RenderScene[], durationMs: number): RenderSpec {
+function specOf(a: SpecCommon, scenes: RenderScene[], durationMs: number, narrator?: RenderNarrator): RenderSpec {
   return RenderSpec.parse({
     version: RENDER_SPEC_VERSION,
     fps: RENDER_LIMITS.fps,
@@ -429,6 +475,7 @@ function specOf(a: SpecCommon, scenes: RenderScene[], durationMs: number): Rende
     scenes,
     boundary: CONNECTIVE_BOUNDARY,
     audio: { narration: FRAME_PUBLIC.narration(a.segmentKey) },
+    ...(narrator ? { narrator } : {}),
   });
 }
 
@@ -522,6 +569,8 @@ export interface ColdOpenSceneClip {
   outMs: number;
   /** The story it teases (its lower third: "COMING UP"). */
   storyTitle: string;
+  /** The narrator's halo over this clip (coldOpenHalo of its corner's light); read only when the cold open has a narrator. Default false. */
+  halo?: boolean;
 }
 
 export interface ColdOpenSpecInput extends SpecCommon {
@@ -529,9 +578,80 @@ export interface ColdOpenSpecInput extends SpecCommon {
   clips: ReadonlyMap<string, ColdOpenSceneClip>;
   /** The studio (or the set a fix names), for the fallbacks and the closing beat. */
   backdrop: PresenterBackdrop;
+  /** The channel's narrator on screen (profile.visual.narrator, SW-024): he speaks the cold open from his corner over its clips. Absent: the cold open is drawn as before. */
+  narrator?: Pick<ChannelNarrator, 'height'> | null;
 }
 
-/** The cold open: one clip per block under the presenter's voice (or the presenter where no shot could be had), then the closing logo sting (§7.8). */
+// ── The narrator over the cold open's clips (SW-024) ─────────────────────────
+
+/** A scene of the cold open as its narrator reads it. */
+export interface ColdOpenNarratorScene {
+  template: 'clip' | 'presenter';
+  startMs: number;
+  endMs: number;
+  /** A clip's halo (coldOpenHalo). */
+  halo: boolean;
+}
+
+/**
+ * The narrator's windows over a cold open: each run of clip scenes, if it lasts NARRATOR_TIMING.minWindowMs or more.
+ * He is away for every presenter scene (a fallback, the closing beat): the presenter is there full frame, and never
+ * twice in one frame. A run starts and ends at its cut points (narratorCutMs): sliding in from the frame's left edge,
+ * and out over the run's last frames before the presenter's scene; 'cut' at the video's start and end. A run whose
+ * clips differ in halo is split where it changes, with cut edges between the parts (he stays on screen).
+ */
+export function coldOpenWindows(scenes: readonly ColdOpenNarratorScene[], durationMs: number): RenderNarratorWindow[] {
+  const out: RenderNarratorWindow[] = [];
+  const cut = (i: number) => (i <= 0 ? 0 : i >= scenes.length ? durationMs : narratorCutMs(scenes[i - 1]!, scenes[i]!));
+  for (let i = 0; i < scenes.length; ) {
+    if (scenes[i]!.template !== 'clip') {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < scenes.length && scenes[j + 1]!.template === 'clip') j++;
+    const fromMs = cut(i);
+    const toMs = Math.min(durationMs, cut(j + 1));
+    if (toMs - fromMs >= NARRATOR_TIMING.minWindowMs) {
+      for (let k = i; k <= j; ) {
+        let m = k;
+        while (m + 1 <= j && scenes[m + 1]!.halo === scenes[k]!.halo) m++;
+        const a = k === i ? fromMs : cut(k);
+        const b = m === j ? toMs : cut(m + 1);
+        out.push({ fromMs: a, toMs: b, halo: scenes[k]!.halo, enter: k > i || a === 0 ? 'cut' : 'slide', exit: m < j || b >= durationMs ? 'cut' : 'slide' });
+        k = m + 1;
+      }
+    }
+    i = j + 1;
+  }
+  return out.slice(0, NARRATOR_LIMITS.maxWindows);
+}
+
+/**
+ * The cold open's narrator: his windows over the clips (coldOpenWindows), his face and pose from the blocks'
+ * presenter directions on the video's clock (as the presenter's own scenes take them, a fix's face and pose
+ * included), and his mouth from the cold-open narration, one level per frame of the video (presenterMouthLevels from
+ * the segment's start). Null when no run of clips is long enough for a window: the spec is then the one built before.
+ */
+export function coldOpenNarrator(a: Pick<ColdOpenSpecInput, 'narration' | 'envelope' | 'overrides'> & { narrator: Pick<ChannelNarrator, 'height'>; offsetMs: number; durationMs: number; scenes: readonly ColdOpenNarratorScene[] }): RenderNarrator | null {
+  const windows = coldOpenWindows(a.scenes, a.durationMs);
+  if (!windows.length) return null;
+  const frames = Math.min(NARRATOR_LIMITS.maxFrames, Math.max(1, frameAt(a.durationMs)));
+  const levels = presenterMouthLevels(a.envelope, a.narration.timings, a.offsetMs, 0, frames);
+  return {
+    files: presenterMascotFilesIn(FRAME_PUBLIC.mascotDir),
+    height: a.narrator.height,
+    windows,
+    track: presenterTrack(a.narration.blocks, (ms) => ms + a.offsetMs, a.durationMs, a.overrides ?? {}).slice(0, NARRATOR_LIMITS.maxBeats),
+    mouth: { levels: encodeMouthLevels(levels) },
+  };
+}
+
+/**
+ * The cold open: one clip per block under the presenter's voice (or the presenter where no shot could be had), then
+ * the closing logo sting (§7.8). With the channel's narrator, he speaks it from his corner over the clips
+ * (coldOpenNarrator), and the clips' lower third hangs from the right (clip.tsx).
+ */
 export function buildColdOpenSpec(a: ColdOpenSpecInput): ConnectiveSpec {
   const overrides = a.overrides ?? {};
   const offsetMs = CONNECTIVE_TIMING.leadMs - a.narration.startMs;
@@ -579,5 +699,16 @@ export function buildColdOpenSpec(a: ColdOpenSpecInput): ConnectiveSpec {
   const closerId = `${a.segmentKey}-logo`;
   scenes.push({ id: closerId, shotKey: null, startMs: closer.startMs, endMs: closer.endMs, transitionIn: 'cut', transitionOut: 'cut', template: 'presenter', params: closing } as RenderScene);
   out.push({ id: closerId, template: 'presenter', startMs: closer.startMs, endMs: closer.endMs, blockKeys: [] });
-  return { spec: specOf(a, scenes, closer.endMs), durationMs: closer.endMs, offsetMs, words: segmentWords(a.narration, offsetMs), scenes: out };
+  const narrator = a.narrator
+    ? coldOpenNarrator({
+        narration: a.narration,
+        envelope: a.envelope,
+        overrides,
+        narrator: a.narrator,
+        offsetMs,
+        durationMs: closer.endMs,
+        scenes: out.map((s) => ({ template: s.template, startMs: s.startMs, endMs: s.endMs, halo: s.template === 'clip' && (a.clips.get(s.blockKeys[0] ?? '')?.halo ?? false) })),
+      })
+    : null;
+  return { spec: specOf(a, scenes, closer.endMs, narrator ?? undefined), durationMs: closer.endMs, offsetMs, words: segmentWords(a.narration, offsetMs), scenes: out };
 }
