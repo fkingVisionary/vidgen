@@ -34,6 +34,20 @@ export interface RenderInputs {
   notes: string[];
 }
 
+/**
+ * What a render renders (the job's RenderRun reads only this): its inputs, its narration as one audio file, and how
+ * its progress lines and its video name it. A storyboard version's (job.ts) or a channel's sample's (sample/render.ts).
+ */
+export interface RenderSource {
+  inputs: Omit<RenderInputs, 'storyboard'>;
+  /** What is rendered, in its progress lines and its summary: "storyboard v3", "the sample". */
+  what: string;
+  /** The narration the inputs are timed on, as one audio file. */
+  narration: () => Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }>;
+  /** The finished MP4's metadata (beside the render's id and the music's attributions). */
+  metadata: Record<string, unknown>;
+}
+
 /** The delivery emotion of the spine block heard over a time (the narration clock): the block under it, else the nearest one before it; null with no block. */
 export function emotionAt(blocks: readonly { startMs: number; endMs: number; emotion: DeliveryEmotion }[], ms: number): DeliveryEmotion | null {
   const under = blocks.find((b) => ms >= b.startMs && ms < b.endMs);
