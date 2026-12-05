@@ -16,6 +16,7 @@ import { qaDone } from '../../../modules/judge/src/episodes/finish-fixtures.ts';
 import { testVideoArgs } from '../../../modules/episode-media/src/testing.ts';
 import { runFfmpeg, sha256 } from '../../../modules/episode-media/src/tools.ts';
 import { researched, scriptApproved } from '../../../test/fixtures/episode-director.ts';
+import { scriptedPlatform } from '../../../test/fixtures/episode-gate2.ts';
 import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createContainer, type AppContainer } from './container.ts';
@@ -104,37 +105,6 @@ class RoutingAI implements AIProvider {
     }
     return this.studio.generateObject(req);
   }
-}
-
-/**
- * The publishing platform, scripted (no network): the token, the upload session (its metadata kept), the master's
- * streamed PUT (its bytes counted, a video id answered) and the custom thumbnail.
- */
-function scriptedPlatform() {
-  const sessions: { title: string; privacyStatus: unknown; publishAt: unknown }[] = [];
-  const sent: number[] = [];
-  const thumbnails: string[] = [];
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = String(input);
-    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'access-token (test)' });
-    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable')) {
-      const meta = JSON.parse(String(init?.body)) as { snippet: { title: string }; status: Record<string, unknown> };
-      sessions.push({ title: meta.snippet.title, privacyStatus: meta.status.privacyStatus, publishAt: meta.status.publishAt ?? null });
-      return new Response('', { status: 200, headers: { location: `https://upload.test/session/${sessions.length}` } });
-    }
-    if (url.startsWith('https://upload.test/session/')) {
-      let bytes = 0;
-      for await (const chunk of init!.body as unknown as AsyncIterable<Uint8Array>) bytes += chunk.byteLength;
-      sent.push(bytes);
-      return Response.json({ id: `video-e2e-${sessions.length}` });
-    }
-    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set')) {
-      thumbnails.push(new URL(url).searchParams.get('videoId') ?? '');
-      return Response.json({});
-    }
-    throw new Error(`The scripted platform got an unexpected request: ${init?.method ?? 'GET'} ${url}`);
-  };
-  return { fetch, sessions, sent, thumbnails };
 }
 
 async function start() {

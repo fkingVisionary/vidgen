@@ -46,7 +46,7 @@ async function start(episodes = true) {
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 
 /** An episode of its own Say What? channel, made by the service and set to `status` (pitched by hand: no job runs). */
-async function episode(c: AppContainer, slug: string, status: 'PITCHED' | 'COMMISSIONING' | 'DENIED', theme: string) {
+async function episode(c: AppContainer, slug: string, status: 'PITCHED' | 'COMMISSIONING' | 'DENIED' | 'AWAITING_APPROVAL' | 'APPROVED' | 'PUBLISHED', theme: string) {
   await createChannel(db, { slug, name: `Say What? (${slug})`, niche: 'True stories', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
   const ep = await c.episodes!.pitch(slug, 'owner', { stories: 3 });
   await db.episode.update({ where: { id: ep.id }, data: { status, theme } });
@@ -123,6 +123,27 @@ describe('the episode cards of the Needs-you queue', () => {
       ['GATE_1_EPISODE', more.id],
     ]);
     expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe((await s.get<InboxView>('/api/inbox')).cards?.length);
+  });
+
+  it('one for a finished episode waiting to be watched (V5), opening its page; none once approved or out; the badge counts it', async () => {
+    const s = await start();
+    const ready = await episode(s.c, 'say-what', 'AWAITING_APPROVAL', 'Fixes that backfired');
+    await episode(s.c, 'say-what-approved', 'APPROVED', 'Money that stopped working');
+    await episode(s.c, 'say-what-out', 'PUBLISHED', 'Laws that backfired');
+    const inbox = await s.get<InboxView>('/api/inbox');
+    const cards = (inbox.cards ?? []).filter((c) => c.kind === 'GATE_2_EPISODE');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: `GATE_2_EPISODE:${ready.id}`,
+      group: 'DECISION',
+      label: 'A finished episode: watch it',
+      sentence: 'Your episode is ready to watch',
+      subject: { title: 'Fixes that backfired', href: `/episodes/${ready.id}` },
+      channel: { slug: 'say-what' },
+      actions: [{ key: 'WATCH_VIDEO', label: 'Watch and approve', href: `/episodes/${ready.id}` }],
+    });
+    expect(inbox.attention?.count).toBe(inbox.cards?.length);
+    expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe(inbox.cards?.length);
   });
 
   it('none while episodes are switched off', async () => {
