@@ -27,7 +27,7 @@ import { needOfPath, type ShotInput } from './types.ts';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.5-2026-12-08';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.6-2026-12-04';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
@@ -178,6 +178,10 @@ export async function sampleFrames(video: string, scenes: readonly LookScene[], 
 export const CAST_DEFECTS_RULE =
   '- CAST DEFECTS (castDefects): a scene\'s line lists the cast pictures on screen ("pose <character>/<pose>", "character <key>", "prop <key>"). When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger, a doubled, merged or melted feature, a broken outline, letters inside the drawing), name it in that scene\'s castDefects: "item" copied exactly from the scene\'s list, "defect" in a few words. That picture is then drawn again for the next render. Never for a set, never for a staging fault (position, size, overlap, cut off by the frame, an object not in a hand, the wrong pose), which belongs in issues, and never for the channel\'s own way of drawing (what the STYLE ANCHOR also does). [] when you see none.';
 
+/** What the look judge is told of the narrator in his corner (where the channel's profile puts him on screen). */
+export const NARRATOR_LOOK_LINE =
+  "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.";
+
 /**
  * The look judge's system prompt: the channel's look and visual policy (the
  * guide version's profile) are what the frames are judged against, so a
@@ -205,6 +209,9 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   const ownDevices = cutOutExamples(v)
     ? ''
     : `${guide.pacing.onScreenText === 'words' ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
+  // The channel's narrator on screen (its profile's visual.narrator): intended, and a scene he is in the way of is one code
+  // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
+  const narrator = guide.profile.visual.narrator ? `- ${NARRATOR_LOOK_LINE}\n` : '';
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 ${anchored ? 'The STYLE ANCHOR image is the approved look: characters and sets must match it.' : 'No style anchor is set: judge against the look in words.'}
@@ -217,7 +224,7 @@ Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
 - onBrief: the scene tells the narration's moment as ${flat ? 'a' : 'an'} ${cartoon}. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the ${flat ? 'cartoon' : 'stage'} TRANSLATES it, and that is correct, never a fault: ${translates}
 - physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (${cutOutExamples(v) ? 'a pipe, paper, chalk or jug' : 'a cup, paper, tool or lamp'} hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
-${ownDevices}${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${guide.pacing.onScreenText === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}${sets}
+${ownDevices}${narrator}${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${guide.pacing.onScreenText === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}${sets}
 issues: short concrete fixes a choreographer can act on in a ${flat ? 'cartoon' : 'staged scene'} (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ${examples}.`;
 }
 

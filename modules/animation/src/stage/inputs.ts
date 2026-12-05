@@ -1,3 +1,4 @@
+import type { DeliveryEmotion } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { createVisualCatalog } from '@docengine/providers';
@@ -28,7 +29,17 @@ export interface RenderInputs {
   cast: CastIndex;
   /** Sourced images attached to shots: public-dir path → media asset. */
   sourced: Map<string, { assetId: string; storageKey: string }>;
+  /** The delivery emotion of each spine block of the narration, in order (the narrator's rest face: a somber story's is not a grin). */
+  emotions: DeliveryEmotion[];
   notes: string[];
+}
+
+/** The delivery emotion of the spine block heard over a time (the narration clock): the block under it, else the nearest one before it; null with no block. */
+export function emotionAt(blocks: readonly { startMs: number; endMs: number; emotion: DeliveryEmotion }[], ms: number): DeliveryEmotion | null {
+  const under = blocks.find((b) => ms >= b.startMs && ms < b.endMs);
+  if (under) return under.emotion;
+  const before = blocks.filter((b) => b.endMs <= ms).at(-1);
+  return before?.emotion ?? blocks[0]?.emotion ?? null;
 }
 
 /**
@@ -64,6 +75,7 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
     throw err instanceof InputError ? new ConflictError(`Storyboard v${storyboard.row.version} cannot be rendered: ${err.message}`) : err;
   }
   const words: StageWord[] = facts.spine.words.map((w) => ({ id: `w${w.index}`, text: w.text, startMs: w.startMs, endMs: w.endMs }));
+  const blocks = facts.spine.blocks.map((b) => ({ startMs: b.startMs, endMs: b.endMs, emotion: b.block.delivery.emotion }));
   const beats = new Map(storyboard.planned.beats.map((b) => [b.key, b]));
   const rows = new Map(storyboard.row.shots.map((s) => [s.shotKey, s]));
   const selected = [...new Set(storyboard.row.shots.map((s) => s.selectedAssetId).filter((x): x is string => !!x))];
@@ -88,6 +100,8 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
       subjects: s.subjects,
       beatFunctions: beat?.stored.functions ?? [],
       beatTitle: beat?.content.title ?? null,
+      beatKey: s.beatKey,
+      emotion: emotionAt(blocks, (s.startMs + s.endMs) / 2),
       sourcedImage: path,
     });
   }
@@ -103,6 +117,7 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
     words,
     cast: storyCast(await castIndex(db, guide.channelId), visualPolicy(guide.content.profile)),
     sourced,
+    emotions: blocks.map((b) => b.emotion),
     notes: tiled.notes,
   };
 }
