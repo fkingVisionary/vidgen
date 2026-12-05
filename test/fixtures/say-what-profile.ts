@@ -1,4 +1,4 @@
-import { SAY_WHAT_PROFILE } from '../../modules/channel/src/channels/say-what.ts';
+import { SAY_WHAT_PROFILE, SAY_WHAT_THUMBNAIL_LAYOUTS_V1 } from '../../modules/channel/src/channels/say-what.ts';
 import type { ChannelProfileInput } from '../../packages/core/src/contracts/channel-profile.ts';
 
 /**
@@ -33,6 +33,11 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  *   What? as it was stored before it. The canonical profile opens with the
  *   title flash and the 15-25 s intro (SW-033, INTRO-1); the opening's own
  *   tests turn it on (withSayWhatOpening, or SAY_WHAT_PROFILE itself).
+ * - `thumbnail.layouts` are the three before SW-035 (subject-dominant,
+ *   mascot-reaction, character-side): the packaging tests written before it
+ *   run Say What? as it was stored before it. The canonical profile draws the
+ *   banner over a painted scene and the big reaction first (SW-035, THUMB-1);
+ *   their own tests turn them on.
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
@@ -52,6 +57,7 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
   visual,
   brand: { ...canonical.brand, colors: canonical.brand!.colors!.filter((c) => PRIMARY_TOKENS.includes(c.token)) },
   production: { videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null },
+  thumbnail: { ...canonical.thumbnail, layouts: [...SAY_WHAT_THUMBNAIL_LAYOUTS_V1] },
 };
 
 /**

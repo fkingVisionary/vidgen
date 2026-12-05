@@ -1,4 +1,4 @@
-import sharp, { type OverlayOptions } from 'sharp';
+import sharp, { type OverlayOptions, type Sharp } from 'sharp';
 import { bannerLines, bannerSvg, layoutBanner, tiltedCorners, type BannerLayout, type Box } from './banner.ts';
 import { elementSpan, figureSvg, rasterFigure, viewBoxOf } from './figure.ts';
 import { STICKER_HALO, haloed, meanLuma, opaqueBox } from './halo.ts';
@@ -71,7 +71,7 @@ const firstFamily = (css: string) => css.split(',')[0]!.trim().replace(/^["']|["
 const svgLayer = (body: string): OverlayOptions => ({ input: Buffer.from(`<svg width="${FRAME.width}" height="${FRAME.height}" xmlns="http://www.w3.org/2000/svg">${body}</svg>`), left: 0, top: 0 });
 
 /** The scene cover-fitted to the frame (the channel's background without one). */
-async function sceneBase(scene: Uint8Array | null, background: string, adjust: (s: sharp.Sharp) => sharp.Sharp = (s) => s): Promise<Buffer> {
+async function sceneBase(scene: Uint8Array | null, background: string, adjust: (s: Sharp) => Sharp = (s) => s): Promise<Buffer> {
   const { width: W, height: H } = FRAME;
   if (!scene) return sharp({ create: { width: W, height: H, channels: 3, background } }).png().toBuffer();
   return adjust(sharp(scene).resize(W, H, { fit: 'cover', position: 'attention' })).png().toBuffer();
