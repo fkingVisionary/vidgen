@@ -159,6 +159,12 @@ export const EnvSchema = z
     ANIMATION_QA_MODEL: opt(z.string().trim().max(100).optional()),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
+    /**
+     * The render-speed probe (OPS-1, routes/ops.ts) once at startup: when set (10–120 seconds of video), the web process
+     * starts one probe about 90 s after it starts, unless a render or assembly job runs, and logs its numbers
+     * ("render probe finished"). For measuring the production instance without a dashboard sign-in; unset it after.
+     */
+    RENDER_PROBE_AT_BOOT_SECONDS: opt(z.coerce.number().int().min(10).max(120).optional()),
     /** The look bench (POST /api/animation/look-bench): a run still going after this many minutes is stopped and recorded INTERRUPTED (default 45). */
     LOOK_BENCH_MAX_MINUTES: opt(z.coerce.number().positive().max(1440).default(45)),
 

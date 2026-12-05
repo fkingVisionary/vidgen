@@ -6,7 +6,7 @@ import { buildApp } from '../app.ts';
 import { createContainer, type AppContainer } from '../container.ts';
 import { parseEnv } from '../env.ts';
 import { extrapolate, pilotPlan, sayWhatAnthology, type RenderProbeOptions, type RenderProbeResult } from '../render-probe.ts';
-import { setRenderProbeRunner } from './ops.ts';
+import { setRenderProbeBootDelay, setRenderProbeRunner } from './ops.ts';
 
 /**
  * The render probe's route with a scripted probe in place of the real one (no render): the 202 and the background
@@ -187,6 +187,37 @@ describe('POST and GET /api/ops/render-probe', () => {
     await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
     probe.open();
     expect((await settled(app)).notes).toEqual([expect.stringContaining(`EPISODE_ASSEMBLE job ${job.id} ran while the probe did`)]);
+  });
+
+  it('RENDER_PROBE_AT_BOOT_SECONDS starts one probe after startup, not while a render job runs; unset, none starts', async () => {
+    const boot = async (extraEnv: Record<string, string>) => {
+      const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ...extraEnv });
+      const c = createContainer(env, pino({ level: 'silent' }), { db });
+      const probe = new ScriptedProbe();
+      setRenderProbeRunner(c, probe.run);
+      setRenderProbeBootDelay(c, 20);
+      const app = await buildApp(c);
+      open.push({ app, c });
+      return { app, probe };
+    };
+    const wait = () => new Promise((res) => setTimeout(res, 150));
+
+    const on = await boot({ RENDER_PROBE_AT_BOOT_SECONDS: '20', ANIMATION_RENDER_CONCURRENCY: '2' });
+    await wait();
+    expect(on.probe.calls).toHaveLength(1);
+    expect(on.probe.calls[0]).toMatchObject({ seconds: 20, stageConcurrency: 2 });
+    expect(await settled(on.app)).toMatchObject({ status: 'DONE', seconds: 20, startedBy: 'startup' });
+
+    const off = await boot({});
+    await wait();
+    expect(off.probe.calls).toHaveLength(0);
+
+    const job = await renderJob('ANIMATION_RENDER');
+    const busy = await boot({ RENDER_PROBE_AT_BOOT_SECONDS: '20' });
+    await wait();
+    expect(busy.probe.calls).toHaveLength(0);
+    expect((await busy.app.inject({ method: 'GET', url: '/api/ops/render-probe' })).json()).toMatchObject({ status: 'NONE' });
+    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', lockedAt: null, completedAt: new Date() } });
   });
 
   it('records a probe that fails as FAILED with its error, and frees the slot', async () => {

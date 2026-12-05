@@ -30,6 +30,8 @@ export const PROBE_BLOCKING_JOBS = ['ANIMATION_RENDER', 'EPISODE_FRAME_RENDER', 
 export const PROBE_MAX_MINUTES = 60;
 /** How long a server that is stopping waits for the probe it stops. */
 const STOP_WAIT_MS = 15_000;
+/** RENDER_PROBE_AT_BOOT_SECONDS: how long after startup the probe starts (the deploy's own checks are done by then). */
+const BOOT_DELAY_MS = 90_000;
 
 const StartBody = z.object({ seconds: z.number().int().min(PROBE_SECONDS.min).max(PROBE_SECONDS.max).default(PROBE_SECONDS.default) }).strict();
 
@@ -39,6 +41,12 @@ const runners = new WeakMap<AppContainer, RenderProbeRunner>();
 /** Tests: what a container's probe route runs instead of the probe itself (set before the app is built). */
 export function setRenderProbeRunner(c: AppContainer, runner: RenderProbeRunner): void {
   runners.set(c, runner);
+}
+
+const bootDelays = new WeakMap<AppContainer, number>();
+/** Tests: how long after startup RENDER_PROBE_AT_BOOT_SECONDS starts its probe (set before the app is built). */
+export function setRenderProbeBootDelay(c: AppContainer, ms: number): void {
+  bootDelays.set(c, ms);
 }
 
 interface ProbeRun {
@@ -111,7 +119,22 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
     } catch (err) {
       notes.push(`Whether a render job ran while the probe did could not be checked: ${message(err)}`);
     }
-    c.logger.info({ status: outcome.status, seconds: run.seconds, summary: outcome.result?.extrapolation.summary ?? null, error: outcome.error }, 'render probe finished');
+    const x = outcome.result;
+    c.logger.info(
+      {
+        status: outcome.status,
+        seconds: run.seconds,
+        startedBy: run.startedBy,
+        summary: x?.extrapolation.summary ?? null,
+        lines: x?.extrapolation.lines ?? null,
+        parts: x?.parts.map((p) => ({ name: p.name, wallSeconds: p.wallSeconds, framesPerSecond: p.framesPerSecond, secondsPerVideoMinute: p.secondsPerVideoMinute, peakRssMb: p.peakRssMb, cpuCount: p.cpuCount, concurrency: p.concurrency, concurrencySource: p.concurrencySource })) ?? null,
+        extras: x?.extras.map((e) => ({ name: e.name, secondsPerVideoMinute: e.secondsPerVideoMinute })) ?? null,
+        machine: x?.machine ?? null,
+        error: outcome.error,
+        notes: [...notes, ...(x?.notes ?? [])],
+      },
+      'render probe finished',
+    );
     return { ...outcome, notes };
   };
 
@@ -123,12 +146,11 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
     await Promise.race([r.done, new Promise((res) => setTimeout(res, STOP_WAIT_MS).unref())]);
   });
 
-  /** Start a probe: 202 at once, the probe in the background (409 while one runs, or while a render or assembly job does). */
-  app.post('/api/ops/render-probe', async (req, reply) => {
-    const body = StartBody.parse(req.body ?? {});
+  /** One probe started in the background (a DomainError 409 while one runs, or while a render or assembly job does). */
+  const start = async (seconds: number, actor: string): Promise<ProbeRun> => {
     if (running) throw new DomainError(`A render probe is already running (started ${running.run.startedAt.toISOString()}): one at a time`, 409, 'PROBE_RUNNING');
     const controller = new AbortController();
-    const run: ProbeRun = { status: 'RUNNING', seconds: body.seconds, startedAt: new Date(), startedBy: actorOf(req), finishedAt: null, progress: 'starting', error: null, result: null, notes: [] };
+    const run: ProbeRun = { status: 'RUNNING', seconds, startedAt: new Date(), startedBy: actor, finishedAt: null, progress: 'starting', error: null, result: null, notes: [] };
     // Taken before anything is awaited: a second request at the same moment gets the 409.
     const slot = { run, controller, done: Promise.resolve() };
     running = slot;
@@ -143,7 +165,7 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
       running = null;
       throw new DomainError(`An ${job.type} job is running (job ${job.id}): the probe does not compete with real work; start it again once nothing renders`, 409, 'RENDER_RUNNING');
     }
-    req.log.info({ seconds: run.seconds, actor: run.startedBy }, 'render probe started');
+    c.logger.info({ seconds: run.seconds, actor: run.startedBy }, 'render probe started');
     slot.done = execute(run, controller)
       .catch((err: unknown) => ({ status: 'FAILED' as const, result: null, error: message(err), notes: [] }))
       .then((outcome) => {
@@ -151,8 +173,25 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
         last = run;
         if (running === slot) running = null;
       });
+    return run;
+  };
+
+  /** Start a probe: 202 at once, the probe in the background (409 while one runs, or while a render or assembly job does). */
+  app.post('/api/ops/render-probe', async (req, reply) => {
+    const body = StartBody.parse(req.body ?? {});
+    const run = await start(body.seconds, actorOf(req));
     return reply.code(202).send({ ...view(run), url: '/api/ops/render-probe' });
   });
+
+  // RENDER_PROBE_AT_BOOT_SECONDS: one probe about 90 s after startup, its numbers in the log ("render probe finished").
+  const atBoot = c.env.RENDER_PROBE_AT_BOOT_SECONDS;
+  if (atBoot) {
+    const timer = setTimeout(() => {
+      start(atBoot, 'startup').catch((err: unknown) => c.logger.warn({ err: message(err) }, 'render probe at startup not started'));
+    }, bootDelays.get(c) ?? BOOT_DELAY_MS);
+    timer.unref();
+    app.addHook('onClose', async () => clearTimeout(timer));
+  }
 
   /** The probe running now, with the last result; or the last result; or NONE. */
   app.get('/api/ops/render-probe', async () => {
