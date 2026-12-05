@@ -46,6 +46,14 @@ describe('the sound paragraph', () => {
     expect(choreographySystemPrompt(history)).not.toContain('THE SOUND');
   });
 
+  it('modern only: modern examples; history only: the paragraph as it always was', () => {
+    const withMix = (mix: string) => ChannelStyleGuideContent.parse({ ...sayWhat, profile: { ...sayWhat.profile, editorial: { ...sayWhat.profile.editorial, commissioning: { ...sayWhat.profile.editorial.commissioning, era: { mix, recentYears: 50, maxBandShare: 0.6 } } } } });
+    const modern = soundSection(withMix('modern'));
+    expect(modern).toContain('"an open-plan office in the 2010s, keyboards and a printer", "a modern airport terminal, rolling suitcases and a distant hum", "rain on a window", "a busy city street, traffic and footsteps"');
+    expect(modern).not.toMatch(/1630s|quill|parchment/);
+    expect(soundSection(withMix('historic'))).toBe(soundSection(before));
+  });
+
   it('the render checkpoint gains its own part for a guide with an era policy only', () => {
     expect(ERA_RENDER_PROMPT_SUFFIX).toBe('era-1');
     expect(SFX_PROMPT_VERSION).toBe('sfx-2');

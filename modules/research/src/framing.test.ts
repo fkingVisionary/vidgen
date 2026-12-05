@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_FLOORS, scaleResearchConfig } from './config.ts';
 import { DUTCH_GOLDEN_AGE_DOMAINS, ECONOMICS_DOMAINS, PREFERRED_DOMAINS, RECENT_RECORD_DOMAINS, preferredDomains } from './domains.ts';
-import { eraKeyOf, isDefaultFraming, planSystemPrompt, planUserPrompt, readSystemPrompt, researchFramingOf, synthesisSystemPrompt, triageSystemPrompt } from './prompts.ts';
+import { eraKeyOf, isDefaultFraming, planSystemPrompt, recentEvidenceGuide, planUserPrompt, readSystemPrompt, researchFramingOf, synthesisSystemPrompt, triageSystemPrompt } from './prompts.ts';
 import { GeneralSynthesisOutput, NO_ECONOMICS, SynthesisOutput } from './schemas.ts';
 
 const sayWhat = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
@@ -78,6 +78,27 @@ describe('research for a channel with an era policy (ERA-1, SW-036: Say What? no
     expect(preferredDomains('general', undefined)).toEqual(preferredDomains('general'));
     expect(preferredDomains('economic-history', null)).toBe(PREFERRED_DOMAINS);
     expect(DUTCH_GOLDEN_AGE_DOMAINS.every((d) => PREFERRED_DOMAINS.includes(d))).toBe(true);
+  });
+});
+
+describe('research for each era policy (a general per-channel setting)', () => {
+  const withEra = (era: unknown) => researchFramingOf(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE, editorial: { ...SAY_WHAT_PROFILE.editorial!, commissioning: { ...SAY_WHAT_PROFILE.editorial!.commissioning!, era } } }));
+
+  it("history only: the channel's times and the same evidence, the archives favoured as for a channel without a policy", () => {
+    const f = withEra({ mix: 'historic', years: { from: null, to: 1899 } });
+    expect(recentEvidenceGuide(f.era!, 2026)).toBe(
+      'The channel tells historic stories only, up to 1899. A recent story is held to the same evidence as an old one: named, dated and sourced; never rumour, social media posts or unattributed reports; and never a laugh at a living private person.',
+    );
+    expect(planSystemPrompt(f, 2)).toContain('The channel tells historic stories only, up to 1899.');
+    expect(preferredDomains('general', f.era)).toEqual(preferredDomains('general'));
+    expect(eraKeyOf(f)).toBe('\nera historic 50 ..1899');
+  });
+
+  it('modern only: its times, where a recent story is recorded, the record of recent stories favoured', () => {
+    const f = withEra({ mix: 'modern' });
+    expect(recentEvidenceGuide(f.era!, 2026)).toMatch(/^The channel tells modern stories only, from 1976 to today, very recent ones included\. For a story from the last 50 years the primary record is court filings/);
+    expect(preferredDomains('general', f.era)).toEqual(expect.arrayContaining([...RECENT_RECORD_DOMAINS]));
+    expect(eraKeyOf(f)).toBe('\nera modern 50');
   });
 });
 

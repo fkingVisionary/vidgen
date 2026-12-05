@@ -73,12 +73,13 @@ export const DUTCH_GOLDEN_AGE_DOMAINS: readonly string[] = [
 
 /**
  * The domains search favours for a channel's research lens: every preferred domain for economic history (as always),
- * none of the economics ones otherwise. A channel with an era policy (ERA-1: modern stories as well as historic) favours
- * the record of recent stories too, the financial press a modern business story needs, and not History & Economics'
- * Dutch archives; without one, the list is as it always was.
+ * none of the economics ones otherwise. A channel with a mixed or modern era policy (ERA-1) favours the record of
+ * recent stories too, the financial press a modern business story needs, and not History & Economics' Dutch archives;
+ * a historic policy, and no policy, keep the list as it always was.
  */
 export function preferredDomains(lens: ResearchLens, era?: EraPolicy | null): readonly string[] {
-  if (era) return [...new Set([...PREFERRED_DOMAINS.filter((d) => !DUTCH_GOLDEN_AGE_DOMAINS.includes(d)), ...RECENT_RECORD_DOMAINS])];
+  // History only keeps the list a channel without a policy has (its archives are where a historic story is).
+  if (era && era.mix !== 'historic') return [...new Set([...PREFERRED_DOMAINS.filter((d) => !DUTCH_GOLDEN_AGE_DOMAINS.includes(d)), ...RECENT_RECORD_DOMAINS])];
   return lens === 'economic-history' ? PREFERRED_DOMAINS : PREFERRED_DOMAINS.filter((d) => !ECONOMICS_DOMAINS.includes(d));
 }
 

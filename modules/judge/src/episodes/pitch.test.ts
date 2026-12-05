@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { EpisodePitchInput, HISTORY_ECONOMICS_PROFILE, pitchOutputFor, type ChannelProfile } from '@docengine/core';
+import { EpisodePitchInput, EraPolicy, HISTORY_ECONOMICS_PROFILE, pitchOutputFor, type ChannelProfile } from '@docengine/core';
 import { SAY_WHAT_PROFILE } from '@docengine/channel';
 import { ChannelProfile as ChannelProfileSchema } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
@@ -272,6 +272,24 @@ describe('the prompts', () => {
       // Every other line of the instructions stands as it was.
       expect(system).toContain('A struck story is not pitched again, whatever is new about it: only the owner lifts a strike.');
       expect(system).toContain('1. The central claims cannot be supported');
+    });
+
+    it('history only and modern only: their own times, examples of their own, the same evidence (a general per-channel setting)', () => {
+      const year = new Date().getUTCFullYear();
+      const historic = pitchSystemPrompt(profile, { ...commissioningBefore, era: EraPolicy.parse({ mix: 'historic', years: { from: null, to: 1899 } }) }, format);
+      expect(historic).toContain('- Historic stories only: every story up to 1899. Themes like "Experiments that went horribly wrong" or "Dancing manias and other strange epidemics".');
+      expect(historic).toContain('with its year ("Dyatlov Pass incident, 1959", "Great Molasses Flood, 1919", "Tulip mania, 1637").');
+      expect(historic).toContain('(a decade or a century: "1950s", "17th century", "1840s")');
+      const modern = pitchSystemPrompt(profile, { ...commissioningBefore, era: EraPolicy.parse({ mix: 'modern' }) }, format);
+      expect(modern).toContain(`- Modern stories only: every story from ${year - 50} to today, very recent ones included.`);
+      expect(modern).toContain('with its year ("Mars Climate Orbiter loss, 1999", "Millennium Bridge wobble, 2000", "Knight Capital trading loss, 2012").');
+      expect(modern).toContain('(a decade or a century: "1990s", "2000s", "2010s", "present")');
+      for (const p of [historic, modern]) {
+        expect(p).toContain('- A recent story is held to the same evidence as an old one');
+        expect(p).not.toContain('Modern, historic or both');
+      }
+      const mixedYears = pitchSystemPrompt(profile, { ...commissioningBefore, era: EraPolicy.parse({ mix: 'mixed', years: { from: 1800, to: null } }) }, format);
+      expect(mixedYears).toContain('"Dancing manias and other strange epidemics" (historic). Every story from 1800 to today.');
     });
 
     it('runs under its own prompt version, so an episode snapshotted before keeps its saved pitch progress', () => {

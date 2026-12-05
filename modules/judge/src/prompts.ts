@@ -1,4 +1,4 @@
-import { JUDGE_GATE_LABELS, type EraPolicy, type JudgeGate, type Rubric } from '@docengine/core';
+import { JUDGE_GATE_LABELS, eraRange, eraScopeWords, type EraPolicy, type JudgeGate, type Rubric } from '@docengine/core';
 
 /** Bumped whenever the Judge's prompts change (recorded with each call). */
 export const JUDGE_PROMPT_VERSION = 'judge.1';
@@ -49,6 +49,14 @@ export const COMMISSION_ERA_PROMPT_VERSION = 'commission.1-era';
 /** The commission prompt's version for a commissioning profile: with an era policy, its own; without, as always. */
 export const commissionPromptVersion = (era: EraPolicy | null | undefined): string => (era ? COMMISSION_ERA_PROMPT_VERSION : COMMISSION_PROMPT_VERSION);
 
+/** The commission's era line (ERA-1): which times the channel tells, and the same evidence for a recent story. */
+export function commissionEraLine(era: EraPolicy, year: number): string {
+  const evidence = `Judge a recent story (from the last ${era.recentYears} years) by the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by a named outlet on a stated date). Rumour, social media posts and unattributed reports are not evidence. A story told at the expense of a living private person is not the channel's: name them in the rights screen.`;
+  const range = eraRange(era, year);
+  if (era.mix === 'mixed' && !range) return `The channel tells modern and historic stories alike. ${evidence}`;
+  return `The channel tells ${eraScopeWords(era, year)}: a story from outside those years is not the channel's, so say so in the summary. ${evidence}`;
+}
+
 /**
  * The Judge's instructions for a commission. A channel with an era policy (ERA-1) tells modern stories as well as
  * historic ones: one line more says a recent story is judged by the same evidence; without one, as always.
@@ -61,11 +69,7 @@ export function commissionSystemPrompt(era?: EraPolicy | null): string {
     'Fill the rights and legal screen from the dossier: named private (not public) living persons central to the story; an identified minor; active litigation with named living parties; the defamation risk (NONE, LOW or HIGH); deaths less than 10 years ago; whether the story cannot be told without footage or photos the channel cannot license (the channel is fully illustrated); whether real people are central to it; platform-policy concerns (graphic violence, self-harm, …), each marked unresolvable when no telling could resolve it; and needsCounsel when you cannot decide a rights or legal question yourself.',
     'resolvable: could one further round of research resolve what holds the story back (thin or disputed evidence, a missing primary source)? If so, write that round\'s brief in moreResearch (what to find, and where to look); otherwise leave moreResearch empty.',
     'Never invent facts: judge the story on the dossier shown.',
-    ...(era
-      ? [
-          `The channel tells modern and historic stories alike. Judge a recent story (from the last ${era.recentYears} years) by the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by a named outlet on a stated date). Rumour, social media posts and unattributed reports are not evidence. A story told at the expense of a living private person is not the channel's: name them in the rights screen.`,
-        ]
-      : []),
+    ...(era ? [commissionEraLine(era, new Date().getUTCFullYear())] : []),
   ].join('\n');
 }
 

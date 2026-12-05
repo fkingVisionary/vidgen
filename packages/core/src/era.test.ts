@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EraPolicy } from './contracts/channel-profile.ts';
-import { balancedByEra, bandLimit, eraPoints, eraSpread, ideaEra, pointBand, recentFrom } from './era.ts';
+import { balancedByEra, bandLimit, bandLimits, eraPoints, eraRange, eraScopeWords, eraSpread, ideaEra, inEraScope, pointBand, rangeWords, recentFrom, yearWords } from './era.ts';
 
 /** The era mix (ERA-1, SW-036): an idea's era label, its band, and the spread of the ideas offered at once. */
 
@@ -66,7 +66,7 @@ describe('the spread of the ideas offered at once', () => {
   it('accepts a real spread; an idea of both bands counts half in each', () => {
     const labels = ['1902', '2010s', '301 AD and 2008', '1620s', '2019', '17th century', '2008', 'present', '1990s', '1518', '2021', '1850s', '1990s and 2020s', '1959', '2015'];
     const s = eraSpread(labels, POLICY, YEAR);
-    expect(s).toEqual({ total: 15, recent: 8, earlier: 6, mixed: 1, unknown: 0, limit: 9, ok: true, problem: null });
+    expect(s).toEqual({ total: 15, recent: 8, earlier: 6, mixed: 1, unknown: 0, limits: { recent: 9, earlier: 9 }, ok: true, problem: null });
   });
 
   it('refuses a set that leans old, saying what to give more of', () => {
@@ -74,7 +74,7 @@ describe('the spread of the ideas offered at once', () => {
     const s = eraSpread(labels, POLICY, YEAR);
     expect(s.ok).toBe(false);
     expect(s.earlier).toBe(10);
-    expect(s.limit).toBe(7);
+    expect(s.limits).toEqual({ recent: 7, earlier: 7 });
     expect(s.problem).toBe('10 of the 12 (83%) sit before 1976: at most 7 may; give more from the last 50 years, very recent, well-documented stories included');
   });
 
@@ -117,11 +117,80 @@ describe('a lopsided set cut to the spread', () => {
 });
 
 describe('the policy', () => {
-  it('is mixed, with a recent band of 10 to 200 years and a band share of 0.5 to 0.95; nothing else', () => {
+  it('is mixed, historic or modern; the modern band 10 to 200 years (default 50), the band share 0.5 to 0.95 (default 0.6)', () => {
     expect(EraPolicy.parse({ mix: 'mixed', recentYears: 50, maxBandShare: 0.6 })).toEqual({ mix: 'mixed', recentYears: 50, maxBandShare: 0.6 });
-    expect(EraPolicy.safeParse({ mix: 'historic', recentYears: 50, maxBandShare: 0.6 }).success).toBe(false);
-    expect(EraPolicy.safeParse({ mix: 'mixed', recentYears: 5, maxBandShare: 0.6 }).success).toBe(false);
-    expect(EraPolicy.safeParse({ mix: 'mixed', recentYears: 50, maxBandShare: 0.4 }).success).toBe(false);
-    expect(EraPolicy.safeParse({ mix: 'mixed', recentYears: 50, maxBandShare: 0.6, extra: 1 }).success).toBe(false);
+    expect(EraPolicy.parse({ mix: 'historic' })).toEqual({ mix: 'historic', recentYears: 50, maxBandShare: 0.6 });
+    expect(EraPolicy.parse({ mix: 'modern', years: { from: 1990, to: null } })).toEqual({ mix: 'modern', recentYears: 50, maxBandShare: 0.6, years: { from: 1990, to: null } });
+    expect(EraPolicy.safeParse({ mix: 'ancient' }).success).toBe(false);
+    expect(EraPolicy.safeParse({ mix: 'mixed', recentYears: 5 }).success).toBe(false);
+    expect(EraPolicy.safeParse({ mix: 'mixed', maxBandShare: 0.4 }).success).toBe(false);
+    expect(EraPolicy.safeParse({ mix: 'mixed', modernShare: 0.95 }).success).toBe(false);
+    expect(EraPolicy.safeParse({ mix: 'mixed', extra: 1 }).success).toBe(false);
+  });
+
+  it('its years: a first year, a last year or both, in order, BC as negative, never year 0', () => {
+    const years = (y: unknown) => EraPolicy.safeParse({ mix: 'historic', years: y }).success;
+    expect(years({ from: null, to: 1899 })).toBe(true);
+    expect(years({ from: -500, to: 300 })).toBe(true);
+    expect(years({ from: null, to: null })).toBe(false);
+    expect(years({ from: 1900, to: 1800 })).toBe(false);
+    expect(years({ from: 0, to: 100 })).toBe(false);
+  });
+});
+
+describe("the channel's years (the range filter)", () => {
+  const historic = EraPolicy.parse({ mix: 'historic' });
+  const modern = EraPolicy.parse({ mix: 'modern' });
+  const before1900 = EraPolicy.parse({ mix: 'historic', years: { from: null, to: 1899 } });
+  const mixed = EraPolicy.parse({ mix: 'mixed' });
+
+  it('historic: before the modern band; modern: within it; any years given replace them; mixed: any time unless given', () => {
+    expect(eraRange(historic, YEAR)).toEqual({ from: null, to: 1975 });
+    expect(eraRange(modern, YEAR)).toEqual({ from: 1976, to: null });
+    expect(eraRange(before1900, YEAR)).toEqual({ from: null, to: 1899 });
+    expect(eraRange(mixed, YEAR)).toBeNull();
+    expect(eraRange({ ...mixed, years: { from: 1800, to: null } }, YEAR)).toEqual({ from: 1800, to: null });
+  });
+
+  it('keeps an idea only when every time its era names sits in the years (by its middle)', () => {
+    expect(inEraScope('1902', historic, YEAR)).toBe(true);
+    expect(inEraScope('2010s', historic, YEAR)).toBe(false);
+    expect(inEraScope('301 AD and 2008', historic, YEAR)).toBe(false);
+    expect(inEraScope('2010s', modern, YEAR)).toBe(true);
+    expect(inEraScope('present', modern, YEAR)).toBe(true);
+    expect(inEraScope('1959', modern, YEAR)).toBe(false);
+    expect(inEraScope('1890s', before1900, YEAR)).toBe(true);
+    expect(inEraScope('1902', before1900, YEAR)).toBe(false);
+    expect(inEraScope('1900s', before1900, YEAR)).toBe(false); // the century 1900-1999, its middle 1949.5
+    expect(inEraScope('500 BC', before1900, YEAR)).toBe(true);
+    expect(inEraScope('301 AD and 2008', mixed, YEAR)).toBe(true);
+    expect(inEraScope('ancient', mixed, YEAR)).toBe(false);
+  });
+
+  it('says the years in words', () => {
+    expect(yearWords(1902)).toBe('1902');
+    expect(yearWords(301)).toBe('301 AD');
+    expect(yearWords(-500)).toBe('500 BC');
+    expect(rangeWords({ from: null, to: 1899 })).toBe('up to 1899');
+    expect(rangeWords({ from: 1976, to: null })).toBe('from 1976 to today');
+    expect(rangeWords({ from: -500, to: 300 })).toBe('from 500 BC to 300 AD');
+    expect(eraScopeWords(mixed, YEAR)).toBe('modern and historic stories alike');
+    expect(eraScopeWords(historic, YEAR)).toBe('historic stories only, up to 1975');
+    expect(eraScopeWords(before1900, YEAR)).toBe('historic stories only, up to 1899');
+    expect(eraScopeWords(modern, YEAR)).toBe('modern stories only, from 1976 to today, very recent ones included');
+  });
+});
+
+describe('a mixed policy with its own share of modern ideas', () => {
+  it('limits each band by its share plus the slack: at an even mix both are about 60%', () => {
+    expect(bandLimits(15, { maxBandShare: 0.6 })).toEqual({ recent: 9, earlier: 9 });
+    expect(bandLimits(15, { maxBandShare: 0.6, modernShare: 0.3 })).toEqual({ recent: 6, earlier: 12 });
+    expect(bandLimits(10, { maxBandShare: 0.6, modernShare: 0.9 })).toEqual({ recent: 10, earlier: 2 });
+  });
+
+  it('a set mostly historic passes at a share of 0.3 modern and fails at an even mix', () => {
+    const labels = ['1902', '1620s', '17th century', '1518', '1850s', '1959', '1720s', '2019', '2008', '2015'];
+    expect(eraSpread(labels, { recentYears: 50, maxBandShare: 0.6, modernShare: 0.3 }, YEAR).ok).toBe(true);
+    expect(eraSpread(labels, { recentYears: 50, maxBandShare: 0.6 }, YEAR).problem).toBe('7 of the 10 (70%) sit before 1976: at most 6 may; give more from the last 50 years, very recent, well-documented stories included');
   });
 });

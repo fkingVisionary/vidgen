@@ -79,6 +79,57 @@ export function ideaEra(label: string | null | undefined, year: number, recentYe
   return bands.size > 1 ? 'mixed' : [...bands][0]!;
 }
 
+/** The years an era policy keeps its stories to: its own `years`, else 'historic' before the modern band and 'modern' within it; null: any. */
+export interface EraRange {
+  from: number | null;
+  to: number | null;
+}
+
+export function eraRange(policy: Pick<EraPolicy, 'mix' | 'recentYears' | 'years'>, year: number): EraRange | null {
+  if (policy.years) return { from: policy.years.from, to: policy.years.to };
+  if (policy.mix === 'historic') return { from: null, to: recentFrom(year, policy.recentYears) - 1 };
+  if (policy.mix === 'modern') return { from: recentFrom(year, policy.recentYears), to: null };
+  return null;
+}
+
+/** A year in words: "1902", "301 AD", "500 BC". */
+export const yearWords = (y: number): string => (y < 0 ? `${-y} BC` : y < 1000 ? `${y} AD` : `${y}`);
+
+/** A range in words: "from 1976 to today", "up to 1899", "from 1800 to 1899". */
+export function rangeWords(r: EraRange): string {
+  if (r.from !== null && r.to !== null) return r.from === r.to ? `from ${yearWords(r.from)}` : `from ${yearWords(r.from)} to ${yearWords(r.to)}`;
+  if (r.from !== null) return `from ${yearWords(r.from)} to today`;
+  return `up to ${yearWords(r.to!)}`;
+}
+
+/** Whether a time sits in the range, by its middle (a decade or a century that straddles an end sits where most of it is). */
+export const inRange = (p: EraPoint, r: EraRange | null): boolean => {
+  if (!r) return true;
+  const mid = (p.from + p.to) / 2;
+  return (r.from === null || mid >= r.from) && (r.to === null || mid <= r.to);
+};
+
+/** Whether an idea's era sits in the channel's years: every time its label names is in eraRange (a label with no time is not). */
+export function inEraScope(label: string | null | undefined, policy: Pick<EraPolicy, 'mix' | 'recentYears' | 'years'>, year: number): boolean {
+  const points = label ? eraPoints(label, year) : [];
+  if (!points.length) return false;
+  const r = eraRange(policy, year);
+  return points.every((p) => inRange(p, r));
+}
+
+/** The most of `total` ideas one band may hold: a share, rounded to whole ideas ("about 60%"), never under one. */
+export const bandLimit = (total: number, share: number): number => Math.max(1, Math.round(Math.min(1, share) * total));
+
+/**
+ * The most of `total` ideas each band may hold under a mixed policy: its share (`modernShare`, default half; the
+ * earlier band the rest) plus the slack `maxBandShare - 0.5`. At an even mix both are bandLimit(total, maxBandShare).
+ */
+export function bandLimits(total: number, policy: Pick<EraPolicy, 'maxBandShare' | 'modernShare'>): { recent: number; earlier: number } {
+  const modern = policy.modernShare ?? 0.5;
+  const slack = policy.maxBandShare - 0.5;
+  return { recent: bandLimit(total, modern + slack), earlier: bandLimit(total, 1 - modern + slack) };
+}
+
 /** The spread of the ideas offered at once, and whether it is what the policy asks. */
 export interface EraSpread {
   /** The ideas counted. */
@@ -88,39 +139,36 @@ export interface EraSpread {
   mixed: number;
   /** Ideas whose label names no time. */
   unknown: number;
-  /** The most one band may hold (an idea of both counts half in each). */
-  limit: number;
+  /** The most each band may hold (an idea of both counts half in each). */
+  limits: { recent: number; earlier: number };
   ok: boolean;
   /** What is wrong, in a sentence a writer can act on (null: nothing). */
   problem: string | null;
 }
 
-/** The most of `total` ideas one band may hold: the policy's share, rounded to whole ideas ("about 60%"), never under one. */
-export const bandLimit = (total: number, share: number): number => Math.max(1, Math.round(share * total));
-
 const pct = (n: number, total: number) => `${Math.round((n / Math.max(1, total)) * 100)}%`;
 
 /**
- * Whether the ideas offered at once spread across the bands: no band holds more than bandLimit of them (an idea
- * whose stories sit in both counts half in each), and every idea names its time. `year`: this year (the recent band
- * is counted back from it).
+ * Whether the ideas offered at once spread across the bands as a mixed policy asks: no band holds more than its limit
+ * (bandLimits; an idea whose stories sit in both counts half in each), and every idea names its time. `year`: this
+ * year (the modern band is counted back from it).
  */
-export function eraSpread(labels: readonly (string | null | undefined)[], policy: Pick<EraPolicy, 'recentYears' | 'maxBandShare'>, year: number): EraSpread {
+export function eraSpread(labels: readonly (string | null | undefined)[], policy: Pick<EraPolicy, 'recentYears' | 'maxBandShare' | 'modernShare'>, year: number): EraSpread {
   const eras = labels.map((l) => ideaEra(l, year, policy.recentYears));
   const recent = eras.filter((e) => e === 'recent').length;
   const earlier = eras.filter((e) => e === 'earlier').length;
   const mixed = eras.filter((e) => e === 'mixed').length;
   const unknown = eras.filter((e) => e === null).length;
   const total = labels.length;
-  const limit = bandLimit(total, policy.maxBandShare);
+  const limits = bandLimits(total, policy);
   const since = recentFrom(year, policy.recentYears);
   const problems: string[] = [];
   const recentWeight = recent + mixed / 2;
   const earlierWeight = earlier + mixed / 2;
   if (unknown) problems.push(`${unknown} of the ${total} give no year, decade or century in their era`);
-  if (recentWeight > limit) problems.push(`${recentWeight} of the ${total} (${pct(recentWeight, total)}) sit in the last ${policy.recentYears} years (since ${since}): at most ${limit} may; give more from before ${since}`);
-  if (earlierWeight > limit) problems.push(`${earlierWeight} of the ${total} (${pct(earlierWeight, total)}) sit before ${since}: at most ${limit} may; give more from the last ${policy.recentYears} years, very recent, well-documented stories included`);
-  return { total, recent, earlier, mixed, unknown, limit, ok: problems.length === 0, problem: problems.length ? problems.join('; ') : null };
+  if (recentWeight > limits.recent) problems.push(`${recentWeight} of the ${total} (${pct(recentWeight, total)}) sit in the last ${policy.recentYears} years (since ${since}): at most ${limits.recent} may; give more from before ${since}`);
+  if (earlierWeight > limits.earlier) problems.push(`${earlierWeight} of the ${total} (${pct(earlierWeight, total)}) sit before ${since}: at most ${limits.earlier} may; give more from the last ${policy.recentYears} years, very recent, well-documented stories included`);
+  return { total, recent, earlier, mixed, unknown, limits, ok: problems.length === 0, problem: problems.length ? problems.join('; ') : null };
 }
 
 /**
@@ -128,11 +176,11 @@ export function eraSpread(labels: readonly (string | null | undefined)[], policy
  * sits only in it is left out (an idea of both bands and one with no time are never cut for the spread). What is
  * returned may still fail eraSpread (an idea with no time; a band with nothing left to cut): the caller checks it.
  */
-export function balancedByEra<T>(ideas: readonly T[], labelOf: (idea: T) => string | null | undefined, policy: Pick<EraPolicy, 'recentYears' | 'maxBandShare'>, year: number): T[] {
+export function balancedByEra<T>(ideas: readonly T[], labelOf: (idea: T) => string | null | undefined, policy: Pick<EraPolicy, 'recentYears' | 'maxBandShare' | 'modernShare'>, year: number): T[] {
   const kept = [...ideas];
   for (;;) {
     const spread = eraSpread(kept.map(labelOf), policy, year);
-    const over: EraBand | null = spread.recent + spread.mixed / 2 > spread.limit ? 'recent' : spread.earlier + spread.mixed / 2 > spread.limit ? 'earlier' : null;
+    const over: EraBand | null = spread.recent + spread.mixed / 2 > spread.limits.recent ? 'recent' : spread.earlier + spread.mixed / 2 > spread.limits.earlier ? 'earlier' : null;
     if (!over) return kept;
     let cut = -1;
     for (let i = kept.length - 1; i >= 0; i--) {
@@ -144,4 +192,15 @@ export function balancedByEra<T>(ideas: readonly T[], labelOf: (idea: T) => stri
     if (cut < 0) return kept;
     kept.splice(cut, 1);
   }
+}
+
+/**
+ * The era policy in words, for every prompt that reads it: what the channel tells ("modern and historic stories
+ * alike", "historic stories only, from up to 1899", "modern stories only, from 1976 to today").
+ */
+export function eraScopeWords(policy: Pick<EraPolicy, 'mix' | 'recentYears' | 'years'>, year: number): string {
+  const r = eraRange(policy, year);
+  if (policy.mix === 'historic') return `historic stories only, ${rangeWords(r!)}`;
+  if (policy.mix === 'modern') return `modern stories only, ${rangeWords(r!)}, very recent ones included`;
+  return r ? `modern and historic stories alike, ${rangeWords(r)}` : 'modern and historic stories alike';
 }

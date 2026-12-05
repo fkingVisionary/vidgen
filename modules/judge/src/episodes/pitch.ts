@@ -6,7 +6,9 @@ import {
   PitchProbe,
   STORY_TONES,
   criterionLine,
+  eraRange,
   pitchOutputFor,
+  rangeWords,
   type ChannelFormat,
   type ChannelProfile,
   type CommissioningProfile,
@@ -240,16 +242,35 @@ export function pitchSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'ed
   const each = format.stories?.minutesEach;
   const length = each ? `${each.min}–${each.max} minutes` : 'a few minutes';
   const hard = commissioning.hardFailures;
-  // A channel with an era policy (ERA-1): modern and historic side by side, the theme deciding; without one, word for word as before.
+  // A channel with an era policy (ERA-1): its times (mixed: modern and historic side by side, the theme deciding;
+  // historic or modern only: those years); the evidence as strict for a recent story. Without one, word for word as before.
   const era = commissioning.era;
-  const themeEra = era
-    ? `\n- Modern, historic or both, as the theme decides: an episode may be all modern (stories from the last ${era.recentYears} years, very recent ones included), all historic, or a mix. The channel is not a history channel: never reach for the past by habit. Themes of each kind, side by side: "Software updates that broke everything" (modern), "Experiments that went horribly wrong" (any time), "Dancing manias and other strange epidemics" (historic).`
-    : '';
-  const keyExamples = era ? '("Dyatlov Pass incident, 1959", "Mars Climate Orbiter loss, 1999", "Knight Capital trading loss, 2012")' : '("Dyatlov Pass incident, 1959")';
+  const year = new Date().getUTCFullYear();
+  const range = era ? eraRange(era, year) : null;
+  const themeEra = !era
+    ? ''
+    : era.mix === 'historic'
+      ? `\n- Historic stories only: every story ${rangeWords(range!)}. Themes like "Experiments that went horribly wrong" or "Dancing manias and other strange epidemics".`
+      : era.mix === 'modern'
+        ? `\n- Modern stories only: every story ${rangeWords(range!)}, very recent ones included. Themes like "Software updates that broke everything" or "Experiments that went horribly wrong".`
+        : `\n- Modern, historic or both, as the theme decides: an episode may be all modern (stories from the last ${era.recentYears} years, very recent ones included), all historic, or a mix. The channel is not a history channel: never reach for the past by habit. Themes of each kind, side by side: "Software updates that broke everything" (modern), "Experiments that went horribly wrong" (any time), "Dancing manias and other strange epidemics" (historic).${range ? ` Every story ${rangeWords(range)}.` : ''}`;
+  const keyExamples = !era
+    ? '("Dyatlov Pass incident, 1959")'
+    : era.mix === 'historic'
+      ? '("Dyatlov Pass incident, 1959", "Great Molasses Flood, 1919", "Tulip mania, 1637")'
+      : era.mix === 'modern'
+        ? '("Mars Climate Orbiter loss, 1999", "Millennium Bridge wobble, 2000", "Knight Capital trading loss, 2012")'
+        : '("Dyatlov Pass incident, 1959", "Mars Climate Orbiter loss, 1999", "Knight Capital trading loss, 2012")';
   const recentEvidence = era
     ? '\n- A recent story is held to the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by a named outlet on a stated date); never rumour, social media posts or unattributed reports; never a laugh at a living private person.'
     : '';
-  const eraExamples = era ? `"2010s", "17th century", "1990s", "present"; for a modern theme, three decades of the last ${era.recentYears} years count` : '"1950s", "17th century", "present"';
+  const eraExamples = !era
+    ? '"1950s", "17th century", "present"'
+    : era.mix === 'historic'
+      ? '"1950s", "17th century", "1840s"'
+      : era.mix === 'modern'
+        ? '"1990s", "2000s", "2010s", "present"'
+        : `"2010s", "17th century", "1990s", "present"; for a modern theme, three decades of the last ${era.recentYears} years count`;
   return `You are the pitch writer of one YouTube channel that makes anthology episodes: each episode tells several true stories under one theme. You pitch the channel's next episode to its owner, who approves or denies the theme. You propose; you never decide: your scores are an estimate, used only to choose which story is researched first, and an independent reviewer scores every story again once it is researched.
 ${framing ? `\n${framing}\n` : ''}
 WHAT MAKES A GOOD THEME

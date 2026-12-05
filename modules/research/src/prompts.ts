@@ -1,4 +1,4 @@
-import { HIGH_TIER_SOURCE_TYPES, HISTORY_ECONOMICS_PROFILE, type ChannelProfile, type EraPolicy, type ResearchLens } from '@docengine/core';
+import { HIGH_TIER_SOURCE_TYPES, HISTORY_ECONOMICS_PROFILE, eraScopeWords, type ChannelProfile, type EraPolicy, type ResearchLens } from '@docengine/core';
 
 /** Bump when prompts or output schemas change: cached per-source analyses from older versions are re-read. */
 export const PROMPT_VERSION = 'research-v1';
@@ -29,11 +29,20 @@ export const DEFAULT_RESEARCH_FRAMING: ResearchFraming = researchFramingOf(HISTO
 export const isDefaultFraming = (f: ResearchFraming): boolean => f.framing === DEFAULT_RESEARCH_FRAMING.framing && f.lens === DEFAULT_RESEARCH_FRAMING.lens && !f.era;
 
 /** What a framing with an era policy adds to its keys (checkpoint, cached reads): '' without one, so theirs stay as they were. */
-export const eraKeyOf = (f: ResearchFraming): string => (f.era ? `\nera ${f.era.mix} ${f.era.recentYears}` : '');
+export const eraKeyOf = (f: ResearchFraming): string =>
+  f.era ? `\nera ${f.era.mix} ${f.era.recentYears}${f.era.years ? ` ${f.era.years.from ?? ''}..${f.era.years.to ?? ''}` : ''}` : '';
 
-/** For a channel with an era policy: stories modern and historic, where a recent story's record is kept, and the same evidence for it. */
-export const recentEvidenceGuide = (era: EraPolicy): string =>
-  `Stories may be modern or historic: the channel tells both. For a story from the last ${era.recentYears} years the primary record is court filings and judgments, official inquiry and accident reports, regulators' and agencies' releases, company filings, published data, peer-reviewed papers, and the first reporting by a named outlet on a stated date. A recent story is held to the same evidence as an old one: named, dated and sourced; never rumour, social media posts or unattributed reports; and never a laugh at a living private person.`;
+/**
+ * For a channel with an era policy: which times it tells, where a recent story's record is kept (mixed and modern),
+ * and the same evidence for a recent story. `year`: this year (a historic or modern policy's years are counted from it).
+ */
+export function recentEvidenceGuide(era: EraPolicy, year: number = new Date().getUTCFullYear()): string {
+  const record = `For a story from the last ${era.recentYears} years the primary record is court filings and judgments, official inquiry and accident reports, regulators' and agencies' releases, company filings, published data, peer-reviewed papers, and the first reporting by a named outlet on a stated date.`;
+  const evidence = 'A recent story is held to the same evidence as an old one: named, dated and sourced; never rumour, social media posts or unattributed reports; and never a laugh at a living private person.';
+  if (era.mix === 'mixed' && !era.years) return `Stories may be modern or historic: the channel tells both. ${record} ${evidence}`;
+  const scope = `The channel tells ${eraScopeWords(era, year)}.`;
+  return era.mix === 'historic' ? `${scope} ${evidence}` : `${scope} ${record} ${evidence}`;
+}
 
 const ECONOMIC_HISTORY_SOURCE_TYPES = `Source types (strongest first):
 - PRIMARY: documents from the period itself or eyewitnesses — contemporary pamphlets, notarial/archival records, price lists, letters, laws, period prints — including faithful digitised editions and translations of them.

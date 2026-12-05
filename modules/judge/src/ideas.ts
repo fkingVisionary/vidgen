@@ -6,6 +6,7 @@ import {
   IdeaRisk,
   IdeaScores,
   criterionLine,
+  eraScopeWords,
   type ChannelProfile,
   type CommissioningCriterion,
   type CommissioningProfile,
@@ -55,6 +56,8 @@ export const IDEAS_TASK = 'studio.ideas';
 /** Who decided an idea the channel's commissioning rejected. */
 export const COMMISSIONING_ACTOR = 'commissioning';
 export const IDEAS_PROMPT_VERSION = 'studio-ideas-1.0-2026-12-07';
+/** The Ideas agent's prompt version for a channel with an era policy (ERA-1): its times and the evidence for a recent story. */
+export const IDEAS_ERA_PROMPT_VERSION = 'studio-ideas-1.0-era-2026-12-06';
 const IDEAS_MAX_TOKENS = 16_000;
 /** A batch still RUNNING after this long is taken as failed (the process stopped under it). Exported for the parity test with the channel lifecycle's copy. */
 export const STALE_BATCH_MS = 15 * 60_000;
@@ -175,15 +178,25 @@ export function ideasSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'ed
   const c = profile.editorial.commissioning;
   const framing = channelFramingBlock(profile);
   const hard = c.hardFailures;
+  // A channel with an era policy (ERA-1): its times, a record that is not only a historian's, and the same evidence
+  // for a recent story. Without one, word for word as before.
+  const era = c.era;
+  const record =
+    era && era.mix !== 'historic'
+      ? "Enough documented record to tell it honestly at the channel's length: primary records, solid scholarship, reporting by a named outlet on a stated date. Say what the record is likely to support and where it is thin; never invent sources."
+      : "Enough documented history to tell it honestly at the channel's length: primary records, solid historians. Say what the record is likely to support and where it is thin; never invent sources.";
+  const eraLine = era
+    ? `\n- The channel tells ${eraScopeWords(era, new Date().getUTCFullYear())}: every idea from those times. A recent story needs the same evidence as an old one: named, dated and sourced, never rumour, and never a laugh at a living private person.`
+    : '';
   return `You are the Ideas agent of one YouTube channel: you pitch the channel's next long videos to its owner, who approves or denies each one.
 ${framing ? `\n${framing}\n` : ''}
 WHAT MAKES A GOOD IDEA FOR THIS CHANNEL
 - A real story with people who want something, a decision, a turn and a consequence: not a topic ("the history of X") but a story ("how one bad bet on X ruined a city").
 - A hook a viewer feels in the first fifteen seconds: an absurd price, a paradox, a disaster, a question nobody asks.
-- Enough documented history to tell it honestly at the channel's length: primary records, solid historians. Say what the record is likely to support and where it is thin; never invent sources.
+- ${record}
 - Fits the channel's niche, its script style and its rules; feels like this channel, not any channel.
 - Fresh: not a repeat of the channel's own videos or ideas (listed below), and not just the most obvious take on a famous subject; if the subject is famous, the angle must be new.
-- Varied across the batch: different eras, places and kinds of story.
+- Varied across the batch: different eras, places and kinds of story.${eraLine}
 
 LEARN FROM THE OWNER
 - Every idea the owner denied, with the reason, is listed: never pitch that again, and take the reason as a rule (if they said "too dark", pitch fewer dark stories).
@@ -424,7 +437,7 @@ export class IdeasService {
             maxTokens: IDEAS_MAX_TOKENS,
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),
-        { request: { task: IDEAS_TASK, channel: channel.slug, count, promptVersion: IDEAS_PROMPT_VERSION }, summarize: (x) => ({ ideas: x.object.ideas.length }), onRecorded: (id) => (callId = id) },
+        { request: { task: IDEAS_TASK, channel: channel.slug, count, promptVersion: config.profile.editorial.commissioning.era ? IDEAS_ERA_PROMPT_VERSION : IDEAS_PROMPT_VERSION }, summarize: (x) => ({ ideas: x.object.ideas.length }), onRecorded: (id) => (callId = id) },
       );
       const known = [...made, ...history.map((h) => h.title)];
       let duplicates = 0;

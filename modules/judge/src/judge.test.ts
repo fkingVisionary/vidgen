@@ -5,7 +5,7 @@ import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopi
 import { RESEARCH_ESTIMATE_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, recordedCeilingUsd, researchEstimateFrom, sendBackAllowed } from './budget.ts';
 import { excerpt, renderFactsOf } from './artifacts.ts';
 import { commissionRubric, commissionRuntime, type CommissionFacts } from './commissioning.ts';
-import { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
+import { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, commissionEraLine, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
 import { narratorDigest } from './judge.ts';
 import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor } from './rubrics.ts';
 import { CLEAR_RIGHTS, FakeStudioAI, commissionAnswer, criteriaIn, judgeAnswer, type ScriptedCommission } from './testing.ts';
@@ -378,6 +378,14 @@ describe('the COMMISSION prompt', () => {
     expect(commissionPromptVersion(era)).toBe(COMMISSION_ERA_PROMPT_VERSION);
     expect(commissionPromptVersion(undefined)).toBe(COMMISSION_PROMPT_VERSION);
     expect(COMMISSION_ERA_PROMPT_VERSION).toBe('commission.1-era');
+  });
+
+  it('history only and modern only: the channel\'s times, a story outside them said in the summary, the same evidence', () => {
+    expect(commissionEraLine({ mix: 'historic', recentYears: 50, maxBandShare: 0.6, years: { from: null, to: 1899 } }, 2026)).toMatch(
+      /^The channel tells historic stories only, up to 1899: a story from outside those years is not the channel's, so say so in the summary\. Judge a recent story \(from the last 50 years\) by the same evidence as an old one/,
+    );
+    expect(commissionEraLine({ mix: 'modern', recentYears: 30, maxBandShare: 0.6 }, 2026)).toMatch(/^The channel tells modern stories only, from 1996 to today, very recent ones included: a story from outside those years/);
+    expect(commissionEraLine({ mix: 'mixed', recentYears: 50, maxBandShare: 0.6 }, 2026)).toMatch(/^The channel tells modern and historic stories alike\. Judge a recent story/);
   });
 
   it('says so when the channel lists no hard failures', () => {

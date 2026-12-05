@@ -58,7 +58,7 @@ export {
   type ProjectCaps,
 } from './budget.ts';
 export { DIGEST_MAX_CHARS, commissioningSource, excerpt, frameFindings, loadCommission, loadGateArtifact, renderArtifact, type ArtifactDeps, type CommissionLoad, type GateArtifact } from './artifacts.ts';
-export { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+export { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionEraLine, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 export { Judge, JudgeUnavailableError, commissionRecordFor, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
 export {
   AUTOPILOT_ACTOR,
@@ -232,7 +232,7 @@ export {
 } from './attention.ts';
 export { BoardFilmsCache, boardFilms, type BoardFilms } from './progress/loader.ts';
 export { ACTIVITY_PAGE, ACTIVITY_PAGE_MAX, activityFeed, activityWhat, activityWho, cursorOf, parseCursor, parseKinds, unknownKinds, type ActivityQuery, type ActivityRow } from './activity.ts';
-export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
+export { IDEAS_ERA_PROMPT_VERSION, IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {
   LAYOUT_WORDS,
@@ -389,6 +389,7 @@ export {
   ERA_TOPIC_FORMATS,
   EraTopicIdeasOutput,
   MAKING_STALE_MS,
+  MODERN_TOPIC_FORMATS,
   MOCK_ERA_TOPIC_IDEAS,
   MOCK_TOPIC_IDEAS,
   REFILL_BELOW,
@@ -396,7 +397,6 @@ export {
   TOPIC_IDEAS_ASKED,
   TOPIC_IDEAS_BUSY,
   TOPIC_IDEAS_ERA_PROMPT_VERSION,
-  TOPIC_IDEAS_ERA_SYSTEM,
   TOPIC_IDEAS_ERA_TASK,
   TOPIC_IDEAS_FAILED,
   TOPIC_IDEAS_MOCK_FIXTURES,
@@ -412,6 +412,8 @@ export {
   isUsedTopic,
   lastFailed,
   eraSection,
+  eraTopicFormats,
+  topicIdeasEraSystem,
   makeTopicIdeas,
   refillDue,
   topicIdeasPrompt,

@@ -1,8 +1,9 @@
 import { SAY_WHAT_ERA, SAY_WHAT_PROFILE } from '@docengine/channel';
-import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, eraSpread } from '@docengine/core';
+import { ChannelProfile, EraPolicy, HISTORY_ECONOMICS_PROFILE, eraSpread } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import {
   ERA_TOPIC_FORMATS,
+  MODERN_TOPIC_FORMATS,
   EraTopicIdeasOutput,
   MOCK_ERA_TOPIC_IDEAS,
   MOCK_TOPIC_IDEAS,
@@ -11,7 +12,6 @@ import {
   MAKING_STALE_MS,
   TOPIC_FORMATS,
   TOPIC_IDEAS_ASKED,
-  TOPIC_IDEAS_ERA_SYSTEM,
   TOPIC_IDEAS_ERA_TASK,
   TOPIC_IDEAS_MOCK_FIXTURES,
   TOPIC_IDEAS_SYSTEM,
@@ -22,6 +22,7 @@ import {
   isUsedTopic,
   lastFailed,
   refillDue,
+  topicIdeasEraSystem,
   topicIdeasPrompt,
   topicKey,
   unusedTopics,
@@ -205,10 +206,11 @@ describe('a channel with an era policy (ERA-1): each topic with its era span', (
   });
 
   it('its system: topics only, no date in a topic, the era beside it; modern and historic stories alike', () => {
-    expect(TOPIC_IDEAS_ERA_SYSTEM.split('\n')[0]).toBe(TOPIC_IDEAS_SYSTEM.split('\n')[0]);
-    expect(TOPIC_IDEAS_ERA_SYSTEM).toContain('Never name a story, a person, a place or a date in a topic');
-    expect(TOPIC_IDEAS_ERA_SYSTEM).toContain('Beside each topic you give only its era');
-    expect(TOPIC_IDEAS_ERA_SYSTEM).toContain('a topic may be all modern, all historic, or both');
+    const system = topicIdeasEraSystem(SAY_WHAT_ERA, YEAR);
+    expect(system.split('\n')[0]).toBe(TOPIC_IDEAS_SYSTEM.split('\n')[0]);
+    expect(system).toContain('Never name a story, a person, a place or a date in a topic');
+    expect(system).toContain('Beside each topic you give only its era');
+    expect(system).toContain('a topic may be all modern, all historic, or both');
   });
 
   it('asked again, says why: the spread the code refused', () => {
@@ -228,5 +230,54 @@ describe('a channel with an era policy (ERA-1): each topic with its era span', (
     const he = topicIdeasPrompt({ channel: { name: 'History & Economics', niche: null }, profile: HISTORY_ECONOMICS_PROFILE, rules: [], used: [], current: [] });
     for (const f of TOPIC_FORMATS) expect(he).toContain(f);
     expect(he).not.toContain('WHEN THE STORIES HAPPENED');
+  });
+});
+
+describe('each era policy (ERA-1: a general per-channel setting)', () => {
+  const YEAR = 2026;
+  const withEra = (era: unknown) => {
+    const { era: _e, ...commissioning } = SAY_WHAT_NOW.editorial.commissioning;
+    return { ...SAY_WHAT_NOW, editorial: { ...SAY_WHAT_NOW.editorial, commissioning: { ...commissioning, era: EraPolicy.parse(era) } } };
+  };
+  const prompt = (era: unknown) => topicIdeasPrompt({ channel: { name: 'A channel', niche: null }, profile: withEra(era), rules: [], used: [], current: [], year: YEAR });
+
+  it('history only: the past, its years, the historic shapes and examples, no spread', () => {
+    const p = prompt({ mix: 'historic' });
+    expect(p).toContain("WHEN THE STORIES HAPPENED (the channel's era policy: history only)");
+    expect(p).toContain('- This is a history channel: every topic draws on historic stories, up to 1975. A topic whose stories fall outside those years is left out.');
+    expect(p).toContain('"1902", "17th century", "1630s", "301 AD", "1850s and 1890s", "5th century BC"');
+    for (const f of TOPIC_FORMATS) expect(p).toContain(f);
+    expect(p).not.toMatch(/at most \d+ of the 15/);
+    expect(p).toContain('A recent story needs the same evidence as an old one');
+    expect(topicIdeasEraSystem(EraPolicy.parse({ mix: 'historic' }), YEAR)).toContain('The channel tells historic stories only, up to 1975: every topic draws on stories from those times.');
+  });
+
+  it('a history channel "before 1900": its own years', () => {
+    expect(prompt({ mix: 'historic', years: { from: null, to: 1899 } })).toContain('- This is a history channel: every topic draws on historic stories, up to 1899.');
+  });
+
+  it('modern only: our own times, the modern shapes and examples, no spread', () => {
+    const p = prompt({ mix: 'modern' });
+    expect(p).toContain("WHEN THE STORIES HAPPENED (the channel's era policy: modern only)");
+    expect(p).toContain('- This channel tells modern stories: every topic draws on stories of our own times, very recent ones included, from 1976 to today.');
+    expect(p).toContain('"2010s", "2019", "1990s", "2008", "2019 and 2023", "present"');
+    for (const f of MODERN_TOPIC_FORMATS) expect(p).toContain(f);
+    expect(p).not.toMatch(/in history|of the past|at most \d+ of the 15/);
+    expect(topicIdeasEraSystem(EraPolicy.parse({ mix: 'modern' }), YEAR)).toContain('The channel tells modern stories only, from 1976 to today, very recent ones included: every topic draws on stories from those times.');
+  });
+
+  it('mixed with its own share of modern ideas, and with years', () => {
+    expect(prompt({ mix: 'mixed', modernShare: 0.3 })).toContain(
+      '- Across these 15 topics, about 3 in 10 should draw on stories from the last 50 years (since 1976, very recent ones included) and the rest on stories from before 1976: at most 6 of the 15 modern and at most 12 historic.',
+    );
+    const p = prompt({ mix: 'mixed', years: { from: 1800, to: null } });
+    expect(p).toContain('- Every topic draws on stories from 1800 to today. A topic whose stories fall outside those years is left out.');
+    expect(topicIdeasEraSystem(EraPolicy.parse({ mix: 'mixed', years: { from: 1800, to: null } }), YEAR)).toContain('The channel tells modern and historic stories alike, from 1800 to today: every topic draws on stories from those times.');
+  });
+
+  it("Say What?'s (mixed, even, any years): the even spread, no years line", () => {
+    const p = prompt(SAY_WHAT_ERA);
+    expect(p).toContain('at most 9 of the 15 in either');
+    expect(p).not.toContain('A topic whose stories fall outside those years is left out.');
   });
 });

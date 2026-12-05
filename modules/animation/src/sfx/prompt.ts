@@ -85,20 +85,37 @@ export function choreographySchema(guide: Pick<ChannelStyleGuideContent, 'profil
   return sfxOf(guide.profile) ? ChoreographyWithSoundOutput : ChoreographyOutput;
 }
 
+/** The sound paragraph's examples: as always (period), modern and historic side by side (mixed), or modern (ERA-1). */
+const SOUND_WORDS = {
+  period: {
+    things: 'chalk written with, a coin paid, rats, a quill, a door, a gavel',
+    period: 'for its period and place',
+    whats: '"chalk squeaking on a slate", "coins clinking into a wooden box", "small claws scurrying across stone", "a quill scratching on parchment", "a hammer striking a coin die"',
+    places: '"a busy 1630s Dutch market, murmuring crowd", "a quiet counting-house, a ticking clock", "rain on a window", "a busy harbour, gulls and creaking ropes"',
+  },
+  mixed: {
+    things: 'a coin paid, a phone buzzing, rats, a keyboard, a door, a gavel',
+    period: "for the story's own time and place, modern or old",
+    whats: '"coins clinking into a wooden box", "a phone vibrating on a desk", "small claws scurrying across stone", "a quill scratching on parchment", "fingers clattering on a laptop keyboard"',
+    places: '"a busy 1630s Dutch market, murmuring crowd", "an open-plan office in the 2010s, keyboards and a printer", "rain on a window", "a modern airport terminal, rolling suitcases and a distant hum"',
+  },
+  modern: {
+    things: 'a coin paid, a phone buzzing, a keyboard, a door, a car horn, a gavel',
+    period: "for the story's own time and place",
+    whats: '"a phone vibrating on a desk", "fingers clattering on a laptop keyboard", "a camera shutter clicking", "a car door slamming", "coins dropping into a vending machine"',
+    places: '"an open-plan office in the 2010s, keyboards and a printer", "a modern airport terminal, rolling suitcases and a distant hum", "rain on a window", "a busy city street, traffic and footsteps"',
+  },
+} as const;
+
 /** The system prompt's sound paragraph (empty without sound effects: the prompt is what it was). Meaning first (SOUND-3). */
 export function soundSection(guide: Pick<ChannelStyleGuideContent, 'profile'>): string {
   const sfx = sfxOf(guide.profile);
   if (!sfx) return '';
-  // A channel with an era policy (ERA-1): the story's own time and place, modern examples beside historic ones.
-  const era = !!guide.profile.editorial.commissioning.era;
-  const things = era ? 'a coin paid, a phone buzzing, rats, a keyboard, a door, a gavel' : 'chalk written with, a coin paid, rats, a quill, a door, a gavel';
-  const period = era ? "for the story's own time and place, modern or old" : 'for its period and place';
-  const whats = era
-    ? '"coins clinking into a wooden box", "a phone vibrating on a desk", "small claws scurrying across stone", "a quill scratching on parchment", "fingers clattering on a laptop keyboard"'
-    : '"chalk squeaking on a slate", "coins clinking into a wooden box", "small claws scurrying across stone", "a quill scratching on parchment", "a hammer striking a coin die"';
-  const places = era
-    ? '"a busy 1630s Dutch market, murmuring crowd", "an open-plan office in the 2010s, keyboards and a printer", "rain on a window", "a modern airport terminal, rolling suitcases and a distant hum"'
-    : '"a busy 1630s Dutch market, murmuring crowd", "a quiet counting-house, a ticking clock", "rain on a window", "a busy harbour, gulls and creaking ropes"';
+  // A channel with an era policy (ERA-1): mixed, the story's own time and place, modern examples beside historic ones;
+  // modern only, modern examples; history only (and no policy), the paragraph as it always was.
+  const mix = guide.profile.editorial.commissioning.era?.mix ?? null;
+  const words = mix === 'mixed' ? SOUND_WORDS.mixed : mix === 'modern' ? SOUND_WORDS.modern : SOUND_WORDS.period;
+  const { things, period, whats, places } = words;
   const spots =
     sfx.spot.maxPerMinute > 0
       ? `- effects: only for a thing the narration names or the scene shows: ${things}. Never for an abstract idea (a price, a law, a feeling, a number, a mood). Specific beats generic: never a whoosh, pop, impact, thud or sting (code adds the few that belong on the cuts). When in doubt, nothing: most scenes have none.
