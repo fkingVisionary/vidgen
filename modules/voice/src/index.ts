@@ -42,3 +42,9 @@ export { assemble, whatIsSaidAt, parseClock, formatClock } from './assembly.ts';
 export { approvedScript, loadScriptForVoice } from './script.ts';
 export { sentenceSpans, wordSpans, type TextSpan } from './text.ts';
 export { narrationFingerprint, narrationSpine, spineOf, SpineError, type SpineRows } from './spine.ts';
+// The voice stage's take functions, shared with a channel's sample (the animation module narrates it with them).
+export { prepareTake, type PrepareTakeInput, type PreparedTake, type TakeBlock } from './prepare.ts';
+export { alignTake } from './alignment.ts';
+export { rulesFor } from './pronunciation.ts';
+export { headSentences, seedFor, tailSentences } from './runs.ts';
+export { isEmptyOverride } from './config.ts';
