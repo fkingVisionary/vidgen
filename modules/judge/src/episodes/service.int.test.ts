@@ -128,6 +128,32 @@ describe('EpisodeService.pitch', () => {
     expect(await db.episode.count({ where: { status: { not: 'CANCELLED' } } })).toBe(0);
   });
 
+  it("takes any story count the owner chooses at the start, 3 to the format's maximum, each with its runtime and cap scaled by the count; 2 and 7 are refused in plain words", async () => {
+    await sayWhat();
+    const s = service({ videoCeilingUsd: 20 });
+    // Say What?'s format tells 5 to 6 stories, 25–36 minutes and $110 for five: a count is scaled from five.
+    const expected: Record<number, { min: number; max: number; cap: number }> = { 3: { min: 15, max: 21.5, cap: 66 }, 4: { min: 20, max: 29, cap: 88 }, 5: { min: 25, max: 36, cap: 110 }, 6: { min: 30, max: 43, cap: 132 } };
+    for (const [n, e] of Object.entries(expected).map(([k, v]) => [Number(k), v] as const)) {
+      const ep = await s.pitch('say-what', 'owner', { stories: n });
+      expect(ep, `${n} stories`).toMatchObject({ storiesTarget: n, runtimeMinutes: { min: e.min, max: e.max }, storyCapUsd: 16, episodeCapUsd: e.cap });
+      const settings = EpisodeSettings.parse((await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).settings);
+      expect(settings.runtimeMinutes, `${n} stories`).toEqual({ min: e.min, max: e.max });
+      // What the owner reads: the count, and that the runtime and the cap are scaled to it; never "a pilot".
+      const created = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.CREATED } });
+      expect(created.message, `${n} stories`).toBe(
+        `Episode made to be pitched for Say What?: ${n} stories${n === 5 ? '' : ` (the runtime and the episode cap scaled from the format's 5 to ${n})`}, ${e.min}–${e.max} minutes, caps $16 a story (the channel's video cap) and $${e.cap} the episode (guide v1)`,
+      );
+      expect(created.message).not.toMatch(/pilot/i);
+      await db.episode.update({ where: { id: ep.id }, data: { status: 'CANCELLED' } });
+    }
+    // Fewer than three, or more than the format's maximum: refused, in plain words, before anything is made.
+    const two = await s.pitch('say-what', 'owner', { stories: 2 }).catch((err: unknown) => err);
+    expect(two).toBeInstanceOf(ZodError);
+    expect((two as ZodError).issues.map((i) => i.message)).toEqual(['an episode tells at least 3 stories']);
+    await expect(s.pitch('say-what', 'owner', { stories: 7 })).rejects.toMatchObject({ httpStatus: 409, message: 'An episode on Say What? tells 3 to 6 stories: 7 is not pitched (its anthology format tells at most 6 stories)' });
+    expect(await db.episode.count({ where: { status: { not: 'CANCELLED' } } })).toBe(0);
+  });
+
   it("snapshots the owner's brief into the episode's settings and records it on EPISODE_CREATED; without one, neither has the key", async () => {
     await sayWhat();
     const s = service({ videoCeilingUsd: 20 });
@@ -140,7 +166,7 @@ describe('EpisodeService.pitch', () => {
     expect(EpisodeSettings.parse(row.settings)).toMatchObject({ pilot: true, brief });
     const created = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.CREATED } });
     expect(created.message).toBe(
-      `Episode made to be pitched for Say What?: 3 stories (a pilot), 15–21.5 minutes, caps $16 a story (the channel's video cap) and $66 the episode (guide v1). With the owner's brief (${brief.length} characters): it names the stories to consider first, and changes no rule`,
+      `Episode made to be pitched for Say What?: 3 stories (the runtime and the episode cap scaled from the format's 5 to 3), 15–21.5 minutes, caps $16 a story (the channel's video cap) and $66 the episode (guide v1). With the owner's brief (${brief.length} characters): it names the stories to consider first, and changes no rule`,
     );
     expect(created.data).toMatchObject({ episodeId: ep.id, actor: 'owner', storiesTarget: 3, pilot: true, brief });
     // Nothing else of the episode moved: the caps and the window are the pilot's own.

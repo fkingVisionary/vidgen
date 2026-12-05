@@ -346,8 +346,9 @@ export const PitchRuntime = z
   .refine((r) => r.min <= r.max, { message: 'a runtime runs from min to max minutes: min is not above max' });
 
 /**
- * A request to pitch an episode (the owner's, or the scheduler's): a pilot names its story count (3 to the format's
- * maximum; absent: the format's count) and may name a lower episode cap. The owner may add a brief, which only steers
+ * A request to pitch an episode (the owner's, or the scheduler's): its story count (`stories`: any count from 3 to the
+ * format's maximum, chosen at the start; absent: the format's count; the runtime window and the episode cap are
+ * scaled by it: scaledRuntimeWindow, scaledEpisodeCapUsd) and a lower episode cap if asked. The owner may add a brief, which only steers
  * the writer, and make binding requests: a `topic` (the episode's theme is that topic, worded by the writer), the
  * stories they want (`named`, 1 to 12 lines, each a different story: every one is pitched, first and in their order,
  * or they are told why it could not be and choose what to do), and a `runtimeMinutes` window. The service checks the
@@ -355,7 +356,12 @@ export const PitchRuntime = z
  * channel's open and recently denied themes.
  */
 export const EpisodePitchInput = z.strictObject({
-  stories: z.number().int().min(PILOT_MIN_STORIES).max(12).optional(),
+  stories: z
+    .number()
+    .int('a story count is a whole number')
+    .min(PILOT_MIN_STORIES, `an episode tells at least ${PILOT_MIN_STORIES} stories`)
+    .max(12, 'an episode tells at most 12 stories')
+    .optional(),
   capUsd: z.number().min(1).max(1000).optional(),
   brief: PitchBrief.optional(),
   topic: PitchTopic.optional(),

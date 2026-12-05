@@ -249,11 +249,13 @@ export class EpisodeService {
    * Makes an episode to be pitched for the channel (§3.1), in one transaction: its frame project (pinned to the
    * channel's newest guide version, in the anthology format, its slug from the episode's id), the episode in PITCHING
    * with the settings and both caps snapshotted from that version (§11.1), then the frame's episode. The EPISODE_PITCH
-   * job is the Director's to ensure. A pilot names its story count (`input.stories`, 3 to the format's maximum; §5.7)
-   * and may name a lower cap. The owner's brief (`input.brief`) is snapshotted into the settings, where every pitch job
-   * of the episode reads it, and recorded on the EPISODE_CREATED event; without one, neither has the key. Refused
-   * (409) for a channel that pitches no episode (no guide, not an anthology, no episode budget, archived) or while one
-   * is open (PITCHING or PITCHED): two pitches at once leave one.
+   * job is the Director's to ensure. The owner chooses the story count (`input.stories`: any count from 3 to the
+   * format's maximum, else a 409 in plain words; absent, the format's count): the runtime window and the episode cap
+   * are scaled by it (scaledRuntimeWindow, scaledEpisodeCapUsd; settings.pilot marks a count below the format's), and
+   * the owner may name a lower cap. The owner's brief (`input.brief`) is snapshotted into the settings, where every
+   * pitch job of the episode reads it, and recorded on the EPISODE_CREATED event; without one, neither has the key.
+   * Refused (409) for a channel that pitches no episode (no guide, not an anthology, no episode budget, archived) or
+   * while one is open (PITCHING or PITCHED): two pitches at once leave one.
    *
    * The owner's request, binding where the brief is not: `topic` (the theme is this topic, worded by the writer; one
    * the theme guard refuses — an open episode's theme, or one denied lately — is a 409 that says why), `named` (the
@@ -275,7 +277,10 @@ export class EpisodeService {
 
     const count = formatStoryCount(format);
     const stories = input.stories ?? count;
-    if (stories > format.stories!.max) throw new ConflictError(`${channel.name}'s anthology tells at most ${format.stories!.max} stories: an episode of ${stories} is not pitched`);
+    // Any count from PILOT_MIN_STORIES to the format's maximum, the owner's choice; the window and the cap scale with it.
+    if (stories < PILOT_MIN_STORIES || stories > format.stories!.max) {
+      throw new ConflictError(`An episode on ${channel.name} tells ${PILOT_MIN_STORIES} to ${format.stories!.max} stories: ${stories} is not pitched (its anthology format tells at most ${format.stories!.max} stories)`);
+    }
     if (input.named && input.named.length > stories) throw new ConflictError(`An episode of ${stories} stories has room for ${stories} named stories, not ${input.named.length}: name fewer, or ask for more stories`);
     const window = scaledRuntimeWindow(format, stories);
     const asked = input.runtimeMinutes;
@@ -284,7 +289,7 @@ export class EpisodeService {
     }
     if (input.topic) {
       const problem = themeGuard(await loadGuardSnapshot(db, channel.id), input.topic, new Date());
-      if (problem) throw new ConflictError(`The topic "${input.topic}" ${themeWhy(problem)}: ask for another topic, or decide that episode first`);
+      if (problem) throw new ConflictError(`The topic "${input.topic}" ${themeWhy(problem)}: ask for another topic`);
     }
     const production = config.profile.production;
     const episodeCapUsd = scaledEpisodeCapUsd(production.episodeCapUsd, format, stories, input.capUsd)!;
@@ -338,7 +343,7 @@ export class EpisodeService {
           data: {
             projectId: frame.id,
             type: EPISODE_EVENTS.CREATED,
-            message: `Episode made to be pitched for ${channel.name}: ${stories} stories${settings.pilot ? ' (a pilot)' : ''}, ${settings.runtimeMinutes.min}–${settings.runtimeMinutes.max} minutes, caps $${storyCapUsd} a story (${storyCapNote(caps.video, channelVideoCapUsd)}) and $${episodeCapUsd} the episode (guide v${guide.version})${request.map((r) => `. ${r}`).join('')}`.slice(0, 2000),
+            message: `Episode made to be pitched for ${channel.name}: ${stories} stories${stories !== count ? ` (the runtime and the episode cap scaled from the format's ${count} to ${stories})` : ''}, ${settings.runtimeMinutes.min}–${settings.runtimeMinutes.max} minutes, caps $${storyCapUsd} a story (${storyCapNote(caps.video, channelVideoCapUsd)}) and $${episodeCapUsd} the episode (guide v${guide.version})${request.map((r) => `. ${r}`).join('')}`.slice(0, 2000),
             data: json({
               episodeId: id,
               actor,
