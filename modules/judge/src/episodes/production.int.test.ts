@@ -121,12 +121,12 @@ describe('NARRATING: the measured runtime', () => {
     const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
     // A story more than pitched, as an estimate under the floor leaves it.
     await db.episode.update({ where: { id: ep.episodeId }, data: { storiesTarget: 4 } });
-    // 4 × 250 s + 172.5 s = 1172.5 s: in the window, above the standby band.
+    // 4 × 250 s + 121.5 s = 1121.5 s: in the window, above the standby band (the frame's planned parts since SW-033: a 3–5 s title flash, a 15–25 s intro).
     const stories = await scriptedEpisode(db, d, ep, { sec: { K1: 250, K2: 250, K3: 250, K4: 250 }, scores: { K1: 8.9, K2: 8.7, K3: 8.6, K4: 8.2 } });
     expect(Object.keys(stories)).toEqual(['K1', 'K2', 'K3', 'K4']);
     expect(await until(d, ep.episodeId, 'NARRATING')).toMatchObject({ status: 'NARRATING' });
     const profile = await voiceProfile(db);
-    // 4 × 320.8 s + 172.5 s = 1455.7 s: over 21.5 min.
+    // 4 × 320.8 s + 121.5 s = 1404.7 s: over 21.5 min.
     for (const p of Object.values(stories)) await narrated(db, p, 320_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
 
@@ -134,7 +134,7 @@ describe('NARRATING: the measured runtime', () => {
       from: 'NARRATING',
       to: 'PRODUCING',
       by: 'director',
-      reason: 'The measured runtime is 24.3 min, over the 21.5 min ceiling: the weakest story by commission score is dropped: running order v2 tells the other 3, and the stories are produced now',
+      reason: 'The measured runtime is 23.4 min, over the 21.5 min ceiling: the weakest story by commission score is dropped: running order v2 tells the other 3, and the stories are produced now',
     });
     expect(await checks(ep.frameProjectId)).toEqual([
       ['ESTIMATE', 1, 'IN_WINDOW', null],
@@ -163,7 +163,7 @@ describe('NARRATING: the measured runtime', () => {
     await db.storyArchitecture.updateMany({ where: { projectId: { in: Object.values(stories) } }, data: { engineVersion: 2 } });
     await until(d, ep.episodeId, 'NARRATING');
     const profile = await voiceProfile(db);
-    // 400.8 + 410.8 + 400.8 + 162.5 = 1374.9 s: 84.9 s over; K2 (the longest) is cut to 410 − 84.9 → 325 s.
+    // 400.8 + 410.8 + 400.8 + 111.5 = 1323.9 s: 33.9 s over; K2 (the longest) is cut to 410 − 33.9 → 376 s (its share less the fades, less the excess).
     await narrated(db, stories.K1!, 400_000, profile);
     await narrated(db, stories.K2!, 410_000, profile);
     await narrated(db, stories.K3!, 400_000, profile);
@@ -173,22 +173,22 @@ describe('NARRATING: the measured runtime', () => {
       ['MEASURED', 1, 'TIGHTEN', 'K2'],
     ]);
     const tighten = (await events(ep.frameProjectId, EPISODE_RUNTIME_CHECKED)).at(-1)!.data as { tighten: { projectId: string; scriptVersion: number; sec: number } };
-    expect(tighten.tighten).toMatchObject({ projectId: stories.K2, scriptVersion: 1, sec: 325 });
+    expect(tighten.tighten).toMatchObject({ projectId: stories.K2, scriptVersion: 1, sec: 376 });
     expect(calls.rewound).toEqual([stories.K2]);
-    expect(calls.revised).toEqual([{ projectId: stories.K2, sections: [], brief: expect.stringMatching(/^Cut this script to 325 seconds or less: .* Do not go below 240 seconds\.$/) }]);
+    expect(calls.revised).toEqual([{ projectId: stories.K2, sections: [], brief: expect.stringMatching(/^Cut this script to 376 seconds or less: .* Do not go below 240 seconds\.$/) }]);
     expect((await db.project.findUniqueOrThrow({ where: { id: stories.K2! } })).status).toBe('SCRIPT_DRAFT');
     expect(await db.job.count({ where: { projectId: stories.K2!, type: 'SCRIPT', status: 'QUEUED' } })).toBe(1);
     // Asked once: a second look waits for the revision.
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: '2 of 3 stories are narrated (K2 is not yet)' });
     expect(calls.revised).toHaveLength(1);
 
-    // The revision lands (approved at 320 s) and is narrated: 400.8 + 320.8 + 400.8 + 162.5 = 1284.9 s, inside.
+    // The revision lands (approved at 370 s) and is narrated: 400.8 + 370.8 + 400.8 + 111.5 = 1283.9 s, inside.
     await db.job.updateMany({ where: { projectId: stories.K2!, type: 'SCRIPT', status: 'QUEUED' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
     const v1 = await db.script.findFirstOrThrow({ where: { projectId: stories.K2!, version: 1 } });
     await db.script.update({ where: { id: v1.id }, data: { status: 'SUPERSEDED' } });
-    await db.script.create({ data: { projectId: stories.K2!, storyId: v1.storyId, version: 2, status: 'APPROVED', title: 'A story, tightened (test)', estimatedDurationSec: 320, qualityPassed: true } });
+    await db.script.create({ data: { projectId: stories.K2!, storyId: v1.storyId, version: 2, status: 'APPROVED', title: 'A story, tightened (test)', estimatedDurationSec: 370, qualityPassed: true } });
     await db.project.update({ where: { id: stories.K2! }, data: { status: 'SCRIPT_APPROVED', statusChangedAt: new Date() } });
-    await narrated(db, stories.K2!, 320_000, profile);
+    await narrated(db, stories.K2!, 370_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
     expect(await lastChange(ep.frameProjectId)).toMatchObject({ from: 'NARRATING', to: 'PRODUCING', reason: "The measured runtime is 21.4 min, inside the episode's 15 min–21.5 min: the stories are storyboarded and rendered now, and the frame is written for running order v1" });
     expect(await checks(ep.frameProjectId)).toEqual([
@@ -204,18 +204,18 @@ describe('NARRATING: the measured runtime', () => {
     const ai = new FakeStudioAI();
     const { d } = director(ai);
     const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
-    // 3 × 270 s + 162.5 s = 972.5 s: inside the standby band (to 997.5 s): K4 is commissioned as the standby.
+    // 3 × 270 s + 111.5 s = 921.5 s: inside the standby band (to 997.5 s): K4 is commissioned as the standby.
     const stories = await scriptedEpisode(db, d, ep, { sec: { K1: 270, K2: 270, K3: 270 } });
     await until(d, ep.episodeId, 'NARRATING');
     const k4 = await db.episodeCandidate.findUniqueOrThrow({ where: { episodeId_candidateKey: { episodeId: ep.episodeId, candidateKey: 'K4' } } });
     expect(k4).toMatchObject({ status: 'STANDBY' });
     const profile = await voiceProfile(db);
-    // 3 × 240.8 s + 162.5 s = 884.9 s: under 15 min.
+    // 3 × 240.8 s + 111.5 s = 833.9 s: under 15 min.
     for (const p of Object.values(stories)) await narrated(db, p, 240_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
     expect((await events(ep.frameProjectId, EPISODE_STATUS_CHANGED)).map((x) => EpisodeStatusChangedData.parse(x.data)).find((c) => c.from === 'NARRATING')).toMatchObject({
       to: 'ORDERING',
-      reason: 'The measured runtime is 14.7 min, under the 15.0 min floor: standby K4 joins the episode, and the running order is written and judged again',
+      reason: 'The measured runtime is 13.9 min, under the 15.0 min floor: standby K4 joins the episode, and the running order is written and judged again',
     });
     expect(await episodeRow(ep.episodeId)).toMatchObject({ storiesTarget: 4, orderVersion: 1 });
     expect(await db.episodeCandidate.findUniqueOrThrow({ where: { id: k4.id } })).toMatchObject({ status: 'RESEARCHING' });
@@ -231,7 +231,7 @@ describe('NARRATING: the measured runtime', () => {
     expect(await segmentsOf(ep.episodeId, 2, 'STORY')).toHaveLength(4);
     expect(ai.judgePrompts.EPISODE).toHaveLength(2);
     await narrated(db, k4.projectId!, 240_000, profile);
-    // 4 × 240.8 s + 172.5 s = 1135.7 s: inside.
+    // 4 × 240.8 s + 121.5 s = 1084.7 s: inside.
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
     expect(await checks(ep.frameProjectId)).toEqual([
       ['ESTIMATE', 1, 'STANDBY', null],
@@ -255,7 +255,7 @@ describe('PRODUCING', () => {
     await narrated(db, stories.K2!, 300_000, profile);
     await narrated(db, stories.K3!, 300_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
-    expect(await lastChange(ep.frameProjectId)).toMatchObject({ from: 'NARRATING', to: 'PRODUCING', reason: "The measured runtime is 17.7 min, inside the episode's 15 min–21.5 min: the stories are storyboarded and rendered now, and the frame is written for running order v1" });
+    expect(await lastChange(ep.frameProjectId)).toMatchObject({ from: 'NARRATING', to: 'PRODUCING', reason: "The measured runtime is 16.9 min, inside the episode's 15 min–21.5 min: the stories are storyboarded and rendered now, and the frame is written for running order v1" });
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is being written" });
     expect(calls.frame).toEqual([1]);
     expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } })).toBe(1);
@@ -469,7 +469,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     const stories = await scriptedEpisode(db, d, ep);
     await db.storyArchitecture.updateMany({ where: { projectId: { in: Object.values(stories) } }, data: { engineVersion: 2 } });
     await until(d, ep.episodeId, 'NARRATING');
-    // 480.8 + 300.8 + 300.8 + 162.5 = 1244.9 s: inside.
+    // 480.8 + 300.8 + 300.8 + 111.5 = 1193.9 s: inside.
     await narrated(db, stories.K1!, 480_000, profile);
     await narrated(db, stories.K2!, 300_000, profile);
     await narrated(db, stories.K3!, 300_000, profile);
@@ -482,28 +482,28 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
     const k4 = await replacement(d, ep);
     await until(d, ep.episodeId, 'NARRATING');
-    // K4 narrated long: 480.8 + 300.8 + 400.8 + 162.5 = 1344.9 s, over 21.5 min at the pitched count. K1 is the
-    // longest but rendered: K4, the longest story that may be cut, is tightened (to 400 − 54.9 → 345 s).
+    // K4 narrated long: 480.8 + 300.8 + 400.8 + 111.5 = 1293.9 s, over 21.5 min at the pitched count. K1 is the
+    // longest but rendered: K4, the longest story that may be cut, is tightened (to 400 − 3.9 → 396 s).
     await narrated(db, k4, 400_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: '2 of 3 stories are narrated (K4 is not yet)' });
     expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'TIGHTEN', 'K4']]);
     expect(calls.rewound).toEqual([k4]);
-    expect(calls.revised.map((r) => [r.projectId, r.brief.match(/^Cut this script to (\d+) seconds/)?.[1]])).toEqual([[k4, '345']]);
+    expect(calls.revised.map((r) => [r.projectId, r.brief.match(/^Cut this script to (\d+) seconds/)?.[1]])).toEqual([[k4, '396']]);
     expect((await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).status).toBe('STORYBOARD_APPROVED');
     expect(await db.job.count({ where: { projectId: stories.K1!, type: 'SCRIPT', status: { in: ['QUEUED', 'RUNNING'] } } })).toBe(0);
     expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'RENDERED' });
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED).then((x) => x.map((e) => EpisodeEscalatedData.parse(e.data).key))).toEqual(['test:replace:K3']);
 
-    // The cut lands long (380 s) and is narrated: 480.8 + 300.8 + 380.8 + 162.5 = 1324.9 s, still over. K1 and K2 are
+    // The cut lands long (410 s) and is narrated: 480.8 + 300.8 + 410.8 + 111.5 = 1303.9 s, still over. K1 and K2 are
     // rendered, K4 was chosen for a cut once in v2: no story may be cut, and the owner is asked.
-    await revisionLanded(k4, 380);
-    await narrated(db, k4, 380_000, profile);
+    await revisionLanded(k4, 410);
+    await narrated(db, k4, 410_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'NARRATING' });
     expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'ESCALATE', null]]);
     const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
-    expect(held).toMatchObject({ kind: 'runtime', code: 'runtime-window', choices: [{ action: 'PROCEED', label: 'Go on at 22.1 min' }, { action: 'CONTINUE', label: 'I changed a story: measure again' }] });
+    expect(held).toMatchObject({ kind: 'runtime', code: 'runtime-window', choices: [{ action: 'PROCEED', label: 'Go on at 21.7 min' }, { action: 'CONTINUE', label: 'I changed a story: measure again' }] });
     expect(held.message).toBe(
-      "The stories' narration measures 22.1 min with the frame's planned parts, over the episode's 15 min–21.5 min, and the Director cannot cut more on its own (K1, K2 are storyboarded or rendered already, so their scripts are not cut; K4 was chosen for a cut once in running order v2 already)",
+      "The stories' narration measures 21.7 min with the frame's planned parts, over the episode's 15 min–21.5 min, and the Director cannot cut more on its own (K1, K2 are storyboarded or rendered already, so their scripts are not cut; K4 was chosen for a cut once in running order v2 already)",
     );
     await ep.episodes.resume(ep.episodeId, { action: 'PROCEED' }, 'owner');
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
@@ -516,7 +516,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     const { d, calls } = director(ai);
     const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
     const profile = await voiceProfile(db);
-    // 500 + 300 + 300 + 162.5 = 1262.5 s: inside.
+    // 500 + 300 + 300 + 111.5 = 1211.5 s: inside.
     const stories = await scriptedEpisode(db, d, ep, { sec: { K1: 500, K2: 300, K3: 300 } });
     await until(d, ep.episodeId, 'NARRATING');
     for (const p of Object.values(stories)) await narrated(db, p, 300_000, profile);
@@ -525,7 +525,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     await advance(d, ep.episodeId);
     await replace(ep, 'K3');
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
-    // K4 estimated at 400 s: 500 + 300 + 400 + 162.5 = 1362.5 s, over. K1 (the longest) is rendered: K4 is cut.
+    // K4 estimated at 400 s: 500 + 300 + 400 + 111.5 = 1311.5 s, over. K1 (the longest) is rendered: K4 is cut.
     const k4 = await replacement(d, ep, 400);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING', waiting: '2 of 3 scripts are approved' });
     expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['ESTIMATE', 2, 'TIGHTEN', 'K4']]);
@@ -553,13 +553,13 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     const k4 = await replacement(d, ep);
     await until(d, ep.episodeId, 'NARRATING');
     expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'PLANNED' });
-    // Over (1344.9 s): K1 is storyboarded (its segment not marked yet): K4 is cut, not K1.
+    // Over (1293.9 s): K1 is storyboarded (its segment not marked yet): K4 is cut, not K1.
     await narrated(db, k4, 400_000, profile);
     await advance(d, ep.episodeId);
     expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'TIGHTEN', 'K4']]);
     expect(calls.rewound).toEqual([k4]);
     expect((await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).status).toBe('STORYBOARD_APPROVED');
-    // K4's cut lands (340 s) and is narrated: 480.8 + 300.8 + 340.8 + 162.5 = 1284.9 s, inside: PRODUCING marks K1
+    // K4's cut lands (340 s) and is narrated: 480.8 + 300.8 + 340.8 + 111.5 = 1233.9 s, inside: PRODUCING marks K1
     // from its render, which was made from K1's narration as it stands.
     await revisionLanded(k4, 340);
     await narrated(db, k4, 340_000, profile);
