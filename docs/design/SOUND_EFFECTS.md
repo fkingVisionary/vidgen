@@ -239,7 +239,7 @@ over a spoken word: where a spot overlaps a word by more than 30 ms, its
 measured peak ratio less what its fades take off there must be at least 20
 dB under the voice (`SPOT_OVER_SPEECH_DB`, within the tolerance). That is an
 upper bound of its loudness over the word, as heard: a spot effect plays
-without the mixer's duck under the voice (KI-400, fixed). The report's `sfx.flair` holds the kinds placed,
+without the mixer's duck under the voice (KI-420, fixed). The report's `sfx.flair` holds the kinds placed,
 the spot effects and beds a minute, and any spot over a word; the `sfx`
 check's detail says the density and the kinds.
 
@@ -362,7 +362,7 @@ kinds apart ("spot effects under the words X dB under the voice (aim 20)",
 planned story with a scripted meter and proves no effect is louder than its
 band. A spot forced louder fails.
 
-**As heard (KI-400, fixed).** The mixer's duck (the same sidechain
+**As heard (KI-420, fixed).** The mixer's duck (the same sidechain
 compressor the music has, keyed by the voice: threshold 0.03, ratio 8, 20 ms
 attack, 400 ms release) used to lower the whole effects bus under the words
 after the levels were set and checked: on the tulip story it took 1 to 14 dB
@@ -406,7 +406,7 @@ a pause (20 under the words, the code's figure), at most 6 a minute, fades
 one version, once (its note starts `sfx flair SW-030` and now names
 SOUND-3), and leaves a person's own numbers alone. A Say What? channel the
 seed makes from now on has these from v1. A channel whose v7 was already
-written with SOUND-2's numbers (25 / 16 / 15) keeps them (KI-401). The code
+written with SOUND-2's numbers (25 / 16 / 15) keeps them (KI-421). The code
 changes above apply to it all the same: under the words a spot is set to
 20 dB whatever its profile says.
 
@@ -547,4 +547,4 @@ are relative measures; a real narration's are measured the same way.
 
 ## Known issues
 
-KNOWN_ISSUES KI-320 to KI-329; SOUND-3: KI-400 to KI-405.
+KNOWN_ISSUES KI-320 to KI-329; SOUND-3: KI-420 to KI-425.

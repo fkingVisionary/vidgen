@@ -770,7 +770,7 @@ there."), with the technical lead's defaults (SFX-1).
     the voice, one in a pause 16 dB, beds 26 dB under speech and 18 between
     (each within 2 dB, as heard: the spot effects play without the mixer's
     duck under the voice, the beds keep it, and every figure is measured
-    after it; KI-400, fixed).
+    after it; KI-420, fixed).
   - Say What?'s guide v7 is changed in place (the seed's one flair version,
     its note marking SW-030 and SOUND-3), not a v8. The Sample page gets a
     Sound preview: the newest sample mixed again with real sound effects
@@ -778,7 +778,7 @@ there."), with the technical lead's defaults (SFX-1).
   - Decided by the technical lead (SOUND-3) on the owner's words; the
     numbers inside the bands the lead set (18–22, 14–16, 24–28) are the
     builder's. Design: SOUND_EFFECTS.md, "Meaning and levels (SOUND-3)".
-    Known issues: KI-400 to KI-405.
+    Known issues: KI-420 to KI-425.
 
 ## SW-031: Scenes with people, no floating words, a living narrator
 

@@ -280,7 +280,7 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(s.voiceProvider.asked).toHaveLength(keys.size);
     expect(s.voiceProvider.asked[0]).toMatchObject({ seconds: 20, loop: true });
 
-    // The mix measured within the rule, as heard (KI-400: the knocks play without the duck under the voice, the bed
+    // The mix measured within the rule, as heard (KI-420: the knocks play without the duck under the voice, the bed
     // keeps it and is measured after it): the bed 26 dB under the voice under speech and 18 between, a knock under the
     // words 20 under it, each within the 2 dB tolerance (never louder than its band); all of them under the music bus.
     const levels = sfx.levels!;

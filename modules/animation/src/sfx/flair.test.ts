@@ -308,7 +308,7 @@ describe('the levels: under the words quietly, a little louder in a pause', () =
     expect(lv!.detail).toContain(`${coins} more than 2 dB short of the rule`);
   });
 
-  // As heard (KI-400): the voice's duck, a side-chain compressor keyed by the voice, takes 10 dB off under the words
+  // As heard (KI-420): the voice's duck, a side-chain compressor keyed by the voice, takes 10 dB off under the words
   // here and nothing in the gaps. The spot effects play without it, the beds keep it, and every figure is measured after
   // it: the band proves what is heard.
   const DUCK = new Float64Array(BLOCKS).map((_, b) => (speech.some((s) => b * 100 >= s.startMs && b * 100 < s.endMs) ? 0.1 : 1));

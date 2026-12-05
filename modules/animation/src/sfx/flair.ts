@@ -185,7 +185,7 @@ export interface OverSpeech {
  * The spot effects that play over a spoken word for more than OVER_WORD_TOLERANCE_MS, and how far under the voice they
  * are there: the measured peak ratio (its loudest 400 ms) less what its fades take off where it meets the word. An
  * upper bound of its loudness there (it assumes the sound is at its peak all along). With flair the mix is as heard: a
- * spot effect plays without the duck under the voice, so this is what is heard (KI-400, fixed).
+ * spot effect plays without the duck under the voice, so this is what is heard (KI-420, fixed).
  */
 export function spotsOverSpeech(cues: readonly (Span & { id: string; role: string; fadeInMs: number; fadeOutMs: number })[], peakRatio: (id: string) => number | null, words: readonly Span[]): OverSpeech[] {
   const out: OverSpeech[] = [];
