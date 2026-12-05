@@ -5,6 +5,7 @@ import {
   PRESENTER_HEAD_EXPRESSIONS,
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
+  THUMBNAIL_COSTUMES,
   type ChannelFormat,
   type ChannelNarrator,
   type ChannelProfileInput,
@@ -42,6 +43,11 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  * 20-second spoiler-free intro, SAY_WHAT_OPENING) is in the profile's anthology format; a channel seeded before it
  * gets it only from a seed step that gives it once as a new guide version (withSayWhatOpening).
  */
+
+/** The thumbnail styles (SW-035): banner-scene (the owner's drafts, the default), big-reaction, subject-dominant. */
+export const SAY_WHAT_THUMBNAIL_LAYOUTS = ['banner-scene', 'big-reaction', 'subject-dominant'] as const;
+/** The layouts the seed gave the channel before SW-035 (guide v1 to the one before the thumbnails' version). */
+export const SAY_WHAT_THUMBNAIL_LAYOUTS_V1 = ['subject-dominant', 'mascot-reaction', 'character-side'] as const;
 
 export const SAY_WHAT_CHANNEL = {
   slug: 'say-what',
@@ -91,6 +97,7 @@ export interface BrandFile {
 }
 
 const MASCOT = 'brand/say-what/mascot';
+const COSTUMES = 'brand/say-what/costumes';
 const LOGO = 'brand/say-what/logo';
 const FONTS = 'packages/render/fonts';
 
@@ -137,6 +144,22 @@ export const SAY_WHAT_BRAND_FILES: readonly BrandFile[] = Object.freeze([
   font(brandRole.font('montserrat', '100-900'), 'Montserrat-Variable.ttf', 'OFL-Montserrat.txt'),
   font(brandRole.font('montserrat-italic', '100-900'), 'Montserrat-Italic-Variable.ttf', 'OFL-Montserrat.txt'),
 ]);
+
+/** The decision that brought the topic costumes and the two thumbnail styles (THUMB-1, the owner's drafts of 2026-12-06). */
+export const SAY_WHAT_THUMBNAILS_DECISION = { decision: 'SW-035', date: '2026-12-06' } as const;
+
+/**
+ * The topic costumes (THUMB-1, SW-035): eight vector pieces drawn in the master's units to sit on his head in
+ * thumbnails (a detective fedora, an explorer hat, a miner's helmet with a lamp, a Roman laurel wreath, a top hat, a
+ * captain's cap, a hard hat, lab goggles). Separate pieces over his approved art, never part of it: the master, heads
+ * and poses are unchanged. Registered in the brand registry as the set's files are, awaiting the owner's approval;
+ * thumbnails may wear them meanwhile, since the owner sees every thumbnail at Gate 2 before anything is published.
+ * Not in the profile's brand assets (the profile lists the approved set) and not in SAY_WHAT_BRAND_FILES (the seed's
+ * thumbnails step registers them).
+ */
+export const SAY_WHAT_COSTUME_FILES: readonly BrandFile[] = Object.freeze(
+  THUMBNAIL_COSTUMES.map((c) => art(brandRole.costume(c), `${COSTUMES}/costume_${c}.svg`, 'costume', null, `Drawn for the channel by the studio from the owner's brand set (${SAY_WHAT_THUMBNAILS_DECISION.decision}); awaiting the owner's approval`)),
+);
 
 /** The brand file of a role (one of SAY_WHAT_BRAND_FILES). */
 export function sayWhatBrandFile(role: string): BrandFile {
@@ -429,8 +452,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       })),
     },
     thumbnail: {
-      // The story decides (§8): the subject first; the mascot when it helps.
-      layouts: ['subject-dominant', 'mascot-reaction', 'character-side'],
+      // The owner's own drafts first (SW-035): the banner over the painted scene, the big reaction, then the subject.
+      layouts: [...SAY_WHAT_THUMBNAIL_LAYOUTS],
       background: '#0B0B0E',
       textFill: '#FFD700',
       textStroke: '#0B0B0E',

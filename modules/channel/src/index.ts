@@ -15,6 +15,10 @@ export { BRAND_REGISTRY, BrandRegistryError, brandAssetKey, brandRole, channelBr
 export { brandView, channelBrandRecords, channelBrandView, type BrandAssetRow, type BrandRecord, type BrandViewInput, type ServedAs } from './brand-view.ts';
 export {
   SAY_WHAT_BRAND_FILES,
+  SAY_WHAT_COSTUME_FILES,
+  SAY_WHAT_THUMBNAILS_DECISION,
+  SAY_WHAT_THUMBNAIL_LAYOUTS,
+  SAY_WHAT_THUMBNAIL_LAYOUTS_V1,
   SAY_WHAT_BRAND_SET,
   SAY_WHAT_CHANNEL,
   SAY_WHAT_DELIVERY,

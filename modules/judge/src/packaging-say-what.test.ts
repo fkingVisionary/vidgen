@@ -20,8 +20,8 @@ const profile = ChannelProfile.parse(sayWhatProfile({ assets: ids }));
 const reaction = brandRole.mascotPose(SAY_WHAT_REACTION_POSE);
 
 describe("Say What?'s mascot layouts, from the seeded profile", () => {
-  it("offers its three layouts, the mascot's second (the mascot is optional)", () => {
-    expect(thumbnailLayoutsFor(profile.thumbnail)).toEqual(['subject-dominant', 'mascot-reaction', 'character-side']);
+  it('offers its three layouts, the banner over the painted scene first (SW-035; the mascot is optional)', () => {
+    expect(thumbnailLayoutsFor(profile.thumbnail)).toEqual(['banner-scene', 'big-reaction', 'subject-dominant']);
   });
 
   it('finds the shocked pose as the mascot image, before the vector master', () => {

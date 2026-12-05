@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="detective-fedora" data-antennae="over">
+  <title>Say What? topic costume: detective fedora</title>
+  <desc>A topic costume for thumbnails (THUMB-1), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-6 500 290) translate(500 300) scale(1.12) translate(-500 -300)">
+    <path id="fedora-brim" fill="#6A5643" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 168 304 C 214 268, 786 268, 832 304 C 850 318, 834 340, 800 334 C 690 316, 310 316, 200 334 C 166 340, 150 318, 168 304 Z"/>
+    <path id="fedora-crown" fill="#7F6A53" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 300 296 C 292 230, 306 178, 352 158 C 400 138, 448 170, 500 168 C 552 170, 600 138, 648 158 C 694 178, 708 230, 700 296 C 580 284, 420 284, 300 296 Z"/>
+    <path id="fedora-crown-shade" fill="#655240" d="M 312 284 C 306 232, 318 192, 352 172 C 340 206, 338 246, 348 286 Z"/>
+    <path id="fedora-band" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 302 258 C 420 244, 580 244, 698 258 L 700 296 C 580 284, 420 284, 300 296 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" d="M 500 172 C 492 196, 492 222, 500 244"/>
+    <path id="fedora-band-glint" fill="#E53935" d="M 640 258 L 676 262 L 676 286 L 640 284 Z"/>
+  </g>
+</svg>

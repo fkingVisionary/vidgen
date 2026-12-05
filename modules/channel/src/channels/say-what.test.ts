@@ -305,7 +305,7 @@ describe('the canonical Say What? profile against its bible', () => {
       ['support', 'Montserrat', [400, 500]],
     ]);
     for (const f of profile.brand.fonts) expect(profile.brand.assets.find((a) => a.key === f.assetKey)).toMatchObject({ role: 'font', licence: expect.stringMatching(/^SIL Open Font License 1\.1 \(packages\/render\/fonts\/OFL-/) });
-    expect(profile.thumbnail).toMatchObject({ layouts: ['subject-dominant', 'mascot-reaction', 'character-side'], fontFamily: '"Bebas Neue", sans-serif', mascot: 'optional' });
+    expect(profile.thumbnail).toMatchObject({ layouts: ['banner-scene', 'big-reaction', 'subject-dominant'], fontFamily: '"Bebas Neue", sans-serif', mascot: 'optional' });
     expect(profile.publishing.honestTitles).toBe(true);
   });
 });

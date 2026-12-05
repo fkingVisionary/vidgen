@@ -15,7 +15,7 @@
  */
 
 /** The groups a brand set's files are shown in, in the order the board draws them. */
-export const BRAND_GROUP_KEYS = ['logos', 'mascot', 'expressions', 'poses', 'views', 'mouths', 'fonts', 'other'] as const;
+export const BRAND_GROUP_KEYS = ['logos', 'mascot', 'expressions', 'poses', 'views', 'mouths', 'fonts', 'costumes', 'other'] as const;
 export type BrandGroupKey = (typeof BRAND_GROUP_KEYS)[number];
 
 /** A brand file's approval as the registry records it. */

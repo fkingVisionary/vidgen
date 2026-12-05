@@ -1064,6 +1064,59 @@ the transition".
   changes too: every presenter segment and the cold open's narrator.
 - **Built** (NARR-1, 2026-12-05).
 
+## SW-035: Two thumbnail styles: the owner's banner over a painted scene, and the big reaction
+
+Date: 2026-12-06. Decided by: the owner, with two sets of reference pictures
+(their own drafts, and another channel's thumbnails): "I think we need to be
+able to make both kind of thumbnails but [the other channel's] are very strong
+but I assume because if the recognisable character". Built by THUMB-1
+(docs/design/THUMBNAILS.md).
+
+- **banner-scene**, Say What?'s default, matches the owner's drafts: the
+  presenter from his approved vector art, big on the left third, cropped at
+  the waist; a yellow torn-paper banner (seeded, so the same seed draws the
+  same banner); two to four heavy black words, the key word alone on its line
+  and the biggest, over a red brush stroke with a tapered end; the other words
+  white on black strips. Bebas Neue has no italic, so the words are slanted.
+- **big-reaction** takes the example's principle (one recognisable
+  character, huge, reacting), not its expression: our presenter's head 55-70%
+  of the frame, his strongest reaction, a topic costume, one or two words in
+  our banner across the top with his head over the paper's lower edge (the
+  words over him), one or two figures of the episode's own cast at the sides,
+  the scene blurred and lifted. Never another channel's character, caption
+  treatment (white outlined capitals across the top edge), artwork or
+  distinctive expression.
+- **One painted scene per episode package**: one call through the channel's
+  image model, task `studio.package.scene`, capped at $0.30 and priced first;
+  both styles reuse it; it is in the frame's ledger, so in the episode's
+  spend. A painting that fails, is refused, cannot be priced or is over the cap
+  falls back to the story's key art, is recorded as such, and both styles are
+  still drawn.
+- **Eight topic costumes** as brand vector pieces (fedora, pith helmet,
+  miner's helmet, laurel wreath, top hat, captain's cap, hard hat, lab
+  goggles), registered awaiting the owner's approval and drawn meanwhile. The
+  Packager picks one or none for big-reaction; hand props come only with the
+  poses that hold one (magnifier, book).
+- **Words per layout**: the Packager writes banner-scene's two to four and
+  big-reaction's one or two, with the banner's key word, the expression and
+  the costume (prompt `studio-package-episode-1.2-2026-12-06`); the pays-off
+  check covers every layout's words. Other channels' prompts are unchanged.
+- **Say What?'s layouts**: banner-scene, big-reaction, subject-dominant. The
+  seed gives a seeded channel whose newest version still has the first layouts
+  (subject-dominant, mascot-reaction, character-side) one new guide version
+  (note `thumbnails SW-035: …`); a person's own layouts are left alone.
+- **The Sample page** gets a thumbnail preview of both styles for the sample's
+  story or a topic: one painting, $0.30 cap, recorded on the sample's ledger.
+- What the task left open, decided by the builder: the geometry above
+  (docs/design/THUMBNAILS.md: the presenter's casing 48% of the height on
+  banner-scene, the big head at 68%, the crown a third of the paper's height
+  into it); costumes on big-reaction only; the skew of 11°; the side figures'
+  reacting pose; the painting's prompt; single films never draw the new
+  layouts (they need an episode's painting and its own words); the test
+  fixture `SAY_WHAT_PROFILE_V1` keeps the first layouts, as it keeps the
+  other settings stored before their decisions.
+- **Built** (THUMB-1, 2026-12-06).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

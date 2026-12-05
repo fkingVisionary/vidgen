@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="top-hat" data-antennae="over">
+  <title>Say What? topic costume: top hat</title>
+  <desc>A topic costume for thumbnails (THUMB-1), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(8 500 290) translate(500 300) scale(1.12) translate(-500 -300)">
+    <path id="tophat-crown" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 398 292 L 410 96 C 410 80, 590 80, 590 96 L 602 292 C 540 286, 460 286, 398 292 Z"/>
+    <path id="tophat-crown-glint" fill="#45454F" d="M 424 110 L 452 108 L 444 280 L 414 282 Z"/>
+    <path id="tophat-top" fill="#33333C" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 410 96 C 410 74, 590 74, 590 96 C 590 112, 410 112, 410 96 Z"/>
+    <path id="tophat-band" fill="#E53935" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 404 236 C 470 228, 530 228, 596 236 L 600 272 C 532 264, 468 264, 400 272 Z"/>
+    <path id="tophat-brim" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 300 300 C 340 274, 660 274, 700 300 C 712 312, 694 324, 668 320 C 590 306, 410 306, 332 320 C 306 324, 288 312, 300 300 Z"/>
+  </g>
+</svg>

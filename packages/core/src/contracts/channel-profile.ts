@@ -418,8 +418,24 @@ export type ChannelBrand = z.infer<typeof ChannelBrand>;
 
 // ── Thumbnail ────────────────────────────────────────────────────────────────
 
-export const THUMBNAIL_LAYOUTS = ['character-side', 'mascot-reaction', 'subject-dominant'] as const;
+/**
+ * The compositions the packager draws (1280×720). The last two are THUMB-1's (SW-035): banner-scene, the owner's own
+ * drafts (the presenter big on the left third over the episode's painted scene, a yellow torn-paper banner with two to
+ * four words, the key word biggest over a red brush stroke); big-reaction, the presenter's head huge with a topic
+ * costume, one or two words in the same banner, small figures of the episode's cast reacting at the sides.
+ */
+export const THUMBNAIL_LAYOUTS = ['character-side', 'mascot-reaction', 'subject-dominant', 'banner-scene', 'big-reaction'] as const;
 export type ThumbnailLayout = (typeof THUMBNAIL_LAYOUTS)[number];
+/** The layouts drawn with the presenter's vector art and the episode's painted scene (THUMB-1): they need a presenter. */
+export const PRESENTER_THUMBNAIL_LAYOUTS: readonly ThumbnailLayout[] = ['mascot-reaction', 'banner-scene', 'big-reaction'];
+/** How many words each layout takes, at most (the profile's maxWords caps them too) and at least. */
+export const THUMBNAIL_LAYOUT_WORDS: Partial<Record<ThumbnailLayout, { min: number; max: number }>> = { 'banner-scene': { min: 2, max: 4 }, 'big-reaction': { min: 1, max: 2 } };
+/**
+ * The topic costumes the brand set can draw on the presenter's head (THUMB-1): separate vector pieces over his
+ * approved art (brand/say-what/costumes), registered awaiting the owner's approval.
+ */
+export const THUMBNAIL_COSTUMES = ['detective-fedora', 'explorer-hat', 'miner-helmet', 'laurel-wreath', 'top-hat', 'captain-cap', 'hard-hat', 'lab-goggles'] as const;
+export type ThumbnailCostume = (typeof THUMBNAIL_COSTUMES)[number];
 
 /** How the code composes the thumbnail; the defaults are the composition the packager draws today. */
 export const ChannelThumbnail = z.strictObject({
@@ -566,12 +582,12 @@ export const ChannelProfile = z.strictObject(PROFILE_SHAPE).superRefine((p, ctx)
     [p.visual.presence === 'presenter-only', ['visual', 'presence'], 'a presenter-only stage'],
     [p.visual.narrator !== undefined, ['visual', 'narrator'], 'the narrator on screen'],
     [t.mascot !== 'none', ['thumbnail', 'mascot'], `a thumbnail mascot ("${t.mascot}")`],
-    [t.layouts.includes('mascot-reaction'), ['thumbnail', 'layouts'], 'the mascot-reaction layout'],
+    ...PRESENTER_THUMBNAIL_LAYOUTS.map((l): [boolean, (string | number)[], string] => [t.layouts.includes(l), ['thumbnail', 'layouts'], `the ${l} layout`]),
   ];
   for (const [needed, path, what] of needsPresenter) if (needed && !p.identity.presenter) ctx.addIssue({ code: 'custom', message: `${what} needs identity.presenter`, path });
   // The narrator is the presenter drawn over the story scenes, never cast into them: only a presenter-only stage has one.
   if (p.visual.narrator && p.visual.presence !== 'presenter-only') ctx.addIssue({ code: 'custom', message: `the narrator on screen needs visual.presence "presenter-only" (not "${p.visual.presence}")`, path: ['visual', 'narrator'] });
-  if (t.layouts.includes('mascot-reaction') && t.mascot === 'none') ctx.addIssue({ code: 'custom', message: 'the mascot-reaction layout needs thumbnail.mascot other than "none"', path: ['thumbnail', 'mascot'] });
+  for (const l of PRESENTER_THUMBNAIL_LAYOUTS) if (t.layouts.includes(l) && t.mascot === 'none') ctx.addIssue({ code: 'custom', message: `the ${l} layout needs thumbnail.mascot other than "none"`, path: ['thumbnail', 'mascot'] });
 
   const colors = p.brand.colors;
   if (colors.length) {

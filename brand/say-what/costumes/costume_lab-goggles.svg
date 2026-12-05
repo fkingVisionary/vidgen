@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="lab-goggles" data-antennae="under">
+  <title>Say What? topic costume: lab goggles</title>
+  <desc>A topic costume for thumbnails (THUMB-1), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="under": the antennae stay where they are, behind it. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="translate(0 0)">
+    <path id="goggles-strap" fill="#3A3A46" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 186 270 C 330 256, 670 256, 814 270 L 816 312 C 670 298, 330 298, 184 312 Z"/>
+    <path id="goggles-bridge" fill="#3A3A46" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 448 270 L 552 270 L 552 304 L 448 304 Z"/>
+    <path id="goggles-frame-right" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 316 286 C 316 238, 356 222, 396 222 C 436 222, 476 238, 476 286 C 476 334, 436 346, 396 346 C 356 346, 316 334, 316 286 Z"/>
+    <path id="goggles-frame-left" fill="#26262E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 524 286 C 524 238, 564 222, 604 222 C 644 222, 684 238, 684 286 C 684 334, 644 346, 604 346 C 564 346, 524 334, 524 286 Z"/>
+    <path id="goggles-lens-right" fill="#BFE6F7" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 340 286 C 340 254, 366 244, 396 244 C 426 244, 452 254, 452 286 C 452 318, 426 324, 396 324 C 366 324, 340 318, 340 286 Z"/>
+    <path id="goggles-lens-left" fill="#BFE6F7" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 548 286 C 548 254, 574 244, 604 244 C 634 244, 660 254, 660 286 C 660 318, 634 324, 604 324 C 574 324, 548 318, 548 286 Z"/>
+    <path id="goggles-glint-right" fill="#FFFFFF" d="M 360 272 C 366 258, 388 254, 398 258 C 386 266, 372 276, 364 286 Z"/>
+    <path id="goggles-glint-left" fill="#FFFFFF" d="M 568 272 C 574 258, 596 254, 606 258 C 594 266, 580 276, 572 286 Z"/>
+  </g>
+</svg>

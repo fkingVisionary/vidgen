@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
+import { ThumbnailPreview } from '../components/ThumbnailPreview.tsx';
 import { TitlePreview } from '../components/TitlePreview.tsx';
 import { VideoPlayer } from '../components/player.tsx';
 import { primary, secondary, summary } from '../components/ui.ts';
@@ -12,7 +13,8 @@ import { aboutLocal, setDisplayCurrency, withLocal } from '../format.ts';
  * channel has a track), so the owner can see whether it is up to scratch. The page shows what it may spend before
  * the tap, takes one confirm, shows the progress line while it is made, then the video with a download link and what
  * it found, in plain words. GET and POST /api/channels/:ref/sample (apps/api/src/routes/sample.ts). Below it, the
- * title intro preview (components/TitlePreview.tsx): an episode's 3 to 5 second title flash for a typed title.
+ * title intro preview (components/TitlePreview.tsx): an episode's 3 to 5 second title flash for a typed title. The
+ * thumbnail preview (components/ThumbnailPreview.tsx, SW-035): the two thumbnail styles for the sample's story or a topic.
  */
 
 type Status = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
@@ -236,6 +238,7 @@ export function SamplePage() {
       )}
 
       <TitlePreview channelRef={ref} />
+      <ThumbnailPreview channelRef={ref} />
     </div>
   );
 }

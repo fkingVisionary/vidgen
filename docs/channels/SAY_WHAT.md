@@ -316,6 +316,23 @@ investigating.
   publishes another title. The thumbnails' words add to the title and never
   repeat it. The episode's first chapter is "Intro" at 0:00 (the flash and
   the introduction).
+- **Two thumbnail styles** (SW-035, docs/design/THUMBNAILS.md), both over one
+  painted scene per episode (a comic-ink painting of the episode's most
+  striking moment, no lettering, at most $0.30):
+  - **banner-scene**, the default, as the owner's own drafts: the presenter big
+    on the left third, a yellow torn-paper banner with two to four heavy black
+    words, the key word alone on its line and biggest over a red brush stroke,
+    the other words white on black strips.
+  - **big-reaction**: the presenter's head huge (55–70% of the frame), his
+    strongest reaction, a topic costume on his head when one fits (detective's
+    fedora, explorer's pith helmet, miner's helmet, laurel wreath, top hat,
+    captain's cap, hard hat, lab goggles), one or two words in the same banner
+    across the top, and one or two small figures from the episode's own cast at
+    the sides.
+  - Then `subject-dominant`. Each layout has its own words, checked like a
+    title. The costumes await the owner's approval and are drawn meanwhile.
+  - Never another channel's character, caption treatment (white outlined
+    capitals across the top), artwork or distinctive expression.
 
 ## 9. Quality standards
 

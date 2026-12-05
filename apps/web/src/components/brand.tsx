@@ -156,7 +156,7 @@ function Whole({ view }: { view: ChannelBrandView }) {
   return (
     <div id="brand-whole" className="space-y-6" data-brand-whole>
       {logos && <Logos group={logos} name={view.channel.name} />}
-      {(['mascot', 'expressions', 'poses', 'views'] as const).map((key) => {
+      {(['mascot', 'expressions', 'poses', 'views', 'costumes'] as const).map((key) => {
         const g = groupOf(view, key);
         return g ? <Pictures key={key} group={g} name={view.channel.name} /> : null;
       })}

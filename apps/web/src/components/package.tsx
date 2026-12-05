@@ -3,10 +3,10 @@ import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
+import { thumbnailStyleName } from '../thumbnail-styles.ts';
 import { useIdeaRefresh } from './ideas.tsx';
 
-const LAYOUT_NAMES: Record<string, string> = { 'character-side': 'Character to the side', 'subject-dominant': 'Subject dominant', 'mascot-reaction': 'Mascot reaction' };
-const layoutName = (l: string) => LAYOUT_NAMES[l] ?? l;
+const layoutName = thumbnailStyleName;
 
 /** The pays-off verdict on a title (null: not checked). */
 function titleVerdict(pkg: VideoPackageView, title: string, n: number) {
@@ -60,6 +60,11 @@ export function PackagePanel({ projectId, pkg }: { projectId: string; pkg: Video
                   <input type="radio" name={`thumb-${pkg.id}`} checked={t.layout === usedThumbnail} disabled={pick.isPending} onChange={() => pick.mutate(t.layout)} />
                   {layoutName(t.layout)}
                 </span>
+                {t.text && (
+                  <span className="block text-xs break-words text-stone-500" data-thumbnail-words>
+                    “{t.text}”
+                  </span>
+                )}
               </label>
             ))}
           </div>
