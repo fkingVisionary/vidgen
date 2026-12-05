@@ -1607,7 +1607,8 @@ function countBy(items: readonly string[]): Record<string, number> {
 
 /** The one-line "animation render summary" (logged and recorded as progress). */
 export function summaryOf(r: AnimationRenderReport, input: Pick<AnimationRenderJobInput, 'renderId'> & Partial<Pick<AnimationRenderJobInput, 'version'>>, what = `storyboard v${input.version}`): { line: string; data: Record<string, unknown> } {
-  const failed = r.checks.filter((c) => !c.ok).map((c) => c.name);
+  // Information checks (no music, sounds that could not be had) never count as flagged, as in checksPassed (KI-380).
+  const failed = r.checks.filter((c) => !c.ok && !INFORMATION_CHECKS.includes(c.name)).map((c) => c.name);
   const line = `animation render summary: ${what} → ${(r.durationMs / 1000).toFixed(1)} s ${r.width}×${r.height}; ${r.scenes.total} scenes (${Object.entries(r.scenes.byTemplate).map(([k, v]) => `${v} ${k}`).join(', ')}); ${r.fallbacks.length} fallback(s); ${r.newCast.length} new cast item(s)${r.missingCast.length ? `, ${r.missingCast.length} missing` : ''}; music ${r.music.narrationOnly ? 'none (narration only)' : `${r.music.cues.length} cue(s), ${Math.round(r.music.coverage * 100)}%`}; render ${r.render?.framesPerSecond ?? '?'} fps; $${r.costs.spentUsd.toFixed(4)} of $${r.costs.ceilingUsd}; checks ${failed.length ? `flagged: ${failed.join(', ')}` : 'passed'}`;
   return {
     line,
