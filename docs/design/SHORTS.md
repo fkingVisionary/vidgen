@@ -41,7 +41,7 @@ The mock-up of a Short's first frame is
 
 Each story of an episode is its own project (`kind = EPISODE_STORY`) with an approved architecture, an approved
 script, a narration and a Judge-passed render (ANTHOLOGY_EPISODES §1.5). The architecture already proposes
-`content_opportunities` (ARCHITECTURE.md §12, "Content opportunities"; STATUS.md SE2): LONG_FORM, SHORT or BOTH, at
+`content_opportunities` (ARCHITECTURE.md §13, "Content opportunities"; STATUS.md SE2): LONG_FORM, SHORT or BOTH, at
 most 12, each naming beat ids, its claims (only those of its beats, so only approved dossier claims), a hook, a
 central question, a payoff, a target duration (15–180 s), whether it stands alone (`independent` / requires
 context), and a SHORT-FORM POTENTIAL (hook 0.25, payoff 0.20, standalone 0.20, visual 0.15, emotion 0.10, pace
@@ -92,7 +92,7 @@ conclusion give no Shorts: they are the presenter's connective words, not a surp
 ### 1.5 What every Short is
 
 1. **A hook in the first 1–2 s**: frame 0 already shows the story's people mid-action, the narrator, and the hook
-   sentence as a caption (§3.6); the voice starts within 0.3 s and has said the hook by 3 s.
+   sentence as a caption (§3.6); the voice starts within 0.3 s and has said the hook by 3.3 s.
 2. **One surprising true thing**: one claim, the one the hook promises, told with what it needs and nothing else.
 3. **A payoff**: the "say what?" turn, the sentence the story built to.
 4. **A pointer to the full episode**: a last line, picked by code from a fixed set, that promises only what the
@@ -128,13 +128,14 @@ The Short's writer (one model call per Short) is given the opportunity, the appr
 and their neighbours (text, class, claims, presentation, narrated length), the episode's title, and the rules:
 
 - **A lifted sentence** is an approved sentence, word for word, with three allowed edits only: a leading connective
-  dropped ("But", "So", "And then"); a pronoun replaced by the name it stands for in the script ("he" → "Paul
-  Doumer"); a trailing clause dropped at a comma or dash. Code checks each lift against its source block exactly
-  (the edits are the only differences).
+  dropped ("But", "So", "And then"); a pronoun replaced by the noun it stands for in the script ("they" → "the
+  rat catchers"); a trailing clause dropped at a comma or dash. Code checks each lift against its source block
+  exactly (the edits are the only differences).
 - **The hook** is the first sentence. Best: a lifted sentence that states the surprising thing ("Hanoi paid a cent
-  for every rat tail."). Otherwise one new sentence of at most 12 words whose figures, names, places and dates all
-  occur in the Short's lifted sentences or their claims (the Packager's figure check, `extractFigures`,
-  `modules/story/src/text.ts`), worded with the same hedge when its claim is not ESTABLISHED.
+  for every rat tail."). Otherwise one new sentence whose figures, names, places and dates all occur in the
+  Short's lifted sentences or their claims (the pays-off check's reading of figures, `extractFigures`,
+  `modules/story/src/text.ts`), worded with the same hedge when its claim is not ESTABLISHED. Either way, at most
+  8 words, so that it is said by 3.3 s.
 - **The pointer** is code's, not the model's (§1.5).
 - Also written in the same call: the title, the description's one-sentence lead and two topic hashtags (§6).
 
@@ -217,13 +218,13 @@ hook's action.** The set, bodies and the narrator's legs may run outside it.
 ### 3.3 The narrator's place
 
 Bottom-left, as in the stories, facing into the picture, never mirrored, drawn only from the vector master with all
-his life (breath, blinks, nods, the lively mouth, blink cuts and squashes; SW-031, SW-034). In 9:16 he is about 500
-px tall (0.26 of the frame's height), his casing's left side a little past the frame's edge (bleed left 0.08), his
-face inside the safe box. He cannot also bleed below the frame as he does in 16:9: with his face in the box his feet
-end near y 1480, inside the bottom bar. So he always wears the sticker halo there, which reads as a presenter
-sticker over the scene rather than a man standing in the street. He is on screen from frame 0 to the end except
-during a map or document shot that needs the width (as in the stories), and he never covers a caption. A new
-`narratorZone` portrait corner (SH-2) states this geometry; the 16:9 corner is untouched.
+his life (breath, blinks, nods, the lively mouth, blink cuts and squashes; SW-031, SW-034). In 9:16 he is about 500 px
+tall (0.26 of the frame's height), his casing at the frame's left edge, his face inside the safe box. He cannot also
+bleed below the frame as he does in 16:9: with his face in the box his feet end near y 1480, inside the bottom bar. So
+he always wears the sticker halo there, which reads as a presenter sticker over the scene rather than a man standing
+in the street. He is on screen from frame 0 to the end except during a map or document shot that needs the width (as
+in the stories), and he never covers a caption. A new `narratorZone` portrait corner (SH-2) states this geometry; the
+16:9 corner is untouched.
 
 ### 3.4 Re-timing and re-framing the story's staging (code)
 
@@ -241,7 +242,7 @@ payoff scene's staging from its busiest moment (frame 0 shows the action, not an
 1. **Scale.** The world is drawn at a scale s that makes the tallest person in the shot about 0.27 of the frame's
    height (≈ 520 px), s within 0.8–1.1 (sharp: never enlarged past 1.1).
 2. **Floor.** The set's measured floor line (`surfaces.ts`, already read once per set) lands at y 800.
-3. **Window.** Its width is 1080/s world pixels (62% to 85% of the set's width). Its centre follows the shot's
+3. **Window.** Its width is 1080/s world pixels (51% to 70% of the set's width). Its centre follows the shot's
    action: the box round the people who act (talk, change pose, move) and the props they use, kept on the set.
 4. **Compress.** If the action is wider than the window less its margins, people and props are moved toward the
    window's centre by one factor k (order and facing kept), down to k = 0.6.
@@ -279,19 +280,20 @@ No video generation, no new characters (the cast is the story's), no new props.
 
 ### 3.6 Big captions and the first frame
 
-**Captions** (the existing `shorts` style, laid out for 9:16): Montserrat ExtraBold, 92 design px (≈ 7 mm tall on a
-6-inch phone held upright), white with a 13 px near-black outline and a hard shadow, the word being spoken in the
-brand yellow `#FFD700` with the style's little pop; at most two lines and about 16 characters a line; inside the
-captions band. The words are the script's as written, with their capitals and punctuation, and a cue breaks at
-every sentence end and scene cut, as in the stories (SW-031). Burned in: a Short has no sidecar captions worth
-relying on.
+**Captions** (the existing `shorts` style, laid out for 9:16): Montserrat ExtraBold, 92 design px (a line about 5–6 mm
+tall on a 6-inch phone held upright, against about 2 mm for the 16:9 captions seen upright), white with a 13 px
+near-black outline and a hard shadow, the word being spoken in the brand yellow `#FFD700` with the style's little pop;
+at most two lines and about 16 characters a line; inside the captions band. The words are the script's as written,
+with their capitals and punctuation, and a cue breaks at every sentence end and scene cut, as in the stories (SW-031).
+Burned in: a Short has no sidecar captions worth relying on.
 
 **The first frame is the hook.** No fade from black (the long form's 400 ms fade-in is dropped). Frame 0 shows:
 
 - the hook's scene at its busiest moment, with at least one person of the story doing the thing;
 - the narrator in his corner with the face of the line (surprised, excited);
-- the hook cue: the whole first sentence (at most 7 words, two lines) already on screen, its key words (named by
-  the writer, the claim's subject) in yellow; from the second cue on, the usual word-by-word highlight.
+- the hook cue: the first sentence already on screen whole (or, past two lines of about 16 characters, its first
+  part to a word break), its key words (named by the writer, the claim's subject) in yellow; from the next cue on,
+  the usual word-by-word highlight.
 
 The Short ends on a cut, not a fade, so its loop restarts on the hook.
 
@@ -335,7 +337,7 @@ The same rules as the story, because the Short is a story render in a new frame:
 |---|---|
 | Format | 1080×1920, 30 fps, H.264, yuv420p |
 | Length | 20–58 s |
-| Hook timing | First word by 0.3 s; the hook sentence said by 3.0 s; at frame 0 a story person in the safe box, the hook cue and the narrator on screen |
+| Hook timing | First word by 0.3 s; the hook sentence (at most 8 words) said by 3.3 s; at frame 0 a story person in the safe box, the hook cue and the narrator on screen |
 | Stands alone | The first sentence has no pronoun or "that year"/"the plan" without its noun; the opportunity is `independent` |
 | Claims only | Every sentence a valid lift or a hook made of their figures and names; every claim one of its source blocks'; hedges kept; no FICTION |
 | Captions legible | Every cue inside the captions band; 92 design px; at most 2 lines; never over the narrator |
@@ -363,8 +365,9 @@ reason, on the Gate 2 card.
 ### 6.1 Title, description, hashtags
 
 - **Title**: at most 60 characters (aim for 40: the feed shows a line), sentence case, the hook as a plain curiosity
-  line, no hashtags, no "#Shorts". Every figure and name in it must occur in the Short's claims (the Packager's
-  pays-off check, `payOffCheckOf`). Example: "Hanoi paid a cent for every rat tail".
+  line, no hashtags, no "#Shorts". It carries a claim key, and every figure and name in it must occur in that
+  claim, which a lifted sentence of the Short cites (the episode's "pays off" check, ANTHOLOGY_EPISODES §10.4,
+  run on the Short's sentences instead of the cut's). Example: "Hanoi paid a cent for every rat tail".
 - **Description** (composed by code, as the episode's is): line 1, "The full story: <episode title>" and the long
   video's link (`https://youtu.be/<id>`); the writer's one-sentence lead; the AI disclosure line the channel uses;
   the reconstruction note when a lifted sentence is a RECONSTRUCTION block; "Sources are in the full episode's
