@@ -280,10 +280,12 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(s.voiceProvider.asked).toHaveLength(keys.size);
     expect(s.voiceProvider.asked[0]).toMatchObject({ seconds: 20, loop: true });
 
-    // The mix measured within the rule: the bed 26 dB under the voice under speech and 18 between, a knock under the
+    // The mix measured within the rule, as heard (KI-400: the knocks play without the duck under the voice, the bed
+    // keeps it and is measured after it): the bed 26 dB under the voice under speech and 18 between, a knock under the
     // words 20 under it, each within the 2 dB tolerance (never louder than its band); all of them under the music bus.
     const levels = sfx.levels!;
     expect(levels.ok).toBe(true);
+    expect(levels.heard).toBe(true);
     expect(levels.effects.length).toBe(sfx.placed.length);
     for (const e of levels.effects) {
       expect(e.ok, e.id ?? '').toBe(true);
@@ -293,7 +295,7 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
         expect(e.speechRatioDb ?? e.gapRatioDb).not.toBeNull();
       } else {
         expect(e.targetDb, e.id ?? '').toBe(spots.find((p) => p.id === e.id)!.dbBelowVoice);
-        expect(e.peakRatioDb!, e.id ?? '').toBeGreaterThanOrEqual(e.targetDb! - 2);
+        expect(Math.abs(e.peakRatioDb! - e.targetDb!), e.id ?? '').toBeLessThanOrEqual(2);
       }
     }
     expect(levels.bus.ok).toBe(true);
@@ -309,6 +311,7 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(check('sfx')).toMatchObject({ ok: true, detail: expect.stringContaining(`${sfx.beds} ambience bed(s) and ${sfx.spots} spot effect(s) in the mix (${keys.size} generated, 0 reused); ${sfx.flair!.perMinute.spots} spot effect(s) and ${sfx.flair!.perMinute.beds} bed(s) a minute (`) });
     expect(check('sfx')!.detail).toContain(`${sfx.dropped.filter((d) => d.meaning).length} left out as not about its shot's words or action`);
     expect(check('sfx-levels')!.detail).toContain('spot effects under the words');
+    expect(check('sfx-levels')!.detail).toContain('measured as heard');
     expect(check('sfx-levels')!.detail).toMatch(/spot effects over the narrator's words \d+\.\d dB under the voice there \(aim 20\)/);
     expect(check('music-levels')).toMatchObject({ ok: true });
     expect(on.report.checksPassed).toBe(on.report.checks.filter((c) => c.name !== 'music' && c.name !== 'sfx').every((c) => c.ok));
