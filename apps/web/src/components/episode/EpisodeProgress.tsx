@@ -83,9 +83,11 @@ export function ChannelNote({ note, compact = false }: { note: EpisodeChannelNot
       </p>
     );
   }
+  // A paused or archived channel is the now sentence itself (it leads with it): the note under it is its way back only.
+  const said = note.kind === 'PAUSED' || note.kind === 'ARCHIVED';
   return (
     <section className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3" role="status" data-channel-note={note.kind}>
-      <p className="text-sm leading-snug break-words text-amber-950">{note.sentence}</p>
+      {!said && <p className="text-sm leading-snug break-words text-amber-950">{note.sentence}</p>}
       <Link to={note.href} className="inline-flex min-h-11 items-center justify-center rounded-md bg-amber-900 px-4 text-sm font-semibold text-white hover:bg-amber-800" data-channel-note-link>
         {note.link}
       </Link>
