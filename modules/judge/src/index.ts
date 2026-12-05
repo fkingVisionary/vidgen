@@ -491,3 +491,5 @@ export { catalogueEntry, loadCatalogueFacts, renderProvenance, staleCatalogue, u
 export { decideOrdering, precheckOrder, roundsUsed, type OrderingAction } from './episodes/steps/ordering.ts';
 export { decideNarrating, measuredOf, type NarratingAction } from './episodes/steps/narrating.ts';
 export { decideFrame, decideProducing, segmentMarks, type ProducingAction, type SegmentMark } from './episodes/steps/producing.ts';
+export { EPISODE_DIRECTOR_WAITING, STALL_LOOKS, STALL_MIN_MS, type WaitingFact } from './episodes/steps/waiting.ts';
+export { noOtherOrderHold } from './episodes/steps/ordering.ts';
