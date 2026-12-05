@@ -193,6 +193,20 @@ describe('the cut', () => {
     ]);
   });
 
+  it('a runtime finding is never sent to ASSEMBLY: the cut is packaged and goes to Gate 2 with it named, spending no send-back (review SHOULD-FIX 3)', async () => {
+    const { packager, calls } = fakePackager();
+    const d = director({ judge: true, packager });
+    const { f, cutId } = await atQa(d);
+    await qaDone(f, cutId, [{ check: 'runtime', target: 'ASSEMBLY', detail: 'the episode runs 31:02, outside its runtime window of 18–25 min (test)' }]);
+    const r = await look(d, f.episodeId);
+    expect(r).toMatchObject({ status: 'AWAITING_APPROVAL' });
+    expect((await cuts(f.episodeId)).map((c) => [c.version, c.status, c.rejectedBy])).toEqual([[1, 'READY', null]]);
+    expect(calls).toEqual([cutId]);
+    const [j] = await db.judgement.findMany({ where: { projectId: f.frameProjectId, gate: 'EPISODE_FINAL' } });
+    expect(j).toMatchObject({ artifactId: cutId, verdict: 'ESCALATE', providerCallId: null });
+    expect(j!.summary).toMatch(/^Cut v1 goes to Gate 2 with faults no fix of the Director's mends .*: ASSEMBLY: runtime: the episode runs 31:02/);
+  });
+
   it('goes back to production when a segment is not rendered', async () => {
     const f = await renderedEpisode();
     await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId, segmentKey: 'T1' }, data: { status: 'PLANNED', assetId: null } });

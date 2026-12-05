@@ -2,7 +2,7 @@ import { EPISODE_LOOPS, type EpisodeStatus } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import type { ResumeSnap } from './director-ctx.ts';
-import { fixesFromJudge, fixesFromOwner, fixesFromQa, grantsOf, kindOfInstruction, planRoutes, sendBacksUsed, targetsOf, type RoutableSegment } from './fix-routes.ts';
+import { fixesFromJudge, fixesFromOwner, fixesFromQa, grantsOf, kindOfInstruction, planRoutes, sendBacksUsed, targetsOf, unmendableQa, type RoutableSegment } from './fix-routes.ts';
 import { ASSEMBLER_VERSION, FIX_STALL_LOOKS, FIX_STALL_MS, decideAssembling, fixDecision, manifestHashOf, manifestOf, producingFixDecision, type CutState, type FinishState, type SegmentState } from './steps/assembling.ts';
 import { PILOT_PRIVACY_NOTE, gate2Approval } from './service.ts';
 import { decideQa, type QaExtra } from './steps/qa.ts';
@@ -145,6 +145,27 @@ describe('the FINAL pre-check routes each blocking finding by its target', () =>
     const later = qaExtra({ ...x, cuts: used, jobs: [{ id: 'qa-2', type: 'EPISODE_QA', status: 'SUCCEEDED', error: null, cutId: 'cut-2', createdAt: new Date() }] });
     expect(decideQa(snap(), later)).toMatchObject({ kind: 'act', action: { type: 'package' } });
     expect(decideQa(snap(), { ...later, package: { shortfall: null } })).toMatchObject({ kind: 'act', action: { type: 'gate2', faults: { fixes: [{ target: 'S1' }] } } });
+  });
+
+  it('a finding a re-encode does not mend (runtime, coverage, captions, duration) is never sent to ASSEMBLY: Gate 2 names it, no send-back spent (review SHOULD-FIX 3)', () => {
+    const unmendable = [
+      { check: 'runtime', target: 'ASSEMBLY', detail: 'the episode runs 31:02, outside its runtime window of 18–25 min' },
+      { check: 'coverage', target: 'ASSEMBLY', segmentKey: 'T1', detail: 'T1 of the running order is not in the cut' },
+      { check: 'captions', target: 'ASSEMBLY', detail: 'the captions stop 40 s before the end' },
+      { check: 'duration', target: 'ASSEMBLY', detail: 'the master runs 20:00, its segments 20:09' },
+    ];
+    expect(fixesFromQa(unmendable)).toEqual([]);
+    expect(unmendableQa(unmendable).map((b) => b.check)).toEqual(['runtime', 'coverage', 'captions', 'duration']);
+    expect(unmendableQa([{ check: 'segment-av', target: 'ASSEMBLY', segmentKey: 'INTRO', detail: 'long' }, { check: 'stream', target: 'ASSEMBLY', detail: 'x' }, { check: 'av', target: 'ASSEMBLY', detail: 'x' }])).toEqual([]);
+    // With every send-back left: packaged, then Gate 2 with the findings named, never a rejection.
+    const x = qaExtra({ report: { id: 'r1', blocking: unmendable, reviewDone: true }, package: null });
+    expect(decideQa(snap(), x)).toMatchObject({ kind: 'act', action: { type: 'package' } });
+    const d = decideQa(snap(), { ...x, package: { shortfall: null } });
+    expect(d).toMatchObject({ kind: 'act', action: { type: 'gate2', judgementId: null, faults: { fixes: [{ target: 'ASSEMBLY' }, { target: 'ASSEMBLY' }, { target: 'ASSEMBLY' }, { target: 'ASSEMBLY' }] } } });
+    expect(d.kind === 'act' && d.action.type === 'gate2' && d.action.reason).toMatch(/^Cut v1 goes to Gate 2 with faults no fix of the Director's mends \(a new cut of the same segments would have them too\): ASSEMBLY: runtime: the episode runs 31:02/);
+    // Beside a finding a route mends: the cut is sent back for that one only.
+    const mixed = decideQa(snap(), qaExtra({ report: { id: 'r1', blocking: [...unmendable, { check: 'freeze', target: 'S2', segmentKey: 'S2', detail: 'S2 freezes for 4 s' }], reviewDone: true }, package: null }));
+    expect(mixed).toMatchObject({ kind: 'act', action: { type: 'reject', plan: { rejectionTarget: ['S2'] } } });
   });
 
   it("the pays-off check: a package short of two titles or a thumbnail sends PACKAGE back (rejected_by 'judge'); a full one is judged", () => {

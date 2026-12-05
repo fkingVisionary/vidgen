@@ -8,7 +8,7 @@ import { EPISODE_PACKAGING_LEASE_MS } from '../../packaging.ts';
 import { EPISODE_BUDGET_GRANTED, frameCapUsd } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
 import { FINAL_ARTIFACT_KIND, FINAL_GATE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary } from '../final-artifact.ts';
-import { centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, type FixPlan, type QaBlocking } from '../fix-routes.ts';
+import { centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, unmendableQa, type FixPlan, type QaBlocking } from '../fix-routes.ts';
 import { applyFix, fixDecision, grantAnswer, jobsOf, liveJob, loadFinish, manifestOf, newestCut, type CutState, type FinishState, type FixAction } from './assembling.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 
@@ -23,7 +23,9 @@ import { cannotStartHold, resumedFor } from './common.ts';
  *  2. The FINAL pre-check, part one: blocking QA findings send the cut back by their targets (a pre-check SEND_BACK
  *     judgement of the Director's own, the cut REJECTED rejected_by 'qa', the fix started: fix-routes.ts) while the
  *     send-backs last (EPISODE_LOOPS.finalSendBacks); after them the cut is packaged and goes to Gate 2 with its
- *     faults.
+ *     faults. A finding on the cut as a whole that a re-encode does not mend (runtime, coverage, captions, duration,
+ *     the master's loudness: unmendableQa) is never sent back: the cut is packaged and goes to Gate 2 with it named,
+ *     spending no send-back.
  *  3. Packaging (Q9): the frame's cap against its spend first (frameCapUsd: packaging has no check of its own; over
  *     it, a budget hold whose "go on" grants the frame what packaging needs); then Packager.packageEpisode, the lease
  *     renewed first (a 409 while another run pays for the cut: wait).
@@ -171,6 +173,7 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   // 2. The pre-check: blocking QA findings.
   const allowed = sendBackAllowed(x.cuts);
   const faults = fixesFromQa(blocking);
+  const unmendable = unmendableQa(blocking);
   const qaPlan = faults.length ? planRoutes(faults, x.segments) : null;
   if (qaPlan?.routes.length && allowed) {
     const fixes = fixesOfPlan(qaPlan);
@@ -199,9 +202,10 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
     const plan = planRoutes([{ target: 'PACKAGE', kind: null, instruction: x.package.shortfall }], x.segments);
     return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'judge', plan, precheck: { summary: `The package of cut v${cut.version} falls short of the final review: ${x.package.shortfall}`.slice(0, 1800), fixes: fixesOfPlan(plan) } }, why: `cut v${cut.version}'s package falls short: send PACKAGE back` };
   }
-  if (faults.length || x.package.shortfall) {
-    const listed = [...faults.map((f) => `${f.target}: ${f.instruction}`), ...(x.package.shortfall ? [`PACKAGE: ${x.package.shortfall}`] : [])];
-    const summary = `Cut v${cut.version} goes to Gate 2 with its faults (the send-backs are used up): ${listed.join('; ')}`.slice(0, 1800);
+  if (faults.length || unmendable.length || x.package.shortfall) {
+    const listed = [...faults.map((f) => `${f.target}: ${f.instruction}`), ...unmendable.map((b) => `${b.target}: ${b.check}: ${b.detail}`), ...(x.package.shortfall ? [`PACKAGE: ${x.package.shortfall}`] : [])];
+    const why = faults.length || x.package.shortfall ? 'its faults (the send-backs are used up)' : 'faults no fix of the Director\'s mends (a new cut of the same segments would have them too)';
+    const summary = `Cut v${cut.version} goes to Gate 2 with ${why}: ${listed.join('; ')}`.slice(0, 1800);
     return { kind: 'act', action: { type: 'gate2', cutId: cut.id, reason: summary, judgementId: null, faults: { summary, fixes: listed.slice(0, 12).map((l) => ({ target: l.split(':')[0]!, instruction: l.slice(0, 1500) })) } }, why: 'Gate 2 with the faults' };
   }
 

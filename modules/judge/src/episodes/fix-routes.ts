@@ -124,10 +124,26 @@ export interface QaBlocking {
 /** QA checks whose fault is a segment's length: words (written to length again); any other on a segment is its picture or sound. */
 const LENGTH_CHECKS = new Set(['story-length', 'part-length']);
 
-/** The fixes of a cut's blocking QA findings (the FINAL pre-check, §9.4): QA and EPISODE targets are not fixes (rerun, owner). */
+/**
+ * QA checks on the cut as a whole (target ASSEMBLY) that a re-encode mends: the master's streams, its sound against
+ * its picture, a segment's sound against its picture. The others (the runtime, the coverage of the running order, the
+ * captions, the master's duration against its segments, the master's loudness, true peak and total black) come out
+ * the same from a new cut of the same segments: no route the Director can ask for mends them (unmendable).
+ */
+export const REENCODE_CHECKS: ReadonlySet<string> = new Set(['stream', 'av', 'segment-av']);
+
+/** The blocking findings on the cut as a whole that no route mends: they go to Gate 2 named, and spend no send-back. */
+export function unmendableQa(blocking: readonly QaBlocking[]): QaBlocking[] {
+  return blocking.filter((b) => b.target === 'ASSEMBLY' && !REENCODE_CHECKS.has(b.check));
+}
+
+/**
+ * The fixes of a cut's blocking QA findings (the FINAL pre-check, §9.4): QA and EPISODE targets are not fixes (rerun,
+ * owner), nor an ASSEMBLY finding a re-encode does not mend (unmendableQa).
+ */
 export function fixesFromQa(blocking: readonly QaBlocking[]): FixItem[] {
   return blocking
-    .filter((b) => b.target !== 'QA' && b.target !== 'EPISODE')
+    .filter((b) => b.target !== 'QA' && b.target !== 'EPISODE' && !(b.target === 'ASSEMBLY' && !REENCODE_CHECKS.has(b.check)))
     .map((b) => (b.target === 'ASSEMBLY' ? { target: 'ASSEMBLY', kind: null, instruction: `${b.check}: ${b.detail}`, segmentKey: b.segmentKey ?? null } : { target: b.target, kind: LENGTH_CHECKS.has(b.check) ? 'words' : 'visual', instruction: `${b.check}: ${b.detail}` }));
 }
 
