@@ -45,7 +45,7 @@ const narrator = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('the corner (narratorZone)', () => {
-  it("at 0.42 of a 16:9 frame: the figure x 0.020–0.157, y 0.545–0.965; reserved x 0–0.177, y 0.525–1", () => {
+  it("at 0.42 of a 16:9 frame: the figure x 0.020–0.157, y 0.545–0.965; reserved, with his art's reach (SCENE-2), x 0–0.212, y 0.491–1", () => {
     const { figure, reserved } = narratorZone(0.42);
     expect(figure.x0).toBeCloseTo(0.02, 9);
     expect(figure.x1).toBeCloseTo(0.02 + (0.42 * 740) / 1280 / (16 / 9), 9);
@@ -53,15 +53,18 @@ describe('the corner (narratorZone)', () => {
     expect(figure.y0).toBeCloseTo(0.545, 9);
     expect(figure.y1).toBeCloseTo(0.965, 9);
     expect(reserved.x0).toBe(0);
-    expect(reserved.x1).toBeCloseTo(0.177, 3);
-    expect(reserved.y0).toBeCloseTo(0.525, 9);
+    // The figure, his art's reach past it (a held-out hand, the question mark on a nod, the halo) and the margin; before SCENE-2 the box and the margin (0.177, 0.525).
+    expect(reserved.x1).toBeCloseTo(figure.x1 + NARRATOR_FRAMING.reach.right * (figure.x1 - figure.x0) + NARRATOR_LAYOUT.margin, 12);
+    expect(reserved.x1).toBeCloseTo(0.212, 3);
+    expect(reserved.y0).toBeCloseTo(figure.y0 - NARRATOR_FRAMING.reach.top * 0.42 - NARRATOR_LAYOUT.margin, 12);
+    expect(reserved.y0).toBeCloseTo(0.491, 3);
     expect(reserved.y1).toBe(1);
     // The figure's width is h × 740/1280 × 9/16 of the frame: 0.137.
     expect(figure.x1 - figure.x0).toBeCloseTo(0.137, 3);
     // In pixels the box has the rig's FIGURE_BOX shape (740 × 1280), at any frame size of the aspect.
     expect(((figure.x1 - figure.x0) * 1920) / ((figure.y1 - figure.y0) * 1080)).toBeCloseTo(740 / 1280, 9);
-    // A story figure of 0.58 (the rules' half width: height × 0.55 / (16/9) / 2) stands clear with its centre at x ≥ 0.27.
-    expect(reserved.x1 + (0.58 * 0.55) / (16 / 9) / 2).toBeCloseTo(0.27, 2);
+    // A story figure of 0.58 (the rules' half width: height × 0.55 / (16/9) / 2) stands clear with its centre at x ≥ 0.30 (0.27 before SCENE-2).
+    expect(reserved.x1 + (0.58 * 0.55) / (16 / 9) / 2).toBeCloseTo(0.302, 3);
   });
 
   it('scales with the height, keeps the left edge and the soles, and follows the aspect', () => {
@@ -70,8 +73,8 @@ describe('the corner (narratorZone)', () => {
       expect(z.figure.y1 - z.figure.y0).toBeCloseTo(h, 9);
       expect(z.figure.x0).toBe(NARRATOR_LAYOUT.left);
       expect(z.figure.y1).toBe(NARRATOR_LAYOUT.soles);
-      expect(z.reserved.x1 - z.figure.x1).toBeCloseTo(NARRATOR_LAYOUT.margin, 9);
-      expect(z.figure.y0 - z.reserved.y0).toBeCloseTo(NARRATOR_LAYOUT.margin, 9);
+      expect(z.reserved.x1 - z.figure.x1).toBeCloseTo(NARRATOR_FRAMING.reach.right * (z.figure.x1 - z.figure.x0) + NARRATOR_LAYOUT.margin, 9);
+      expect(z.figure.y0 - z.reserved.y0).toBeCloseTo(NARRATOR_FRAMING.reach.top * h + NARRATOR_LAYOUT.margin, 9);
     }
     // Portrait: the same figure is 16/9 ÷ 9/16 wider as a share of the (narrow) frame.
     expect(narratorZone(0.42, 9 / 16).figure.x1 - NARRATOR_LAYOUT.left).toBeCloseTo((0.42 * 740) / 1280 / (9 / 16), 9);
@@ -131,7 +134,9 @@ describe('bigger and a bit off the screen (SW-031: the scale and the bleed)', ()
   it('in a narrow frame the scale gives way: the corner is never wider than a quarter of the frame or the corner without the settings', () => {
     for (const a of [16 / 9, 4 / 3, 1, 9 / 16]) {
       const z = narratorZone(SAY_WHAT, a);
-      const widest = Math.max(NARRATOR_FRAMING.maxCornerWidth, narratorZone(0.42, a).reserved.x1);
+      // The corner without the settings as it was before it held his art's reach (FIGURE_BOX and the margin): the framed corner is measured against it, so it is unchanged by SCENE-2.
+      const box = NARRATOR_LAYOUT.left + (0.42 * NARRATOR_LAYOUT.figureAspect) / a + NARRATOR_LAYOUT.margin;
+      const widest = Math.max(NARRATOR_FRAMING.maxCornerWidth, box);
       expect(z.reserved.x1, `${a}`).toBeLessThanOrEqual(widest + 1e-12);
       expect(z.figure.x0).toBeCloseTo(-0.1 * (z.figure.x1 - z.figure.x0), 12);
       expect((z.figure.x1 - z.figure.x0) * a / (z.figure.y1 - z.figure.y0)).toBeCloseTo(740 / 1280, 9);
@@ -142,8 +147,9 @@ describe('bigger and a bit off the screen (SW-031: the scale and the bleed)', ()
     expect(narratorZone(SAY_WHAT, 4 / 3).reserved.x1).toBeCloseTo(0.25, 12);
     expect(narratorZone(SAY_WHAT, 4 / 3).figure.y1 - narratorZone(SAY_WHAT, 4 / 3).figure.y0).toBeCloseTo(0.456, 3);
     expect(narratorZone(SAY_WHAT, 9 / 16).figure.y1 - narratorZone(SAY_WHAT, 9 / 16).figure.y0).toBeCloseTo(0.378, 3);
-    expect(narratorZone(SAY_WHAT, 9 / 16).reserved.x1).toBeCloseTo(narratorZone(0.42, 9 / 16).reserved.x1, 12);
-    expect(narratorZone({ height: 0.42, scale: 1.6 }, 9 / 16).reserved.x1).toBeCloseTo(narratorZone(0.42, 9 / 16).reserved.x1, 12);
+    const portraitBox = NARRATOR_LAYOUT.left + (0.42 * NARRATOR_LAYOUT.figureAspect) / (9 / 16) + NARRATOR_LAYOUT.margin;
+    expect(narratorZone(SAY_WHAT, 9 / 16).reserved.x1).toBeCloseTo(portraitBox, 12);
+    expect(narratorZone({ height: 0.42, scale: 1.6 }, 9 / 16).reserved.x1).toBeCloseTo(portraitBox, 12);
   });
 
   it('the spec and its bounds: scale 1–1.6, at most 0.12 of his width past the left edge and 0.3 of his height below', () => {

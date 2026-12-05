@@ -1,4 +1,5 @@
-import { AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, type NarratorSpan } from '@docengine/core';
+import { clearOfCornerX } from '@docengine/animation';
+import { AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
 import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
@@ -80,8 +81,11 @@ export interface NarratorReactionFact {
 export interface NarratorFacts {
   /** What the render's report measured of him (report.presenter); null: the report has none, or it cannot be read. */
   measured: AnimationPresenterReport | null;
-  /** The spec's narrator as drawn: his height, his windows on the video's timeline and his reactions; null: it cannot be read. */
-  drawn: { height: number; windows: NarratorSpan[]; reactions: NarratorReactionFact[] } | null;
+  /**
+   * The spec's narrator as drawn: his height (and his scale and bleed where the spec has them, SW-031), his windows on
+   * the video's timeline and his reactions; null: it cannot be read.
+   */
+  drawn: { height: number; scale?: number; bleed?: NarratorBleed; windows: NarratorSpan[]; reactions: NarratorReactionFact[] } | null;
   /**
    * Frames he is on screen with his mouth half or wide open while no narration word is heard within
    * NARRATOR_MOUTH.slackMs (core's narratorMouthOffFrames): the report's presenter.mouthOffFrames, which the animation
@@ -111,7 +115,13 @@ export function narratorFactsOf(report: unknown, spec: unknown): NarratorFacts |
   const scenes = (Array.isArray(s.scenes) ? (s.scenes as { id?: unknown; startMs?: unknown }[]) : []).filter((x): x is { id: string; startMs: number } => typeof x?.id === 'string' && typeof x.startMs === 'number');
   const sceneAt = (ms: number) => scenes.filter((x) => x.startMs <= ms).at(-1)?.id ?? null;
   const drawn = n.success
-    ? { height: n.data.height, windows: n.data.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })), reactions: n.data.track.map((b) => ({ fromMs: b.fromMs, expression: b.expression, pose: b.pose, sceneId: sceneAt(b.fromMs) })) }
+    ? {
+        height: n.data.height,
+        ...(n.data.scale !== undefined ? { scale: n.data.scale } : {}),
+        ...(n.data.bleed ? { bleed: n.data.bleed } : {}),
+        windows: n.data.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })),
+        reactions: n.data.track.map((b) => ({ fromMs: b.fromMs, expression: b.expression, pose: b.pose, sceneId: sceneAt(b.fromMs) })),
+      }
     : null;
   const reported = measured.success ? measured.data.mouthOffFrames : undefined;
   const mouthOffFrames =
@@ -252,8 +262,24 @@ function framePrecheck(findings: readonly FrameFinding[] | null, f: GateFacts): 
   return findingsPrecheck({ ...f, qualityPassed, failedChecks }, fixes);
 }
 
-/** What a send-back for the narrator asks of the choreographer in every scene ('*'): his corner kept clear (design §4: people stand right of x 0.27). */
+/**
+ * What a send-back for the narrator asks of the choreographer in every scene ('*'): his corner kept clear (design §4:
+ * people stand right of x 0.27). A narrator without a scale or a bleed keeps this text, byte for byte
+ * (narratorCornerFix).
+ */
 export const NARRATOR_CORNER_FIX = 'stage people, props and words right of x 0.27, keeping the left fifth of the frame below the shoulders free for the narrator';
+
+/**
+ * The corner hint of a render's narrator as drawn (KI-357): for one drawn at the profile's scale or past the frame's
+ * edges (SW-031), his actual corner and where people stand clear of it (clearOfCornerX, what the choreographer's
+ * prompt says); otherwise NARRATOR_CORNER_FIX.
+ */
+export function narratorCornerFix(drawn: Pick<NonNullable<NarratorFacts['drawn']>, 'height' | 'scale' | 'bleed'> | null): string {
+  if (!drawn || (drawn.scale === undefined && !drawn.bleed)) return NARRATOR_CORNER_FIX;
+  const size = { height: drawn.height, scale: drawn.scale, bleed: drawn.bleed };
+  const corner = narratorZone(size).reserved;
+  return `stage people, props and words right of x ${clearOfCornerX(size).toFixed(2)}, keeping the frame's left ${corner.x1.toFixed(2)} below y ${corner.y0.toFixed(2)} free for the narrator, who is drawn larger there`;
+}
 
 const pct = (share: number) => `${+(share * 100).toFixed(1)}%`;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
@@ -276,6 +302,7 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
   const fixes: JudgeFix[] = [];
   const parts: string[] = [];
   const m = n.measured;
+  const cornerFix = narratorCornerFix(n.drawn);
   const mouthMs = n.mouthOffFrames === null ? 0 : (n.mouthOffFrames * 1000) / n.fps;
   const mouth = mouthMs >= NARRATOR_MOUTH.faultMs;
   const short = m !== null && m.coverage < m.min;
@@ -285,13 +312,13 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
     const corner = m.away.zone + m.away.look;
     if (short && corner > 0 && 2 * corner >= m.awayMs) {
       parts.push(`the narrator on screen for ${pct(m.coverage)} of the story (floor ${pct(m.min)})`);
-      fixes.push(fix(`The narrator was on screen for ${pct(m.coverage)} of the story, under its floor of ${pct(m.min)}, mostly because his corner was not clear (away ${secs(m.away.zone)} for people, props or words in it and ${secs(m.away.look)} where the look judge found him in the way): ${NARRATOR_CORNER_FIX}`, '*'));
+      fixes.push(fix(`The narrator was on screen for ${pct(m.coverage)} of the story, under its floor of ${pct(m.min)}, mostly because his corner was not clear (away ${secs(m.away.zone)} for people, props or words in it and ${secs(m.away.look)} where the look judge found him in the way): ${cornerFix}`, '*'));
     } else if (short) {
       escalations.push(`The narrator was on screen for only ${pct(m.coverage)} of the story (its floor is ${pct(m.min)}), and most of his time away (${secs(m.awayMs - corner)} of ${secs(m.awayMs)}) is shots the storyboard planned to fill the whole frame, such as maps and documents, which a new render cannot change: decide whether to re-plan the storyboard or accept it`);
     }
     if (m.overlaps > 0) {
       parts.push(`the narrator's corner over a face, a pop or a label in ${m.overlaps} frame(s)`);
-      fixes.push(fix(`The narrator's corner met a story face, a pop or a label in ${m.overlaps} frame(s): ${NARRATOR_CORNER_FIX}`, '*'));
+      fixes.push(fix(`The narrator's corner met a story face, a pop or a label in ${m.overlaps} frame(s): ${cornerFix}`, '*'));
     }
   }
   if (mouth) escalations.push(`The narrator's mouth moves for ${secs(mouthMs)} while no narration is heard, so it is out of time with the voice, and a new render would draw it the same way: look at it yourself`);

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LOOK_THRESHOLD_RANGE, RenderStageParams, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
+import { LOOK_THRESHOLD_RANGE, RenderStageParams, narratorZone, type ChannelNarrator, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
+import { clearOfCornerX } from './narrator.ts';
 import { shotLight } from './rules.ts';
 import { needOfPath, type ShotInput } from './types.ts';
 
@@ -178,12 +179,25 @@ export async function sampleFrames(video: string, scenes: readonly LookScene[], 
 export const CAST_DEFECTS_RULE =
   '- CAST DEFECTS (castDefects): a scene\'s line lists the cast pictures on screen ("pose <character>/<pose>", "character <key>", "prop <key>"). When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger, a doubled, merged or melted feature, a broken outline, letters inside the drawing), name it in that scene\'s castDefects: "item" copied exactly from the scene\'s list, "defect" in a few words. That picture is then drawn again for the next render. Never for a set, never for a staging fault (position, size, overlap, cut off by the frame, an object not in a hand, the wrong pose), which belongs in issues, and never for the channel\'s own way of drawing (what the STYLE ANCHOR also does). [] when you see none.';
 
-/** What the look judge is told of the narrator in his corner (where the channel's profile puts him on screen). */
+/** What the look judge is told of the narrator in his corner (where the channel's profile puts him on screen without a scale or a bleed: narratorLookLine). */
 export const NARRATOR_LOOK_LINE =
   "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.";
 
 /** And of a narrator drawn larger and past the frame's edges (the profile's narrator.bleed, SW-031). */
 export const NARRATOR_LOOK_BLEED = "He is drawn larger and cut off by the frame's bottom and left edges on purpose, leaning in from the corner: never a cropping fault.";
+
+/**
+ * The look judge's line for the channel's narrator, read from his actual corner (KI-357): a narrator drawn at the
+ * profile's scale or past the frame's edges (SW-031) is not called small, and his corner and where the story's people
+ * stand clear of it (clearOfCornerX, as the choreographer is told) are named; one without either keeps
+ * NARRATOR_LOOK_LINE, byte for byte.
+ */
+export function narratorLookLine(narrator: Pick<ChannelNarrator, 'height' | 'scale' | 'bleed'>): string {
+  if (narrator.scale === undefined && !narrator.bleed) return NARRATOR_LOOK_LINE;
+  const size = { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed };
+  const corner = narratorZone(size).reserved;
+  return `A cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes, in the frame's left ${corner.x1.toFixed(2)} below y ${corner.y0.toFixed(2)}; the story's people, props and words stand right of x ${clearOfCornerX(size).toFixed(2)}. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.`;
+}
 
 /**
  * The look judge's system prompt: the channel's look and visual policy (the
@@ -218,7 +232,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
     : `${guide.pacing.onScreenText === 'words' || staging ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
   // The channel's narrator on screen (its profile's visual.narrator): intended, and a scene he is in the way of is one code
   // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
-  const narrator = guide.profile.visual.narrator ? `- ${NARRATOR_LOOK_LINE}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';
+  const narrator = guide.profile.visual.narrator ? `- ${narratorLookLine(guide.profile.visual.narrator)}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';
   const defects = staging ? stagingDefects(staging) : '';
   const mode = onScreenTextOf(guide);
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.

@@ -2,7 +2,7 @@ import { MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, 
 import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
 import * as verdict from './verdict.ts';
-import { NARRATOR_CORNER_FIX, narratorFactsOf, precheck, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
+import { NARRATOR_CORNER_FIX, narratorCornerFix, narratorFactsOf, precheck, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
 
 /**
  * The render's 'presenter' pre-check (SW-024, PRES design §5): the narrator's code-measurable faults are decided by
@@ -169,6 +169,16 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
     expect(r.summary).toBe("The render is not ready for you: 1 cast item(s) missing, 25 scene(s) under the look bar, the narrator's corner over a face, a pop or a label in 2 frame(s)");
   });
 
+  it("his corner hint reads the corner he is drawn in (KI-357): Say What?'s v6 narrator, larger and past the edges, is given x 0.33; one without a scale or a bleed keeps the fixed text", () => {
+    expect(NARRATOR_CORNER_FIX).toBe('stage people, props and words right of x 0.27, keeping the left fifth of the frame below the shoulders free for the narrator');
+    const v6 = { height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
+    expect(narratorCornerFix(v6)).toBe("stage people, props and words right of x 0.33, keeping the frame's left 0.24 below y 0.45 free for the narrator, who is drawn larger there");
+    expect(narratorCornerFix({ height: 0.42 })).toBe(NARRATOR_CORNER_FIX);
+    expect(narratorCornerFix(null)).toBe(NARRATOR_CORNER_FIX);
+    const framed: NarratorFacts = { ...facts(measured(0.8, { template: 20_000 }, 3)), drawn: { ...v6, windows: [], reactions: [] } };
+    expect(renderPrecheck(render(framed))?.fixes).toEqual([{ instruction: `The narrator's corner met a story face, a pop or a label in 3 frame(s): ${narratorCornerFix(v6)}`, target: '*' }]);
+  });
+
   it('a broken file still escalates first', () => {
     expect(renderPrecheck(render(facts(measured(0.4, { zone: 60_000 })), { failedChecks: [{ name: 'probe', detail: 'no audio stream' }] }))).toMatchObject({ verdict: 'ESCALATE', summary: 'The video file fails its probe: no audio stream' });
   });
@@ -216,6 +226,12 @@ describe('the narrator facts of a render (narratorFactsOf)', () => {
     });
     // The render's facts carry them only through the Judge (artifacts.ts reads no narrator).
     expect(renderFactsOf(report, spec).narrator).toBeUndefined();
+  });
+
+  it('reads his scale and bleed where the spec has them (SW-031), and none where it has not', () => {
+    const framed = narratorFactsOf(report, { ...spec, narrator: { ...narrator, scale: 1.4, bleed: { left: 0.1, below: 0.18 } } })!;
+    expect(framed.drawn).toMatchObject({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } });
+    expect(Object.keys(narratorFactsOf(report, spec)!.drawn!)).toEqual(['height', 'windows', 'reactions']);
   });
 
   it('a report without readable measurements, a spec without word timings or an unreadable narrator: each read as not known', () => {

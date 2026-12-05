@@ -598,6 +598,42 @@ export const NarrationTimelineEntry = z.object({
 });
 export type NarrationTimelineEntry = z.infer<typeof NarrationTimelineEntry>;
 
+/** A narration's characters on some clock (ms), as its voice timed them: NarrationAlignment's `characters`, moved. */
+export interface TimedCharacters {
+  chars: string[];
+  startMs: number[];
+  endMs: number[];
+}
+
+/**
+ * The characters of an assembled narration on its clock (ms from its start), as the voice timed them: each clip's
+ * take's character timestamps (on the take's own clock) moved to where the clip starts in the assembly
+ * (AssemblyEntry.startMs), the clock its words are on (the storyboard's spine: a clip's start plus a word's time; a
+ * timeline entry's words). Clips in time order; a take without character timings adds none (its words still time a
+ * mouth); null when no take has any. Nothing is invented or moved within a take.
+ */
+export function assembledCharacters(
+  clips: readonly Pick<AssemblyEntry, 'generationId' | 'startMs'>[],
+  alignmentOf: (generationId: string) => Pick<NarrationAlignment, 'characters'> | null | undefined,
+): TimedCharacters | null {
+  const out: TimedCharacters = { chars: [], startMs: [], endMs: [] };
+  for (const clip of [...clips].sort((a, b) => a.startMs - b.startMs)) {
+    const c = alignmentOf(clip.generationId)?.characters;
+    if (!c) continue;
+    const n = Math.min(c.chars.length, c.startMs.length, c.endMs.length);
+    for (let k = 0; k < n; k++) {
+      out.chars.push(c.chars[k]!);
+      out.startMs.push(clip.startMs + c.startMs[k]!);
+      out.endMs.push(clip.startMs + c.endMs[k]!);
+    }
+    // A word boundary between clips: the last word of one take never runs into the first of the next.
+    out.chars.push(' ');
+    out.startMs.push(out.endMs.at(-1) ?? clip.startMs);
+    out.endMs.push(out.endMs.at(-1) ?? clip.startMs);
+  }
+  return out.chars.length ? out : null;
+}
+
 // ── Pronunciation review ─────────────────────────────────────────────────────
 
 export const PronunciationEntry = z.object({

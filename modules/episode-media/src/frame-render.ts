@@ -2,16 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CastLibrary, eligibleTracks, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
+import { CastLibrary, eligibleTracks, narrationLateMs, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
 import { BrandRegistryError, brandRole, channelBrandAssets, presenterMascotAssets, type RegisteredBrandAsset } from '@docengine/channel';
 import {
   AnimationPublicFile,
+  AssemblyEntry,
   EpisodeFrameRenderJobInput,
   EpisodeScriptMeta,
   CastQaRecord,
+  NarrationAlignment,
   NarrationTimelineEntry,
   RENDER_LIMITS,
   RenderSpec,
+  assembledCharacters,
   decodeMouthLevels,
   narratorMouthOffFrames,
   narratorTally,
@@ -19,8 +22,10 @@ import {
   type ChannelNarrator,
   type EpisodeSegmentRole,
   type MusicCue as PlannedMusicCue,
+  type NarratorSize,
   type NarratorSpan,
   type RenderStylePack,
+  type TimedCharacters,
 } from '@docengine/core';
 import type { CastSet, Prisma } from '@docengine/database';
 import { NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
@@ -53,6 +58,7 @@ import {
   buildColdOpenSpec,
   buildPresenterSpec,
   coldOpenHalo,
+  coldOpenNarratorOf,
   coldOpenSceneSpans,
   connectiveTailMs,
   dryTailMs,
@@ -61,6 +67,7 @@ import {
   parseFrameFixes,
   presenterSegmentMs,
   presenterSetSpec,
+  type ColdOpenNarratorSettings,
   type ColdOpenSceneClip,
   type ConnectiveRole,
   type ConnectiveSpec,
@@ -249,6 +256,20 @@ export function framePartsOf(frame: Pick<LoadedFrame, 'draft'>, timeline: readon
 
 const dedupeTakes = (takes: FramePart['takes']) => [...new Map(takes.map((t) => [`${t.generationId}@${t.startMs}`, t])).values()].sort((a, b) => a.startMs - b.startMs);
 
+/**
+ * A part's characters on the frame narration's clock, as the voice timed them (KI-356): the takes it hears, each
+ * placed where its clip starts in the assembly (assembledCharacters), the clock the part's words are on. Read only by
+ * the lively mouth (a channel whose narrator's mouth is 'lively'): MOUTH_RULE reads characters too, so another
+ * channel's parts keep `characters: null`. Null when none of its takes has character timings.
+ */
+export function framePartCharacters(part: Pick<FramePart, 'takes'>, entries: readonly Pick<AssemblyEntry, 'generationId' | 'startMs'>[], alignmentOf: (generationId: string) => Pick<NarrationAlignment, 'characters'> | null | undefined): TimedCharacters | null {
+  const heard = new Set(part.takes.map((t) => t.generationId));
+  return assembledCharacters(
+    entries.filter((e) => heard.has(e.generationId)),
+    alignmentOf,
+  );
+}
+
 /** The music scenes of a connective segment: what the cue planner scores (a sting where the intro and each transition end). */
 export function connectiveCueScenes(role: ConnectiveRole, durationMs: number, lastWordEndMs: number, closerStartMs?: number): CueScene[] {
   const scenes: CueScene[] =
@@ -333,8 +354,10 @@ interface Prepared {
   tailMs: number;
   /** The version it is hashed and reported with (frameRenderVersionOf). */
   version: string;
-  /** The cold open's: the channel's narrator, who speaks it over its clips; null otherwise. */
-  narrator: Pick<ChannelNarrator, 'height'> | null;
+  /** The cold open's: the channel's narrator, who speaks it over its clips (his height, and his scale, bleed and motion where the profile has them); null otherwise. */
+  narrator: ColdOpenNarratorSettings | null;
+  /** The channel's narrator talks with the lively mouth (SW-031): the presenter's and the cold open narrator's mouth (SegmentMouth). */
+  lively: boolean;
   /** How each of the selection's clips is made (in its order): cut from its render, or rendered again without the narrator. */
   sources: ClipSource[];
   overrides: FrameOverrides;
@@ -363,6 +386,10 @@ class FrameRenderRun {
   private readonly skipped: string[] = [];
   private narrationSource: string | null = null;
   private narrationMock = false;
+  /** How long after its timings' clock the frame narration is heard (narrationLateMs of its file): the lively mouth's shift. */
+  private narrationLate = 0;
+  /** The channel's narrator talks with the lively mouth (SW-031). */
+  private lively = false;
   private readonly storyFiles = new Map<string, string>();
   private readonly sets = new Map<PresenterSetName, { imageAssetId: string; storageKey: string }>();
   /** The DRAFT sets used as they stand so far: their asset QA is owed before anything is rendered with them (settleSets). */
@@ -410,6 +437,9 @@ class FrameRenderRun {
     const parts = framePartsOf(frame, timeline.data, (key) => roles.get(key) ?? null);
     const missing = [...roles.keys()].filter((k) => !parts.has(k));
     if (missing.length) throw new NonRetryableError(`The frame's script has no part for ${missing.join(', ')}`);
+    // The lively mouth (SW-031) reads the voice's characters (KI-356): each part's, from its takes as they are stored.
+    this.lively = guide.content.profile.visual.narrator?.mouth === 'lively';
+    if (this.lively) await this.withCharacters(parts, assembly.entries);
 
     const brand = await this.brand(guide.channelId);
     const stories = await this.stories(segments);
@@ -741,7 +771,7 @@ class FrameRenderRun {
         return clipSourceOf(c, story.narrator, story.fps);
       });
       const own = a.guide.content.profile.visual.narrator;
-      narrator = own ? { height: own.height } : null;
+      narrator = own ? coldOpenNarratorOf(own) : null;
       const name = backdropSetOf(role, overrides)!;
       backdrop = { set: name, ...(await this.presenterSet(name, a.guide)) };
     } else {
@@ -789,8 +819,8 @@ class FrameRenderRun {
       } else durationMs = presenterSegmentMs(role, part, tailMs);
       plan = planFor(durationMs, spans?.closer.startMs);
     }
-    // The version moves only where the picture can differ from episode-frame.2's: his cold open, or a clip made without a story's narrator.
-    const version = frameRenderVersionOf(!!narrator || sources.some((x) => x.kind === 'clean') || ('still' in backdrop && !!backdrop.still.clean));
+    // The version moves only where the picture can differ: his cold open, or a channel's lively mouth (episode-frame.4); else a clip made without a story's narrator (episode-frame.3).
+    const version = frameRenderVersionOf(sources.some((x) => x.kind === 'clean') || ('still' in backdrop && !!backdrop.still.clean), !!narrator || this.lively);
     const inputs = {
       ...a.common,
       version,
@@ -809,14 +839,16 @@ class FrameRenderRun {
             fallbacks: selection.fallbacks.map((f) => f.sceneKey),
           }
         : null,
-      // The channel's narrator over the cold open (his height is all of the profile's narrator that the picture shows).
+      // The channel's narrator over the cold open (his height, and his scale, bleed and motion where the profile has them: what of the profile's narrator the picture shows).
       ...(narrator ? { narrator } : {}),
+      // The lively mouth (SW-031): the presenter's and his mouth follow the syllables and the voice's characters (part of the narration's takes).
+      ...(this.lively ? { mouth: 'lively' } : {}),
       music: plan.cues.map((c) => ({ trackId: c.trackId, assetId: a.tracks.find((t) => t.id === c.trackId)?.assetId ?? null, startMs: c.startMs, endMs: c.endMs, offsetMs: c.offsetMs, fadeInMs: c.fadeInMs, fadeOutMs: c.fadeOutMs, role: c.role })),
       fixes,
       // A dry join's shortened tail makes another picture (a segment with its own tail hashes as before).
       ...(tailMs !== ownTailMs ? { tailMs } : {}),
     };
-    return { segment, part, role, durationMs, tailMs, version, narrator, sources, overrides, unapplied, fixes, backdrop, lowerThird, selection, spans, cues: plan.cues, inputs, hash: hashOf(inputs) };
+    return { segment, part, role, durationMs, tailMs, version, narrator, lively: this.lively, sources, overrides, unapplied, fixes, backdrop, lowerThird, selection, spans, cues: plan.cues, inputs, hash: hashOf(inputs) };
   }
 
   private async storyFile(story: Pick<StoryRender, 'renderId' | 'storageKey'>): Promise<string> {
@@ -908,7 +940,8 @@ class FrameRenderRun {
     }
 
     // The spec.
-    const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides, tailMs: p.tailMs };
+    // The lively mouth is timed on the narration as heard: a joined MP3 is heard its priming late (narrationLateMs, as a story's is).
+    const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides, tailMs: p.tailMs, mouth: p.lively ? { lateMs: this.narrationLate } : null };
     let built: ConnectiveSpec;
     const clipIds: string[] = [];
     const cleanClips: { storyKey: string; renderId: string; inMs: number; outMs: number; frameRange: [number, number]; frames: number; renderMs: number }[] = [];
@@ -934,7 +967,7 @@ class FrameRenderRun {
           }),
         );
         // His halo over the clip: the light in his corner of it, as he will stand on it.
-        const halo = p.narrator ? { halo: coldOpenHalo(await this.cornerLuma(file, p.narrator.height), p.narrator.height, this.width / this.height) } : {};
+        const halo = p.narrator ? { halo: coldOpenHalo(await this.cornerLuma(file, p.narrator), p.narrator, this.width / this.height) } : {};
         clips.set(c.sceneKey, { video, inMs: 0, outMs: c.outMs - c.inMs, storyTitle: c.storyTitle, ...halo });
       }
       built = buildColdOpenSpec({ ...common, clips, backdrop, ...(p.narrator ? { narrator: p.narrator } : {}) });
@@ -1016,6 +1049,9 @@ class FrameRenderRun {
         ? {
             narrator: {
               height: narrated.height,
+              ...(narrated.scale !== undefined ? { scale: narrated.scale } : {}),
+              ...(narrated.bleed ? { bleed: narrated.bleed } : {}),
+              ...(narrated.motion ? { living: true } : {}),
               windows: narrated.windows,
               onMs: narratorTally(narrated.windows, spec.durationMs).onMs,
               coverage: +narratorTally(narrated.windows, spec.durationMs).coverage.toFixed(4),
@@ -1113,9 +1149,22 @@ class FrameRenderRun {
   }
 
   /** A clip's mean luma inside the narrator's reserved corner (cornerLumaArgs), over every frame; null when none could be read. */
-  private async cornerLuma(file: string, height: number): Promise<number | null> {
-    const { stdout } = await run(ffmpegBin(), cornerLumaArgs(file, narratorZone(height, this.width / this.height).reserved), this.ctx.signal);
+  private async cornerLuma(file: string, size: NarratorSize): Promise<number | null> {
+    const { stdout } = await run(ffmpegBin(), cornerLumaArgs(file, narratorZone(size, this.width / this.height).reserved), this.ctx.signal);
     return parseCornerLuma(stdout);
+  }
+
+  /**
+   * Each part's characters (framePartCharacters), from the assembly's clips and their takes' stored alignments: a take
+   * whose alignment cannot be read adds none (its words still time the mouth), never a failed render.
+   */
+  private async withCharacters(parts: ReadonlyMap<string, FramePart>, stored: unknown): Promise<void> {
+    const entries = z.array(AssemblyEntry).safeParse(stored);
+    if (!entries.success) return;
+    const ids = [...new Set(entries.data.map((e) => e.generationId))];
+    const takes = await this.ctx.db.voiceGeneration.findMany({ where: { id: { in: ids } }, select: { id: true, alignment: true } });
+    const alignments = new Map(takes.map((t) => [t.id, NarrationAlignment.safeParse(t.alignment).data ?? null]));
+    for (const part of parts.values()) part.timings = { ...part.timings, characters: framePartCharacters(part, entries.data, (id) => alignments.get(id)) };
   }
 
   /** The frame's assembled narration, written once per job. */
@@ -1125,6 +1174,7 @@ class FrameRenderRun {
     const file = join(this.dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
     await writeFile(file, audio.bytes);
     this.narrationMock = audio.mock;
+    this.narrationLate = narrationLateMs(audio.bytes, audio.mimeType);
     this.narrationSource = file;
     return file;
   }

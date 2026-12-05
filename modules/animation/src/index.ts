@@ -90,6 +90,7 @@ export {
   narratorIssueScenes,
   narratorMouth,
   narratorOf,
+  narrationLateMs,
   planNarrator,
   presenterCheck,
   presenterReport,
@@ -99,6 +100,7 @@ export {
   type NarratorPlan,
   type NarratorPlanInput,
   type NarratorScene,
+  type NarrationCharacters,
   type PlannedWindow,
 } from './stage/narrator.ts';
 export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';

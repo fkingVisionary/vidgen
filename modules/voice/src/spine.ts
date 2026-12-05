@@ -1,4 +1,4 @@
-import { AssemblyEntry, ChunkSpan, NarrationAlignment, NarrationSpine, NarrationTimelineEntry, VoiceQaFinding, narrationFingerprintText } from '@docengine/core';
+import { AssemblyEntry, ChunkSpan, NarrationAlignment, NarrationSpine, NarrationTimelineEntry, VoiceQaFinding, assembledCharacters, narrationFingerprintText, type TimedCharacters } from '@docengine/core';
 import type { Database, Tx, VoiceAssembly, VoiceChunk, VoiceGeneration, VoiceRun } from '@docengine/database';
 import { z } from 'zod';
 import { takeStatus } from './runs.ts';
@@ -149,6 +149,16 @@ export function spineOf(rows: SpineRows): NarrationSpine {
     name,
   );
 }
+
+/**
+ * The narration's characters on the spine's clock, as the voice timed them (SW-031's lively mouth reads their
+ * bilabials): each clip's take's character timestamps moved to where the clip starts, as its words are (a clip's
+ * start plus a word's time). Takes without them add none; null when none has any (assembledCharacters).
+ */
+export const spineCharacters = (spine: Pick<NarrationSpine, 'entries' | 'takes'>): TimedCharacters | null => {
+  const takes = new Map(spine.takes.map((t) => [t.id, t.alignment]));
+  return assembledCharacters(spine.entries, (id) => takes.get(id));
+};
 
 /** The spine of one assembly version (an older one too), or null when there is none; throws a SpineError when its rows cannot be read. */
 export async function narrationSpine(db: Db, assemblyId: string): Promise<NarrationSpine | null> {

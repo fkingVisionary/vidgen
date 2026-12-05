@@ -3,7 +3,7 @@ import { NarrationSpine, narrationFingerprintText, type AssemblyEntry, type Narr
 import type { Prisma } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { assemble } from './assembly.ts';
-import { SpineError, narrationFingerprint, spineOf, type SpineRows } from './spine.ts';
+import { SpineError, narrationFingerprint, spineCharacters, spineOf, type SpineRows } from './spine.ts';
 import { syntheticAssembly, syntheticChunk, type SyntheticBlock } from './testing.ts';
 import { wordSpans } from './text.ts';
 
@@ -250,5 +250,30 @@ describe('narration fingerprint', () => {
     expect(narrationFingerprint(built((c) => (c.index === 1 ? { ...c, take: { ...c.take!, durationMs: c.take!.durationMs + 40 } } : c)))).not.toBe(f);
     expect(narrationFingerprint(built((c) => (c.index === 0 ? { ...c, pauses: { ...c.pauses, after: 'LONG' } } : c)))).not.toBe(f);
     expect(narrationFingerprint(built().slice(0, 2))).not.toBe(f);
+  });
+});
+
+describe("the spine's characters (KI-356: a story render's lively mouth reads them)", () => {
+  it("puts each take's character timings on the spine's clock, as its words are (the clip's start plus the take's time)", () => {
+    const { rows } = narration();
+    // The provider's character timings, kept on the takes (synthetic: each character 40 ms from the take's 150 ms).
+    const timed = edit(rows, (r) => {
+      r.takes = r.takes.map((t, i) => {
+        const a = t.alignment as { characters: unknown } | null;
+        if (!a || i === 1) return t;
+        const text = i === 0 ? 'mb' : 'p';
+        return { ...t, alignment: json({ ...a, characters: { chars: [...text], startMs: [...text].map((_, k) => 150 + 40 * k), endMs: [...text].map((_, k) => 190 + 40 * k) } }) };
+      });
+    });
+    const s = spineOf(timed);
+    const c = spineCharacters(s)!;
+    const at = (i: number) => s.entries[i]!.startMs;
+    // Take 1 has none (its words still time the mouth), take 3 has no alignment at all.
+    expect(c.chars.join('')).toBe('mb p ');
+    expect(c.startMs).toEqual([at(0) + 150, at(0) + 190, at(0) + 230, at(2) + 150, at(2) + 190]);
+    // The same clock as the spine's words: a take's word at w.startMs is heard at entry.startMs + w.startMs.
+    expect(at(2)).toBeGreaterThan(at(0));
+    // Without character timings anywhere (as stored before a provider timed them): null, words only.
+    expect(spineCharacters(spineOf(rows))).toBeNull();
   });
 });

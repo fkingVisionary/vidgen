@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CONNECTIVE_BOUNDARY, NARRATOR_LAYOUT, NARRATOR_LIMITS, NARRATOR_TIMING, RENDER_LIMITS, TRANSITION_MS } from '@docengine/core';
+import { CONNECTIVE_BOUNDARY, NARRATOR_FRAMING, NARRATOR_LAYOUT, NARRATOR_LIMITS, NARRATOR_TIMING, RENDER_LIMITS, TRANSITION_MS } from '@docengine/core';
 import { HALO } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEXT, MAX_DRY_JOIN_MS, MIN_TAIL_MS, TRANSITION_BACKDROP } from './presenter-spec.ts';
@@ -40,6 +40,17 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * (bigger, past the frame's edges, fading in place): the cold open's
  * narrator has neither (coldOpenNarrator), so he is drawn as before. A new
  * digest, the same version.
+ *
+ * episode-frame.4 (SCENE-2, one narrator in the episode): the cold open's
+ * narrator takes the profile's scale, bleed and living motion (so the cold
+ * open draws him the size, in the place and moving as the stories do; the
+ * living motion is narrator-motion.ts's, which joined SOURCES, and his corner
+ * NARRATOR_FRAMING's, which joined CONSTANTS), his corner holds his art's whole
+ * reach (his halo's light is measured there), and a channel whose narrator's
+ * mouth is 'lively' talks with LIVELY_MOUTH_RULE on the voice's characters in
+ * every connective segment (presenterMouthLevels). A segment without the
+ * channel's narrator and without the lively mouth keeps episode-frame.3 or .2
+ * (frameRenderVersionOf), and is not rendered again.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
@@ -47,6 +58,7 @@ const SOURCES = [
   '../../../packages/render/src/compositions/presenter.tsx',
   '../../../packages/render/src/compositions/clip.tsx',
   '../../../packages/render/src/compositions/narrator-overlay.tsx',
+  '../../../packages/render/src/compositions/narrator-motion.ts',
   '../../../packages/render/src/compositions/episode.tsx',
   '../../../packages/render/src/compositions/lower-third.tsx',
   '../../../packages/render/src/compositions/mascot-rig.ts',
@@ -70,9 +82,11 @@ const CONSTANTS = {
   fps: RENDER_LIMITS.fps,
   // The cold open's narrator: his corner, his windows' rules and slides, his halo's threshold.
   narrator: { NARRATOR_LIMITS, NARRATOR_LAYOUT, NARRATOR_TIMING, nearBlackLuma: HALO.nearBlackLuma },
+  // His size, his bleed and his art's reach (SCENE-2: the cold open's narrator as the stories' corner draws him).
+  framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.3', digest: 'b8ca03b98122785add5facd62ee29676ac0faf9c98c5cc6e2c28afb4d3ad49e4' };
+const RECORDED = { version: 'episode-frame.4', digest: 'afd35c279fcc95aaad93a222ebf394f7de5c0712d3945128226eeadab9b903b7' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

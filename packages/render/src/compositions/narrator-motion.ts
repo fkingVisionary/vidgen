@@ -185,10 +185,10 @@ export const artReach = (box: CanvasPlace, halo = true): { x0: number; y0: numbe
 
 /**
  * The body's bounds in a frame, from where he stands at rest: the largest lean each way (degrees) and the room above
- * and below him (px). Towards the picture and the captions (right, up) his whole reach, halo included, stays inside
- * his reserved corner (FIGURE_BOX's, or for a narrator past the frame's edges his art's, ART_REACH, as his larger
- * corner reserves it); towards the frame's edges (left, down) his art stays inside the frame, or, for a narrator
- * past those edges (narrator.bleed), his face and antennae (HEAD_REACH) do.
+ * and below him (px). Towards the picture and the captions (right, up) his art's whole reach (ART_REACH), halo
+ * included, stays inside his reserved corner, which holds it at every size (SCENE-2: the corner without the settings
+ * too); towards the frame's edges (left, down) his figure stays inside the frame, or, for a narrator past those edges
+ * (narrator.bleed), his face and antennae (HEAD_REACH) do.
  */
 export interface BodyLimits {
   /** The largest lean back (anticlockwise) and into the picture (clockwise), degrees. */
@@ -211,8 +211,8 @@ export function bodyLimits(box: CanvasPlace, size: NarratorSize, width: number, 
   const corner = { x1: zone.reserved.x1 * width, y0: zone.reserved.y0 * height };
   const o = bodyOrigin(box);
   const bleeds = narratorBleeds(size);
-  // What stays inside his corner: his reach with the halo; and inside the frame's left and bottom edges: his art, or past them his face and antennae.
-  const all = bleeds ? artReach(box, true) : figureReach(box, true);
+  // What stays inside his corner: his art's whole reach with the halo; and inside the frame's left and bottom edges: his figure, or past them his face and antennae.
+  const all = artReach(box, true);
   const art = bleeds ? headReach(box) : figureReach(box, false);
   // A lean of θ about the soles moves a point `tall` above them sideways by tall·sinθ.
   const lean = (room: number, tall: number) => DEG * Math.asin(Math.max(0, Math.min(1, (room * L.roomShare) / tall)));
