@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createChannel } from '@docengine/animation';
+import { addReviewNote, createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import type { DecisionRef, EpisodeFinalView, OwnerDecision } from '@docengine/core';
 import { GATE2_REJECTED, YouTubeClient, tokenKey } from '@docengine/judge';
@@ -49,7 +49,7 @@ async function start() {
   const c = createContainer(env, pino({ level: 'silent' }), { db, providers, youtube: new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: platform.fetch }) });
   const app = await buildApp(c);
   open.push({ app, c });
-  const inject = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: object) => app.inject({ method, url, ...(payload ? { payload } : {}) });
+  const inject = (method: 'GET' | 'POST' | 'PATCH' | 'PUT', url: string, payload?: object) => app.inject({ method, url, ...(payload ? { payload } : {}) });
   const ok = async <T>(res: Awaited<ReturnType<typeof inject>>, code = 200): Promise<T> => {
     expect(res.statusCode, res.body.slice(0, 600)).toBe(code);
     return res.json<T>();
@@ -96,9 +96,11 @@ const records = (where: { episodeId?: string; projectId?: string } = {}) => db.o
  * The reconciler rebuilds every record the same from the facts (all records deleted first): all but the row's own id,
  * when it was written, and the "Why?" row's part (whether it was shown, and chips given with it).
  */
-async function rebuildsTheSame() {
+async function rebuildsTheSame(opts: { undated?: (r: OwnerDecision) => boolean } = {}) {
   const strip = (r: OwnerDecision) => {
     const { id: _id, reasonAsked: _a, reasonTags: _t, reasonAt: _at, ...rest } = r;
+    // A film package's pick is dated by the package's last change (KI-406): rebuilt later, it carries that time.
+    if (opts.undated?.(r)) return { ...rest, createdAt: null };
     return rest;
   };
   const before = (await allRecords()).map(strip);
@@ -285,5 +287,67 @@ describe('the reason', () => {
     const late = await s.inject('PATCH', `/api/decisions/${made!.id}/reason`, { reason: 'too late' });
     expect(late.statusCode).toBe(409);
     expect(late.json().message).toMatch(/^A reason can be given for 7 days after the decision/);
+  });
+});
+
+describe('the film and library paths', () => {
+  it('records an idea, a name, a film package’s picks, a house example and a note made a rule or dismissed, each once', async () => {
+    const s = await start();
+    const ch = await sayWhat();
+    const count = () => db.ownerDecision.count();
+
+    // A film's idea, turned down; a second decision is refused as before.
+    const idea = await db.channelIdea.create({ data: { channelId: ch.id, status: 'PITCHED', title: 'The paper mark', hook: 'h', premise: 'p', angle: 'a', evidenceNotes: 'e', scores: { curiosity: 6 }, score: 6.2, band: 'review', targetMinutesMin: 8, targetMinutesMax: 12 } });
+    await s.ok(await s.inject('POST', `/api/ideas/${idea.id}/decision`, { decision: 'DENY', reason: 'Seen it before' }));
+    expect((await s.inject('POST', `/api/ideas/${idea.id}/decision`, { decision: 'DENY' })).statusCode).toBe(409);
+    const decided = await db.channelIdea.findUniqueOrThrow({ where: { id: idea.id } });
+    expect(await records()).toEqual([expect.objectContaining({ sourceKey: `idea:${idea.id}:${decided.decidedAt!.toISOString()}`, kind: 'IDEA_DECISION', stage: 'GATE_1', channelId: ch.id, machine: { score: 6.2, band: 'review', scores: { curiosity: 6 } }, choice: { action: 'DENY', detail: { title: 'The paper mark' } }, reason: 'Seen it before', reasonAsked: 'NOT_ASKED', actor: 'dashboard' })]);
+
+    // A film: a name decided on its voice page; its package's title and thumbnail picked, the same pick twice.
+    const film = await s.c.projects.createProject({ title: 'Tulips (test)', topic: 'Tulip mania' }, 'test');
+    const name = await db.voicePronunciation.create({ data: { projectId: film.id, language: 'en', term: 'Haarlem', kind: 'place', method: 'DEFAULT', status: 'PENDING', source: 'DETECTED' } });
+    await s.ok(await s.inject('PATCH', `/api/voice/pronunciations/${name.id}`, { method: 'ALIAS', pronunciation: 'HAR-lem', status: 'APPROVED' }));
+    const named = await db.voicePronunciation.findUniqueOrThrow({ where: { id: name.id } });
+    expect(await records({ projectId: film.id })).toEqual([expect.objectContaining({ sourceKey: `pronunciation:${name.id}:${named.updatedAt.toISOString()}`, kind: 'PRONUNCIATION', stage: 'NARRATE', machine: null, agreement: 'NONE', choice: expect.objectContaining({ action: 'APPROVED' }), reasonAsked: 'NOT_ASKED' })]);
+    const pkg = await db.videoPackage.create({ data: { projectId: film.id, renderId: randomUUID(), titles: ['The bulb that broke a nation', 'Tulips, briefly'], description: 'd', chapters: [], tags: [], thumbnails: [{ layout: 'subject-dominant', assetId: randomUUID(), text: 'BROKE', paysOff: false }, { layout: 'mascot-reaction', assetId: randomUUID(), text: 'BROKE', paysOff: true }] } });
+    await s.ok(await s.inject('PUT', `/api/packages/${pkg.id}/title`, { title: 'Tulips, briefly' }));
+    await s.ok(await s.inject('PUT', `/api/packages/${pkg.id}/title`, { title: 'Tulips, briefly' }));
+    await s.ok(await s.inject('PUT', `/api/packages/${pkg.id}/thumbnail`, { layout: 'mascot-reaction' }));
+    const picks = (await records({ projectId: film.id })).filter((r) => r.kind !== 'PRONUNCIATION');
+    expect(picks.map((r) => [r.kind, r.agreement, r.reasonAsked])).toEqual([
+      ['TITLE_PICK', 'OWNER_REJECTED', 'NOT_ASKED'],
+      ['THUMBNAIL_PICK', 'AGREE', 'NOT_ASKED'],
+    ]);
+
+    // A house example turned down; a second decision is refused as before.
+    const example = await db.writingExample.create({ data: { exampleId: 'house-test-1', text: 'It was, briefly, the most expensive flower on earth.', textHash: 'hash-test-1', category: 'hook', quality: 'good', traits: [], strengths: [], weaknesses: [], spokenRhythm: 'short', narrativeFunction: 'hook', sourceType: 'script', createdBy: 'test' } });
+    await s.ok(await s.inject('POST', `/api/writing/examples/${example.id}/decision`, { decision: 'REJECT', note: 'Too clever by half' }));
+    expect((await s.inject('POST', `/api/writing/examples/${example.id}/decision`, { decision: 'REJECT' })).statusCode).toBe(409);
+    expect((await records()).find((r) => r.kind === 'EXAMPLE_DECISION')).toMatchObject({ sourceKey: `example:${example.id}:REJECTED:1`, stage: 'LIBRARY', choice: { action: 'REJECT' }, reason: 'Too clever by half', reasonAsked: 'NOT_ASKED' });
+
+    // Two notes on the channel: one made a rule, one dismissed; each again is refused, and nothing more is written.
+    const kept = await addReviewNote(db, ch.id, { target: { kind: 'other', ref: 'the-intro' }, text: 'The intro runs long' }, 'dashboard');
+    const dropped = await addReviewNote(db, ch.id, { target: { kind: 'other', ref: 'the-music' }, text: 'Louder music' }, 'dashboard');
+    await s.ok(await s.inject('POST', `/api/review-notes/${kept.id}/rule`, { area: 'pacing' }));
+    await s.ok(await s.inject('POST', `/api/review-notes/${dropped.id}/dismiss`, {}));
+    const before = await count();
+    expect((await s.inject('POST', `/api/review-notes/${kept.id}/rule`, { area: 'pacing' })).statusCode).toBe(409);
+    expect((await s.inject('POST', `/api/review-notes/${dropped.id}/dismiss`, {})).statusCode).toBe(409);
+    expect(await count()).toBe(before);
+    const notes = (await records()).filter((r) => r.kind === 'NOTE' || r.kind === 'RULE_DECISION');
+    expect(notes.map((r) => [r.kind, r.sourceKey, (r.choice as { action: string }).action, r.reasonAsked])).toEqual([
+      ['NOTE', `note:${kept.id}`, 'NOTE', 'NOT_ASKED'],
+      ['NOTE', `note:${dropped.id}`, 'NOTE', 'NOT_ASKED'],
+      ['RULE_DECISION', `note:${kept.id}:RULED`, 'MAKE_RULE', 'NOT_ASKED'],
+      ['RULE_DECISION', `note:${dropped.id}:DISMISSED`, 'DISMISS', 'NOT_ASKED'],
+    ]);
+    expect(notes.find((r) => r.kind === 'NOTE')).toMatchObject({ reason: 'The intro runs long', stage: 'LIBRARY', mock: false });
+
+    // Every path captured again: nothing new.
+    for (const fact of [{ idea: idea.id }, { pronunciation: name.id }, { package: pkg.id }, { example: example.id }, { note: kept.id }, { note: dropped.id }]) {
+      expect((await captureFact(db, fact, { live: true })).every((r) => !r.created)).toBe(true);
+    }
+    expect(await count()).toBe(9);
+    await rebuildsTheSame({ undated: (r) => r.kind === 'TITLE_PICK' });
   });
 });

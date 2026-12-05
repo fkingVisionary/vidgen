@@ -313,7 +313,7 @@ the notes box on the sample page and an optional "Note for next time" on Watch a
 ### 3.7 As built (LEARN-0, 2026-12-05)
 
 Phase 0 is built as §3.1 to §3.6 describe, with these choices and limits (DECISIONS.md SW-037; open issues
-KI-405 to KI-414).
+KI-405 to KI-415).
 
 **Where it lives.**
 - The contract, the chips, the ask policy and agreement: `packages/core/src/contracts/owner-decision.ts`.

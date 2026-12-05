@@ -704,7 +704,7 @@ async function gate2ApproveDrafts(client: Client, a: ApprovalRow, cutId: string)
   if (!e) return [];
   const pub = await client.publication.findFirst({ where: { episodeCutId: cut.id, approvedBy: a.decidedBy!, createdAt: { gte: a.createdAt } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, privacy: true, publishAt: true, packageId: true } });
   const approved = pub ? await client.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: 'EPISODE_PUBLICATION_APPROVED', data: { path: ['publicationId'], equals: pub.id } }, select: { data: true } }) : null;
-  const pkg = pub?.packageId ? await client.videoPackage.findUnique({ where: { id: pub.packageId }, select: { id: true, titles: true, thumbnails: true } }) : null;
+  const pkg = pub?.packageId ? await client.videoPackage.findUnique({ where: { id: pub.packageId }, select: { id: true, titles: true, thumbnails: true, payOffCheck: true } }) : null;
   const thumbnail = str(obj(obj(approved?.data).thumbnail).layout);
   const key = DECISION_SOURCES.approval(a.id);
   const base = { channelId: e.channelId, episodeId: e.id, projectId: e.frameProjectId, stage: 'GATE_2' as const, guideVersion: e.guideVersion, actor: a.decidedBy!, at: a.createdAt, mockProjects: e.projects };
@@ -730,7 +730,7 @@ async function gate2ApproveDrafts(client: Client, a: ApprovalRow, cutId: string)
       choice: { action: 'PICK', detail: { title: pub.title } },
       askable: false,
     });
-    const first = defaultThumbnail(pkg.thumbnails);
+    const first = defaultThumbnail(pkg.thumbnails, pkg.payOffCheck);
     if (thumbnail) {
       drafts.push({
         ...base,
@@ -748,10 +748,16 @@ async function gate2ApproveDrafts(client: Client, a: ApprovalRow, cutId: string)
 }
 
 /** The default thumbnail: the first variant whose words paid off. */
-function defaultThumbnail(v: unknown): string | null {
+/**
+ * The thumbnail the package uses unless the person picks another, as the Packager picks it (`defaultVariantOf`,
+ * modules/judge/src/packaging.ts): the first stored variant whose words were not flagged; none when the pays-off check
+ * stored with it did not run.
+ */
+function defaultThumbnail(v: unknown, check: unknown): string | null {
+  if (check !== null && check !== undefined && obj(check).status !== 'RAN') return null;
   for (const t of Array.isArray(v) ? v : []) {
     const x = obj(t);
-    if (typeof x.layout === 'string' && x.paysOff === true) return x.layout;
+    if (typeof x.layout === 'string' && typeof x.assetId === 'string' && x.paysOff !== false) return x.layout;
   }
   return null;
 }
@@ -908,7 +914,7 @@ async function draftsFromIdea(_client: Client, i: { id: string; channelId: strin
 }
 
 /** A film package's title or thumbnail picked before Gate 2 (an episode's are picked at Gate 2, with its approval). */
-async function draftsFromPackage(client: Client, pkg: { id: string; projectId: string; episodeCutId: string | null; titles: unknown; chosenTitle: string | null; thumbnails: unknown; chosenThumbnail: string | null; updatedAt: Date }): Promise<OwnerDecisionDraft[]> {
+async function draftsFromPackage(client: Client, pkg: { id: string; projectId: string; episodeCutId: string | null; titles: unknown; chosenTitle: string | null; thumbnails: unknown; chosenThumbnail: string | null; payOffCheck: unknown; updatedAt: Date }): Promise<OwnerDecisionDraft[]> {
   if (pkg.episodeCutId) return [];
   const p = await projectCtx(client, pkg.projectId);
   const base = { channelId: p?.channelId ?? null, episodeId: p?.episodeId ?? null, projectId: pkg.projectId, stage: 'PACKAGE' as const, guideVersion: p?.guideVersion ?? null, actor: 'owner', at: pkg.updatedAt, mockProjects: [pkg.projectId], askable: false, artifact: { kind: 'video_package', id: pkg.id } };
@@ -918,7 +924,7 @@ async function draftsFromPackage(client: Client, pkg: { id: string; projectId: s
     drafts.push({ ...base, sourceKey: DECISION_SOURCES.packagePick(pkg.id, 'title', pkg.chosenTitle), kind: 'TITLE_PICK', machine: { first: titles[0] ?? null, titles }, machineAgrees: titles.length ? pkg.chosenTitle === titles[0] : null, choice: { action: 'PICK', detail: { title: pkg.chosenTitle } } });
   }
   if (pkg.chosenThumbnail) {
-    const first = defaultThumbnail(pkg.thumbnails);
+    const first = defaultThumbnail(pkg.thumbnails, pkg.payOffCheck);
     drafts.push({ ...base, sourceKey: DECISION_SOURCES.packagePick(pkg.id, 'thumbnail', pkg.chosenThumbnail), kind: 'THUMBNAIL_PICK', machine: { default: first }, machineAgrees: first ? pkg.chosenThumbnail === first : null, choice: { action: 'PICK', detail: { layout: pkg.chosenThumbnail } } });
   }
   return drafts;

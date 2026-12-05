@@ -1090,7 +1090,7 @@ Date: 2026-12-05. Decided by: the owner (the learning loop, LEARNING_LOOP.md
   These include the `recorded_at` column and no foreign keys; Gate 1's taste
   chips; the picks' definition; one Gate 2 rejection record per targeted
   segment; the mock rule; the film package's key by value; reasons shared by
-  siblings; and the reconciler's timing. Open issues: KI-405 to KI-414.
+  siblings; and the reconciler's timing. Open issues: KI-405 to KI-415.
 - **Built** (LEARN-0, 2026-12-05).
 
 ## Found in code, not yet written up

@@ -1,6 +1,6 @@
 # Known issues
 
-Last updated: 2026-12-05, LEARN-0 (the learning loop's capture, Phase 0: KI-405 to KI-414); before that 2026-12-06, INTRO-1 (the title-flash opening, SW-033: KI-386 to KI-391); before that 2026-12-05, PILOT-FIX-2 (the last small things before the pilot: KI-370, KI-380, KI-381 and KI-383
+Last updated: 2026-12-05, LEARN-0 (the learning loop's capture, Phase 0: KI-405 to KI-415); before that 2026-12-06, INTRO-1 (the title-flash opening, SW-033: KI-386 to KI-391); before that 2026-12-05, PILOT-FIX-2 (the last small things before the pilot: KI-370, KI-380, KI-381 and KI-383
 fixed, captions with no sentence end warn in episode QA, KI-384 and KI-385); before that PILOT-FIX (ready for pilot
 day: KI-365, KI-366, KI-367, KI-369, KI-278, KI-300 and KI-371 fixed, KI-380 to KI-383); before that PILOT-DRY (the pilot rehearsed on mocks: KI-360
 fixed, KI-365 to KI-372); before that SCENE-2 (the pilot looks like the sample: KI-351,
@@ -343,6 +343,7 @@ Related: [STATUS.md](STATUS.md) · [PRODUCTION_READINESS.md](PRODUCTION_READINES
 | KI-412 | The "Why?" row is kept in the page's memory | low | `apps/web/src/components/WhyRow.tsx` holds the row in a module store; it survives Gate 2's switch to Uploading and Gate 1's to Following, not a reload | A reload drops an unanswered row; its record stays ASKED and counts as skipped once the next decision is made | Show the newest ASKED record of the page's episode from the server (`GET /api/decisions?episodeId=`) · when the row is added elsewhere |
 | KI-413 | The reconciler reads every fact's id each night | low | `reconcileDecisions` (`modules/learning/src/reconcile.ts`) loads the key groups of all records and the ids of all approvals, decision events, strikes, names, storyboard decisions, notes, examples, ideas and packages | Fine at this size (a run took under a second on the test data); grows with the studio | Read only facts newer than the last run, with a full run weekly · when a run passes a minute |
 | KI-414 | Capture adds a few reads to each decision's transaction | low | `captureFact` runs inside the path's transaction (Gate 1's under the frame project's and the episode's row locks): the builder's reads, the stand-in check, the Judge's verdict and the ask policy's history (at most 200 rows) | Each decision's locks are held a few milliseconds longer | None needed now; move the ask policy's read out of the transaction if a decision path is ever slow · watch |
+| KI-415 | A name saved twice is recorded twice | low | A pronunciation's record is keyed by the row's `updated_at` (`pronunciation:<id>:<updatedAt>`, §3.1), and `updatePronunciation` (`modules/voice/src/service.ts`) writes the row on every save, the same answer included | Two PRONUNCIATION records of one choice; Phase 1 would count that agreement or disagreement twice | Phase 1 counts a name's newest record per decision, or the save skips a write that changes nothing · Phase 1 |
 
 ## Security and licensing
 

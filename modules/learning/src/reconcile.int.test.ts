@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { isLearnable, type OwnerDecision } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, captureFact, createMockStageHandlers, listDecisions } from '@docengine/pipeline';
@@ -156,7 +157,7 @@ describe('the decision reconciler', () => {
         description: 'd',
         chapters: [],
         tags: [],
-        thumbnails: [{ layout: 'subject-dominant', paysOff: false }, { layout: 'mascot-reaction', paysOff: true }],
+        thumbnails: [{ layout: 'subject-dominant', assetId: randomUUID(), text: 'BROKE', paysOff: false }, { layout: 'mascot-reaction', assetId: randomUUID(), text: 'BROKE', paysOff: true }],
         chosenThumbnail: 'mascot-reaction',
       },
     });
