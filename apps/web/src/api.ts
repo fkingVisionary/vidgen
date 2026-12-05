@@ -561,3 +561,9 @@ export const episodesApi = {
   /** "Suggest more" while the stories wait for the owner: one more pitch for `count` (1 to 8) stories. 202; a 409 says why not in plain words. */
   suggest: (id: string, input: { count: number; note?: string }) => request<{ episodeId: string; asked: number }>('POST', `/api/episodes/${encodeURIComponent(id)}/suggest`, input),
 };
+
+/** The channel's topic ideas (TOPICS-1). Readiness carries the stored ones; this makes a fresh set now. */
+export const topicIdeasApi = {
+  /** "Fresh ideas": a new set made now, replacing the stored one. 409 while one is being made; 503 when none could be made. */
+  fresh: (ref: string) => request<import('@docengine/core').TopicIdeasFreshView>('POST', `/api/channels/${encodeURIComponent(ref)}/topic-ideas`, {}),
+};

@@ -1,4 +1,4 @@
-import { EpisodePitchInput, type EpisodeCountOption, type EpisodePageView, type EpisodePickView, type MinuteRange } from '@docengine/core';
+import { EpisodePitchInput, type EpisodeCountOption, type EpisodePageView, type EpisodePickView, type EpisodeTopicIdeasView, type MinuteRange } from '@docengine/core';
 import { withLocal } from './format.ts';
 
 /**
@@ -34,6 +34,13 @@ export const SHEET_WORDS = {
   topic: "What's it about?",
   topicNote: "Leave it empty and we'll choose a theme.",
   topicPlaceholder: 'e.g. Fixes that backfired',
+  /** The topic ideas under the field (TOPICS-1). */
+  topicIdeas: 'Topic ideas',
+  pickTopic: 'Pick a topic…',
+  freshIdeas: 'Fresh ideas',
+  gettingIdeas: 'Getting topic ideas…',
+  gettingFresh: 'Getting ideas…',
+  ideasFailed: "Couldn't get topic ideas just now. Type your own, or leave it empty.",
   stories: 'How many stories',
   setLength: 'Set the length',
   lengthNote: 'Leave it as it is unless you need a set length.',
@@ -431,3 +438,43 @@ export const lookingNamed = (p: Pick<EpisodePageView, 'named'>) => p.named.filte
 
 /** The choices of the open hold that are about one named story (by its number). */
 export const choicesFor = (p: Pick<EpisodePageView, 'openHold'>, named: number) => (p.openHold?.choices ?? []).filter((c) => c.named === named);
+
+// ── Topic ideas (TOPICS-1) ───────────────────────────────────────────────────
+
+/** The idea the dropdown shows as chosen: the one the topic field holds word for word (trimmed), else none (''). */
+export function chosenIdea(ideas: readonly string[], topic: string): string {
+  const t = topic.trim();
+  return t && ideas.includes(t) ? t : '';
+}
+
+/** What the topic ideas row shows, from readiness and the owner's last "Fresh ideas". */
+export interface IdeasRow {
+  /** The dropdown (there are ideas to pick). */
+  list: boolean;
+  /** "Getting topic ideas…": a set is being made and there are none yet. */
+  making: boolean;
+  /** "Couldn't get topic ideas just now…": the owner's tap failed, or the set failed and there are none. */
+  failed: boolean;
+  /** The "Fresh ideas" link: offered unless the first set is being made; disabled while any set is being made. */
+  fresh: 'offered' | 'busy' | 'hidden';
+}
+
+export function ideasRow(v: Pick<EpisodeTopicIdeasView, 'topics' | 'making' | 'failed'>, o: { freshPending: boolean; freshFailed: boolean }): IdeasRow {
+  const list = v.topics.length > 0;
+  const busy = v.making || o.freshPending;
+  const making = !list && busy;
+  return {
+    list,
+    making,
+    failed: !busy && (o.freshFailed || (!list && v.failed)),
+    fresh: making ? 'hidden' : busy ? 'busy' : 'offered',
+  };
+}
+
+/** "about 2¢", "less than 1¢", "about $1.20": what "Fresh ideas" may spend, only when the price table gave it (never MOCK, never $0). */
+export function freshCostWords(costUsd: number | null, mock: boolean): string | null {
+  if (mock || costUsd === null || !(costUsd > 0)) return null;
+  if (costUsd < 0.005) return 'less than 1¢';
+  if (costUsd < 0.995) return `about ${Math.round(costUsd * 100)}¢`;
+  return `about ${dollars(Math.round(costUsd * 100) / 100)}`;
+}
