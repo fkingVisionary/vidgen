@@ -271,6 +271,16 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect(r.qa.map((f) => f.kind)).toContain('TAKE_REJECTED');
     expect(s.voice.calls.length).toBe(calls);
     await expect(s.service.decide(r.chunks[0]!.current!.id, { action: 'APPROVE' }, 'editor')).rejects.toThrow(/rejected: it cannot be approved/);
+
+    // The learning loop's records (docs/design/LEARNING_LOOP.md §3.2): one per take decided (the refused approval none).
+    const takes = await db.ownerDecision.findMany({ where: { projectId, kind: 'TAKE_DECISION' }, orderBy: [{ createdAt: 'asc' }, { sourceKey: 'asc' }] });
+    expect(takes.map((t) => [(t.choice as { action: string }).action, t.reason])).toEqual([
+      ['APPROVE', null],
+      ['RESTORE', null],
+      ['RESTORE', null],
+      ['REJECT', 'Too fast (test).'],
+    ]);
+    expect(takes[3]).toMatchObject({ stage: 'NARRATE', artifactKind: 'voice_take', artifactId: `${projectId}:1:1`, actor: 'editor', reasonAsked: 'NOT_ASKED' });
   });
 
   it('marks audio stale when a newer script version is approved, and never reuses it', async () => {
