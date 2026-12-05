@@ -121,6 +121,14 @@ lead.
 - With one frame of lead, it closes on 92% of them; with two frames, on 60–72%.
 - The frame grid already shows each shape up to a frame before its sound.
 
+**Through a change of face or pose (SW-034).** The rig never fades between faces or poses: a change of face is a
+blink cut and a change of pose a hard swap inside a squash. The mouth does not take part.
+- Every frame draws the mouth state the levels give, on whichever face is showing. The new face speaks from its swap
+  frame, the old one up to the frame before.
+- A swap on a closure keeps the mouth closed, so an m, b or p is never opened by a change.
+- The lively mouth's numbers on the tuning speech are unchanged: open on 32–34% of the talking frames, 6.2–6.6
+  changes a second, every heard bilabial closed.
+
 The review sheet's talking strip is only a montage of the states: it maps a made-up loudness sequence
 frame by frame (closed below 0.20, half below 0.55, open from 0.55), without the rig's holds.
 
