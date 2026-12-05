@@ -265,10 +265,10 @@ export class ScriptedAI extends FakeStudioAI {
                 { id: 'a', character: `townsman-${n}`, subjectKey: null, x: 0.36, height: 0.6, flip: false, enter: { at: w(late), from: late ? 'left' : 'none' }, exit: null, poses: [{ at: w(late + 3), pose: 'point' }], talk: [], hops: [w(late + 2)], sizeGag: false },
                 { id: 'b', character: `official-${n}`, subjectKey: null, x: 0.62, height: 0.58, flip: true, enter: { at: w(late), from: late ? 'right' : 'none' }, exit: null, poses: [], talk: [], hops: [], sizeGag: false },
               ],
-          props: [{ id: 'p', prop: `coin-purse-${n}`, height: 0.1, keys: [{ at: w(1), x: 0.5, y: 0.66, rotation: 0 }], arc: 0, landing: 'none', placement: 'held' }],
+          props: [{ id: 'p', prop: `coin-purse-${n}`, height: 0.1, keys: [{ at: w(1), x: 0.7, y: 0.66, rotation: 0 }], arc: 0, landing: 'none', placement: 'rests' }],
           ...(popsOff ? {} : { pops: [] }),
           shapes: [],
-          camera: i % 3 === 0 ? [{ at: w(0), zoom: 1, x: 0.5, y: 0.5 }, { at: w(5), zoom: 1.08, x: 0.5, y: 0.5 }] : [],
+          camera: i % 3 === 0 ? [{ at: w(0), zoom: 1, x: 0.5, y: 0.5, ease: 'smooth' }, { at: w(5), zoom: 1.08, x: 0.5, y: 0.5, ease: 'smooth' }] : [],
           ...(sound ? { sound: { ambience: 'a busy market square, murmuring crowd', effects: i % 2 === 0 ? [{ what: 'coins clinking in a purse', at: w(1), length: 'short' as const }] : [] } } : {}),
         };
       }),

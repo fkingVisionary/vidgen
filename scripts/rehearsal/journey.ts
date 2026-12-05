@@ -96,6 +96,7 @@ async function watch(id: string, until: (e: any) => boolean, o: { stallMs?: numb
   const stallMs = o.stallMs ?? 20 * 60_000;
   let last = '';
   let lastCards = '';
+  let lastHold = '';
   let changed = Date.now();
   for (;;) {
     const r = await call('GET', `/api/episodes/${id}`);
@@ -117,10 +118,12 @@ async function watch(id: string, until: (e: any) => boolean, o: { stallMs?: numb
       lastCards = JSON.stringify(cards);
     }
     if (until(r.json)) return r.json;
-    if (o.stopOnHold !== false && r.json.openHold) {
+    if (r.json.openHold && JSON.stringify(r.json.openHold) !== lastHold) {
+      lastHold = JSON.stringify(r.json.openHold);
       log('held', { hold: r.json.openHold });
-      return r.json;
+      if (o.stopOnHold !== false) return r.json;
     }
+    if (!r.json.openHold) lastHold = '';
     if (Date.now() - changed > stallMs) {
       log('stalled', { forMs: Date.now() - changed });
       return r.json;
@@ -143,7 +146,8 @@ async function main(): Promise<void> {
   }
   if (cmd === 'watch') {
     if (!arg) throw new Error('watch needs the episode id');
-    await watch(arg, (x) => x.status === 'AWAITING_APPROVAL' || x.status === 'PUBLISHED' || x.status === 'CANCELLED', { stallMs: Number(process.env.STALL_MS ?? 25 * 60_000) });
+    // THROUGH_HOLDS=1: a hold is logged and the watch goes on (the owner answers it from elsewhere).
+    await watch(arg, (x) => x.status === 'AWAITING_APPROVAL' || x.status === 'PUBLISHED' || x.status === 'CANCELLED', { stallMs: Number(process.env.STALL_MS ?? 25 * 60_000), stopOnHold: process.env.THROUGH_HOLDS !== '1' });
     return;
   }
   throw new Error('usage: journey.ts start | watch <episodeId>');
