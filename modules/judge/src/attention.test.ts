@@ -1,7 +1,7 @@
 import { boardCounts, deriveProgress, type FilmSnapshot } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { CTX, SCENARIOS, ago, approvedFilm, escalation, film, job, publication, render, verdict } from '../../../packages/core/src/production-progress.fixtures.ts';
-import { connectionCard, deriveAttention, ideaCard, productionCard, retryBasis, retryCall, type AttentionFilm, type AttentionHome, type RetryEstimate } from './attention.ts';
+import { connectionCard, deriveAttention, episodeCard, ideaCard, productionCard, retryBasis, retryCall, type AttentionEpisode, type AttentionFilm, type AttentionHome, type RetryEstimate } from './attention.ts';
 
 const HOME: AttentionHome = { ideaIds: new Set(), videoProjectIds: new Set() };
 const of = (snapshot: FilmSnapshot, ctx = CTX): AttentionFilm => ({ snapshot, progress: deriveProgress(snapshot, ctx) });
@@ -183,5 +183,72 @@ describe('the other cards and the queue', () => {
     // The gate has waited ten hours, the idea five.
     expect(cards.map((c) => c.kind)).toEqual(['JOB_FAILED', 'COST_OVERRUN', 'STAGE_GATE', 'GATE_1_IDEA']);
     expect(attention).toEqual({ count: 4, productions: 3, running: 1, serverNow: CTX.now });
+  });
+});
+
+describe("an episode's cards (V3)", () => {
+  const ID = '0190a5a4-0000-7000-8000-000000000001';
+  const episode = (o: Partial<AttentionEpisode> = {}): AttentionEpisode => ({
+    id: ID,
+    title: 'Fixes that backfired',
+    status: 'PITCHED',
+    holdReason: null,
+    heldAt: null,
+    choices: 0,
+    statusAt: ago(30),
+    channel: { id: 'c1', slug: 'say-what', name: 'Say What?' },
+    mock: false,
+    ...o,
+  });
+  const NAMED_HOLD = 'pitch: We could not confirm "Diocletian\'s price edict, 301 AD": a search for it found nothing, so it cannot be researched. Gate 1 waits until it is answered.';
+
+  it('a pitched episode: one card, its stories ready to pick, opening its page', () => {
+    expect(episodeCard(episode())).toEqual({
+      id: `GATE_1_EPISODE:${ID}`,
+      kind: 'GATE_1_EPISODE',
+      group: 'DECISION',
+      subject: { type: 'PRODUCTION', id: ID, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      production: { kind: 'EPISODE', id: ID, slug: `episode-${ID}`, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      episode: { id: ID, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      channel: { id: 'c1', slug: 'say-what', name: 'Say What?' },
+      label: 'Gate 1: a new episode',
+      sentence: 'Your stories are ready to pick',
+      detail: null,
+      since: ago(30),
+      code: null,
+      actions: [link('CHOOSE_STORIES', 'Pick the stories', `/episodes/${ID}`)],
+      mock: false,
+    });
+  });
+
+  it("a hold with choices: one card with its sentence (not a Gate 1 card as well), since it was held", () => {
+    const c = episodeCard(episode({ holdReason: NAMED_HOLD, heldAt: ago(5), choices: 3 }))!;
+    expect(c).toMatchObject({
+      id: `EPISODE_HOLD:${ID}`,
+      kind: 'EPISODE_HOLD',
+      group: 'ESCALATED',
+      label: 'An episode on hold',
+      sentence: 'We could not confirm "Diocletian\'s price edict, 301 AD": a search for it found nothing, so it cannot be researched. Gate 1 waits until it is answered.',
+      since: ago(5),
+      actions: [link('OPEN', 'Open the episode', `/episodes/${ID}`)],
+    });
+    // A hold later in the episode's life, too.
+    expect(episodeCard(episode({ status: 'COMMISSIONING', holdReason: 'budget: The next story would pass the episode cap', heldAt: ago(5), choices: 1 }))).toMatchObject({ kind: 'EPISODE_HOLD', sentence: 'The next story would pass the episode cap' });
+  });
+
+  it("a weak pitch's hold (no choices) is decided at Gate 1: the Gate 1 card, saying why in its detail", () => {
+    expect(episodeCard(episode({ holdReason: 'pitch: Only four stories scored well enough', heldAt: ago(5) }))).toMatchObject({ kind: 'GATE_1_EPISODE', sentence: 'Your stories are ready to pick', detail: 'Only four stories scored well enough' });
+  });
+
+  it('nothing for an episode that waits on nothing of the owner', () => {
+    expect(episodeCard(episode({ status: 'COMMISSIONING' }))).toBeNull();
+    expect(episodeCard(episode({ status: 'PITCHING' }))).toBeNull();
+  });
+
+  it('the badge counts them like any other card', () => {
+    const episodes = [episode(), episode({ id: 'e2', status: 'SCRIPTING', holdReason: 'job-failed: The script failed', heldAt: ago(50), choices: 1 }), episode({ id: 'e3', status: 'SCRIPTING' })];
+    const { cards, attention } = deriveAttention({ serverNow: CTX.now, films: [], ideas: [], connections: [], episodes, home: HOME });
+    expect(cards.map((c) => c.kind)).toEqual(['EPISODE_HOLD', 'GATE_1_EPISODE']);
+    expect(attention).toEqual({ count: 2, productions: 0, running: 0, serverNow: CTX.now });
   });
 });

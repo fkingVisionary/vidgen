@@ -7,6 +7,7 @@ import {
   PROGRESS_WORDS,
   attentionKindOf,
   compareAttention,
+  holdSentenceOf,
   isSideJob,
   jobPhase,
   needsOwner,
@@ -75,11 +76,33 @@ export interface RetryEstimate {
   basis: RetryBasis;
 }
 
+/**
+ * An anthology episode waiting on the owner (V3, read only while EPISODES_ENABLED): its stories pitched and waiting to
+ * be picked (Gate 1), or held by the Director for the owner's answer.
+ */
+export interface AttentionEpisode {
+  id: string;
+  /** The theme, else the owner's topic, else "A new episode". */
+  title: string;
+  status: string;
+  /** episodes.hold_reason (null: not held). */
+  holdReason: string | null;
+  heldAt: string | null;
+  /** The choices the hold's escalation offers (0: none, or no escalation: a weak pitch's hold, decided at Gate 1). */
+  choices: number;
+  /** When its status last changed (else when it was made). */
+  statusAt: string;
+  channel: { id: string; slug: string; name: string };
+  mock: boolean;
+}
+
 export interface AttentionSources {
   serverNow: string;
   films: readonly AttentionFilm[];
   ideas: readonly AttentionIdea[];
   connections: readonly AttentionConnection[];
+  /** Open episodes waiting on the owner (absent: episodes are switched off). */
+  episodes?: readonly AttentionEpisode[];
   home: AttentionHome;
   /** The retries' estimates, by the failed job's id (none: the step's usual cost). */
   estimates?: ReadonlyMap<string, RetryEstimate>;
@@ -228,10 +251,41 @@ export function connectionCard(c: AttentionConnection): AttentionCard {
   };
 }
 
+/**
+ * An episode's card (V3): one for a pitched episode waiting for its stories to be picked (Gate 1; a weak pitch's hold,
+ * which offers no choice, is decided there too, and says why in its detail), one for a hold the owner answers (the
+ * Director's, with its choices: a story the owner named that could not be confirmed, a pitch that failed, a budget). Its
+ * button opens the episode's page, where both are answered. Null: nothing of it waits on the owner.
+ */
+export function episodeCard(e: AttentionEpisode): AttentionCard | null {
+  const href = `/episodes/${e.id}`;
+  const held = e.holdReason !== null;
+  const gate1 = e.status === 'PITCHED' && (!held || e.choices === 0);
+  if (!gate1 && !held) return null;
+  const kind = gate1 ? 'GATE_1_EPISODE' : 'EPISODE_HOLD';
+  return {
+    id: `${kind}:${e.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    subject: { type: 'PRODUCTION', id: e.id, title: e.title, href },
+    production: { kind: 'EPISODE', id: e.id, slug: `episode-${e.id}`, title: e.title, href },
+    episode: { id: e.id, title: e.title, href },
+    channel: e.channel,
+    label: ATTENTION_WORDS.kinds[kind],
+    sentence: gate1 ? ATTENTION_WORDS.sentences.GATE_1_EPISODE : holdSentenceOf(e.holdReason!),
+    detail: gate1 && held ? holdSentenceOf(e.holdReason!) : null,
+    since: gate1 ? e.statusAt : (e.heldAt ?? e.statusAt),
+    code: null,
+    actions: [gate1 ? link('CHOOSE_STORIES', ATTENTION_WORDS.actions.PICK_STORIES, href) : link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, href)],
+    mock: e.mock,
+  };
+}
+
 /** The queue, in its one order (compareAttention), and the counts beside it. */
 export function deriveAttention(src: AttentionSources): { cards: AttentionCard[]; attention: AttentionSummary } {
   const films = src.films.map((f) => productionCard(f, src.home, src.estimates)).filter((c): c is AttentionCard => c !== null);
-  const cards = [...films, ...src.ideas.map((i) => ideaCard(i, src.home)), ...src.connections.map(connectionCard)].sort(compareAttention);
+  const episodes = (src.episodes ?? []).map(episodeCard).filter((c): c is AttentionCard => c !== null);
+  const cards = [...films, ...src.ideas.map((i) => ideaCard(i, src.home)), ...src.connections.map(connectionCard), ...episodes].sort(compareAttention);
   const running = src.films.filter((f) => MOVING.has(f.progress.waitingOn.who)).length;
   return { cards, attention: { count: cards.length, productions: films.length, running, serverNow: src.serverNow } };
 }
@@ -259,6 +313,8 @@ export interface AttentionLoad {
   cache?: BoardFilmsCache;
   /** Prices each retry a card offers (none: the step's usual cost). */
   estimate?: RetryEstimator;
+  /** Anthology episodes are switched on (EPISODES_ENABLED): their cards are read (none: not read). */
+  episodes?: boolean;
 }
 
 /**
@@ -283,7 +339,8 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
       JOIN channels c ON c.id = cc.channel_id
      WHERE cc.status = 'ERROR' AND c.status::text = 'ACTIVE' AND NOT c.internal
      ORDER BY cc.updated_at`;
-  const [{ now, films }, ideas, connections] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead]);
+  const episodesRead = load.episodes ? readAttentionEpisodes(deps.db) : Promise.resolve([] as AttentionEpisode[]);
+  const [{ now, films }, ideas, connections, episodes] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead, episodesRead]);
   const attentionFilms = films.map((f) => ({ snapshot: f.loaded.snapshot, progress: f.progress }));
   const estimates = new Map<string, RetryEstimate>();
   if (load.estimate) {
@@ -302,9 +359,48 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
     films: attentionFilms,
     ideas: ideas.map((i) => ({ id: i.id, title: i.title, createdAt: i.created_at.toISOString(), channel: { id: i.channel_id, slug: i.slug, name: i.name }, mock: i.mock === true })),
     connections: connections.map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, error: c.last_error, since: c.updated_at.toISOString() })),
+    ...(load.episodes ? { episodes } : {}),
     home,
     estimates,
   };
+}
+
+/**
+ * The open episodes of active channels that wait on the owner, in one statement: pitched (Gate 1), or held. With each,
+ * how many choices its hold's escalation offers (the EPISODE_ESCALATED event at its held_at) and when its status last
+ * changed. Internal channels are never read.
+ */
+async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionEpisode[]> {
+  const rows = await db.$queryRaw<
+    { id: string; theme: string; topic: string | null; status: string; hold_reason: string | null; held_at: Date | null; created_at: Date; channel_id: string; slug: string; name: string; choices: number | null; status_at: Date | null; mock: boolean }[]
+  >`
+    SELECT e.id, e.theme, e.settings ->> 'topic' AS topic, e.status::text AS status, e.hold_reason, e.held_at, e.created_at,
+           c.id AS channel_id, c.slug, c.name, esc.choices, st.at AS status_at,
+           EXISTS (SELECT 1 FROM jobs j WHERE j.project_id = e.frame_project_id AND j.is_mock) AS mock
+      FROM episodes e
+      JOIN channels c ON c.id = e.channel_id
+      LEFT JOIN LATERAL (
+        SELECT jsonb_array_length(COALESCE(x.data -> 'choices', '[]'::jsonb))::int AS choices
+          FROM project_events x
+         WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_ESCALATED' AND x.created_at = e.held_at
+         ORDER BY x.id DESC LIMIT 1) esc ON true
+      LEFT JOIN LATERAL (
+        SELECT max(x.created_at) AS at FROM project_events x WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_STATUS_CHANGED') st ON true
+     WHERE e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED')
+       AND (e.status::text = 'PITCHED' OR e.hold_reason IS NOT NULL)
+       AND c.status::text = 'ACTIVE' AND NOT c.internal
+     ORDER BY e.created_at`;
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.theme || r.topic || 'A new episode',
+    status: r.status,
+    holdReason: r.hold_reason,
+    heldAt: r.held_at?.toISOString() ?? null,
+    choices: r.choices ?? 0,
+    statusAt: (r.status_at ?? r.created_at).toISOString(),
+    channel: { id: r.channel_id, slug: r.slug, name: r.name },
+    mock: r.mock,
+  }));
 }
 
 /** The queue as Home shows it. */
@@ -319,6 +415,6 @@ export const unavailableAttention = (now: Date = new Date()): { cards: Attention
 });
 
 /** The badge's count alone (GET /api/inbox/count): the queue's summary, without its cards or their prices. */
-export async function attentionSummary(deps: ProgressDeps, load: Pick<AttentionLoad, 'cache'> = {}): Promise<AttentionSummary> {
-  return deriveAttention(await loadAttention(deps, { ideaIds: new Set(), videoProjectIds: new Set() }, { ...(load.cache ? { cache: load.cache } : {}) })).attention;
+export async function attentionSummary(deps: ProgressDeps, load: Pick<AttentionLoad, 'cache' | 'episodes'> = {}): Promise<AttentionSummary> {
+  return deriveAttention(await loadAttention(deps, { ideaIds: new Set(), videoProjectIds: new Set() }, { ...(load.cache ? { cache: load.cache } : {}), ...(load.episodes ? { episodes: true } : {}) })).attention;
 }
