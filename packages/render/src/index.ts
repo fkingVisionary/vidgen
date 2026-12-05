@@ -1,4 +1,4 @@
-export { renderEntryPoint, renderStills, renderVideo, type RenderStillsOptions, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
+export { browserIdentity, renderEntryPoint, renderStills, renderVideo, VIDEO_ENCODING, type RenderStillsOptions, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
 export { BUNDLED_FONTS, FontUnavailableError, bundledFaces, familyHasFace, isGenericFamily, styleFontFamilies, type BundledFont, type FontRole } from './fonts.ts';
 export {
   bedCues,
@@ -161,3 +161,5 @@ export {
   type CaptionPart,
   type Chapter,
 } from './subtitles.ts';
+export { CHUNK_FORMAT, CHUNK_TARGET_MS, TEMPLATE_FILES, canonicalJson, chunkDigest, coreClosure, drawingIdentity, planChunks, sliceFiles, specSlice, topLevelDeclarations, valueImports, type ChunkPlan, type DrawingIdentity } from './chunks.ts';
+export { renderIdentity, renderVideoInChunks, type ChunkedPlanEvent, type ChunkedRenderOptions, type ChunkedRenderResult, type ChunkManifest, type ChunkState, type ChunkStore } from './chunked-render.ts';

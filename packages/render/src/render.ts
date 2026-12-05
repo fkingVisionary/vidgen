@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { copyFile, link, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +71,8 @@ export const renderEntryPoint = (): string => {
   return fileURLToPath(import.meta.resolve('@docengine/render/entry'));
 };
 const TIMEOUT_MS = 120_000;
+/** How every frame is captured and encoded (a chunk's identity includes it: a change here re-renders every stored chunk). */
+export const VIDEO_ENCODING = { codec: 'h264', crf: 18, pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'jpeg', jpegQuality: 92 } as const;
 /** Software WebGL: the server has no GPU. */
 const CHROMIUM_OPTIONS = { gl: 'swangle' as const };
 
@@ -105,6 +107,14 @@ const serveDir = async (bundleDir: string, publicDir: string) => {
   }
   await symlink(resolve(publicDir), join(dir, 'public'));
   return dir;
+};
+
+/** The browser a render draws with: its path and size (a new build is a new file), or Remotion's own download (pinned by its version). */
+export const browserIdentity = async (explicit: string | undefined): Promise<string> => {
+  const path = explicit ?? process.env.REMOTION_BROWSER_EXECUTABLE ?? null;
+  if (!path) return 'remotion-download';
+  const st = await stat(path).catch(() => null);
+  return `${path}:${st?.size ?? 'missing'}`;
 };
 
 const resolveBrowser = async (explicit: string | undefined) => {
@@ -148,12 +158,7 @@ export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): 
       serveUrl,
       inputProps,
       frameRange: range,
-      codec: 'h264',
-      crf: 18,
-      pixelFormat: 'yuv420p',
-      colorSpace: 'bt709',
-      imageFormat: 'jpeg',
-      jpegQuality: 92,
+      ...VIDEO_ENCODING,
       muted: true,
       enforceAudioTrack: false,
       outputLocation: opts.outFile,
