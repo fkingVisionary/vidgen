@@ -13,6 +13,9 @@ import {
   type AnimationRenderView,
 } from '@docengine/core';
 import {
+  DownloadRefusedError,
+  EMPORIUM_ALBUM_NAMES,
+  EMPORIUM_PAGE,
   EMPORIUM_TRACKS,
   MAX_TRACK_BYTES,
   TrackImportError,
@@ -24,6 +27,8 @@ import {
   addReviewNote,
   convertNoteToRule,
   dismissReviewNote,
+  emporiumBytes,
+  emporiumFileName,
   emporiumImport,
   findChannel,
   getEffectiveGuide,
@@ -128,12 +133,19 @@ interface EmporiumProgress {
   done: number;
   imported: number;
   skipped: number;
-  failed: { key: string; error: string }[];
+  /** The tracks whose download the Emporium's site refused (a bot check answers a server, not a browser). */
+  refused: number;
+  failed: { key: string; error: string; refused: boolean }[];
   current: string | null;
+  /** Why the import stopped before the end (null: it went through the list). */
+  stopped: string | null;
   startedAt: string | null;
   finishedAt: string | null;
   startedBy: string | null;
 }
+
+/** After this many refused downloads in a row the import stops: the site is refusing the server, and asking again only annoys it. */
+const REFUSALS_BEFORE_STOP = 3;
 
 /**
  * The animated render and its library: the estimate of a render of an
@@ -141,7 +153,8 @@ interface EmporiumProgress {
  * never moves the project), a project's renders and one render's report;
  * the channel a project belongs to; a channel's style guide, its rules and
  * the review notes that become rules (or are dismissed); the music library
- * (list, a raw audio upload with its licence fields, the Emporium import)
+ * (list, a raw audio upload with its licence fields, the Emporium's tracks
+ * with their fields for the upload's pick list, the Emporium import)
  * and the cast library; and the media route that serves renders, sprites,
  * sets and tracks same-origin with Range requests.
  */
@@ -390,9 +403,40 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
   });
 
   // The Emporium import runs in the API process, one at a time, its progress read back by polling.
-  const emporium: EmporiumProgress = { running: false, total: 0, done: 0, imported: 0, skipped: 0, failed: [], current: null, startedAt: null, finishedAt: null, startedBy: null };
+  const emporium: EmporiumProgress = { running: false, total: 0, done: 0, imported: 0, skipped: 0, refused: 0, failed: [], current: null, stopped: null, startedAt: null, finishedAt: null, startedBy: null };
 
   app.get('/api/music/emporium/import', async () => emporium);
+
+  /**
+   * The Emporium's tracks for the upload's pick list (SOUND-2): each with the import's fields (title, artist, licence,
+   * credit line, tags) to prefill, its file's name and estimated size, whether it is already in the library and (with
+   * ?channel=ref) whether that channel's tone profile allows it.
+   */
+  app.get('/api/music/emporium/tracks', async (req) => {
+    const q = TracksQuery.parse(req.query ?? {});
+    const profile = q.channel ? (await getEffectiveGuide(c.db, q.channel)).content.musicTone : null;
+    const keys = EMPORIUM_TRACKS.map((t) => `emporium:${t.key}`);
+    const have = new Set((await c.db.musicTrack.findMany({ where: { sourceKey: { in: keys } }, select: { sourceKey: true } })).map((t) => t.sourceKey));
+    return {
+      page: EMPORIUM_PAGE,
+      maxTrackBytes: MAX_TRACK_BYTES,
+      tracks: EMPORIUM_TRACKS.map((t) => {
+        const fields = emporiumImport(t);
+        return {
+          key: t.key,
+          title: fields.title,
+          album: EMPORIUM_ALBUM_NAMES[t.album],
+          listed: t.listed,
+          url: t.url,
+          fileName: emporiumFileName(t),
+          estimatedBytes: emporiumBytes(t),
+          inLibrary: have.has(fields.sourceKey ?? ''),
+          eligible: profile ? trackEligible({ enabled: true, claimStatus: 'NONE', tones: t.tones }, profile) : null,
+          fields,
+        };
+      }),
+    };
+  });
 
   /** Download and import the Emporium's free WAVs (idempotent: tracks already imported are skipped). Refused on MOCK storage. */
   app.post('/api/music/emporium/import', async (req, reply) => {
@@ -402,22 +446,31 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const only = (q.only ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const tracks = only.length ? EMPORIUM_TRACKS.filter((t) => only.includes(t.key)) : EMPORIUM_TRACKS;
     const actor = actorOf(req);
-    Object.assign(emporium, { running: true, total: tracks.length, done: 0, imported: 0, skipped: 0, failed: [], current: null, startedAt: new Date().toISOString(), finishedAt: null, startedBy: actor });
+    Object.assign(emporium, { running: true, total: tracks.length, done: 0, imported: 0, skipped: 0, refused: 0, failed: [], current: null, stopped: null, startedAt: new Date().toISOString(), finishedAt: null, startedBy: actor });
     req.log.info({ actor, tracks: tracks.length }, 'emporium import started');
     void (async () => {
+      let refusedInARow = 0;
       for (const t of tracks) {
         emporium.current = t.key;
         try {
           const r = await importTrack({ db: c.db, storage: c.providers.storage }, { url: t.url }, emporiumImport(t), `emporium:${actor}`);
           if (r.created) emporium.imported++;
           else emporium.skipped++;
+          refusedInARow = 0;
         } catch (err) {
-          emporium.failed.push({ key: t.key, error: err instanceof Error ? err.message : String(err) });
+          const refused = err instanceof DownloadRefusedError;
+          emporium.failed.push({ key: t.key, error: err instanceof Error ? err.message : String(err), refused });
+          if (refused) emporium.refused++;
+          refusedInARow = refused ? refusedInARow + 1 : 0;
         }
         emporium.done++;
+        if (refusedInARow >= REFUSALS_BEFORE_STOP && emporium.done < emporium.total) {
+          emporium.stopped = `the site refused the server's download ${refusedInARow} times in a row`;
+          break;
+        }
       }
       Object.assign(emporium, { running: false, current: null, finishedAt: new Date().toISOString() });
-      c.logger.info({ imported: emporium.imported, skipped: emporium.skipped, failed: emporium.failed.length }, 'emporium import finished');
+      c.logger.info({ imported: emporium.imported, skipped: emporium.skipped, refused: emporium.refused, failed: emporium.failed.length, stopped: emporium.stopped }, 'emporium import finished');
     })();
     return reply.code(202).send(emporium);
   });

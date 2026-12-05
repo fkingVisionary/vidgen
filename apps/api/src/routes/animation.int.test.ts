@@ -3,7 +3,7 @@ import { seedAnimationLibrary } from '@docengine/animation';
 import { ALL_MOCK, createProviders, encodeWav } from '@docengine/providers';
 import { FakeScriptAI } from '@docengine/script/testing';
 import { pino } from 'pino';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { buildApp } from '../app.ts';
 import { createContainer } from '../container.ts';
@@ -16,7 +16,10 @@ import { parseEnv } from '../env.ts';
  * generic job route points to the render route; a project is put in a
  * channel; guide rules and review notes; the music library's raw upload
  * (audio only, with licence fields) and the media route's byte ranges; the
- * Emporium import refused on MOCK storage; the cast library list.
+ * Emporium import refused on MOCK storage; the cast library list. SOUND-2:
+ * the Emporium's tracks for the upload's pick list (an upload of one is the
+ * import's track, stored once), and an import whose downloads the site
+ * refuses (a scripted fetch: nothing reaches the network) says so and stops.
  */
 
 const db = useTestDatabase();
@@ -146,10 +149,83 @@ describe('animation routes', () => {
       const emporium = await app.inject({ method: 'POST', url: '/api/music/emporium/import' });
       expect(emporium.statusCode).toBe(409);
       expect(emporium.json().message).toMatch(/real storage/);
-      expect((await app.inject({ method: 'GET', url: '/api/music/emporium/import' })).json()).toMatchObject({ running: false, total: 0 });
+      expect((await app.inject({ method: 'GET', url: '/api/music/emporium/import' })).json()).toMatchObject({ running: false, total: 0, refused: 0, stopped: null });
     } finally {
       await app.close();
       await c.close();
     }
+  });
+
+  it("lists the Emporium's tracks with the fields an upload prefills; an upload of one is that track, stored once (SOUND-2)", async () => {
+    const { c, app } = await start(false);
+    try {
+      await seedAnimationLibrary(db);
+      const url = `/api/music/emporium/tracks?channel=${HISTORY_ECONOMICS_CHANNEL.slug}`;
+      const list = (await app.inject({ method: 'GET', url })).json();
+      expect(list).toMatchObject({ page: 'https://pmmusic.pro/downloads/', maxTrackBytes: 250 * 1024 * 1024 });
+      expect(list.tracks).toHaveLength(28);
+      const swan = list.tracks.find((t: { key: string }) => t.key === 'the-swan');
+      expect(swan).toEqual({
+        key: 'the-swan',
+        title: 'The Swan (Saint-Saëns)',
+        album: 'Classical Music Recordings (2026)',
+        listed: '3:31',
+        url: 'https://pmmusic.pro/wp-content/uploads/2026/11/The-Swan-Cello-PM-Music.wav',
+        fileName: 'The-Swan-Cello-PM-Music.wav',
+        estimatedBytes: 60_768_000,
+        inLibrary: false,
+        eligible: true,
+        fields: expect.objectContaining({ source: 'EMPORIUM', sourceKey: 'emporium:the-swan', title: 'The Swan (Saint-Saëns)', attribution: expect.stringMatching(/^Music: The Swan \(Saint-Saëns\) — /) }),
+      });
+      expect(list.tracks.find((t: { key: string }) => t.key === 'grand-opening').eligible).toBe(false);
+      expect((await app.inject({ method: 'GET', url: '/api/music/emporium/tracks' })).json().tracks[0].eligible).toBeNull();
+
+      const upload = (meta: unknown) => app.inject({ method: 'POST', url: `/api/music/tracks?meta=${encodeURIComponent(JSON.stringify(meta))}`, headers: { 'content-type': 'audio/x-wav' }, payload: Buffer.from(wav(1)) });
+      const first = await upload(swan.fields);
+      expect(first.statusCode).toBe(201);
+      expect(first.json().track).toMatchObject({ source: 'EMPORIUM', sourceKey: 'emporium:the-swan', title: 'The Swan (Saint-Saëns)', originUrl: swan.url, tones: ['melancholy', 'wonder'] });
+      const again = await upload(swan.fields);
+      expect(again.statusCode).toBe(200);
+      expect(again.json()).toMatchObject({ created: false, track: { id: first.json().track.id } });
+      expect((await app.inject({ method: 'GET', url })).json().tracks.find((t: { key: string }) => t.key === 'the-swan').inLibrary).toBe(true);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  describe('an Emporium import the site refuses', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("records each refused download, stops after three in a row, and says why (SOUND-2)", async () => {
+      const asked: string[] = [];
+      vi.stubGlobal('fetch', async (u: string | URL) => {
+        asked.push(String(u));
+        return new Response('blocked', { status: 403 });
+      });
+      const providers = createProviders(ALL_MOCK);
+      // Real-looking storage: the import is refused on MOCK storage before any download.
+      const storage = Object.create(providers.storage, { info: { value: { ...providers.storage.info, mock: false } } });
+      const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent' });
+      const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...providers, storage } });
+      const app = await buildApp(c);
+      try {
+        const only = ['sugar-plum-fairy', 'bach-prelude-in-c', 'the-swan', 'clair-de-lune', 'blue-danube'];
+        const started = await app.inject({ method: 'POST', url: `/api/music/emporium/import?only=${only.join(',')}` });
+        expect(started.statusCode).toBe(202);
+        let p = started.json();
+        for (let i = 0; i < 100 && p.running; i++) {
+          await new Promise((r) => setTimeout(r, 20));
+          p = (await app.inject({ method: 'GET', url: '/api/music/emporium/import' })).json();
+        }
+        expect(p).toMatchObject({ running: false, total: 5, done: 3, imported: 0, skipped: 0, refused: 3, stopped: "the site refused the server's download 3 times in a row" });
+        expect(p.failed).toEqual(only.slice(0, 3).map((key) => ({ key, refused: true, error: expect.stringMatching(/^The site refused the server's download \(HTTP 403\) of https:\/\/pmmusic\.pro\/wp-content\/uploads\//) })));
+        expect(asked).toHaveLength(3);
+        expect(await db.musicTrack.count()).toBe(0);
+      } finally {
+        await app.close();
+        await c.close();
+      }
+    });
   });
 });

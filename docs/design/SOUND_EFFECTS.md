@@ -268,6 +268,52 @@ effects bus is held at least 1 dB under the music in every 3 s window, so
 the mixer lowered the beds to 32 dB under the voice and the spots under the
 music to 22 dB: with a score the flair sits back under it, as SW-030 asks.
 
+## Music onto the server (SOUND-2)
+
+The library is empty on production, so every render so far is narration
+only. The Emporium's file links answer an automated download with 403 (a
+bot check) and a browser's with the file, so the server's import may be
+refused. The way that works is a download in the owner's browser and an
+upload, from a phone as well as a desktop.
+
+- **A refused download says so.** `library.ts` turns a 401, 403, 429 or 451
+  into `DownloadRefusedError` ("The site refused the server's download (HTTP
+  403) of …"), not a broken link. The import route counts them (`refused`,
+  each failure's `refused` flag) and stops after three in a row (`stopped`),
+  so the site is not asked 28 times. The channel page then says: the
+  Emporium's website refused the server's download; it lets a person's
+  browser have its files, but not a server; download them in your own
+  browser and upload them here, with a button to the upload.
+- **The upload.** "The Emporium" or "Other music". The Emporium's pick list
+  (`GET /api/music/emporium/tracks`) fills in the title, artist, licence,
+  credit line, link and tags exactly as the import would (`emporiumImport`,
+  the same `emporium:<key>` source key, so a track is stored once however it
+  came); each line shows its length and size, whether it is already in the
+  library and whether the channel's tones allow it, and links its WAV for
+  the browser to download. A file chosen first, still under the name the
+  site gave it, picks its track. Other music (the YouTube Audio Library or
+  elsewhere) takes the licence fields by hand. The file picker takes WAV or
+  MP3 (FLAC and Ogg too); the upload shows how much has gone.
+- **Sizes.** The Emporium's WAVs are 24-bit 48 kHz stereo (288 000 bytes a
+  second; one HEAD request, The Blue Danube, 0:42, 12 158 718 bytes): 12 to
+  186 MB, the Toccata the largest, all under the 250 MB limit, which stays.
+  Over 50 MB the page says to send it over Wi-Fi and that an MP3 of the
+  same track, about a tenth of the size, works too; the server has always
+  taken MP3.
+- **The music's level and ducking** (unchanged, not clearly wrong): the
+  guide's tone profile puts the score 20 dB under the voice under speech
+  and 8 dB under it in gaps of 1.5 s or more (3 s windows), and the music
+  and effects buses are side-chained to the voice (threshold 0.03, ratio 8,
+  20 ms attack, 400 ms release). The effects bus stays at least 1 dB under
+  the music. In the stand-in score mix above the bed measured 24 dB under
+  the voice under speech and 16 dB between.
+- **Eligible for Say What? today** (its tones unchanged): the 14 classical
+  recordings (Sugar Plum Fairy, Bach's Prelude in C, The Swan, Moonlight
+  Sonata, Clair de Lune, Toccata and Fugue, Also Sprach Zarathustra, Bach's
+  Cello Suite No. 1, The Flower Duet, Ride of the Valkyries, Romeo and
+  Juliet, Vivaldi's Winter, The Blue Danube, Russian Dance). The 14 album
+  and game tracks are tagged novelty, which the channel bans.
+
 ## The profile setting
 
 `profile.sfx` (packages/core `ChannelSfx`), optional: absent is off. It is

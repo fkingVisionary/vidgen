@@ -98,3 +98,24 @@ export function emporiumImport(t: EmporiumTrack): ImportTrackInput {
     tags: { tones: t.tones, energy: t.energy, instrumentation: t.instrumentation },
   };
 }
+
+/** The album names the downloads page uses. */
+export const EMPORIUM_ALBUM_NAMES: Record<EmporiumAlbum, string> = {
+  'classical-2026': 'Classical Music Recordings (2026)',
+  'classical-earlier': 'Classical Music Recordings',
+  'lud-and-schlatt-crossing': 'Lud and Schlatt Crossing',
+  'video-game': 'Video Game Music Recordings',
+};
+
+/**
+ * The Emporium's WAVs are 24-bit 48 kHz stereo: 288 000 bytes a second. Checked on 2026-12-05 with one HEAD
+ * request (SOUND-2): The Blue Danube (0:42) is 12 158 718 bytes. So the longest, the Toccata (10:46), is about
+ * 186 MB, under MAX_TRACK_BYTES (250 MB); the others are 12 to 102 MB.
+ */
+export const EMPORIUM_WAV_BYTES_PER_SECOND = 288_000;
+
+/** A track's file size, estimated from the length the page lists. */
+export const emporiumBytes = (t: Pick<EmporiumTrack, 'listed'>): number => Math.round((listedMs(t) / 1000) * EMPORIUM_WAV_BYTES_PER_SECOND);
+
+/** The file's name as a browser saves it ("Blue-Danube-PM-Music.wav"). */
+export const emporiumFileName = (t: Pick<EmporiumTrack, 'url'>): string => decodeURIComponent(t.url.split('/').pop() ?? '');

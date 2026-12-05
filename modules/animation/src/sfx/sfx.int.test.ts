@@ -96,7 +96,8 @@ class FakeRenderAI extends FakeStoryboardAI {
     // Pops off (Say What?'s guide v6, SW-031): its answer schema has no pops field, so the scenes leave them out.
     const popsOff = (req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops');
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
-    const out: ChoreographyWithSoundOutput = {
+    // Without pops under the staging schema that has none, so the type is asserted.
+    const out = {
       scenes: shots.map((shot) => {
         const w = (i: number) => shot.words[Math.max(0, Math.min(shot.words.length - 1, i))]!;
         return {
@@ -112,7 +113,7 @@ class FakeRenderAI extends FakeStoryboardAI {
         };
       }),
       newCast: { characters: [], poses: [], props: [], sets: [] },
-    };
+    } as ChoreographyWithSoundOutput;
     return answer(out);
   }
 }
