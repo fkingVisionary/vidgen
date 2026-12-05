@@ -2,149 +2,156 @@ import type { ChannelSfx } from '@docengine/core';
 import type { SpotLength } from './prompt.ts';
 
 /**
- * "A little more flair" (SOUND-2, the owner on 2026-12-06: "maybe a little
- * more flair sound effects and music and it's finished"): small cartoon
- * accents on the editing itself, on top of SW-030's ambience and actions, for
- * the cut-out look (docs/design/SOUND_EFFECTS.md, "Flair"):
+ * Sound effects that MEAN something (SOUND-3, on SW-030; docs/design/SOUND_EFFECTS.md, "Meaning and levels"). The
+ * owner on hearing SOUND-2's flair: "we need to make sure they make sense and fit the script and story ... they don't
+ * have to take up the whole audio space yanno like it can be behind the talking aslong as it's not to loud".
  *
- * - a whoosh on a scene change, where the place changes (a cut to another set);
- * - a small comic impact on a reveal, where the camera punches in (a snap key that zooms in);
- * - a soft pop where a prop appears in the middle of a shot.
+ * - The choreographer's effects are the story's: each illustrates the words it sits on or the action on screen, and
+ *   carries a `cue` saying which (plan.ts keeps one only when its cue is in its shot).
+ * - Code adds two generic accents, only where they mean something:
+ *   - a soft whoosh on a cut to a place the story has not been yet, or a move the storyboard marks as one in place
+ *     or time (a TRANSITION beat), at most one a section, never out of the title card;
+ *   - a soft impact on the reveal the script stresses (a REVEAL or TURN beat: the twist), on the last word of its
+ *     shortest sentence (the script writes reveals short), at most one a section.
+ *   No pops, and nothing to fill the narrator's pauses.
+ * - A spot effect may play under the narrator's words, quietly: at SPOT_OVER_SPEECH_DB (20 dB) under the voice
+ *   there, and at the channel's spot figure (16 dB on Say What?'s guide v7) where it sits wholly in a pause.
  *
- * They are code's, from the scenes as staged (no prompt, no answer field):
- * three fixed sounds, generated once a render (or once ever with
- * SFX_REUSE_ACROSS_VIDEOS) and reused for every whoosh, impact and pop.
- *
- * It is on for a profile whose spot effects are louder than the figure a
- * sound over the narrator's words keeps (`spot.dbBelowVoice` under
- * SPOT_OVER_SPEECH_DB): a louder spot must sit in a pause, so with flair every
- * spot effect (the choreographer's actions too) is placed in the narrator's
- * pauses and ends before the next word starts. A profile at 20 dB or quieter
- * (SW-030's) keeps SFX-1's plan exactly.
+ * It is on for a profile whose spot effects in a pause are louder than the figure a sound over the narrator's words
+ * keeps (`spot.dbBelowVoice` under SPOT_OVER_SPEECH_DB); a profile at 20 dB or quieter (SW-030's, guide v5 and v6)
+ * keeps SFX-1's plan (every spot at its figure, on its word), with the same rule of meaning.
  */
 
 /** A spot effect over the narrator's spoken words stays at least this far under the voice (SW-030's spot figure). */
 export const SPOT_OVER_SPEECH_DB = 20;
-/** With flair, the choreographer's action effects keep SW-030's density (the prompt says so); flair fills the rest of `maxPerMinute`. */
-export const ACTION_SPOTS_PER_MINUTE = 4;
-/** With flair, two spot effects never start closer than this. */
+/** Two spot effects never start closer than this. */
 export const FLAIR_SPACING_MS = 2000;
-/** A spot effect placed in a pause needs at least this much of it. */
-export const MIN_PAUSE_SPOT_MS = 250;
-/** How far after its moment a spot effect may move to reach the pause after a word (the beat after it). */
-export const BEAT_REACH_MS = 1200;
-/** A whoosh leads into its cut by this much. */
-export const WHOOSH_LEAD_MS = 200;
-/** A spot effect starts this far into its pause (never on the last word's tail). */
-const PAUSE_EDGE_MS = 20;
+/** A spot effect starts this much before its word: its attack lands with the word. */
+export const SPOT_LEAD_MS = 60;
+/** A whoosh leads into its cut by this much and ends at it. */
+export const WHOOSH_LEAD_MS = 600;
 /** A word overlapped by less than this is not "under" a spot effect (timings are not that exact). */
 export const OVER_WORD_TOLERANCE_MS = 30;
 
-export const FLAIR_KINDS = ['whoosh', 'impact', 'pop'] as const;
+export const FLAIR_KINDS = ['whoosh', 'impact'] as const;
 export type FlairKind = (typeof FLAIR_KINDS)[number];
 export type SpotKind = 'action' | FlairKind;
 
-/** What each flair sound is asked for (the shared library's key: one request each, the cut-out cartoon look). */
+/** What each generic accent is asked for (one request each, the cut-out look; soft, never a cartoon smack). */
 export const FLAIR_SOUNDS: Readonly<Record<FlairKind, string>> = {
   whoosh: 'a quick soft whoosh, a paper cut-out sliding past',
-  impact: 'a small soft cartoon impact, a light cardboard thump',
-  pop: 'a soft cartoon pop, a paper cut-out appearing',
+  impact: 'a soft low muffled thump, a heavy book set down on a wooden desk',
 };
-/** Each is generated as a short sound; the mix plays this much of it at most (less when its pause is shorter). */
-export const FLAIR_LENGTH: Readonly<Record<FlairKind, SpotLength>> = { whoosh: 'short', impact: 'short', pop: 'short' };
-export const FLAIR_PLAY_MS: Readonly<Record<FlairKind, number>> = { whoosh: 600, impact: 700, pop: 300 };
-/** When more want a place than the density allows, this order keeps them (then the earlier). */
-export const SPOT_PRIORITY: Readonly<Record<SpotKind, number>> = { action: 0, whoosh: 1, impact: 2, pop: 3 };
+/** Each is generated as a short sound; the mix plays this much of it at most. */
+export const FLAIR_LENGTH: Readonly<Record<FlairKind, SpotLength>> = { whoosh: 'short', impact: 'short' };
+export const FLAIR_PLAY_MS: Readonly<Record<FlairKind, number>> = { whoosh: WHOOSH_LEAD_MS, impact: 900 };
+/** When more want a place than the density allows, this order keeps them (then the earlier): what the words name first. */
+export const SPOT_PRIORITY: Readonly<Record<SpotKind, number>> = { action: 0, impact: 1, whoosh: 2 };
 
-/** A punch-in zooms in by at least this much over the camera's previous key. */
-export const PUNCH_IN_ZOOM = 0.15;
-/** A prop that shows up at least this far into its shot appears in it (one there from the start does not). */
-export const PROP_APPEARS_AFTER_MS = 300;
-
-/** Whether a channel's sound effects have flair: spot effects louder than a sound may be over the narrator's words. */
+/** Whether a channel's sound effects have SOUND-3's two levels and accents: spot effects in a pause louder than over a word. */
 export const flairOf = (sfx: Pick<ChannelSfx, 'spot'>): boolean => sfx.spot.dbBelowVoice < SPOT_OVER_SPEECH_DB;
+
+/** The figure a spot effect keeps: under the narrator's words SPOT_OVER_SPEECH_DB (or the profile's, if quieter), wholly in a pause the profile's. */
+export const spotFigure = (sfx: Pick<ChannelSfx, 'spot'>, underSpeech: boolean): number => (underSpeech ? Math.max(SPOT_OVER_SPEECH_DB, sfx.spot.dbBelowVoice) : sfx.spot.dbBelowVoice);
 
 export interface Span {
   startMs: number;
   endMs: number;
 }
 
-/** The narrator's pauses: before the first word, between words, after the last (empty spans left out). */
-export function pausesOf(words: readonly Span[], durationMs: number): Span[] {
-  const sorted = [...words].sort((a, b) => a.startMs - b.startMs);
-  const out: Span[] = [];
-  let at = 0;
-  for (const w of sorted) {
-    if (w.startMs > at) out.push({ startMs: at, endMs: w.startMs });
-    at = Math.max(at, w.endMs);
-  }
-  if (durationMs > at) out.push({ startMs: at, endMs: durationMs });
-  return out;
-}
+/** The words a span plays over (each overlapped by more than OVER_WORD_TOLERANCE_MS). */
+export const wordsUnder = <W extends Span>(span: Span, words: readonly W[]): W[] => words.filter((w) => Math.min(span.endMs, w.endMs) - Math.max(span.startMs, w.startMs) > OVER_WORD_TOLERANCE_MS);
 
-/** How far before its moment a spot effect may move back, to the end of the pause before it (a whoosh into its cut). */
-export const BEAT_BACK_MS = 400;
-
-/** The pauses a spot effect can sit in (room for MIN_PAUSE_SPOT_MS after the edge). */
-const usable = (pauses: readonly Span[]) => pauses.filter((p) => p.endMs - p.startMs >= MIN_PAUSE_SPOT_MS + PAUSE_EDGE_MS);
-
-/**
- * Where a spot effect for a moment plays: in the pause the moment is in (from the moment; a whoosh `leadMs` before
- * it), else in the next pause within BEAT_REACH_MS (from its start: the beat after), else at the end of a pause that
- * ended within BEAT_BACK_MS before the moment (just before it). A whoosh tries the pause before ahead of the one after.
- * It plays for at most `playMs` and ends by the next word; null: no pause near with room for MIN_PAUSE_SPOT_MS.
- */
-export function placeInPause(pauses: readonly Span[], t: number, playMs: number, o: { leadMs?: number; before?: boolean } = {}): Span | null {
-  const lead = o.leadMs ?? 0;
-  const room = usable(pauses);
-  const fits = (x: Span | null) => (x && x.endMs - x.startMs >= MIN_PAUSE_SPOT_MS ? { startMs: Math.round(x.startMs), endMs: Math.round(x.endMs) } : null);
-  const inside = () => {
-    const p = room.find((q) => t >= q.startMs && t < q.endMs);
-    if (!p) return null;
-    const startMs = Math.max(p.startMs + PAUSE_EDGE_MS, t - lead);
-    return fits({ startMs, endMs: Math.min(p.endMs, startMs + playMs) });
-  };
-  const after = () => {
-    const p = room.find((q) => q.startMs >= t && q.startMs - t <= BEAT_REACH_MS);
-    return p ? fits({ startMs: p.startMs + PAUSE_EDGE_MS, endMs: Math.min(p.endMs, p.startMs + PAUSE_EDGE_MS + playMs) }) : null;
-  };
-  const before = () => {
-    const p = [...room].reverse().find((q) => q.endMs <= t && t - q.endMs <= BEAT_BACK_MS);
-    return p ? fits({ startMs: Math.max(p.startMs + PAUSE_EDGE_MS, p.endMs - playMs), endMs: p.endMs }) : null;
-  };
-  return inside() ?? (o.before ? (before() ?? after()) : (after() ?? before()));
-}
-
-/** The scenes' flair moments on the output timeline: cuts to another place, punch-ins, props that appear. */
+/** A scene as the accents read it, on the output timeline. */
 export interface FlairScene {
   id: string;
   startMs: number;
   endMs: number;
+  sectionKey: string | null;
+  /** Where it takes place (its set's picture; null: no set, e.g. the title card). */
   place: string | null;
-  /** Camera keys (on the output timeline) and their zoom, in time order: the first is where the shot starts. */
-  camera?: readonly { atMs: number; zoom: number; ease: string }[];
-  /** When each prop shows up (on the output timeline). */
-  propsAt?: readonly number[];
+  /** Its storyboard beat's purpose ('reveal', 'turn', 'transition', ...; null: not said). */
+  purpose?: string | null;
+  /** The storyboard beat it belongs to (a beat spans several scenes). */
+  beat?: string | null;
+}
+
+export interface FlairWord extends Span {
+  id: string;
+  /** As written, with its punctuation (a sentence ends on ".", "!" or "?"). */
+  text?: string;
 }
 
 export interface FlairMoment {
   kind: FlairKind;
   atMs: number;
   scene: string;
+  /** Why it is there, in plain words (the cue sheet's "why it fits"). */
+  cue: string;
+  /** An impact: the stressed word it lands on. */
+  word?: string;
 }
 
-export function flairMoments(scenes: readonly FlairScene[]): FlairMoment[] {
+/** A sentence ends on this word. */
+const SENTENCE_END = /[.!?…]["'”’)]*$/;
+/** The purposes the script stresses as its twist. */
+const REVEALS: ReadonlySet<string> = new Set(['reveal', 'turn']);
+
+/**
+ * The sentence a reveal scene stresses: of the sentences wholly inside it, the shortest (the script writes its reveals
+ * short: "Silence.", "Nobody bought."), the later of equals; its last word is where an impact lands. Null: no written
+ * words, or no sentence ends inside the scene.
+ */
+export function stressedSentence<W extends FlairWord>(scene: Span, words: readonly W[]): { word: W; text: string } | null {
+  const own = words.filter((w) => (w.startMs + w.endMs) / 2 >= scene.startMs && (w.startMs + w.endMs) / 2 < scene.endMs).sort((a, b) => a.startMs - b.startMs);
+  const sentences: W[][] = [];
+  let open: W[] = [];
+  // A sentence begun before the scene is not wholly inside it: the scene's words up to its first end are left out.
+  const before = own.length ? [...words].filter((w) => w.startMs < own[0]!.startMs).sort((a, b) => a.startMs - b.startMs).at(-1) : undefined;
+  let whole = !before || !!(before.text && SENTENCE_END.test(before.text.trim()));
+  for (const w of own) {
+    open.push(w);
+    if (w.text && SENTENCE_END.test(w.text.trim())) {
+      if (whole) sentences.push(open);
+      open = [];
+      whole = true;
+    }
+  }
+  if (!sentences.length) return null;
+  const best = sentences.reduce((a, b) => (b.length <= a.length ? b : a));
+  return { word: best.at(-1)!, text: best.map((w) => (w.text ?? '').trim()).join(' ') };
+}
+
+/**
+ * The moments a generic accent means something: a whoosh on a cut to a new place (a set not seen yet in the story) or
+ * on the cut into a TRANSITION beat (a move in place or time), never out of the title card; an impact on the stressed
+ * word of a reveal or a turn. At most one of each a section.
+ */
+export function flairMoments(scenes: readonly FlairScene[], words: readonly FlairWord[]): FlairMoment[] {
   const sorted = [...scenes].sort((a, b) => a.startMs - b.startMs);
+  const seen = new Set<string>();
+  const whooshed = new Set<string>();
+  const struck = new Set<string>();
   const out: FlairMoment[] = [];
   sorted.forEach((s, i) => {
     const prev = sorted[i - 1];
-    if (prev && s.place && prev.place !== s.place) out.push({ kind: 'whoosh', atMs: s.startMs, scene: s.id });
-    const keys = s.camera ?? [];
-    for (let k = 1; k < keys.length; k++) {
-      const key = keys[k]!;
-      if (key.ease === 'snap' && key.zoom - keys[k - 1]!.zoom >= PUNCH_IN_ZOOM && key.atMs > s.startMs && key.atMs < s.endMs) out.push({ kind: 'impact', atMs: key.atMs, scene: s.id });
+    const section = s.sectionKey ?? s.id;
+    if (prev?.place && s.place && !whooshed.has(section)) {
+      const newPlace = s.place !== prev.place && !seen.has(s.place);
+      const moved = s.purpose === 'transition' && (prev.beat ?? prev.id) !== (s.beat ?? s.id);
+      if (newPlace || moved) {
+        out.push({ kind: 'whoosh', atMs: s.startMs, scene: s.id, cue: newPlace ? 'a cut to a new place' : 'a move in place or time' });
+        whooshed.add(section);
+      }
     }
-    for (const at of new Set(s.propsAt ?? [])) if (at >= s.startMs + PROP_APPEARS_AFTER_MS && at < s.endMs) out.push({ kind: 'pop', atMs: at, scene: s.id });
+    if (s.place) seen.add(s.place);
+    if (s.purpose && REVEALS.has(s.purpose) && !struck.has(section)) {
+      const stressed = stressedSentence(s, words);
+      if (stressed) {
+        out.push({ kind: 'impact', atMs: stressed.word.startMs, scene: s.id, cue: `the ${s.purpose === 'turn' ? 'turn' : 'reveal'}: "${stressed.text}"`, word: stressed.word.id });
+        struck.add(section);
+      }
+    }
   });
   return out.sort((a, b) => a.atMs - b.atMs || SPOT_PRIORITY[a.kind] - SPOT_PRIORITY[b.kind]);
 }
@@ -177,7 +184,7 @@ export function spotsOverSpeech(cues: readonly (Span & { id: string; role: strin
   const out: OverSpeech[] = [];
   for (const c of cues) {
     if (c.role !== 'spot') continue;
-    const under = words.filter((w) => Math.min(c.endMs, w.endMs) - Math.max(c.startMs, w.startMs) > OVER_WORD_TOLERANCE_MS);
+    const under = wordsUnder(c, words);
     if (!under.length) continue;
     const overlapMs = under.reduce((n, w) => n + Math.min(c.endMs, w.endMs) - Math.max(c.startMs, w.startMs), 0);
     const amp = Math.max(...under.map((w) => envelopePeak(c, w)));

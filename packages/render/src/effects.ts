@@ -52,6 +52,11 @@ export interface EffectCue {
   fadeOutMs: number;
   /** Echoed in the report. */
   id?: string;
+  /**
+   * A spot effect's own figure (dB below the voice), in place of the rule's `spot.dbBelowVoice`: SOUND-3 puts a spot
+   * under the narrator's words further down than one in a pause. Absent: the rule's figure (the level rule as it was).
+   */
+  dbBelowVoice?: number;
 }
 
 /** The level figures (dB below the voice): a channel's `sfx` profile setting satisfies it. */
@@ -101,6 +106,8 @@ export interface EffectReport {
   ok: boolean;
   /** Measure-and-set rounds taken. */
   passes: number;
+  /** A spot effect with its own figure (SOUND-3): that figure (dB below the voice). Absent: the rule's. */
+  targetDb?: number;
 }
 
 export interface EffectLevelReport {
@@ -271,6 +278,10 @@ export interface EffectLevelInput {
  * lowered while short; then all together under the voice and under the
  * music, lowering the effects that sound where the sum is short.
  */
+/** The rule an effect keeps: a spot effect with its own figure keeps that one (SOUND-3); every other effect, the mix's rule. */
+export const ruleOf = (cue: Pick<EffectCue, 'role' | 'dbBelowVoice'>, rule: EffectLevelRule): EffectLevelRule =>
+  cue.role === 'spot' && cue.dbBelowVoice !== undefined ? { ...rule, spot: { dbBelowVoice: cue.dbBelowVoice } } : rule;
+
 export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: PlannedEffect[]; report: EffectLevelReport }> => {
   const problems = effectProblems(o.cues, o.durationMs);
   if (problems.length) throw new Error(problems.join('; '));
@@ -280,6 +291,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
   const gapsIn = (c: Span) => o.gaps.filter((g) => g.endMs > c.startMs && g.startMs < c.endMs);
 
   const plan = async (cue: EffectCue) => {
+    const own = ruleOf(cue, rule);
     const base = { ...cue, gaps: cue.role === 'ambience' ? gapsIn(cue) : [] };
     const measure = async (g: CueGains) => {
       const energies = await o.meter({ ...base, ...g });
@@ -289,11 +301,11 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
       return { energies, m };
     };
     const raw = (await measure({ speechGainDb: 0, gapGainDb: 0 })).m;
-    let gains = cue.role === 'ambience' ? bedGains(raw.ratios, rule) : spotGains(raw.peakRatioDb, rule);
+    let gains = cue.role === 'ambience' ? bedGains(raw.ratios, own) : spotGains(raw.peakRatioDb, own);
     let got = await measure(gains);
     let passes = 1;
-    while (!effectPasses(cue.role, got.m, rule, AIM_SLACK_DB) && passes < MAX_EFFECT_PASSES) {
-      gains = correctEffect(cue.role, gains, got.m, rule);
+    while (!effectPasses(cue.role, got.m, own, AIM_SLACK_DB) && passes < MAX_EFFECT_PASSES) {
+      gains = correctEffect(cue.role, gains, got.m, own);
       got = await measure(gains);
       passes++;
     }
@@ -344,8 +356,9 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
     speechRatioDb: round(st.m.ratios.speechRatioDb),
     gapRatioDb: round(st.m.ratios.gapRatioDb),
     peakRatioDb: round(st.m.peakRatioDb),
-    ok: effectPasses(st.base.role, st.m, rule),
+    ok: effectPasses(st.base.role, st.m, ruleOf(st.base, rule)),
     passes: st.passes,
+    ...(st.base.role === 'spot' && st.base.dbBelowVoice !== undefined ? { targetDb: st.base.dbBelowVoice } : {}),
   }));
   const busOk = ratiosPass(bus.ratios, { speechDb: targets.speechDb - rule.toleranceDb, gapDb: targets.gapDb - rule.toleranceDb }) && (bus.under.db === null || bus.under.db >= 0);
   return {

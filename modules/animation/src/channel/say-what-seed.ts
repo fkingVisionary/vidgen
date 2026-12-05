@@ -158,21 +158,25 @@ export const SAY_WHAT_SFX_NOTE = `sfx ${SAY_WHAT_SFX_DECISION.decision}`;
 /** What the note of the guide version that gave the channel its scenes with people, no floating words and the living narrator starts with (SW-031). */
 export const SAY_WHAT_SCENES_NOTE = `scenes ${SAY_WHAT_SCENES_DECISION.decision}`;
 /**
- * "A little more flair" (the owner on 2026-12-06, after the guide v6 sample: "maybe a little more flair sound effects
- * and music and it's finished"; SOUND-2): the spot effects about 5 dB louder (15 dB under the voice, from 20), the
- * ambience beds 5 dB louder under speech (25, from 30) and 2 dB between it (16, from 18), and up to 6 spot effects a
- * minute (from 4; about one every ten seconds at the most, never busy): the choreographer's actions keep their four,
- * and whooshes on a change of place, small impacts on a punch-in and pops where a prop appears fill the rest
- * (sfx/flair.ts), never two within 2 s. A spot effect this loud plays only in the
- * narrator's pauses, never over a word. The fades, the tolerance and the clear start of each section are SW-030's.
+ * Say What?'s sound effects as guide v7 gives them (the owner on 2026-12-06): SOUND-2's "a little more flair" ("maybe a
+ * little more flair sound effects and music and it's finished"), reworked by SOUND-3 after the owner heard it ("they
+ * need to make sense and fit the script and story ... it can be behind the talking aslong as it's not to loud"):
+ * every spot effect on the words or the action it illustrates, playing under the narrator's words 20 dB under the
+ * voice (sfx/flair.ts SPOT_OVER_SPEECH_DB) or a little louder, 16 dB under it, wholly in a pause; the ambience beds
+ * 26 dB under the voice under speech and 18 dB between it; up to 6 spot effects a minute as a ceiling (none when the
+ * words name nothing to hear), never two within 2 s; a whoosh only on a cut to a new place or time, an impact only on
+ * the twist, no pops. The fades, the tolerance (2 dB, so a spot under the words is never louder than 18 dB under the
+ * voice, one in a pause than 14, a bed under speech than 24) and the clear start of each section are SW-030's.
  */
 export const SAY_WHAT_SFX_FLAIR = {
-  ambience: { underSpeechDbBelowVoice: 25, betweenSpeechDbBelowVoice: 16 },
-  spot: { dbBelowVoice: 15, maxPerMinute: 6 },
+  ambience: { underSpeechDbBelowVoice: 26, betweenSpeechDbBelowVoice: 18 },
+  spot: { dbBelowVoice: 16, maxPerMinute: 6 },
   fadeMs: { min: 300, max: 800 },
   toleranceDb: 2,
   sectionClearMs: 2500,
 } as const satisfies ChannelSfx;
+/** A spot effect under the narrator's words keeps this far under the voice (sfx/flair.ts SPOT_OVER_SPEECH_DB; the deploy log says it). */
+export const SAY_WHAT_SFX_UNDER_WORDS_DB = 20;
 /** A copy of the flair setting a profile may hold (the constant is frozen). */
 export const sayWhatSfxFlair = (): ChannelSfx => JSON.parse(JSON.stringify(SAY_WHAT_SFX_FLAIR)) as ChannelSfx;
 /** SW-030's numbers as SFX-1 gave them (guide v5 on production): the setting the flair version replaces, and only that one. */
@@ -183,10 +187,12 @@ export const SAY_WHAT_SFX_V1: ChannelSfx = Object.freeze({
   toleranceDb: 2,
   sectionClearMs: 2500,
 }) as ChannelSfx;
-/** What the note of the guide version that gave the channel its flair starts with (SOUND-2, on SW-030). */
+/** What the note of the guide version that gave the channel its flair starts with (SOUND-2 and SOUND-3, on SW-030): the step's once-only mark. */
 export const SAY_WHAT_SFX_FLAIR_NOTE = `sfx flair ${SAY_WHAT_SFX_DECISION.decision}`;
-/** The date of the owner's words the flair answers. */
+/** The date of the owner's words the flair answers (SOUND-2's "a little more flair", and SOUND-3's "make sense and fit the script"). */
 export const SAY_WHAT_SFX_FLAIR_DATE = '2026-12-06';
+/** The packages whose sound the flair version gives. */
+export const SAY_WHAT_SFX_FLAIR_PACKAGE = 'SOUND-3';
 
 /** The registry's storage folder for the brand set's files. */
 const STORAGE_PREFIX = `library/brand/${SAY_WHAT_BRAND_SET.name}/v${SAY_WHAT_BRAND_SET.version}`;
@@ -995,7 +1001,7 @@ async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayW
 
 // ── The sound effects' flair (SOUND-2, on SW-030) ───────────────────────────
 
-const FLAIR_DECIDED = `the owner's words of ${SAY_WHAT_SFX_FLAIR_DATE}, "a little more flair", with the lead's numbers (SOUND-2)`;
+const FLAIR_DECIDED = `the owner's words of ${SAY_WHAT_SFX_FLAIR_DATE}, "a little more flair" and "make sure they make sense and fit the script and story", with the lead's numbers (SOUND-2, ${SAY_WHAT_SFX_FLAIR_PACKAGE})`;
 
 const sameSfx = (a: unknown, b: ChannelSfx): boolean => {
   const x = a as ChannelSfx | null | undefined;
@@ -1042,7 +1048,7 @@ async function withSfxFlair(db: Database, seeded: SayWhatSeedResult): Promise<Sa
           content.profile.sfx && sameSfx(content.profile.sfx, SAY_WHAT_SFX_V1)
             ? {
                 content: { ...content, profile: { ...content.profile, sfx: sayWhatSfxFlair() } },
-                note: `${SAY_WHAT_SFX_FLAIR_NOTE}: a little more flair in the sound effects (${FLAIR_DECIDED}): spot effects louder but only in the narrator's pauses, whooshes, impacts and pops on the cuts, punch-ins and props; the earlier versions keep SW-030's subtle mix for whatever is pinned to them`,
+                note: `${SAY_WHAT_SFX_FLAIR_NOTE} ${SAY_WHAT_SFX_FLAIR_PACKAGE}: sound effects that mean something (${FLAIR_DECIDED}): each spot effect on the words or the action it illustrates, quietly under the talking or a little louder in a pause; a whoosh only on a cut to a new place or time, an impact only on the twist, no pops; the earlier versions keep SW-030's subtle mix for whatever is pinned to them`,
               }
             : null,
         SAY_WHAT_SEED_ACTOR,
@@ -1056,7 +1062,7 @@ async function withSfxFlair(db: Database, seeded: SayWhatSeedResult): Promise<Sa
   if (change) {
     const x = change.sfx;
     notes.push(
-      `Gave the channel's sound effects their flair as guide v${change.version} (${FLAIR_DECIDED}: ambience ${x.ambience.underSpeechDbBelowVoice} dB under the voice under speech and ${x.ambience.betweenSpeechDbBelowVoice} dB between, spot effects ${x.spot.dbBelowVoice} dB under it in the narrator's pauses and at most ${x.spot.maxPerMinute} a minute); its earlier versions are unchanged, so a project pinned to one keeps the subtle mix`,
+      `Gave the channel's sound effects their flair as guide v${change.version} (${FLAIR_DECIDED}: ambience ${x.ambience.underSpeechDbBelowVoice} dB under the voice under speech and ${x.ambience.betweenSpeechDbBelowVoice} dB between, spot effects on their words ${SAY_WHAT_SFX_UNDER_WORDS_DB} dB under it under the talking and ${x.spot.dbBelowVoice} dB in a pause, at most ${x.spot.maxPerMinute} a minute); its earlier versions are unchanged, so a project pinned to one keeps the subtle mix`,
     );
   }
   return { ...seeded, sfxFlair: change, notes };

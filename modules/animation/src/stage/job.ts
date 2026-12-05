@@ -17,6 +17,7 @@ import {
   type AnimationPublicFile,
   type AnimationRenderReport,
   type CastPlanReport,
+  type ChannelSfx,
   type CastQaReport,
   type CastReviewReport,
   type LookReviewReport,
@@ -37,6 +38,7 @@ import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } fr
 import { eligibleTracks } from '../music/library.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
 import { flairOf, spotsOverSpeech } from '../sfx/flair.ts';
+import { soundStaging, type SoundStaging } from '../sfx/preview.ts';
 import { ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
 import { ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
@@ -448,27 +450,14 @@ class RenderRun {
       const mixedKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-mix`, ext: 'm4a' });
       const mixed = join(dir, 'mix.m4a');
       // Sound effects (SW-030): the ambience of each place and the spot effects of the choreographer's answers.
-      const sectionOf = new Map(assembled.cueScenes.map((c) => [c.id, c.sectionKey ?? null]));
-      const soundPlan = sfx
-        ? planSounds({
-            scenes: spec.scenes.map((x) => ({
-              id: x.id,
-              shotKey: x.shotKey ?? null,
-              startMs: x.startMs,
-              endMs: x.endMs,
-              sectionKey: sectionOf.get(x.id) ?? null,
-              place: x.template === 'stage' ? (x.params.set.background ?? null) : null,
-              // With flair (SOUND-2): the staged camera's keys and when each prop shows up, for the whooshes, impacts and pops.
-              ...(flairOf(sfx) && x.template === 'stage'
-                ? { camera: x.params.camera.keys.map((k) => ({ atMs: x.startMs + k.atMs, zoom: k.zoom, ease: k.ease })), propsAt: x.params.props.map((p) => x.startMs + p.keys[0]!.atMs) }
-                : {}),
-            })),
-            words: inputs.words.map((w) => ({ id: w.id, startMs: w.startMs + assembled.offsetMs, endMs: w.endMs + assembled.offsetMs })),
-            answers: this.sounds,
-            sfx,
-            durationMs: spec.durationMs,
-          })
-        : null;
+      const soundIn = sfx ? this.soundInputs(spec, assembled, inputs, sfx) : null;
+      const soundPlan = soundIn ? planSounds(soundIn) : null;
+      // A sample keeps what its sound was planned from, for the Sample page's sound preview (SOUND-3, sfx/preview.ts).
+      const narrationAssetId = isSample(input) ? source.metadata.narrationAssetId : undefined;
+      const soundKept: SoundStaging | null =
+        soundIn && typeof narrationAssetId === 'string'
+          ? soundStaging({ durationMs: spec.durationMs, offsetMs: assembled.offsetMs, narrationAssetId, scenes: soundIn.scenes, words: soundIn.words, answers: this.sounds, cueScenes: assembled.cueScenes })
+          : null;
       const MixStep = z.object({ specHash: z.literal(specHash), storageKey: z.string(), levels: z.unknown().nullable(), loudness: z.object({ integratedLufs: z.number(), truePeakDb: z.number() }), sfx: z.unknown().optional() });
       let mixedNow = false;
       const mix = await this.timed('mix', () =>
@@ -669,7 +658,17 @@ class RenderRun {
       ctx.logger.info(summary.data, summary.line);
       await ctx.progress(summary.line, summary.data);
       // A sample's job result is its record: the report and the spec's narrator and captions, as its page reads them.
-      if (isSample(input)) return { renderId: input.renderId, sampleId: input.renderId, assetId, ...summary.data, report: JSON.parse(JSON.stringify(stored)) as unknown, narrator: !!spec.narrator, captions: spec.captions ? { style: spec.captions.style, words: spec.captions.words.length } : null };
+      if (isSample(input))
+        return {
+          renderId: input.renderId,
+          sampleId: input.renderId,
+          assetId,
+          ...summary.data,
+          report: JSON.parse(JSON.stringify(stored)) as unknown,
+          narrator: !!spec.narrator,
+          captions: spec.captions ? { style: spec.captions.style, words: spec.captions.words.length } : null,
+          ...(soundKept ? { sound: JSON.parse(JSON.stringify(soundKept)) as unknown } : {}),
+        };
       return { renderId: input.renderId, assetId, ...summary.data };
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -1093,6 +1092,39 @@ class RenderRun {
     const rules = stagingRules(inputs.guide.content.profile);
     if (!rules) return [];
     return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules) });
+  }
+
+  /**
+   * What the sound plan reads (SW-030, SOUND-3): each scene on the output timeline with its place, its beat's purpose
+   * and what it shows (the shot's description, objects and people's actions, the staged set and props), each word with
+   * its written text, the choreographer's sound answers.
+   */
+  private soundInputs(spec: RenderSpecOf, assembled: Built['assembled'], inputs: Pick<RenderInputs, 'shots' | 'words'>, sfx: ChannelSfx): Parameters<typeof planSounds>[0] {
+    const cue = new Map(assembled.cueScenes.map((c) => [c.id, c]));
+    const shots = new Map(inputs.shots.map((s) => [s.key, s]));
+    const named = (path: string | null | undefined) => (path ? (path.split(/[/\\]/).at(-1) ?? '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ') : '');
+    return {
+      scenes: spec.scenes.map((x) => {
+        const shot = x.shotKey ? shots.get(x.shotKey) : undefined;
+        const staged = x.template === 'stage' ? [named(x.params.set.background), ...x.params.props.map((p) => named(p.sprite))] : [];
+        const shown = shot ? [shot.spec.description, shot.spec.environment.description, ...shot.spec.objects.map((o) => o.name), ...shot.subjects.map((s) => s.detail.action)] : [];
+        return {
+          id: x.id,
+          shotKey: x.shotKey ?? null,
+          startMs: x.startMs,
+          endMs: x.endMs,
+          sectionKey: cue.get(x.id)?.sectionKey ?? null,
+          place: x.template === 'stage' ? (x.params.set.background ?? null) : null,
+          action: [...shown, ...staged].filter(Boolean).join('. '),
+          purpose: cue.get(x.id)?.purpose ?? null,
+          beat: shot?.beatKey ?? null,
+        };
+      }),
+      words: inputs.words.map((w) => ({ id: w.id, startMs: w.startMs + assembled.offsetMs, endMs: w.endMs + assembled.offsetMs, text: w.written ?? w.text })),
+      answers: this.sounds,
+      sfx,
+      durationMs: spec.durationMs,
+    };
   }
 
   /** The planned sounds (the render's own, or the shared library's: SFX_REUSE_ACROSS_VIDEOS), generated under the ceiling, into the work directory as the mixer's effects. */

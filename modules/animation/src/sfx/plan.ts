@@ -1,20 +1,6 @@
 import type { ChannelSfx } from '@docengine/core';
-import {
-  ACTION_SPOTS_PER_MINUTE,
-  FLAIR_LENGTH,
-  FLAIR_PLAY_MS,
-  FLAIR_SOUNDS,
-  FLAIR_SPACING_MS,
-  MIN_PAUSE_SPOT_MS,
-  SPOT_PRIORITY,
-  WHOOSH_LEAD_MS,
-  flairMoments,
-  flairOf,
-  placeInPause,
-  pausesOf,
-  type FlairScene,
-  type SpotKind,
-} from './flair.ts';
+import { FLAIR_LENGTH, FLAIR_PLAY_MS, FLAIR_SOUNDS, FLAIR_SPACING_MS, SPOT_LEAD_MS, SPOT_PRIORITY, WHOOSH_LEAD_MS, flairMoments, flairOf, spotFigure, wordsUnder, type SpotKind } from './flair.ts';
+import { meaningless } from './meaning.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, type SceneSoundOutput, type SpotLength } from './prompt.ts';
 
 /**
@@ -34,10 +20,17 @@ import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, type SceneSoundOutput, type SpotLe
  *   spot effect keeps its attack (20 ms) and fades out over `fadeMs.min` or
  *   a third of its length.
  *
- * With flair (flair.ts: a profile whose spot effects are louder than
- * SPOT_OVER_SPEECH_DB) the spot effects follow flairSpots instead: the
- * choreographer's actions and code's whooshes, impacts and pops, each in a
- * pause of the narrator's, ending before the next word.
+ * Meaning first (SOUND-3, meaning.ts): a spot effect of the choreographer's
+ * is kept only when its cue (the words it illustrates, or the action on
+ * screen) is in its shot's words or staged action, and its description names
+ * a thing; the rest are dropped with the reason (`meaning: true`).
+ *
+ * With SOUND-3's levels (flair.ts: a profile whose spot effects in a pause
+ * are louder than SPOT_OVER_SPEECH_DB) the spot effects follow meaningSpots
+ * instead: the choreographer's on (just before) their words, code's whoosh
+ * on a cut to a new place or time and impact on the stressed reveal; each
+ * with its own figure, quieter under the narrator's words than in a pause;
+ * never two within 2 s, at most `spot.maxPerMinute` in any minute.
  */
 
 export interface SoundScene {
@@ -49,9 +42,11 @@ export interface SoundScene {
   sectionKey: string | null;
   /** Where it takes place: its set's picture (null: no set). */
   place: string | null;
-  /** With flair: the staged camera keys and when each prop shows up, on the output timeline (flair.ts). */
-  camera?: FlairScene['camera'];
-  propsAt?: FlairScene['propsAt'];
+  /** What the shot shows (SOUND-3): its description, objects and people's actions, and the staged props and set, as text. */
+  action?: string;
+  /** Its storyboard beat's purpose ('reveal', 'turn', 'transition', ...) and the beat (flair.ts). */
+  purpose?: string | null;
+  beat?: string | null;
 }
 
 /** A narration word on the output timeline, by the id the choreographer was given. */
@@ -59,6 +54,8 @@ export interface SoundWord {
   id: string;
   startMs: number;
   endMs: number;
+  /** The word as written, with its punctuation (SOUND-3: a cue is matched against it; a sentence ends on "."). */
+  text?: string;
 }
 
 export type SoundRole = 'ambience' | 'spot';
@@ -83,15 +80,21 @@ export interface PlannedSound {
   scenes: string[];
   /** A spot effect's word id. */
   word: string | null;
-  /** With flair only: what a spot effect is (the choreographer's action, or code's whoosh, impact or pop). */
+  /** With flair only: what a spot effect is (the choreographer's action, or code's whoosh or impact). */
   kind?: SpotKind;
+  /** A spot effect: the words or the action it illustrates (the choreographer's cue; code's reason for a whoosh or impact). */
+  cue?: string;
+  /** With SOUND-3's levels only: whether it plays over the narrator's words, and its own figure (dB below the voice). */
+  underSpeech?: boolean;
+  dbBelowVoice?: number;
 }
 
 export interface SoundPlan {
   sounds: PlannedSound[];
   /** Per section, the span where nothing plays (its start to its first word plus sectionClearMs). */
   clear: { sectionKey: string; startMs: number; endMs: number }[];
-  dropped: { what: string; why: string }[];
+  /** What the rules left out, and why; `meaning`: left out as not about its shot (SOUND-3). */
+  dropped: { what: string; why: string; meaning?: true }[];
   /** Scenes that took their ambience from another scene in the same set. */
   inherited: string[];
 }
@@ -198,7 +201,7 @@ export function planSounds(o: { scenes: readonly SoundScene[]; words: readonly S
     });
   }
 
-  if (flairOf(sfx)) return { sounds: [...sounds, ...flairSpots({ scenes, words, answers: o.answers, sfx, durationMs: o.durationMs, clear, dropped })], clear, dropped, inherited };
+  if (flairOf(sfx)) return { sounds: [...sounds, ...meaningSpots({ scenes, words, answers: o.answers, sfx, durationMs: o.durationMs, clear, dropped })], clear, dropped, inherited };
 
   // Spot effects on their words, inside their scenes, clear of the sections' first words, never on top of another.
   const byId = new Map(words.map((w) => [w.id, w]));
@@ -211,6 +214,11 @@ export function planSounds(o: { scenes: readonly SoundScene[]; words: readonly S
       const mid = w ? (w.startMs + w.endMs) / 2 : NaN;
       if (!w || !(mid >= s.startMs && mid < s.endMs)) {
         dropped.push({ what, why: w ? 'its word is not in its scene' : 'its word is not in the brief' });
+        continue;
+      }
+      const pointless = meaningless(e, shotOf(s, words));
+      if (pointless) {
+        dropped.push({ what, why: pointless, meaning: true });
         continue;
       }
       const startMs = Math.max(w.startMs, s.startMs);
@@ -238,6 +246,7 @@ export function planSounds(o: { scenes: readonly SoundScene[]; words: readonly S
         sectionKey: s.sectionKey,
         scenes: [s.id],
         word: e.at,
+        cue: e.cue.trim(),
         at: startMs,
       });
     }
@@ -265,33 +274,42 @@ export function planSounds(o: { scenes: readonly SoundScene[]; words: readonly S
 
 type Candidate = Omit<PlannedSound, 'id'> & { kind: SpotKind; at: number; what: string };
 
+/** A scene's words (by their midpoint) and what it shows, as the meaning rule reads them. */
+export const shotOf = (s: Pick<SoundScene, 'startMs' | 'endMs' | 'action'>, words: readonly SoundWord[]) => ({
+  words: words
+    .filter((w) => (w.startMs + w.endMs) / 2 >= s.startMs && (w.startMs + w.endMs) / 2 < s.endMs)
+    .map((w) => w.text ?? '')
+    .join(' '),
+  action: s.action ?? '',
+});
+
 /**
- * The spot effects with flair: the choreographer's actions (at most ACTION_SPOTS_PER_MINUTE a minute) and code's
- * whooshes, impacts and pops (flair.ts), each moved into the narrator's pause at (or just after) its moment (an
- * action: the beat after its word) and ended
- * before the next word; clear of a section's first words (a whoosh into a section ends at its cut); never on top of
- * another nor closer than FLAIR_SPACING_MS to one; at most `spot.maxPerMinute` in any minute. When more want a place
- * than that, actions keep theirs first, then whooshes, impacts and pops, the earlier first.
+ * The spot effects with SOUND-3's levels: the choreographer's that mean something in their shot, each on (just
+ * before) its word, inside its scene; a whoosh on a cut to a new place or time, ending at the cut; an impact on the
+ * stressed word of a reveal. Clear of a section's first words (one that would reach them ends where they start, or is
+ * left out); each with its figure: SPOT_OVER_SPEECH_DB under the voice over a word, the profile's in a pause. Never on
+ * top of another nor closer than FLAIR_SPACING_MS to one; at most `spot.maxPerMinute` in any minute (a ceiling, never a
+ * target): the choreographer's first, then the impact, then the whoosh, the earlier first.
  */
-function flairSpots(o: { scenes: readonly SoundScene[]; words: readonly SoundWord[]; answers: ReadonlyMap<string, SceneSoundOutput>; sfx: ChannelSfx; durationMs: number; clear: SoundPlan['clear']; dropped: SoundPlan['dropped'] }): PlannedSound[] {
+function meaningSpots(o: { scenes: readonly SoundScene[]; words: readonly SoundWord[]; answers: ReadonlyMap<string, SceneSoundOutput>; sfx: ChannelSfx; durationMs: number; clear: SoundPlan['clear']; dropped: SoundPlan['dropped'] }): PlannedSound[] {
   const { sfx, clear, dropped } = o;
-  const pauses = pausesOf(o.words, o.durationMs);
   const byId = new Map(o.words.map((w) => [w.id, w]));
   const candidates: Candidate[] = [];
-  const offer = (c: Omit<Candidate, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs'>, t: number, playMs: number, leadMs = 0) => {
-    let span = placeInPause(pauses, t, playMs, { leadMs, before: c.kind === 'whoosh' });
-    if (!span) {
-      dropped.push({ what: c.what, why: "no pause near its moment: it would play over the narrator's words" });
-      return;
-    }
+  const offer = (c: Omit<Candidate, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs' | 'underSpeech' | 'dbBelowVoice'>, startMs: number, endMs: number) => {
+    let span: { startMs: number; endMs: number } | null = { startMs: Math.max(0, Math.round(startMs)), endMs: Math.min(o.durationMs, Math.round(endMs)) };
     // Clear of a section's first words: one that starts before the clear span ends at it (a whoosh into a section).
     const hit = clear.find((x) => overlaps(x, span!));
-    if (hit) span = hit.startMs - span.startMs >= MIN_PAUSE_SPOT_MS ? { startMs: span.startMs, endMs: hit.startMs } : null;
+    if (hit) span = hit.startMs - span.startMs >= MIN_SPOT_MS ? { startMs: span.startMs, endMs: hit.startMs } : null;
     if (!span) {
       dropped.push({ what: c.what, why: `over the narrator's first words of section ${hit!.sectionKey}` });
       return;
     }
-    candidates.push({ ...c, ...span, fadeInMs: SPOT_FADE_IN_MS, fadeOutMs: Math.min(sfx.fadeMs.min, Math.round((span.endMs - span.startMs) / 3)) });
+    if (span.endMs - span.startMs < MIN_SPOT_MS) {
+      dropped.push({ what: c.what, why: 'too close to the end of its scene' });
+      return;
+    }
+    const underSpeech = wordsUnder(span, o.words).length > 0;
+    candidates.push({ ...c, ...span, fadeInMs: SPOT_FADE_IN_MS, fadeOutMs: Math.min(sfx.fadeMs.min, Math.round((span.endMs - span.startMs) / 3)), underSpeech, dbBelowVoice: spotFigure(sfx, underSpeech) });
   };
   for (const s of o.scenes) {
     const answer = s.shotKey ? o.answers.get(s.shotKey) : undefined;
@@ -303,18 +321,28 @@ function flairSpots(o: { scenes: readonly SoundScene[]; words: readonly SoundWor
         dropped.push({ what, why: w ? 'its word is not in its scene' : 'its word is not in the brief' });
         continue;
       }
-      offer({ kind: 'action', what, role: 'spot', length: e.length, description: e.what.trim(), key: sfxCacheKey('spot', e.length, e.what), seconds: SPOT_SECONDS[e.length], loop: false, sectionKey: s.sectionKey, scenes: [s.id], word: e.at, at: w.startMs }, w.endMs, SPOT_SECONDS[e.length] * 1000);
+      const pointless = meaningless(e, shotOf(s, o.words));
+      if (pointless) {
+        dropped.push({ what, why: pointless, meaning: true });
+        continue;
+      }
+      const startMs = Math.max(s.startMs, w.startMs - SPOT_LEAD_MS);
+      offer(
+        { kind: 'action', what, role: 'spot', length: e.length, description: e.what.trim(), key: sfxCacheKey('spot', e.length, e.what), seconds: SPOT_SECONDS[e.length], loop: false, sectionKey: s.sectionKey, scenes: [s.id], word: e.at, cue: e.cue.trim(), at: w.startMs },
+        startMs,
+        Math.min(startMs + SPOT_SECONDS[e.length] * 1000, s.endMs),
+      );
     }
   }
   const sectionOf = new Map(o.scenes.map((s) => [s.id, s.sectionKey]));
-  for (const m of flairMoments(o.scenes)) {
+  for (const m of flairMoments(o.scenes, o.words)) {
     const description = FLAIR_SOUNDS[m.kind];
     const length = FLAIR_LENGTH[m.kind];
+    const startMs = m.kind === 'whoosh' ? m.atMs - WHOOSH_LEAD_MS : m.atMs - SPOT_LEAD_MS;
     offer(
-      { kind: m.kind, what: `${m.kind} at ${(m.atMs / 1000).toFixed(1)} s (${m.scene})`, role: 'spot', length, description, key: sfxCacheKey('spot', length, description), seconds: SPOT_SECONDS[length], loop: false, sectionKey: sectionOf.get(m.scene) ?? null, scenes: [m.scene], word: null, at: m.atMs },
-      m.atMs,
-      FLAIR_PLAY_MS[m.kind],
-      m.kind === 'whoosh' ? WHOOSH_LEAD_MS : 0,
+      { kind: m.kind, what: `${m.kind} at ${(m.atMs / 1000).toFixed(1)} s (${m.scene})`, role: 'spot', length, description, key: sfxCacheKey('spot', length, description), seconds: SPOT_SECONDS[length], loop: false, sectionKey: sectionOf.get(m.scene) ?? null, scenes: [m.scene], word: m.word ?? null, cue: m.cue, at: m.atMs },
+      startMs,
+      startMs + FLAIR_PLAY_MS[m.kind],
     );
   }
   candidates.sort((a, b) => SPOT_PRIORITY[a.kind] - SPOT_PRIORITY[b.kind] || a.at - b.at);
@@ -328,7 +356,6 @@ function flairSpots(o: { scenes: readonly SoundScene[]; words: readonly SoundWor
     if (sfx.spot.maxPerMinute === 0) dropped.push({ what: c.what, why: 'the channel has ambience only' });
     else if (kept.some((p) => overlaps(p, c))) dropped.push({ what: c.what, why: 'on top of another spot effect' });
     else if (kept.some((p) => Math.abs(p.startMs - c.startMs) < FLAIR_SPACING_MS)) dropped.push({ what: c.what, why: `closer than ${FLAIR_SPACING_MS / 1000} s to another spot effect` });
-    else if (c.kind === 'action' && busiest(kept.filter((p) => p.kind === 'action'), c) > Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute)) dropped.push({ what: c.what, why: `more than ${Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute)} actions in a minute` });
     else if (busiest(kept, c) > sfx.spot.maxPerMinute) dropped.push({ what: c.what, why: `more than ${sfx.spot.maxPerMinute} in a minute` });
     else kept.push(c);
   }
