@@ -9,6 +9,7 @@ import type {
   GuideRuleSource,
   ImportTrackInput,
   JobView,
+  MusicSource,
   MusicTone,
   ProjectDetailView,
   StoryboardSummaryView,
@@ -283,6 +284,10 @@ export const energyText = (e: number) => `energy ${e} of 5`;
 export const TONES = MUSIC_TONES;
 
 export interface UploadForm {
+  /** Where the track is from: the Emporium (picked from its list), the YouTube Audio Library, or elsewhere. */
+  source: MusicSource;
+  /** The Emporium track's key in the library (`emporium:<key>`): an upload of a track already imported is not stored twice. */
+  sourceKey: string | null;
   title: string;
   artist: string;
   licence: string;
@@ -293,7 +298,20 @@ export interface UploadForm {
   instrumentation: string;
 }
 
-export const EMPTY_UPLOAD: UploadForm = { title: '', artist: '', licence: '', attribution: '', originUrl: '', tones: [], energy: 2, instrumentation: '' };
+export const EMPTY_UPLOAD: UploadForm = { source: 'OTHER', sourceKey: null, title: '', artist: '', licence: '', attribution: '', originUrl: '', tones: [], energy: 2, instrumentation: '' };
+
+/** Where a track is from, in words. */
+export const MUSIC_SOURCE_WORDS: Record<MusicSource, string> = { EMPORIUM: "Lud and Schlatt's Musical Emporium", YOUTUBE_AUDIO_LIBRARY: 'YouTube Audio Library', ELEVENLABS: 'Generated music', OTHER: 'Somewhere else' };
+
+/** The sources a person picks for music not from the Emporium's list. */
+export const OTHER_SOURCES = ['OTHER', 'YOUTUBE_AUDIO_LIBRARY'] as const satisfies readonly MusicSource[];
+
+/** What to write in the licence fields, by source. */
+export const OTHER_SOURCE_HINTS: Record<(typeof OTHER_SOURCES)[number], string> = {
+  OTHER: 'Write the licence as the source states it, and the credit line it asks for (empty when it asks for none).',
+  YOUTUBE_AUDIO_LIBRARY:
+    'Copy the licence the Audio Library shows for the track. A track that asks for attribution (a Creative Commons one) gives the credit text to copy into the credit line; one that does not leaves the credit line empty.',
+};
 
 /** The upload's licence fields and tags (?meta=), or what is missing, in words. */
 export function uploadMeta(f: UploadForm): { meta: ImportTrackInput; problem: null } | { meta: null; problem: string } {
@@ -302,7 +320,8 @@ export function uploadMeta(f: UploadForm): { meta: ImportTrackInput; problem: nu
   if (!f.licence.trim()) return { meta: null, problem: 'Say under which licence the track may be used.' };
   if (!f.tones.length) return { meta: null, problem: 'Choose at least one tone.' };
   const raw = {
-    source: 'OTHER' as const,
+    source: f.source,
+    ...(f.sourceKey ? { sourceKey: f.sourceKey } : {}),
     title: f.title.trim(),
     artist: opt(f.artist),
     licence: f.licence.trim(),
@@ -333,8 +352,12 @@ export interface EmporiumProgress {
   done: number;
   imported: number;
   skipped: number;
-  failed: { key: string; error: string }[];
+  /** Downloads the site refused (absent from a server older than SOUND-2). */
+  refused?: number;
+  failed: { key: string; error: string; refused?: boolean }[];
   current: string | null;
+  /** Why the import stopped before the end. */
+  stopped?: string | null;
   startedAt: string | null;
   finishedAt: string | null;
 }
@@ -343,7 +366,94 @@ export interface EmporiumProgress {
 export function emporiumText(e: EmporiumProgress): string | null {
   if (e.running) return `Importing ${e.done} of ${e.total}${e.current ? ` (now: ${e.current.replace(/-/g, ' ')})` : ''}: ${e.imported} new, ${e.skipped} already in the library${e.failed.length ? `, ${e.failed.length} failed` : ''}.`;
   if (!e.startedAt) return null;
+  if (e.stopped) return `Stopped after ${e.done} of ${e.total}: ${e.imported} new, ${e.skipped} already in the library, ${e.failed.length} failed.`;
   return `Finished: ${e.imported} new, ${e.skipped} already in the library${e.failed.length ? `, ${e.failed.length} failed` : ''} (of ${e.total}).`;
+}
+
+/**
+ * When the Emporium's site refused the server's downloads: what happened and the way that works, in plain words
+ * (null: nothing was refused). A bot check lets a person's browser have the files but not a server.
+ */
+export function emporiumRefusal(e: EmporiumProgress): string | null {
+  const refused = e.refused ?? e.failed.filter((f) => f.refused).length;
+  if (!refused) return null;
+  const which = refused === 1 ? 'one track' : `${refused} tracks`;
+  return `The Emporium's website refused the server's download (${which}${e.stopped ? ', so the import stopped asking' : ''}). It lets a person's browser download its files, but not a server. The way that works: download the tracks in your own browser, then upload them here under “Upload a track”, picking each one from the Emporium's list so its title, licence and credit line are filled in.`;
+}
+
+/** One Emporium track for the upload's pick list (GET /api/music/emporium/tracks). */
+export interface EmporiumEntry {
+  key: string;
+  /** The library title ("The Swan (Saint-Saëns)"). */
+  title: string;
+  album: string;
+  /** The length the page lists (m:ss). */
+  listed: string;
+  /** The WAV on the Emporium's site, for a download in the browser. */
+  url: string;
+  /** The file's name as a browser saves it. */
+  fileName: string;
+  estimatedBytes: number;
+  inLibrary: boolean;
+  /** Whether the channel's tone profile allows it (null: no channel asked). */
+  eligible: boolean | null;
+  /** The import's fields: title, artist, licence, credit line, link and tags. */
+  fields: ImportTrackInput;
+}
+
+export interface EmporiumList {
+  page: string;
+  maxTrackBytes: number;
+  tracks: EmporiumEntry[];
+}
+
+/** The upload form, filled in from an Emporium track: the owner only picks the file. */
+export function emporiumForm(e: Pick<EmporiumEntry, 'fields'>): UploadForm {
+  const f = e.fields;
+  return {
+    source: 'EMPORIUM',
+    sourceKey: f.sourceKey ?? null,
+    title: f.title,
+    artist: f.artist ?? '',
+    licence: f.licence,
+    attribution: f.attribution ?? '',
+    originUrl: f.originUrl ?? '',
+    tones: [...f.tags.tones],
+    energy: f.tags.energy,
+    instrumentation: f.tags.instrumentation.join(', '),
+  };
+}
+
+/** "about 61 MB" (a small file keeps one decimal: "about 2.4 MB"). */
+export const megabytes = (bytes: number): string => `about ${bytes < 10e6 ? Number((bytes / 1e6).toFixed(1)) : Math.round(bytes / 1e6)} MB`;
+
+/** A pick-list line: "The Swan (Saint-Saëns) · 3:31 · about 61 MB", and whether it is already in or not for the channel. */
+export function emporiumOption(e: Pick<EmporiumEntry, 'title' | 'listed' | 'estimatedBytes' | 'inLibrary' | 'eligible'>): string {
+  const note = e.inLibrary ? ' · already in the library' : e.eligible === false ? ' · not for this channel' : '';
+  return `${e.title} · ${e.listed} · ${megabytes(e.estimatedBytes)}${note}`;
+}
+
+const fileStem = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/\.[a-z0-9]+$/, '')
+    .replace(/\s*\(\d+\)$/, '')
+    .replace(/[^a-z0-9]+/g, '');
+
+/** The Emporium track a chosen file is, by the name the browser saved it under ("Blue-Danube-PM-Music (1).wav"), or null. */
+export function emporiumForFile(tracks: readonly Pick<EmporiumEntry, 'key' | 'fileName'>[], fileName: string): string | null {
+  const stem = fileStem(fileName);
+  return stem ? (tracks.find((t) => fileStem(t.fileName) === stem)?.key ?? null) : null;
+}
+
+/** Past this size a phone upload is slow: the page says so. */
+export const LARGE_UPLOAD_BYTES = 50e6;
+
+/** What the page says about a chosen file's size: a problem when the server cannot take it, a note when a phone will be slow. */
+export function uploadSize(bytes: number, maxBytes: number): { problem: string | null; note: string | null } {
+  if (bytes > maxBytes) return { problem: `The file is ${megabytes(bytes)}: the server takes up to ${Math.round(maxBytes / 1048576)} MB. Upload an MP3 of it instead (about a tenth of the size).`, note: null };
+  if (bytes > LARGE_UPLOAD_BYTES) return { problem: null, note: `The file is ${megabytes(bytes)}: from a phone, send it over Wi-Fi and keep this page open until it says it is in the library. An MP3 of the same track works too and is about a tenth of the size.` };
+  return { problem: null, note: null };
 }
 
 /** The licence caution shown before the Emporium import. */

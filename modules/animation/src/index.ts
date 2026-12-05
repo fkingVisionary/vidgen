@@ -47,8 +47,8 @@ export { CastPromptError, castSeed, characterPrompt, defaultLikenessRule, isCore
 export { CastLibrary, cropToFrame, type CastLibraryDeps, type Ensured } from './cast/service.ts';
 export { CAST_IMPORT_SELECT, PAINTED_ROW_FREES_KEY, PRESENTER_CAST_ROLE, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type CastImportProbe, type PresenterImport } from './cast/import.ts';
 export { AudioMeasureError, measureAudio, parseLoudnorm, type AudioMeasurement } from './music/measure.ts';
-export { MAX_TRACK_BYTES, TrackImportError, eligibleTracks, importTrack, tagTrack, type MusicLibraryDeps, type TrackSource } from './music/library.ts';
-export { EMPORIUM_ARTIST, EMPORIUM_LICENCE, EMPORIUM_PAGE, EMPORIUM_TRACKS, emporiumAttribution, emporiumImport, listedMs, type EmporiumAlbum, type EmporiumTrack } from './music/emporium.ts';
+export { DownloadRefusedError, MAX_TRACK_BYTES, REFUSED_STATUSES, TrackImportError, eligibleTracks, importTrack, tagTrack, type MusicLibraryDeps, type TrackSource } from './music/library.ts';
+export { EMPORIUM_ALBUM_NAMES, EMPORIUM_ARTIST, EMPORIUM_LICENCE, EMPORIUM_PAGE, EMPORIUM_TRACKS, EMPORIUM_WAV_BYTES_PER_SECOND, emporiumAttribution, emporiumBytes, emporiumFileName, emporiumImport, listedMs, type EmporiumAlbum, type EmporiumTrack } from './music/emporium.ts';
 export { planMusicCues, purposeFromBeat, resolvePurposes, sceneTones, type CuePlan, type CuePlanOptions, type CueScene, type CueTrack, type CueWord } from './music/cues.ts';
 // The ANIMATION_RENDER job (Phase 1): choreographer, scene planning, render-spec assembly, render, mix and checks.
 export { ActorOutput, CameraOutput, ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, PopOutput, PropOutput, SceneOutput, ShapeOutput } from './stage/schemas.ts';

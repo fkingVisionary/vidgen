@@ -29,7 +29,6 @@ import {
   presenterMascotAssets,
   sayWhatGuide,
   sayWhatProfile,
-  sayWhatSfx,
   type BrandAssetMetadata,
   type BrandFile,
   type RegisteredBrandAsset,
@@ -158,6 +157,37 @@ export const SAY_WHAT_NARRATOR_NOTE = `narrator ${SAY_WHAT_NARRATOR_DECISION.dec
 export const SAY_WHAT_SFX_NOTE = `sfx ${SAY_WHAT_SFX_DECISION.decision}`;
 /** What the note of the guide version that gave the channel its scenes with people, no floating words and the living narrator starts with (SW-031). */
 export const SAY_WHAT_SCENES_NOTE = `scenes ${SAY_WHAT_SCENES_DECISION.decision}`;
+/**
+ * "A little more flair" (the owner on 2026-12-06, after the guide v6 sample: "maybe a little more flair sound effects
+ * and music and it's finished"; SOUND-2): the spot effects about 5 dB louder (15 dB under the voice, from 20), the
+ * ambience beds 5 dB louder under speech (25, from 30) and 2 dB between it (16, from 18), and up to 6 spot effects a
+ * minute (from 4; about one every ten seconds at the most, never busy): the choreographer's actions keep their four,
+ * and whooshes on a change of place, small impacts on a punch-in and pops where a prop appears fill the rest
+ * (sfx/flair.ts), never two within 2 s. A spot effect this loud plays only in the
+ * narrator's pauses, never over a word. The fades, the tolerance and the clear start of each section are SW-030's.
+ */
+export const SAY_WHAT_SFX_FLAIR = {
+  ambience: { underSpeechDbBelowVoice: 25, betweenSpeechDbBelowVoice: 16 },
+  spot: { dbBelowVoice: 15, maxPerMinute: 6 },
+  fadeMs: { min: 300, max: 800 },
+  toleranceDb: 2,
+  sectionClearMs: 2500,
+} as const satisfies ChannelSfx;
+/** A copy of the flair setting a profile may hold (the constant is frozen). */
+export const sayWhatSfxFlair = (): ChannelSfx => JSON.parse(JSON.stringify(SAY_WHAT_SFX_FLAIR)) as ChannelSfx;
+/** SW-030's numbers as SFX-1 gave them (guide v5 on production): the setting the flair version replaces, and only that one. */
+export const SAY_WHAT_SFX_V1: ChannelSfx = Object.freeze({
+  ambience: Object.freeze({ underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 18 }),
+  spot: Object.freeze({ dbBelowVoice: 20, maxPerMinute: 4 }),
+  fadeMs: Object.freeze({ min: 300, max: 800 }),
+  toleranceDb: 2,
+  sectionClearMs: 2500,
+}) as ChannelSfx;
+/** What the note of the guide version that gave the channel its flair starts with (SOUND-2, on SW-030). */
+export const SAY_WHAT_SFX_FLAIR_NOTE = `sfx flair ${SAY_WHAT_SFX_DECISION.decision}`;
+/** The date of the owner's words the flair answers. */
+export const SAY_WHAT_SFX_FLAIR_DATE = '2026-12-06';
+
 /** The registry's storage folder for the brand set's files. */
 const STORAGE_PREFIX = `library/brand/${SAY_WHAT_BRAND_SET.name}/v${SAY_WHAT_BRAND_SET.version}`;
 
@@ -192,6 +222,8 @@ export interface SayWhatSeeded {
   narrator: SayWhatNarratorChange | null;
   /** The guide version this run made to give the channel its sound effects (SW-030); null: none (the channel has had them, or a person's guide: see the notes). */
   sfx: SayWhatSfxChange | null;
+  /** The guide version this run made to give the channel's sound effects their flair (SOUND-2); null: none (done before, a person's numbers, or no sound effects: see the notes). Absent from a result made before it. */
+  sfxFlair?: SayWhatSfxChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /**
@@ -475,7 +507,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))));
+    if (found.kind === 'channel') return withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -488,7 +520,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))));
+    return withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))));
   }
 }
 
@@ -500,7 +532,8 @@ async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatO
   const master = files.find((f) => f.file.role === brandRole.mascotMaster)!;
   return db.$transaction(async (tx) => {
     const visual = await ensureVisualPreset(tx, SAY_WHAT_VISUAL_PRESET, SAY_WHAT_SEED_ACTOR);
-    const profile = sayWhatProfile({ assets: ids, visualProfileFamilyId: visual.id });
+    // The sound effects with their flair from version 1 (SOUND-2): the canonical profile still holds SW-030's first numbers.
+    const profile = { ...sayWhatProfile({ assets: ids, visualProfileFamilyId: visual.id }), sfx: sayWhatSfxFlair() };
     const guide = await createChannel(tx, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide(profile) }, SAY_WHAT_SEED_ACTOR);
     const channel = { id: guide.channelId, slug: guide.channelSlug };
     for (const f of files) await register(tx, channel.id, f, ids.get(f.file.role)!, storage.info.mock);
@@ -869,7 +902,7 @@ async function withSfx(db: Database, seeded: SayWhatSeedResult): Promise<SayWhat
           content.profile.sfx
             ? null
             : {
-                content: { ...content, profile: { ...content.profile, sfx: sayWhatSfx() } },
+                content: { ...content, profile: { ...content.profile, sfx: sayWhatSfxFlair() } },
                 note: `${SAY_WHAT_SFX_NOTE}: subtle ambience and spot effects under every story (the owner's decision of ${SAY_WHAT_SFX_DECISION.date}, ${SFX_DECIDED}); the earlier versions keep the stories without them for whatever is pinned to them`,
               },
         SAY_WHAT_SEED_ACTOR,
@@ -958,4 +991,73 @@ async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayW
     );
   }
   return { ...seeded, scenes: change, notes };
+}
+
+// ── The sound effects' flair (SOUND-2, on SW-030) ───────────────────────────
+
+const FLAIR_DECIDED = `the owner's words of ${SAY_WHAT_SFX_FLAIR_DATE}, "a little more flair", with the lead's numbers (SOUND-2)`;
+
+const sameSfx = (a: unknown, b: ChannelSfx): boolean => {
+  const x = a as ChannelSfx | null | undefined;
+  return (
+    !!x &&
+    x.ambience?.underSpeechDbBelowVoice === b.ambience.underSpeechDbBelowVoice &&
+    x.ambience?.betweenSpeechDbBelowVoice === b.ambience.betweenSpeechDbBelowVoice &&
+    x.spot?.dbBelowVoice === b.spot.dbBelowVoice &&
+    x.spot?.maxPerMinute === b.spot.maxPerMinute &&
+    x.fadeMs?.min === b.fadeMs.min &&
+    x.fadeMs?.max === b.fadeMs.max &&
+    x.toleranceDb === b.toleranceDb &&
+    x.sectionClearMs === b.sectionClearMs
+  );
+};
+
+/**
+ * The flair's one guide version: a channel whose newest version still has SW-030's first numbers as the seed gave them
+ * (SAY_WHAT_SFX_V1: production's v5 and v6) gets SAY_WHAT_SFX_FLAIR, once, as a new version on top of its newest
+ * (production: v7), under the channel's lock. A channel that has had the flair version, whose numbers a person
+ * changed, whose newest version has no sound effects, or that a person made, is left as it is; the earlier versions
+ * are never edited, so a project pinned to one keeps SW-030's subtle mix. A channel the seed makes from now on, or
+ * one given its sound effects only now, has the flair numbers already. Never a failure of the deploy.
+ */
+async function withSfxFlair(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatSfxChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true, note: true } });
+      const newest = versions.at(-1);
+      if (!newest) return null;
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_SFX_FLAIR_NOTE))) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      // Only SW-030's first numbers, as the seed gave them: a person's own numbers (or none) are theirs.
+      if (!sameSfx((newest.profile as { sfx?: unknown } | null)?.sfx, SAY_WHAT_SFX_V1)) return null;
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) =>
+          content.profile.sfx && sameSfx(content.profile.sfx, SAY_WHAT_SFX_V1)
+            ? {
+                content: { ...content, profile: { ...content.profile, sfx: sayWhatSfxFlair() } },
+                note: `${SAY_WHAT_SFX_FLAIR_NOTE}: a little more flair in the sound effects (${FLAIR_DECIDED}): spot effects louder but only in the narrator's pauses, whooshes, impacts and pops on the cuts, punch-ins and props; the earlier versions keep SW-030's subtle mix for whatever is pinned to them`,
+              }
+            : null,
+        SAY_WHAT_SEED_ACTOR,
+      );
+      return guide ? { version: guide.version, sfx: guide.content.profile.sfx! } : null;
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The sound effects' flair could not be set: ${err.message}`);
+  }
+  if (change) {
+    const x = change.sfx;
+    notes.push(
+      `Gave the channel's sound effects their flair as guide v${change.version} (${FLAIR_DECIDED}: ambience ${x.ambience.underSpeechDbBelowVoice} dB under the voice under speech and ${x.ambience.betweenSpeechDbBelowVoice} dB between, spot effects ${x.spot.dbBelowVoice} dB under it in the narrator's pauses and at most ${x.spot.maxPerMinute} a minute); its earlier versions are unchanged, so a project pinned to one keeps the subtle mix`,
+    );
+  }
+  return { ...seeded, sfxFlair: change, notes };
 }

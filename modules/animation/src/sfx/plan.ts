@@ -1,4 +1,20 @@
 import type { ChannelSfx } from '@docengine/core';
+import {
+  ACTION_SPOTS_PER_MINUTE,
+  FLAIR_LENGTH,
+  FLAIR_PLAY_MS,
+  FLAIR_SOUNDS,
+  FLAIR_SPACING_MS,
+  MIN_PAUSE_SPOT_MS,
+  SPOT_PRIORITY,
+  WHOOSH_LEAD_MS,
+  flairMoments,
+  flairOf,
+  placeInPause,
+  pausesOf,
+  type FlairScene,
+  type SpotKind,
+} from './flair.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, type SceneSoundOutput, type SpotLength } from './prompt.ts';
 
 /**
@@ -17,6 +33,11 @@ import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, type SceneSoundOutput, type SpotLe
  * - Beds fade in and out over a quarter of their length within `fadeMs`; a
  *   spot effect keeps its attack (20 ms) and fades out over `fadeMs.min` or
  *   a third of its length.
+ *
+ * With flair (flair.ts: a profile whose spot effects are louder than
+ * SPOT_OVER_SPEECH_DB) the spot effects follow flairSpots instead: the
+ * choreographer's actions and code's whooshes, impacts and pops, each in a
+ * pause of the narrator's, ending before the next word.
  */
 
 export interface SoundScene {
@@ -28,6 +49,9 @@ export interface SoundScene {
   sectionKey: string | null;
   /** Where it takes place: its set's picture (null: no set). */
   place: string | null;
+  /** With flair: the staged camera keys and when each prop shows up, on the output timeline (flair.ts). */
+  camera?: FlairScene['camera'];
+  propsAt?: FlairScene['propsAt'];
 }
 
 /** A narration word on the output timeline, by the id the choreographer was given. */
@@ -59,6 +83,8 @@ export interface PlannedSound {
   scenes: string[];
   /** A spot effect's word id. */
   word: string | null;
+  /** With flair only: what a spot effect is (the choreographer's action, or code's whoosh, impact or pop). */
+  kind?: SpotKind;
 }
 
 export interface SoundPlan {
@@ -172,6 +198,8 @@ export function planSounds(o: { scenes: readonly SoundScene[]; words: readonly S
     });
   }
 
+  if (flairOf(sfx)) return { sounds: [...sounds, ...flairSpots({ scenes, words, answers: o.answers, sfx, durationMs: o.durationMs, clear, dropped })], clear, dropped, inherited };
+
   // Spot effects on their words, inside their scenes, clear of the sections' first words, never on top of another.
   const byId = new Map(words.map((w) => [w.id, w]));
   const candidates: (Omit<PlannedSound, 'id'> & { at: number })[] = [];
@@ -234,6 +262,87 @@ export function planSounds(o: { scenes: readonly SoundScene[]; words: readonly S
   }
   return { sounds: [...sounds, ...spots], clear, dropped, inherited };
 }
+
+type Candidate = Omit<PlannedSound, 'id'> & { kind: SpotKind; at: number; what: string };
+
+/**
+ * The spot effects with flair: the choreographer's actions (at most ACTION_SPOTS_PER_MINUTE a minute) and code's
+ * whooshes, impacts and pops (flair.ts), each moved into the narrator's pause at (or just after) its moment (an
+ * action: the beat after its word) and ended
+ * before the next word; clear of a section's first words (a whoosh into a section ends at its cut); never on top of
+ * another nor closer than FLAIR_SPACING_MS to one; at most `spot.maxPerMinute` in any minute. When more want a place
+ * than that, actions keep theirs first, then whooshes, impacts and pops, the earlier first.
+ */
+function flairSpots(o: { scenes: readonly SoundScene[]; words: readonly SoundWord[]; answers: ReadonlyMap<string, SceneSoundOutput>; sfx: ChannelSfx; durationMs: number; clear: SoundPlan['clear']; dropped: SoundPlan['dropped'] }): PlannedSound[] {
+  const { sfx, clear, dropped } = o;
+  const pauses = pausesOf(o.words, o.durationMs);
+  const byId = new Map(o.words.map((w) => [w.id, w]));
+  const candidates: Candidate[] = [];
+  const offer = (c: Omit<Candidate, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs'>, t: number, playMs: number, leadMs = 0) => {
+    let span = placeInPause(pauses, t, playMs, { leadMs, before: c.kind === 'whoosh' });
+    if (!span) {
+      dropped.push({ what: c.what, why: "no pause near its moment: it would play over the narrator's words" });
+      return;
+    }
+    // Clear of a section's first words: one that starts before the clear span ends at it (a whoosh into a section).
+    const hit = clear.find((x) => overlaps(x, span!));
+    if (hit) span = hit.startMs - span.startMs >= MIN_PAUSE_SPOT_MS ? { startMs: span.startMs, endMs: hit.startMs } : null;
+    if (!span) {
+      dropped.push({ what: c.what, why: `over the narrator's first words of section ${hit!.sectionKey}` });
+      return;
+    }
+    candidates.push({ ...c, ...span, fadeInMs: SPOT_FADE_IN_MS, fadeOutMs: Math.min(sfx.fadeMs.min, Math.round((span.endMs - span.startMs) / 3)) });
+  };
+  for (const s of o.scenes) {
+    const answer = s.shotKey ? o.answers.get(s.shotKey) : undefined;
+    for (const e of answer?.effects ?? []) {
+      const what = `"${e.what.trim()}" on ${e.at} (${s.id})`;
+      const w = byId.get(e.at);
+      const mid = w ? (w.startMs + w.endMs) / 2 : NaN;
+      if (!w || !(mid >= s.startMs && mid < s.endMs)) {
+        dropped.push({ what, why: w ? 'its word is not in its scene' : 'its word is not in the brief' });
+        continue;
+      }
+      offer({ kind: 'action', what, role: 'spot', length: e.length, description: e.what.trim(), key: sfxCacheKey('spot', e.length, e.what), seconds: SPOT_SECONDS[e.length], loop: false, sectionKey: s.sectionKey, scenes: [s.id], word: e.at, at: w.startMs }, w.endMs, SPOT_SECONDS[e.length] * 1000);
+    }
+  }
+  const sectionOf = new Map(o.scenes.map((s) => [s.id, s.sectionKey]));
+  for (const m of flairMoments(o.scenes)) {
+    const description = FLAIR_SOUNDS[m.kind];
+    const length = FLAIR_LENGTH[m.kind];
+    offer(
+      { kind: m.kind, what: `${m.kind} at ${(m.atMs / 1000).toFixed(1)} s (${m.scene})`, role: 'spot', length, description, key: sfxCacheKey('spot', length, description), seconds: SPOT_SECONDS[length], loop: false, sectionKey: sectionOf.get(m.scene) ?? null, scenes: [m.scene], word: null, at: m.atMs },
+      m.atMs,
+      FLAIR_PLAY_MS[m.kind],
+      m.kind === 'whoosh' ? WHOOSH_LEAD_MS : 0,
+    );
+  }
+  candidates.sort((a, b) => SPOT_PRIORITY[a.kind] - SPOT_PRIORITY[b.kind] || a.at - b.at);
+  const kept: Candidate[] = [];
+  // The most in any minute that holds c: the busiest 60 s window starts at one of the starts.
+  const busiest = (set: readonly Candidate[], c: Candidate) => {
+    const all = [...set, c];
+    return Math.max(...all.filter((q) => q.startMs <= c.startMs && c.startMs < q.startMs + 60_000).map((q) => all.filter((x) => x.startMs >= q.startMs && x.startMs < q.startMs + 60_000).length));
+  };
+  for (const c of candidates) {
+    if (sfx.spot.maxPerMinute === 0) dropped.push({ what: c.what, why: 'the channel has ambience only' });
+    else if (kept.some((p) => overlaps(p, c))) dropped.push({ what: c.what, why: 'on top of another spot effect' });
+    else if (kept.some((p) => Math.abs(p.startMs - c.startMs) < FLAIR_SPACING_MS)) dropped.push({ what: c.what, why: `closer than ${FLAIR_SPACING_MS / 1000} s to another spot effect` });
+    else if (c.kind === 'action' && busiest(kept.filter((p) => p.kind === 'action'), c) > Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute)) dropped.push({ what: c.what, why: `more than ${Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute)} actions in a minute` });
+    else if (busiest(kept, c) > sfx.spot.maxPerMinute) dropped.push({ what: c.what, why: `more than ${sfx.spot.maxPerMinute} in a minute` });
+    else kept.push(c);
+  }
+  return kept
+    .sort((a, b) => a.startMs - b.startMs)
+    .map(({ at: _at, what: _what, ...c }, i) => ({ id: `spot-${i + 1}`, ...c }));
+}
+
+/** Spot effects per minute and beds per minute of a plan (the density the report states). */
+export const perMinute = (plan: Pick<SoundPlan, 'sounds'>, durationMs: number) => {
+  const minutes = Math.max(durationMs, 1) / 60_000;
+  const count = (role: SoundRole) => plan.sounds.filter((s) => s.role === role).length;
+  return { spots: +(count('spot') / minutes).toFixed(2), beds: +(count('ambience') / minutes).toFixed(2) };
+};
 
 /** Sounds over a section's clear span (none in a plan; the 'sfx-levels' check holds the mix to it). */
 export const overClear = (sounds: readonly Pick<PlannedSound, 'id' | 'startMs' | 'endMs'>[], clear: SoundPlan['clear']): string[] =>

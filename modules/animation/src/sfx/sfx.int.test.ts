@@ -18,6 +18,7 @@ import { createAnimationRenderStage } from '../stage/job.ts';
 import { AnimationService } from '../stage/service.ts';
 import type { SfxReport } from './checks.ts';
 import { findSound } from './library.ts';
+import { FLAIR_SOUNDS } from './flair.ts';
 import { overClear } from './plan.ts';
 import type { ChoreographyWithSoundOutput } from './prompt.ts';
 
@@ -92,8 +93,11 @@ class FakeRenderAI extends FakeStoryboardAI {
     // The choreographer: the trader on the quay; with a sound paragraph, the quay's ambience and a knock two thirds in.
     this.choreographerSystems.push(req.system ?? '');
     const sound = (req.system ?? '').includes('THE SOUND\n');
+    // Pops off (Say What?'s guide v6, SW-031): its answer schema has no pops field, so the scenes leave them out.
+    const popsOff = (req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops');
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
-    const out: ChoreographyWithSoundOutput = {
+    // Without pops under the staging schema that has none, so the type is asserted.
+    const out = {
       scenes: shots.map((shot) => {
         const w = (i: number) => shot.words[Math.max(0, Math.min(shot.words.length - 1, i))]!;
         return {
@@ -102,14 +106,14 @@ class FakeRenderAI extends FakeStoryboardAI {
           colour: '#f2d9a6',
           actors: [{ id: 'trader', character: 'bulb-trader', subjectKey: null, x: 0.6, height: 0.6, flip: false, enter: { at: w(0), from: 'none' }, exit: null, poses: [], talk: [{ from: w(1), to: w(5) }], hops: [w(6)], sizeGag: false }],
           props: [],
-          pops: [],
+          ...(popsOff ? {} : { pops: [] }),
           shapes: [],
           camera: [{ at: w(7), zoom: 1.2, x: 0.05, y: 0.05, ease: 'snap' }],
           ...(sound ? { sound: { ambience: AMBIENCE, effects: [{ what: KNOCK, at: w(Math.floor((shot.words.length * 2) / 3)), length: 'short' as const }] } } : {}),
         };
       }),
       newCast: { characters: [], poses: [], props: [], sets: [] },
-    };
+    } as ChoreographyWithSoundOutput;
     return answer(out);
   }
 }
@@ -227,24 +231,30 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     }
 
     expect(sfx).toBeDefined();
-    expect(sfx.rule).toMatchObject({ ambience: { underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 18 }, spot: { dbBelowVoice: 20, maxPerMinute: 4 }, fadeMs: { min: 300, max: 800 } });
-    // Effects placed: the quay's bed and the knocks, nothing missing, none over a section's first words.
+    expect(sfx.rule).toMatchObject({ ambience: { underSpeechDbBelowVoice: 25, betweenSpeechDbBelowVoice: 16 }, spot: { dbBelowVoice: 15, maxPerMinute: 6 }, fadeMs: { min: 300, max: 800 } });
+    // Effects placed (with the flair of SOUND-2): the quay's bed and the whoosh from the title into the story, ending at its
+    // cut; the knocks fall inside the MOCK narration's unbroken words (no pause near them), so they are left out rather
+    // than laid over the words. Nothing missing, none over a section's first words or over a spoken word.
     expect(sfx.beds).toBeGreaterThanOrEqual(1);
     expect(sfx.spots).toBeGreaterThanOrEqual(1);
     expect(sfx.placed.filter((p) => p.role === 'ambience').every((p) => p.description === AMBIENCE)).toBe(true);
-    expect(sfx.placed.filter((p) => p.role === 'spot').every((p) => p.description === KNOCK)).toBe(true);
+    expect(sfx.placed.filter((p) => p.role === 'spot').map((p) => [p.kind, p.description])).toEqual([['whoosh', FLAIR_SOUNDS.whoosh]]);
+    const knocks = sfx.dropped.filter((d) => d.what.includes(KNOCK));
+    expect(knocks.length).toBeGreaterThanOrEqual(1);
+    for (const k of knocks) expect(k.why).toBe("no pause near its moment: it would play over the narrator's words");
+    expect(sfx.flair).toMatchObject({ kinds: { action: 0, whoosh: 1 }, overSpeech: [], overSpeechDb: 20 });
     expect(sfx.missing).toEqual([]);
     expect(sfx.mixedWithout).toBeNull();
     expect(overClear(sfx.placed, sfx.clear)).toEqual([]);
     expect(sfx.clear.length).toBeGreaterThanOrEqual(1);
-    // One bed and one knock in the library, each generated once (the second knock is the same sound).
+    // One bed and one whoosh in the library, each generated once.
     expect(sfx.generated).toBe(2);
     expect(s.voiceProvider.asked.map((r) => [r.seconds, r.loop])).toEqual([
       [20, true],
       [1.5, false],
     ]);
 
-    // The mix measured within the rule: the bed 30 dB under the voice under speech and 18 between, the knocks 20 under
+    // The mix measured within the rule: the bed 25 dB under the voice under speech and 16 between, the whoosh 15 under
     // it, each within the 2 dB tolerance; all of them under the music bus.
     const levels = sfx.levels!;
     expect(levels.ok).toBe(true);
@@ -252,13 +262,13 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     for (const e of levels.effects) {
       expect(e.ok, e.id ?? '').toBe(true);
       if (e.role === 'ambience') {
-        if (e.speechRatioDb !== null) expect(Math.abs(e.speechRatioDb - 30), `${e.id} under speech`).toBeLessThanOrEqual(2);
-        if (e.gapRatioDb !== null) expect(Math.abs(e.gapRatioDb - 18), `${e.id} between speech`).toBeLessThanOrEqual(2);
+        if (e.speechRatioDb !== null) expect(Math.abs(e.speechRatioDb - 25), `${e.id} under speech`).toBeLessThanOrEqual(2);
+        if (e.gapRatioDb !== null) expect(Math.abs(e.gapRatioDb - 16), `${e.id} between speech`).toBeLessThanOrEqual(2);
         expect(e.speechRatioDb ?? e.gapRatioDb).not.toBeNull();
-      } else expect(Math.abs(e.peakRatioDb! - 20), e.id ?? '').toBeLessThanOrEqual(2);
+      } else expect(Math.abs(e.peakRatioDb! - 15), e.id ?? '').toBeLessThanOrEqual(2);
     }
     expect(levels.bus.ok).toBe(true);
-    expect(levels.bus.speechRatioDb!).toBeGreaterThanOrEqual(20 - 2);
+    expect(levels.bus.speechRatioDb!).toBeGreaterThanOrEqual(15 - 2);
     // The music bed plays here under the title only, where no effect plays (the section's first words are kept clear):
     // never above it holds where they meet (the mixer's own tests put them together).
     expect(on.report.music.narrationOnly).toBe(false);
@@ -267,7 +277,8 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     // The checks: 'sfx-levels' passes and counts; 'sfx' says what is in the mix; the music still keeps its rule.
     const check = (name: string) => on.report.checks.find((c) => c.name === name);
     expect(check('sfx-levels')).toMatchObject({ ok: true, detail: expect.stringMatching(/^\d+ effect\(s\) keep the rule: ambience /) });
-    expect(check('sfx')).toMatchObject({ ok: true, detail: `${sfx.beds} ambience bed(s) and ${sfx.spots} spot effect(s) in the mix (2 generated, 0 reused)` });
+    expect(check('sfx')).toMatchObject({ ok: true, detail: `${sfx.beds} ambience bed(s) and ${sfx.spots} spot effect(s) in the mix (2 generated, 0 reused); ${sfx.flair!.perMinute.spots} spot effect(s) and ${sfx.flair!.perMinute.beds} bed(s) a minute (1 whoosh)` });
+    expect(check('sfx-levels')!.detail).toContain('no spot effect over a spoken word');
     expect(check('music-levels')).toMatchObject({ ok: true });
     expect(on.report.checksPassed).toBe(on.report.checks.filter((c) => c.name !== 'music' && c.name !== 'sfx').every((c) => c.ok));
     // The whole mix within the loudness target (−14 LUFS integrated, true peak under −1 dBTP), as without effects.

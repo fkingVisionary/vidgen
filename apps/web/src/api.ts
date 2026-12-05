@@ -103,7 +103,7 @@ import type {
   ProgressDurationsView,
 } from '@docengine/core';
 import { HIDDEN_ARCHIVED_HEADER, type ChannelListItemView, type ChannelStatus, type ChannelView } from '@docengine/core';
-import type { EmporiumProgress } from './animation-plan.ts';
+import type { EmporiumList, EmporiumProgress } from './animation-plan.ts';
 import { setDisplayCurrency } from './format.ts';
 
 /** A channel's publishing account (GET /api/channels/:ref/connection). */
@@ -436,13 +436,32 @@ export const api = {
   cast: (ref: string) => request<CastLibraryView>('GET', `/api/channels/${encodeURIComponent(ref)}/cast`),
   /** The music library (with a channel: whether its tone profile allows each track). */
   tracks: (channel?: string) => request<MusicTrackView[]>('GET', `/api/music/tracks${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`),
-  /** Upload one track: the audio file itself as the body, its licence fields and tags as ?meta=. */
-  uploadTrack: async (file: Blob, contentType: string, meta: ImportTrackInput) => {
-    const res = await fetch(`/api/music/tracks?meta=${encodeURIComponent(JSON.stringify(meta))}`, { method: 'POST', headers: { 'content-type': contentType }, body: file });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new ApiError(res.status, data?.message ?? `HTTP ${res.status}`, data);
-    return data as { track: MusicTrackView; created: boolean };
-  },
+  /**
+   * Upload one track: the audio file itself as the body, its licence fields and tags as ?meta=. Sent with
+   * XMLHttpRequest so a long WAV from a phone shows how much has gone (`onProgress`: 0 to 1).
+   */
+  uploadTrack: (file: Blob, contentType: string, meta: ImportTrackInput, onProgress?: (sent: number) => void) =>
+    new Promise<{ track: MusicTrackView; created: boolean }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/music/tracks?meta=${encodeURIComponent(JSON.stringify(meta))}`);
+      xhr.setRequestHeader('content-type', contentType);
+      xhr.responseType = 'text';
+      if (onProgress) xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+      xhr.onload = () => {
+        let data: { message?: string } | null = null;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          data = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(data as unknown as { track: MusicTrackView; created: boolean });
+        else reject(new ApiError(xhr.status, data?.message ?? (xhr.status === 413 ? 'The file is larger than the server takes' : `HTTP ${xhr.status}`), data));
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'The upload did not reach the server: the connection dropped. Try again, on Wi-Fi if you can.'));
+      xhr.send(file);
+    }),
+  /** The Emporium's tracks for the upload's pick list (with a channel: whether its tone profile allows each). */
+  emporiumTracks: (channel?: string) => request<EmporiumList>('GET', `/api/music/emporium/tracks${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`),
   // ── The Judge and the autopilot ──────────────────────────────────────────
   /** A channel's autonomy level (L0 manual, L1 two gates) and the voice profile the autopilot narrates with. */
   setChannelAutonomy: (ref: string, input: SetChannelAutonomyInput) => request<{ id: string; slug: string; autonomyLevel: AutonomyLevel; voiceProfileFamilyId: string | null; projects: number }>('PUT', `/api/channels/${encodeURIComponent(ref)}/autonomy`, input),

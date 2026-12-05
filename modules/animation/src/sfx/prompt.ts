@@ -1,6 +1,7 @@
 import type { ChannelProfile, ChannelSfx, ChannelStyleGuideContent } from '@docengine/core';
 import { z } from 'zod';
 import { ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, SceneOutput } from '../stage/schemas.ts';
+import { ACTION_SPOTS_PER_MINUTE, flairOf } from './flair.ts';
 
 /**
  * The choreographer plans a scene's sound with its action (SW-030,
@@ -77,9 +78,11 @@ export function choreographySchema(guide: Pick<ChannelStyleGuideContent, 'profil
 export function soundSection(guide: Pick<ChannelStyleGuideContent, 'profile'>): string {
   const sfx = sfxOf(guide.profile);
   if (!sfx) return '';
+  // With flair (flair.ts) the actions keep SW-030's four a minute: code adds the whooshes, impacts and pops.
+  const actions = flairOf(sfx) ? Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute) : sfx.spot.maxPerMinute;
   const spots =
     sfx.spot.maxPerMinute > 0
-      ? `- effects: at most two in a scene, and only for an action the scene SHOWS: a door, footsteps, a typewriter, coins on a table, paper, a bell, a gavel. "what" in a few words ("coins dropped on a wooden table"); "at": the word id where the action happens (one of the shot's); "length": short (a knock, a coin: about 1.5 s), medium (a door, footsteps: about 3 s) or long (a typewriter run: about 5 s). Never on the section's first words. Most scenes have none: a story has at most ${sfx.spot.maxPerMinute} a minute.`
+      ? `- effects: at most two in a scene, and only for an action the scene SHOWS: a door, footsteps, a typewriter, coins on a table, paper, a bell, a gavel. "what" in a few words ("coins dropped on a wooden table"); "at": the word id where the action happens (one of the shot's); "length": short (a knock, a coin: about 1.5 s), medium (a door, footsteps: about 3 s) or long (a typewriter run: about 5 s). Never on the section's first words. Most scenes have none: a story has at most ${actions} a minute.`
       : '- effects: always empty (the channel uses ambience only).';
   return `THE SOUND
 - Give each scene a "sound": the ambience of its place and the spot effects of its actions. They sit far under the narrator's voice: a background you would only notice if it were gone.

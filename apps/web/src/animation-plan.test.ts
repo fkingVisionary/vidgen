@@ -1,5 +1,6 @@
-import type { AnimationEstimateView, AnimationRenderReport, JobView, ProjectStoryboardView } from '@docengine/core';
+import { ImportTrackInput, type AnimationEstimateView, type AnimationRenderReport, type JobView, type ProjectStoryboardView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { EMPORIUM_TRACKS, emporiumFileName, emporiumImport } from '../../../modules/animation/src/music/emporium.ts';
 import {
   animationNote,
   approvedVersion,
@@ -8,11 +9,16 @@ import {
   confirmText,
   costText,
   defaultVersion,
+  emporiumForFile,
+  emporiumForm,
+  emporiumOption,
+  emporiumRefusal,
   emporiumText,
   estimateText,
   guessArea,
   hasAnimationPage,
   levelsText,
+  megabytes,
   pacingText,
   plainReason,
   renderLabel,
@@ -22,6 +28,7 @@ import {
   sourcesText,
   speedText,
   uploadMeta,
+  uploadSize,
   versionChoices,
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
@@ -187,5 +194,67 @@ describe('channels and the music library', () => {
     expect(emporiumText(base)).toBeNull();
     expect(emporiumText({ ...base, running: true, total: 28, done: 3, imported: 2, skipped: 1, current: 'clair-de-lune', startedAt: 'x' })).toBe('Importing 3 of 28 (now: clair de lune): 2 new, 1 already in the library.');
     expect(emporiumText({ ...base, total: 28, done: 28, imported: 26, skipped: 1, failed: [{ key: 'a', error: 'e' }], startedAt: 'x', finishedAt: 'y' })).toBe('Finished: 26 new, 1 already in the library, 1 failed (of 28).');
+  });
+
+  it("the Emporium's site refusing the server's download, in plain words, with the way that works (SOUND-2)", () => {
+    const base = { running: false, total: 28, done: 3, imported: 0, skipped: 0, refused: 0, failed: [], current: null, stopped: null, startedAt: 'x', finishedAt: 'y' };
+    expect(emporiumRefusal(base)).toBeNull();
+    expect(emporiumRefusal({ ...base, failed: [{ key: 'a', error: 'Download failed: HTTP 404 for https://x', refused: false }] })).toBeNull();
+    const failed = ['sugar-plum-fairy', 'bach-prelude-in-c', 'the-swan'].map((key) => ({ key, error: `The site refused the server's download (HTTP 403) of https://x/${key}.wav`, refused: true }));
+    const stopped = { ...base, refused: 3, failed, stopped: "the site refused the server's download 3 times in a row" };
+    expect(emporiumRefusal(stopped)).toBe(
+      "The Emporium's website refused the server's download (3 tracks, so the import stopped asking). It lets a person's browser download its files, but not a server. The way that works: download the tracks in your own browser, then upload them here under “Upload a track”, picking each one from the Emporium's list so its title, licence and credit line are filled in.",
+    );
+    expect(emporiumText(stopped)).toBe('Stopped after 3 of 28: 0 new, 0 already in the library, 3 failed.');
+    // A server older than SOUND-2 sends no count: the flags still tell.
+    expect(emporiumRefusal({ ...base, refused: undefined, stopped: undefined, done: 28, failed: [failed[0]!] })).toMatch(/^The Emporium's website refused the server's download \(one track\)\. /);
+  });
+
+  it('an Emporium track picked from the list prefills the upload exactly as the import would store it (SOUND-2)', () => {
+    for (const t of EMPORIUM_TRACKS) {
+      const fields = emporiumImport(t);
+      const { meta, problem } = uploadMeta(emporiumForm({ fields }));
+      expect(problem, t.key).toBeNull();
+      expect(ImportTrackInput.parse(meta), t.key).toEqual(ImportTrackInput.parse(fields));
+    }
+    const swan = emporiumForm({ fields: emporiumImport(EMPORIUM_TRACKS.find((t) => t.key === 'the-swan')!) });
+    expect(swan).toMatchObject({
+      source: 'EMPORIUM',
+      sourceKey: 'emporium:the-swan',
+      title: 'The Swan (Saint-Saëns)',
+      artist: 'Philip Milman (PM Music), after Camille Saint-Saëns',
+      attribution: "Music: The Swan (Saint-Saëns) — Lud and Schlatt's Musical Emporium (Philip Milman / PM Music), https://pmmusic.pro/downloads/",
+      tones: ['melancholy', 'wonder'],
+      energy: 1,
+      instrumentation: 'cello, piano',
+    });
+    expect(swan.licence).toMatch(/^Free WAV download from Lud and Schlatt's Musical Emporium/);
+    // Other music keeps the source the person chose and no key.
+    expect(uploadMeta({ ...EMPTY_UPLOAD, source: 'YOUTUBE_AUDIO_LIBRARY', title: 'Night Walk', licence: 'Free to use in videos.', tones: ['curious'] }).meta).toEqual({
+      source: 'YOUTUBE_AUDIO_LIBRARY',
+      title: 'Night Walk',
+      artist: null,
+      licence: 'Free to use in videos.',
+      attribution: null,
+      originUrl: null,
+      tags: { tones: ['curious'], energy: 2, instrumentation: [] },
+    });
+  });
+
+  it('the pick list, a chosen file found on the list by its name, and the size a phone sends (SOUND-2)', () => {
+    const entry = { title: 'The Swan (Saint-Saëns)', listed: '3:31', estimatedBytes: 60_768_000, inLibrary: false, eligible: true };
+    expect(emporiumOption(entry)).toBe('The Swan (Saint-Saëns) · 3:31 · about 61 MB');
+    expect(emporiumOption({ ...entry, inLibrary: true })).toBe('The Swan (Saint-Saëns) · 3:31 · about 61 MB · already in the library');
+    expect(emporiumOption({ ...entry, eligible: false })).toBe('The Swan (Saint-Saëns) · 3:31 · about 61 MB · not for this channel');
+    expect(megabytes(2_400_000)).toBe('about 2.4 MB');
+    const list = EMPORIUM_TRACKS.map((t) => ({ key: t.key, fileName: emporiumFileName(t) }));
+    expect(emporiumForFile(list, 'Blue-Danube-PM-Music.wav')).toBe('blue-danube');
+    expect(emporiumForFile(list, 'Blue-Danube-PM-Music (1).wav')).toBe('blue-danube');
+    expect(emporiumForFile(list, 'blue_danube_pm_music.WAV')).toBe('blue-danube');
+    expect(emporiumForFile(list, 'my recording.mp3')).toBeNull();
+    const max = 250 * 1024 * 1024;
+    expect(uploadSize(12_158_718, max)).toEqual({ problem: null, note: null });
+    expect(uploadSize(186_048_000, max).note).toBe('The file is about 186 MB: from a phone, send it over Wi-Fi and keep this page open until it says it is in the library. An MP3 of the same track works too and is about a tenth of the size.');
+    expect(uploadSize(300e6, max)).toEqual({ problem: 'The file is about 300 MB: the server takes up to 250 MB. Upload an MP3 of it instead (about a tenth of the size).', note: null });
   });
 });

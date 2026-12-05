@@ -1,6 +1,6 @@
-import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicTone, type ScriptStyleKey } from '@docengine/core';
+import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicSource, type MusicTone, type ScriptStyleKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, lifecycleApi, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
 import {
@@ -9,17 +9,26 @@ import {
   CAST_STATUS_WORDS,
   EMPORIUM_CAUTION,
   EMPTY_UPLOAD,
+  MUSIC_SOURCE_WORDS,
+  OTHER_SOURCES,
+  OTHER_SOURCE_HINTS,
   RULE_AREAS,
   SOURCE_RULE_WORDS,
   TONES,
   audioType,
+  emporiumForFile,
+  emporiumForm,
+  emporiumOption,
+  emporiumRefusal,
   emporiumText,
   energyText,
+  megabytes,
   musicRuleText,
   pacingText,
   plainReason,
   trackLength,
   uploadMeta,
+  uploadSize,
   type UploadForm,
 } from '../animation-plan.ts';
 import { BrandSection } from '../components/brand.tsx';
@@ -36,8 +45,9 @@ import { formatDate } from '../format.ts';
  * A channel: its style guide (look, music tone profile, pacing, captions
  * and the rules its review notes became, each with where it came from), a
  * rule added by hand, the open review notes, the cast library, and the
- * music library — a track uploaded with its licence fields, or the
- * Emporium imported. /channels/:ref
+ * music library — a track uploaded with its licence fields (an Emporium
+ * track picked from its list fills them in), or the Emporium imported, and
+ * what to do when its site refuses the server's download. /channels/:ref
  */
 export function ChannelPage() {
   const { ref = '' } = useParams();
@@ -604,6 +614,13 @@ function CastGrid({ cast }: { cast: CastLibraryView }) {
 
 function MusicSection({ channelRef }: { channelRef: string }) {
   const tracks = useQuery({ queryKey: ['tracks', channelRef], queryFn: () => api.tracks(channelRef) });
+  const upload = useRef<HTMLDetailsElement>(null);
+  const uploadInstead = () => {
+    const d = upload.current;
+    if (!d) return;
+    d.open = true;
+    d.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   return (
     <Section title="Music library">
       <p className="text-xs text-stone-500">One library for every channel. Each channel only uses the tracks its tone profile allows, placed as a score and kept under the voice.</p>
@@ -617,8 +634,8 @@ function MusicSection({ channelRef }: { channelRef: string }) {
           ))}
         </ul>
       )}
-      <UploadTrack />
-      <Emporium />
+      <UploadTrack channelRef={channelRef} detailsRef={upload} />
+      <Emporium channelRef={channelRef} onUploadInstead={uploadInstead} />
     </Section>
   );
 }
@@ -653,29 +670,65 @@ function TrackItem({ track: t }: { track: MusicTrackView }) {
   );
 }
 
-function UploadTrack() {
+type UploadFrom = 'emporium' | 'other';
+
+/**
+ * Upload one track, from a phone as well as a desktop (SOUND-2): an Emporium track picked from its list (its title,
+ * artist, licence, credit line and tags filled in, so only the file is chosen), or other music with its licence fields.
+ */
+function UploadTrack({ channelRef, detailsRef }: { channelRef: string; detailsRef: RefObject<HTMLDetailsElement | null> }) {
+  const [from, setFrom] = useState<UploadFrom>('emporium');
+  const [pick, setPick] = useState('');
   const [form, setForm] = useState<UploadForm>(EMPTY_UPLOAD);
   const [file, setFile] = useState<File | null>(null);
+  const [sent, setSent] = useState<number | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
+  const list = useQuery({ queryKey: ['emporium-tracks', channelRef], queryFn: () => api.emporiumTracks(channelRef) });
+  const entries = list.data?.tracks ?? [];
+  const entry = entries.find((e) => e.key === pick) ?? null;
+  const albums = [...new Set(entries.map((e) => e.album))];
   const meta = uploadMeta(form);
   const type = file ? audioType(file) : null;
-  const problem = !file ? 'Choose the audio file.' : !type ? 'The file must be audio: WAV, MP3, FLAC or Ogg.' : meta.problem;
+  const size = file && list.data ? uploadSize(file.size, list.data.maxTrackBytes) : { problem: null, note: null };
+  const problem =
+    from === 'emporium' && !entry ? 'Pick the track from the Emporium’s list.' : !file ? 'Choose the audio file.' : !type ? 'The file must be audio: WAV or MP3 (FLAC and Ogg work too).' : (size.problem ?? meta.problem);
+  const choose = (key: string) => {
+    setPick(key);
+    const e = entries.find((x) => x.key === key);
+    setForm(e ? emporiumForm(e) : EMPTY_UPLOAD);
+  };
+  const switchTo = (f: UploadFrom) => {
+    setFrom(f);
+    setPick('');
+    setForm(EMPTY_UPLOAD);
+  };
+  const onFile = (f: File | null) => {
+    setFile(f);
+    setDone(null);
+    if (f && from === 'emporium' && !pick) {
+      const key = emporiumForFile(entries, f.name);
+      if (key) choose(key);
+    }
+  };
   const send = useMutation({
-    mutationFn: () => api.uploadTrack(file!, type!, meta.meta!),
+    mutationFn: () => api.uploadTrack(file!, type!, meta.meta!, setSent),
     onSuccess: (r) => {
       setDone(r.created ? `“${r.track.title}” is in the library.` : `“${r.track.title}” was already in the library.`);
       setForm(EMPTY_UPLOAD);
+      setPick('');
       setFile(null);
       if (fileInput.current) fileInput.current.value = '';
       void queryClient.invalidateQueries({ queryKey: ['tracks'] });
+      void queryClient.invalidateQueries({ queryKey: ['emporium-tracks'] });
     },
+    onSettled: () => setSent(null),
   });
   const set = <K extends keyof UploadForm>(k: K, v: UploadForm[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const toggle = (t: MusicTone) => set('tones', form.tones.includes(t) ? form.tones.filter((x) => x !== t) : [...form.tones, t]);
+  const link = 'text-sky-800 underline';
   return (
-    <details className="rounded-md border border-stone-200 p-3 text-sm" data-upload>
+    <details ref={detailsRef} className="scroll-mt-4 rounded-md border border-stone-200 p-3 text-sm" data-upload>
       <summary className={summary}>Upload a track</summary>
       <form
         className="mt-3 space-y-3"
@@ -686,63 +739,119 @@ function UploadTrack() {
         }}
       >
         <p className="text-xs text-stone-500">Only music you are licensed to use. Its licence and credit line are stored with it and shown wherever it is used.</p>
-        <label className="block">
-          <span className="block text-xs text-stone-500">Audio file (WAV, MP3, FLAC or Ogg)</span>
-          <input ref={fileInput} type="file" accept="audio/*,.wav,.mp3,.flac,.ogg" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="mt-1 block w-full min-w-0 text-sm" aria-label="Audio file" />
-        </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block min-w-0">
-            <span className="block text-xs text-stone-500">Title</span>
-            <input value={form.title} onChange={(e) => set('title', e.target.value)} className={input} aria-label="Title" />
-          </label>
-          <label className="block min-w-0">
-            <span className="block text-xs text-stone-500">Artist (optional)</span>
-            <input value={form.artist} onChange={(e) => set('artist', e.target.value)} className={input} aria-label="Artist" />
-          </label>
-        </div>
-        <label className="block">
-          <span className="block text-xs text-stone-500">Licence: under which terms it may be used</span>
-          <textarea value={form.licence} onChange={(e) => set('licence', e.target.value)} rows={2} className={input} aria-label="Licence" />
-        </label>
-        <label className="block">
-          <span className="block text-xs text-stone-500">Credit line for the video description (empty: none required)</span>
-          <textarea value={form.attribution} onChange={(e) => set('attribution', e.target.value)} rows={2} className={input} aria-label="Credit line" />
-        </label>
-        <label className="block">
-          <span className="block text-xs text-stone-500">Where it came from (a web address, optional)</span>
-          <input value={form.originUrl} onChange={(e) => set('originUrl', e.target.value)} className={input} aria-label="Source link" inputMode="url" />
-        </label>
         <fieldset>
-          <legend className="text-xs text-stone-500">Tones (how it sounds: a channel only uses the tones it allows)</legend>
-          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
-            {TONES.map((t) => (
-              <label key={t} className="inline-flex min-h-6 items-center gap-1.5 text-sm">
-                <input type="checkbox" checked={form.tones.includes(t)} onChange={() => toggle(t)} className="h-4 w-4" />
-                {t}
-              </label>
-            ))}
+          <legend className="text-xs text-stone-500">Where the track is from</legend>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+            <label className="inline-flex min-h-6 items-center gap-1.5 text-sm">
+              <input type="radio" name="upload-from" checked={from === 'emporium'} onChange={() => switchTo('emporium')} className="h-4 w-4" />
+              The Emporium
+            </label>
+            <label className="inline-flex min-h-6 items-center gap-1.5 text-sm">
+              <input type="radio" name="upload-from" checked={from === 'other'} onChange={() => switchTo('other')} className="h-4 w-4" />
+              Other music
+            </label>
           </div>
         </fieldset>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block min-w-0">
-            <span className="block text-xs text-stone-500">Energy</span>
-            <select value={form.energy} onChange={(e) => set('energy', Number(e.target.value))} className={input} aria-label="Energy">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <option key={n} value={n}>
-                  {n} {n === 1 ? '(still)' : n === 5 ? '(driving)' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block min-w-0">
-            <span className="block text-xs text-stone-500">Instruments (comma separated, optional)</span>
-            <input value={form.instrumentation} onChange={(e) => set('instrumentation', e.target.value)} className={input} aria-label="Instruments" />
-          </label>
-        </div>
+        {from === 'emporium' ? (
+          <>
+            <label className="block">
+              <span className="block text-xs text-stone-500">The Emporium track</span>
+              <select value={pick} onChange={(e) => choose(e.target.value)} className={input} aria-label="Emporium track" disabled={!entries.length} data-emporium-pick>
+                <option value="">{list.isPending ? 'Loading the list…' : 'Pick the track…'}</option>
+                {albums.map((a) => (
+                  <optgroup key={a} label={a}>
+                    {entries
+                      .filter((e) => e.album === a)
+                      .map((e) => (
+                        <option key={e.key} value={e.key}>
+                          {emporiumOption(e)}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            {list.isError && <p className="text-xs text-red-700">Could not load the Emporium’s list: {plainReason(list.error.message)}</p>}
+            {entry ? (
+              <div className="space-y-1 rounded-md bg-stone-50 p-2 text-xs break-words text-stone-700" data-emporium-picked>
+                <p>
+                  <span className="font-medium text-stone-900">{entry.fields.title}</span> — {entry.fields.artist}
+                </p>
+                <p>Credit: {entry.fields.attribution}</p>
+                <p>
+                  Tones: {entry.fields.tags.tones.join(', ')} · {energyText(entry.fields.tags.energy)} · {entry.listed}
+                </p>
+                {entry.eligible === false && <p className="text-amber-950">This channel’s tone profile does not allow it: it would be in the library, but never play here.</p>}
+                {entry.inLibrary && <p className="text-emerald-800">Already in the library: uploading it again adds nothing.</p>}
+                <p>
+                  Not on this device yet?{' '}
+                  <a href={entry.url} target="_blank" rel="noreferrer" className={link}>
+                    Download {entry.fileName}
+                  </a>{' '}
+                  ({megabytes(entry.estimatedBytes)}) in your browser, then choose the file below.
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-stone-500">
+                Download the track in your own browser from{' '}
+                <a href={list.data?.page ?? 'https://pmmusic.pro/downloads/'} target="_blank" rel="noreferrer" className={link}>
+                  the Emporium’s downloads page
+                </a>
+                , pick it here and choose the file: its title, licence, credit line and tags are filled in. Choosing the file first works too, while it keeps the name the site gave it.
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            <label className="block">
+              <span className="block text-xs text-stone-500">Source</span>
+              <select value={form.source} onChange={(e) => set('source', e.target.value as MusicSource)} className={input} aria-label="Source">
+                {OTHER_SOURCES.map((x) => (
+                  <option key={x} value={x}>
+                    {MUSIC_SOURCE_WORDS[x]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs text-stone-500">{OTHER_SOURCE_HINTS[form.source as (typeof OTHER_SOURCES)[number]]}</p>
+          </>
+        )}
+        <label className="block">
+          <span className="block text-xs text-stone-500">Audio file (WAV or MP3)</span>
+          <input ref={fileInput} type="file" accept="audio/*,.wav,.mp3,.flac,.ogg" onChange={(e) => onFile(e.target.files?.[0] ?? null)} className="mt-1 block w-full min-w-0 text-sm" aria-label="Audio file" />
+        </label>
+        {file && (
+          <p className="text-xs break-words text-stone-600" data-upload-file>
+            {file.name} · {megabytes(file.size)}
+          </p>
+        )}
+        {size.note && (
+          <p className="text-xs text-amber-950" data-upload-size>
+            {size.note}
+          </p>
+        )}
+        {from === 'other' ? (
+          <TrackFields form={form} set={set} />
+        ) : (
+          entry && (
+            <details className="text-xs">
+              <summary className={summary}>Check or change the details</summary>
+              <div className="mt-2">
+                <TrackFields form={form} set={set} />
+              </div>
+            </details>
+          )
+        )}
         {problem && <p className="text-xs text-stone-600">{problem}</p>}
         <button type="submit" className={primary} disabled={!!problem || send.isPending}>
-          {send.isPending ? 'Uploading…' : 'Upload the track'}
+          {send.isPending ? (sent !== null && sent < 1 ? `Uploading… ${Math.round(sent * 100)}%` : 'Uploading…') : 'Upload the track'}
         </button>
+        {send.isPending && sent !== null && (
+          <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(sent * 100)} aria-label="Upload">
+            <div className="h-full bg-sky-600 transition-all" style={{ width: `${sent * 100}%` }} />
+          </div>
+        )}
+        {send.isPending && sent !== null && sent >= 1 && <p className="text-xs text-stone-600">Sent: the server is measuring it…</p>}
         {send.error && <p className="text-xs break-words text-red-700">{plainReason(send.error.message)}</p>}
         {done && (
           <p className="text-xs text-emerald-800" role="status">
@@ -754,10 +863,69 @@ function UploadTrack() {
   );
 }
 
-function Emporium() {
+/** A track's licence fields and tags (filled in from the Emporium, or by hand for other music). */
+function TrackFields({ form, set }: { form: UploadForm; set: <K extends keyof UploadForm>(k: K, v: UploadForm[K]) => void }) {
+  const toggle = (t: MusicTone) => set('tones', form.tones.includes(t) ? form.tones.filter((x) => x !== t) : [...form.tones, t]);
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block min-w-0">
+          <span className="block text-xs text-stone-500">Title</span>
+          <input value={form.title} onChange={(e) => set('title', e.target.value)} className={input} aria-label="Title" />
+        </label>
+        <label className="block min-w-0">
+          <span className="block text-xs text-stone-500">Artist (optional)</span>
+          <input value={form.artist} onChange={(e) => set('artist', e.target.value)} className={input} aria-label="Artist" />
+        </label>
+      </div>
+      <label className="block">
+        <span className="block text-xs text-stone-500">Licence: under which terms it may be used</span>
+        <textarea value={form.licence} onChange={(e) => set('licence', e.target.value)} rows={2} className={input} aria-label="Licence" />
+      </label>
+      <label className="block">
+        <span className="block text-xs text-stone-500">Credit line for the video description (empty: none required)</span>
+        <textarea value={form.attribution} onChange={(e) => set('attribution', e.target.value)} rows={2} className={input} aria-label="Credit line" />
+      </label>
+      <label className="block">
+        <span className="block text-xs text-stone-500">Where it came from (a web address, optional)</span>
+        <input value={form.originUrl} onChange={(e) => set('originUrl', e.target.value)} className={input} aria-label="Source link" inputMode="url" />
+      </label>
+      <fieldset>
+        <legend className="text-xs text-stone-500">Tones (how it sounds: a channel only uses the tones it allows)</legend>
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+          {TONES.map((t) => (
+            <label key={t} className="inline-flex min-h-6 items-center gap-1.5 text-sm">
+              <input type="checkbox" checked={form.tones.includes(t)} onChange={() => toggle(t)} className="h-4 w-4" />
+              {t}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block min-w-0">
+          <span className="block text-xs text-stone-500">Energy</span>
+          <select value={form.energy} onChange={(e) => set('energy', Number(e.target.value))} className={input} aria-label="Energy">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <option key={n} value={n}>
+                {n} {n === 1 ? '(still)' : n === 5 ? '(driving)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block min-w-0">
+          <span className="block text-xs text-stone-500">Instruments (comma separated, optional)</span>
+          <input value={form.instrumentation} onChange={(e) => set('instrumentation', e.target.value)} className={input} aria-label="Instruments" />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function Emporium({ channelRef, onUploadInstead }: { channelRef: string; onUploadInstead: () => void }) {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const queryClient = useQueryClient();
   const progress = useQuery({ queryKey: ['emporium'], queryFn: api.emporium, refetchInterval: (q) => (q.state.data?.running ? 1_000 : false) });
+  const list = useQuery({ queryKey: ['emporium-tracks', channelRef], queryFn: () => api.emporiumTracks(channelRef) });
   const [read, setRead] = useState(false);
   const start = useMutation({
     mutationFn: api.importEmporium,
@@ -771,11 +939,16 @@ function Emporium() {
   const wasRunning = useRef(false);
   const runningNow = !!p?.running;
   useEffect(() => {
-    if (wasRunning.current && !runningNow) void queryClient.invalidateQueries({ queryKey: ['tracks'] });
+    if (wasRunning.current && !runningNow) {
+      void queryClient.invalidateQueries({ queryKey: ['tracks'] });
+      void queryClient.invalidateQueries({ queryKey: ['emporium-tracks'] });
+    }
     wasRunning.current = runningNow;
   }, [runningNow, queryClient]);
   const mockStorage = health.data?.storage === 'mock';
   const words = p ? emporiumText(p) : null;
+  const refusal = p && !p.running ? emporiumRefusal(p) : null;
+  const page = list.data?.page ?? 'https://pmmusic.pro/downloads/';
   return (
     <div className="space-y-2 rounded-md border border-stone-200 p-3 text-sm" data-emporium>
       <h3 className="text-sm font-medium text-stone-800">Import Lud and Schlatt’s Musical Emporium</h3>
@@ -806,6 +979,19 @@ function Emporium() {
         <p className="text-xs text-stone-700" role="status" data-emporium-progress>
           {words}
         </p>
+      )}
+      {refusal && (
+        <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-950" data-emporium-refused>
+          <p>{refusal}</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className={secondary} onClick={onUploadInstead}>
+              Upload a track
+            </button>
+            <a href={page} target="_blank" rel="noreferrer" className="text-sky-800 underline">
+              The Emporium’s downloads page
+            </a>
+          </div>
+        </div>
       )}
       {p && p.failed.length > 0 && (
         <details className="text-xs">

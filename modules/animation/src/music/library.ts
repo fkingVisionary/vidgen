@@ -36,8 +36,28 @@ export class TrackImportError extends Error {
   }
 }
 
+/**
+ * The answers that mean the site would not hand the file to the server (a bot check, a login, a rate limit, a legal
+ * block), not that the link is broken: a person's browser usually still gets it, so the way round is a download in the
+ * browser and an upload (SOUND-2).
+ */
+export const REFUSED_STATUSES: readonly number[] = [401, 403, 429, 451];
+
+/** The site refused the server's download (one of REFUSED_STATUSES). */
+export class DownloadRefusedError extends TrackImportError {
+  readonly refused = true;
+  constructor(
+    readonly status: number,
+    readonly url: string,
+  ) {
+    super(`The site refused the server's download (HTTP ${status}) of ${url}`);
+    this.name = 'DownloadRefusedError';
+  }
+}
+
 async function download(url: string, f: typeof fetch): Promise<Uint8Array> {
   const res = await f(url, { redirect: 'follow' });
+  if (REFUSED_STATUSES.includes(res.status)) throw new DownloadRefusedError(res.status, url);
   if (!res.ok) throw new TrackImportError(`Download failed: HTTP ${res.status} for ${url}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes.byteLength > MAX_TRACK_BYTES) throw new TrackImportError(`The file is larger than ${MAX_TRACK_BYTES} bytes`);
