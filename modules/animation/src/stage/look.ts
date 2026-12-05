@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, RenderStageParams, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
-import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { shotLight } from './rules.ts';
 import { needOfPath, type ShotInput } from './types.ts';
 
@@ -182,6 +182,9 @@ export const CAST_DEFECTS_RULE =
 export const NARRATOR_LOOK_LINE =
   "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.";
 
+/** And of a narrator drawn larger and past the frame's edges (the profile's narrator.bleed, SW-031). */
+export const NARRATOR_LOOK_BLEED = "He is drawn larger and cut off by the frame's bottom and left edges on purpose, leaning in from the corner: never a cropping fault.";
+
 /**
  * The look judge's system prompt: the channel's look and visual policy (the
  * guide version's profile) are what the frames are judged against, so a
@@ -195,7 +198,11 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   const flat = flatLook(v);
   const style = `the anchor's drawing style; ${v.periodCostume ? 'costumes and period detail' : 'costumes and detail of the time and place'}; ${flat ? 'no photoreal or painted look' : `no photoreal look (${lookWords(v)} and bold outlines are this channel's look, never a fault)`}; no bare blobs.`;
   const cartoon = flat ? 'CARTOON' : 'ILLUSTRATED SCENE';
-  const translates = guideInEveryScene(v)
+  // The channel's staging rules (SW-031): an empty scene and floating words are defects (none: the rubric as it was).
+  const staging = stagingRules(guide.profile);
+  const translates = staging?.people && !guideInEveryScene(v)
+    ? `an "empty" or "no people" shot told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, a clerk at a ledger for a record), a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} for a real person who cannot be shown, to film a page, hands or a texture, or to show a sourced painting.`
+    : guideInEveryScene(v)
     ? 'the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.'
     : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, ${cartoonWithoutGuide(v) ? 'one object shown large on a sunburst insert card with its name instead of a close-up (the card is this channel\'s device: never a missing set, and its object is not floating), ' : ''}a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
   const sets = flat
@@ -208,10 +215,12 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // ("remove the small 'Illustration' watermark") and a time of day the judge was never told about.
   const ownDevices = cutOutExamples(v)
     ? ''
-    : `${guide.pacing.onScreenText === 'words' ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
+    : `${guide.pacing.onScreenText === 'words' || staging ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
   // The channel's narrator on screen (its profile's visual.narrator): intended, and a scene he is in the way of is one code
   // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
-  const narrator = guide.profile.visual.narrator ? `- ${NARRATOR_LOOK_LINE}\n` : '';
+  const narrator = guide.profile.visual.narrator ? `- ${NARRATOR_LOOK_LINE}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';
+  const defects = staging ? stagingDefects(staging) : '';
+  const mode = onScreenTextOf(guide);
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 ${anchored ? 'The STYLE ANCHOR image is the approved look: characters and sets must match it.' : 'No style anchor is set: judge against the look in words.'}
@@ -220,12 +229,27 @@ ${rules || '- (none)'}
 
 Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be fixed), from its two frames:
 - styleMatch: ${style}
-- legibility: you can tell what is going on at a glance; figures read clearly against the set (not dark on dark); text pops are readable.
+- legibility: you can tell what is going on at a glance; figures read clearly against the set (not dark on dark); ${staging && !staging.pops ? 'no words float on the picture.' : 'text pops are readable.'}
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
 - onBrief: the scene tells the narration's moment as ${flat ? 'a' : 'an'} ${cartoon}. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the ${flat ? 'cartoon' : 'stage'} TRANSLATES it, and that is correct, never a fault: ${translates}
 - physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (${cutOutExamples(v) ? 'a pipe, paper, chalk or jug' : 'a cup, paper, tool or lamp'} hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
-${ownDevices}${narrator}${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${guide.pacing.onScreenText === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}${sets}
+${ownDevices}${narrator}${defects}${mode === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${mode === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}${sets}
 issues: short concrete fixes a choreographer can act on in a ${flat ? 'cartoon' : 'staged scene'} (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ${examples}.`;
+}
+
+/**
+ * The defects a channel's staging rules add to the rubric (SW-031; the owner: "mostly empty images without characters
+ * or anything going on and also the floating words"): each line written only where the channel has the rule.
+ */
+export function stagingDefects(s: StagingRules): string {
+  return [
+    s.people
+      ? "- AN EMPTY SCENE, WITH NOBODY DOING ANYTHING, is a defect on this channel: every story scene shows at least one person of the story acting on the narration (the narrator in his corner does not count). A frame with nobody in it, or only a set and an object, is 3 at most on onBrief and composition; write the issue starting with 'EMPTY:' and say who should be there doing what.\n"
+      : '',
+    !s.pops
+      ? "- FLOATING WORDS are a defect on this channel: a word, a date, a \"?\" or a \"!\" floating on the picture or written in a bubble (the captions at the bottom and the small corner label aside) is 4 at most on legibility and onBrief; write the issue starting with 'WORDS:' to take them out and show it with what the people do.\n"
+      : '',
+  ].join('');
 }
 
 /** A scene's cast as its line says it (nothing when not said). */

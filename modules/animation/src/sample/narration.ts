@@ -24,6 +24,7 @@ import {
 } from '@docengine/voice';
 import { z } from 'zod';
 import type { FixtureLine } from '../bench/fixtures.ts';
+import type { NarrationCharacters } from '../stage/narrator.ts';
 
 /**
  * A sample's narration: the fixture's lines narrated with the channel's
@@ -72,6 +73,33 @@ export interface SampleNarration {
   voice: string;
   /** Found stored by an earlier attempt of the same sample (nothing paid again). */
   reused: boolean;
+  /** The takes' characters on the narration's clock, as the voice timed them (narrationCharacters); null where they cannot be placed. */
+  timedCharacters: NarrationCharacters | null;
+}
+
+/**
+ * The takes' character timings on the narration's clock (SW-031: the lively narrator's mouth closes on their
+ * bilabials): each take's characters moved as its words were by the assembly (the offset that puts the take's first
+ * word where the narration hears it). Null when a take has no characters, or its words are not the narration's next
+ * words at one offset (words only, then).
+ */
+export function narrationCharacters(alignments: readonly (NarrationAlignment | null)[], lines: readonly SampleLine[]): NarrationCharacters | null {
+  const heard = lines.flatMap((l) => l.words);
+  const out = { chars: [] as string[], startMs: [] as number[], endMs: [] as number[] };
+  let at = 0;
+  for (const a of alignments) {
+    const c = a?.characters;
+    if (!a || !c || !a.words.length || at + a.words.length > heard.length) return null;
+    const offset = heard[at]!.startMs - a.words[0]!.startMs;
+    if (!a.words.every((w, k) => Math.abs(heard[at + k]!.startMs - (w.startMs + offset)) < 1)) return null;
+    at += a.words.length;
+    c.chars.forEach((ch, k) => {
+      out.chars.push(ch);
+      out.startMs.push(c.startMs[k]! + offset);
+      out.endMs.push(c.endMs[k]! + offset);
+    });
+  }
+  return at === heard.length ? out : null;
 }
 
 /** The sample's narration file as the job stores it (its metadata). */
@@ -196,7 +224,15 @@ export async function narrateSample(ctx: StageContext, a: { sampleId: string; li
   const { voice, storage } = ctx.providers;
   for (const row of await storedOf(ctx, a.sampleId, 'narration')) {
     const meta = NarrationMeta.safeParse(row.metadata);
-    if (meta.success) return { assetId: row.id, storageKey: row.storageKey, mimeType: row.mimeType, mock: row.isMock, durationMs: row.durationMs ?? 0, lines: meta.data.lines, characters: meta.data.characters, takes: meta.data.takes, voice: meta.data.voice, reused: true };
+    if (!meta.success) continue;
+    // Its takes' characters, from the takes kept with it (the newest of each chunk).
+    const takes = new Map<number, NarrationAlignment>();
+    for (const t of await storedOf(ctx, a.sampleId, 'take')) {
+      const m = TakeMeta.safeParse(t.metadata);
+      if (m.success && !takes.has(m.data.chunk)) takes.set(m.data.chunk, m.data.alignment as NarrationAlignment);
+    }
+    const alignments = Array.from({ length: meta.data.takes }, (_, i) => takes.get(i) ?? null);
+    return { assetId: row.id, storageKey: row.storageKey, mimeType: row.mimeType, mock: row.isMock, durationMs: row.durationMs ?? 0, lines: meta.data.lines, characters: meta.data.characters, takes: meta.data.takes, voice: meta.data.voice, reused: true, timedCharacters: narrationCharacters(alignments, meta.data.lines) };
   }
   if (!voice.info.mock && storage.info.mock) {
     throw new NonRetryableError('Real narration needs durable storage: the configured storage is in memory (STORAGE_PROVIDER=mock) and would lose paid audio on restart');
@@ -295,5 +331,5 @@ export async function narrateSample(ctx: StageContext, a: { sampleId: string; li
   await ctx.db.mediaAsset.create({
     data: { id: assetId, projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, kind: 'NARRATION_AUDIO', storageKey: key, mimeType: joined.mimeType, sizeBytes: BigInt(joined.audio.byteLength), durationMs: joined.durationMs, checksumSha256: createHash('sha256').update(joined.audio).digest('hex'), provider: voice.info.name, isMock: voice.info.mock, metadata: json(meta) },
   });
-  return { assetId, storageKey: key, mimeType: joined.mimeType, mock: voice.info.mock, durationMs: joined.durationMs, lines, characters, takes: takes.length, voice: a.voice.label, reused: false };
+  return { assetId, storageKey: key, mimeType: joined.mimeType, mock: voice.info.mock, durationMs: joined.durationMs, lines, characters, takes: takes.length, voice: a.voice.label, reused: false, timedCharacters: narrationCharacters(made.map((m) => m.alignment), lines) };
 }

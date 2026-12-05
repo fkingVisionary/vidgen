@@ -29,4 +29,21 @@ describe('the caption inset', () => {
     expect(captionInset({ height: 0.3 }, 1920, 1080)).toBeLessThan(inset);
     expect(captionInset({ height: 0.42 }, 1280, 720)).toBeCloseTo(inset, 12);
   });
+
+  it("follows his larger corner when he is bigger and a bit off the screen (SW-031): the captions narrow and never meet him", () => {
+    const framed = { height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
+    const inset = captionInset(framed, 1920, 1080);
+    const corner = narratorZone(framed).reserved;
+    expect(inset).toBe(corner.x1);
+    expect(inset).toBeCloseTo(0.242, 3);
+    // The subtitle box (centred, at most 1 − 2 × inset of the width) starts right of his corner: 0.52 of the width, from 0.65.
+    const box = Math.min(0.8, 1 - 2 * inset);
+    expect(box).toBeCloseTo(0.516, 3);
+    expect((1 - box) / 2).toBeGreaterThanOrEqual(corner.x1 - 1e-12);
+    // The bold and shorts lines too: both sides inset by his corner.
+    expect(Math.max(0.04, inset)).toBe(corner.x1);
+    expect(Math.max(0.05, inset)).toBe(corner.x1);
+    // Without the scale and the bleed the inset is the one it always was.
+    expect(captionInset({ height: 0.42, scale: undefined, bleed: undefined }, 1920, 1080)).toBe(captionInset({ height: 0.42 }, 1920, 1080));
+  });
 });

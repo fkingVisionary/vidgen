@@ -67,6 +67,8 @@ export const Episode: FC<RenderSpec> = (spec) => {
   useStyleFonts(spec.style);
   const timings = useMemo(() => sceneTimings(spec), [spec]);
   const theme = useMemo(() => makeTheme(spec.style, spec.width, spec.height), [spec.style, spec.width, spec.height]);
+  // Where the scenes cut: a caption cue never runs across one.
+  const cuts = useMemo(() => spec.scenes.slice(1).map((s) => s.startMs), [spec.scenes]);
   return (
     <ThemeProvider value={theme}>
       <AbsoluteFill style={{ background: spec.style.palette.background, overflow: 'hidden' }}>
@@ -84,7 +86,7 @@ export const Episode: FC<RenderSpec> = (spec) => {
         })}
         <Grade />
         <NarratorOverlay narrator={spec.narrator} />
-        {spec.captions && <CaptionLayer captions={spec.captions} narrator={spec.narrator} />}
+        {spec.captions && <CaptionLayer captions={spec.captions} narrator={spec.narrator} cuts={cuts} />}
         <Grain />
         <Boundary spec={spec} />
       </AbsoluteFill>

@@ -23,7 +23,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
-import { LOOK_PROMPT_VERSION, NARRATOR_LOOK_LINE, lookSystemPrompt } from './look.ts';
+import { LOOK_PROMPT_VERSION, NARRATOR_LOOK_BLEED, NARRATOR_LOOK_LINE, lookSystemPrompt } from './look.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographySystemPrompt } from './prompts.ts';
 import { derivedCastPlan } from './direction.ts';
 import { spritesOf } from './motion.ts';
@@ -362,6 +362,17 @@ describe('the corner cleared with a zooming camera', () => {
     expect(Math.max(...xs) + halfWidth({ height: 0.65 })).toBeLessThanOrEqual(1);
   });
 
+  it("four actors at the tallest still fit right of Say What?'s larger corner (SW-031: bigger and a bit off the screen)", () => {
+    const big = narratorZone({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } }).reserved;
+    const p = scene({ actors: [0.08, 0.14, 0.2, 0.26].map((x, i) => actor(`a${i}`, x, 0.65)) });
+    const c = clearNarratorZone(p, 5000, big, { fps: FPS });
+    expect(c.cleared).toBe(true);
+    const xs = c.params.actors.map((a) => a.x);
+    expect(Math.min(...xs)).toBeGreaterThanOrEqual(big.x1 + halfWidth({ height: 0.65 }) - 1e-9);
+    expect(Math.max(...xs) + halfWidth({ height: 0.65 })).toBeLessThanOrEqual(1);
+    expect(cornerFrames(c.params, 5000, big, FPS, 'clear')).toEqual([]);
+  });
+
   it('a cast too wide to stand right of the corner is not cleared: he steps aside for the scene', () => {
     const p = scene({ actors: [0.1, 0.3, 0.5, 0.7].map((x, i) => actor(`a${i}`, x, 0.65)) });
     const c = clearNarratorZone(p, 5000, corner, { fps: FPS, aspect: () => 1.6 });
@@ -486,6 +497,29 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
       expect(cornerFrames(RenderStageParams.parse(s.params), s.endMs - s.startMs, corner, FPS, 'clear'), s.id).toEqual([]);
     }
   });
+
+  it("bigger and a bit off the screen (Say What?'s v6 narrator, SW-031): the spec carries his scale and bleed, and the story keeps clear of his larger corner", () => {
+    const own = sayWhat.profile.visual.narrator!;
+    expect(own).toMatchObject({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } });
+    const big = narratorZone(own, 1280 / 720).reserved;
+    expect(big.x1).toBeGreaterThan(corner.x1);
+    expect(big.y0).toBeLessThan(corner.y0);
+    expect(clearOfCornerX(own)).toBe(0.33);
+    const built = buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold, motion: 'cartoon', narrator: { ...own, aspect: 1280 / 720 } });
+    const n = narrate({ final: built.final, stills: built.stills, reports: built.reports, corners: built.corners!, assemble, shots: f.shots, narrator: own, files: presenterMascotFilesIn('mascot'), envelope: null, maxHold, motion: 'cartoon' });
+    const spec = RenderSpec.parse(JSON.parse(JSON.stringify(n.assembled.spec)));
+    expect(spec.narrator).toMatchObject({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } });
+    expect(n.report.overlaps).toBe(0);
+    let on = 0;
+    for (const [i, s] of spec.scenes.entries()) {
+      if (s.template !== 'stage' || n.plan.states[i] !== null) continue;
+      on++;
+      expect(cornerFrames(RenderStageParams.parse(s.params), s.endMs - s.startMs, big, FPS, 'clear'), s.id).toEqual([]);
+    }
+    expect(on).toBeGreaterThan(0);
+    // Without the scale and the bleed the spec's narrator has neither, and its corner is the one he always had.
+    expect(narrate({ final: build().final, stills: build().stills, reports: build().reports, corners: build().corners!, assemble, shots: f.shots, narrator: NARRATOR, files: presenterMascotFilesIn('mascot'), envelope: null, maxHold, motion: 'cartoon' }).assembled.spec.narrator).not.toHaveProperty('scale');
+  });
 });
 
 describe("the prompts' narrator sentences (only where the profile has a narrator)", () => {
@@ -516,5 +550,16 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
     const plain = choreographySystemPrompt(sayWhat);
     expect(plain).toContain('never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.');
     expect(plain).not.toContain('x 0.27');
+  });
+
+  it("Say What?'s v6 narrator, bigger and past the frame's edges (SW-031): the choreographer keeps x 0.33 clear, the look judge is told the crop is intended", () => {
+    const framed = { ...sayWhat, profile: { ...sayWhat.profile, visual: { ...sayWhat.profile.visual, narrator: canonical.profile.visual.narrator! } } };
+    expect(framed.profile.visual.narrator.bleed).toBeDefined();
+    expect(choreographySystemPrompt(framed)).toContain('people, props and text stand right of x 0.33 (code moves them if not).');
+    const look = lookSystemPrompt(framed, true);
+    expect(look).toContain(`- ${NARRATOR_LOOK_LINE} ${NARRATOR_LOOK_BLEED}\n`);
+    expect(NARRATOR_LOOK_BLEED).toBe("He is drawn larger and cut off by the frame's bottom and left edges on purpose, leaning in from the corner: never a cropping fault.");
+    // Without a bleed the line is the one it was.
+    expect(lookSystemPrompt(narrated, true)).not.toContain(NARRATOR_LOOK_BLEED);
   });
 });

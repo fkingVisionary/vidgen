@@ -7,7 +7,9 @@ import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
+import type { NarrationCharacters } from './narrator.ts';
 import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
+import { sameWord, writtenOf } from './written.ts';
 
 /**
  * What a render of one storyboard version is planned from, read from the
@@ -32,6 +34,11 @@ export interface RenderInputs {
   /** The delivery emotion of each spine block of the narration, in order (the narrator's rest face: a somber story's is not a grin). */
   emotions: DeliveryEmotion[];
   notes: string[];
+  /**
+   * The narration's characters on its clock, where its voice timed them (a sample's takes): the lively narrator's
+   * mouth closes on their bilabials (SW-031). Absent: words only (a storyboard's render reads its spine's words).
+   */
+  characters?: NarrationCharacters | null;
 }
 
 /**
@@ -88,7 +95,17 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
   } catch (err) {
     throw err instanceof InputError ? new ConflictError(`Storyboard v${storyboard.row.version} cannot be rendered: ${err.message}`) : err;
   }
-  const words: StageWord[] = facts.spine.words.map((w) => ({ id: `w${w.index}`, text: w.text, startMs: w.startMs, endMs: w.endMs }));
+  // The captions show each word as the script writes it, with its punctuation (SW-031); everything else reads the bare word.
+  const written = new Map<number, string>();
+  for (const b of facts.spine.blocks) {
+    const own = facts.spine.words.filter((w) => w.blockKey === b.key);
+    writtenOf(b.block.text, own).forEach((t, i) => {
+      const w = own[i]!;
+      const x = sameWord(w.text, t);
+      if (x && x !== w.text) written.set(w.index, x);
+    });
+  }
+  const words: StageWord[] = facts.spine.words.map((w) => ({ id: `w${w.index}`, text: w.text, startMs: w.startMs, endMs: w.endMs, ...(written.has(w.index) ? { written: written.get(w.index)! } : {}) }));
   const blocks = facts.spine.blocks.map((b) => ({ startMs: b.startMs, endMs: b.endMs, emotion: b.block.delivery.emotion }));
   const beats = new Map(storyboard.planned.beats.map((b) => [b.key, b]));
   const rows = new Map(storyboard.row.shots.map((s) => [s.shotKey, s]));

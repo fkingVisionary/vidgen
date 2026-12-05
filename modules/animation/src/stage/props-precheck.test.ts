@@ -1,7 +1,8 @@
 import { sayWhatGuide } from '@docengine/channel';
 import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_FIXTURE, type BenchFixture } from '../bench/fixtures.ts';
+import { beforeTheScenes } from '../../../../test/fixtures/say-what-profile.ts';
+import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_FIRST_SAMPLE_FIXTURE, SAY_WHAT_FIXTURE, type BenchFixture } from '../bench/fixtures.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
 import { derivedCastPlan } from './direction.ts';
@@ -18,16 +19,20 @@ import type { CastIndex } from './types.ts';
  * a fixed 0.32 of the frame (whatever size the art director gave it) to
  * y 0.62, and the bench rendered that without settling it. These tests hold
  * the planner's fix (the object lands on a surface at its planned size, or is
- * an insert card) and the precheck that catches the old staging.
+ * an insert card) and the precheck that catches the old staging. The lone clog
+ * is the first sample's (SAY_WHAT_FIRST_SAMPLE_FIXTURE) on the guides before
+ * Say What?'s scenes (SW-031), which pinned projects keep: the channel's own
+ * fixture now tells the legend with people.
  */
 
 const empty: CastIndex = { characters: [], props: [], sets: [] };
 const stage = (params: unknown) => RenderStageParams.parse(params);
 const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+const before = beforeTheScenes(sayWhat);
 const history = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
-const f = SAY_WHAT_FIXTURE;
+const f = SAY_WHAT_FIRST_SAMPLE_FIXTURE;
 const plan = derivedCastPlan({ shots: f.shots, subjects: f.subjects, cast: empty, period: f.period, visual: visualPolicy(sayWhat.profile) });
-const ctx = { shots: f.shots, subjects: f.subjects, words: f.words, guide: sayWhat, cast: empty, plan };
+const ctx = { shots: f.shots, subjects: f.subjects, words: f.words, guide: before, cast: empty, plan };
 const STREET = 'cast/sets/set-a-narrow-street-between-half-timbered-houses.png';
 const CLOG = 'cast/props/lost-wooden-clog.png';
 const street: SetSurfaces = { floorY: 0.9, surfaces: [] };
@@ -145,13 +150,19 @@ describe('the shared build runs the precheck on every scene (a render and the lo
   }
 
   it('regression lock: on both fixtures, directed or not, nothing is caught and no built scene has a prop in mid-air or too large', () => {
-    const runs = [built(SAY_WHAT_FIXTURE, sayWhat, true, MAX_PROP_HEIGHT), built(SAY_WHAT_FIXTURE, sayWhat, false, MAX_PROP_HEIGHT), built(HISTORY_ECONOMICS_FIXTURE, history, false)];
+    const runs = [
+      built(SAY_WHAT_FIXTURE, sayWhat, true, MAX_PROP_HEIGHT),
+      built(SAY_WHAT_FIXTURE, sayWhat, false, MAX_PROP_HEIGHT),
+      built(HISTORY_ECONOMICS_FIXTURE, history, false),
+      built(f, before, true, MAX_PROP_HEIGHT),
+      built(f, before, false, MAX_PROP_HEIGHT),
+    ];
     for (const [i, run] of runs.entries()) {
       expect(run.caught, String(i)).toEqual([]);
-      for (const s of run.final) if (s.template === 'stage') expect(propIssues(stage(s.params), null, i < 2 ? MAX_PROP_HEIGHT : undefined), `${i} ${s.id}`).toEqual([]);
+      for (const s of run.final) if (s.template === 'stage') expect(propIssues(stage(s.params), null, i !== 2 ? MAX_PROP_HEIGHT : undefined), `${i} ${s.id}`).toEqual([]);
     }
-    // The undirected Say What? run is the failed run's planning: its clog now rests on the floor at its planned size.
-    const clog = stage(runs[1]!.final[1]!.params);
+    // The undirected first-sample run is the failed run's planning: its clog now rests on the floor at its planned size.
+    const clog = stage(runs[4]!.final[1]!.params);
     expect(clog.set.background).toBe(STREET);
     expect(clog.props).toHaveLength(1);
     const height = plannedPropHeight('lost-wooden-clog', plan);

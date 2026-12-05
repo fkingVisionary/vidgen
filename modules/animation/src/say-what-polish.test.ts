@@ -1,6 +1,7 @@
 import { sayWhatGuide } from '@docengine/channel';
 import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, type ShotSpec } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { beforeTheScenes } from '../../../test/fixtures/say-what-profile.ts';
 import { SAY_WHAT_BENCH_DIRECTION, SAY_WHAT_FIXTURE } from './bench/fixtures.ts';
 import { tintOf } from './cast/prompts.ts';
 import { buildScenes } from './stage/build.ts';
@@ -23,9 +24,14 @@ import { visualPolicy } from './visual-policy.ts';
  * is drawn as a tag that reads on a phone); figures cut off (the camera holds
  * heads, feet, pops and bubbles). History & Economics gets none of it: its
  * tint, its label and its judge are what its golden files hold.
+ *
+ * Since its scenes (SW-031, guide v6) no words float on the picture: a thought
+ * bubble may hold a drawn thing, never words. The bubble with words is the
+ * guides before it (`before`, which pinned projects keep).
  */
 
 const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+const before = beforeTheScenes(sayWhat);
 const history = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
 const f = SAY_WHAT_FIXTURE;
 const empty: CastIndex = { characters: [], props: [], sets: [] };
@@ -98,17 +104,18 @@ describe('a thought bubble needs a thinker', () => {
   const bubble = { id: 's1', kind: 'bubble' as const, x: 0.66, y: 0.3, w: 0.2, h: 0.24, fill: '#ffffff', atMs: 1000, rotationKeys: [], zIndex: 5 };
 
   it('in a scene with nobody it is not drawn, and what it held stays (the live run hung one in the empty chapel)', () => {
-    // The live run's direction: a "?" in a thought bubble over the shoes, nobody in the chapel.
+    // The live run's direction: a "?" in a thought bubble, nobody in the chapel (the guides before its scenes).
     const direction: ChoreographyOutput = {
       ...SAY_WHAT_BENCH_DIRECTION,
-      scenes: SAY_WHAT_BENCH_DIRECTION.scenes.map((s) => (s.shotKey === 'SH003' ? { ...s, shapes: [{ id: 'think', kind: 'bubble' as const, x: 0.66, y: 0.3, w: 0.2, h: 0.24, fill: '#ffffff', at: 'w24', until: null }] } : s)),
+      scenes: SAY_WHAT_BENCH_DIRECTION.scenes.map((s) =>
+        s.shotKey === 'SH003' ? { ...s, actors: [], pops: [{ at: 'w24', until: null, text: '?', x: 0.66, y: 0.3, size: 150, colour: null, rotation: 0 }], shapes: [{ id: 'think', kind: 'bubble' as const, x: 0.66, y: 0.3, w: 0.2, h: 0.24, fill: '#ffffff', at: 'w24', until: null }] } : s,
+      ),
     };
-    const chapel = planScenes(ctx, [direction]).scenes.find((s) => s.id === 'SH003')!;
+    const chapel = planScenes({ ...ctx, guide: before }, [direction]).scenes.find((s) => s.id === 'SH003')!;
     expect(chapel.source).toBe('choreography');
     const p = stage(chapel.params);
     expect(p.shapes).toEqual([]);
     expect(p.pops.map((x) => x.text)).toEqual(['?']);
-    expect(p.props).toHaveLength(1);
     expect(chapel.notes).toContain('shape "s1" dropped: a thought bubble with nobody on stage to think it (what it held stays)');
   });
 
@@ -123,8 +130,26 @@ describe('a thought bubble needs a thinker', () => {
     expect(thoughtBubbles([plank], [], notes)).toEqual([plank]);
   });
 
-  it("the fixture's one bubble is the physician's thought: it holds his diagnosis and trails to his head, whole in every camera key", () => {
-    const study = stage(scene('SH004').params);
+  // The physician's diagnosis as his thought, in a bubble with words: the guides before its scenes.
+  const thinking: ChoreographyOutput = {
+    ...SAY_WHAT_BENCH_DIRECTION,
+    scenes: SAY_WHAT_BENCH_DIRECTION.scenes.map((s) =>
+      s.shotKey === 'SH004'
+        ? {
+            ...s,
+            pops: [
+              { at: 'w33', until: null, text: 'HOT BLOOD?', x: 0.66, y: 0.25, size: 84, colour: '#e53935', rotation: 0 },
+              { at: 'w36', until: null, text: '!!', x: 0.22, y: 0.26, size: 130, colour: '#ffffff', rotation: -8 },
+            ],
+            shapes: [{ id: 'think', kind: 'bubble' as const, x: 0.66, y: 0.25, w: 0.36, h: 0.24, fill: '#ffffff', at: 'w33', until: null }],
+          }
+        : s,
+    ),
+  };
+
+  it("a bubble is the physician's thought: it holds his diagnosis and trails to his head, whole in every camera key (the guides before its scenes)", () => {
+    const old = planScenes({ ...ctx, guide: before }, [thinking]);
+    const study = stage(old.scenes.find((s) => s.id === 'SH004')!.params);
     const physician = study.actors[0]!;
     expect(study.shapes).toHaveLength(1);
     const think = study.shapes[0]!;
@@ -133,10 +158,10 @@ describe('a thought bubble needs a thinker', () => {
     const held = study.pops.find((x) => x.text === 'HOT BLOOD?')!;
     expect(Math.abs(held.x - think.x)).toBeLessThan(think.w / 2);
     expect(Math.abs(held.y - think.y)).toBeLessThan(think.h / 2);
-    for (const key of ['SH001', 'SH002', 'SH003', 'SH005']) expect(stage(scene(key).params).shapes).toEqual([]);
+    for (const key of ['SH001', 'SH002', 'SH003', 'SH005']) expect(stage(old.scenes.find((s) => s.id === key)!.params).shapes).toEqual([]);
     // As a render builds it: at every camera key the bubble's top and sides and the physician's feet are in the window.
-    const all = new Set(planned.scenes.flatMap((s) => [s.params, s.fallback?.params].flatMap((x) => (x ? spritesOf(stage(x)) : []))));
-    const built = buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: sayWhat.pacing.maxStaticHoldMs, motion: 'cartoon' });
+    const all = new Set(old.scenes.flatMap((s) => [s.params, s.fallback?.params].flatMap((x) => (x ? spritesOf(stage(x)) : []))));
+    const built = buildScenes({ planned: old.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: sayWhat.pacing.maxStaticHoldMs, motion: 'cartoon' });
     const final = stage(built.final.find((s) => s.id === 'SH004')!.params);
     expect(final.camera.keys.some((k) => k.zoom > 1)).toBe(true);
     for (const k of final.camera.keys) {
@@ -147,9 +172,20 @@ describe('a thought bubble needs a thinker', () => {
     }
   });
 
+  it('since its scenes (SW-031) a bubble with words is never drawn, whatever the answer says: nor are its words', () => {
+    const study = stage(planScenes(ctx, [thinking]).scenes.find((s) => s.id === 'SH004')!.params);
+    expect(study.shapes).toEqual([]);
+    expect(study.pops).toEqual([]);
+    expect(study.actors).toHaveLength(1);
+    // The fixture's own direction has none anywhere.
+    for (const s of planned.scenes) expect([stage(s.params).shapes, stage(s.params).pops], s.id).toEqual([[], []]);
+  });
+
   it('the choreographer is told so', () => {
-    const p = choreographySystemPrompt(sayWhat);
+    const p = choreographySystemPrompt(before);
     expect(p).toContain('a thought bubble holding the thing, over the head of the person who thinks it (code draws its tail to them; never a bubble in a scene with nobody: there a pop alone)');
+    // Since its scenes: a drawn thing, never words.
+    expect(choreographySystemPrompt(sayWhat)).toContain('a thought bubble holding the thing itself (a drawn prop, never words), over the head of the person who thinks it (code draws its tail to them)');
     expect(choreographySystemPrompt(history)).not.toContain('code draws its tail');
   });
 });

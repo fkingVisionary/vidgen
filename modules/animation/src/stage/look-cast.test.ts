@@ -43,7 +43,11 @@ describe('the judge is told which cast pictures are on screen', () => {
     ]);
     // The physician holds up his paper in the first frame and shrugs in the second: each frame names the pose it shows.
     expect(sceneCast(sayWhat, scene('SH004'))).toEqual([['pose the-physician/holding-paper'], ['pose the-physician/shrugging']]);
-    expect(sceneCast(sayWhat, scene('SH003'))).toEqual([['prop pair-of-small-red-shoes'], ['prop pair-of-small-red-shoes']]);
+    // At the shrine the nearest dancer has reached for the shoes by the second frame (the priest holds them in his pose).
+    expect(sceneCast(sayWhat, scene('SH003'))).toEqual([
+      ['pose the-shrine-priest/holding-out-shoes', 'pose the-dancers-of-strasbourg-1/worn-out', 'pose the-dancers-of-strasbourg-2/worn-out', 'pose the-dancers-of-strasbourg-3/worn-out'],
+      ['pose the-shrine-priest/holding-out-shoes', 'pose the-dancers-of-strasbourg-1/taking-shoes', 'pose the-dancers-of-strasbourg-2/worn-out', 'pose the-dancers-of-strasbourg-3/worn-out'],
+    ]);
     // At the scene's start he still stands as his base drawing (the paper comes up a beat in): the item is the character.
     const study = scene('SH004');
     expect(castOnScreen(study, study.startMs)).toEqual(['character the-physician']);
@@ -126,7 +130,8 @@ describe('a defect the judge names is mapped to a cast item on screen', () => {
     }
     expect(castDefectsOf(s, answer([{ item: DANCER, defect: 'a sixth finger' }, { item: DANCER, defect: 'a sixth finger' }])).defects).toHaveLength(1);
     // A prop and a character map the same way; a pose is never taken for its character.
-    expect(castDefectsOf(look('SH003'), { id: 'SH003', ...scored, castDefects: [{ item: 'prop pair-of-small-red-shoes', defect: 'three shoes merged into one' }] }).defects).toEqual([{ scene: 'SH003', kind: 'prop', key: 'pair-of-small-red-shoes', defect: 'three shoes merged into one' }]);
+    const chapel: LookScene = { id: 'SH008', shotKey: 'SH008', startMs: 0, endMs: 3000, brief: '', cast: [['prop pair-of-small-red-shoes'], ['prop pair-of-small-red-shoes']] };
+    expect(castDefectsOf(chapel, { id: 'SH008', ...scored, castDefects: [{ item: 'prop pair-of-small-red-shoes', defect: 'three shoes merged into one' }] }).defects).toEqual([{ scene: 'SH008', kind: 'prop', key: 'pair-of-small-red-shoes', defect: 'three shoes merged into one' }]);
     const both: LookScene = { id: 'SH009', shotKey: 'SH009', startMs: 0, endMs: 3000, brief: '', cast: [['character the-physician'], ['pose the-physician/shrugging']] };
     expect(castDefectsOf(both, { id: 'SH009', ...scored, castDefects: [{ item: 'the-physician/shrugging in frame 2', defect: 'a melted hand' }] }).defects).toEqual([{ scene: 'SH009', kind: 'pose', key: 'the-physician/shrugging', defect: 'a melted hand' }]);
     expect(castDefectsOf(both, { id: 'SH009', ...scored, castDefects: [{ item: 'character the-physician', defect: 'a melted hand' }] }).defects).toEqual([{ scene: 'SH009', kind: 'character', key: 'the-physician', defect: 'a melted hand' }]);

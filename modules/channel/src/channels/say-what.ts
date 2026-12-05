@@ -8,6 +8,7 @@ import {
   type ChannelNarrator,
   type ChannelProfileInput,
   type ChannelSfx,
+  type ChannelStaging,
   type ChannelStylePack,
   type CreateChannelInput,
   type MusicTone,
@@ -32,7 +33,10 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  * it) and the narrator on screen (SW-024 with the defaults of SW-027; a
  * channel none of whose versions has had one gets SAY_WHAT_NARRATOR). The
  * owner's sound effects of 2026-12-05 are given the same way (SW-030: a
- * channel none of whose versions has had them gets SAY_WHAT_SFX).
+ * channel none of whose versions has had them gets SAY_WHAT_SFX), and so are
+ * the owner's scenes of 2026-12-05 (SW-031: a channel none of whose versions
+ * has had them gets SAY_WHAT_STAGING, no words on the picture and the living
+ * narrator, SAY_WHAT_NARRATOR_MOTION).
  */
 
 export const SAY_WHAT_CHANNEL = {
@@ -226,6 +230,46 @@ export const SAY_WHAT_SFX = {
 /** A copy of the sound effects setting a profile may hold (the constant is frozen). */
 export const sayWhatSfx = (): ChannelSfx => JSON.parse(JSON.stringify(SAY_WHAT_SFX)) as ChannelSfx;
 
+// ── Scenes with people, no floating words, a living narrator (SW-031) ────────
+
+/**
+ * The owner on the first sample (2026-12-05): "Some issues with the preview that need to get caught like why is there
+ * just mostly empty images without characters or anything going on and also the floating words. Also the little mascot
+ * needs some body movement maybe because it seems a little weird being fully static."
+ */
+export const SAY_WHAT_SCENES_DECISION = { decision: 'SW-031', date: '2026-12-05' } as const;
+
+/**
+ * How a story's scenes are staged (SW-031): every shot shows at least one of the story's people doing what the
+ * narration says (an absence, a legend or a record is told through people: onlookers, a teller and listeners, a clerk
+ * at a ledger); no floating words (no pops, no words in a bubble: the captions carry the narration); a prop rests on
+ * the floor, the ground or a table, or is held, never on a wall, a sill or a shelf high on a wall.
+ */
+export const SAY_WHAT_STAGING = { peopleInEveryShot: true, textPops: false, propsGrounded: true } as const satisfies ChannelStaging;
+
+/** The narrator's restrained living motion (SW-031): breathing, a sway, the antennae, nods, a settle and a blink. */
+export const SAY_WHAT_NARRATOR_MOTION = 'living' as const satisfies ChannelNarrator['motion'];
+
+/**
+ * His lively mouth (SW-031, the owner on the same sample: "on the first pass I felt like his lips weren't animated
+ * enough like they weren't lining up with the words much"): the syllabic rule on the narration as heard, replacing the
+ * restrained talking the owner chose for this channel (SW-014's option (b)).
+ */
+export const SAY_WHAT_NARRATOR_MOUTH = 'lively' as const satisfies ChannelNarrator['mouth'];
+
+/**
+ * Bigger and a bit off the screen (SW-031, the owner: "I feel like he could be bigger and a bit off the screen"): drawn
+ * 1.4 times his height (his head about 248 px at 1080p instead of 177), a tenth of his width past the frame's left edge
+ * and 0.18 of his height below its bottom edge (his lower legs and feet), so he leans in from the corner. His face,
+ * eyes, mouth and antennae stay on screen at every frame; his corner, which the story and the captions keep clear
+ * of, grows to x 0–0.242, y 0.450–1 (from x 0–0.177, y 0.525–1): his figure and his art's whole reach (a held-out
+ * hand, the reading pose's question mark on a nod, the halo) plus the margin.
+ */
+export const SAY_WHAT_NARRATOR_FRAMING = { scale: 1.4, bleed: { left: 0.1, below: 0.18 } } as const satisfies Pick<ChannelNarrator, 'scale' | 'bleed'>;
+
+/** What guide v6 adds to the narrator (SW-031): the living motion, the lively mouth, and his size and place. */
+export const SAY_WHAT_NARRATOR_LIVING = { motion: SAY_WHAT_NARRATOR_MOTION, mouth: SAY_WHAT_NARRATOR_MOUTH, ...SAY_WHAT_NARRATOR_FRAMING } as const satisfies Partial<ChannelNarrator>;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -309,7 +353,7 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       framing: 'illustrated true-story documentary',
       // The presenter is never cast into a story scene; he narrates each story from his corner (SW-024, SW-027).
       presence: 'presenter-only',
-      narrator: { ...SAY_WHAT_NARRATOR },
+      narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING },
       periodCostume: true,
       visualProfileFamilyId: ids.visualProfileFamilyId ?? null,
       render: {
@@ -321,6 +365,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       },
       // Burned in until the episode's sidecar captions exist (KNOWN_ISSUES KI-56).
       burnInCaptions: true,
+      // People in every shot, no floating words, props on the floor or a table (SW-031).
+      staging: { ...SAY_WHAT_STAGING },
     },
     brand: {
       colors: [
@@ -387,11 +433,11 @@ export const SAY_WHAT_STYLE_PACK: ChannelStylePack = {
 };
 
 /**
- * The pacing of the cartoon look (SW-021): the stage draws short words on the picture (the pops "?", "!!", "z z z", a
- * date, a banner such as "THE LEGEND SAYS…", a name over an insert card), as the look's reference film does. The
- * captions still carry the narration.
+ * The pacing of the cartoon look: no words on the picture (SW-031, the owner: "the floating words"). The captions carry
+ * the narration. The look's first version (SW-021) drew short pops ("?", "!!", a date, "THE LEGEND SAYS…"); a guide
+ * version of SW-021 through SW-030 keeps them for whatever is pinned to it.
  */
-export const SAY_WHAT_PACING: PacingRules = { ...DEFAULT_PACING_RULES, onScreenText: 'words' };
+export const SAY_WHAT_PACING: PacingRules = { ...DEFAULT_PACING_RULES, onScreenText: 'none' };
 
 /**
  * The look the seed first gave the channel (its guide version 1 before SW-021): the realistic "graphic novel" look

@@ -28,7 +28,7 @@ import {
 } from '@docengine/core';
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
-import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
@@ -359,35 +359,39 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const document = routeOfShot(shot) === 'document';
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
-  const people = absence
+  // People in every shot (SW-031): an absence is told through the people around it, never by an empty set.
+  const withPeople = !!stagingRules(ctx.guide?.profile)?.people && !guideInEveryScene(v);
+  const people = absence && !withPeople
     ? []
     : shot.subjects
         .map((x) => ({ detail: x.detail, subject: subjects.get(x.subjectKey) }))
         // The channel's presenter is never cast in a story scene.
         .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND' && !presenterSubject(v, x.subject))
         .sort((a, b) => (a.detail.role === 'PRIMARY' ? 0 : 1) - (b.detail.role === 'PRIMARY' ? 0 : 1));
-  // Each subject's characters: the plan's (a split group: several), else derived.
-  const cast = people
+  // Each subject's characters: the plan's (a split group: several), else derived; a shot with nobody of its own takes
+  // the story's people where every shot shows people (storyPeople).
+  const own = people
     .flatMap((p) => {
       const planned = ctx.plan?.characters.filter((c) => c.subjectKey === p.subject.key) ?? [];
-      return (planned.length ? planned : planCharactersOf(p.subject, v)).map((c) => ({ c, subject: p.subject }));
+      return (planned.length ? planned : planCharactersOf(p.subject, v)).map((c): { c: CastPlanCharacter; subject: SubjectInput | undefined } => ({ c, subject: p.subject }));
     })
-    .filter(({ c }) => !isPresenter(v, c.key, c.name))
-    .slice(0, 3);
+    .filter(({ c }) => !isPresenter(v, c.key, c.name));
+  const cast = (own.length || !withPeople ? own : storyPeople(ctx, v)).slice(0, 3);
   const words = wordsOver(ctx.words, shot);
   const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
-  const anyReal = cast.some((p) => standingOf(p.subject.spec, p.c.basis).startsWith('real'));
+  const anyReal = cast.some((p) => standingOf(p.subject?.spec, p.c.basis).startsWith('real'));
   const notes: string[] = [];
   const actions = new Map(people.map((p) => [p.subject.key, p.detail.action]));
   const raw: RuledActor[] = cast.map(({ c, subject }, i) => {
     const need = needOfPlanCharacter(c);
     if (!c.reuse && !known('characters', need.key) && !needs.some((n) => n.kind === 'character' && n.key === need.key)) needs.push(need);
-    const standing = standingOf(subject.spec, c.basis);
+    const standing = standingOf(subject?.spec, c.basis);
     const n = cast.length;
     // Fiction stands apart from real people and does not act out words beside them.
     const talks = i === 0 && !(standing === 'fiction' && anyReal);
     // The cartoon without a guide: the person is drawn doing what the shot says (the pose painter's picture), from the first frame.
-    const acting = lively && opts.acted ? actionPose(actions.get(subject.key)) : null;
+    // A person the shot does not name (the story's people, SW-031) does what its device asks: tells, listens, stares.
+    const acting = lively && opts.acted ? actionPose(subject && actions.has(subject.key) ? actions.get(subject.key) : onlookerAction(shot, i)) : null;
     if (acting && !ctx.cast.characters.find((x) => x.key === need.key)?.poses.includes(acting.pose) && !needs.some((x) => x.kind === 'pose' && x.key === `${need.key}/${acting.pose}`)) {
       needs.push({ kind: 'pose', key: `${need.key}/${acting.pose}`, character: need.key, pose: acting.pose, description: acting.description });
     }
@@ -410,18 +414,20 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const pops: StagePop[] = [];
   let camera = cameraPush(sceneMs);
   let insert = false;
+  // No words on the picture (SW-031): no device pops, no insert card's name; with people in every shot, no insert card.
+  const rules = stagingRules(ctx.guide?.profile);
   if (!actors.length) {
     // Never a bare picture: a pan across the set, the device's pops, and a prop.
     const device = deviceOf(shot);
     const object = objectPropOf(shot, ctx.plan, v);
     if (object && !known('props', object.key)) needs.push(object);
-    if (object && lively && shot.treatment === 'PRODUCT_OBJECT') {
+    if (object && lively && shot.treatment === 'PRODUCT_OBJECT' && !withPeople) {
       // A shot about one object and nobody: the insert card (the object large on a sunburst, a pop naming it).
       insert = true;
       props.push(insertProp('object', spritePath.prop(object.key)));
-      pops.push(...separatePops([...(device === 'plain' ? [] : devicePops(device, sceneMs)), insertName(object.spec.name, sceneMs)], sceneMs, notes));
+      if (rules?.pops !== false) pops.push(...separatePops([...(device === 'plain' ? [] : devicePops(device, sceneMs)), insertName(object.spec.name, sceneMs)], sceneMs, notes));
     } else {
-      pops.push(...devicePops(device, sceneMs));
+      if (rules?.pops !== false) pops.push(...devicePops(device, sceneMs));
       camera = panAcross(sceneMs);
       // The cartoon without a guide: the object lands on a surface of the place at the art director's size against a
       // person (never the old fixed third of the frame, which made a clog as tall as a doorway).
@@ -443,6 +449,36 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     ...(label ? { label, ...(cartoonWithoutGuide(v) ? { labelStyle: 'tag' as const } : {}) } : {}),
   };
   return { params, needs };
+}
+
+/**
+ * The story's people for a shot that names nobody, where every shot shows people (SW-031): the art director's extras
+ * (characters for no subject: a teller, an onlooker, a clerk), else the members of a group or a role of the story (the
+ * townsfolk), else any person of it; never the channel's presenter, never a real person's labelled figure standing in
+ * for someone else. Up to two: a teller and a listener, two onlookers.
+ */
+export function storyPeople(ctx: Pick<PlanContext, 'subjects' | 'plan'>, v: VisualPolicy): { c: CastPlanCharacter; subject: SubjectInput | undefined }[] {
+  const ok = (c: CastPlanCharacter) => c.basis !== 'REAL_LABELLED' && !isPresenter(v, c.key, c.name);
+  const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  const extras = (ctx.plan?.characters ?? []).filter((c) => c.subjectKey === null && ok(c)).map((c) => ({ c, subject: undefined }));
+  if (extras.length) return extras.slice(0, 2);
+  const characters = ctx.subjects.filter((s) => s.spec.kind === 'CHARACTER' && !presenterSubject(v, s));
+  const ranked = [...characters.filter((s) => s.spec.castKind === 'REAL_GROUP' || s.spec.castKind === 'REAL_ROLE'), ...characters.filter((s) => s.spec.castKind !== 'REAL_GROUP' && s.spec.castKind !== 'REAL_ROLE')];
+  const out: { c: CastPlanCharacter; subject: SubjectInput | undefined }[] = [];
+  for (const s of ranked) {
+    const planned = ctx.plan?.characters.filter((c) => c.subjectKey === s.key) ?? [];
+    for (const c of planned.length ? planned : planCharactersOf(s, v)) if (ok(c) && out.length < 2) out.push({ c, subject: subjects.get(s.key) });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+/** What the story's people do in a shot that names nobody (SW-031): a legend is told and heard, an absence stared at. */
+export function onlookerAction(shot: ShotInput, i: number): string {
+  const device = deviceOf(shot);
+  if (device === 'legend') return i === 0 ? 'tells the tale with one arm flung wide' : 'listens wide-eyed';
+  if (routeOfShot(shot) === 'document') return i === 0 ? 'reads a ledger, finger on the page' : 'peers over a shoulder at the page';
+  return i === 0 ? 'stares at what is missing, hands on hips' : 'looks around, puzzled';
 }
 
 /** When an acted simple staging's person takes its action pose: from the first frame (its base drawing is only what a missing pose falls back to). */
@@ -517,7 +553,24 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     for (const p of ctx.plan.props) if (!p.reuse) req.props.set(p.key, { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } });
     for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description } });
     const planned = (kind: 'characters' | 'props' | 'sets', key: string) => ctx.plan![kind].some((x) => x.key === key) || ctx.cast[kind].some((x) => x.key === key) || (kind === 'characters' && req.groups.has(key));
-    for (const c of out.characters) if (!planned('characters', c.key)) refuse(`character "${c.key}"`, "not in the art director's cast plan (the choreographer stages the planned cast only)");
+    // People in every shot (SW-031): a person a shot needs and the plan lacks (a teller, an onlooker, a clerk) may be
+    // asked for, one generic person each, at most EXTRA_PEOPLE in a render, drawn as the cast library draws any character.
+    const extras = stagingRules(ctx.guide?.profile)?.people && !guideInEveryScene(v);
+    let added = 0;
+    for (const c of out.characters) {
+      if (planned('characters', c.key)) continue;
+      if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && added < EXTRA_PEOPLE) {
+        const problem = isPresenter(v, c.key, c.name) ? PRESENTER_NEVER_PAINTED : characterProblem(c, undefined);
+        if (problem) refuse(`character "${c.key}"`, problem);
+        else {
+          req.characters.set(c.key, needOfPlanCharacter({ key: c.key, name: c.name, subjectKey: null, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: null, group: null }));
+          added++;
+          notes.push(`new character "${c.key}" added to the plan: a person the shot needs (people in every shot)`);
+        }
+        continue;
+      }
+      refuse(`character "${c.key}"`, extras ? `not in the art director's cast plan (only ${EXTRA_PEOPLE} generic person(s) for no subject may be added: subjectKey null, basis GENERIC, one person)` : "not in the art director's cast plan (the choreographer stages the planned cast only)");
+    }
     for (const x of out.props) if (!planned('props', x.key)) refuse(`prop "${x.key}"`, "not in the art director's cast plan");
     for (const x of out.sets) if (!planned('sets', x.key)) refuse(`set "${x.key}"`, "not in the art director's cast plan");
   } else {
@@ -585,6 +638,9 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
 
 export { PRESENTER_NEVER_PAINTED };
 
+/** The most people the choreographer may add to the art director's plan in one render where every shot shows people (SW-031): each is a paid picture. */
+export const EXTRA_PEOPLE = 2;
+
 /** The library index a story scene's prompts and checks see: never the channel's presenter (it has its own segments). */
 export function storyCast(cast: CastIndex, v: Pick<VisualPolicy, 'presenter'>): CastIndex {
   return v.presenter ? { ...cast, characters: cast.characters.filter((c) => !isPresenter(v, c.key, c.name)) } : cast;
@@ -645,12 +701,15 @@ export function stageFromChoreography(
   // guide (a FICTION character) may stand in it and react: an empty room for seconds is what made the cartoon dead.
   // A channel without a character in every scene stages no stand-in: its ABSENCE shot shows the place alone.
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
+  // People in every shot (SW-031): an absence is told through the people around it, so they stay.
+  const rules = stagingRules(ctx.guide?.profile);
+  const withPeople = !!rules?.people && !everyScene;
   const isGuide = (key: string) => (indexChar(key)?.basis ?? requested.characters.get(key)?.spec.basis) === 'FICTION';
   // The presenter (drawn from its own master, in its own segments) is never cast in a story scene, whatever the presence.
   const presenterActor = (a: SceneOutput['actors'][number]) => isPresenter(v, a.character, indexChar(a.character)?.name, requested.characters.get(a.character)?.spec.name) || presenterSubject(v, a.subjectKey ? subjects.get(a.subjectKey) : undefined);
   const onStage = v.presenter ? scene.actors.filter((a) => !presenterActor(a)) : scene.actors;
   if (onStage.length < scene.actors.length) notes.push(`${scene.actors.length - onStage.length} actor(s) of the channel's presenter removed: the presenter appears only in its own segments${ctx.guide?.profile.visual.narrator ? ' and as the narrator in his corner of the story scenes, never as a character in them' : ''}`);
-  const cast = absence ? (everyScene ? onStage.filter((a) => isGuide(a.character)) : []) : onStage;
+  const cast = absence && !withPeople ? (everyScene ? onStage.filter((a) => isGuide(a.character)) : []) : onStage;
   if (absence && cast.length < onStage.length) notes.push(`${shot.key} is an ABSENCE shot: ${onStage.length - cast.length} actor(s) of the record removed (${everyScene ? 'only the guide may stand in it' : 'nobody stands in it on this channel'})`);
   const placed: { actor: RuledActor; standing: Standing }[] = [];
   // A group character is played by its single members, side by side (one person per sprite).
@@ -868,7 +927,7 @@ export function stageFromChoreography(
   const document = routeOfShot(shot) === 'document';
   // The insert card (the cut-out cartoon without a guide): one object and nobody, and no set asked for: the object is
   // shown large in the middle of a sunburst (its size and place are code's, whatever the choreography wrote).
-  const insert = cartoonWithoutGuide(v) && !scene.set && !actors.length && props.length === 1;
+  const insert = cartoonWithoutGuide(v) && !withPeople && !scene.set && !actors.length && props.length === 1;
   if (insert) {
     const only = props[0]!;
     props[0] = insertProp(only.id, only.sprite, only.keys[0]!.atMs);
@@ -876,7 +935,7 @@ export function stageFromChoreography(
   }
   // A shot without actors is never bare: at least one prop or pop (its device's), and the camera moves across it.
   let cameraKeys = keys;
-  if (!actors.length && !props.length && !pops.length) {
+  if (!actors.length && !props.length && !pops.length && rules?.pops !== false) {
     pops.push(...devicePops(deviceOf(shot), sceneMs));
     notes.push(`no actors, props or pops: the ${deviceOf(shot)} pops added (a shot is never a bare picture)`);
   }
@@ -1117,7 +1176,8 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
       scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: r.notes, needs: own.needs, fallback: null, fallbackReasons: r.reasons });
     }
   }
-  const mode = ctx.guide.pacing.onScreenText ?? 'none';
+  // The words the stage may draw: none at all where the channel turns pops off (SW-031), whatever an answer holds.
+  const mode = onScreenTextOf(ctx.guide) ?? 'none';
   return {
     scenes: scenes.map((x) => {
       if (x.template !== 'stage') return x;

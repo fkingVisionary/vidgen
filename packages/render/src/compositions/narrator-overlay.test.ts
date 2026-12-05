@@ -168,6 +168,22 @@ describe('a slide edge', () => {
     expect(narratorShown(ws, box, 30)!.halo).toBe(false);
     expect(narratorShown(ws, box, 120)!.halo).toBe(true);
   });
+
+  it('fades a narrator past the frame\'s edges in and out in place, by the same steps: his face never crosses the edge (SW-031)', () => {
+    const big = narratorBox({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } }, 1920, 1080);
+    for (let f = w!.from; f < w!.to; f++) {
+      const s = narratorShown([w!], big, f, true)!;
+      const k = narratorSlideIn(w!, f);
+      expect(s.dx).toBe(0);
+      expect(s.box).toBe(big);
+      if (k < 1) expect(s.opacity).toBe(k);
+      else expect(s).not.toHaveProperty('opacity');
+    }
+    expect(narratorShown([w!], big, w!.from - 1, true)).toBeNull();
+    expect(narratorShown([w!], big, w!.to, true)).toBeNull();
+    // Without the fade (no bleed) a slide edge is the move it always was, and carries no opacity.
+    for (let f = w!.from; f < w!.to; f++) expect(narratorShown([w!], box, f)).not.toHaveProperty('opacity');
+  });
 });
 
 describe('his face, pose and mouth', () => {

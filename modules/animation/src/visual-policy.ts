@@ -132,3 +132,28 @@ export const withArticle = (s: string): string => `${/^[aeiou]/i.test(s.trim()) 
 export function lookWords(v: Pick<VisualPolicy, 'lighting' | 'shading'>): string {
   return [v.shading === 'cel' ? 'cel shading' : null, v.lighting === 'dramatic' ? 'dramatic key light' : null].filter(Boolean).join(', ');
 }
+
+// ── The staging rules (SW-031) ───────────────────────────────────────────────
+
+/**
+ * How a channel's story scenes are staged (the profile's visual.staging, SW-031): people in every shot, no
+ * floating words, props on the floor or a table. Null: the channel has none, and every prompt, plan, check and
+ * render is what it was (History & Economics, and every guide version stored before SW-031).
+ */
+export interface StagingRules {
+  /** Every story shot shows at least one person of the story; an absence, a legend or a record is told through people. */
+  people: boolean;
+  /** False: no pops, no words in a bubble; the choreographer's answer has no pops field. */
+  pops: boolean;
+  /** A prop rests on the floor, the ground or a table top (never a sill, a ledge or a high shelf), or is held. */
+  grounded: boolean;
+}
+
+export function stagingRules(profile: Pick<ChannelProfile, 'visual'> | null | undefined): StagingRules | null {
+  const s = profile?.visual.staging;
+  return s ? { people: s.peopleInEveryShot, pops: s.textPops, grounded: s.propsGrounded } : null;
+}
+
+/** The words the stage may draw: the guide's pacing, or none at all where the channel turns pops off (SW-031). */
+export const onScreenTextOf = (guide: { pacing: { onScreenText: 'none' | 'marks' | 'words' }; profile: Pick<ChannelProfile, 'visual'> }): 'none' | 'marks' | 'words' =>
+  stagingRules(guide.profile)?.pops === false ? 'none' : guide.pacing.onScreenText;

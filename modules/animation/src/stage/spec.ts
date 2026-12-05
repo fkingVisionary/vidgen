@@ -87,7 +87,43 @@ export interface AssembledSpec {
   timelineWords: CueWord[];
 }
 
+/** A sentence of the narration on the output timeline: from its first word's start to its last word's end, and how it ends (null: the narration stops without a mark). */
+export interface SpecSentence {
+  startMs: number;
+  endMs: number;
+  mark: '.' | '?' | '!' | null;
+}
+
+/** A word that ends a sentence (as the captions break: a full stop, a question or an exclamation mark, an ellipsis, then any closing quote or bracket). */
+const SENTENCE_END = /([.!?…])["'”’)\]]*$/;
+
+/** The sentences of words in time order (written forms: "day.", "records?"). */
+export function sentencesOf(words: readonly { text: string; startMs: number; endMs: number }[]): SpecSentence[] {
+  const out: SpecSentence[] = [];
+  let start: number | null = null;
+  for (const w of words) {
+    start ??= w.startMs;
+    const end = SENTENCE_END.exec(w.text);
+    if (!end) continue;
+    out.push({ startMs: start, endMs: w.endMs, mark: end[1] === '?' ? '?' : end[1] === '!' ? '!' : '.' });
+    start = null;
+  }
+  if (start !== null && words.length) out.push({ startMs: start, endMs: words[words.length - 1]!.endMs, mark: null });
+  return out;
+}
+
 const captionText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
+
+/**
+ * The narration's words on the output timeline, as the captions show them (the written form, SW-031): moved by the
+ * title's offset, cut at the video's end, in time order. The spec's caption words; the living narrator's sentences.
+ */
+export function timelineCaptionWords(words: readonly StageWord[], offsetMs: number, durationMs: number): RenderCaptionWord[] {
+  return words
+    .map((w) => ({ text: captionText(w.written ?? w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
+    .filter((w) => w.text.length > 0 && w.endMs >= w.startMs && w.startMs < durationMs)
+    .sort((x, y) => x.startMs - y.startMs);
+}
 
 /** How the captions are burned into the picture; null: they are not (the words are still the spec's clock). */
 export type SpecCaptions = RenderCaptions['style'] | null;
@@ -159,10 +195,7 @@ export function assembleSpec(a: {
     scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn, transitionOut: last ? 'fade' : 'cut', template: s.template, params: s.params } as RenderScene);
   });
   const durationMs = scenes[scenes.length - 1]!.endMs;
-  const words: RenderCaptionWord[] = a.words
-    .map((w) => ({ text: captionText(w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
-    .filter((w) => w.text.length > 0 && w.endMs >= w.startMs && w.startMs < durationMs)
-    .sort((x, y) => x.startMs - y.startMs);
+  const words = timelineCaptionWords(a.words, offsetMs, durationMs);
   const spec = RenderSpec.parse({
     version: RENDER_SPEC_VERSION,
     fps: RENDER_LIMITS.fps,

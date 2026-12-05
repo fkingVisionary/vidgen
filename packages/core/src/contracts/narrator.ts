@@ -51,6 +51,40 @@ export const NARRATOR_LAYOUT = {
   faceShare: 0.22,
 } as const;
 
+/**
+ * His size and how far he stands past the frame's edges (SW-031; the owner on the first sample: "he could be bigger
+ * and a bit off the screen"): the profile's narrator.scale and narrator.bleed, and the spec's. Absent: he stands
+ * whole at NARRATOR_LAYOUT's place, as before. Kept out of NARRATOR_LAYOUT, so the cold open's corner is unchanged.
+ */
+export const NARRATOR_FRAMING = {
+  /** The figure is drawn this many times the profile's height. */
+  scale: { min: 1, max: 1.6 },
+  /** The share of the figure's width past the frame's left edge: at most this, so his face and antennae stay on screen however he moves (the rig's HEAD_REACH). */
+  bleedLeft: { min: 0, max: 0.12 },
+  /** The share of the figure's height below the frame's bottom edge. */
+  bleedBelow: { min: 0, max: 0.3 },
+  /** The scale gives way where his corner would be wider than this share of the frame's width and wider than the corner without the settings (a narrow frame): the captions keep their room. */
+  maxCornerWidth: 0.25,
+  /**
+   * How far his art reaches past the figure box (FIGURE_BOX, NARRATOR_LAYOUT.figureAspect) to the right and above,
+   * shares of the figure's width and height, the sticker halo included: the rig's ART_REACH, master x 1040 and y 0
+   * against the box's 870 and 80 (the reading pose's question mark on a nod; the held-out hands reach x 981), and the
+   * halo's 24 units round it. His larger corner reserves it; the corner without the settings keeps the box plus the
+   * margin, as before. narrator-motion.test.ts measures the art under the rig's largest motion.
+   */
+  reach: { right: 0.262, top: 0.081 },
+} as const;
+
+/** How far the figure stands past the frame's left and bottom edges (NARRATOR_FRAMING): shares of its own width and height. */
+export const NarratorBleed = z.strictObject({
+  left: z.number().min(NARRATOR_FRAMING.bleedLeft.min).max(NARRATOR_FRAMING.bleedLeft.max),
+  below: z.number().min(NARRATOR_FRAMING.bleedBelow.min).max(NARRATOR_FRAMING.bleedBelow.max),
+});
+export type NarratorBleed = z.infer<typeof NarratorBleed>;
+
+/** The figure's scale (NARRATOR_FRAMING.scale). */
+export const NarratorScale = z.number().min(NARRATOR_FRAMING.scale.min).max(NARRATOR_FRAMING.scale.max);
+
 /** When he is on screen and how he reacts (the planner's rules; times in ms). */
 export const NARRATOR_TIMING = {
   /** A window lasts at least this long. */
@@ -185,17 +219,35 @@ const NarratorMouthLevels = z
     if (bad >= 0) ctx.addIssue({ code: 'custom', message: `Frame ${bad} has mouth level ${levels[bad]} (0 closed, 1 half, 2 open, 3 rest)` });
   });
 
+/**
+ * His living motion (SW-031; the profile's narrator.motion 'living'): restrained, continuous body motion drawn from
+ * the master's own parts (a breathing bob, a gentle sway, the antennae, a nod on stressed words, a blink), and a
+ * settle where each of the narration's sentences ends. Every movement is a function of the frame alone, inside his
+ * reserved corner. Absent: he stands as before (his mouth and his reactions only).
+ */
+export const RenderNarratorMotion = z.object({
+  /** Where the narration's sentences end, ms on the video's timeline, in time order: he settles there. */
+  sentenceEndsMs: z.array(Ms).max(NARRATOR_LIMITS.maxBeats),
+});
+export type RenderNarratorMotion = z.infer<typeof RenderNarratorMotion>;
+
 const RenderNarratorObject = z.object({
   /** The presenter's vector set (SW-006), as a presenter scene names it. */
   files: PresenterMascotFiles,
   /** The figure's height, a fraction of the frame's height (the profile's narrator.height). */
   height: z.number().min(NARRATOR_LIMITS.height.min).max(NARRATOR_LIMITS.height.max),
+  /** The figure drawn this many times its height (the profile's narrator.scale, SW-031). Absent: 1. */
+  scale: NarratorScale.optional(),
+  /** The figure past the frame's left and bottom edges (the profile's narrator.bleed, SW-031): his corner runs to the edges, and a 'slide' edge is a fade in place. Absent: whole, at NARRATOR_LAYOUT's place. */
+  bleed: NarratorBleed.optional(),
   /** In time order, none overlapping; none: he never shows (every scene asked for the whole frame). */
   windows: z.array(RenderNarratorWindow).max(NARRATOR_LIMITS.maxWindows),
   /** Face and pose beats from the video's start (fromMs on its timeline; the first holds from frame 0), in time order. Beats while he is away are not seen. */
   track: z.array(PresenterBeat).min(1).max(NARRATOR_LIMITS.maxBeats),
   /** The mouth over the whole video, from the story's narration (frames while he is away are simply not drawn). */
   mouth: z.object({ levels: NarratorMouthLevels }),
+  /** His living motion (SW-031). Absent: he stands as before. */
+  motion: RenderNarratorMotion.optional(),
 });
 
 /** A span of the video's timeline (ms), as windows and away runs are. */
@@ -219,6 +271,7 @@ export const narratorWindowIssues = (windows: readonly NarratorSpan[]): StageIss
 const narratorShapeIssues = (n: z.infer<typeof RenderNarratorObject>): StageIssue[] => [
   ...narratorWindowIssues(n.windows).map((i) => ({ path: ['windows', ...i.path], message: i.message })),
   ...(n.track.every((b, i) => i === 0 || b.fromMs > n.track[i - 1]!.fromMs) ? [] : [{ path: ['track'], message: 'Beats are out of time order' }]),
+  ...(!n.motion || n.motion.sentenceEndsMs.every((t, i, all) => i === 0 || t > all[i - 1]!) ? [] : [{ path: ['motion', 'sentenceEndsMs'], message: 'Sentence ends are out of time order' }]),
 ];
 
 /** The presenter as the story's narrator, drawn in the bottom-left corner over the scenes (see the file's comment). */
@@ -248,20 +301,66 @@ export interface NarratorZone {
   reserved: NarratorBox;
 }
 
+/** What sizes and places his figure: a height (the profile's), or a narrator with its optional scale and bleed (SW-031). */
+export type NarratorSize = number | { height: number; scale?: number | undefined; bleed?: NarratorBleed | undefined };
+
+/** Whether a narrator is drawn past the frame's edges (a bleed): his corner runs to them and a 'slide' edge is a fade in place. */
+export const narratorBleeds = (size: NarratorSize | undefined): boolean => typeof size === 'object' && size.bleed !== undefined;
+
 /**
  * The narrator's corner for a figure `height` of the frame's height, in a
  * frame of `aspect` (width / height). At 0.42 in 16:9 the figure spans
  * x 0.020–0.157 and y 0.545–0.965 (its head about 175 px at 1080p), and the
  * reserved corner x 0–0.177 and y 0.525–1. Something of half width hw stands
  * clear of it with its centre at x ≥ reserved.x1 + hw (a 0.58 actor: 0.27).
+ *
+ * With a scale and a bleed (SW-031, framedZone) the figure is larger and
+ * stands past the frame's left and bottom edges: the figure box runs past
+ * them, the reserved corner is its part in the frame and his art's reach
+ * (NARRATOR_FRAMING.reach) plus the margin. A bare height, or a narrator
+ * without either, is the corner above to the bit.
  */
-export const narratorZone = (height: number, aspect = 16 / 9): NarratorZone => {
+export const narratorZone = (size: NarratorSize, aspect = 16 / 9): NarratorZone => {
   const L = NARRATOR_LAYOUT;
+  const height = typeof size === 'number' ? size : size.height;
   if (!(height > 0 && height <= L.soles) || !(aspect > 0 && Number.isFinite(aspect))) throw new RangeError(`No narrator corner for height ${height} at aspect ${aspect}`);
+  if (typeof size === 'object' && (size.scale !== undefined || size.bleed !== undefined)) return framedZone(height, size.scale ?? 1, size.bleed, aspect);
   const width = (height * L.figureAspect) / aspect;
   const figure = { x0: L.left, x1: L.left + width, y0: L.soles - height, y1: L.soles };
   return { figure, reserved: { x0: 0, x1: figure.x1 + L.margin, y0: figure.y0 - L.margin, y1: 1 } };
 };
+
+/**
+ * The corner of a figure drawn `scale` times `height`, past the frame's edges by `bleed` (or at NARRATOR_LAYOUT's
+ * place without one). At 0.42, × 1.4, 0.10 past the left and 0.18 below in 16:9 (Say What?, SW-031) the figure is
+ * 0.588 of the frame's height (its head about 248 px at 1080p) and spans x −0.019–0.172, y 0.518–1.106; with his
+ * art's reach (NARRATOR_FRAMING.reach) and the margin the reserved corner is x 0–0.242, y 0.450–1. The scale gives
+ * way in a frame where the corner would be wider than NARRATOR_FRAMING.maxCornerWidth and than the corner without
+ * the settings.
+ */
+function framedZone(height: number, scale: number, bleed: NarratorBleed | undefined, aspect: number): NarratorZone {
+  const L = NARRATOR_LAYOUT;
+  const { reach } = NARRATOR_FRAMING;
+  const place = (s: number) => {
+    const tall = height * s;
+    const width = (tall * L.figureAspect) / aspect;
+    const x0 = bleed ? -bleed.left * width : L.left;
+    const y1 = bleed ? 1 + bleed.below * tall : L.soles;
+    const figure = { x0, x1: x0 + width, y0: y1 - tall, y1 };
+    return { figure, reserved: { x0: 0, x1: figure.x1 + reach.right * width + L.margin, y0: Math.max(0, figure.y0 - reach.top * tall - L.margin), y1: 1 } };
+  };
+  const widest = Math.max(NARRATOR_FRAMING.maxCornerWidth, narratorZone(height, aspect).reserved.x1);
+  let zone = place(scale);
+  if (zone.reserved.x1 > widest) {
+    // His reach in the frame is in proportion to the scale (past the left edge, or from NARRATOR_LAYOUT.left): the scale that makes the corner exactly the widest.
+    const w = zone.figure.x1 - zone.figure.x0;
+    const inFrame = (bleed ? 1 - bleed.left : 1) * w + reach.right * w;
+    const room = widest - L.margin - (bleed ? 0 : L.left);
+    zone = place((scale * room) / inFrame);
+  }
+  if (zone.figure.y0 < 0) throw new RangeError(`No narrator corner for height ${height} × ${scale}: the figure is taller than the frame`);
+  return zone;
+}
 
 /** Where a window switches between two consecutive scenes: the cut point (the middle of their cross-fade; their shared edge when they only touch), whole ms. */
 export const narratorCutMs = (before: { endMs: number }, after: { startMs: number }): number => Math.round((before.endMs + after.startMs) / 2);

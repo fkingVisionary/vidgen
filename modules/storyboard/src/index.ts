@@ -87,7 +87,7 @@ export {
 export { BeatOutput, BeatRevision, BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
 export { createStoryboardStage } from './stage.ts';
 export { BEATS_BATCH_BLOCKS, DEFAULT_STORYBOARD_CONFIG, STORYBOARD_STEP_KINDS, parseStoryboardModels, stepKind, storyboardSteps, type StoryboardConfig, type StoryboardStepKind } from './config.ts';
-export { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
+export { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 export { beatsPrompt, blockBrief, clock, eraBrief, markedText, repairPrompt, sectionBrief, shotsPrompt } from './render.ts';
 export { InputError, gateAssemblyId, liveFacts, liveFactsMany, narrationInputs, pinnedFacts, readNarration, resolveInputs, versionFacts, type ResolveArgs, type ResolvedInputs } from './inputs.ts';
 export { STORYBOARD_INCLUDE, contentOf, latestShotDecisions, loadStoryboard, lockProject, saveVersion, toLoaded, usedShotKeys, type LoadedStoryboard, type SaveVersionArgs, type SavedVersion, type StoryboardPins, type StoryboardRow } from './store.ts';

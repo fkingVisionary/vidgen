@@ -16,11 +16,12 @@ const currentIndex = (words: readonly { startMs: number }[], ms: number) => {
 /**
  * The captions' side inset, a fraction of the frame's width, while the
  * narrator stands in his corner (spec.narrator): his reserved corner's right
- * edge (narratorZone), kept on both sides so the line stays centred; 0
- * without him. Each style's own margin stays where it is wider.
+ * edge (narratorZone; the larger corner of a narrator with a scale and a
+ * bleed, SW-031), kept on both sides so the line stays centred; 0 without
+ * him. Each style's own margin stays where it is wider.
  */
-export const captionInset = (narrator: Pick<RenderNarrator, 'height'> | undefined, width: number, height: number): number =>
-  narrator ? narratorZone(narrator.height, width / height).reserved.x1 : 0;
+export const captionInset = (narrator: Pick<RenderNarrator, 'height' | 'scale' | 'bleed'> | undefined, width: number, height: number): number =>
+  narrator ? narratorZone(narrator, width / height).reserved.x1 : 0;
 
 /**
  * Captions on the output timeline. subtitle: a box at the bottom, ≤ 2 lines,
@@ -28,16 +29,18 @@ export const captionInset = (narrator: Pick<RenderNarrator, 'height'> | undefine
  * dim. shorts: a few big words in the lower middle, the current one pops.
  * bold: one line of heavy white words with a thick black outline at the
  * bottom, the words spoken so far in the accent colour, the current one
- * popping a little. With the narrator, every style keeps clear of his corner
+ * popping a little. A cue breaks at every sentence end and scene cut (`cuts`,
+ * the scenes' starts). With the narrator, every style keeps clear of his corner
  * (captionInset) for the whole video, so a line never jumps when he comes or
  * goes.
  */
-export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height'> | undefined }> = ({ captions, narrator }) => {
+export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height' | 'scale' | 'bleed'> | undefined; cuts?: readonly number[] }> = ({ captions, narrator, cuts }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { style, width, height, u } = useTheme();
   const inset = captionInset(narrator, width, height);
-  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style), [captions]);
+  // A cue never runs across a scene cut (the spec's scene starts).
+  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style, cuts), [captions, cuts]);
   const ms = (frame * 1000) / fps;
   const cue = cueAt(cues, ms);
   if (!cue) return null;

@@ -25,10 +25,13 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  * - `sfx` is left out: Say What? as stored before sound effects (SFX-1). The
  *   canonical profile has them on (SW-030); the sound effects' own tests
  *   turn them on.
+ * - `visual.staging` is left out: Say What? as stored before its scenes with
+ *   people and no floating words (SCENE-1). The canonical profile has them
+ *   (SW-031); the staging's own tests turn them on.
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
-const { burnInCaptions: _burnInCaptions, narrator: _narrator, ...visual } = canonical.visual!;
+const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, ...visual } = canonical.visual!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 
 export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
@@ -48,3 +51,16 @@ export const DRAMATIC_LOOK_PROFILE_V1: ChannelProfileInput = {
   ...SAY_WHAT_PROFILE_V1,
   visual: { ...SAY_WHAT_PROFILE_V1.visual, medium: 'fully illustrated graphic-novel documentary', lighting: 'dramatic', shading: 'cel' },
 };
+
+/**
+ * A Say What? guide as it was before its scenes (guide v5, before SCENE-1):
+ * no staging, the narrator without motion, with the restrained mouth, whole and at his height, short words on the picture
+ * (pacing.onScreenText "words"). Projects pinned to v2–v5 still render this
+ * way, so the cartoon's devices (pops, the insert card, a thought bubble with
+ * words) keep their tests on it.
+ */
+export function beforeTheScenes<G extends { profile: { visual: object }; pacing: object }>(guide: G): G {
+  const { staging: _staging, narrator, ...visual } = guide.profile.visual as { staging?: unknown; narrator?: { motion?: unknown } | null };
+  const still = narrator ? (({ motion: _motion, mouth: _mouth, scale: _scale, bleed: _bleed, ...n }) => n)(narrator as { motion?: unknown; mouth?: unknown; scale?: unknown; bleed?: unknown }) : narrator;
+  return { ...guide, profile: { ...guide.profile, visual: { ...visual, ...(still !== undefined ? { narrator: still } : {}) } }, pacing: { ...guide.pacing, onScreenText: 'words' } };
+}

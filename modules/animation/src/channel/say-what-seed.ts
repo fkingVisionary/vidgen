@@ -16,7 +16,10 @@ import {
   SAY_WHAT_PACING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PRESENTER_LOOK,
+  SAY_WHAT_NARRATOR_LIVING,
+  SAY_WHAT_SCENES_DECISION,
   SAY_WHAT_SFX_DECISION,
+  SAY_WHAT_STAGING,
   SAY_WHAT_STYLE_PACK,
   SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
@@ -31,7 +34,7 @@ import {
   type BrandFile,
   type RegisteredBrandAsset,
 } from '@docengine/channel';
-import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelNarrator, type ChannelSfx, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
+import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelNarrator, type ChannelSfx, type ChannelStaging, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { ELEVENLABS_SETTINGS, normalizeVoiceSettings, type ProviderInfo, type StorageProvider } from '@docengine/providers';
@@ -126,6 +129,23 @@ import { checkProfileReferences, createChannel, getEffectiveGuide, profileRefere
  * any version is left as a person has it since (their own numbers, or none),
  * as is a channel a person made. Nothing has to be registered first: a story
  * whose sounds cannot be made renders without them and says so.
+ *
+ * The scenes (the owner's decision SW-031: "mostly empty images without
+ * characters", "the floating words", a mascot "fully static"), after the
+ * sound effects: the channel gets the profile's staging (SAY_WHAT_STAGING:
+ * people in every shot, no floating words, props on the floor or a table),
+ * no words on the picture (the pacing's onScreenText "none") and the living
+ * narrator (narrator.motion "living", on the narrator its newest version has)
+ * ONCE, as one new guide version on top of its newest, when none of its
+ * versions has had a staging. That is a channel seeded before the switch-on
+ * (production's, at its sound effects' version, so v6); a channel this seed
+ * makes from now on has them from its version 1. The earlier versions are
+ * never edited: whatever is pinned to one keeps rendering as it did. Done
+ * once, as the sound effects are: the version is marked (its note names the
+ * decision), and a channel that has had a staging in any version is left as
+ * a person has it since, as is a channel a person made. A channel whose
+ * newest version has no narrator (a person took him off) gets the staging
+ * and the pacing, and no narrator.
  */
 
 export const SAY_WHAT_SEED_ACTOR = 'seed';
@@ -136,6 +156,8 @@ export const SAY_WHAT_LOOK_NOTE = `look ${SAY_WHAT_LOOK_DECISION.decision}`;
 export const SAY_WHAT_NARRATOR_NOTE = `narrator ${SAY_WHAT_NARRATOR_DECISION.decision}`;
 /** What the note of the guide version that gave the channel its sound effects starts with (SW-030). */
 export const SAY_WHAT_SFX_NOTE = `sfx ${SAY_WHAT_SFX_DECISION.decision}`;
+/** What the note of the guide version that gave the channel its scenes with people, no floating words and the living narrator starts with (SW-031). */
+export const SAY_WHAT_SCENES_NOTE = `scenes ${SAY_WHAT_SCENES_DECISION.decision}`;
 /** The registry's storage folder for the brand set's files. */
 const STORAGE_PREFIX = `library/brand/${SAY_WHAT_BRAND_SET.name}/v${SAY_WHAT_BRAND_SET.version}`;
 
@@ -170,6 +192,8 @@ export interface SayWhatSeeded {
   narrator: SayWhatNarratorChange | null;
   /** The guide version this run made to give the channel its sound effects (SW-030); null: none (the channel has had them, or a person's guide: see the notes). */
   sfx: SayWhatSfxChange | null;
+  /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
+  scenes: SayWhatScenesChange | null;
   /**
    * What was found and left as it is (a person's change, storage that could not be used, a file missing from the
    * image), and what this run filled in or gave the channel (the deploy log prints each).
@@ -191,6 +215,16 @@ export interface SayWhatSfxChange {
   version: number;
   /** The profile's sound effects it carries (SAY_WHAT_SFX). */
   sfx: ChannelSfx;
+}
+
+/** The one guide version the seed makes for the scenes (SW-031). */
+export interface SayWhatScenesChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The profile's staging it carries (SAY_WHAT_STAGING). */
+  staging: ChannelStaging;
+  /** The narrator's motion it carries ("living"); null: the version has no narrator (a person took him off). */
+  narratorMotion: ChannelNarrator['motion'] | null;
 }
 
 /** The one guide version the seed makes for the look. */
@@ -441,7 +475,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))));
+    if (found.kind === 'channel') return withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -454,7 +488,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withSfx(db, await withNarrator(db, await withLook(db, storage, created)));
+    return withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))));
   }
 }
 
@@ -476,7 +510,7 @@ async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatO
     // What setChannelProfile would check, with nothing left pending: the brand assets, the look, the presenter.
     const pending = await checkProfileReferences(tx, channel, guide.content.profile);
     if (pending.length) throw new ConflictError(`The Say What? seed would leave the profile incomplete: ${pending.join('; ')}`);
-    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, look: null, narrator: null, sfx: null, notes: [] };
+    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, look: null, narrator: null, sfx: null, scenes: null, notes: [] };
   }, TX);
 }
 
@@ -567,7 +601,7 @@ async function complete(db: Database, storage: StorageProvider, opts: SeedSayWha
     // The profile is a person's: whatever it names that does not hold is reported (all of it), never fixed here.
     const problems = await profileReferenceProblems(tx, channel, profile);
     notes.push(...problems.pending.map((p) => `Pending: ${p}`), ...problems.refused.map((e) => `The profile's reference does not hold: ${e.message}`));
-    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, look: null, narrator: null, sfx: null, notes };
+    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, look: null, narrator: null, sfx: null, scenes: null, notes };
   }, TX);
 }
 
@@ -854,4 +888,74 @@ async function withSfx(db: Database, seeded: SayWhatSeedResult): Promise<SayWhat
     );
   }
   return { ...seeded, sfx: change, notes };
+}
+
+// ── The scenes (SW-031) ─────────────────────────────────────────────────────
+
+const SCENES_DECIDED = `${SAY_WHAT_SCENES_DECISION.decision}, the owner's notes on the first sample`;
+
+/** Whether a stored version's profile (as stored, any version's) has a staging. */
+const hasStaging = (profile: unknown): boolean => {
+  const staging = (profile as { visual?: { staging?: unknown } } | null)?.visual?.staging;
+  return staging !== undefined && staging !== null;
+};
+
+/**
+ * The scenes' one guide version (see the module's comment): decided and made
+ * under the channel's lock, in one transaction, so two deploys at once make
+ * it once. Never a failure of the deploy: what cannot be done now is noted
+ * and left for the next one.
+ */
+async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatScenesChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true } });
+      const newest = versions.at(-1);
+      if (!newest) return null;
+      // Once: a channel that has had a staging in any version (given by this seed, made with it, or set by a person) is left as it is.
+      const had = versions.find((v) => hasStaging(v.profile));
+      if (had) {
+        if (!hasStaging(newest.profile)) notes.push(`The channel had its scenes with people and no floating words in guide v${had.version} (${SAY_WHAT_SCENES_DECISION.decision}); its newest version (v${newest.version}) has none, a person's change: left as it is`);
+        return null;
+      }
+      // Only a channel the seed made (its version 1 is the seed's): a channel a person made keeps its guide as they wrote it.
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) {
+        notes.push(`The channel was made by a person, not by the seed: its scenes with people, no floating words and the living narrator (${SAY_WHAT_SCENES_DECISION.decision}) are theirs to set, and are left as they are`);
+        return null;
+      }
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) => {
+          if (content.profile.visual.staging) return null;
+          const narrator = content.profile.visual.narrator;
+          return {
+            content: {
+              ...content,
+              pacing: { ...content.pacing, onScreenText: 'none' },
+              profile: { ...content.profile, visual: { ...content.profile.visual, staging: { ...SAY_WHAT_STAGING }, ...(narrator ? { narrator: { ...narrator, ...SAY_WHAT_NARRATOR_LIVING } } : {}) } },
+            },
+            note: `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table${narrator ? ', and the narrator alive in his corner, larger and leaning in from it, his lips following the words' : ''} (the owner's decision of ${SAY_WHAT_SCENES_DECISION.date}, ${SCENES_DECIDED}); the earlier versions keep their scenes for whatever is pinned to them`,
+          };
+        },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      return guide ? { version: guide.version, staging: guide.content.profile.visual.staging!, narratorMotion: guide.content.profile.visual.narrator?.motion ?? null } : null;
+    }, TX);
+  } catch (err) {
+    // What a person changed (an archived visual profile, an anchor taken out of the library) is noted, never a failed deploy.
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The scenes with people and no floating words (${SAY_WHAT_SCENES_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) {
+    notes.push(
+      `Gave the channel its scenes as guide v${change.version} (${SCENES_DECIDED}: people in every shot, no words on the picture, props on the floor or a table${change.narratorMotion ? ', the narrator larger and moving in his corner, his lips following the words' : '; the newest version has no narrator, so none is given one'}); its earlier versions are unchanged, so a project pinned to one renders as it did`,
+    );
+  }
+  return { ...seeded, scenes: change, notes };
 }

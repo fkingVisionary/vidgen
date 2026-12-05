@@ -2,7 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type St
 import { STAGE_MOTION, cameraAt, longestStillMs } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
-import { needOfPath } from './types.ts';
+import { needOfPath, spritePath } from './types.ts';
 
 /**
  * After the cast is ensured: a stage scene keeps only sprites the job has
@@ -18,6 +18,20 @@ import { needOfPath } from './types.ts';
 /** Every library sprite a stage scene shows. */
 export function spritesOf(p: RenderStageParams): string[] {
   return [...new Set([...(p.set.background ? [p.set.background] : []), ...p.actors.flatMap((a) => a.poses.map((x) => x.sprite)), ...p.props.map((x) => x.sprite)])];
+}
+
+/**
+ * Sprite paths with each pose's character base added: a pose is painted from its character's base drawing, so a
+ * character whose base no scene shows (its first pose replaces it from the scene's first frame) is still made for its
+ * poses (SW-031, where every shot has its people; other channels look for the paths as they always did).
+ */
+export function withPoseBases(paths: Iterable<string>): Set<string> {
+  const out = new Set(paths);
+  for (const path of [...out]) {
+    const need = needOfPath(path);
+    if (need?.kind === 'pose') out.add(spritePath.base(need.key.split('/')[0]!));
+  }
+  return out;
 }
 
 /** The scene without what it cannot have: the background, poses (a pose falls back to the base), actors and props whose sprites are missing. */

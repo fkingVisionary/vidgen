@@ -21,6 +21,7 @@ import {
   type DeliveryEmotion,
   type LookSceneScore,
   type NarratorAwayReason,
+  type NarratorSize,
   type NarratorBox,
   type NarratorReactionKey,
   type PresenterBeat,
@@ -34,13 +35,14 @@ import {
   type StagePop,
   type StageProp,
 } from '@docengine/core';
-import { cameraAt, longestStillMs, msToFrame, needsHalo, propAt, specFrames, timedMouthLevels, type CameraPose, type LoudnessEnvelope } from '@docengine/render';
+import { parseMp3 } from '@docengine/providers';
+import { cameraAt, LIVELY_MOUTH_RULE, longestStillMs, MOUTH_RULE, msToFrame, needsHalo, propAt, shiftTimings, specFrames, timedMouthLevels, type CameraPose, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
 import sharp from 'sharp';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
-import type { AssembledSpec, SpecScene } from './spec.ts';
+import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
-import type { ShotInput } from './types.ts';
+import type { ShotInput, StageWord } from './types.ts';
 
 /**
  * The narrator on screen (SW-024), planned: where a channel's profile has
@@ -74,6 +76,10 @@ import type { ShotInput } from './types.ts';
  *   row that holds), at most one reaction (so one gesture) a shot, reactions
  *   at least reactionGapMs apart (the climax's return excepted), repeats
  *   dropped; his rest face is the story's (NARRATOR_REST_FACE).
+ * - Living (SW-031, the profile's narrator.motion 'living'): while he is at
+ *   rest between reactions his face changes at each sentence boundary to
+ *   follow the line's emotion (SENTENCE_FACES, existing faces only), and the
+ *   spec's narrator carries the sentence ends the renderer settles him at.
  * - The mouth: the narration's loudness and words on the video's clock
  *   (timedMouthLevels), one level per frame of the whole video.
  * - The measures: the overlaps (frames where his corner meets a story face,
@@ -86,14 +92,15 @@ import type { ShotInput } from './types.ts';
 /** The profile's narrator (null: none, and nothing here runs). */
 export const narratorOf = (profile: Pick<ChannelProfile, 'visual'>): ChannelNarrator | null => profile.visual.narrator ?? null;
 
-/** His reserved corner in a frame of width × height (core's narratorZone). */
-export const cornerOf = (height: number, width: number, frameHeight: number): NarratorBox => narratorZone(height, width / frameHeight).reserved;
+/** His reserved corner in a frame of width × height (core's narratorZone: his height, or the profile's narrator with its scale and bleed). */
+export const cornerOf = (size: NarratorSize, width: number, frameHeight: number): NarratorBox => narratorZone(size, width / frameHeight).reserved;
 
 /**
  * Where the story's people stand clear of his corner, to two decimals (the choreographer is told it): the corner's
- * right edge plus half a standing figure of `actorHeight` (0.27 for the 0.42 narrator beside a 0.58 figure).
+ * right edge plus half a standing figure of `actorHeight` (0.27 for the 0.42 narrator beside a 0.58 figure; 0.33 for
+ * Say What?'s, 1.4 times larger and past the frame's edges, his corner holding his art's whole reach, SW-031).
  */
-export const clearOfCornerX = (narratorHeight: number, actorHeight = 0.58): number => Math.round((narratorZone(narratorHeight).reserved.x1 + halfWidth({ height: actorHeight })) * 100) / 100;
+export const clearOfCornerX = (narrator: NarratorSize, actorHeight = 0.58): number => Math.round((narratorZone(narrator).reserved.x1 + halfWidth({ height: actorHeight })) * 100) / 100;
 
 /** The look judge's issue that says he is in the way: it starts with "NARRATOR:". */
 export const NARRATOR_ISSUE = /^\s*NARRATOR\s*:/i;
@@ -437,6 +444,8 @@ export interface NarratorPlanInput {
   halo?: (sceneId: string) => boolean;
   /** The delivery emotion of each spine block (his rest face). */
   emotions?: readonly DeliveryEmotion[];
+  /** Living (SW-031): the narration's sentences on the video's timeline; at rest his face follows each one's emotion. Absent: the track as it always was. */
+  sentences?: readonly SpecSentence[];
 }
 
 /** A window of the spec, and the scenes it holds. */
@@ -620,12 +629,17 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
   // The track.
   const restFace = restFaceOf(a.emotions ?? []);
   const track = reactionTrack({ scenes: a.scenes, at, states, shot, climaxAt, restFace, durationMs: a.durationMs });
+  const sceneAt = (ms: number) => {
+    const i = at.findLastIndex((t, j) => j < n && t <= ms);
+    return i >= 0 ? shot(i) : undefined;
+  };
+  const beats = a.sentences ? withSentenceFaces(track.beats, a.sentences.map((x) => ({ ...x, emotion: sceneAt(x.startMs)?.emotion ?? null })), restFace) : track.beats;
   return {
     states,
     windows,
     runs: reportRuns.filter((r) => r.toMs > r.fromMs),
     away,
-    track: track.beats,
+    track: beats,
     reactions: track.reactions,
     restFace,
     climax: climaxAt >= 0 ? a.scenes[climaxAt]!.id : null,
@@ -727,13 +741,102 @@ function reactionTrack(a: {
   return { beats: out.slice(0, NARRATOR_LIMITS.maxBeats), reactions };
 }
 
+// ── Living: a face for each sentence (SW-031) ────────────────────────────────
+
+/** His face for a line of each emotion while he is at rest ('rest': the story's rest face). Every one talks (PRESENTER_SPEAKING_EXPRESSIONS). */
+export const SENTENCE_FACES = {
+  NEUTRAL: 'rest',
+  CURIOUS: 'investigating',
+  TENSE: 'skeptical',
+  SOMBER: 'thinking',
+  EXCITED: 'excited',
+  REFLECTIVE: 'thinking',
+} as const satisfies Record<DeliveryEmotion, PresenterExpression | 'rest'>;
+
+/** A sentence's face: its emotion's; a neutral line's question is skeptical and its exclamation excited (never a grin in a somber story). */
+export function sentenceFace(emotion: DeliveryEmotion | null, mark: SpecSentence['mark'], restFace: PresenterExpression): PresenterExpression {
+  const own = SENTENCE_FACES[emotion ?? 'NEUTRAL'];
+  if (own !== 'rest') return own;
+  if (mark === '?') return 'skeptical';
+  if (mark === '!' && restFace !== NARRATOR_REST_FACE.somber) return 'excited';
+  return restFace;
+}
+
+/**
+ * The track with his face changing at each sentence boundary while he is at rest (the rest face, standing front):
+ * from the middle of the pause between two sentences, the next one's face (sentenceFace). A reaction is never
+ * changed or cut short; before the first sentence he keeps the rest face. Repeats dropped, at most maxBeats.
+ */
+export function withSentenceFaces(track: readonly PresenterBeat[], sentences: readonly (SpecSentence & { emotion: DeliveryEmotion | null })[], restFace: PresenterExpression): PresenterBeat[] {
+  const changes = sentences.map((x, i) => ({ fromMs: i === 0 ? x.startMs : Math.round((sentences[i - 1]!.endMs + x.startMs) / 2), face: sentenceFace(x.emotion, x.mark, restFace) }));
+  const faceAt = (ms: number) => changes.findLast((c) => c.fromMs <= ms)?.face ?? restFace;
+  const out: PresenterBeat[] = [];
+  const push = (b: PresenterBeat) => {
+    const last = out[out.length - 1];
+    if (last && last.expression === b.expression && last.pose === b.pose) return;
+    if (last && b.fromMs <= last.fromMs) out[out.length - 1] = { ...b, fromMs: last.fromMs };
+    else out.push(b);
+  };
+  track.forEach((b, i) => {
+    const atRest = b.expression === restFace && b.pose === 'front';
+    if (!atRest) return push(b);
+    const to = track[i + 1]?.fromMs ?? Infinity;
+    push({ ...b, expression: faceAt(b.fromMs) });
+    for (const c of changes) if (c.fromMs > b.fromMs && c.fromMs < to) push({ fromMs: c.fromMs, expression: c.face, pose: 'front' });
+  });
+  return out.slice(0, NARRATOR_LIMITS.maxBeats);
+}
+
 // ── The spec, the measures, the report ───────────────────────────────────────
 
-/** The mouth over the whole video, one level a frame: the narration's loudness and words on the video's clock (none metered: at rest). */
-export function narratorMouth(envelope: LoudnessEnvelope | null, words: readonly { startMs: number; endMs: number }[], frames: number): Uint8Array {
+/** The characters of a narration as its voice timed them (NarrationAlignment's), on some clock. */
+export type NarrationCharacters = NonNullable<MouthTimings['characters']>;
+
+/**
+ * The lively mouth (SW-031, the profile's narrator.mouth 'lively'): the syllabic rule, with the narration's characters
+ * where the voice timed them (on the narration's clock, moved by `offsetMs` onto the video's as its words are), and
+ * every timing moved onto the clock the narration is heard on (`lateMs`, narrationLateMs).
+ */
+export interface LivelyMouth {
+  characters?: NarrationCharacters | null;
+  /** Where the narration starts on the video's timeline (the assembled spec's offsetMs: the title card). */
+  offsetMs: number;
+  lateMs: number;
+}
+
+/**
+ * The mouth over the whole video, one level a frame: the narration's loudness and words on the video's clock (none
+ * metered: at rest). With `lively`, the syllabic rule on the timings as heard; without, the restrained rule as before.
+ */
+export function narratorMouth(envelope: LoudnessEnvelope | null, words: readonly { startMs: number; endMs: number }[], frames: number, lively?: LivelyMouth): Uint8Array {
   const n = Math.min(frames, NARRATOR_LIMITS.maxFrames);
-  const levels = envelope ? timedMouthLevels(envelope, { words }, n) : new Uint8Array(n).fill(MOUTH_LEVEL.rest);
+  if (!envelope) return new Uint8Array(n).fill(MOUTH_LEVEL.rest);
+  if (!lively) return timedMouthLevels(envelope, { words }, n, MOUTH_RULE).subarray(0, n);
+  const characters = lively.characters ? shiftTimings({ words: [], characters: lively.characters }, lively.offsetMs).characters : null;
+  const levels = timedMouthLevels(envelope, shiftTimings({ words, characters }, lively.lateMs), n, LIVELY_MOUTH_RULE);
   return levels.subarray(0, n);
+}
+
+/**
+ * The samples an MP3 decoder plays before a file's first sound when the file does not say to skip them: the encoder's
+ * delay (576, LAME's) and the decoder's own (529). A narration joined from MP3 takes (joinClips) carries no such
+ * header, so it is heard this much after the clock its words were timed on (measured on locally encoded takes through
+ * a sample's timing path: 23.9 to 25.1 ms at 44.1 kHz, SW-031).
+ */
+export const MP3_PRIMING_SAMPLES = 1105;
+
+/** How long after its timings' clock a narration file is heard (ms): an MP3 without a gapless header (its priming), else 0. */
+export function narrationLateMs(bytes: Uint8Array, mimeType: string): number {
+  if (mimeType !== 'audio/mpeg') return 0;
+  try {
+    const info = parseMp3(bytes);
+    // A file that keeps its own Xing/Info header tells the decoder to skip the priming.
+    const head = Buffer.from(bytes.subarray(0, Math.min(bytes.length, (info.ranges[0]?.start ?? 0) + 4))).toString('latin1');
+    if (/Xing|Info/.test(head)) return 0;
+    return (MP3_PRIMING_SAMPLES / info.sampleRate) * 1000;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -815,6 +918,10 @@ export function presenterCheck(r: AnimationPresenterReport, scenes: readonly Nar
 
 // ── The whole narrator of a build ────────────────────────────────────────────
 
+/** The settles' times (ms, strictly increasing, at most maxBeats): where each sentence that ends with a mark ends. */
+export const sentenceEnds = (sentences: readonly SpecSentence[]): number[] =>
+  [...new Set(sentences.filter((x) => x.mark !== null).map((x) => Math.round(x.endMs)))].sort((x, y) => x - y).slice(0, NARRATOR_LIMITS.maxBeats);
+
 export interface NarrateInput {
   /** The built scenes on the narration clock (buildScenes' final), their stills and report rows (changed in place where a corner was cleared). */
   final: readonly SpecScene[];
@@ -832,6 +939,12 @@ export interface NarrateInput {
   /** A set's picture → the mean luma of his corner in it (null: not measured). */
   lumas?: ReadonlyMap<string, number | null>;
   emotions?: readonly DeliveryEmotion[];
+  /** The narration's words on the narration clock, as the script writes them: with narrator.motion 'living', his sentences (SW-031). */
+  words?: readonly StageWord[];
+  /** The narration's characters on the narration clock, where its voice timed them: with narrator.mouth 'lively', its bilabials close his mouth (SW-031). */
+  characters?: NarrationCharacters | null;
+  /** How long after its timings' clock the narration is heard (narrationLateMs): the lively mouth is timed on the sound. */
+  narrationLateMs?: number;
   /** The narration metered on the video's clock (null: not metered, the mouth rests). */
   envelope: LoudnessEnvelope | null;
   maxHold: number;
@@ -858,7 +971,10 @@ export interface Narrated {
  */
 export function narrate(a: NarrateInput): Narrated {
   const first = a.assemble(a.final);
+  const living = a.narrator.motion === 'living';
   const { spec } = first;
+  // Living (SW-031): the narration's sentences on the video's timeline, from the words as the captions show them.
+  const sentences = living ? sentencesOf(timelineCaptionWords(a.words ?? [], first.offsetMs, spec.durationMs)) : [];
   const blocked = new Set([...a.corners].filter(([, c]) => !c.cleared).map(([id]) => id));
   const paramsOf = new Map(a.final.map((s) => [s.id, s.params]));
   const plan = planNarrator({
@@ -874,6 +990,7 @@ export function narrate(a: NarrateInput): Narrated {
       return p.success && sceneHalo(p.data, a.lumas ?? new Map());
     },
     ...(a.emotions ? { emotions: a.emotions } : {}),
+    ...(living ? { sentences } : {}),
   });
   const on = new Set(spec.scenes.filter((_, i) => plan.states[i] === null).map((s) => s.id));
   const notes: string[] = [];
@@ -894,11 +1011,24 @@ export function narrate(a: NarrateInput): Narrated {
     }
     return { ...s, params: c.params };
   });
-  const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec));
+  // Lively (SW-031): the syllabic rule, with the characters on the video's clock, timed on the narration as heard.
+  const lively: LivelyMouth | undefined = a.narrator.mouth === 'lively' ? { characters: a.characters ?? null, offsetMs: first.offsetMs, lateMs: a.narrationLateMs ?? 0 } : undefined;
+  const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec), lively);
   const windows = plan.windows.map(({ scenes: _s, ...w }) => w);
-  const narrator: RenderNarrator = { files: a.files, height: a.narrator.height, windows, track: plan.track, mouth: { levels: encodeMouthLevels(levels) } };
+  const narrator: RenderNarrator = {
+    files: a.files,
+    height: a.narrator.height,
+    // Bigger and a bit off the screen (SW-031): the profile's scale and bleed, when it has them.
+    ...(a.narrator.scale !== undefined ? { scale: a.narrator.scale } : {}),
+    ...(a.narrator.bleed ? { bleed: a.narrator.bleed } : {}),
+    windows,
+    track: plan.track,
+    mouth: { levels: encodeMouthLevels(levels) },
+    // Living (SW-031): where each sentence ends, he settles.
+    ...(living ? { motion: { sentenceEndsMs: sentenceEnds(sentences) } } : {}),
+  };
   const assembled = a.assemble(scenes, narrator);
-  const corner = narratorZone(a.narrator.height, assembled.spec.width / assembled.spec.height).reserved;
+  const corner = narratorZone(a.narrator, assembled.spec.width / assembled.spec.height).reserved;
   const overlaps = narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect);
   const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps));
   const check = presenterCheck(report, assembled.spec.scenes, plan);

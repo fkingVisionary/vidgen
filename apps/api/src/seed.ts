@@ -103,7 +103,7 @@ function logSayWhat(r: SayWhatSeedResult): void {
   if (r.created) {
     console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the cut-out cartoon (the ${SAY_WHAT_VISUAL_PRESET} visual profile, ${r.visualProfileFamilyId})`);
   } else {
-    const added = [r.look ? `for its look (v${r.look.version})` : null, r.narrator ? `for its narrator (v${r.narrator.version})` : null, r.sfx ? `for its sound effects (v${r.sfx.version})` : null].filter(Boolean);
+    const added = [r.look ? `for its look (v${r.look.version})` : null, r.narrator ? `for its narrator (v${r.narrator.version})` : null, r.sfx ? `for its sound effects (v${r.sfx.version})` : null, r.scenes ? `for its scenes (v${r.scenes.version})` : null].filter(Boolean);
     console.log(`Channel "Say What?" already exists (${r.channelId}, slug "${r.slug}"); ${added.length ? `${added.length === 1 ? 'a guide version is' : 'guide versions are'} added ${added.join(', ').replace(/, (?=[^,]*$)/, ' and ')}` : 'its guide versions are left unchanged'}`);
     if (r.registered) console.log(`Registered ${r.registered} missing Say What? brand file(s) (${r.uploaded} uploaded)`);
     if (r.voiceFamilyCreated) console.log(`Made the Say What? voice family and bound it to the channel (${r.voiceFamilyId})`);

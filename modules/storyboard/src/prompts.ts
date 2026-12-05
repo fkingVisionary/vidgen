@@ -70,6 +70,24 @@ ${UNCERTAINTY_DEVICES.map((d) => `- ${d}: ${UNCERTAINTY_DEVICE_HELP[d]}`).join('
 A device must show in what you return: SOURCE_SHOWN needs a SHOWS_SOURCE claim; COMPETING_VERSIONS two accounts or a caption naming both; LABELLED_LEGEND a reconstruction label or caption; STYLISED_UNREAL a painterly, illustrated or graphic look; ABSENCE no subject performing the act.`;
 
 /**
+ * The channel's people rule (SW-031, Say What?: "mostly empty images without
+ * characters or anything going on"), behind the channel gate: only a profile
+ * whose visual.staging asks for people in every shot gets it, appended to the
+ * beats, shots and repair prompts. Every other channel's prompts are as they were.
+ */
+export const STORYBOARD_PEOPLE_VERSION = 'people-1';
+
+const PEOPLE = `PEOPLE IN EVERY SHOT (the channel's rule)
+- Every shot over the story shows at least one person from the story doing what the narration says: list them as the shot's subjects (by cast id, or an anonymous figure such as townsfolk, a crowd, a clerk). No empty streets, rooms or landscapes; a place is seen with its people in it.
+- An absence, a legend or a record is told through people: onlookers at what is missing (townsfolk staring at the shoes left at a shrine), a teller and listeners (a pamphlet seller telling the tale to a crowd), a reader or a clerk (a clerk at a ledger).
+- With ABSENCE the act stays unseen: the onlookers are subjects with no action of their own (the action field empty), and what they do with what is missing is their interactions.
+- A thing is shown with the people it belongs to, resting on the floor or a table, or held; never alone on a wall, a window ledge or in the air.
+- No words on the picture beyond the device a shot needs (a reconstruction label): no floating words, signs or question marks to tell what the people can show.`;
+
+/** The people rule for a channel that asks for it, else nothing (the prompt is unchanged). */
+const people = (on: boolean) => (on ? `\n\n${PEOPLE}` : '');
+
+/**
  * What the storyboard is told the film is: the channel profile's
  * visual.framing, "documentary" without one (History & Economics, and every
  * project in no channel).
@@ -88,7 +106,7 @@ function look(p: VisualStyleProfileConfig): string {
 - Rhythm (${p.density.toLowerCase()}): an average shot of ${d.averageShotSec.min}–${d.averageShotSec.max} s, at most ${d.maxCutsPerMinute} cuts a minute.${p.notes ? `\n- Notes: ${p.notes}` : ''}`;
 }
 
-export function beatsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING): string {
+export function beatsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false): string {
   return `You plan the visual beats of ${filmOf(framing)} storyboard over narration that has already been recorded. A visual beat is one visual idea over a span of the narration: one block may need several beats, and one beat may span several blocks.
 
 ${NEUTRAL}
@@ -112,10 +130,10 @@ ${CLASSES}
 
 ${STORY}
 
-${look(profile)}`;
+${look(profile)}${people(withPeople)}`;
 }
 
-export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING): string {
+export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false): string {
   return `You plan the shots of some visual beats of ${filmOf(framing)} storyboard, over narration that has already been recorded. Each beat has one or more shots; together they tile the beat.
 
 ${NEUTRAL}
@@ -132,10 +150,10 @@ ${DEVICES}
 
 ${STORY}
 
-${look(profile)}`;
+${look(profile)}${people(withPeople)}`;
 }
 
-export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING): string {
+export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false): string {
   return `You repair the shots of some visual beats of ${filmOf(framing)} storyboard. Each beat comes with its shots as they are and what the checks found. Return replacement shots for each beat: the whole beat, tiling it from its first cut point to its last, with the findings fixed and nothing else made worse. A replacement is kept only when it removes blocking findings and adds none.
 
 ${NEUTRAL}
@@ -148,5 +166,5 @@ ${RULES}
 
 ${DEVICES}
 
-${look(profile)}`;
+${look(profile)}${people(withPeople)}`;
 }

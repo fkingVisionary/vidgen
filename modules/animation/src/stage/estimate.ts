@@ -8,6 +8,7 @@ import { choreographed, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
+import { stagingRules } from '../visual-policy.ts';
 import type { CastNeed } from './types.ts';
 
 /**
@@ -127,7 +128,7 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
   }
   const needs = expectedNeeds(inputs);
   const period = title;
-  const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast }).length;
+  const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, ART_DIRECTION_MAX_TOKENS, opts.model));
   const qa = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(3, 6000));
   // Where a figure's QA is also shown its face enlarged and asked for its build and drawing defects (the anchors are

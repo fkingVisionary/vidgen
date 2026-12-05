@@ -71,6 +71,8 @@ class SampleAI implements AIProvider {
     // Asked for the sound (a channel with sound effects): the street's ambience and the dancers' feet on the cobbles.
     const sound = (req.system ?? '').includes('THE SOUND\n');
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
+    // Pops off (Say What?'s guide v6, SW-031): its answer schema has no pops field, so the scene leaves them out.
+    const popsOff = (req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops');
     return answer({
       scenes: shots.map((shot) => {
         const w = (i: number) => shot.words[Math.min(shot.words.length - 1, i)]!;
@@ -80,7 +82,7 @@ class SampleAI implements AIProvider {
           colour: '#e9d3a8',
           actors: [{ id: 'dancer', character: 'dancer', subjectKey: null, x: 0.42, height: 0.62, flip: false, enter: { at: w(0), from: 'none' }, exit: null, poses: [{ at: w(3), pose: 'point' }], talk: [], hops: [w(2), w(5)], sizeGag: false }],
           props: [{ id: 'shoes', prop: 'red-shoes', height: 0.1, keys: [{ at: w(1), x: 0.6, y: -0.2, rotation: 0 }, { at: w(4), x: 0.62, y: 0.62, rotation: 90 }], arc: 60, landing: 'bounce', placement: 'moves' }],
-          pops: [{ at: w(4), until: null, text: '!', x: 0.3, y: 0.3, size: 110, colour: null, rotation: -8 }],
+          ...(popsOff ? {} : { pops: [{ at: w(4), until: null, text: '!', x: 0.3, y: 0.3, size: 110, colour: null, rotation: -8 }] }),
           shapes: [],
           camera: [],
           ...(sound ? { sound: { ambience: 'a crowded street in a late medieval town, murmuring onlookers', effects: [{ what: 'bare feet stamping on cobbles', at: w(4), length: 'short' as const }] } } : {}),

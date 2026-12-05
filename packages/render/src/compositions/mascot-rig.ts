@@ -455,6 +455,17 @@ export const ARM_POLICIES: Record<PresenterPose, ArmPolicy> = {
   shrug_laugh: { right: 1.4, left: 1.4, periodSec: 1.4 },
 };
 
+/**
+ * The rig's amplitudes: PRESENTER_MOTION's by default. The narrator's living motion (SW-031, narrator-motion.ts)
+ * draws the same nods, antennae and breath larger, since at his size the presenter's full-frame angles are a pixel.
+ */
+export interface RigAmplitudes {
+  nodDeg: number;
+  antennaDeg: number;
+  antennaIdleDeg: number;
+  breathScale: number;
+}
+
 /** The rig's angles and breath at one frame. */
 export interface RigMotion {
   /** Head tilt about the neck, degrees (clockwise on screen positive). */
@@ -497,7 +508,7 @@ const clampAbs = (x: number, max: number) => Math.max(-max, Math.min(max, x));
  * in any order). Frame 0 is the drawing exactly as its file has it: every
  * angle starts at zero and the breath at 1.
  */
-export function rigMotion(levels: Uint8Array, frames: number, fps: number): RigMotion[] {
+export function rigMotion(levels: Uint8Array, frames: number, fps: number, amp: RigAmplitudes = PRESENTER_MOTION): RigMotion[] {
   const M = PRESENTER_MOTION;
   const nods = emphasisFrames(levels);
   const head = new Float64Array(frames);
@@ -506,11 +517,11 @@ export function rigMotion(levels: Uint8Array, frames: number, fps: number): RigM
     const dir = n % 2 === 0 ? 1 : -1;
     for (let f = start; f < Math.min(frames, start + 4 * M.nodPeriodFrames); f++) {
       const s = nodShape(f - start);
-      head[f]! += dir * M.nodDeg * s;
+      head[f]! += dir * amp.nodDeg * s;
       lift[f] = Math.max(lift[f]!, Math.max(0, s));
     }
   });
-  for (let f = 0; f < frames; f++) head[f] = clampAbs(head[f]!, M.nodDeg);
+  for (let f = 0; f < frames; f++) head[f] = clampAbs(head[f]!, amp.nodDeg);
 
   // Antennae: a damped spring per antenna, driven by the head's angular acceleration (they lag the nod), plus an idle sway.
   const dt = 1 / fps;
@@ -535,13 +546,13 @@ export function rigMotion(levels: Uint8Array, frames: number, fps: number): RigM
   const out: RigMotion[] = [];
   for (let f = 0; f < frames; f++) {
     const t = f / fps;
-    const idleR = M.antennaIdleDeg * Math.sin((2 * Math.PI * t) / M.antennaIdlePeriodSec[0]);
-    const idleL = -M.antennaIdleDeg * Math.sin((2 * Math.PI * t) / M.antennaIdlePeriodSec[1]);
+    const idleR = amp.antennaIdleDeg * Math.sin((2 * Math.PI * t) / M.antennaIdlePeriodSec[0]);
+    const idleL = -amp.antennaIdleDeg * Math.sin((2 * Math.PI * t) / M.antennaIdlePeriodSec[1]);
     out.push({
       head: head[f]!,
-      antennaRight: clampAbs(idleR + springR[f]!, M.antennaDeg),
-      antennaLeft: clampAbs(idleL + springL[f]!, M.antennaDeg),
-      breath: 1 + (M.breathScale / 2) * (1 - Math.cos(2 * Math.PI * M.breathHz * t)),
+      antennaRight: clampAbs(idleR + springR[f]!, amp.antennaDeg),
+      antennaLeft: clampAbs(idleL + springL[f]!, amp.antennaDeg),
+      breath: 1 + (amp.breathScale / 2) * (1 - Math.cos(2 * Math.PI * M.breathHz * t)),
       nodLift: lift[f]!,
     });
   }
@@ -637,12 +648,12 @@ export interface PresenterTimeline {
   motion: RigMotion[];
 }
 
-/** Everything the presenter shows over a scene of `frames` frames (computed once per scene). */
-export function presenterTimeline(track: readonly PresenterBeat[], encodedLevels: Uint8Array, frames: number, fps: number): PresenterTimeline {
+/** Everything the presenter shows over a scene of `frames` frames (computed once per scene); `amp`: the rig's amplitudes (default PRESENTER_MOTION's). */
+export function presenterTimeline(track: readonly PresenterBeat[], encodedLevels: Uint8Array, frames: number, fps: number, amp?: RigAmplitudes): PresenterTimeline {
   const levels = new Uint8Array(frames).fill(MOUTH_LEVEL.rest);
   levels.set(encodedLevels.subarray(0, frames));
   const beats = timelineBeats(track, levels, frames, fps);
-  return { frames, fps, beats, levels, motion: rigMotion(levels, frames, fps) };
+  return { frames, fps, beats, levels, motion: rigMotion(levels, frames, fps, amp) };
 }
 
 /** The index of the beat a frame falls in. */

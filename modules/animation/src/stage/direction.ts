@@ -1,7 +1,7 @@
 import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 import { castKeyOf, characterProblem, choreographed, planCharactersOf, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -104,13 +104,16 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     : 'Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video\'s scenes mostly happen in two or three places.';
   // The presenter is named and described so it is never cast, nor anything that looks like it (History & Economics has none).
   const presenter = v.presenter ? ` The channel's presenter, ${presenterDescribed(v.presenter)}, is never cast here, nor any character that looks like it or is named after it: it is drawn from its own master in its own segments.` : '';
-  const presence =
-    v.presence === 'every-scene'
+  // People in every shot (SW-031): the cast holds the people an absence, a legend or a record is told through.
+  const people = !!stagingRules(guide.profile)?.people && v.presence !== 'every-scene';
+  const presence = people
+    ? `PEOPLE IN EVERY SHOT: cast the people every shot needs, so each shot shows at least one person of the story doing what the narration says. A shot where the record shows nobody (ABSENCE), a legend, a later tale or a record is told through people: cast the onlookers, the teller and a listener or two, the clerk at the ledger (an extra the shots need has subjectKey null and is GENERIC), never an invented stand-in for a real person and never anyone doing what the record does not show.${presenter}`
+    : v.presence === 'every-scene'
       ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.${presenter}`
       : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${presenter}`;
   // The cut-out cartoon without a guide stages its comparisons and lone objects with devices the cast must hold.
   const devices = cartoonWithoutGuide(v)
-    ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (it is shown large on an insert card, or resting on a table or the floor of its set), with its real sizeVsPerson.`
+    ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (${people ? "held up or stared at by the shot's people, or resting on the floor or a table in front of them" : 'it is shown large on an insert card, or resting on a table or the floor of its set'}), with its real sizeVsPerson.`
     : '';
   return `You are the art director of ${withArticle(v.descriptor)}. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
 
@@ -160,7 +163,7 @@ function subjectBrief(s: SubjectInput): string {
   return `- ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${k}): ${parts.join('; ')}`;
 }
 
-export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex }): string {
+export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; people?: boolean }): string {
   const staged = a.shots.filter(choreographed);
   return [
     `VIDEO: ${a.title}`,
@@ -172,7 +175,7 @@ export function artDirectionPrompt(a: { title: string; period: string; shots: re
     `SHOTS TO STAGE (${staged.length})`,
     ...staged.map((s) => {
       const heard = wordsOver(a.words, s).map((w) => w.text).join(' ');
-      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? ' | NO PEOPLE' : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
+      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : a.people ? ' | subjects: none (cast the people it is told through)' : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? (a.people ? ' | ABSENCE: told through the people around it' : ' | NO PEOPLE') : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
     }),
     '',
     indexBrief(a.cast),
@@ -202,7 +205,7 @@ export const propSize = (v: number | null | undefined) => (typeof v === 'number'
  * none is given) decides whether a derived set is drawn in its shot's light
  * and how a derived prop is described; its presenter is never planned.
  */
-export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy }): CastPlan {
+export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy; people?: boolean }): CastPlan {
   const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
   const notes: string[] = [...out.notes];
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
@@ -243,7 +246,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   }
   // Every subject a staged shot shows has a character: the derived one where the plan has none.
   for (const shot of ctx.shots.filter(choreographed)) {
-    if (shot.spec.uncertaintyDevice === 'ABSENCE') continue;
+    // An ABSENCE shot shows nobody of the record; where every shot shows people (SW-031) it is told through them.
+    if (shot.spec.uncertaintyDevice === 'ABSENCE' && !ctx.people) continue;
     for (const x of shot.subjects) {
       const subject = subjects.get(x.subjectKey);
       if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || characters.some((c) => c.subjectKey === subject.key)) continue;
@@ -320,7 +324,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
 }
 
 /** The plan code derives from the continuity specs when the art director cannot be asked. */
-export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy }): CastPlan {
+export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy; people?: boolean }): CastPlan {
   const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], notes: [] }, ctx);
   for (const c of plan.characters) if (ctx.cast.characters.some((x) => x.key === c.key)) c.reuse = true;
   return { ...plan, source: 'derived', notes: ['derived from the storyboard continuity specs (no art director call)', ...plan.notes.filter((n) => !n.startsWith('subject '))] };

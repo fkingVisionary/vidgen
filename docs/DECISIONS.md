@@ -745,6 +745,115 @@ there."), with the technical lead's defaults (SFX-1).
   a project pinned to one renders without them until it is moved to v5.
   Known issues: KI-320 to KI-329.
 
+## SW-031: Scenes with people, no floating words, a living narrator
+
+Date: 2026-12-05. Decided by: the owner, on the first real sample (the
+Dancing Plague): "Some issues with the preview that need to get caught like
+why is there just mostly empty images without characters or anything going
+on and also the floating words. Also the little mascot needs some body
+movement maybe because it seems a little weird being fully static." With the
+technical lead's rules for each (SCENE-1).
+
+- Every Say What? story shot shows at least one person of the story doing
+  what the narration says, for most of the shot. An absence, a legend or a
+  record is told through people (townsfolk staring at the shoes left at the
+  shrine, a pamphlet seller telling the tale to a crowd, a clerk at a
+  ledger), never by an empty set. The rule is in the storyboard's shot plan,
+  the art director's cast and the choreographer's direction.
+- No floating words: no pops, no banners, no words in a bubble. The
+  choreographer's answer has no field for them and none is drawn from any
+  answer. The captions carry the narration; the place and date of a story's
+  first shot are said by the narration.
+- A prop rests on the floor, the ground or a table top, or is held: never on
+  a wall, a window sill or a shelf (the clog on the window ledge).
+- The narrator moves while he is on screen: a breathing bob of a few
+  pixels, a gentle sway, the antennae wobbling, a small nod on stressed
+  words, a settle and a change of face (from his own expressions, by the
+  line's mood) at sentence ends, a blink every few seconds. The master's
+  art, colours and design never change, and he never leaves his corner or
+  moves over the captions.
+- His lips follow the words (the owner, on the same sample, through the
+  technical lead: "on the first pass I felt like his lips weren't animated
+  enough like they weren't lining up with the words much"). For Say What?'s
+  narrator this replaces SW-014's restrained talking (half the common state,
+  open only on the loudest peaks); SW-014's option (b), the skeptical face's
+  flat line between words, and the approved art stay. With the same four
+  states and art, the mouth opens on most syllables, closes between
+  syllables and at every join between words, closes on every m, b and p,
+  changes about 6 to 7 times a second and holds each state at least three
+  frames (no flicker). It is timed to the narration as it is heard. Why it
+  looked out of step, measured on a sample's own timing path with local
+  speech: the mouth was given the words' times only (the takes' character
+  times were never passed, so it closed on 24 to 34% of the heard m, b and
+  p); a narration joined from MP3 takes is heard about 25 ms late (the
+  encoder's and the decoder's priming, kept because the join drops the
+  takes' headers), and the rig's one frame of lead came on top, so its cues
+  showed about 58 ms early; and the half state held 61 to 64% of the
+  talking frames, in runs of 9 to 10 frames, up to a second, so the mouth
+  read as one held shape. Numbers: `brand/say-what/mascot/mouths/README.md`.
+- He is bigger and a bit off the screen (the owner, same message: "also I
+  feel like he could be bigger and a bit off the screen"). For Say What?
+  this changes SW-027's size: the figure is 1.4 times SW-027's 0.42 of the
+  frame height (his head about 248 px tall at 1080p, from 177), and the
+  frame's edges cut him on purpose: the bottom 18% of his figure (lower legs
+  and shoes) is below the frame and the left 10% (the side of his casing)
+  past its left edge, so he leans in from the corner. His face, eyes, mouth
+  and antennae stay whole on screen at every frame, his motion included.
+  His reserved corner holds his figure and everything his art reaches (a
+  held-out hand, the reading pose's question mark on a nod, the halo) plus
+  the margin: it grows from x 0 to 0.177, y 0.525 to 1 of a 16:9 frame to
+  x 0 to 0.242, y 0.450 to 1 (0.133 of the frame, from 0.084), so story
+  figures are kept clear of him at x ≥ 0.33 (from 0.27) and the captions
+  start right of x 0.242, where they can be at most 0.516 of the width wide
+  (from 0.647). A channel without these settings is drawn as before.
+- Code checks each render before it is rendered (`people`, `no-pops`,
+  `props-grounded`): a shot that breaks a rule is re-staged once with the
+  reason; one that still breaks it fails the render's checks. The look judge
+  marks an empty scene and floating words down.
+- Captions keep the script's punctuation and capitals and break at every
+  sentence end and scene cut (every channel with word captions).
+- The place and date stay with the narration: the lower third is a template
+  of the presenter's own segments and of clips, not of a story's stage, and
+  the narrator holds the bottom-left corner of every stage scene.
+- What the task left open, decided by the builder: the people rule counts an
+  actor on screen for at least half of a staged shot; a failing shot is
+  re-staged once before the render (steps `precheck` to `precheck.4`, under
+  the ceiling); a shot may get at most two GENERIC onlookers the story does
+  not name; the surfaces a prop may rest on are filtered in code (the
+  surfaces prompt is unchanged); "stressed words" are the narration's
+  loud onsets (an open mouth after a quiet stretch, at most one a second),
+  as the presenter's nods are, since the script's emphasis marks are not
+  carried to the render; the lively mouth keeps SW-014's three-frame hold
+  (two frames reached 8 changes a second but showed two-frame states), has
+  no lead (the measured best: it closes on every heard m, b and p, 92% with
+  one frame of lead) and moves its timings by the MP3's priming; a
+  storyboard's render, whose narration does not carry the voice's
+  character times yet, gets the lively rule on the words only.
+- What the task left open on his size, decided by the builder: the bleed is
+  0.1 of his figure's width to the left and 0.18 of its height below (in
+  his presenting pose the cut lands at his shins and on the casing's side
+  panel; the screen is never cut); on a 'slide' edge a bleeding narrator fades in and out in
+  place over the slide's frames instead of sliding, since a slide takes his
+  face across the frame's left edge; his lean to the left is capped at
+  about 1° (from 1.9°) so his face keeps its margin from that edge; his
+  larger corner reserves his art's measured reach (the poses reach master
+  x 1037 where the figure box used for his size ends at 870), not the
+  figure box alone, so his hand never reaches the captions; his corner is
+  never wider than a quarter of the frame, or than his unframed corner
+  where that is wider, so in a narrower frame he is scaled down to fit
+  (about 1.09 times his height at 4:3, about 0.9 times in portrait, where
+  his reserved width is the old one); the look judge is told he is drawn
+  cut by the frame's edges on purpose, so it does not mark the crop down.
+- **Built** (SCENE-1, 2026-12-05): the profile's `visual.staging`,
+  `visual.narrator.motion`, `visual.narrator.mouth`, `visual.narrator.scale`
+  and `visual.narrator.bleed`. The seed gives them once, as a new guide version,
+  to a Say What? channel none of whose versions has had a staging:
+  production's channel (at guide v5, the sound effects') gets them as guide
+  v6 on its next deploy (the deploy log says "Gave the channel its scenes as
+  guide v6"), and a channel made from now on has them from its version 1. A
+  project pinned to an earlier version renders as it did until it is moved.
+  Known issues: KI-350 to KI-359.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

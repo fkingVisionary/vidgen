@@ -154,10 +154,11 @@ story from his corner of the frame (below).
 - Characters and settings change with every story: the people, costumes,
   places and objects of the time and place where it happened, always in this
   one hand (the channel's style anchors: a figure and a set drawn in it).
-- Lively, never a stiff line-up: each person does one clear thing with an
-  expression; pops ("?", "!!", "z z z"), thought bubbles, a scale for a
-  comparison, maps with labels, banners, stamped documents, a sunburst insert
-  card for a lone object, title cards.
+- Lively, never a stiff line-up and never an empty set: each person does one
+  clear thing with an expression; thought bubbles holding a drawn thing, a
+  scale for a comparison, maps with labels, title cards. No words float on
+  the picture (no pops, no banners, no insert cards): the captions carry the
+  narration (SW-031, below).
 - Not photoreal, not an oil painting, not a 3D render, not photorealistic AI
   backgrounds, never a cartoon mascot pasted on a photo.
 - Direction (not compositions to copy): abandoned towns, lost ships, missing
@@ -167,13 +168,82 @@ story from his corner of the frame (below).
   screen: it has its own segments (the introduction, the transitions and the
   conclusion, full frame), and it narrates every story from the bottom-left
   corner of the frame (SW-024, with the defaults of SW-027). There it is
-  small (0.42 of the frame's height), faces into the picture and is never
+  0.42 of the frame's height by default, drawn 1.4 times that and partly off
+  the frame for Say What? (SW-031, below), faces into the picture and is never
   mirrored, talks with the story's narration and reacts to it. It is on
   screen for about 75% of each story (a render under 60% fails its check),
   steps aside only where a shot needs the whole frame (a map, a document,
   the climax), and is never away longer than 15 s by choice. The story
   scenes have their own cast: it is never cast or painted into a story
   scene, and the stage keeps its corner clear.
+
+### Scenes
+
+Every story scene has its people in it, and nothing floats (SW-031,
+2026-12-05). The owner on the first sample: "why is there just mostly empty
+images without characters or anything going on and also the floating words.
+Also the little mascot needs some body movement".
+
+- Every story shot shows at least one person of the story doing what the
+  narration says, for most of the shot: never an empty set. An absence, a
+  legend or a record is told through people: townsfolk staring at the shoes
+  left at the shrine, a pamphlet seller telling the tale to a crowd, a clerk
+  at a ledger. A person a shot needs and the cast lacks is drawn the way the
+  cast library draws every character, under the render's cost ceiling.
+- There are no words on the picture: no pops ("?", "!!", a date, "THE
+  LEGEND SAYS…"), no banners, no words in a thought or speech bubble. The
+  captions carry the narration. The place and date of a story's first shot
+  are said by the narration (the stage has no lower third; the presenter's
+  own segments keep theirs).
+- A prop rests on the floor, the ground or a table top, or is held by a
+  character: never on a wall, a window sill or a shelf, never in mid-air.
+- The narrator is alive in his corner: he breathes, sways and leans a degree or so (a bob of about 4 px at 1080p),
+  his antennae wobble, he nods and leans in on stressed words, settles (a
+  small dip and nod) at the end of each sentence, and blinks every 2.4 to
+  4.8 s (not the excited face, whose eyes are outlined arcs). Between
+  sentences, while no reaction is showing, his face follows the line's
+  mood: curious investigating, tense skeptical, somber or reflective
+  thinking, excited excited, neutral his rest face (a neutral question
+  skeptical, a neutral exclamation excited unless the story is somber).
+  Only the master's own art moves; his design, colours and corner never
+  change, and he never moves over the captions.
+- He is big and a bit off the screen (`narrator.scale` 1.4, `narrator.bleed`
+  0.1 left and 0.18 below, SW-031): 1.4 times the 0.42 of SW-027, his head
+  about 248 px tall at 1080p, his shins and shoes below the frame and the
+  side of his casing past its left edge, so he leans in from the corner. His
+  face, eyes, mouth and antennae are whole on screen at every frame; he
+  fades in and out in place where he used to slide. His corner, which the
+  scenes and the captions keep clear, holds everything his art reaches (a
+  held-out hand, a question mark on a nod, the halo): x 0 to 0.242, y 0.450
+  to 1 of a 16:9 frame. Story figures stand at x ≥ 0.33 and the captions
+  start right of 0.242 (at most 0.516 of the width wide).
+- His lips follow the words (`narrator.mouth: 'lively'`, SW-031): with the
+  approved four states (rest, closed, half, open) and no new drawings, the
+  mouth opens on most syllables (open about a third of the talking frames),
+  closes between syllables, at every join between words and on every m, b
+  and p the voice's character times show, changes 6 to 7 times a second and
+  holds each state at least three frames. It is timed on the narration as
+  heard: a narration joined from MP3 takes plays about 25 ms after its
+  alignment's clock, and the mouth moves by that, with no lead. The cold
+  open's and the episode's presenter keep SW-014's restrained talking.
+- The captions show the script's words as written, with their punctuation
+  and capitals, and a caption breaks at every sentence end and every scene
+  cut: no word is carried into the next sentence or the next shot.
+- Code checks each scene before anything is rendered (`people`, `no-pops`,
+  `props-grounded`): a shot that breaks a rule goes back to the
+  choreographer once with the reason, and a render that still breaks one
+  fails its checks. The look judge marks an empty scene and floating words
+  down.
+- More people cost more pictures: the 30-second sample's estimate goes from
+  about $4.44 to $5.47 (17 to 23 new pictures and their checks), all of it
+  the extra people; the rules themselves add a fraction of a cent of
+  prompt. A shot that breaks a rule before the render costs one more
+  choreographer call, under the render's ceiling.
+- These are the profile's `visual.staging` and `visual.narrator` (`motion`,
+  `mouth`, `scale`, `bleed`).
+  The seed gives them once, as a new guide version, to a channel seeded
+  before them: production's gets them as guide v6 on its next deploy; a
+  project pinned to an earlier version renders as it did until it is moved.
 
 ### The mascot (locked traits)
 
