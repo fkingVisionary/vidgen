@@ -517,8 +517,10 @@ export interface EpisodeJourneyStory {
   projectId: string;
   status: ProjectStatus;
   failedFromStatus?: ProjectStatus | null;
-  /** A job of the story is queued or running. */
+  /** A job of the story is running (V3: a queued one is `queued`, not work). */
   working?: boolean;
+  /** A job of the story waits to run: a failed story with one is being tried again, not failed. */
+  queued?: boolean;
   /** Something about the story waits for the owner (a decision only they can make). */
   waitsForYou?: boolean;
 }
@@ -609,7 +611,9 @@ function storyLane(n: number, c: EpisodeJourneyInput['episode']['candidates'][nu
       const stop = STEP_JOURNEY[at] as JourneyStep;
       const gate = PROGRESS_GATE_OF_STATUS[eff] !== undefined;
       // The Director moves an episode's stories: a story at a gate is the Judge's, at a milestone it waits its turn.
-      const state: JourneyState = failed ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working || gate ? 'NOW' : 'WAITING';
+      // A failed story tried again (its job queued or running) is not said to have failed.
+      const retried = failed && (story.working === true || story.queued === true);
+      const state: JourneyState = failed && !retried ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working ? 'NOW' : retried ? 'WAITING' : gate ? 'NOW' : 'WAITING';
       set(stop, state);
     }
   }
@@ -694,8 +698,8 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   } else {
     const own = e.status as Exclude<EpisodeStatus, 'DENIED' | 'REJECTED' | 'CANCELLED' | 'COMMISSIONING' | 'SCRIPTING' | 'NARRATING' | 'PRODUCING'>;
     if (own === 'PITCHED' && act?.finding) {
-      tone = 'NOW';
-      text = w.episode[act.finding];
+      // Finding more, or looking again: said as being done only while its job runs (a queued one waits to start).
+      [tone, text] = moving(act, w.episode[act.finding]);
     } else if (own === 'PITCHED' || own === 'AWAITING_APPROVAL' || own === 'PUBLISHED') {
       tone = own === 'PUBLISHED' ? 'DONE' : 'YOU';
       text = w.episode[own];

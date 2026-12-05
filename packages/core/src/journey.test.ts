@@ -318,6 +318,14 @@ describe('an episode', () => {
       ['researching', 'NOW'],
     ]);
     expect(researchFailed.now.text).toBe('Story 1 failed');
+    // Tried again: its job waits to run (or runs), so it has not failed.
+    const retried = deriveEpisodeJourney(episode('COMMISSIONING', { stories: [story(1, 'FAILED', { failedFromStatus: 'RESEARCHING', queued: true }), story(2, 'FAILED', { failedFromStatus: 'RESEARCHING' }), story(3, 'FAILED', { failedFromStatus: 'RESEARCHING', working: true })] }));
+    expect(retried.lanes.map((l) => [l.word, l.cells[1]!.state])).toEqual([
+      ['waits its turn', 'WAITING'],
+      ['failed', 'FAILED'],
+      ['researching', 'NOW'],
+    ]);
+    expect(retried.now.text).toBe('Story 2 failed');
 
     const held = deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason: 'Over the cap by about $4', at: ago(3) } } });
     expect(held.now).toMatchObject({ tone: 'YOU', text: 'Waiting for you: it is on hold', left: null, more: 'Nothing moves until you answer.' });
@@ -360,7 +368,10 @@ describe('an episode', () => {
     expect(queued.lanes.map((l) => l.state)).toEqual(['WAITING', 'WAITING', 'WAITING']);
     // Picking waits while a named story is looked for again, or more are found.
     expect(at('PITCHED', { ...quiet, running: true, finding: 'LOOKING' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'NOW', text: 'Looking again for a story you named' });
-    expect(at('PITCHED', { ...quiet, finding: 'MORE' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'NOW', text: 'Finding more stories' });
+    expect(at('PITCHED', { ...quiet, running: true, finding: 'MORE' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'NOW', text: 'Finding more stories' });
+    // The ask's job is queued and no worker has taken it: waiting to start, not "finding".
+    expect(at('PITCHED', { ...quiet, queued: true, finding: 'MORE' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start' });
+    expect(at('PITCHED', { ...quiet, queued: true, fresh: true, finding: 'LOOKING' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start' });
     expect(at('PITCHED', quiet, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'YOU', text: 'Waiting for you: approve the stories' });
   });
 

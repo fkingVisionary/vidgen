@@ -263,6 +263,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
   }
   const orderOf = new Map(episodes.map((e) => [e.id, e.orderVersion]));
   const running = new Set(jobs.filter((j) => j.running > 0).map((j) => j.project_id));
+  const queued = new Set(jobs.filter((j) => j.queued > 0).map((j) => j.project_id));
   const moving = new Map<string, { running: boolean; queued: boolean }>();
   for (const j of jobs) {
     const m = moving.get(j.episode_id) ?? { running: false, queued: false };
@@ -279,9 +280,10 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     stories: new Map(
       [...group(projects, (p) => p.episodeId!)].map(([id, rows]) => [
         id,
-        // working: a job of it is running (a queued one no worker has taken is not work). waitsForYou: nothing of a
-        // story waits for the owner on its own yet (the Director decides its gates).
-        rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: running.has(p.id), waitsForYou: false })),
+        // working: a job of it is running (a queued one no worker has taken is not work); queued: one waits to run (a
+        // failed story's retry, say). waitsForYou: nothing of a story waits for the owner on its own yet (the Director
+        // decides its gates).
+        rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: running.has(p.id), queued: queued.has(p.id), waitsForYou: false })),
       ]),
     ),
     spend: new Map(spend.map((s) => [s.episode_id, { spent: Math.round(num(s.total) * 100) / 100, estimated: s.estimated === true, unpriced: s.unpriced }])),

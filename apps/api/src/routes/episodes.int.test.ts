@@ -346,7 +346,12 @@ describe('the episode routes', () => {
       let page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
       expect(page.openHold).toBeNull();
       expect(page.named[1]).toMatchObject({ status: 'LOOKING', looking: true, sentence: `Looking again for “${PILOT[1]}”…` });
-      expect(page.journey.now).toMatchObject({ tone: 'NOW', text: 'Looking again for a story you named' });
+      // Its look is queued and no worker has taken it: waiting to start; once a worker runs it, looking again.
+      expect(page.journey.now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start' });
+      const look = { projectId: ep.frameProjectId, type: 'EPISODE_PITCH' as const, status: 'QUEUED' as const };
+      await db.job.updateMany({ where: look, data: { status: 'RUNNING' } });
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).journey.now).toMatchObject({ tone: 'NOW', text: 'Looking again for a story you named' });
+      await db.job.updateMany({ where: { ...look, status: 'RUNNING' }, data: { status: 'QUEUED' } });
       const early = await s.post(`/api/episodes/${ep.id}/decision`, { decision: 'APPROVE' });
       expect(early.statusCode).toBe(409);
       // The look ends without the story (the scripted writer has no answer for it): held again, asking about it.

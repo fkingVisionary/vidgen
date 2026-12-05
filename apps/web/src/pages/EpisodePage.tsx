@@ -160,6 +160,12 @@ function Finding({ e }: { e: EpisodePageView }) {
   );
 }
 
+/** While the episode's journey waits (a queued job no worker has taken, or nothing running): what it says, as one line. */
+function queuedLine(e: EpisodePageView): string | null {
+  const now = e.journey.now;
+  return now.tone === 'WAITING' ? (now.more ? `${now.text}. ${now.more}` : `${now.text}.`) : null;
+}
+
 /** Calls the function at most once until `release` (a second tap while the first is sent sends nothing). */
 function useOnce() {
   const busy = useRef(false);
@@ -261,7 +267,7 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
           <HookCard key={p.key} p={p} n={pickNumber(e.picks, picked, p.key)} />
         ))}
         {looking.map((s) => (
-          <WorkingCard key={s.named} sentence={s.sentence ?? SHEET_WORDS.lookingStart(s.line)} note={SHEET_WORDS.youAsked} />
+          <WorkingCard key={s.named} sentence={s.sentence ?? SHEET_WORDS.lookingStart(s.line)} note={SHEET_WORDS.youAsked} waiting={queuedLine(e)} />
         ))}
         {waiting.map((s) => (
           <HoldCard key={s.named} episodeId={e.id} title={SHEET_WORDS.youAsked} sentence={s.sentence ?? e.openHold?.sentence ?? ''} details={e.openHold?.details ?? null} choices={choicesFor(e, s.named)} />
@@ -349,11 +355,14 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
   const finding = findingMoreCount(e, asked, Math.max(now, asked?.at ?? 0), stories);
 
   if (finding !== null) {
+    // Said as being found only while its job runs; a queued one waits to start.
+    const waiting = queuedLine(e);
     return (
-      <section className="flex items-start gap-3 rounded-lg border border-stone-200 bg-white px-3.5 py-3" aria-live="polite" data-finding-more>
-        <Spinner />
+      <section className="flex items-start gap-3 rounded-lg border border-stone-200 bg-white px-3.5 py-3" aria-live="polite" data-finding-more={waiting ? 'waiting' : 'working'}>
+        {waiting ? <span className="mt-[5px] size-2.5 shrink-0 rounded-full bg-stone-400 ring-4 ring-stone-200" aria-hidden="true" /> : <Spinner />}
         <div className="min-w-0 space-y-0.5">
-          <p className="text-sm font-semibold text-stone-900">{SHEET_WORDS.findingMore(finding)}</p>
+          <p className="text-sm font-semibold text-stone-900">{waiting ? SHEET_WORDS.askedMore(finding) : SHEET_WORDS.findingMore(finding)}</p>
+          {waiting && <p className="text-xs text-stone-600">{waiting}</p>}
           <p className="text-xs text-stone-600">{SHEET_WORDS.findingMoreNote}</p>
         </div>
       </section>

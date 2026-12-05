@@ -105,7 +105,7 @@ export function NewVideoPage() {
       {channels.isError && <p className="text-sm break-words text-red-700">Could not load the channels: {channels.error.message}</p>}
       {unknown && wanted && !loading && (
         <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm break-words text-amber-950" data-unknown-channel>
-          {SHEET_WORDS.channelUnknown(wanted)}
+          {SHEET_WORDS.channelUnknown(wanted, channel?.name ?? null)}
         </p>
       )}
       {channels.data && !loading && !channel && (
@@ -135,7 +135,7 @@ export function NewVideoPage() {
           r={r}
           connection={connection.data ?? null}
           initial={previous.data ? prefillFrom(previous.data, countOption(r.counts, previous.data.storiesTarget)?.runtimeMinutes ?? null) : emptyDraft(r.counts[0]?.stories ?? 3)}
-          setAside={previous.data?.status === 'DENIED' ? previous.data.topic : null}
+          setAside={previous.data?.status === 'DENIED' ? (previous.data.topic ?? previous.data.theme ?? null) : null}
         />
       )}
       {live && !loading && kind === 'FILM' && (r?.ready === false && r.refusal?.code !== 'NOT_ANTHOLOGY' && r.refusal?.code !== 'NO_GUIDE' ? <NotReady r={r} /> : <FilmStepOne key={live.slug} channel={live} film={r?.film ?? null} connection={connection.data ?? null} />)}

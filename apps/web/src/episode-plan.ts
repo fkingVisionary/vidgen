@@ -57,6 +57,7 @@ export const SHEET_WORDS = {
   suggestMoreNotePlaceholder: 'e.g. more from Asia',
   suggestMoreGo: (n: number) => `Find ${n} more`,
   findingMore: (n: number | null) => (n === null ? 'Finding more stories…' : `Finding ${n} more ${n === 1 ? 'story' : 'stories'}…`),
+  askedMore: (n: number | null) => (n === null ? 'You asked for more stories' : `You asked for ${n} more ${n === 1 ? 'story' : 'stories'}`),
   findingMoreNote: 'They will join the list here. You can start once they are in.',
   /** PITCH-1's own refusal while an ask is answered (EpisodeService.decide's 409): Start says it before it is tapped. */
   findingMoreStart: "We're still finding more stories for this episode: pick once they are in",
@@ -80,8 +81,9 @@ export const SHEET_WORDS = {
   episodesOffNote: (name: string) => `${name} makes episodes of true stories, and they cannot be started until episodes are switched on. Nothing has been started.`,
   channelNotActive: (name: string, status: 'PAUSED' | 'ARCHIVED') =>
     status === 'PAUSED' ? `${name} is paused, so nothing new can be started on it. Make it active again on its page first.` : `${name} is archived, so nothing new is made for it.`,
-  channelUnknown: (ref: string) => `There is no channel called “${ref}”. Pick one of yours below.`,
-  topicSetAside: (topic: string) => `You turned down “${topic}”: that topic is set aside for 90 days, so ask for another one (or leave it empty).`,
+  channelUnknown: (ref: string, instead: string | null) =>
+    instead ? `There is no channel called “${ref}”. This is for ${instead} instead: tap Change to pick another.` : `There is no channel called “${ref}”.`,
+  topicSetAside: (theme: string) => `You turned down “${theme}”: that theme is set aside for 90 days, so ask for another one (or leave it empty).`,
   details: 'Details',
   mayCost: (about: string) => `May spend about ${about}`,
   confirmSpend: (what: string, about: string) => `${what}? This may spend about ${about}.`,

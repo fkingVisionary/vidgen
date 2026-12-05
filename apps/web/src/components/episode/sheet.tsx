@@ -146,8 +146,13 @@ export function HookCard({ p, n, onToggle, full }: { p: EpisodePickView; n: numb
 export function Details({ text }: { text: string | null }) {
   if (!text) return null;
   return (
-    <details className="text-xs text-stone-600" data-hold-details>
-      <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium text-stone-700 select-none">{SHEET_WORDS.details}</summary>
+    <details className="group text-xs text-stone-600" data-hold-details>
+      <summary className="inline-flex min-h-11 cursor-pointer items-center gap-1 font-medium text-stone-700 underline select-none">
+        <svg viewBox="0 0 24 24" className="size-3.5 transition-transform group-open:rotate-90" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+        {SHEET_WORDS.details}
+      </summary>
       <p className="pb-1 break-words whitespace-pre-wrap">{text}</p>
     </details>
   );
@@ -237,12 +242,13 @@ export function OpenHoldCard({ episodeId, hold }: { episodeId: string; hold: Epi
 }
 
 /** Work in progress the owner waits for, with nothing to answer: a spinner and its sentence ("Looking again for …"). */
-export function WorkingCard({ sentence, note }: { sentence: string; note?: string | null }) {
+export function WorkingCard({ sentence, note, waiting }: { sentence: string; note?: string | null; waiting?: string | null }) {
   return (
-    <div className="flex items-start gap-2.5 rounded-xl bg-sky-50 px-3.5 py-3 ring-1 ring-sky-200" role="status" data-working>
-      <Spinner />
+    <div className="flex items-start gap-2.5 rounded-xl bg-sky-50 px-3.5 py-3 ring-1 ring-sky-200" role="status" data-working={waiting ? 'waiting' : 'working'}>
+      {waiting ? <span className="mt-[5px] size-2.5 shrink-0 rounded-full bg-stone-400 ring-4 ring-stone-200" aria-hidden="true" /> : <Spinner />}
       <div className="min-w-0 space-y-0.5">
         <p className="text-sm leading-snug font-medium break-words text-sky-950">{sentence}</p>
+        {waiting && <p className="text-xs break-words text-sky-900">{waiting}</p>}
         {note && <p className="text-xs break-words text-sky-900">{note}</p>}
       </div>
     </div>
