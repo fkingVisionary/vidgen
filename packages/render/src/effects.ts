@@ -4,10 +4,12 @@
  * (loudness.ts), so a window's loudness is a mean of block energies.
  *
  * - An ambience bed: in every short-term (3 s) window under speech, at least
- *   `ambience.underSpeechDbBelowVoice` under the voice in the same window;
- *   in the speech gaps, at least `ambience.betweenSpeechDbBelowVoice` under
- *   the voice's level (its loudness over all speech). It rises in a gap and
- *   drops back before speech, as a music cue does.
+ *   `ambience.underSpeechDbBelowVoice` under the voice in the same window
+ *   (a window the voice is silent in, or more than VOICE_PAUSE_DB under its
+ *   level, is a pause: measured against the voice's level); in the speech
+ *   gaps, at least `ambience.betweenSpeechDbBelowVoice` under the voice's
+ *   level (its loudness over all speech). It rises in a gap and drops back
+ *   before speech, as a music cue does.
  * - A spot effect: its loudest momentary (400 ms) window at least
  *   `spot.dbBelowVoice` under the voice's level.
  * - All effects together: under speech at least the smaller of the two
@@ -26,7 +28,6 @@ import {
   type CueGains,
   type CueRatios,
   correctGains,
-  cueRatios,
   MUSIC_GAIN_LIMITS,
   MUSIC_LEVEL_RULE,
   type Span,
@@ -69,6 +70,13 @@ export interface PlannedEffect extends EffectCue, CueGains {
 export const MOMENTARY_MS = 400;
 /** How far under the music the effects bus is aimed (it fails only above it). */
 export const UNDER_MUSIC_MARGIN_DB = 1;
+/**
+ * A window under speech whose voice is this far under the voice's level is a
+ * pause in it (the words' timings say speech, the voice says next to nothing:
+ * a filter's tail, a breath): the effects there are measured against the
+ * voice's level, as in a gap, not against the pause's near-silence.
+ */
+export const VOICE_PAUSE_DB = 20;
 /** Measure → correct rounds after the first setting. */
 export const MAX_EFFECT_PASSES = 3;
 /** A correction lowers by the shortfall plus this. */
@@ -110,6 +118,40 @@ export const busTargets = (rule: EffectLevelRule) => ({
   speechDb: Math.min(rule.ambience.underSpeechDbBelowVoice, rule.spot.dbBelowVoice),
   gapDb: Math.min(rule.ambience.betweenSpeechDbBelowVoice, rule.spot.dbBelowVoice),
 });
+
+const minFinite = (xs: readonly number[]) => {
+  const f = xs.filter(Number.isFinite);
+  return f.length ? Math.min(...f) : null;
+};
+
+/**
+ * An effect's (or the effects bus's) ratios to the voice inside a span, from
+ * prefixSums of block energies: under speech, the smallest of voice − effect
+ * over the short-term windows (a pause measured against the voice's level);
+ * in the gaps, the smallest of the voice's level − effect.
+ */
+export const effectRatios = (voice: Float64Array, fx: Float64Array, voiceLevel: number | null, speech: readonly Span[], gaps: readonly Span[], span: Span): CueRatios => {
+  const sp: number[] = [];
+  for (const r of speech) {
+    for (const [a, b] of regionWindows(r, span)) {
+      const m = windowLufs(fx, a, b);
+      if (m === -Infinity) continue;
+      const v = windowLufs(voice, a, b);
+      const heard = voiceLevel !== null && (v === -Infinity || v < voiceLevel - VOICE_PAUSE_DB) ? voiceLevel : v;
+      sp.push(heard - m);
+    }
+  }
+  const gp: number[] = [];
+  if (voiceLevel !== null) {
+    for (const r of gaps) {
+      for (const [a, b] of regionWindows(r, span)) {
+        const m = windowLufs(fx, a, b);
+        if (m !== -Infinity) gp.push(voiceLevel - m);
+      }
+    }
+  }
+  return { speechRatioDb: minFinite(sp), gapRatioDb: minFinite(gp) };
+};
 
 /** Effect checks: inside the timeline, fades fit. */
 export const effectProblems = (cues: readonly EffectCue[], durationMs: number): string[] =>
@@ -243,7 +285,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
       const energies = await o.meter({ ...base, ...g });
       const fx = prefixSums(energies);
       const m: EffectMeasure =
-        cue.role === 'ambience' ? { ratios: cueRatios(o.voice, fx, o.voiceLufs, o.speech, o.gaps, cue), peakRatioDb: null } : { ratios: { speechRatioDb: null, gapRatioDb: null }, peakRatioDb: spotRatio(fx, o.voiceLufs, cue) };
+        cue.role === 'ambience' ? { ratios: effectRatios(o.voice, fx, o.voiceLufs, o.speech, o.gaps, cue), peakRatioDb: null } : { ratios: { speechRatioDb: null, gapRatioDb: null }, peakRatioDb: spotRatio(fx, o.voiceLufs, cue) };
       return { energies, m };
     };
     const raw = (await measure({ speechGainDb: 0, gapGainDb: 0 })).m;
@@ -267,7 +309,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
   const busOf = () => sumEnergies(states.map((s) => s.energies), blocks);
   const measureBus = () => {
     const bus = busOf();
-    const ratios = cueRatios(o.voice, prefixSums(bus), o.voiceLufs, o.speech, o.gaps, { startMs: 0, endMs: o.durationMs });
+    const ratios = effectRatios(o.voice, prefixSums(bus), o.voiceLufs, o.speech, o.gaps, { startMs: 0, endMs: o.durationMs });
     const under = o.music ? belowMusic(prefixSums(o.music.energies), prefixSums(bus), windows) : { db: null, short: [] };
     return { ratios, under };
   };

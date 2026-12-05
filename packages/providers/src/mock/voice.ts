@@ -152,7 +152,7 @@ export class MockVoiceProvider implements VoiceProvider {
     };
   }
 
-  soundEffectUsd(): number {
+  soundEffectUsd(_seconds: number): number {
     return 0;
   }
 

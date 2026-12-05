@@ -10,6 +10,7 @@ import {
   SAY_WHAT_NARRATOR,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PROFILE,
+  SAY_WHAT_SFX,
   SAY_WHAT_STYLE_PACK,
   SAY_WHAT_VOICE,
   brandAssetKey,
@@ -46,7 +47,7 @@ import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { PAINTED_ROW_FREES_KEY, importPresenterMaster, isImportedVectorMaster } from '../cast/import.ts';
 import { NARRATOR_DIR, mascotDownloads } from '../stage/job.ts';
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
-import { SAY_WHAT_LOOK_NOTE, SAY_WHAT_NARRATOR_NOTE, brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
+import { SAY_WHAT_LOOK_NOTE, SAY_WHAT_NARRATOR_NOTE, SAY_WHAT_SFX_NOTE, brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
 import { seedAnimationLibrary } from './seed.ts';
 import { createChannel, getEffectiveGuide, setChannelProfile, setProjectChannel } from './service.ts';
 
@@ -169,8 +170,8 @@ describe('seedSayWhat on an empty database', () => {
   it('creates the channel at L0 with its voice bound, its look and the look\'s anchors, its brand files registered and its presenter imported', async () => {
     const storage = new MockStorageProvider();
     const r = await seed(storage);
-    // Made with the narrator on screen in its version 1 (SW-024): no version of its own for him.
-    expect(r).toMatchObject({ skipped: false, slug: 'say-what', created: true, uploaded: FILES, registered: FILES, voiceFamilyCreated: true, presenterImported: true, look: { version: 2, lookChanged: false }, narrator: null, notes: [] });
+    // Made with the narrator on screen (SW-024) and the sound effects (SW-030) in its version 1: no version of their own.
+    expect(r).toMatchObject({ skipped: false, slug: 'say-what', created: true, uploaded: FILES, registered: FILES, voiceFamilyCreated: true, presenterImported: true, look: { version: 2, lookChanged: false }, narrator: null, sfx: null, notes: [] });
 
     // The channel: guide version 1, autonomy L0, its own voice bound.
     const channel = await db.channel.findUniqueOrThrow({ where: { slug: 'say-what' } });
@@ -188,6 +189,8 @@ describe('seedSayWhat on an empty database', () => {
     expect(guide.content.pacing.onScreenText).toBe('words');
     expect(guide.content.profile.visual).toMatchObject({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'presenter-only', narrator: SAY_WHAT_NARRATOR });
     expect((guides[0]!.profile as { visual: { narrator?: unknown } }).visual.narrator).toEqual(SAY_WHAT_NARRATOR);
+    expect(sfxOf(guides[0]!)).toEqual(SAY_WHAT_SFX);
+    expect(guide.content.profile.sfx).toEqual(SAY_WHAT_SFX);
     // The anchors: the cartoon look's approved drawings (the files History & Economics was seeded with), in this channel's library.
     for (const role of ['character', 'set'] as const) {
       const anchor = await db.mediaAsset.findUniqueOrThrow({ where: { id: r.look!.anchors[role] } });
@@ -749,6 +752,130 @@ describe('seedSayWhat and the narrator on screen (SW-024, the defaults of SW-027
     expect(runs.find((r) => r.narrator)!.narrator).toEqual({ version: 3, narrator: SAY_WHAT_NARRATOR });
     expect(await counts()).toEqual({ ...before, guides: before.guides + 1 });
     expect((await getEffectiveGuide(db, channelId)).version).toBe(3);
+  });
+});
+
+/** A stored profile (as a row holds it) without the sound effects: every version written before their switch-on. */
+function withoutSfx(profile: unknown): Prisma.InputJsonValue {
+  const { sfx: _sfx, ...rest } = profile as Record<string, unknown>;
+  return rest as Prisma.InputJsonValue;
+}
+const sfxOf = (row: { profile: unknown }) => (row.profile as { sfx?: unknown }).sfx;
+/** Takes the sound effects out of every stored version of the channel (as production has them before the deploy). */
+async function beforeTheSfx(channelId: string) {
+  for (const g of await db.channelStyleGuide.findMany({ where: { channelId } })) await db.channelStyleGuide.update({ where: { id: g.id }, data: { profile: withoutSfx(g.profile) } });
+  const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+  expect(guides.map(sfxOf)).toEqual(guides.map(() => undefined));
+  return guides;
+}
+const SFX_VERSION_NOTE = `${SAY_WHAT_SFX_NOTE}: subtle ambience and spot effects under every story (the owner's decision of 2026-12-05, SW-030, with the lead's defaults); the earlier versions keep the stories without them for whatever is pinned to them`;
+const gaveSfx = (version: number) =>
+  `Gave the channel its sound effects as guide v${version} (SW-030, with the lead's defaults: ambience 30 dB under the voice under speech and 18 dB between, spot effects 20 dB under it and at most 4 a minute); its earlier versions are unchanged, so a project pinned to one renders without them`;
+
+describe('seedSayWhat and the sound effects (SW-030)', () => {
+  it("gives production's channel its sound effects once, as a guide version on top of its narrator's; the earlier versions and what is pinned to them are untouched", async () => {
+    const storage = new MockStorageProvider();
+    // Production now: the first look (v1), the cartoon look (v2), the narrator (v3), none with sound effects.
+    const { channelId } = await asProductionHasIt(storage);
+    expect((await seed(storage)).narrator).toMatchObject({ version: 3 });
+    const was = await beforeTheSfx(channelId);
+    const pinned = await new ProjectService({ db }).createProject(tulipInput, 'test');
+    await setProjectChannel(db, pinned.id, 'say-what');
+    const before = await counts();
+
+    const r = await seed(storage);
+    expect(r).toMatchObject({ created: false, uploaded: 0, registered: 0, look: null, narrator: null, sfx: { version: 4, sfx: SAY_WHAT_SFX } });
+    expect(r.notes).toEqual([gaveSfx(4)]);
+    const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+    expect(guides.slice(0, 3)).toEqual(was);
+    expect(guides[3]).toMatchObject({ version: 4, createdBy: 'seed', basedOnId: was[2]!.id, note: SFX_VERSION_NOTE });
+    // Its content is v3's with the sound effects: nothing else of the guide changes.
+    expect(JSON.parse(JSON.stringify(guides[3]!.profile))).toEqual({ ...(was[2]!.profile as object), sfx: SAY_WHAT_SFX });
+    for (const k of ['visualStyle', 'captionStyle', 'musicTone', 'pacing', 'rules', 'scriptStyle'] as const) expect(guides[3]![k], k).toEqual(was[2]![k]);
+    const now = await getEffectiveGuide(db, channelId);
+    expect(await setChannelProfile(db, 'say-what', { profile: now.content.profile }, 'editor')).toMatchObject({ changed: false, pending: [] });
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 1 });
+
+    // The project pinned to version 3 keeps it, and renders without them; a project put in the channel now has them.
+    const kept = await resolveChannelConfig(db, pinned.id);
+    expect(kept).toMatchObject({ pinned: true, guide: { version: 3 } });
+    expect(kept.profile.sfx).toBeUndefined();
+    const later = await new ProjectService({ db }).createProject({ ...tulipInput, title: 'Tulip Mania, again' }, 'test');
+    await setProjectChannel(db, later.id, 'say-what');
+    expect(await resolveChannelConfig(db, later.id)).toMatchObject({ guide: { version: 4 }, profile: { sfx: SAY_WHAT_SFX, visual: { narrator: SAY_WHAT_NARRATOR } } });
+
+    // Every later deploy writes nothing.
+    const after = await counts();
+    for (let deploy = 0; deploy < 2; deploy++) expect(await seed(storage)).toMatchObject({ look: null, narrator: null, sfx: null, notes: [] });
+    expect(await counts()).toEqual(after);
+  });
+
+  it('a channel before the narrator and the sound effects gets both in one deploy (v3 the narrator, v4 the sound effects), then nothing', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    await beforeTheSfx(channelId);
+    const r = await seed(storage);
+    expect(r).toMatchObject({ narrator: { version: 3 }, sfx: { version: 4, sfx: SAY_WHAT_SFX } });
+    expect(r.notes).toEqual([gaveNarrator(3), gaveSfx(4)]);
+    const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+    expect(guides.map((g) => [g.version, g.note?.split(':')[0] ?? null, narratorOf(g) ?? null, sfxOf(g) ?? null])).toEqual([
+      [1, 'first version', null, null],
+      [2, SAY_WHAT_LOOK_NOTE, null, null],
+      [3, SAY_WHAT_NARRATOR_NOTE, SAY_WHAT_NARRATOR, null],
+      [4, SAY_WHAT_SFX_NOTE, SAY_WHAT_NARRATOR, SAY_WHAT_SFX],
+    ]);
+    expect(await seed(storage)).toMatchObject({ narrator: null, sfx: null, notes: [] });
+  });
+
+  it('does it once: sound effects a person takes out afterwards stay out', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    await beforeTheSfx(channelId);
+    expect((await seed(storage)).sfx).toMatchObject({ version: 4 });
+    const v4 = await getEffectiveGuide(db, channelId);
+    const { sfx: _sfx, ...plain } = v4.content.profile;
+    expect((await setChannelProfile(db, 'say-what', { profile: plain }, 'editor')).guide.version).toBe(5);
+    const before = await counts();
+    const r = await seed(storage);
+    expect(r).toMatchObject({ sfx: null, narrator: null });
+    expect(r.notes).toEqual(["The channel had its sound effects in guide v4 (SW-030); its newest version (v5) has none, a person's change: left as it is"]);
+    expect(await counts()).toEqual(before);
+    expect((await getEffectiveGuide(db, channelId)).content.profile.sfx).toBeUndefined();
+  });
+
+  it('sound effects a person set with their own numbers before the switch-on are theirs: no version, nothing to say', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    await beforeTheSfx(channelId);
+    const own = { ambience: { underSpeechDbBelowVoice: 34, betweenSpeechDbBelowVoice: 22 }, spot: { dbBelowVoice: 24, maxPerMinute: 2 }, fadeMs: { min: 400, max: 700 }, toleranceDb: 2, sectionClearMs: 3000 };
+    const v2 = await getEffectiveGuide(db, channelId);
+    await setChannelProfile(db, 'say-what', { profile: { ...v2.content.profile, sfx: own } }, 'editor');
+    const mine = await counts();
+    expect(await seed(storage)).toMatchObject({ sfx: null, notes: [gaveNarrator(4)] });
+    expect(await counts()).toEqual({ ...mine, guides: mine.guides + 1 });
+    expect((await getEffectiveGuide(db, channelId)).content.profile.sfx).toEqual(own);
+  });
+
+  it('leaves a channel a person made without them as they made it, saying why; two deploys at once make one version', async () => {
+    const plain = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as ChannelProfileInput & { sfx?: unknown };
+    delete plain.sfx;
+    const made = await createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide(plain) }, 'editor');
+    const r = await seed();
+    expect(r).toMatchObject({ channelId: made.channelId, narrator: null, sfx: null });
+    expect(r.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.map((f) => f.role)), 'The channel was made by a person, not by the seed: its sound effects (SW-030) are theirs to set, and are left as they are']);
+    expect(await db.channelStyleGuide.count({ where: { channelId: made.channelId } })).toBe(1);
+  });
+
+  it('two deploys at once give one version', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionHasIt(storage);
+    expect((await seed(storage)).narrator).toMatchObject({ version: 3 });
+    await beforeTheSfx(channelId);
+    const before = await counts();
+    const runs = await Promise.all([seed(storage), seed(storage)]);
+    expect(runs.filter((r) => r.sfx)).toHaveLength(1);
+    expect(runs.find((r) => r.sfx)!.sfx).toEqual({ version: 4, sfx: SAY_WHAT_SFX });
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 1 });
   });
 });
 

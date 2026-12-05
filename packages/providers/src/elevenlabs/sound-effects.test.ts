@@ -118,7 +118,7 @@ describe('the MOCK voice provider makes sound effects', () => {
     const knock = await mock.soundEffect({ description: 'a knock at the door', seconds: 1.5, loop: false });
     expect(knock.durationMs).toBe(1500);
     expect(Buffer.from(knock.bytes).equals(Buffer.from(bed.bytes))).toBe(false);
-    expect(mock.soundEffectUsd()).toBe(0);
+    expect(mock.soundEffectUsd(20)).toBe(0);
   });
 
   it('fails like an outage for MOCK_FAIL, and refuses what the provider would', async () => {

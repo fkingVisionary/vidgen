@@ -29,9 +29,11 @@ export {
 export {
   busTargets,
   effectProblems,
+  effectRatios,
   levelEffects,
   MOMENTARY_MS,
   UNDER_MUSIC_MARGIN_DB,
+  VOICE_PAUSE_DB,
   type EffectCue,
   type EffectLevelReport,
   type EffectLevelRule,

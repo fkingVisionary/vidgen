@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { belowMusic, busTargets, effectPasses, effectProblems, levelEffects, musicWindows, peakMomentaryLufs, spotRatio, type EffectCue, type EffectLevelRule, type PlannedEffect } from './effects.ts';
+import { VOICE_PAUSE_DB, belowMusic, busTargets, effectPasses, effectProblems, effectRatios, levelEffects, musicWindows, peakMomentaryLufs, spotRatio, type EffectCue, type EffectLevelRule, type PlannedEffect } from './effects.ts';
 import { energyToLufs, gapsFromWords, prefixSums, speechFromGaps, voiceLevelLufs, type Span } from './loudness.ts';
 import { effectPcmArgs, mixGraph, renderMixArgs, type PlannedCue } from './mix.ts';
 
@@ -58,6 +58,25 @@ describe('the effect level rule', () => {
     expect(report.ok).toBe(true);
     expect(report.rule).toEqual({ ...RULE, busSpeechDb: 20, busGapDb: 18, momentaryMs: 400, windowMs: 3000, gapMinMs: 1500 });
     expect(report.voiceLufs).toBeCloseTo(-20, 1);
+  });
+
+  it("measures a pause under speech (the voice next to silent: a filter's tail) against the voice's level, not its near-silence", async () => {
+    // The second speech span (12-20 s): the voice 100 dB down, as a K-weighting filter's tail after a beep is.
+    const paused = new Float64Array(voiceBlocks).map((e, b) => (b >= 120 ? db(-120 + 0.691) : e));
+    const pv = prefixSums(paused);
+    const level = voiceLevelLufs(pv, speech)!;
+    const fx = prefixSums(new Float64Array(BLOCKS).fill(db(level - 30 + 0.691)));
+    // Against the pause's own near-silence the bed would have to be 120 dB down; against the voice's level it is 30.
+    expect(effectRatios(pv, fx, level, speech, gaps, { startMs: 0, endMs: DURATION }).speechRatioDb).toBeCloseTo(30, 1);
+    expect(VOICE_PAUSE_DB).toBe(20);
+    // A window only a little quieter than the voice is speech, measured against itself.
+    const softBlocks = new Float64Array(voiceBlocks).map((e, b) => (b >= 120 ? db(VOICE_LUFS - 10 + 0.691) : e));
+    const soft = prefixSums(softBlocks);
+    const softLevel = voiceLevelLufs(soft, speech)!;
+    expect(effectRatios(soft, prefixSums(new Float64Array(BLOCKS).fill(db(softLevel - 30 + 0.691))), softLevel, speech, gaps, { startMs: 0, endMs: DURATION }).speechRatioDb!).toBeCloseTo(VOICE_LUFS - 10 - (softLevel - 30), 1);
+    const { report } = await levelEffects({ ...base, voice: pv, voiceLufs: level, cues: [bed()], meter: scripted({ bed: -20 }) });
+    expect(report.effects[0]).toMatchObject({ ok: true });
+    expect(report.effects[0]!.speechRatioDb!).toBeCloseTo(30, 0);
   });
 
   it('puts a spot effect 20 dB under the voice, by its loudest 400 ms; quieter ones are raised at most 12 dB', async () => {
