@@ -3,6 +3,7 @@ import { EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, TOPIC_IDEAS_TASK } from '../.
 import { FakePitchAI, pitchStory, themedPitch } from '../../modules/judge/src/episodes/testing.ts';
 import { FakeStudioAI } from '../../modules/judge/src/testing.ts';
 import type { AIProvider, ObjectGenerationRequest, ObjectGenerationResult } from '../../packages/providers/src/index.ts';
+import type { WriterOutput } from '../../modules/script/src/schemas.ts';
 
 /**
  * The pilot rehearsal's scripted model (PILOT-DRY). The app's MOCK AI never invents structured content (it answers only
@@ -64,18 +65,137 @@ const FRAMING = [
   'That is all from me for today. Remember that the strangest stories are usually the true ones, because that actually happened.',
 ];
 
-const DELIVERY = { pace: 'MEDIUM', energy: 'MEDIUM', emotion: 'CURIOUS', pauseBeforeMs: 0, pauseAfterMs: 300, emphasis: [], direction: '' };
+const DELIVERY = { pace: 'NORMAL', energy: 'MEDIUM', emotion: 'CURIOUS', emphasis: [], pauseBefore: { length: 'NONE', reason: null }, pauseAfter: { length: 'NONE', reason: null } };
+
+/**
+ * Story narration to bring a scripted story to its length: the studio's fake writer gives one short block per beat
+ * (about 1:20 for the test dossier), under the anthology's 4:00 minimum, so every story was sent back twice and escalated.
+ * These sentences carry no figure, no name, no quotation and no one's thoughts: the script's evidence checks have
+ * nothing to hold against them. Appended to the story's own blocks, never to a speech or a framing line.
+ */
+const STORY_PADDING = [
+  'Coins changed hands in the market every morning, and every evening the price of bread had moved again.',
+  'Nobody in the streets could say any longer what a day of work was really worth.',
+  'The rule looked simple on paper, and in the streets it turned into something else entirely.',
+  'Shops opened late, closed early, and kept the best of their goods out of sight.',
+  'Every new order from above came with a stamp, a seal and a long list of exceptions.',
+  'Traders learned quickly that the safest coin was the one spent before supper.',
+  'Prices were written in chalk, so that they could be wiped away by the afternoon.',
+  'Along the river, the barges waited for days while their owners argued over payment.',
+  'Bakers weighed their loaves twice, and customers weighed them a third time at home.',
+  'The officials counted what came in, and somehow the count was never quite enough.',
+  'A rule meant to fix one problem quietly opened the door to three new ones.',
+  'In the taverns, the jokes about the new money spread faster than the money itself.',
+  'Every household kept a small hoard of something solid, just in case.',
+  'Market days grew louder, longer and a great deal more suspicious.',
+  'Ledgers filled up with entries that made sense to nobody outside the counting house.',
+  'Inspectors walked the stalls with lists, and the stall keepers walked a step ahead of them.',
+  'Goods that were plentiful in spring had vanished from the shelves by summer.',
+  'Whole streets switched to trading favours, cloth and grain instead of coin.',
+  'The harder the rules pushed, the more cleverly people found ways around them.',
+  'What began as an order ended as a game, and everyone in town knew the rules of the game.',
+  'Carts arrived at the gates half empty, and left again fully loaded.',
+  'Somewhere between the decree and the doorstep, the plan stopped working.',
+  'Small coins became so scarce that change was given in eggs and candles.',
+  'Every merchant kept two price lists, one for the inspectors and one for friends.',
+  'The weight of a coin mattered more than the face stamped on it.',
+  'Rumours of the next change arrived long before the change itself.',
+  'Even the tax collectors started asking to be paid in kind.',
+  'At the harbour, ships waited offshore until the prices turned in their favour.',
+  'Clever traders bought early, sold late, and kept their mouths shut in between.',
+  'A promise of payment travelled further than any purse of coins.',
+  'Every street corner had its own rate of exchange, and none of them agreed.',
+  'Workshops slowed, then stopped, then started again under new and stranger terms.',
+  'Old coins were melted down, and the new ones never seemed to weigh the same.',
+  'The town criers announced new rules so often that crowds stopped gathering to listen.',
+  'Each fix from the capital made the next problem a little worse.',
+  'Families learned to keep their savings in things that could be eaten, worn or burned.',
+  'Prices rose in the morning and rose again before the market closed.',
+  'The plan made perfect sense in the palace, and almost none in the market square.',
+  'Soon, the most valuable skill in town was knowing which coins to refuse.',
+  'Trust, once spent, turned out to be the hardest currency of all to earn back.',
+  'Rules piled on top of rules until even the clerks lost track of them.',
+  'Gates, bridges and ferries each charged their own fee, in their own preferred money.',
+  'Every season brought a new coin, and every coin brought a new complaint.',
+  'Shopkeepers started weighing coins on little scales hidden under the counter.',
+  'Whole villages went back to barter, as if the money had never existed.',
+  'It was not a crisis that arrived in one day, but one that crept in a little every week.',
+  'The ordinary business of buying a loaf of bread had become a small negotiation.',
+  'Behind every closed shutter, somebody was still trading, only more quietly.',
+];
+
+/** About five and a half minutes of narration at the studio's speaking rate (the anthology's story target). */
+const STORY_WORDS = 800;
+
+/**
+ * Two names the voice's detector flags (foreign spellings), for the pronunciation pass to be asked about: the first
+ * story written says them once, in a reconstruction, so that one story of the pilot has a name the owner decides.
+ */
+export const NAMED_LINE = 'Traders from Haarlem and Alkmaar argued about it for weeks.';
+
+/** The story's own blocks (no speech, no framing), each section brought to its share of STORY_WORDS; `named`: NAMED_LINE in its first reconstruction. */
+export function padStory(out: WriterOutput, task: string, named = false): WriterOutput {
+  const all = out.sections.flatMap((x) => x.blocks);
+  const total = all.reduce((n, b) => n + words(b.text), 0);
+  const want = task === 'script.rewrite' ? STORY_WORDS / 5 : STORY_WORDS / Math.max(1, out.sections.length);
+  let k = 0;
+  let name = named;
+  return {
+    ...out,
+    sections: out.sections.map((sec) => {
+      const blocks = sec.blocks.map((b) => ({ ...b }));
+      const reconstruction = name ? blocks.find((b) => !b.speakerId && b.infoClass === 'RECONSTRUCTION') : undefined;
+      if (reconstruction) {
+        reconstruction.text = `${reconstruction.text} ${NAMED_LINE}`;
+        name = false;
+      }
+      const targets = blocks.filter((b) => !b.speakerId && b.infoClass !== 'FRAMING' && b.infoClass !== 'FICTION');
+      if (!targets.length || total >= STORY_WORDS) return { ...sec, blocks };
+      let have = blocks.reduce((n, b) => n + words(b.text), 0);
+      for (let i = 0; have < want && i < 60; i++) {
+        const t = targets[i % targets.length]!;
+        const line = STORY_PADDING[k++ % STORY_PADDING.length]!;
+        t.text = `${t.text} ${line}`;
+        have += words(line);
+      }
+      return { ...sec, blocks };
+    }),
+  };
+}
 
 export class ScriptedAI extends FakeStudioAI {
   readonly pitch = new FakePitchAI();
   /** Every task asked, in order (the rehearsal reports what ran on scripted answers). */
   readonly asked: string[] = [];
   private cast = 0;
+  private storiesWritten = 0;
+
+  /** Shots a render's choreographer was asked about already (render number:shot key): the re-staging call answers them again. */
+  private readonly staged = new Set<string>();
+  /** What the scripted variants did (the rehearsal's report; also on the server's log). */
+  readonly variants: string[] = [];
+  private note(what: string): void {
+    this.variants.push(what);
+    console.warn(JSON.stringify({ rehearsal: 'scripted-variant', at: new Date().toISOString(), what }));
+  }
 
   constructor(private readonly mock: AIProvider) {
     super();
-    // A story of about five minutes (the anthology's window for three stories is 15 to 21.5 minutes with the frame).
-    this.architectOptions = { secondsPerSequence: 60 };
+    // A story of about five and a half minutes (the anthology's story target; the episode's window for three stories is
+    // 15 to 21.5 minutes with the frame): five sequences of 66 s, and its script brought to that length.
+    this.architectOptions = { secondsPerSequence: 66 };
+    this.writerTransform = (out, task) => {
+      const named = task !== 'script.rewrite' && this.storiesWritten++ === 0;
+      if (named) this.note(`script: the first story written says "${NAMED_LINE}" (two names for the pronunciation pass)`);
+      return padStory(out, task, named);
+    };
+    // The pilot's one uncertain name: the first name the pronunciation pass is asked about is left for the owner (60%).
+    this.pronunciations = [
+      (names: string[]) => {
+        this.note(`pronunciation: "${names[0]}" answered at 0.6 (left for the owner); ${names.length - 1} other name(s) at 0.95`);
+        return { terms: names.map((term, i) => ({ term, method: 'DEFAULT' as const, confidence: i === 0 ? 0.6 : 0.95, note: i === 0 ? 'Not sure how the narrator should say it (rehearsal).' : 'An ordinary name of the language (rehearsal).' })) };
+      },
+    ];
   }
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
@@ -121,17 +241,30 @@ export class ScriptedAI extends FakeStudioAI {
     const sound = system.includes('THE SOUND\n');
     const popsOff = system.includes('NO WORDS ON THE PICTURE: the answer has no pops');
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
+    // The staging rehearsals (PILOT-DRY step 4): on the second story render, the first shot is first answered with nobody
+    // on stage (the staging check sends it back once, and the re-staging answer has its people); on the third, the first
+    // shot's people come on only after 70% of it, in every answer (the check still fails after the re-staging).
     return {
       scenes: shots.map((shot, i) => {
         const w = (k: number) => shot.words[Math.min(shot.words.length - 1, k)]!;
+        const id = `${n}:${shot.key}`;
+        const again = this.staged.has(id);
+        this.staged.add(id);
+        const first = i === 0 && shots[0]!.key === shot.key && /^SH0*1$/.test(shot.key);
+        const empty = n === 2 && first && !again;
+        const late = n === 3 && first ? Math.floor(shot.words.length * 0.7) : 0;
+        if (empty) this.note(`render ${n} ${shot.key}: answered with nobody on stage (first answer)`);
+        if (late) this.note(`render ${n} ${shot.key}: people enter at word ${late} of ${shot.words.length}${again ? ' (re-staging answer)' : ''}`);
         return {
           shotKey: shot.key,
           set: `market-${n}`,
           colour: '#e9d3a8',
-          actors: [
-            { id: 'a', character: `townsman-${n}`, subjectKey: null, x: 0.36, height: 0.6, flip: false, enter: { at: w(0), from: 'none' }, exit: null, poses: [{ at: w(3), pose: 'point' }], talk: [], hops: [w(2)], sizeGag: false },
-            { id: 'b', character: `official-${n}`, subjectKey: null, x: 0.62, height: 0.58, flip: true, enter: { at: w(0), from: 'none' }, exit: null, poses: [], talk: [], hops: [], sizeGag: false },
-          ],
+          actors: empty
+            ? []
+            : [
+                { id: 'a', character: `townsman-${n}`, subjectKey: null, x: 0.36, height: 0.6, flip: false, enter: { at: w(late), from: late ? 'left' : 'none' }, exit: null, poses: [{ at: w(late + 3), pose: 'point' }], talk: [], hops: [w(late + 2)], sizeGag: false },
+                { id: 'b', character: `official-${n}`, subjectKey: null, x: 0.62, height: 0.58, flip: true, enter: { at: w(late), from: late ? 'right' : 'none' }, exit: null, poses: [], talk: [], hops: [], sizeGag: false },
+              ],
           props: [{ id: 'p', prop: `coin-purse-${n}`, height: 0.1, keys: [{ at: w(1), x: 0.5, y: 0.66, rotation: 0 }], arc: 0, landing: 'none', placement: 'held' }],
           ...(popsOff ? {} : { pops: [] }),
           shapes: [],

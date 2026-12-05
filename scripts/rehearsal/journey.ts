@@ -70,7 +70,8 @@ async function start(): Promise<string> {
   const health = await call('GET', '/api/health');
   const notMock = (health.json.providers ?? []).filter((p: any) => !p.mock).map((p: any) => `${p.kind}:${p.name}`);
   log('health', { mockMode: health.json.mockMode, notMock, realStages: health.json.realStages, episodes: health.json.episodes });
-  if (notMock.some((p: string) => !p.startsWith('AI:'))) throw new Error(`A provider other than the scripted AI is not MOCK: ${notMock.join(', ')}`);
+  const scripted = new Set(['AI:fake-ai', 'VOICE:scripted-voice', 'STORAGE:rehearsal-disk']);
+  if (notMock.some((p: string) => !scripted.has(p))) throw new Error(`A provider other than the rehearsal's scripted ones is not MOCK: ${notMock.join(', ')}`);
 
   let r = await call('GET', `/api/channels/${CHANNEL}/episodes/readiness`);
   for (let i = 0; i < 20 && r.json?.topicIdeas?.making; i++) {

@@ -10,11 +10,22 @@ import { ProviderError, assertValidKey, rangeRefusal, type PutOptions, type Sign
  * same objects in a directory instead. It reports itself as MOCK (nothing leaves the machine), behaves as the MOCK
  * store does (404 for a missing object, 416 for a range past the end, the bytes renamed into place only when complete)
  * and streams files as S3 does. A rehearsal device, never wired into the app.
+ *
+ * `durable`: it reports itself as durable storage (name rehearsal-disk, not MOCK), which it is: the voice refuses a
+ * voice that is not MOCK on MOCK storage ("would lose paid audio on restart"), so the scripted voice (scripted-voice.ts)
+ * needs it. Still nothing leaves the machine.
  */
-export class DiskStorage implements StorageProvider {
-  readonly info = { kind: 'STORAGE' as const, name: 'mock', mock: true, rates: [] };
+export const REHEARSAL_DISK = 'rehearsal-disk';
 
-  constructor(private readonly root: string) {}
+export class DiskStorage implements StorageProvider {
+  readonly info: { kind: 'STORAGE'; name: string; mock: boolean; rates: [] };
+
+  constructor(
+    private readonly root: string,
+    o: { durable?: boolean } = {},
+  ) {
+    this.info = { kind: 'STORAGE', name: o.durable ? REHEARSAL_DISK : 'mock', mock: !o.durable, rates: [] };
+  }
 
   private path(key: string): string {
     assertValidKey(key);

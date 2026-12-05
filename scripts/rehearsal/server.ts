@@ -10,8 +10,13 @@
  * REHEARSAL_AI:
  * - `mock` (default): the app's MOCK AI, as `AI_PROVIDER=mock` gives it (its only fixtures are the topic ideas).
  * - `scripted`: the scripted model of scripted-ai.ts in the AI slot (not MOCK, so the real stages run) and the
- *   scripted stages of scripted-stages.ts in place of research, story and script (see there). Everything else, the
- *   voice, pictures, music, video, render and publishing slots, stays MOCK.
+ *   scripted research stage of scripted-stages.ts (see there). Everything else stays MOCK unless REHEARSAL_VOICE says.
+ * REHEARSAL_VOICE:
+ * - `mock` (default): the app's MOCK voice. Every storyboard is timed against MOCK narration, which never passes its
+ *   gate (MOCK_NARRATION), so the stories stop there.
+ * - `scripted`: the scripted voice of scripted-voice.ts (the MOCK voice's timings, a speech-like signal, reported as not
+ *   MOCK), on this storage reported as durable (the voice refuses MOCK storage for a voice that is not MOCK). The
+ *   pictures, music, video, render, research and publishing slots stay MOCK.
  *
  * Production's flags: EPISODES_ENABLED, AUTOPILOT_ENABLED on, EPISODES_AUTOPITCH off, QA_MODEL set, the raised
  * ceilings (STUDIO_MAX_VIDEO_COST_USD 16, ANIMATION_MAX_COST_USD 5), VOICE_MAX_CHARACTERS 12000, DISPLAY_FX_RATE 1.45.
@@ -61,6 +66,23 @@ export const REHEARSAL_FLAGS = {
   DISPLAY_FX_RATE: '1.45',
 } as const;
 
+/**
+ * The seed gives Say What? its own voice (SW-011), a profile for the real voice provider; with the voice slot MOCK no
+ * story can be narrated on it ("Profile Say What? presenter v1 is for elevenlabs; the configured voice provider is
+ * mock": each story escalates cannot-start). The rehearsal gives the channel a profile for the MOCK voice instead, as
+ * the owner would on the voice profiles page (POST /api/voice/profiles, then the channel's voice), once.
+ */
+async function mockVoiceForSayWhat(c: ReturnType<typeof createContainer>, logger: ReturnType<typeof createLogger>): Promise<void> {
+  if (!c.providers.voice.info.mock && c.providers.voice.info.name !== 'scripted-voice') return;
+  const channel = await c.db.channel.findUnique({ where: { slug: 'say-what' }, select: { id: true, voiceProfileFamilyId: true } });
+  if (!channel) return;
+  const current = channel.voiceProfileFamilyId ? await c.db.voiceProfile.findFirst({ where: { familyId: channel.voiceProfileFamilyId }, orderBy: { version: 'desc' }, select: { provider: true } }) : null;
+  if (current?.provider === c.providers.voice.info.name) return;
+  const made = await c.voice.createProfileFamily({ name: `Say What? narrator (rehearsal, ${c.providers.voice.info.name} voice)` }, 'rehearsal');
+  await c.db.channel.update({ where: { id: channel.id }, data: { voiceProfileFamilyId: made.familyId } });
+  logger.warn({ familyId: made.familyId, was: current?.provider ?? null }, "rehearsal: Say What?'s voice is a MOCK voice profile (the seeded one is for the real provider)");
+}
+
 async function main(): Promise<void> {
   const dir = process.env.REHEARSAL_DIR;
   if (!dir) throw new Error('REHEARSAL_DIR is not set (where the MOCK storage and the run files are kept)');
@@ -76,9 +98,11 @@ async function main(): Promise<void> {
     ...(process.env.ANIMATION_RENDER_CONCURRENCY ? { ANIMATION_RENDER_CONCURRENCY: process.env.ANIMATION_RENDER_CONCURRENCY } : {}),
   });
   const logger = createLogger(env, 'api');
-  const storage = new DiskStorage(resolve(dir, 'storage'));
+  const scriptedVoice = process.env.REHEARSAL_VOICE === 'scripted';
+  const storage = new DiskStorage(resolve(dir, 'storage'), { durable: scriptedVoice });
   const mocks = createProviders(ALL_MOCK, { aiFixtures: TOPIC_IDEAS_MOCK_FIXTURES });
   let providers: ProviderSet = { ...mocks, storage };
+  if (scriptedVoice) providers = { ...providers, voice: new (await import('./scripted-voice.ts')).ScriptedVoice() };
   let scripted: { install: (c: ReturnType<typeof createContainer>) => void } | null = null;
   if (mode === 'scripted') {
     const s = await import('./scripted-ai.ts');
@@ -87,8 +111,11 @@ async function main(): Promise<void> {
     const st = await import('./scripted-stages.ts');
     scripted = { install: (c) => st.installScriptedStages(c, ai) };
   }
-  const notMock = describeProviders(providers).filter((p) => !p.mock).map((p) => p.kind);
-  if (notMock.length && !(mode === 'scripted' && notMock.join() === 'AI')) throw new Error(`Refusing to start: not MOCK: ${notMock.join(', ')}`);
+  // Only the scripted slots may be other than MOCK, and only by their own names: nothing real is ever wired.
+  const allowed = new Set([...(mode === 'scripted' ? ['AI:fake-ai'] : []), ...(scriptedVoice ? ['VOICE:scripted-voice', 'STORAGE:rehearsal-disk'] : [])]);
+  const notMock = describeProviders(providers).filter((p) => !p.mock).map((p) => `${p.kind}:${p.name}`);
+  const refused = notMock.filter((p) => !allowed.has(p));
+  if (refused.length) throw new Error(`Refusing to start: not MOCK: ${refused.join(', ')}`);
 
   // The boot seed (apps/api/src/seed.ts), into this server's storage.
   const c = createContainer(env, logger, { providers });
@@ -104,6 +131,7 @@ async function main(): Promise<void> {
   logger.info({ channelId: library.channelId, created: library.created }, 'rehearsal seed: History & Economics');
   const sw = await seedSayWhat(c.db, storage, { voice: { model: 'eleven_v4', outputFormat: 'mp3_44100_128' }, root: ROOT });
   logger.info({ sayWhat: sw }, 'rehearsal seed: Say What?');
+  await mockVoiceForSayWhat(c, logger);
   scripted?.install(c);
 
   const app = await buildApp(c);
@@ -135,7 +163,7 @@ async function main(): Promise<void> {
   c.ideasScheduler.start();
   c.publisher.start();
   if (runsEpisodeSweep(env, 'server')) c.director?.start();
-  logger.info({ port: env.PORT, mode }, 'rehearsal server started');
+  logger.info({ port: env.PORT, mode, voice: providers.voice.info.name, storage: providers.storage.info.name }, 'rehearsal server started');
 }
 
 main().catch((err) => {
