@@ -32,7 +32,7 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
    * reading. A queue that cannot be read answers `unavailable` with no count, as the inbox does.
    */
   app.get('/api/inbox/count', async (req): Promise<AttentionSummary> =>
-    attentionSummary(progressDeps(c, progressDurations(c)), { cache: boardCacheOf(c) }).catch((err: unknown) => {
+    attentionSummary(progressDeps(c, progressDurations(c)), { cache: boardCacheOf(c), episodes: c.env.EPISODES_ENABLED }).catch((err: unknown) => {
       req.log.error({ err: err instanceof Error ? err.message : String(err) }, 'the Needs-you count could not be read');
       return unavailableAttention().attention;
     }),

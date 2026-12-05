@@ -521,3 +521,43 @@ export const attentionApi = {
     return request<import('@docengine/core').ActivityView>('GET', `/api/activity${query ? `?${query}` : ''}`);
   },
 };
+
+// ── Anthology episodes: the New video sheet and the episode's page (V3) ────
+// Appended: nothing above this line was changed. Every route is behind EPISODES_ENABLED; while it is off each answers
+// a plain 404 ("Episodes are switched off"), which `episodesOff` tells apart from a missing episode.
+
+/** The plain 404 every episode route answers while episodes are switched off. */
+export const EPISODES_OFF = 'Episodes are switched off';
+export const episodesOff = (err: unknown) => err instanceof ApiError && err.status === 404 && err.message === EPISODES_OFF;
+
+/** The episode the pitch made (201), and its page. */
+export interface StartedEpisode {
+  id: string;
+  status: string;
+  storiesTarget: number;
+  href: string;
+}
+
+export const episodesApi = {
+  /** Whether the channel can start an episode now, and what the sheet offers for it (its story counts, or its film's length and cap). */
+  readiness: (ref: string) => request<import('@docengine/core').EpisodeReadinessView>('GET', `/api/channels/${encodeURIComponent(ref)}/episodes/readiness`),
+  /** Starts an episode: the Director queues its pitch job (the one thing that spends). */
+  pitch: (ref: string, input: import('@docengine/core').EpisodePitchInput & { suggest?: number }) => request<StartedEpisode>('POST', `/api/channels/${encodeURIComponent(ref)}/episodes/pitch`, input),
+  /** The episodes, open ones first (`open`: only them). Empty while episodes are switched off. */
+  list: async (open = false): Promise<import('@docengine/core').EpisodeSummaryView[]> => {
+    try {
+      return (await request<{ items: import('@docengine/core').EpisodeSummaryView[] }>('GET', `/api/episodes${open ? '?open=true' : ''}`)).items;
+    } catch (err) {
+      if (episodesOff(err)) return [];
+      throw err;
+    }
+  },
+  /** One episode, as its page shows it. */
+  episode: (id: string) => request<import('@docengine/core').EpisodePageView>('GET', `/api/episodes/${encodeURIComponent(id)}`),
+  /** Gate 1: approve with the picked stories first, or turn them down with a reason. */
+  decide: (id: string, input: import('@docengine/core').EpisodeDecisionInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/decision`, input),
+  /** The owner's answer to the open hold: one of the choices it offers. */
+  resume: (id: string, input: import('@docengine/core').EpisodeResumeInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/resume`, input),
+  /** "Suggest more" while the stories wait for the owner: one more pitch for `count` (1 to 8) stories. 202; a 409 says why not in plain words. */
+  suggest: (id: string, input: { count: number; note?: string }) => request<{ episodeId: string; asked: number }>('POST', `/api/episodes/${encodeURIComponent(id)}/suggest`, input),
+};

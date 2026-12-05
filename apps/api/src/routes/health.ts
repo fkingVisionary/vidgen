@@ -32,6 +32,7 @@ export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promi
       mockMode: providers.some((p) => p.mock),
       providers,
       realStages: c.realStages,
+      episodes: c.env.EPISODES_ENABLED,
       ...connectivity,
     };
     return reply.code(database === 'ok' ? 200 : 503).send(body);

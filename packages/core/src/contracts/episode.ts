@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OwnerHoldChoice } from '../episode-hold.ts';
 import {
   EPISODE_SEGMENT_ROLES,
   EPISODE_STATUSES,
@@ -1024,6 +1025,99 @@ export interface EpisodeView {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// ── The New video sheet (V3): what the dashboard reads before and after Gate 1 ──
+
+/** Why a channel cannot start an episode now (GET /api/channels/:ref/episodes/readiness). */
+export const EPISODE_READINESS_REFUSALS = ['NO_GUIDE', 'NOT_ANTHOLOGY', 'NO_EPISODE_BUDGET', 'ARCHIVED', 'OPEN_PITCH'] as const;
+export type EpisodeReadinessRefusal = (typeof EPISODE_READINESS_REFUSALS)[number];
+
+/** One story count the owner may ask for: the runtime window and the episode cap it gives. */
+export interface EpisodeCountOption {
+  stories: number;
+  /** scaledRuntimeWindow(format, stories). */
+  runtimeMinutes: MinuteRange;
+  /** scaledEpisodeCapUsd(the guide's episode cap, format, stories). */
+  episodeCapUsd: number;
+  /** Fewer stories than the format's count. */
+  pilot: boolean;
+}
+
+/**
+ * Whether a channel can start a video now, and what the New video sheet offers: for an anthology channel the story
+ * counts (each with its length and its cap), for a single-film channel its film's length and cap; and whether the
+ * publishing account is connected.
+ */
+export interface EpisodeReadinessView {
+  channel: { id: string; slug: string; name: string; status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED' };
+  /** What the channel makes: anthology episodes, or single films (its guide's default format; no guide: FILM). */
+  kind: 'EPISODE' | 'FILM';
+  /** An episode can be started now. */
+  ready: boolean;
+  /** Why not, in plain words (null: ready). OPEN_PITCH names the episode being pitched. */
+  refusal: { code: EpisodeReadinessRefusal; message: string; episodeId: string | null } | null;
+  /** The anthology format (null: the channel makes no episodes). */
+  format: { key: FormatKey; label: string; stories: { min: number; max: number }; count: number; totalMinutes: MinuteRange } | null;
+  /** One per story count from PILOT_MIN_STORIES to the format's maximum (empty: no format, or no episode budget). */
+  counts: EpisodeCountOption[];
+  /** A single film's length and its cap (null: the channel makes episodes, or has no guide). */
+  film: { minutes: MinuteRange; capUsd: number } | null;
+  /** The publishing account (the channel's connection). */
+  connection: { configured: boolean; connected: boolean; status: string | null };
+}
+
+/** One story the owner named, as it stands, in plain words. */
+export interface EpisodeNamedStoryView {
+  /** Its number in the owner's request (1 = the first named). */
+  named: number;
+  line: string;
+  status: 'PINNED' | 'MISSING' | 'LOOKING' | 'DROPPED';
+  /** PINNED: the candidate in its place. */
+  key: string | null;
+  /** Pinned by the owner's swap. */
+  swapped: boolean;
+  /** MISSING, LOOKING: the owner's sentence (ownerNamedSentence): why it could not be confirmed, or that it is being looked for again. */
+  sentence: string | null;
+  lookedAgain: boolean;
+  /** Being looked for again (LOOKING while the hold does not ask about it): work in progress, nothing to answer yet. */
+  looking: boolean;
+}
+
+/** One story on the picking screen. */
+export interface EpisodePickView {
+  key: string;
+  title: string;
+  hook: string;
+  /** Where it happened (the candidate's region). */
+  place: string;
+  /** When (the candidate's era: "1902", "301 AD"). */
+  year: string;
+  rank: number;
+  status: EpisodeCandidateStatus;
+  /** The number of the story the owner named that it is (null: the pitch's own). */
+  named: number | null;
+  /** The owner named it and it was confirmed: it is in, first, in the owner's order. */
+  pinned: boolean;
+}
+
+/**
+ * The episode's open hold in the owner's words (ownerHold): its sentence naming each story by title, the raw reason
+ * for a "Details" fold, and the choices its escalation offered, each labelled with what it does and what it may spend.
+ */
+export interface EpisodeOpenHoldView {
+  kind: EpisodeHoldKind | null;
+  code: string | null;
+  /** The owner's sentence (ownerHold). */
+  sentence: string;
+  /** The raw reason, as the Director wrote it (null: nothing more than the sentence). */
+  details: string | null;
+  /** The escalation's message (null: the hold has no escalation event, as a weak pitch's). */
+  message: string | null;
+  choices: OwnerHoldChoice[];
+  at: string | null;
+  /** Gate 1 decides it (a pitch hold with no choices): approving the stories clears it. */
+  atGate1: boolean;
 }
 
 /** What the owner's ask for more stories did (EpisodeService.suggestMore): accepted, and the Director finds them. */

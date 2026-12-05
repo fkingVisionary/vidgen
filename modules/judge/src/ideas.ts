@@ -603,7 +603,7 @@ export class IdeasService {
       if (videos.length >= 20) break;
     }
     const home = { ideaIds: new Set(ideas.map((i) => i.id)), videoProjectIds: new Set(videos.map((v) => v.projectId)) };
-    const queue = await attentionQueue(progress, home, { ...(cache ? { cache } : {}), estimate: retryEstimator(db) }).catch((err: unknown) => {
+    const queue = await attentionQueue(progress, home, { ...(cache ? { cache } : {}), estimate: retryEstimator(db), ...(this.deps.episodesEnabled === true ? { episodes: true } : {}) }).catch((err: unknown) => {
       this.logger.error({ err: err instanceof Error ? err.message : String(err) }, 'the Needs-you queue could not be read');
       return unavailableAttention();
     });

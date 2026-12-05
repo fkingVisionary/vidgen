@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, ownerHold, ownerNamedSentence, type OwnerHoldInput } from './episode-hold.ts';
+
+const TITLES = { K3: 'The Cobra Effect', K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
+const COSTS = { researchUsd: 4.5, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
+const hold = (o: Partial<OwnerHoldInput> & Pick<OwnerHoldInput, 'message'>) => ownerHold({ kind: null, code: null, choices: [], titles: TITLES, ...o }, COSTS);
+/** Nothing the owner reads carries a candidate key, a status name, a provider error, the Director, a mock stage or Gate 1. */
+const BANNED = /\bK\d+\b|[A-Z]{4,}_[A-Z]+|RESEARCHING|SCRIPTING|ProviderError|overloaded|request_id|Director|MOCK|Gate 1/;
+const clean = (h: ReturnType<typeof ownerHold>) => {
+  expect(h.sentence).not.toMatch(BANNED);
+  for (const c of h.choices) expect(c.label).not.toMatch(BANNED);
+};
+
+describe('ownerHold: every hold in the owner words', () => {
+  it("a story's research failed: named by its title, the raw error in the details, each choice saying what it does to which story and what it may spend", () => {
+    const message = 'The research of K5 "The Great Hanoi Rat Hunt" failed after its retries: ProviderError: 529 overloaded_error {"type":"error","request_id":"req_1"}';
+    const h = hold({ kind: 'job-failed', code: 'job-failed', message, choices: [{ action: 'CONTINUE', label: 'Retry its research' }, { action: 'REPLACE', label: 'Replace K5', candidateKey: 'K5' }] });
+    expect(h).toEqual({
+      sentence: 'The research of “The Great Hanoi Rat Hunt” stopped with an error, even after trying again.',
+      details: message,
+      choices: [
+        { action: 'CONTINUE', label: 'Retry the research of “The Great Hanoi Rat Hunt”', aboutUsd: 4.5 },
+        { action: 'REPLACE', candidateKey: 'K5', label: 'Replace “The Great Hanoi Rat Hunt” with another story', aboutUsd: 4.5 },
+      ],
+    });
+    clean(h);
+  });
+
+  it('the Judge left a commission undecided', () => {
+    const h = hold({ kind: 'research', code: 'judge-escalated', message: 'The Judge did not decide the commission of K3 "The Cobra Effect": the scores split. Approve its research on the story\'s project to keep it, or replace it', choices: [{ action: 'CONTINUE', label: 'Go on: I decide K3 on its project' }, { action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' }] });
+    expect(h.sentence).toBe('The studio could not decide on its own whether to keep “The Cobra Effect”. Look at its research and approve it to keep it, or replace it.');
+    expect(h.choices.map((c) => [c.label, c.aboutUsd])).toEqual([
+      ['I will decide “The Cobra Effect” on its own page', null],
+      ['Replace “The Cobra Effect” with another story', 4.5],
+    ]);
+    clean(h);
+  });
+
+  it('the pitch failed, or ended empty, and a repitch failed', () => {
+    const failed = hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [{ action: 'CONTINUE', label: 'Pitch again' }] });
+    expect(failed.sentence).toBe('Finding stories for this episode stopped with an error, even after trying again.');
+    expect(failed.choices).toEqual([{ action: 'CONTINUE', label: 'Try finding stories again', aboutUsd: PITCH_ESTIMATE_USD }]);
+    const empty = hold({ kind: 'pitch', code: 'stuck', message: "The episode's pitch job finished without pitching it (a MOCK stage, or the pitch skipped the episode)", choices: [{ action: 'CONTINUE', label: 'Pitch again' }] });
+    expect(empty.sentence).toBe('Finding stories ended without any stories for this episode.');
+    const repitch = hold({ kind: 'pitch', code: 'job-failed', message: "The episode's repitch failed after its retries: boom", choices: [{ action: 'REPITCH', label: 'Pitch again' }, { action: 'PROCEED', label: 'Go on with the 3 stories at hand' }] });
+    expect(repitch.sentence).toBe('Finding more stories for this episode stopped with an error, even after trying again.');
+    expect(repitch.choices.map((c) => c.label)).toEqual(['Try finding more stories again', 'Make it with the 3 stories it has']);
+    for (const h of [failed, empty, repitch]) clean(h);
+  });
+
+  it('the budget, its replacements used up, and a budget that cannot be read', () => {
+    const budget = hold({
+      kind: 'budget',
+      code: 'budget',
+      message: 'The episode\'s budget does not cover K7 "Prohibition in Chicago": committing 6 USD would take the episode over its cap (40 of 42 USD committed)',
+      choices: [{ action: 'CONTINUE', label: 'Go on: the episode cap is raised' }, { action: 'PROCEED', label: 'Go on with the 3 stories at hand' }],
+    });
+    expect(budget.sentence).toBe('There is not enough left in this episode’s budget to start “Prohibition in Chicago”.');
+    expect(budget.choices.map((c) => [c.label, c.aboutUsd])).toEqual([
+      ['Go on: I have raised its budget', 4.5],
+      ['Make it with the 3 stories it has', null],
+    ]);
+    const exhausted = hold({ kind: 'research', code: 'rounds-exhausted', message: 'The episode has 2 of the 3 stories it tells, and its 3 replacements are used', choices: [{ action: 'REPITCH', label: 'More replacements: the 2 pitched stories left first, then pitch more' }] });
+    expect(exhausted.sentence).toBe('This episode has 2 of the 3 stories it needs, and it has tried all the replacements it may on its own.');
+    expect(exhausted.choices[0]).toMatchObject({ label: 'Try the stories already suggested, then find more', aboutUsd: 4.5 });
+    const unreadable = hold({ kind: 'config', code: 'config', message: "The episode's budget cannot be read (a grant is malformed): nothing is committed until the grant is repaired", choices: [{ action: 'CONTINUE', label: 'Go on: the grant is repaired' }] });
+    expect(unreadable.sentence).toBe('This episode’s budget could not be read, so nothing more is spent on it until it is fixed.');
+    for (const h of [budget, exhausted, unreadable]) clean(h);
+  });
+
+  it('nothing can start on a paused channel', () => {
+    const story = hold({ kind: 'config', code: 'cannot-start', message: 'The Director cannot start K3 "The Cobra Effect": Say What? is paused: nothing new starts in it until it is active again', choices: [{ action: 'CONTINUE', label: 'Go on: it can start now' }] });
+    expect(story.sentence).toBe('Say What? is paused, so “The Cobra Effect” cannot start. Make the channel active again, then go on.');
+    expect(story.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: the channel is active again', aboutUsd: 4.5 }]);
+    const pitch = hold({ kind: 'config', code: 'cannot-start', message: "The Director cannot start the episode's pitch: Say What? is archived: nothing new starts in it until it is active again", choices: [{ action: 'CONTINUE', label: 'Go on: it can start now' }] });
+    expect(pitch.sentence).toBe('Say What? is archived, so finding stories cannot start. Make the channel active again, then go on.');
+    expect(pitch.choices[0]!.aboutUsd).toBe(PITCH_ESTIMATE_USD);
+    for (const h of [story, pitch]) clean(h);
+  });
+
+  it('a story rewound by hand, and a step that keeps failing', () => {
+    const rewound = hold({ kind: 'order', code: 'hold', message: 'Story K5 "The Great Hanoi Rat Hunt" was rewound by hand to SCRIPTING on its own project, but it is rendered', choices: [{ action: 'CONTINUE', label: 'Go on with the story as it was rendered' }] });
+    expect(rewound.sentence).toBe('“The Great Hanoi Rat Hunt” was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.');
+    expect(rewound.choices[0]!.label).toBe('Keep the finished “The Great Hanoi Rat Hunt”');
+    const stuck = hold({ kind: 'job-failed', code: 'stuck', message: "The Director's SCRIPTING step ended the same way 5 times in a row, so it is no longer tried on its own: boom", choices: [{ action: 'CONTINUE', label: 'Go on: try the step again' }] });
+    expect(stuck.sentence).toBe('The next step of this episode keeps stopping with the same error, so it is not tried again on its own.');
+    for (const h of [rewound, stuck]) clean(h);
+  });
+
+  it('stories the owner named that could not be confirmed: each by its line, each choice saying which', () => {
+    const named = { 1: "Diocletian's price edict, 301 AD", 2: 'The Cobra Effect in Delhi' };
+    const message = `We could not confirm "${named[1]}": a search for it found nothing. We could not confirm "${named[2]}": the second look failed (schema error at path [0].title). Gate 1 waits until each is answered; the pitch is also held at Gate 1: not enough distinct candidates.`;
+    const h = ownerHold(
+      {
+        kind: 'pitch',
+        code: 'named-missing',
+        message,
+        titles: TITLES,
+        named,
+        choices: [
+          { action: 'KEEP_LOOKING', named: 1, label: `Keep looking for "${named[1]}" (one more pitch call)` },
+          { action: 'DROP', named: 1, label: 'Drop it' },
+          { action: 'SWAP', named: 1, candidateKey: 'K7', label: 'Swap in K7' },
+          { action: 'DROP', named: 2, label: 'Drop it' },
+        ],
+      },
+      COSTS,
+    );
+    expect(h.sentence).toBe('We could not confirm 2 of the stories you asked for: “Diocletian\'s price edict, 301 AD” and “The Cobra Effect in Delhi”. Choose what to do with each, then pick the stories.');
+    expect(h.details).toBe(message);
+    expect(h.choices).toEqual([
+      { action: 'KEEP_LOOKING', named: 1, label: 'Look again for “Diocletian\'s price edict, 301 AD”', aboutUsd: LOOK_AGAIN_ESTIMATE_USD },
+      { action: 'DROP', named: 1, label: 'Drop “Diocletian\'s price edict, 301 AD”', aboutUsd: null },
+      { action: 'SWAP', named: 1, candidateKey: 'K7', label: 'Use “Prohibition in Chicago” instead of “Diocletian\'s price edict, 301 AD”', aboutUsd: null },
+      { action: 'DROP', named: 2, label: 'Drop “The Cobra Effect in Delhi”', aboutUsd: null },
+    ]);
+    clean(h);
+  });
+
+  it("the pitch's own note (no choice), and a hold it does not know: said by its kind, the raw reason kept", () => {
+    expect(hold({ kind: 'pitch', message: 'pitch: not enough distinct candidates' }).sentence).toBe('A note on these stories: they are less varied than usual. You can still pick them, or turn them down and pitch again.');
+    expect(hold({ kind: 'pitch', message: 'pitch: the topic you asked for ("Fixes that backfired") repeats an episode denied 3 days ago' }).sentence).toBe(
+      'A note on these stories: the topic you asked for (“Fixes that backfired”) is close to another episode’s, open or turned down lately.',
+    );
+    const unknown = hold({ kind: 'runtime', code: 'too-long', message: 'K3 runs 14 min over the RUNTIME window', choices: [{ action: 'CONTINUE', label: 'Go on: I trimmed K3' }] });
+    expect(unknown).toEqual({
+      sentence: 'This episode is longer or shorter than the channel allows. It is about “The Cobra Effect”.',
+      details: 'K3 runs 14 min over the RUNTIME window',
+      choices: [{ action: 'CONTINUE', label: 'Go on', aboutUsd: null }],
+    });
+    expect(hold({ message: 'something odd' }).sentence).toBe('This episode is on hold and needs you.');
+  });
+
+  it('without estimates, nothing is priced', () => {
+    const h = ownerHold({ kind: 'job-failed', code: 'job-failed', message: 'The research of K5 "x" failed after its retries: e', choices: [{ action: 'CONTINUE', label: 'Retry its research' }], titles: TITLES });
+    expect(h.choices[0]!.aboutUsd).toBeNull();
+  });
+});
+
+describe('ownerNamedSentence', () => {
+  const line = "Diocletian's price edict, 301 AD";
+  it('being looked for again is work in progress; why it was not confirmed otherwise, and how the second look ended', () => {
+    expect(ownerNamedSentence({ line, status: 'LOOKING', why: 'a search for it found nothing' }, { message: null, asks: false })).toBe('Looking again for “Diocletian\'s price edict, 301 AD”…');
+    expect(ownerNamedSentence({ line, status: 'MISSING', why: 'a search for it found nothing, so it cannot be researched' }, { message: null, asks: true })).toBe(
+      'We could not confirm “Diocletian\'s price edict, 301 AD”: a search for it found nothing, so it cannot be researched.',
+    );
+    const failed = `We could not confirm "${line}": the second look failed (ProviderError: 500). Gate 1 waits until it is answered.`;
+    expect(ownerNamedSentence({ line, status: 'LOOKING', why: null }, { message: failed, asks: true })).toBe('We looked again for “Diocletian\'s price edict, 301 AD”, but the look stopped with an error.');
+    const empty = `We could not confirm "${line}": the second look found nothing it could use (no source). Gate 1 waits until it is answered.`;
+    expect(ownerNamedSentence({ line, status: 'LOOKING', why: null }, { message: empty, asks: true })).toBe('We looked again for “Diocletian\'s price edict, 301 AD” and found nothing we could use.');
+    expect(ownerNamedSentence({ line, status: 'PINNED', why: null }, { message: null, asks: false })).toBeNull();
+  });
+});
