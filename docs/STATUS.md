@@ -1,10 +1,11 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at `d6a081d` for code. Production runs `c6956ca`: since `e361283` it gained
-S11 (the phone player), S5 (Home as the Needs-you queue, Activity), V1 (one six-step vocabulary, A$ beside US$),
-PRES-1, PRES-2 and PRES-4 (the narrator's contracts, renderer and Judge checks, all dormant), and A5b1 (the
-EpisodeDirector from Gate 1 to the running order, with the owner's topic and named stories binding and any story
-count from 3 to 6). PRES-3 (the narrator's planner, dormant) is merged in staging at `d6a081d` and ships next.
+Last updated: 2026-12-05 (UTC), at `b966229` for code. Production runs `b966229`: since `c6956ca` it gained
+PRES-3, PRES-5 and PRES-6 (the narrator on screen for Say What?, as guide v4), OPS-1 (the render probe), PITCH-1
+(the owner says how many stories to suggest, and asks for more), V3 (the New video button, the episode's page and
+its holds in owner words), and the before-Start warning when a channel's stories would wait at every step.
+Episodes are switched on (`EPISODES_ENABLED`, with `QA_MODEL` a model of its own). A5b2 and A5b3 (the Director from
+the running order to the finished cut and Gate 2) are built and reviewed, and merge next.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -24,19 +25,24 @@ still describes V1 (KNOWN_ISSUES KI-96).
 
 **Production.**
 - Railway: one app service and PostgreSQL, behind Basic auth. It runs
-  `c6956ca`. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
+  `b966229`. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
   A$X" beside each US-dollar amount.
-- Episodes are off (`EPISODES_ENABLED` false, `EPISODES_AUTOPITCH` false).
-  The EpisodeDirector's code is deployed but does not run. Switching
-  episodes on also needs `QA_MODEL` (a model of its own). The lead sets
-  both when the New video screen (V3) ships; neither spends anything until
-  the owner taps Start.
-- Nothing is in production: no film or episode is being made, so Making is
-  empty. The first thing on it will be the Say What? pilot, started by the
-  owner from New video.
-- Say What? is seeded (Stage 3) and at autonomy L0, so nothing spends on its
-  own. It has the cartoon look as guide v2, with its two anchors. Guide v1 is
-  kept.
+- Episodes are on (`EPISODES_ENABLED` true since 2026-12-05 03:58 UTC, with
+  `QA_MODEL` set to a model none of the creators use; `EPISODES_AUTOPITCH`
+  stays off, SW-028). The New video button is on Home, Making and the
+  channel page. Nothing spends until the owner taps Start. An episode started
+  now is researched and scripted, then waits at the running order ("its step
+  is not built yet") until A5b2 and A5b3 ship; nothing is narrated or drawn
+  before then.
+- The autopilot is on (`AUTOPILOT_ENABLED`, seen in the boot log), but it
+  moves only channels above L0. Say What? is at L0 until the owner sets L1 on
+  its page; New video says so before Start (the stories of an episode started
+  at L0 would wait for the owner at every step).
+- The production render probe (OPS-1, 2026-12-05 02:49 UTC): 32 CPUs and
+  30.5 GB. A 5-minute story renders in about 5 minutes; the 3-story pilot's
+  renders take about 21 minutes in all (16 to 29).
+- Say What? is seeded (Stage 3). It has the cartoon look and the narrator on
+  screen as guide v4; the earlier versions are kept.
 - The fold is done (SW-026). History & Economics is archived and folded into
   Say What?: it was Say What?'s placeholder name at the very beginning
   (SW-015). The Tulip Mania film is archived and is no longer the test

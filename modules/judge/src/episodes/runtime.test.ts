@@ -238,6 +238,23 @@ describe('a tighten that cannot be made', () => {
     expect(decided(measuredAction(ctx(FULL, 5), [1, 2, 3, 4, 5].map((i) => ({ key: `K${i}`, sec: 480, commissionScore: 9 - i }))))).toEqual(['ESCALATE', null]);
   });
 
+  it('never tightens a fixed story (storyboarded or rendered, or tightened once in the order): the longest of the others, or ESCALATE when every story is fixed', () => {
+    // 400 + 400 + 450 + 162.5 = 1412.5 s against 1290: K3 is the longest, and fixed; K2 loses 122.5 s (to 277 s).
+    const stories = three(400, 450).map((s) => (s.key === 'K3' ? { ...s, fixed: true } : s));
+    for (const action of [measuredAction, estimateAction]) {
+      const c = action(ctx(PILOT, 3), stories);
+      // K1 and K2 tie at 400 s: the later candidate key is the longest (longestStory).
+      expect(decided(c)).toEqual(['TIGHTEN', 'K2']);
+      expect(decided(action(ctx(PILOT, 3), stories.map((s) => ({ ...s, fixed: true }))))).toEqual(['ESCALATE', null]);
+    }
+    // The longest that may be cut cannot lose the excess above the story minimum: no shorter one can either.
+    const long = [{ key: 'K1', sec: 300, commissionScore: 8 }, { key: 'K2', sec: 300, commissionScore: 8 }, { key: 'K3', sec: 700, commissionScore: 8, fixed: true }];
+    expect(decided(estimateAction(ctx(PILOT, 3), long))).toEqual(['ESCALATE', null]);
+    // A drop of the weakest (one story more than pitched) does not look at `fixed`: a rendered story may be dropped.
+    const four = [...three(600, 601).map((s) => ({ ...s, fixed: true })), { key: 'K4', sec: 600, commissionScore: 7, fixed: true }];
+    expect(decided(measuredAction(ctx(PILOT, 3), four))).toEqual(['DROP', 'K4']);
+  });
+
   it('still drops the weakest of an episode with one story more than pitched, however long its stories', () => {
     const four = [...three(600, 601), { key: 'K4', sec: 600, commissionScore: 7 }];
     expect(decided(measuredAction(ctx(PILOT, 3), four))).toEqual(['DROP', 'K4']);

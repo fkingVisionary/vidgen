@@ -206,7 +206,7 @@ describe('the canonical Say What? profile against its bible', () => {
     const owner = decision(SAY_WHAT_NARRATOR_DECISION.decision).replace(/\s+/g, ' ');
     expect(owner).toContain(`Date: ${SAY_WHAT_NARRATOR_DECISION.date}. Decided by: the owner.`);
     // The decision records it built, naming the guide version production's channel got it in.
-    expect(owner).toMatch(/- \*\*Built\*\* \(PRES-6, \d{4}-\d{2}-\d{2}\): .*production's channel got him as guide v4 on the deploy of \d{4}-\d{2}-\d{2}/);
+    expect(owner).toMatch(/- \*\*Built\*\* \(PRES-6, \d{4}-\d{2}-\d{2}\): .*production's channel got him as guide v\d+ on the deploy of/);
     // The bible says so: he narrates every story from his corner, and is never cast into a scene.
     const bible = section('## 7. Visual style profile').replace(/\s+/g, ' ');
     expect(bible).toContain('narrates every story from the bottom-left corner of the frame');

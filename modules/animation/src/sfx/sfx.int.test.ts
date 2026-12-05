@@ -29,9 +29,12 @@ import type { ChoreographyWithSoundOutput } from './prompt.ts';
  * choreographer is asked for each scene's sound; the plan places an ambience
  * bed and spot effects; the mixer measures them within the channel's rule
  * under the voice and never above the music; 'sfx-levels' passes; the sounds'
- * generation is counted in the render's spend and kept in the shared library.
- * With the setting off (a guide version without it) the render is what it
- * was: no sound paragraph, no sound effects, no voice calls, no sfx checks.
+ * generation is counted in the render's spend. SFX_REUSE_ACROSS_VIDEOS off
+ * (the default): they are kept for that render only, and the next render
+ * generates them again; on: they go into the shared library and the next
+ * render reuses them. With the channel's setting off (a guide version
+ * without it) the render is what it was: no sound paragraph, no sound
+ * effects, no voice calls, no sfx checks.
  *
  * SFX_EVIDENCE_DIR set: the levels report and the rendered video are written
  * there (to measure the audio's loudness outside the test).
@@ -128,7 +131,7 @@ function wav(seconds: number): Uint8Array {
   return encodeWav(s, rate);
 }
 
-function setup() {
+function setup(opts: { reuse?: boolean } = {}) {
   const ai = new FakeRenderAI();
   ai.beats = twoBeats;
   const voiceProvider = new PricedSoundVoice();
@@ -148,7 +151,7 @@ function setup() {
       SCRIPT: createScriptStage(),
       VOICE: createVoiceStage({ concurrency: 2 }),
       STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
-      ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) }),
+      ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...(opts.reuse !== undefined ? { sfxReuseAcrossVideos: opts.reuse } : {}) }),
     },
     retryBaseDelayMs: 0,
   });
@@ -280,11 +283,19 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(on.report.costs.spentUsd).toBeCloseTo(on.report.costs.aiUsd + on.report.costs.imagesUsd + sfxUsd, 4);
     // The estimate allowed for them (two beds and four long spot effects a minute: one minute here).
     expect(on.report.costs.estimateUsd).not.toBeNull();
-    // Kept in the shared library with their licence, for every later render.
+    // SFX_REUSE_ACROSS_VIDEOS off (the default): kept with their licence as the project's assets, for this render only.
     for (const p of sfx.placed) {
-      const row = await findSound(db, { key: p.key, role: p.role }, { allowMock: true });
-      expect(row, p.key).toMatchObject({ id: p.assetId, projectId: null, channelId: null, kind: p.role === 'ambience' ? 'AMBIENCE' : 'SFX', metadata: { sfxKey: p.key, licence: expect.stringMatching(/^MOCK/), origin: 'generated' } });
+      const row = await findSound(db, { key: p.key, role: p.role }, { allowMock: true, scope: { acrossVideos: false, projectId: b.projectId, renderId: on.render.id } });
+      expect(row, p.key).toMatchObject({ id: p.assetId, projectId: b.projectId, channelId: null, kind: p.role === 'ambience' ? 'AMBIENCE' : 'SFX', metadata: { sfxKey: p.key, sfxRender: on.render.id, licence: expect.stringMatching(/^MOCK/), origin: 'generated' } });
+      expect(await findSound(db, { key: p.key, role: p.role }, { allowMock: true, scope: { acrossVideos: true, projectId: b.projectId, renderId: on.render.id } }), p.key).toBeNull();
     }
+    // A second render of the same story generates them again: nothing one render made is found by another.
+    s.voiceProvider.asked = [];
+    const again = await renderOnce(s, b);
+    expect(again.sfx).toMatchObject({ generated: 2, reused: 0, missing: [] });
+    expect(s.voiceProvider.asked).toHaveLength(2);
+    expect(again.sfx!.costUsd).toBeCloseTo(sfxUsd, 6);
+    expect(again.sfx!.placed.every((p) => !sfx.placed.some((q) => q.assetId === p.assetId))).toBe(true);
 
     // 2. Off: a guide version without the setting (what every channel without it has): no sound paragraph, no sound
     // effects, no voice call, no sfx checks or report.
@@ -305,5 +316,25 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(s.voiceProvider.asked).toEqual([]);
     expect(plain.report.checks.map((c) => c.name)).toEqual(on.report.checks.map((c) => c.name).filter((n) => !n.startsWith('sfx')));
     expect(plain.report.guide).toMatchObject({ id: off!.guideId });
+  });
+
+  it('SFX_REUSE_ACROSS_VIDEOS on: the sounds go into the shared library and the next video reuses them, paying nothing for them', { timeout: 1_200_000 }, async () => {
+    const s = setup({ reuse: true });
+    const b = await approvedSayWhatStoryboard(s);
+    const first = await renderOnce(s, b);
+    expect(first.sfx).toMatchObject({ generated: 2, reused: 0, missing: [] });
+    for (const p of first.sfx!.placed) {
+      const row = await findSound(db, { key: p.key, role: p.role }, { allowMock: true, scope: { acrossVideos: true, projectId: b.projectId, renderId: 'another' } });
+      expect(row, p.key).toMatchObject({ id: p.assetId, projectId: null, channelId: null, metadata: { sfxKey: p.key, licence: expect.stringMatching(/^MOCK/), reuse: 'across-videos' } });
+    }
+    s.voiceProvider.asked = [];
+    const second = await renderOnce(s, b);
+    expect(second.sfx).toMatchObject({ generated: 0, reused: 2, missing: [], costUsd: 0 });
+    expect(second.sfx!.placed.map((p) => p.assetId).sort()).toEqual(first.sfx!.placed.map((p) => p.assetId).sort());
+    expect(second.sfx!.placed.every((p) => p.reused)).toBe(true);
+    expect(s.voiceProvider.asked).toEqual([]);
+    expect(second.calls.filter((c) => c.kind === 'VOICE')).toEqual([]);
+    expect(second.report.checks.find((c) => c.name === 'sfx-levels')).toMatchObject({ ok: true });
+    expect(second.report.checks.find((c) => c.name === 'sfx')).toMatchObject({ ok: true, detail: expect.stringContaining('(0 generated, 2 reused)') });
   });
 });

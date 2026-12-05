@@ -160,6 +160,12 @@ export const EnvSchema = z
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
     /**
+     * Sound effects (SW-030): a sound one render generated is reused by every later video (the shared library). Off (the
+     * default) until the owner confirms that keeping them is within the provider's terms (KNOWN_ISSUES KI-322): each
+     * render generates its own, reused within that video only.
+     */
+    SFX_REUSE_ACROSS_VIDEOS: opt(z.stringbool().default(false)),
+    /**
      * The render-speed probe (OPS-1, routes/ops.ts) once at startup: when set (10–120 seconds of video), the web process
      * starts one probe about 90 s after it starts, unless a render or assembly job runs, and logs its numbers
      * ("render probe finished"). For measuring the production instance without a dashboard sign-in; unset it after.

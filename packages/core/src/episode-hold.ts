@@ -1,0 +1,332 @@
+import { holdKindOf, holdSentenceOf, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction } from './contracts/episode.ts';
+
+/**
+ * An episode's hold in the owner's words (V3, and V5 after it): the one place that turns a hold the Director set (its
+ * kind, its code, its message, its choices) into the sentence the owner reads, the raw reason kept for a "Details"
+ * fold, and each choice labelled with what it does and to which story. The owner's sentence never carries a candidate
+ * key, a status name, a provider's error, the Director, a mock stage or "Gate 1": the stories are named by their
+ * titles, and a hold this file does not know is said by its kind alone (the raw reason is still in the details).
+ *
+ * The Needs-you card (modules/judge attention.ts), the episode cards on Making and Home and the episode's page
+ * (apps/api episode-views.ts) all read it from here.
+ */
+
+/** One more pitch call (design §11): the writer's call (about $0.22) and its probe searches (about $0.13). */
+export const PITCH_ESTIMATE_USD = 0.35;
+/** The owner's "Suggest more" for `n` stories (PITCH-1's estimate): one writer call (up to about $0.22) and two searches a story. */
+export const topUpEstimateUsd = (n: number) => Math.round((0.22 + 0.016 * n) * 100) / 100;
+/** One more look for a story the owner named: one writer call for it and its few searches. */
+export const LOOK_AGAIN_ESTIMATE_USD = 0.25;
+
+/** What a paid choice may spend, by what it starts (the callers pass the Autopilot's research estimate). */
+export interface HoldChoiceEstimates {
+  /** A story's research: a retry, a replacement, or a commission the choice lets go on. */
+  researchUsd: number;
+  /** A pitch: finding stories again, or more of them. */
+  pitchUsd: number;
+  /** One more look for a story the owner named. */
+  lookUsd: number;
+}
+
+/** A hold as it was set: its escalation's kind, code, message and choices (the hold reason alone when it has none). */
+export interface OwnerHoldInput {
+  kind: EpisodeHoldKind | null;
+  /** The escalation's code (null: none, as a weak pitch's hold set by the pitch itself). */
+  code: string | null;
+  /** The escalation's message, else the hold reason (with or without its kind). */
+  message: string;
+  choices: readonly EpisodeHoldChoice[];
+  /** The episode's stories, by candidate key: their titles. */
+  titles: Readonly<Record<string, string>>;
+  /** The stories the owner named, by number: their lines. */
+  named?: Readonly<Record<number, string>>;
+}
+
+/** One choice, labelled for the owner; resume takes its action, candidateKey and named. */
+export interface OwnerHoldChoice {
+  action: EpisodeResumeAction;
+  candidateKey?: string;
+  named?: number;
+  /** What it does, and to which story. */
+  label: string;
+  /** About what it may spend (null: it starts nothing paid by itself). */
+  aboutUsd: number | null;
+}
+
+/** A hold in the owner's words. */
+export interface OwnerHold {
+  /** What happened and what the owner can do, naming each story by its title. */
+  sentence: string;
+  /** The raw reason, as it was written (for the "Details" fold; null: nothing more than the sentence). */
+  details: string | null;
+  choices: OwnerHoldChoice[];
+}
+
+/** Every sentence and label this file writes. */
+export const OWNER_HOLD_WORDS = {
+  byKind: {
+    budget: 'This episode has reached its budget, so nothing more starts on it.',
+    runtime: 'This episode is longer or shorter than the channel allows.',
+    order: 'The order of the stories needs you.',
+    research: "A story's research needs you.",
+    qa: 'A check on the finished episode needs you.',
+    final: 'The finished episode needs your look.',
+    config: 'Something needs fixing before this episode can go on.',
+    'job-failed': 'A step of this episode stopped with an error, even after trying again.',
+    pitch: 'The stories for this episode need you.',
+  } satisfies Record<EpisodeHoldKind, string>,
+  unknownKind: 'This episode is on hold and needs you.',
+  /** "It is about "…"." after a sentence by kind alone, when the hold names a story. */
+  about: 'It is about {story}.',
+  budget: 'There is not enough left in this episode’s budget to start {what}.',
+  researchFailed: 'The research of {story} stopped with an error, even after trying again.',
+  undecided: 'The studio could not decide on its own whether to keep {story}. Look at its research and approve it to keep it, or replace it.',
+  pitchFailed: 'Finding stories for this episode stopped with an error, even after trying again.',
+  repitchFailed: 'Finding more stories for this episode stopped with an error, even after trying again.',
+  pitchEmpty: 'Finding stories ended without any stories for this episode.',
+  exhausted: 'This episode has {live} of the {target} stories it needs, and it has tried all the replacements it may on its own.',
+  exhaustedShort: 'This episode has fewer stories than it needs, and it has tried all the replacements it may on its own.',
+  channelOff: '{channel} is {state}, so {what} cannot start. Make the channel active again, then go on.',
+  cannotStart: '{What} cannot start yet.',
+  budgetUnreadable: 'This episode’s budget could not be read, so nothing more is spent on it until it is fixed.',
+  rewound: '{story} was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.',
+  stuck: 'The next step of this episode keeps stopping with the same error, so it is not tried again on its own.',
+  namedOne: 'We could not confirm {line}. Choose what to do with it, then pick the stories.',
+  namedMany: 'We could not confirm {count} of the stories you asked for: {lines}. Choose what to do with each, then pick the stories.',
+  weak: 'A note on these stories: they are less varied than usual. You can still pick them, or turn them down and pitch again.',
+  themeRepeat: 'A note on these stories: the theme is close to another episode’s, open or turned down lately.',
+  topicRepeat: 'A note on these stories: the topic you asked for ({topic}) is close to another episode’s, open or turned down lately.',
+  pitchNote: 'A note on these stories before you pick them.',
+  what: { pitch: 'finding stories', repitch: 'finding more stories', look: 'the second look for {line}', story: '{story}', unknown: 'the next step' },
+  states: { paused: 'paused', archived: 'archived' },
+  choice: {
+    raiseCap: 'Go on: I have raised its budget',
+    proceed: 'Make it with the {n} stories it has',
+    proceedAny: 'Make it with the stories it has',
+    retryResearch: 'Retry the research of {story}',
+    replace: 'Replace {story} with another story',
+    decideOnPage: 'I will decide {story} on its own page',
+    pitchAgain: 'Try finding stories again',
+    repitchAgain: 'Try finding more stories again',
+    moreStories: 'Find more stories',
+    morePitched: 'Try the stories already suggested, then find more',
+    channelActive: 'Go on: the channel is active again',
+    fixed: 'Go on: it is fixed',
+    keepRendered: 'Keep the finished {story}',
+    tryAgain: 'Try that step again',
+    lookAgain: 'Look again for {line}',
+    drop: 'Drop {line}',
+    swap: 'Use {story} instead of {line}',
+    goOn: 'Go on',
+  },
+  named: {
+    missing: 'We could not confirm {line}: {why}.',
+    missingWhy: 'the pitch did not include it',
+    looking: 'Looking again for {line}…',
+    lookFailed: 'We looked again for {line}, but the look stopped with an error.',
+    lookEmpty: 'We looked again for {line} and found nothing we could use.',
+  },
+} as const;
+
+const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? `{${k}}`));
+const upper = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+/** A title or a line in quotes, shortened like the Director's own labels (60 characters). */
+export const quoted = (s: string) => `“${s.length > 60 ? `${s.slice(0, 59)}…` : s}”`;
+
+const KEY = /\bK([1-9]\d?)\b/;
+
+/** The story a text names by candidate key (its title from the episode's stories; null: none it can name). */
+function storyIn(text: string, titles: OwnerHoldInput['titles']): string | null {
+  const m = KEY.exec(text);
+  if (m) {
+    const title = titles[`K${m[1]}`];
+    if (title) return quoted(title);
+    // The key with its title in quotes right after it, as the Director writes it.
+    const q = new RegExp(`K${m[1]} "([^"]+)"`).exec(text);
+    if (q) return quoted(q[1]!);
+  }
+  return null;
+}
+
+/** "The Director cannot start <what>": what, in the owner's words. */
+function whatOf(what: string, titles: OwnerHoldInput['titles']): string {
+  const w = OWNER_HOLD_WORDS.what;
+  if (/^the episode's repitch$/.test(what)) return w.repitch;
+  if (/^the episode's pitch$/.test(what)) return w.pitch;
+  const look = /^the second look for "(.+)"$/.exec(what);
+  if (look) return fill(w.look, { line: quoted(look[1]!) });
+  const story = storyIn(what, titles);
+  return story ?? w.unknown;
+}
+
+/** A label that names a story: the choice's own, else the one the hold names, else a plain "it". */
+function nameOf(c: Pick<EpisodeHoldChoice, 'candidateKey' | 'label'>, titles: OwnerHoldInput['titles'], fallback: string | null): string {
+  return (c.candidateKey && titles[c.candidateKey] ? quoted(titles[c.candidateKey]!) : null) ?? storyIn(c.label, titles) ?? fallback ?? 'it';
+}
+
+const proceedLabel = (label: string) => {
+  const n = /Go on with the (\d+) stor/.exec(label)?.[1];
+  return n ? fill(OWNER_HOLD_WORDS.choice.proceed, { n }) : OWNER_HOLD_WORDS.choice.proceedAny;
+};
+
+/** The pitch's own hold (no choice: the stories are picked or turned down), by its words. */
+function pitchNote(message: string): string {
+  const s = holdSentenceOf(message);
+  if (/not enough distinct candidates/.test(s)) return OWNER_HOLD_WORDS.weak;
+  const topic = /the topic you asked for \("(.+?)"\)/.exec(s);
+  if (topic) return fill(OWNER_HOLD_WORDS.topicRepeat, { topic: quoted(topic[1]!) });
+  if (/theme repeats/.test(s)) return OWNER_HOLD_WORDS.themeRepeat;
+  return OWNER_HOLD_WORDS.pitchNote;
+}
+
+/**
+ * A hold in the owner's words: the sentence by its code (a known one) or its kind, each choice labelled with what it
+ * does and to which story, and what a paid one may spend (with `estimates`).
+ */
+export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates): OwnerHold {
+  const W = OWNER_HOLD_WORDS;
+  const C = W.choice;
+  const raw = holdSentenceOf(input.message);
+  const kind = input.kind ?? holdKindOf(input.message);
+  const story = storyIn(raw, input.titles);
+  const named = input.named ?? {};
+  const lineOf = (n: number | undefined) => (n !== undefined && named[n] ? quoted(named[n]!) : 'the story you named');
+  const research = estimates?.researchUsd ?? null;
+  const pitch = estimates?.pitchUsd ?? null;
+  const look = estimates?.lookUsd ?? null;
+  const choice = (c: EpisodeHoldChoice, label: string, aboutUsd: number | null): OwnerHoldChoice => ({
+    action: c.action,
+    ...(c.candidateKey ? { candidateKey: c.candidateKey } : {}),
+    ...(c.named !== undefined ? { named: c.named } : {}),
+    label,
+    aboutUsd,
+  });
+  // A choice no code below labels: by what it does.
+  const generic = (c: EpisodeHoldChoice): OwnerHoldChoice => {
+    switch (c.action) {
+      case 'REPLACE':
+        return choice(c, fill(C.replace, { story: nameOf(c, input.titles, story) }), research);
+      case 'PROCEED':
+        return choice(c, proceedLabel(c.label), null);
+      case 'REPITCH':
+        return choice(c, C.moreStories, pitch);
+      case 'KEEP_LOOKING':
+        return choice(c, fill(C.lookAgain, { line: lineOf(c.named) }), look);
+      case 'DROP':
+        return choice(c, fill(C.drop, { line: lineOf(c.named) }), null);
+      case 'SWAP':
+        return choice(c, fill(C.swap, { story: nameOf(c, input.titles, null), line: lineOf(c.named) }), null);
+      default:
+        return choice(c, C.goOn, null);
+    }
+  };
+  let sentence: string | null = null;
+  let choices: OwnerHoldChoice[] | null = null;
+
+  switch (input.code) {
+    case 'budget': {
+      const what = /does not cover (.+?): /.exec(raw)?.[1];
+      sentence = fill(W.budget, { what: what ? whatOf(what, input.titles) : 'the next story' });
+      const starts = what && storyIn(what, input.titles) ? research : null;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.raiseCap, starts) : generic(c)));
+      break;
+    }
+    case 'job-failed': {
+      if (kind === 'pitch') {
+        const repitch = /^The episode's repitch/.test(raw);
+        sentence = repitch ? W.repitchFailed : W.pitchFailed;
+        choices = input.choices.map((c) =>
+          c.action === 'CONTINUE' ? choice(c, C.pitchAgain, pitch) : c.action === 'REPITCH' ? choice(c, repitch ? C.repitchAgain : C.pitchAgain, pitch) : generic(c),
+        );
+      } else if (story) {
+        sentence = fill(W.researchFailed, { story });
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.retryResearch, { story }), research) : generic(c)));
+      }
+      break;
+    }
+    case 'judge-escalated': {
+      const s = story ?? 'a story';
+      sentence = fill(W.undecided, { story: s });
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.decideOnPage, { story: s }), null) : generic(c)));
+      break;
+    }
+    case 'rounds-exhausted': {
+      const m = /has (\d+) of the (\d+) stories/.exec(raw);
+      sentence = m ? fill(W.exhausted, { live: m[1]!, target: m[2]! }) : W.exhaustedShort;
+      // "More replacements": the stories already suggested are researched first (a story's research), then more are found.
+      choices = input.choices.map((c) => (c.action === 'REPITCH' ? (/pitched stor/.test(c.label) ? choice(c, C.morePitched, research) : choice(c, C.moreStories, pitch)) : generic(c)));
+      break;
+    }
+    case 'cannot-start': {
+      const m = /cannot start (.+?): (.+)$/s.exec(raw);
+      const what = m ? whatOf(m[1]!, input.titles) : W.what.unknown;
+      const off = m ? /^(.+?) is (paused|archived)\b/.exec(m[2]!) : null;
+      sentence = off ? fill(W.channelOff, { channel: off[1]!, state: W.states[off[2] as 'paused' | 'archived'], what }) : fill(W.cannotStart, { What: upper(what) });
+      const starts = what === W.what.pitch || what === W.what.repitch ? pitch : what.startsWith('the second look') ? look : what === W.what.unknown ? null : research;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.channelActive, starts) : generic(c)));
+      break;
+    }
+    case 'config': {
+      sentence = W.budgetUnreadable;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.fixed, null) : generic(c)));
+      break;
+    }
+    case 'hold': {
+      if (kind === 'order') {
+        const s = story ?? (/^Story "([^"]+)"/.exec(raw)?.[1] ? quoted(/^Story "([^"]+)"/.exec(raw)![1]!) : 'A story');
+        sentence = fill(W.rewound, { story: upper(s) });
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.keepRendered, { story: s }), null) : generic(c)));
+      }
+      break;
+    }
+    case 'stuck': {
+      if (kind === 'pitch') {
+        sentence = W.pitchEmpty;
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.pitchAgain, pitch) : generic(c)));
+      } else {
+        sentence = W.stuck;
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c)));
+      }
+      break;
+    }
+    case 'named-missing': {
+      const numbers = [...new Set(input.choices.map((c) => c.named).filter((n): n is number => n !== undefined))];
+      const lines = numbers.map((n) => lineOf(n));
+      sentence = lines.length <= 1 ? fill(W.namedOne, { line: lines[0] ?? 'a story you named' }) : fill(W.namedMany, { count: lines.length, lines: `${lines.slice(0, -1).join(', ')} and ${lines.at(-1)}` });
+      choices = input.choices.map(generic);
+      break;
+    }
+    default:
+      break;
+  }
+  if (sentence === null && kind === 'pitch' && input.choices.length === 0) sentence = pitchNote(raw);
+  if (sentence === null) {
+    const byKind = kind ? W.byKind[kind] : W.unknownKind;
+    sentence = story ? `${byKind} ${fill(W.about, { story })}` : byKind;
+  }
+  return { sentence, details: raw && raw !== sentence ? raw : null, choices: choices ?? input.choices.map(generic) };
+}
+
+/** A story the owner named, as it stands, for the sentence the page shows beside it. */
+export interface OwnerNamedInput {
+  line: string;
+  status: 'PINNED' | 'MISSING' | 'LOOKING' | 'DROPPED';
+  /** Why it could not be confirmed (the pitch's plain words). */
+  why: string | null;
+}
+
+/**
+ * The sentence beside a story the owner named (null: it is in, or dropped): being looked for again (LOOKING, while
+ * the hold does not ask about it: its look has not ended), or why it could not be confirmed, with how the second look
+ * ended when it did (from the hold's message: a failed look's error stays in the hold's details).
+ */
+export function ownerNamedSentence(s: OwnerNamedInput, hold: { message: string | null; asks: boolean }): string | null {
+  const N = OWNER_HOLD_WORDS.named;
+  const line = quoted(s.line);
+  if (s.status === 'PINNED' || s.status === 'DROPPED') return null;
+  if (s.status === 'LOOKING' && !hold.asks) return fill(N.looking, { line });
+  const start = `We could not confirm "${s.line}": the second look `;
+  if (hold.message?.includes(`${start}failed`)) return fill(N.lookFailed, { line });
+  if (hold.message?.includes(`${start}found nothing`)) return fill(N.lookEmpty, { line });
+  return fill(N.missing, { line, why: (s.why ?? N.missingWhy).replace(/\.$/, '') });
+}

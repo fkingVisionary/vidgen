@@ -18,7 +18,10 @@ import {
 } from '@docengine/core';
 import type { Database, Job, Judgement, Prisma, Tx } from '@docengine/database';
 import { EVENT, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import type { AnimationService } from '@docengine/animation';
 import type { EscalationCode } from '../autopilot.ts';
+import type { Judge } from '../judge.ts';
+import type { Packager } from '../packaging.ts';
 import { commissionRecordOf, type CommissionRecord } from '../commissioning.ts';
 import { EpisodeBudgetUnreadableError, episodeBudget } from './budget.ts';
 import { readNamed, type NamedState } from './named.ts';
@@ -349,8 +352,13 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
 // ── Decisions ────────────────────────────────────────────────────────────────
 
 /** A hold the Director sets (an escalation): its kind, code, what it is about, the sentence and the owner's choices. */
-/** The Director's own escalation codes, beside the Autopilot's: a story the owner named could not be pitched; a weak pitch. */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch'] as const;
+/**
+ * The Director's own escalation codes, beside the Autopilot's: a story the owner named could not be pitched; a weak
+ * pitch; the runtime outside its window, and the Director cannot bring it in on its own (A5b2); the Judge sent the
+ * running order back and code has no other order the rules allow (A5b2, KI-280); a step that has waited with nothing
+ * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts).
+ */
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {
@@ -399,6 +407,28 @@ export interface DirectorDeps {
    * memberHold) and for a story it re-activates.
    */
   nudgeMember?: (projectId: string) => void | Promise<void>;
+  /**
+   * The Judge, for the Director's own verdicts on the frame project: EPISODE (A5b2) and EPISODE_FINAL (A5b3). Without
+   * it the ORDERING step holds the episode (config) and the FINAL step waits: a deployment wires it; a test of earlier
+   * steps needs none.
+   */
+  judge?: Pick<Judge, 'judge' | 'rubric'>;
+  /**
+   * What the Director asks of scripts (A5b2): the frame's script written for the running order in force, a story's
+   * script tightened for the runtime (reviseScript), after its narration rewound to its approved script. Without it
+   * those steps hold the episode (config).
+   */
+  scripts?: Pick<ProjectService, 'generateFrameScript' | 'reviseScript' | 'rewind'>;
+  /** The Packager: one package per cut, before the FINAL verdict (A5b3, Q9). Without it the packaging step waits. */
+  packager?: Pick<Packager, 'packageEpisode' | 'forEpisodeCut'>;
+  /**
+   * What a fix route (episodes/fix-routes.ts) asks other services for: a story or the frame rewound and revised (its
+   * words), and a story rendered again with the fixes by shot (its pictures), at most `renderCeilingUsd` a render
+   * (ANIMATION_MAX_COST_USD; the channel's cap per render applies when lower). Without it a route that needs one waits.
+   */
+  fixes?: { projects: Pick<ProjectService, 'rewind' | 'reviseScript'>; animation: Pick<AnimationService, 'estimate' | 'render'>; renderCeilingUsd: number };
+  /** STUDIO_MAX_VIDEO_COST_USD: the platform's per-video ceiling the Judge's call is given with the frame's cap (default 15). */
+  videoCeilingUsd?: number;
 }
 
 /** What ensureJob did: found a live job of the type and key, queued one, or was refused (why, in a sentence). */

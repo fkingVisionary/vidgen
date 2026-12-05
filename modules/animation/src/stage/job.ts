@@ -39,7 +39,7 @@ import { INFORMATION_CHECKS, effectCues, sfxChecks, type SfxReport } from '../sf
 import { ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
 import { ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
-import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs } from './inputs.ts';
+import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs as LoadedRenderInputs, type RenderSource } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
 import {
   ART_DIRECTION_MAX_TOKENS,
@@ -69,6 +69,14 @@ import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemProm
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
+import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
+import { labelSample, sampleSource } from '../sample/render.ts';
+
+/** What the render reads of its inputs (a sample has no storyboard version). */
+type RenderInputs = Omit<LoadedRenderInputs, 'storyboard'>;
+/** A storyboard version's render, or a channel's sample (sample/): the same render of a different source. */
+type RenderJobInput = AnimationRenderJobInput | SampleJobInput;
+const isSample = (input: RenderJobInput): input is SampleJobInput => 'sample' in input;
 
 /**
  * ANIMATION_RENDER (a side job; never moves the project): an approved
@@ -110,14 +118,25 @@ export interface AnimationRenderConfig {
   qaModel?: string;
   /** A scene whose lowest look score is under this is re-staged once (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
   lookThreshold?: number;
+  /**
+   * SFX_REUSE_ACROSS_VIDEOS (SW-030, KNOWN_ISSUES KI-322): a sound effect one render generated is found by every later
+   * video (the shared library). Off (the default): it is kept for, and found by, the render that made it only.
+   */
+  sfxReuseAcrossVideos?: boolean;
 }
 
 export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD };
 
 export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderConfig, 'narrationAudio'>> & Pick<AnimationRenderConfig, 'narrationAudio'>): StageHandler {
   const cfg: AnimationRenderConfig = { ...DEFAULT_ANIMATION_RENDER_CONFIG, ...config };
-  return { type: 'ANIMATION_RENDER', mock: false, run: (ctx) => new RenderRun(ctx, cfg).run() };
+  // A sample's provider calls are labelled with its id in the ledger (sample/render.ts).
+  return { type: 'ANIMATION_RENDER', mock: false, run: (ctx) => new RenderRun(labelSample(ctx, sampleIdOf(ctx.job.input)), cfg).run() };
 }
+
+const sampleIdOf = (input: unknown): string | null => (isSampleInput(input) ? String((input as { renderId?: unknown }).renderId ?? '') || null : null);
+
+/** The ledger's operation of a sound effect's generation. */
+const SOUND_EFFECT_OPERATION = 'soundEffect';
 
 const Called = z.object({ output: ChoreographyOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
 /** A channel with sound effects saves each scene's sound with it (SW-030). */
@@ -180,7 +199,7 @@ export const withinCeiling = (spentUsd: number, usd: number | null, maxUsd: numb
 class RenderRun {
   private steps!: StepCheckpoint<string>;
   private readonly stepsMs: Record<string, number> = {};
-  private input!: AnimationRenderJobInput;
+  private input!: RenderJobInput;
 
   constructor(
     private readonly ctx: StageContext,
@@ -189,9 +208,11 @@ class RenderRun {
 
   async run(): Promise<Record<string, unknown>> {
     const { ctx } = this;
-    const parsed = AnimationRenderJobInput.safeParse(ctx.job.input ?? {});
+    const parsed = (isSampleInput(ctx.job.input) ? SampleJobInput : AnimationRenderJobInput).safeParse(ctx.job.input ?? {});
     if (!parsed.success) throw new NonRetryableError(`The render job's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
     this.input = parsed.data;
+    // A sample has no animation_renders row: its job is its record (sample/service.ts reads it).
+    if (isSample(this.input)) return this.work();
     const row = await ctx.db.animationRender.findUnique({ where: { id: this.input.renderId } });
     if (!row || row.projectId !== ctx.project.id) throw new NonRetryableError(`Render ${this.input.renderId} is not this project's`);
     await ctx.db.animationRender.update({ where: { id: row.id }, data: { status: 'RUNNING', jobId: ctx.job.id, startedAt: new Date(), error: null } });
@@ -215,16 +236,15 @@ class RenderRun {
   }
 
   /** The render's recorded spend (every job of it), by provider kind. */
-  private async spent(): Promise<{ total: number; ai: number; image: number; voice: number }> {
-    const rows = await this.ctx.db.$queryRaw<{ kind: string; spent: string | null }[]>`
-      SELECT pc.kind::text AS kind, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd))::text AS spent
+  private async spent(): Promise<{ total: number; ai: number; image: number; sfx: number }> {
+    const rows = await this.ctx.db.$queryRaw<{ kind: string; operation: string; spent: string | null }[]>`
+      SELECT pc.kind::text AS kind, pc.operation AS operation, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd))::text AS spent
       FROM provider_calls pc JOIN jobs j ON j.id = pc.job_id
       WHERE j.type = 'ANIMATION_RENDER' AND j.input->>'renderId' = ${this.input.renderId}
-      GROUP BY pc.kind`;
-    const by = (k: string) => Number(rows.find((r) => r.kind === k)?.spent ?? 0);
-    const total = rows.reduce((n, r) => n + Number(r.spent ?? 0), 0);
-    // A render's voice calls are its sound effects (the narration is the voice job's, already made).
-    return { total: roundUsd(total), ai: roundUsd(by('AI')), image: roundUsd(by('IMAGE')), voice: roundUsd(by('VOICE')) };
+      GROUP BY pc.kind, pc.operation`;
+    const sum = (keep: (r: (typeof rows)[number]) => boolean) => roundUsd(rows.filter(keep).reduce((n, r) => n + Number(r.spent ?? 0), 0));
+    // The sound effects are the voice slot's soundEffect calls (a sample's narration is a voice call of the same job).
+    return { total: sum(() => true), ai: sum((r) => r.kind === 'AI'), image: sum((r) => r.kind === 'IMAGE'), sfx: sum((r) => r.kind === 'VOICE' && r.operation === SOUND_EFFECT_OPERATION) };
   }
 
   /** Whether a paid call estimated at `usd` still fits under the ceiling (a call without a price never does). */
@@ -237,11 +257,8 @@ class RenderRun {
   private async work(): Promise<Record<string, unknown>> {
     const { ctx, cfg, input } = this;
     const started = Date.now();
-    const inputs = await this.timed('inputs', () => loadRenderInputs(ctx.db, { projectId: ctx.project.id, storyboardId: input.storyboardId, version: input.version })).catch((err: unknown) => {
-      throw err instanceof Error && 'httpStatus' in err ? new NonRetryableError(err.message) : err;
-    });
-    if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
-    if (!inputs.storyboard.row.voiceAssemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
+    const source = await this.timed('inputs', () => this.source());
+    const { inputs } = source;
     this.guideContent = inputs.guide.content;
     // Sound effects (SW-030): only a channel whose profile turns them on; every other render is what it was.
     const sfx = sfxOf(inputs.guide.content.profile);
@@ -257,7 +274,7 @@ class RenderRun {
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, inputs.guide.content.visualStyle.anchors);
     const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
     await ctx.progress(
-      `Animated render of storyboard v${input.version}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}`,
+      `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}`,
       { renderId: input.renderId, shots: inputs.shots.length, staged: staged.length, sections: parts.length, guideVersion: inputs.guide.version },
     );
 
@@ -268,7 +285,7 @@ class RenderRun {
     const outputs = await this.timed('choreograph', async () => {
       const out: (ChoreographyOutput | null)[] = [];
       // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
-      const judged = this.input.fixes ?? {};
+      const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
       for (const part of parts) {
         const fixes = new Map(part.shots.map((s) => [s.key, [...(judged[s.key] ?? []), ...(judged['*'] ?? [])].slice(0, 8)] as const).filter(([, f]) => f.length));
         out.push(await this.choreograph(part.key, part.shots, inputs, title, castPlan, fixes.size ? fixes : undefined));
@@ -333,7 +350,7 @@ class RenderRun {
 
       // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
       if (narrator) {
-        await this.timed('narration', () => this.placeNarration(built.assembled, dir, inputs.storyboard.row.voiceAssemblyId!));
+        await this.timed('narration', () => this.placeNarration(built.assembled, dir, source.narration));
         built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
       }
       if (built.narrated) {
@@ -428,7 +445,7 @@ class RenderRun {
           const placed = this.narration && this.narration.offsetMs === assembled.offsetMs && this.narration.durationMs === spec.durationMs ? this.narration.file : null;
           let narration = placed;
           if (!narration) {
-            const audio = await this.cfg.narrationAudio(inputs.storyboard.row.voiceAssemblyId!);
+            const audio = await source.narration();
             const src = join(dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
             await writeFile(src, audio.bytes);
             narration = join(pub, NARRATION_FILE);
@@ -447,7 +464,7 @@ class RenderRun {
             await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
             return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb } };
           }
-          // The sounds from the shared library (generated once, under the ceiling), then the mix with them; a story
+          // The sounds (generated once for the render, or from the shared library), then the mix with them; a story
           // whose sounds cannot be had, or whose mix with them fails, is mixed without them and says so.
           const sounds = await this.sounds_(soundPlan, dir);
           await ctx.progress(`Sound effects: ${sounds.cues.length} in the mix (${sounds.ensured.generated} generated, ${sounds.ensured.reused} reused, ${sounds.ensured.missing.length} could not be had)`, { step: 'mix', sounds: sounds.cues.length });
@@ -534,7 +551,7 @@ class RenderRun {
           checksumSha256: createHash('sha256').update(bytes).digest('hex'),
           provider: 'remotion',
           isMock: mock,
-          metadata: { renderId: input.renderId, storyboardId: input.storyboardId, storyboardVersion: input.version, attributions: used.map((t) => t.attribution).filter(Boolean) } as Prisma.InputJsonValue,
+          metadata: { renderId: input.renderId, ...source.metadata, attributions: used.map((t) => t.attribution).filter(Boolean) } as Prisma.InputJsonValue,
         },
       });
       for (const key of [render.storageKey, mixedKey, ...this.silentKeys]) await ctx.providers.storage.delete(key).catch(() => undefined);
@@ -581,8 +598,14 @@ class RenderRun {
         ...(built.narrated ? { presenter: built.narrated.report, publicFiles: await this.publicFilesOf(publicFiles) } : {}),
       };
       // Sound effects (SW-030): what was placed, the levels and what the sounds cost (generation; the voice slot's calls).
-      const stored = sfxStep ? { ...report, sfx: { ...sfxStep, costUsd: costs.voice } satisfies SfxReport } : report;
+      const stored = sfxStep ? { ...report, sfx: { ...sfxStep, costUsd: costs.sfx } satisfies SfxReport } : report;
       await ctx.db.$transaction(async (tx) => {
+        if (isSample(input)) {
+          await tx.projectEvent.create({
+            data: { projectId: ctx.project.id, jobId: ctx.job.id, type: EVENT.ANIMATION_RENDER_FINISHED, message: `The sample finished: ${(spec.durationMs / 1000).toFixed(1)} s, checks ${report.checksPassed ? 'passed' : 'flagged'}`, data: { renderId: input.renderId, sampleId: input.renderId, assetId, checksPassed: report.checksPassed } as Prisma.InputJsonValue },
+          });
+          return;
+        }
         await tx.animationRender.update({
           where: { id: input.renderId },
           data: { status: 'SUCCEEDED', spec: spec as unknown as Prisma.InputJsonValue, report: JSON.parse(JSON.stringify(stored)) as Prisma.InputJsonValue, assetId, costUsd: costs.total, checksPassed: report.checksPassed, error: null, finishedAt: new Date() },
@@ -592,9 +615,11 @@ class RenderRun {
         });
       });
       await this.steps.clear();
-      const summary = summaryOf(report, input);
+      const summary = summaryOf(report, input, source.what);
       ctx.logger.info(summary.data, summary.line);
       await ctx.progress(summary.line, summary.data);
+      // A sample's job result is its record: the report and the spec's narrator and captions, as its page reads them.
+      if (isSample(input)) return { renderId: input.renderId, sampleId: input.renderId, assetId, ...summary.data, report: JSON.parse(JSON.stringify(stored)) as unknown, narrator: !!spec.narrator, captions: spec.captions ? { style: spec.captions.style, words: spec.captions.words.length } : null };
       return { renderId: input.renderId, assetId, ...summary.data };
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -614,6 +639,19 @@ class RenderRun {
   private narration: { offsetMs: number; durationMs: number; file: string; envelope: LoudnessEnvelope } | null = null;
   private narrationSource: string | null = null;
 
+  /** What is rendered: an approved storyboard version and its pinned narration, or a channel's sample (narrated now, under the cap). */
+  private async source(): Promise<RenderSource> {
+    const { ctx, cfg, input } = this;
+    if (isSample(input)) return sampleSource(ctx, input, (usd) => this.fits(usd));
+    const inputs = await loadRenderInputs(ctx.db, { projectId: ctx.project.id, storyboardId: input.storyboardId, version: input.version }).catch((err: unknown) => {
+      throw err instanceof Error && 'httpStatus' in err ? new NonRetryableError(err.message) : err;
+    });
+    if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
+    const assemblyId = inputs.storyboard.row.voiceAssemblyId;
+    if (!assemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
+    return { inputs, what: `storyboard v${input.version}`, narration: () => cfg.narrationAudio(assemblyId), metadata: { storyboardId: input.storyboardId, storyboardVersion: input.version } };
+  }
+
   /** The narrator's approved vector set from the channel's brand registry (as the episode's frame render reads it), as public-dir downloads. */
   private async mascot(channelId: string): Promise<{ path: string; ref: BrandFileRef }[]> {
     let assets: PresenterMascotAssets;
@@ -630,12 +668,12 @@ class RenderRun {
   }
 
   /** The narration on the output timeline of `assembled` (fetched once), metered for the narrator's mouth; the mix reuses the file. */
-  private async placeNarration(assembled: AssembledSpec, dir: string, assemblyId: string): Promise<void> {
+  private async placeNarration(assembled: AssembledSpec, dir: string, narration: RenderSource['narration']): Promise<void> {
     const { ctx } = this;
     const at = { offsetMs: assembled.offsetMs, durationMs: assembled.spec.durationMs };
     if (this.narration?.offsetMs === at.offsetMs && this.narration.durationMs === at.durationMs) return;
     if (!this.narrationSource) {
-      const audio = await this.cfg.narrationAudio(assemblyId);
+      const audio = await narration();
       this.narrationSource = join(dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
       await writeFile(this.narrationSource, audio.bytes);
     }
@@ -985,15 +1023,16 @@ class RenderRun {
   /** With sound effects: each answered scene's sound, by shot. */
   private readonly sounds = new Map<string, SceneSoundOutput>();
 
-  /** The planned sounds from the shared library (generated once, under the ceiling) into the work directory, as the mixer's effects. */
+  /** The planned sounds (the render's own, or the shared library's: SFX_REUSE_ACROSS_VIDEOS), generated under the ceiling, into the work directory as the mixer's effects. */
   private async sounds_(plan: ReturnType<typeof planSounds>, dir: string) {
     const { ctx } = this;
     const ensured = await ensureSounds(
       {
         db: ctx.db,
+        scope: { acrossVideos: this.cfg.sfxReuseAcrossVideos ?? false, projectId: ctx.project.id, renderId: this.input.renderId },
         storage: ctx.providers.storage,
         voice: ctx.providers.voice,
-        call: (fn, request) => ctx.callProvider('voice', 'soundEffect', fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
+        call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
         fits: (usd) => this.fits(usd),
         signal: ctx.signal,
       },
@@ -1515,9 +1554,9 @@ function countBy(items: readonly string[]): Record<string, number> {
 }
 
 /** The one-line "animation render summary" (logged and recorded as progress). */
-export function summaryOf(r: AnimationRenderReport, input: Pick<AnimationRenderJobInput, 'renderId' | 'version'>): { line: string; data: Record<string, unknown> } {
+export function summaryOf(r: AnimationRenderReport, input: Pick<AnimationRenderJobInput, 'renderId'> & Partial<Pick<AnimationRenderJobInput, 'version'>>, what = `storyboard v${input.version}`): { line: string; data: Record<string, unknown> } {
   const failed = r.checks.filter((c) => !c.ok).map((c) => c.name);
-  const line = `animation render summary: storyboard v${input.version} → ${(r.durationMs / 1000).toFixed(1)} s ${r.width}×${r.height}; ${r.scenes.total} scenes (${Object.entries(r.scenes.byTemplate).map(([k, v]) => `${v} ${k}`).join(', ')}); ${r.fallbacks.length} fallback(s); ${r.newCast.length} new cast item(s)${r.missingCast.length ? `, ${r.missingCast.length} missing` : ''}; music ${r.music.narrationOnly ? 'none (narration only)' : `${r.music.cues.length} cue(s), ${Math.round(r.music.coverage * 100)}%`}; render ${r.render?.framesPerSecond ?? '?'} fps; $${r.costs.spentUsd.toFixed(4)} of $${r.costs.ceilingUsd}; checks ${failed.length ? `flagged: ${failed.join(', ')}` : 'passed'}`;
+  const line = `animation render summary: ${what} → ${(r.durationMs / 1000).toFixed(1)} s ${r.width}×${r.height}; ${r.scenes.total} scenes (${Object.entries(r.scenes.byTemplate).map(([k, v]) => `${v} ${k}`).join(', ')}); ${r.fallbacks.length} fallback(s); ${r.newCast.length} new cast item(s)${r.missingCast.length ? `, ${r.missingCast.length} missing` : ''}; music ${r.music.narrationOnly ? 'none (narration only)' : `${r.music.cues.length} cue(s), ${Math.round(r.music.coverage * 100)}%`}; render ${r.render?.framesPerSecond ?? '?'} fps; $${r.costs.spentUsd.toFixed(4)} of $${r.costs.ceilingUsd}; checks ${failed.length ? `flagged: ${failed.join(', ')}` : 'passed'}`;
   return {
     line,
     data: {

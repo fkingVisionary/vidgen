@@ -5,6 +5,7 @@ import {
   EPISODE_RESUMED,
   EpisodeDecisionInput,
   EpisodeEscalatedData,
+  EpisodeFinalDecisionInput,
   EpisodeResumedData,
   EpisodeResumeInput,
   EpisodePitchInput,
@@ -19,6 +20,7 @@ import {
   statusIndex,
   type ChannelFormat,
   type CommissioningStage,
+  type EpisodeApproveInput,
   type EpisodeCandidateStatus,
   type EpisodeHoldKind,
   type EpisodeResumeAction,
@@ -30,6 +32,9 @@ import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
+import type { Publisher } from '../publisher.ts';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
+import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData, NEW_CUT_FRAME_USD } from './fix-routes.ts';
 import { loadGuardSnapshot, themeGuard, themeWhy } from './guard.ts';
 import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, unanswered, writeNamed, type NamedStory } from './named.ts';
 import { recordEpisodeStatus } from './status-events.ts';
@@ -81,7 +86,42 @@ export interface EpisodeServiceDeps {
    * own sweep finds the episode anyway.
    */
   onDecided?: (episodeId: string) => void;
+  /** Gate 2 (decideFinal): the approval is the Publisher's; a rejection withdraws the cut's publication that has not started. */
+  publisher?: Pick<Publisher, 'approveEpisode' | 'withdrawEpisodePublication'>;
+  /** Nudges a story project's Autopilot (the REOPEN answer: the story starts again). Errors are logged. */
+  nudgeMember?: (projectId: string) => void | Promise<void>;
 }
+
+/** What came of the owner's Gate 2 decision (decideFinal). */
+/** Gate 2's answer to a rejection of a cut that is not the one waiting (a newer cut was made meanwhile). */
+export const STALE_CUT = 'That cut is no longer the one waiting for you';
+
+/** Why the pilot goes out private, in the approval's words. */
+export const PILOT_PRIVACY_NOTE = 'the pilot, SW-028';
+
+/**
+ * SW-028, the owner's decision: "the pilot goes out private; from episode 2, Approve means public". The pilot (no
+ * other episode of its channel published yet) is sent to the Publisher private and with no publish time, whatever the
+ * owner sent (it uploads private at once), and the approval's words say why. From the channel's second episode the
+ * owner's input passes through unchanged.
+ */
+export function gate2Approval(input: EpisodeApproveInput, pilot: boolean): { input: EpisodeApproveInput; privacyNote: string | null } {
+  if (!pilot) return { input, privacyNote: null };
+  const { publishAt: _publishAt, ...rest } = input;
+  return { input: { ...rest, privacy: 'private' }, privacyNote: PILOT_PRIVACY_NOTE };
+}
+
+/** The pilot: no publication of another episode of the channel is PUBLISHED. */
+export async function isPilot(db: Database, channelId: string, episodeId: string): Promise<boolean> {
+  const [row] = await db.$queryRaw<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM publications p JOIN episode_cuts c ON c.id = p.episode_cut_id
+     WHERE p.channel_id = ${channelId}::uuid AND p.status = 'PUBLISHED' AND c.episode_id <> ${episodeId}::uuid`;
+  return (row?.n ?? 0) === 0;
+}
+
+export type FinalDecision =
+  | { decision: 'APPROVE'; episodeId: string; cutId: string; publication: Awaited<ReturnType<Publisher['approveEpisode']>> }
+  | { decision: 'REJECT'; episodeId: string; cutId: string; cutVersion: number; target: string[]; status: EpisodeStatus; withdrawn: number };
 
 /** What came of the owner's answer to a hold (EpisodeService.resume). */
 export interface EpisodeResumption {
@@ -95,6 +135,8 @@ export interface EpisodeResumption {
   storiesTarget: number;
   /** REPLACE: the story taken out. */
   replaced: string | null;
+  /** REOPEN: the story project reopened for its fix (absent: another action). */
+  reopened?: string | null;
   /** KEEP_LOOKING, DROP, SWAP: the number of the story the owner named it answers (null: another action). */
   named: number | null;
   resumedBy: string;
@@ -685,10 +727,12 @@ export class EpisodeService {
         });
         replaced = c.candidateKey;
       }
-      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: episode.status, storiesTarget, replaced, named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
+      const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
+      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
     });
-    this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}) }, "the owner cleared the episode's hold");
+    this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}), ...(result.reopened ? { reopened: result.reopened } : {}) }, "the owner cleared the episode's hold");
     this.nudge(episodeId);
+    if (result.reopened) this.nudgeStory(result.reopened);
     return result;
   }
 
@@ -726,6 +770,141 @@ export class EpisodeService {
     await writeNamed(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, stories, message: `${actor}: ${done}` });
     if (action === 'SWAP') await rankPitched(tx, episode.id, pinnedKeys(stories));
     return done;
+  }
+
+  /**
+   * REOPEN (KI-207), in resume's transaction (the frame project and the episode locked): the finished story the hold is
+   * about (its key, `story-rewound:<projectId>:<phaseSeq>`) is reopened through reopenStory, granted its fix: the
+   * words route's estimate when it was rewound to its script or before, else the visual route's (each less the tail,
+   * FIX_TAIL_USD), and the frame granted what the new cut needs of it (NEW_CUT_FRAME_USD: QA, packaging and the FINAL
+   * verdict). The whole commitment is checked against the episode cap first (a 409 with the numbers when it does not
+   * fit). An episode past production (assembling, in QA or at Gate 2) goes back to PRODUCING in the same transaction,
+   * so the cut made before can no longer be approved while the story is made again. Not once the episode is approved
+   * for publishing, or over. Returns the story project reopened and the episode's status.
+   */
+  private async reopenFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<{ projectId: string; status: EpisodeStatus }> {
+    const m = /^story-rewound:([0-9a-f-]{36}):\d+$/i.exec(key);
+    if (!m) throw new ConflictError('REOPEN answers the hold on a finished story rewound by hand: this hold is about something else');
+    if (['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'].includes(episode.status)) throw new ConflictError(`Episode ${episode.id} is ${episode.status.toLowerCase()}: its stories are not reopened`);
+    const projectId = m[1]!;
+    const project = await tx.project.findUnique({ where: { id: projectId }, select: { status: true, title: true } });
+    if (!project) throw new NotFoundError('Project', projectId);
+    const words = statusIndex(project.status) <= statusIndex('SCRIPT_APPROVED');
+    const grantUsd = Math.round((FIX_ROUTE_ESTIMATES_USD[words ? 'STORY_WORDS' : 'STORY_VISUAL'] - FIX_TAIL_USD) * 100) / 100;
+    const budget = await episodeBudget(tx, episode.id);
+    const x = commitmentUsd(grantCommitment(budget, projectId, grantUsd)) + commitmentUsd(grantCommitment(budget, episode.frameProjectId, NEW_CUT_FRAME_USD));
+    if (budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
+      throw new ConflictError(
+        `Reopening "${project.title}" commits $${x.toFixed(2)} (its unspent cap, a $${grantUsd.toFixed(2)} grant for its fix, and $${NEW_CUT_FRAME_USD.toFixed(2)} for the new cut's QA, packaging and final review): the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap, so it cannot be reopened. Go on with the story as it was rendered, or raise the cap`,
+      );
+    }
+    await reopenStory(tx, { episodeId: episode.id, projectId, grantUsd, reason: `${actor} reopened "${project.title}" after it was rewound by hand${note ? `: ${note}` : ''}`.slice(0, 1000), by: actor });
+    const frameGrant = EpisodeBudgetGrantData.parse({ projectId: episode.frameProjectId, usd: NEW_CUT_FRAME_USD, reason: `QA, packaging and the final review of the new cut after "${project.title}" was reopened by ${actor}`.slice(0, 1000) });
+    await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `The frame was granted $${NEW_CUT_FRAME_USD.toFixed(2)} for the new cut after "${project.title}" was reopened`.slice(0, 2000), data: json(frameGrant) } });
+    if (episode.status === 'ASSEMBLING' || episode.status === 'QA' || episode.status === 'AWAITING_APPROVAL') {
+      await tx.episode.update({ where: { id: episode.id }, data: { status: 'PRODUCING' } });
+      const from = episode.status === 'AWAITING_APPROVAL' ? 'the cut waiting for your decision can no longer be approved, and ' : '';
+      await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, from: episode.status, to: 'PRODUCING', reason: `${actor} reopened "${project.title}": ${from}the episode goes back to production for a new cut once the story is made again`.slice(0, 1000), by: actor });
+      return { projectId, status: 'PRODUCING' };
+    }
+    return { projectId, status: episode.status };
+  }
+
+  /**
+   * Gate 2 (docs/design/ANTHOLOGY_EPISODES.md §9.5): the owner's decision on the episode's newest cut. APPROVE is the
+   * Publisher's (approveEpisode: the cut and the episode to APPROVED, its publication), with SW-028 applied first
+   * (gate2Approval: the channel's pilot goes out private, at once, whatever was sent). REJECT names the cut the owner
+   * saw (another is a 409, STALE_CUT) and gives a reason, a target and a kind for a segment; in one transaction, the
+   * cut's row locked first, then the frame project and the episode (the Publisher's order): the cut's publication that
+   * has not started is withdrawn (one uploading or published is a 409, and nothing is changed); the Approval REJECTED
+   * with the reason and the cut; the cut REJECTED by the owner, with its reason and target; GATE2_REJECTED. Target EPISODE closes the episode (REJECTED, one ledger row per story,
+   * `final:<cutId>:<candidateKey>`); any other is routed by the Director, which commits the fix under its lease. The
+   * owner's rejections are not counted against EPISODE_LOOPS.finalSendBacks (the Director's are, and start again from
+   * each of the owner's). Then the Director is nudged.
+   */
+  async decideFinal(episodeId: string, raw: EpisodeFinalDecisionInput, actor: string): Promise<FinalDecision> {
+    const input = EpisodeFinalDecisionInput.parse(raw);
+    const { db } = this.deps;
+    if (input.decision === 'APPROVE') {
+      if (!this.deps.publisher) throw new ConflictError('Approving an episode needs the Publisher, and none is configured here');
+      const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { channelId: true } });
+      if (!episode) throw new NotFoundError('Episode', episodeId);
+      const sent = gate2Approval(input, await isPilot(db, episode.channelId, episodeId));
+      const publication = await this.deps.publisher.approveEpisode(episodeId, sent.input, actor, sent.privacyNote ? { privacyNote: sent.privacyNote } : {});
+      this.nudge(episodeId);
+      return { decision: 'APPROVE', episodeId, cutId: input.cutId, publication };
+    }
+    const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true, status: true } });
+    if (!found) throw new NotFoundError('Episode', episodeId);
+    const newest = await db.episodeCut.findFirst({ where: { episodeId }, orderBy: { version: 'desc' }, select: { id: true } });
+    if (!newest) throw new ConflictError('The episode has no cut to reject');
+    // The rejection is of the cut the owner saw: a newer cut made meanwhile is never rejected unseen.
+    if (input.cutId.toLowerCase() !== newest.id.toLowerCase()) throw new ConflictError(STALE_CUT);
+    const reason = input.reason.trim();
+    const target: string[] = [...input.target];
+    const result = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM episode_cuts WHERE id = ${newest.id}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
+      const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channelGuide: { select: { version: true } }, frame: { select: { status: true } } } });
+      if (episode.status !== 'AWAITING_APPROVAL' && episode.status !== 'APPROVED') throw new ConflictError(`The episode is ${episode.status}: Gate 2 decides an episode awaiting approval (or approved and not yet uploaded)`);
+      const cut = await tx.episodeCut.findUniqueOrThrow({ where: { id: newest.id } });
+      if (await tx.episodeCut.findFirst({ where: { episodeId, version: { gt: cut.version } }, select: { id: true } })) throw new ConflictError(STALE_CUT);
+      if (cut.status !== 'READY' && cut.status !== 'APPROVED') throw new ConflictError(`Cut v${cut.version} is ${cut.status}: only the cut at Gate 2 is rejected`);
+      const decided = await tx.approval.findFirst({ where: { episodeCutId: cut.id, gate: 'FINAL_VIDEO' }, orderBy: { createdAt: 'desc' }, select: { decision: true } });
+      if (decided && decided.decision !== 'APPROVED') throw new ConflictError(`Gate 2 has already decided on cut v${cut.version} (${decided.decision.toLowerCase()})`);
+      const segments = await tx.episodeSegment.findMany({ where: { episodeId, orderVersion: cut.orderVersion }, select: { segmentKey: true, role: true, candidateId: true, storyProjectId: true } });
+      const unknown = target.filter((t) => t !== 'PACKAGE' && t !== 'EPISODE' && !segments.some((x) => x.segmentKey === t));
+      if (unknown.length) throw new ConflictError(`Cut v${cut.version}'s running order has no ${unknown.join(', ')}: its segments are ${segments.map((x) => x.segmentKey).join(', ')}`);
+      // The publication of the cut that has not started is withdrawn; one uploading or on the platform refuses (409) and nothing is changed.
+      let withdrawn = 0;
+      if (this.deps.publisher) withdrawn = (await this.deps.publisher.withdrawEpisodePublication(cut.id, `Rejected at Gate 2 by ${actor}: ${reason}`, tx)).length;
+      else if (await tx.publication.findFirst({ where: { episodeCutId: cut.id, status: { not: 'FAILED' } }, select: { id: true } })) throw new ConflictError(`Cut v${cut.version} has a publication, and no Publisher is configured here to withdraw it`);
+      await tx.approval.create({ data: { projectId: episode.frameProjectId, gate: 'FINAL_VIDEO', decision: 'REJECTED', notes: reason.slice(0, 4000), decidedBy: actor, projectStatus: episode.frame.status, episodeCutId: cut.id } });
+      await tx.episodeCut.update({ where: { id: cut.id }, data: { status: 'REJECTED', rejectedBy: actor, rejectionReason: reason, rejectionTarget: target } });
+      const kind = input.kind ?? null;
+      const data = Gate2RejectedData.parse({ episodeId, cutId: cut.id, cutVersion: cut.version, reason, target, kind, by: actor });
+      await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: GATE2_REJECTED, message: `${actor} rejected cut v${cut.version} at Gate 2 (${target.join(', ')}${kind ? `, ${kind}` : ''}): ${reason}`.slice(0, 2000), data: json(data) } });
+      let status: EpisodeStatus = episode.status;
+      if (target[0] === 'EPISODE') {
+        status = 'REJECTED';
+        await tx.episode.update({ where: { id: episodeId }, data: { status, holdReason: null, heldAt: null } });
+        await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId, from: episode.status, to: status, reason: `Rejected at Gate 2 by ${actor}: ${reason}`.slice(0, 1000), by: actor });
+        const candidates = await tx.episodeCandidate.findMany({ where: { id: { in: segments.flatMap((x) => (x.role === 'STORY' && x.candidateId ? [x.candidateId] : [])) } } });
+        await tx.commissioningDecision.createMany({
+          data: candidates.map((c) => ({
+            decisionKey: DECISION_KEYS.final(cut.id, c.candidateKey),
+            channelId: episode.channelId,
+            episodeId,
+            candidateId: c.id,
+            projectId: c.projectId,
+            storyKey: c.storyKey,
+            storyVersion: cut.version,
+            stage: 'FINAL' as CommissioningStage,
+            outcome: 'REJECTED' as const,
+            reason: `The episode was rejected at Gate 2 by ${actor} (cut v${cut.version}): ${reason}`.slice(0, 2000),
+            resolvable: true,
+            guideVersion: episode.channelGuide.version,
+            decidedBy: actor,
+          })),
+          skipDuplicates: true,
+        });
+      }
+      return { decision: 'REJECT' as const, episodeId, cutId: cut.id, cutVersion: cut.version, target, status, withdrawn };
+    });
+    this.logger.info({ episodeId, cutId: result.cutId, target: result.target, status: result.status, withdrawn: result.withdrawn }, 'the owner rejected the cut at Gate 2');
+    this.nudge(episodeId);
+    return result;
+  }
+
+  /** A story project's Autopilot, nudged after the owner reopened it (a failure is logged). */
+  private nudgeStory(projectId: string): void {
+    const failed = (err: unknown) => this.logger.warn({ projectId, err: err instanceof Error ? err.message : String(err) }, "a reopened story's autopilot could not be nudged: its next look finds it");
+    try {
+      void Promise.resolve(this.deps.nudgeMember?.(projectId)).catch(failed);
+    } catch (err) {
+      failed(err);
+    }
   }
 
   /** The Director's nudge after a committed decision: a failure (thrown or rejected) is logged, and the decision stands. */

@@ -1,0 +1,84 @@
+import { wordSpans } from '@docengine/voice';
+import type { BenchFixture, FixtureLine } from '../bench/fixtures.ts';
+import type { EffectiveGuide } from '../channel/service.ts';
+import type { RenderInputs } from '../stage/inputs.ts';
+import { tileShots } from '../stage/spec.ts';
+import type { CastIndex, ShotInput, StageWord } from '../stage/types.ts';
+import type { SampleLine } from './narration.ts';
+
+/**
+ * What a sample is rendered from: the fixture's shots timed on its
+ * narration as a storyboard's shots are timed on theirs (each shot starts
+ * just before its line is heard and runs until the next one starts; the last
+ * runs on a little after its last word), the narration's words with their
+ * ids (w0, w1, …), the channel's guide and cast library index, and each
+ * line's delivery emotion. Then tiled and given its openers as
+ * loadRenderInputs does for a storyboard version. Pure.
+ */
+
+/** A shot starts this long before the first word of its line (the picture leads the voice a little). */
+export const SAMPLE_LEAD_MS = 150;
+/** The last shot runs this long after the last word. */
+export const SAMPLE_TAIL_MS = 700;
+
+/** The fixture's narration lines (refused where a shot has none, or a line names no shot of it). */
+export function linesOf(fixture: BenchFixture): FixtureLine[] {
+  const lines = fixture.narration ?? [];
+  const keys = fixture.shots.map((s) => s.key);
+  if (lines.length !== keys.length || lines.some((l, i) => l.shotKey !== keys[i])) throw new Error(`The fixture "${fixture.title.text}" has no narration line for each of its shots, in order`);
+  return lines;
+}
+
+export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly SampleLine[]; guide: EffectiveGuide; cast: CastIndex }): Omit<RenderInputs, 'storyboard'> {
+  const { fixture } = a;
+  const said = linesOf(fixture);
+  const byShot = new Map(a.lines.map((l) => [l.shotKey, l]));
+  const words: StageWord[] = [];
+  for (const l of a.lines) for (const w of l.words) words.push({ id: `w${words.length}`, text: w.word, startMs: w.startMs, endMs: w.endMs });
+  const lastEnd = Math.max(...a.lines.map((l) => l.words.at(-1)?.endMs ?? l.endMs));
+  const starts = fixture.shots.map((s, i) => {
+    const line = byShot.get(s.key);
+    if (!line?.words.length) throw new Error(`Shot ${s.key} has no narrated word`);
+    if (i === 0) return 0;
+    const prev = byShot.get(fixture.shots[i - 1]!.key)!;
+    return Math.max(prev.words.at(-1)!.endMs, line.words[0]!.startMs - SAMPLE_LEAD_MS);
+  });
+  const shots: ShotInput[] = fixture.shots.map((s, i) => ({
+    ...structuredClone(s),
+    startMs: starts[i]!,
+    endMs: i + 1 < starts.length ? starts[i + 1]! : lastEnd + SAMPLE_TAIL_MS,
+    emotion: said[i]!.emotion,
+  }));
+  const tiled = tileShots(shots);
+  // A text/motion treatment may be a chapter card only when it opens its section (as loadRenderInputs sets it).
+  tiled.shots.forEach((s, i) => (s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey));
+  return {
+    guide: a.guide,
+    shots: tiled.shots,
+    subjects: structuredClone(fixture.subjects),
+    words,
+    cast: a.cast,
+    sourced: new Map(),
+    emotions: said.map((l) => l.emotion),
+    notes: tiled.notes,
+  };
+}
+
+/** Words a second the estimate times an unnarrated fixture at (a calm narrator: about 150 a minute). */
+const NOMINAL_MS_PER_WORD = 400;
+const NOMINAL_GAP_MS = 300;
+
+/** The fixture's lines on a nominal clock (no voice yet): what the estimate plans before the narration exists. */
+export function nominalLines(fixture: BenchFixture): SampleLine[] {
+  let clock = 0;
+  return linesOf(fixture).map((l) => {
+    const words = wordSpans(l.text).map((w) => {
+      const at = clock;
+      clock += NOMINAL_MS_PER_WORD;
+      return { word: w.word, startMs: at, endMs: at + NOMINAL_MS_PER_WORD - 60 };
+    });
+    const line = { shotKey: l.shotKey, startMs: words[0]?.startMs ?? clock, endMs: words.at(-1)?.endMs ?? clock, words };
+    clock += NOMINAL_GAP_MS;
+    return line;
+  });
+}

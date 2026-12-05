@@ -110,7 +110,7 @@ export function unpricedImageModel(guide: Pick<RenderInputs['guide'], 'content'>
  * ceiling's headroom), the contact-sheet review, the look judge's batches
  * (two rounds at most) and one re-staging choreography call.
  */
-export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
+export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
   const sound = sfxOf(inputs.guide.content.profile) !== null;
   const calls = callGroups(staged);

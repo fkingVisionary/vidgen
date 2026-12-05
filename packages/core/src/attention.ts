@@ -194,7 +194,7 @@ export const ATTENTION_WORDS = {
     UPLOAD_FAILED: 'Not published',
     STALLED: 'Stalled',
     CHANNEL_ERROR: 'Publishing account error',
-    GATE_1_EPISODE: 'Gate 1: a new episode',
+    GATE_1_EPISODE: 'A new episode: pick its stories',
     EPISODE_PRONUNCIATION: 'Names to pronounce',
     EPISODE_HOLD: 'An episode on hold',
     GATE_2_EPISODE: 'Gate 2: a finished episode',
@@ -210,12 +210,17 @@ export const ATTENTION_WORDS = {
   sentences: {
     GATE_1_IDEA: 'Approve it to start its research, or deny it',
     CHANNEL_ERROR: 'Its publishing account must be connected again. Nothing of it can be uploaded until then',
+    /** A pitched episode waiting for Gate 1 (V3): its stories are picked on its page. */
+    GATE_1_EPISODE: 'Your stories are ready to pick',
   },
   /** Buttons that are not the progress model's. */
   actions: {
     DECIDE_IDEA: 'Decide',
     /** A failed upload's card opens the video on Home, where it is approved again (or not): it approves nothing itself. */
     OPEN_VIDEO: 'Open the video',
+    /** An episode's card (V3) opens the episode's page. */
+    PICK_STORIES: 'Pick the stories',
+    OPEN_EPISODE: 'Open the episode',
   },
   /** What a call may spend, beside its button. */
   price: 'May spend about {usd} (an estimate)',

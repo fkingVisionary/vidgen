@@ -1,5 +1,5 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
-import type { EpisodeView } from './contracts/episode.ts';
+import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodeOwnerTopUps, EpisodePickView, EpisodeView } from './contracts/episode.ts';
 import { statusIndex } from './pipeline.ts';
 import { PROGRESS_GATE_OF_STATUS, STATUS_STEP, STEP_SEED_SEC, type ProductionProgress, type ProductionsBoardView, type ProductionStep, type WaitingCode } from './production-progress.ts';
 
@@ -321,7 +321,17 @@ export const JOURNEY_WORDS = {
     CANCELLED: 'Cancelled',
     HELD: 'Waiting for you: it is on hold',
     NEXT: 'Getting the next step ready',
+    /** A job no worker has taken yet. */
+    QUEUED: 'Waiting to start',
+    /** Nothing is moving for the step (no job, no fresh change): it waits, and nothing claims it is being done. */
+    NOT_RUNNING: 'Waiting: the next step is not running yet',
+    /** PITCHED, while a story the owner named is looked for again: nothing to pick yet. */
+    LOOKING: 'Looking again for a story you named',
+    /** PITCHED, while the owner's ask for more stories is answered. */
+    MORE: 'Finding more stories',
   },
+  /** The second line under QUEUED. */
+  queuedMore: 'Nothing has picked it up yet.',
   /** What the stories at one step are doing ("Writing story 2 of 3"). */
   storiesDoing: { STORIES: 'Picking', RESEARCH: 'Researching', WRITING: 'Writing', VOICE: 'Voicing', PICTURES: 'Animating', FINISH: 'Finishing', OUT: 'Sending out' } satisfies Record<JourneyStop, string>,
   storiesYou: '{Stories} {waits} for you',
@@ -507,10 +517,24 @@ export interface EpisodeJourneyStory {
   projectId: string;
   status: ProjectStatus;
   failedFromStatus?: ProjectStatus | null;
-  /** A job of the story is queued or running. */
+  /** A job of the story is running (V3: a queued one is `queued`, not work). */
   working?: boolean;
+  /** A job of the story waits to run: a failed story with one is being tried again, not failed. */
+  queued?: boolean;
   /** Something about the story waits for the owner (a decision only they can make). */
   waitsForYou?: boolean;
+}
+
+/** What is actually moving on an episode, as its read model finds it (V3). */
+export interface EpisodeActivity {
+  /** A job of the episode (its frame or one of its stories) is running. */
+  running: boolean;
+  /** A job of it is queued and no worker has taken it yet. */
+  queued: boolean;
+  /** Its status changed, or its hold was answered, so lately that the Director's next look may still be starting its step. */
+  fresh: boolean;
+  /** PITCHED: what is still being found before the stories can be picked (null: nothing). */
+  finding?: 'LOOKING' | 'MORE' | null;
 }
 
 /** What an episode's journey reads: the merged episode contracts, and each story's own row. */
@@ -519,6 +543,12 @@ export interface EpisodeJourneyInput {
   stories: readonly EpisodeJourneyStory[];
   /** Machine work left as the progress model estimates it; absent or null: nothing is said about time. */
   left?: ProductionProgress['timing']['left'];
+  /**
+   * What is actually moving (absent: the status alone is read). With it, the journey says the episode is being worked
+   * on only for a running job, a step just reached (the Director's next look), or a story at a gate the Judge decides:
+   * a job no worker has taken is "waiting to start", and a step nothing is doing waits, whatever its status is called.
+   */
+  activity?: EpisodeActivity;
 }
 
 /** Where an episode's own status stands among the stops. */
@@ -581,7 +611,9 @@ function storyLane(n: number, c: EpisodeJourneyInput['episode']['candidates'][nu
       const stop = STEP_JOURNEY[at] as JourneyStep;
       const gate = PROGRESS_GATE_OF_STATUS[eff] !== undefined;
       // The Director moves an episode's stories: a story at a gate is the Judge's, at a milestone it waits its turn.
-      const state: JourneyState = failed ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working || gate ? 'NOW' : 'WAITING';
+      // A failed story tried again (its job queued or running) is not said to have failed.
+      const retried = failed && (story.working === true || story.queued === true);
+      const state: JourneyState = failed && !retried ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working ? 'NOW' : retried ? 'WAITING' : gate ? 'NOW' : 'WAITING';
       set(stop, state);
     }
   }
@@ -630,6 +662,10 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
 
   // The now.
   const w = JOURNEY_WORDS;
+  const act = input.activity;
+  /** The step's sentence while something does it; else waiting to start (a queued job), or waiting with nothing running. */
+  const moving = (a: EpisodeActivity | undefined, doing: string): [JourneyTone, string] =>
+    !a || a.running || (a.fresh && !a.queued) ? ['NOW', doing] : a.queued ? ['WAITING', w.episode.QUEUED] : ['WAITING', w.episode.NOT_RUNNING];
   let tone: JourneyTone;
   let text: string;
   let more: string | null = null;
@@ -657,16 +693,24 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
       tone = 'NOW';
       text = `${w.storiesDoing[at]} ${storiesWords(working, total)}`;
     } else {
-      tone = 'NOW';
-      text = w.episode.NEXT;
+      [tone, text] = moving(act, w.episode.NEXT);
     }
   } else {
     const own = e.status as Exclude<EpisodeStatus, 'DENIED' | 'REJECTED' | 'CANCELLED' | 'COMMISSIONING' | 'SCRIPTING' | 'NARRATING' | 'PRODUCING'>;
-    tone = own === 'PITCHED' || own === 'AWAITING_APPROVAL' ? 'YOU' : own === 'PUBLISHED' ? 'DONE' : 'NOW';
-    text = w.episode[own];
+    if (own === 'PITCHED' && act?.finding) {
+      // Finding more, or looking again: said as being done only while its job runs (a queued one waits to start).
+      [tone, text] = moving(act, w.episode[act.finding]);
+    } else if (own === 'PITCHED' || own === 'AWAITING_APPROVAL' || own === 'PUBLISHED') {
+      tone = own === 'PUBLISHED' ? 'DONE' : 'YOU';
+      text = w.episode[own];
+    } else {
+      // The episode's own step: said as being done only while something is doing it.
+      [tone, text] = act && !act.running && !act.queued && act.fresh && own !== 'PITCHING' ? ['NOW', w.episode.NEXT] : moving(act, w.episode[own]);
+    }
   }
   const left = tone === 'NOW' ? aboutLeft(input.left) : null;
   if (tone === 'NOW') more = left ? fill(w.more.leftNothingNeedsYou, { Left: upper(left) }) : w.more.nothingNeedsYou;
+  else if (tone === 'WAITING' && text === w.episode.QUEUED) more = w.queuedMore;
   const now: JourneyNow = { tone, text, left, sentence: left ? `${text} · ${left}` : text, more };
 
   // The stops.
@@ -683,7 +727,7 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   });
 
   const b = w.badge;
-  const badge = tone === 'NOW' ? (e.status === 'QA' ? b.JUDGE : b.WORKING) : tone === 'YOU' ? b.YOU : tone === 'FAILED' ? b.FAILED : tone === 'DONE' ? b.OUT : b.ENDED;
+  const badge = tone === 'NOW' ? (e.status === 'QA' ? b.JUDGE : b.WORKING) : tone === 'YOU' ? b.YOU : tone === 'FAILED' ? b.FAILED : tone === 'DONE' ? b.OUT : tone === 'WAITING' ? b.WAITING : b.ENDED;
   const stories = `${total} ${total === 1 ? 'story' : 'stories'}`;
   return {
     kind: 'EPISODE',
@@ -706,3 +750,67 @@ export type ProductionWithJourney = ProductionProgress & { journey: Journey; fra
 
 /** GET /api/productions: the board, each item with its journey and its newest frame. */
 export type ProductionsJourneyBoardView = Omit<ProductionsBoardView, 'items'> & { items: ProductionWithJourney[] };
+
+/** An episode's spend against its cap, in the shape the film cards' spend reads (capSource 'episode'). */
+export type EpisodeCost = ProductionProgress['cost'];
+
+/**
+ * One episode as GET /api/episodes lists it (Making's and Home's cards): its title (the theme, else the owner's topic,
+ * else "A new episode"), its journey, its newest frame, its spend against its cap, and its open hold's sentence.
+ */
+export interface EpisodeSummaryView {
+  id: string;
+  channel: { id: string; slug: string; name: string };
+  status: EpisodeStatus;
+  title: string;
+  theme: string | null;
+  topic: string | null;
+  storiesTarget: number;
+  pilot: boolean;
+  /** Not closed (closed: denied, published, rejected, cancelled). */
+  open: boolean;
+  hold: { sentence: string; at: string | null } | null;
+  journey: Journey;
+  /** The newest picture of the episode (its frame or a story), as /api/media/<id>, or null. */
+  frameUrl: string | null;
+  cost: EpisodeCost;
+  /** The episode's page: /episodes/<id>. */
+  href: string;
+  /** Since its status last changed. */
+  since: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Made by mock providers (a job of its frame ran on a mock). */
+  mock: boolean;
+}
+
+/**
+ * GET /api/episodes/:id: the episode (EpisodeView), and what the New video sheet's second step and the episode's page
+ * show: the owner's request (topic, brief, the stories named as asked, and each with its state and sentence once the
+ * pitch has looked for them), the stories to pick (pinned first, in
+ * the owner's order, then by rank), the open hold with its choices, the journey, the spend and the newest frame.
+ */
+export interface EpisodePageView extends EpisodeView {
+  topic: string | null;
+  brief: string | null;
+  /** The stories the owner named, one line each, as asked (from the start, before the pitch has looked for them). */
+  asked: string[];
+  /** How many stories the owner asked the studio to suggest (the pitch's `suggest`), or null when not asked. */
+  suggest: number | null;
+  /**
+   * The owner's asks for more stories ("Suggest more", PITCH-1's ownerTopUps): the one being answered (while it is,
+   * Start and Suggest more wait), the asks used and left, and how the newest one ended. Null: none read (not PITCHED).
+   */
+  topUps: EpisodeOwnerTopUps | null;
+  /** The channel's status: a paused or archived channel starts nothing new, so Start waits. */
+  channelStatus: 'ACTIVE' | 'PAUSED' | 'ARCHIVED';
+  /** Each named story's state once the pitch has looked for them (empty before). */
+  named: EpisodeNamedStoryView[];
+  picks: EpisodePickView[];
+  openHold: EpisodeOpenHoldView | null;
+  journey: Journey;
+  cost: EpisodeCost;
+  frameUrl: string | null;
+  since: string;
+  mock: boolean;
+}

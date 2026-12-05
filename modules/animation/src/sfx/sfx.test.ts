@@ -8,7 +8,7 @@ import { CHOREOGRAPHY_TOKENS_PER_SHOT, SFX_TOKENS_PER_SHOT, choreographyOutputTo
 import { choreographySystemPrompt } from '../stage/prompts.ts';
 import { ChoreographyOutput } from '../stage/schemas.ts';
 import { INFORMATION_CHECKS, effectCues, sfxChecks } from './checks.ts';
-import { ensureSounds, type SoundLibraryDeps } from './library.ts';
+import { ensureSounds, type SoundLibraryDeps, type SoundScope } from './library.ts';
 import { MIN_BED_MS, normaliseSound, planSounds, sfxCacheKey, soundRequestText, type SoundScene, type SoundWord } from './plan.ts';
 import { AMBIENCE_LOOP_SECONDS, ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, soundSection, sfxOf, type SceneSoundOutput } from './prompt.ts';
 
@@ -241,16 +241,29 @@ describe('the effects the mixer takes, and the checks', () => {
   });
 });
 
-describe('the shared library', () => {
-  /** A database of library rows in memory (the two calls the library makes), and a storage that keeps puts. */
-  const fakes = (rows: { id: string; kind: string; storageKey: string; mimeType: string; durationMs: number; isMock: boolean; metadata: { sfxKey: string } }[] = []) => {
+describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
+  type Row = { id: string; kind: string; projectId: string | null; channelId: string | null; storageKey: string; mimeType: string; durationMs: number; isMock: boolean; metadata: { sfxKey: string; sfxRender: string } & Record<string, unknown> };
+  type Where = { kind: string; projectId: string | null; channelId?: string | null; isMock?: boolean; metadata?: { path: string[]; equals: string }; AND?: { metadata: { path: string[]; equals: string } }[] };
+  /** A database of sound rows in memory (the two calls the library makes, with the JSON path filters as Postgres reads them), and a storage that keeps puts. */
+  const fakes = (rows: Row[] = []) => {
     const puts: string[] = [];
+    const holds = (r: Row, m: { path: string[]; equals: string }) => (r.metadata as Record<string, unknown>)[m.path[0]!] === m.equals;
     const db = {
       mediaAsset: {
-        findFirst: async ({ where }: { where: { kind: string; metadata: { equals: string }; isMock?: boolean } }) => rows.find((r) => r.kind === where.kind && r.metadata.sfxKey === where.metadata.equals && (where.isMock === undefined || r.isMock === where.isMock)) ?? null,
-        create: async ({ data }: { data: (typeof rows)[number] }) => {
-          rows.push(data);
-          return data;
+        findFirst: async ({ where }: { where: Where }) =>
+          rows.find(
+            (r) =>
+              r.kind === where.kind &&
+              r.projectId === where.projectId &&
+              (where.channelId === undefined || r.channelId === where.channelId) &&
+              (where.isMock === undefined || r.isMock === where.isMock) &&
+              (!where.metadata || holds(r, where.metadata)) &&
+              (where.AND ?? []).every((c) => holds(r, c.metadata)),
+          ) ?? null,
+        create: async ({ data }: { data: Row }) => {
+          const row: Row = { ...data, channelId: data.channelId ?? null };
+          rows.push(row);
+          return row;
         },
       },
     } as unknown as Database;
@@ -268,21 +281,52 @@ describe('the shared library', () => {
     sfx: SFX,
     durationMs: 30_000,
   }).sounds;
-  const deps = (f: ReturnType<typeof fakes>, voice = new MockVoiceProvider() as SoundLibraryDeps['voice'], fits = async () => true): SoundLibraryDeps & { asked: SoundEffectRequest[] } => {
+  const PROJECT = '0190a000-0000-7000-8000-000000000001';
+  const shared = (renderId = 'render-1'): SoundScope => ({ acrossVideos: true, projectId: PROJECT, renderId });
+  const own = (renderId = 'render-1', projectId = PROJECT): SoundScope => ({ acrossVideos: false, projectId, renderId });
+  const deps = (f: ReturnType<typeof fakes>, scope: SoundScope = shared(), voice = new MockVoiceProvider() as SoundLibraryDeps['voice'], fits = async () => true): SoundLibraryDeps & { asked: SoundEffectRequest[] } => {
     const asked: SoundEffectRequest[] = [];
-    return { db: f.db, storage: f.storage, voice, fits, signal: new AbortController().signal, asked, call: (fn) => fn().then((r) => (asked.push({} as SoundEffectRequest), r)) };
+    return { db: f.db, scope, storage: f.storage, voice, fits, signal: new AbortController().signal, asked, call: (fn) => fn().then((r) => (asked.push({} as SoundEffectRequest), r)) };
   };
 
-  it('generates each key once, keeps it with its licence, and reuses it the next time', async () => {
+  it('off (the default): a render generates its own sounds, reused within it (a retried mix too), never found by another render', async () => {
     const f = fakes();
-    const first = await ensureSounds(deps(f), sounds);
-    // Two office beds share one key: three sounds, three generations.
+    const first = await ensureSounds(deps(f, own('render-1')), sounds);
+    // Two office beds share one key: three sounds, three generations, kept as the project's assets.
     expect(sounds).toHaveLength(4);
     expect([first.generated, first.reused, first.missing]).toEqual([3, 0, []]);
-    expect(f.rows.map((r) => r.kind)).toEqual(['AMBIENCE', 'AMBIENCE', 'SFX']);
+    expect(f.rows.map((r) => [r.kind, r.projectId, r.channelId, r.metadata.sfxRender, r.metadata.reuse])).toEqual([
+      ['AMBIENCE', PROJECT, null, 'render-1', 'this-render'],
+      ['AMBIENCE', PROJECT, null, 'render-1', 'this-render'],
+      ['SFX', PROJECT, null, 'render-1', 'this-render'],
+    ]);
+    expect(f.puts.every((k) => k.startsWith(`projects/${PROJECT}/shared/`) && /\/(ambience|sfx)\//.test(k))).toBe(true);
+    // The licence is kept either way.
+    expect(f.rows[0]!.metadata).toMatchObject({ sfxKey: sounds[0]!.key, licence: expect.stringMatching(/^MOCK/), licenceUrl: null, origin: 'generated' });
+    // The same render again (a retried mix): its own sounds, nothing generated.
+    const retried = await ensureSounds(deps(f, own('render-1')), sounds);
+    expect([retried.generated, retried.reused]).toEqual([0, 3]);
+    // Another render, of the same project or another: it generates again.
+    const second = await ensureSounds(deps(f, own('render-2')), sounds);
+    expect([second.generated, second.reused]).toEqual([3, 0]);
+    const elsewhere = await ensureSounds(deps(f, own('render-3', '0190a000-0000-7000-8000-000000000002')), sounds);
+    expect([elsewhere.generated, elsewhere.reused]).toEqual([3, 0]);
+    // Switched on later, the shared library starts empty: what each render kept stays with it.
+    expect((await ensureSounds(deps(f, shared('render-4')), sounds)).generated).toBe(3);
+  });
+
+  it('on: each key is generated once into the shared library, with its licence, and every later video reuses it', async () => {
+    const f = fakes();
+    const first = await ensureSounds(deps(f, shared('render-1')), sounds);
+    expect([first.generated, first.reused, first.missing]).toEqual([3, 0, []]);
+    expect(f.rows.map((r) => [r.kind, r.projectId, r.channelId, r.metadata.reuse])).toEqual([
+      ['AMBIENCE', null, null, 'across-videos'],
+      ['AMBIENCE', null, null, 'across-videos'],
+      ['SFX', null, null, 'across-videos'],
+    ]);
     expect(f.puts.every((k) => /^library\/(ambience|sfx)\//.test(k))).toBe(true);
-    expect(f.rows[0]!.metadata).toMatchObject({ sfxKey: sounds[0]!.key, description: MARKET, role: 'ambience', loop: true, seconds: 20, licence: expect.stringMatching(/^MOCK/), licenceUrl: null, request: soundRequestText('ambience', MARKET) });
-    const again = await ensureSounds(deps(f), sounds);
+    expect(f.rows[0]!.metadata).toMatchObject({ sfxKey: sounds[0]!.key, description: MARKET, role: 'ambience', loop: true, seconds: 20, licence: expect.stringMatching(/^MOCK/), licenceUrl: null, request: soundRequestText('ambience', MARKET), sfxRender: 'render-1' });
+    const again = await ensureSounds(deps(f, shared('render-2')), sounds);
     expect([again.generated, again.reused]).toEqual([0, 3]);
     expect(f.rows).toHaveLength(3);
   });
@@ -291,23 +335,23 @@ describe('the shared library', () => {
     const f = fakes();
     await ensureSounds(deps(f), sounds);
     const real = Object.assign(new MockVoiceProvider(), { info: { kind: 'VOICE' as const, name: 'real', mock: false, rates: [] } });
-    const r = await ensureSounds(deps(f, real), sounds);
+    const r = await ensureSounds(deps(f, shared('render-2'), real), sounds);
     expect([r.generated, r.reused]).toEqual([3, 0]);
   });
 
   it('never fails: over the ceiling, a provider down, no credit (then nothing more is asked), no sound effects at all', async () => {
-    const over = await ensureSounds(deps(fakes(), undefined, async () => false), sounds);
+    const over = await ensureSounds(deps(fakes(), own(), undefined, async () => false), sounds);
     expect(over.generated).toBe(0);
     expect(over.missing.map((m) => m.why)).toEqual(Array(3).fill("generating it (≈ $0.000) would pass the render's ceiling"));
     const failing = (err: Error) => Object.assign(new MockVoiceProvider(), { soundEffect: async (): Promise<SoundEffectResult> => Promise.reject(err) });
-    const down = await ensureSounds(deps(fakes(), failing(new ProviderError('x', 'HTTP 503: busy', true, { status: 503 }))), sounds);
+    const down = await ensureSounds(deps(fakes(), own(), failing(new ProviderError('x', 'HTTP 503: busy', true, { status: 503 }))), sounds);
     expect(down.missing.map((m) => m.why)).toEqual(Array(3).fill('the provider failed: [x] HTTP 503: busy'));
     expect(down.notes).toEqual([]);
-    const broke = await ensureSounds(deps(fakes(), failing(new ProviderError('x', 'not enough credits', false, { status: 402 }))), sounds);
+    const broke = await ensureSounds(deps(fakes(), own(), failing(new ProviderError('x', 'not enough credits', false, { status: 402 }))), sounds);
     expect(broke.missing.map((m) => m.why)).toEqual(['the provider failed: [x] not enough credits', 'the provider refused: [x] not enough credits', 'the provider refused: [x] not enough credits']);
     expect(broke.notes).toEqual(['no more sounds were asked for: the provider refused: [x] not enough credits']);
     const silent = Object.assign(new MockVoiceProvider(), { soundEffect: undefined });
-    const none = await ensureSounds(deps(fakes(), silent as unknown as SoundLibraryDeps['voice']), sounds);
+    const none = await ensureSounds(deps(fakes(), own(), silent as unknown as SoundLibraryDeps['voice']), sounds);
     expect(none.missing.map((m) => m.why)).toEqual(Array(3).fill('the voice provider makes no sound effects'));
     // A cancelled render stops.
     const ctl = new AbortController();

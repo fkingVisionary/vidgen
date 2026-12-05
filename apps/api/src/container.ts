@@ -205,6 +205,8 @@ export function createContainer(
     scriptConfig?: Partial<ScriptConfig>;
     voiceConfig?: Partial<VoiceStageConfig>;
     storyboardConfig?: Partial<Omit<StoryboardConfig, 'catalog'>>;
+    /** The publishing client in place of the one built from YOUTUBE_CLIENT_ID (tests only: the episode e2e's scripted platform). */
+    youtube?: YouTubeClient;
   } = {},
 ): AppContainer {
   const db = overrides.db ?? createDatabase({ connectionString: env.DATABASE_URL, maxConnections: env.DATABASE_POOL_SIZE });
@@ -248,6 +250,7 @@ export function createContainer(
       ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
       ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
+      sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS,
     });
   }
   // Anthology episodes (EPISODES_ENABLED): the pitch and the episode media stages. Their jobs are queued by the
@@ -266,7 +269,7 @@ export function createContainer(
   const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, aiModel: env.ANIMATION_MODEL ?? env.AI_MODEL, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
   const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
   const packager = new Packager({ db, providers, logger, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
-  const youtube = env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null;
+  const youtube = overrides.youtube ?? (env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null);
   const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
   // Before a member of an anthology episode is narrated, its names are decided in one call (a single film never runs it).
   const pronunciations = new PronunciationPass({ db, providers, voice, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
@@ -287,8 +290,24 @@ export function createContainer(
     config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
   });
   const nudgeMember = nudgeAfterDecision(db, autopilot, logger);
-  if (env.EPISODES_ENABLED) director = new EpisodeDirector({ db, projects, logger, nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director") });
-  const episodes = env.EPISODES_ENABLED ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId) }) : null;
+  if (env.EPISODES_ENABLED) {
+    director = new EpisodeDirector({
+      db,
+      projects,
+      logger,
+      nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director"),
+      // A5b2: the EPISODE verdict on the running order, and the frame's script and a story's tighten.
+      // A5b3: the FINAL verdict, the package before it, and the services a fix route asks (a story or the frame revised, a story rendered again).
+      judge,
+      scripts: projects,
+      packager,
+      fixes: { projects, animation, renderCeilingUsd: env.ANIMATION_MAX_COST_USD },
+      videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD,
+    });
+  }
+  const episodes = env.EPISODES_ENABLED
+    ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId), publisher, nudgeMember: (projectId) => nudgeMember(projectId, 'its owner reopened it') })
+    : null;
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), ...(env.EPISODES_ENABLED ? { episodesEnabled: true } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
   // With episodes on, an anthology channel gets no single-film ideas. It is pitched episodes by the scheduler only with
   // EPISODES_AUTOPITCH (default off: the owner pitches; the scheduler is given no episode service, so it pitches none).

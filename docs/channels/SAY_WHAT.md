@@ -127,9 +127,11 @@ background addition that you wouldn't notice until it's not there".
   **2 dB** short of its target fails the render's `sfx-levels` check.
 - Beds fade in and out over **300–800 ms** and duck under the voice; the
   narrator's first **2.5 s** of each section are clear of effects.
-- The choreographer plans them from what is on screen; each sound is
-  generated once and reused (docs/design/SOUND_EFFECTS.md). A story whose
-  sounds cannot be made renders without them. The episode's own presenter
+- The choreographer plans them from what is on screen; each render
+  generates its own sounds (reused across videos only once the owner
+  confirms the provider's terms allow it: `SFX_REUSE_ACROSS_VIDEOS`,
+  docs/design/SOUND_EFFECTS.md). A story whose sounds cannot be made renders
+  without them. The episode's own presenter
   segments have none yet.
 - The numbers are the profile's `sfx`. The seed gives them once, as a new
   guide version, to a channel seeded before them: production's gets them as

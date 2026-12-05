@@ -37,12 +37,28 @@ ambience of a scene in the same set, if one has it, and no spot effects.
 
 **Where the sounds come from: generated, then cached (option a).** Each
 effect is made by the voice provider's sound-effects endpoint, with the
-account and key the narration already uses (`ELEVENLABS_API_KEY`), and kept
-in the shared library: a media asset of kind AMBIENCE or SFX that belongs to
-no project and no channel, keyed by the effect's kind, length class and
-normalised description. "Typewriter, close, 1920s" is made once and every
-later video reuses it. The provider's own documentation, checked on
-2026-12-05:
+account and key the narration already uses (`ELEVENLABS_API_KEY`), keyed by
+the effect's kind, length class and normalised description, and kept with
+the licence it was made under and the render that made it. Where it is kept
+is one switch, `SFX_REUSE_ACROSS_VIDEOS` (an environment setting of the
+render), because whether keeping sounds for other videos is within the
+provider's terms is the owner's to confirm (below; KI-322):
+
+- Off (the default, until the owner confirms): a sound is the render's own,
+  a media asset of its project (kind AMBIENCE or SFX, `metadata.sfxRender`
+  the render's id), found again only by that render: the same bed under two
+  scenes or the same knock twice is generated once, and a retried mix finds
+  its own; the next video, of the same story or another, generates its
+  sounds again.
+- On: the shared library, a media asset of kind AMBIENCE or SFX that
+  belongs to no project and no channel. "Typewriter, close, 1920s" is made
+  once and every later video reuses it. The sounds kept while it was off stay
+  with their renders; the library starts empty.
+
+A channel's sample (SAMPLE-1) is a render of the same job: it gets the
+channel's sound effects, under the same switch.
+
+The provider's own documentation, checked on 2026-12-05:
 
 - The endpoint: `POST /v1/sound-generation` with the text, a duration of 0.5
   to 30 s, and `loop` for a seamless loop
@@ -66,8 +82,10 @@ later video reuses it. The provider's own documentation, checked on
   or other collection of sounds. The cache is our private storage, used only
   inside our own videos and never served, shared or sold on its own: we read
   that clause as being about offering the sounds to others, and the owner
-  should confirm that reading (KNOWN_ISSUES KI-322). `/api/media` serves no
-  AMBIENCE or SFX asset: a sound leaves the server only inside a video. The request sends no model, so the
+  should confirm that reading (KNOWN_ISSUES KI-322): until then
+  `SFX_REUSE_ACROSS_VIDEOS` is off and no sound is kept for another video.
+  `/api/media` serves no AMBIENCE or SFX asset: a sound leaves the server
+  only inside a video. The request sends no model, so the
   provider's default (not a beta) model makes it.
 
 Why not a curated library of CC0 files (option b): there is none in the
@@ -85,8 +103,11 @@ $0.25 at the list price (about 5,000 credits on a credit plan), plus about
 $0.13 of planning. The most a 5-minute story can ask for (10 beds, 20 long
 spots, nothing cached) is 300 s: $0.60 at the list price. At four five-story
 episodes a month (20 stories), that is about $5 of generation and $2.60 of
-planning a month at the list price before any reuse (about 100,000 credits
-on a credit plan), and less each month as the cache fills.
+planning a month at the list price (about 100,000 credits on a credit
+plan). With `SFX_REUSE_ACROSS_VIDEOS` off (the default) every render pays
+for its sounds, a render again of the same story included; on, the
+generation falls each month as the library fills. The estimate before a
+render assumes nothing is reused either way.
 
 **The mix: never louder than it should be.** The channel's profile holds
 the numbers (`profile.sfx`, below; off unless a channel sets it). The
@@ -179,7 +200,8 @@ until someone moves them to the new one.
 ## Where it lives
 
 - `modules/animation/src/sfx/`: the plan from the choreographer's answers
-  (`plan.ts`), the cache and generation (`library.ts`), the choreographer's
+  (`plan.ts`), generation and where sounds are kept (`library.ts`, the
+  switch's `SoundScope`), the choreographer's
   sound paragraph and schema (`prompt.ts`), the checks (`checks.ts`).
 - `packages/render/src/effects.ts`: the effect level rule and its
   measurement; `mix.ts` takes `effects` beside the music cues.
@@ -191,6 +213,8 @@ until someone moves them to the new one.
   contract: KI-321).
 - `modules/animation/src/channel/say-what-seed.ts`: `withSfx`, the guide
   version for a channel seeded before the switch-on.
+- `apps/api/src/env.ts`: `SFX_REUSE_ACROSS_VIDEOS` (default false), passed to
+  the render's config (`sfxReuseAcrossVideos`).
 
 ## Measured
 
