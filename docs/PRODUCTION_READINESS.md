@@ -1,15 +1,16 @@
 # Production readiness
 
-Last updated: 2026-12-04 (late, UTC), at `3c5adba`, which production runs
-once its current deploy finishes. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 (UTC), at `d6a081d`; production runs `c6956ca`. The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
 - Say What? is configured and seeded on production, with its brand, its own
   voice and its presenter (Stage 3). It is at autonomy L0.
 - Most of the anthology is built and tested on mocks: Stage 4's A1 to A4,
-  A4b, A5a, A6 and B1 to B6. The EpisodeDirector that drives an episode
-  (A5b) and the routes and owner cards (A7) are not built yet. Episodes are
+  A4b, A5a, A5b1, A6 and B1 to B6. The EpisodeDirector drives an episode
+  from Gate 1 to the running order (A5b1, live but switched off); the rest of
+  it (A5b2, A5b3) and the New video screen with the episode routes and cards
+  (V3) are being built. Episodes are
   off on production (`EPISODES_ENABLED` false).
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,
@@ -39,10 +40,10 @@ Related: [STATUS.md](STATUS.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.
 
 | Stage | Status | Code | Provider and env | Verified live | What blocks M1 |
 |---|---|---|---|---|---|
-| Discover | PARTIAL (films); BUILT, NOT WIRED (episodes) | Films: the Ideas agent (`modules/judge/src/ideas.ts`, `scheduler.ts`) and the Gate 1 inbox (Home). Episodes: the themed pitch (`EPISODE_PITCH`), the resurfacing guard, the owner's brief and Gate 1 as service methods (`modules/judge/src/episodes/`) | AI: `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `IDEAS_MODEL`. The pitch's probe and the guard search through the research provider. The ideas scheduler needs `AUTOPILOT_ENABLED` and uses `IDEAS_AUTOGENERATE`, `IDEAS_INTERVAL_MINUTES`, `IDEAS_MIN_WAITING`, `WORKER_ENABLED` | No record | Nothing starts an episode pitch: no route or Gate 1 card (A7), no Director (A5b1). The guard trusts the search's published dates, unmeasured live (KI-140). Film ideas: duplicates checked by title only (KI-77), the decision not atomic (KI-27) |
+| Discover | PARTIAL (films); BUILT, NOT WIRED (episodes) | Films: the Ideas agent (`modules/judge/src/ideas.ts`, `scheduler.ts`) and the Gate 1 inbox (Home). Episodes: the themed pitch (`EPISODE_PITCH`), the resurfacing guard, the owner's brief and Gate 1 as service methods (`modules/judge/src/episodes/`) | AI: `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `IDEAS_MODEL`. The pitch's probe and the guard search through the research provider. The ideas scheduler needs `AUTOPILOT_ENABLED` and uses `IDEAS_AUTOGENERATE`, `IDEAS_INTERVAL_MINUTES`, `IDEAS_MIN_WAITING`, `WORKER_ENABLED` | No record | Nothing starts an episode pitch yet: the route, the New video screen and the Gate 1 card are V3 (building); the Director creates the pitch job (A5b1). The owner's topic and named stories are binding, and a named story that cannot be confirmed holds the pitch for the owner. The guard trusts the search's published dates, unmeasured live (KI-140). Film ideas: duplicates checked by title only (KI-77), the decision not atomic (KI-27) |
 | Research | REAL | `modules/research` (`stage.ts:46`); wired at `apps/api/src/container.ts` | `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `RESEARCH_PROVIDER`, `TAVILY_API_KEY` or `TAVILY_ACCESS_MODE=keyless`, `TAVILY_USD_PER_CREDIT`, `RESEARCH_MAX_COST_USD`, `RESEARCH_MAX_SOURCES` | Yes, 2026-10-04: Tulip Mania, 79 claims, gate passed | Framing and sizes come from the profile (Stage 2B). The cost of a clean run is unmeasured. A film's research is not budget-checked (KI-61); an episode story's further round is, on an unmeasured estimate (KI-102) |
 | Evaluate | PARTIAL | Judge: `modules/judge/src/judge.ts`, `rubrics.ts` (with `episode.1` and `episode-final.1`), `verdict.ts`. Research quality gate: `modules/research/src/quality.ts`. Story critic: `modules/story/src/mining.ts` | AI: `JUDGE_MODEL` (unset means the creators' model, KI-70) | No record for the Judge | No digest of an episode for the Judge yet (A5b2, A5b3). Long digests are truncated (KI-71). A digest too large to judge must still leave a judgement, or Gate 2 cannot approve the cut (KI-112) |
-| Commission | BUILT, NOT WIRED | Code decides the COMMISSION gate from the Judge's criterion scores, with the rights screen (A3); the Autopilot acts on the outcome (A6); the decision ledger's table exists (`CommissioningDecision`) | AI: `JUDGE_MODEL` | No | The Director that commissions by rank under the budget and writes the ledger (A5b1) |
+| Commission | BUILT, NOT WIRED | Code decides the COMMISSION gate from the Judge's criterion scores, with the rights screen (A3); the Autopilot acts on the outcome (A6); the Director commissions by rank under the budget and writes the decision ledger, with replacements by era and one repitch (A5b1) | AI: `JUDGE_MODEL`; `EPISODES_ENABLED`, `QA_MODEL` | No | Episodes switched on, and the routes (V3) |
 | Episode assembly (§16, not in the §15 chain) | BUILT, NOT WIRED | Episode model (A1); running order, runtime rules, budget and cost report (A5a); `EPISODE_FRAME_RENDER` and `EPISODE_ASSEMBLE` (B5, `modules/episode-media`) | `EPISODES_ENABLED`; S3 storage | Only the media self-test and the streamed storage probe, at every deploy | The Director (A5b2, A5b3); the stages registered in the container (A7) |
 | Script | REAL (single film); BUILT, NOT WIRED (connective script) | Story mining and architecture: `modules/story`. Script: `modules/script` (curiosity-documentary style, fiction devices forbidden per channel; a story's script must stand on its own). Writing Engine 2: `modules/writing`. Episode script writer (B4) | AI: `STORY_MAX_COST_USD`, `SCRIPT_MAX_COST_USD`, `SCRIPT_MODELS`, `SCRIPT_NARRATION_MODES` | Yes: mining 2026-10-04; script drafts and refinements 2026-10-05 (Tulip v1–v4). No live Writing Engine 2 run is logged in STATUS | No live run of a 4–7 minute story or of a connective script. Interpretations are not yet enforced as attributed (KI-75) |
 | QA (script) | PARTIAL | Rules and gate: `modules/script/src/rules.ts`, `quality.ts`. Judge SCRIPT gate (`script.2`) | AI (fact checker, Judge) | Yes: the deterministic gate ran on the 2026-10-05 drafts. The fact checker was skipped on v4 (low API credit) | KI-01 and KI-02 are fixed. An episode story's self-containment is a fixed phrase list (KI-124) |
@@ -142,7 +143,7 @@ Items stay unchecked until done and recorded in STATUS.md.
 - [x] Stage 2A merged, with typecheck, unit and integration tests run on its branch, and the Dockerfile package lists updated (KI-92)
 - [x] Stage 2B: every stage reads the channel profile; History & Economics prompt snapshots unchanged (`ad93ccd`)
 - [x] Stage 3: `say-what` seed, brand registry, fonts in the image, mascot imported, presenter rig (B3), thumbnail profile; seeded on Railway
-- [ ] Stage 4: A1 to A4, A4b, A5a, A6 and B1 to B6 are merged; the Director (A5b1 to A5b3), the routes and owner cards (A7) and the end-to-end test (J) are not
+- [ ] Stage 4: A1 to A4, A4b, A5a, A5b1, A6 and B1 to B6 are merged; A5b2 and A5b3 (the rest of the Director), the routes and owner cards (V3, then V4 to V6) and the end-to-end test (J) are not
 - [x] Say What?'s cut-out cartoon look passes the look bench live (third run: 6, 8, 6, 7, 6 against 6)
 - [ ] The dashboard pages an episode needs: the episode page, Gate 2 and Published, Needs-you (S5, S7, S8)
 - [ ] Bugs fixed before the first unattended run: KI-20, KI-22, KI-29 and the rest of KI-03 (the verdict check at Gate 2). KI-01 and KI-02 are fixed
@@ -153,7 +154,7 @@ Items stay unchecked until done and recorded in STATUS.md.
 - [ ] `VOICE_MAX_CHARACTERS` (12,000) confirmed against one measured story narration
 - [ ] `TOKEN_ENCRYPTION_KEY` set before connecting the channel
 - [ ] `JUDGE_MODEL` and `ANIMATION_QA_MODEL` set to a model other than the creators' (KI-70); `QA_MODEL` set to a model of its own
-- [ ] `EPISODES_ENABLED` turned on, once the Director and the routes are merged
+- [ ] `EPISODES_ENABLED` turned on with `QA_MODEL` set, once the New video screen and routes (V3) are live; `EPISODES_AUTOPITCH` stays off until the pilot is published (SW-028)
 - [ ] `AUTOPILOT_ENABLED` decided (false keeps the Judge advisory only)
 - [ ] Renders kept safe from deploys: a separate render worker, or no deploys during a render (KI-23, KI-31)
 - [ ] `/api/health` reports real versus mock honestly (KI-09; the dashboard half is fixed)
