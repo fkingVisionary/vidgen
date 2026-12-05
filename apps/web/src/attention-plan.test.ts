@@ -1,6 +1,6 @@
 import { PROGRESS_ACTIONS, PROGRESS_ACTION_ANCHORS, type AttentionCard, type ProductionProgress } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { badgeCount, badgeWords, cardOffer, costWords, emptyWords, groupCards, homePlace, linesByDay, waitedWords, whoWords } from './attention-plan.ts';
+import { actionWords, badgeCount, badgeWords, callFailedWords, cardOffer, costWords, emptyWords, groupCards, homePlace, linesByDay, listNotes, waitedWords, whoWords } from './attention-plan.ts';
 import { actionLink } from './making-plan.ts';
 
 const NOW = Date.parse('2026-12-04T12:00:00.000Z');
@@ -50,19 +50,39 @@ describe('the queue', () => {
     expect(waitedWords(new Date(NOW + 20_000).toISOString(), NOW)).toBe('for 0 s');
   });
 
-  it('offers a link for almost every card, and the retry as a call with its price and the film beside it', () => {
-    expect(cardOffer(card('a'))).toEqual({ mode: 'link', link: { label: 'Review the script', to: '/projects/a/script' } });
-    const retry = card('b', {
-      kind: 'JOB_FAILED',
-      group: 'FAILED',
-      actions: [
-        { key: 'RETRY', label: 'Retry', href: '/projects/b', post: '/api/jobs/j1/retry', priceUsd: 4.5 },
-        { key: 'OPEN', label: 'Open', href: '/projects/b', post: null, priceUsd: null },
-      ],
-    });
-    expect(cardOffer(retry)).toEqual({ mode: 'call', label: 'Retry', post: '/api/jobs/j1/retry', price: 'May spend about $4.50', also: { label: 'Open', to: '/projects/b' } });
+  it('offers a link for almost every card, and the retry as a call asked once, with its price and the film beside it', () => {
+    expect(cardOffer(card('a'))).toEqual({ mode: 'link', link: { label: 'Review the script', to: '/projects/a/script' }, note: null });
+    const confirm = "Retry: Research. It may spend about $4.50, an estimate from this step's usual cost. This video has spent $0.00 of its $15.00 cap.";
+    const actions: AttentionCard['actions'] = [
+      { key: 'RETRY', label: 'Retry', href: '/projects/b', post: '/api/jobs/j1/retry', priceUsd: 4.5, confirm, note: null },
+      { key: 'OPEN', label: 'Open', href: '/projects/b', post: null, priceUsd: null, confirm: null, note: null },
+    ];
+    const retry = card('b', { kind: 'JOB_FAILED', group: 'FAILED', actions });
+    expect(cardOffer(retry)).toEqual({ mode: 'call', label: 'Retry', post: '/api/jobs/j1/retry', price: 'May spend about $4.50 (an estimate)', confirm, also: { label: 'Open', to: '/projects/b' } });
+    // A mock film's price says what a real run would cost.
+    expect(cardOffer({ ...retry, mock: true })).toMatchObject({ mode: 'call', price: 'Mock film: a real run would cost about $4.50' });
+    // An answer with no question still asks, with the button and its price.
+    expect(cardOffer(card('b', { actions: [{ ...actions[0]!, confirm: undefined }] }))).toMatchObject({ mode: 'call', confirm: 'Retry. May spend about $4.50 (an estimate)' });
+    // Past the cap: the film, and the sentence why.
+    const held = card('d', { actions: [{ key: 'OPEN', label: 'Open', href: '/projects/d', post: null, priceUsd: null, confirm: null, note: 'Not retried from here: this video has spent $30.00, over its $15.00 cap. Open it to decide.' }] });
+    expect(cardOffer(held)).toEqual({ mode: 'link', link: { label: 'Open', to: '/projects/d' }, note: 'Not retried from here: this video has spent $30.00, over its $15.00 cap. Open it to decide.' });
     // No action at all: the subject's own page.
-    expect(cardOffer(card('c', { actions: [] }))).toEqual({ mode: 'link', link: { label: 'Open', to: '/projects/c' } });
+    expect(cardOffer(card('c', { actions: [] }))).toEqual({ mode: 'link', link: { label: 'Open', to: '/projects/c' }, note: null });
+  });
+
+  it('gives each button its context for a screen reader, and says a refused call plainly', () => {
+    expect(actionWords('Open', card('The Bank of Amsterdam'))).toBe('Open: The Bank of Amsterdam');
+    expect(callFailedWords('A RESEARCH job is already queued or running (01a24350-91c9-7046-b5c8-5ab1615c5afe)')).toBe('It is being retried already; the card goes once its run starts.');
+    expect(callFailedWords('Project failed in SCRIPT_DRAFT; this job 01a24350-91c9-7046-b5c8-5ab1615c5afe cannot recover it')).toBe('That did not work: Project failed in SCRIPT_DRAFT; this cannot recover it');
+    expect(callFailedWords('This attempt is out of date: the same step was tried again since and failed again. Reload the page to retry its newest attempt.')).toBe(
+      'That did not work: This attempt is out of date: the same step was tried again since and failed again. Reload the page to retry its newest attempt.',
+    );
+  });
+
+  it("shows a list's note only when a card opens that list", () => {
+    expect(listNotes([])).toEqual({ ideas: false, videos: false });
+    expect(listNotes([card('i', { actions: [{ key: 'DECIDE_IDEA', label: 'Decide', href: '/#idea-1', post: null, priceUsd: null }] })])).toEqual({ ideas: true, videos: false });
+    expect(listNotes([card('v', { actions: [{ key: 'APPROVE_AGAIN', label: 'Open the video', href: '/#video-1', post: null, priceUsd: null }] })])).toEqual({ ideas: false, videos: true });
   });
 
   it('knows a link to a place on Home', () => {

@@ -2,7 +2,7 @@ import type { HealthView } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
-import { ApiError, api } from '../api.ts';
+import { ApiError, api, attentionApi } from '../api.ts';
 import { badgeCount, badgeWords } from '../attention-plan.ts';
 import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
 import { PRODUCT_NAME } from '../product.ts';
@@ -144,9 +144,10 @@ export function Layout({ children }: { children: ReactNode }) {
   const tone = healthTone(health.data, health.isError);
   // The Home badge is the number of cards in Home's "Needs you" queue: every film the Making board counts as "needs
   // you" (the same rule over the same films), and the ideas waiting at Gate 1 and the channels whose publishing account
-  // is in error, which are not productions and so are not on the board.
-  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 60_000 });
-  const waiting = badgeCount(inbox.data);
+  // is in error, which are not productions and so are not on the board. It reads the count alone (GET
+  // /api/inbox/count), not the inbox; its key sits under ['inbox'], so whatever refreshes the inbox refreshes it.
+  const count = useQuery({ queryKey: ['inbox', 'count'], queryFn: attentionApi.count, refetchInterval: 60_000 });
+  const waiting = badgeCount(count.data ? { attention: count.data } : undefined);
 
   const tabs = TABS.map((t) => ({ ...t, active: current === t.key, badge: t.key === 'home' && waiting > 0 ? waiting : null }));
 

@@ -59,9 +59,12 @@ export function ChannelPage() {
           <span className={`${pill} bg-stone-100 text-stone-700`}>style guide v{guide.data.version}</span>
         </div>
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
-        <Link to={`/more/activity?channel=${encodeURIComponent(channel?.slug ?? ref)}`} className="inline-flex min-h-11 items-center text-sm text-stone-700 underline" data-channel-activity>
-          {ACTIVITY_WORDS.channelLink}
-        </Link>
+        {/* An internal channel is not in the feed (its lines are the studio's own): no link to a slice it has not. */}
+        {channel && !channel.internal && (
+          <Link to={`/more/activity?channel=${encodeURIComponent(channel.slug)}`} className="inline-flex min-h-11 items-center text-sm text-stone-700 underline" data-channel-activity>
+            {ACTIVITY_WORDS.channelLink}
+          </Link>
+        )}
         {channel && channel.status !== 'ACTIVE' && (
           <div className="mt-3">
             <ChannelStateBanner channel={channel} />

@@ -1,12 +1,14 @@
 import { ATTENTION_WORDS, HOME_ANCHORS } from '@docengine/core';
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
+import { listNotes } from '../attention-plan.ts';
 import { AttentionQueue } from '../components/attention.tsx';
 import { IdeaCard } from '../components/ideas.tsx';
 import { useAnchor } from '../components/NextStep.tsx';
 import { PackagePanel } from '../components/package.tsx';
-import { useServerNow } from '../components/progress.tsx';
+import { VideoPlayer } from '../components/player.tsx';
 import { PublishControl } from '../components/publish.tsx';
 import { clockOffset } from '../making-plan.ts';
 
@@ -19,10 +21,25 @@ const VERDICT_TONE: Record<string, string> = { PASS: 'bg-emerald-100 text-emeral
  * its idea or video there, so the decision is made with the whole idea or the video itself in view, never from a
  * card.
  */
+/**
+ * While an ideas batch runs, only that batch is polled (every 5 s, its own small answer); Home's inbox is read again
+ * once it ends, and keeps its 30 s otherwise.
+ */
+function useRunningBatches(ids: readonly string[]) {
+  const qc = useQueryClient();
+  const polls = useQueries({ queries: ids.map((id) => ({ queryKey: ['idea-batch', id], queryFn: () => api.ideaBatch(id), refetchInterval: 5000 })) });
+  const ended = polls.some((p) => p.data !== undefined && p.data.status !== 'RUNNING');
+  useEffect(() => {
+    if (ended) void qc.invalidateQueries({ queryKey: ['inbox'] });
+  }, [ended, qc]);
+}
+
 export function InboxPage() {
-  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: (q) => (q.state.data?.batches.some((b) => b.status === 'RUNNING') ? 5000 : 30_000) });
+  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 30_000 });
   const d = inbox.data;
-  const now = useServerNow(clockOffset(d?.attention?.serverNow, inbox.dataUpdatedAt));
+  useRunningBatches((d?.batches ?? []).filter((b) => b.status === 'RUNNING').map((b) => b.id));
+  const offsetMs = clockOffset(d?.attention?.serverNow, inbox.dataUpdatedAt);
+  const notes = listNotes(d?.cards ?? []);
   // A card's link to an idea or a video on this page lands on it once the lists are on screen.
   useAnchor(d !== undefined);
   return (
@@ -32,13 +49,13 @@ export function InboxPage() {
       {inbox.isError && <p className="text-sm text-red-700">Could not load the inbox: {inbox.error.message}</p>}
       {d && (
         <>
-          <AttentionQueue inbox={d} now={now} />
+          <AttentionQueue inbox={d} offsetMs={offsetMs} />
           <section className="space-y-3 border-t border-stone-200 pt-5" data-inbox-ideas>
             <div>
               <h2 className="text-lg font-semibold">
                 {ATTENTION_WORDS.ideasTitle} <span className="text-sm font-normal text-stone-500">({d.ideas.length})</span>
               </h2>
-              <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.ideasNote}</p>
+              {notes.ideas && <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.ideasNote}</p>}
             </div>
             {d.batches.some((b) => b.status === 'RUNNING') && <p className="text-sm text-stone-600">An Ideas agent is working on a batch…</p>}
             {d.batches[0]?.status === 'FAILED' && <p className="text-sm break-words text-red-700">The last batch failed: {d.batches[0].error}</p>}
@@ -70,7 +87,7 @@ export function InboxPage() {
               <h2 className="text-lg font-semibold">
                 {ATTENTION_WORDS.videosTitle} <span className="text-sm font-normal text-stone-500">({d.videos.length})</span>
               </h2>
-              <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.videosNote}</p>
+              {notes.videos && <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.videosNote}</p>}
             </div>
             {d.videos.length === 0 ? (
               <p className="text-sm text-stone-500">No finished video is waiting.</p>
@@ -92,7 +109,7 @@ export function InboxPage() {
                         </span>
                       )}
                     </div>
-                    {v.videoUrl && <video src={v.videoUrl} controls preload="metadata" className="aspect-video w-full rounded bg-black" />}
+                    {v.videoUrl && <VideoPlayer src={v.videoUrl} className="aspect-video w-full rounded bg-black" />}
                     <p className="text-xs text-stone-500">
                       {v.durationMs ? `${Math.round(v.durationMs / 1000)} s` : ''}
                       {v.costUsd !== null ? ` · $${v.costUsd.toFixed(2)}` : ''}

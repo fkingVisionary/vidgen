@@ -484,6 +484,8 @@ export const lifecycleApi = {
 export const attentionApi = {
   /** A card's call: the path its action names (Retry of the job that failed a film), POSTed as it is. */
   call: (post: string) => request<unknown>('POST', post),
+  /** The badge's count alone (the queue's summary, no cards): what every page polls. */
+  count: () => request<import('@docengine/core').AttentionSummary>('GET', '/api/inbox/count'),
   /** The activity feed, newest first: one page, and `next` to pass as `before` for the older one. */
   activity: (q: { channel?: string; since?: string; kinds?: readonly import('@docengine/core').ActivityKind[]; before?: string; limit?: number } = {}) => {
     const params = new URLSearchParams();

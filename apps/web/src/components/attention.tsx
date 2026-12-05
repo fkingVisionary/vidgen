@@ -1,8 +1,9 @@
-import type { AttentionCard, AttentionGroup, InboxView } from '@docengine/core';
+import { ATTENTION_WORDS, type AttentionCard, type AttentionGroup, type InboxView } from '@docengine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { attentionApi } from '../api.ts';
-import { callFailedWords, cardOffer, emptyWords, groupCards, waitedWords } from '../attention-plan.ts';
+import { actionWords, callFailedWords, cardOffer, emptyWords, groupCards, waitedWords } from '../attention-plan.ts';
 import { MockLabel } from './progress.tsx';
 
 /**
@@ -22,37 +23,95 @@ const GROUP_TONE: Record<AttentionGroup, { edge: string; label: string }> = {
 const buttonClass = 'inline-flex min-h-11 items-center rounded-md bg-stone-900 px-4 text-sm font-medium text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50';
 const quietClass = 'inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-stone-700 underline hover:bg-stone-100';
 
-/** The card's one action: a link to where it is decided, or the call (Retry) with its price and the quieter link beside it. */
+/**
+ * The server's clock, moved on once a minute: the cards' "for 3 h" words are minute-grained, so the queue re-renders
+ * once a minute (and when the tab comes back), not every second, and the lists beside it not at all.
+ */
+export function useMinuteNow(offsetMs: number): number {
+  const [now, setNow] = useState(() => Date.now() + offsetMs);
+  useEffect(() => {
+    const tick = () => setNow(Date.now() + offsetMs);
+    tick();
+    const timer = setInterval(tick, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [offsetMs]);
+  return now;
+}
+
+/**
+ * The card's one action: a link to where it is decided (with the sentence why, when it stands where a call would pass
+ * the cap), or the call (Retry), asked once with what it may spend and what the video has spent of its cap, with its
+ * price and the quieter link beside it. A refused call is said in a plain sentence, announced.
+ */
 function CardButton({ card }: { card: AttentionCard }) {
   const offer = cardOffer(card);
   const qc = useQueryClient();
+  const [asking, setAsking] = useState(false);
+  const yes = useRef<HTMLButtonElement>(null);
+  const questionId = useId();
   const call = useMutation({
     mutationFn: (post: string) => attentionApi.call(post),
     onSuccess: () => {
       for (const key of ['inbox', 'productions', 'projects', 'project']) void qc.invalidateQueries({ queryKey: [key] });
     },
+    onSettled: () => setAsking(false),
   });
+  useEffect(() => {
+    if (asking) yes.current?.focus();
+  }, [asking]);
   if (offer.mode === 'link') {
     return (
-      <Link to={offer.link.to} className={buttonClass} data-action={card.actions[0]?.key}>
-        {offer.link.label}
-      </Link>
+      <div className="space-y-1">
+        <Link to={offer.link.to} className={buttonClass} data-action={card.actions[0]?.key} aria-label={actionWords(offer.link.label, card)}>
+          {offer.link.label}
+        </Link>
+        {offer.note && (
+          <p className="text-xs break-words text-stone-700" data-action-note>
+            {offer.note}
+          </p>
+        )}
+      </div>
     );
   }
   return (
     <div className="space-y-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={buttonClass} disabled={call.isPending || call.isSuccess} onClick={() => call.mutate(offer.post)} data-action={card.actions[0]?.key} data-post={offer.post}>
-          {offer.label}
-        </button>
-        {offer.also && (
-          <Link to={offer.also.to} className={quietClass}>
-            {offer.also.label}
-          </Link>
-        )}
-      </div>
+      {asking ? (
+        <div role="group" aria-labelledby={questionId} className="space-y-2 rounded-md bg-stone-50 p-3 ring-1 ring-stone-300" data-confirm>
+          <p id={questionId} className="text-sm break-words text-stone-900">
+            {offer.confirm}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button ref={yes} type="button" className={buttonClass} disabled={call.isPending} onClick={() => call.mutate(offer.post)} data-action={card.actions[0]?.key} data-post={offer.post}>
+              {ATTENTION_WORDS.retry.yes}
+            </button>
+            <button type="button" className={quietClass} onClick={() => setAsking(false)}>
+              {ATTENTION_WORDS.retry.no}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={buttonClass} disabled={call.isPending || call.isSuccess} onClick={() => setAsking(true)} data-ask={card.actions[0]?.key} aria-label={actionWords(offer.label, card)}>
+            {offer.label}
+          </button>
+          {offer.also && (
+            <Link to={offer.also.to} className={quietClass} aria-label={actionWords(offer.also.label, card)}>
+              {offer.also.label}
+            </Link>
+          )}
+        </div>
+      )}
       {offer.price && <p className="text-xs text-stone-600 tabular-nums">{offer.price}</p>}
-      {call.isError && <p className="text-xs break-words text-red-700">{callFailedWords(call.error.message)}</p>}
+      <p role="alert" className="text-xs break-words text-red-700 empty:hidden" data-call-failed>
+        {call.isError ? callFailedWords(call.error.message) : ''}
+      </p>
     </div>
   );
 }
@@ -87,8 +146,20 @@ export function AttentionCardView({ card, now }: { card: AttentionCard; now: num
   );
 }
 
-/** The queue: its groups, or the empty queue's one sentence (with what is running). */
-export function AttentionQueue({ inbox, now }: { inbox: Pick<InboxView, 'cards' | 'attention'>; now: number }) {
+/**
+ * The queue: its groups, the empty queue's one sentence (with what is running), or, when the queue could not be read
+ * this time, one plain line (the rest of Home stays). It keeps its own minute clock (`offsetMs`: the server's clock
+ * against the browser's).
+ */
+export function AttentionQueue({ inbox, offsetMs }: { inbox: Pick<InboxView, 'cards' | 'attention'>; offsetMs: number }) {
+  const now = useMinuteNow(offsetMs);
+  if (inbox.attention?.unavailable) {
+    return (
+      <p className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" role="status" data-attention-unavailable>
+        {ATTENTION_WORDS.unavailable}
+      </p>
+    );
+  }
   const groups = groupCards(inbox.cards ?? []);
   if (groups.length === 0) {
     return (

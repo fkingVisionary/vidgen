@@ -3,7 +3,8 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 import { attentionApi, lifecycleApi } from '../api.ts';
 import { costWords, linesByDay, whenWords, whoWords } from '../attention-plan.ts';
-import { MockLabel, useServerNow } from '../components/progress.tsx';
+import { useMinuteNow } from '../components/attention.tsx';
+import { MockLabel } from '../components/progress.tsx';
 import { clockOffset } from '../making-plan.ts';
 
 const WHO_TONE: Record<ActivityLine['who'], string> = {
@@ -29,10 +30,12 @@ function Line({ line, now }: { line: ActivityLine; now: number }) {
         </span>
       </div>
       <p className="text-sm leading-snug break-words text-stone-900">{line.what}</p>
+      {line.detail && <p className="line-clamp-2 text-xs break-words text-stone-700">{line.detail}</p>}
       {(line.production || line.channel) && (
         <p className="text-xs break-words text-stone-600">
+          {/* The film link's touch area is 44px over its 15px line (the text above and the line's padding do nothing), without moving it. */}
           {line.production && (
-            <Link to={line.production.href} className="relative font-medium text-stone-800 underline after:absolute after:inset-x-0 after:-inset-y-3">
+            <Link to={line.production.href} className="relative font-medium text-stone-800 underline after:absolute after:inset-x-0 after:-inset-y-[15px]">
               {line.production.title}
             </Link>
           )}
@@ -58,10 +61,11 @@ export function ActivityPage() {
     queryFn: ({ pageParam }) => attentionApi.activity({ ...(channel ? { channel } : {}), ...(pageParam ? { before: pageParam } : {}) }),
     initialPageParam: '',
     getNextPageParam: (last: ActivityView) => last.next ?? undefined,
-    refetchInterval: 60_000,
+    // The newest page is read again each minute; once older pages are open, the feed stays as read (a refetch would read every page).
+    refetchInterval: (q) => ((q.state.data?.pages.length ?? 0) > 1 ? false : 60_000),
   });
   const first = feed.data?.pages[0];
-  const now = useServerNow(clockOffset(first?.serverNow, feed.dataUpdatedAt));
+  const now = useMinuteNow(clockOffset(first?.serverNow, feed.dataUpdatedAt));
   const lines = feed.data?.pages.flatMap((p) => p.lines) ?? [];
   const days = linesByDay(lines);
 

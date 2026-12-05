@@ -39,22 +39,35 @@ export interface CardLink {
 }
 
 /**
- * What a card offers. A link (almost every card): its page and anchor. A call (Retry of the job that failed a film):
- * the path to POST, its price in words when it spends, and the quieter link beside it (the film's own page).
+ * What a card offers. A link (almost every card): its page and anchor, and the one sentence why when it stands where a
+ * call would spend past the cap. A call (Retry of the job that failed a film): the path to POST, its price in words
+ * (an estimate; a mock film's says so), the question asked once before it is made, and the quieter link beside it.
  */
-export type CardOffer = { mode: 'link'; link: CardLink } | { mode: 'call'; label: string; post: string; price: string | null; also: CardLink | null };
+export type CardOffer = { mode: 'link'; link: CardLink; note: string | null } | { mode: 'call'; label: string; post: string; price: string | null; confirm: string; also: CardLink | null };
 
-export function cardOffer(card: Pick<AttentionCard, 'actions' | 'subject'>): CardOffer {
+export function cardOffer(card: Pick<AttentionCard, 'actions' | 'subject'> & Partial<Pick<AttentionCard, 'mock'>>): CardOffer {
   const [first, second] = card.actions;
-  if (!first) return { mode: 'link', link: { label: PROGRESS_WORDS.actions.OPEN, to: card.subject.href } };
-  if (first.post === null) return { mode: 'link', link: { label: first.label, to: first.href } };
+  if (!first) return { mode: 'link', link: { label: PROGRESS_WORDS.actions.OPEN, to: card.subject.href }, note: null };
+  if (first.post === null) return { mode: 'link', link: { label: first.label, to: first.href }, note: first.note ?? null };
+  const price = first.priceUsd !== null && first.priceUsd > 0 ? fillWords(card.mock === true ? ATTENTION_WORDS.priceMock : ATTENTION_WORDS.price, { usd: usd(first.priceUsd) }) : null;
   return {
     mode: 'call',
     label: first.label,
     post: first.post,
-    price: first.priceUsd !== null && first.priceUsd > 0 ? fillWords(ATTENTION_WORDS.price, { usd: usd(first.priceUsd) }) : null,
+    price,
+    // Never a call without its question: an answer that carries none is asked with the button and its price.
+    confirm: first.confirm ?? [first.label, price].filter((x): x is string => x !== null).join('. '),
     also: second && second.post === null ? { label: second.label, to: second.href } : null,
   };
+}
+
+/** What a screen reader hears for a card's button: the action, and what it is about ("Open: The Bank of Amsterdam"). */
+export const actionWords = (label: string, card: Pick<AttentionCard, 'subject'>) => fillWords(ATTENTION_WORDS.actionFor, { action: label, title: card.subject.title });
+
+/** Which notes Home shows over its two lists: a list's note says a card opens it, so it shows only when one does. */
+export function listNotes(cards: readonly Pick<AttentionCard, 'actions'>[]): { ideas: boolean; videos: boolean } {
+  const opens = (prefix: string) => cards.some((c) => c.actions.some((a) => a.href.startsWith(prefix)));
+  return { ideas: opens('/#idea-'), videos: opens('/#video-') };
 }
 
 /** The id of the place on Home a link opens ("/#idea-1" → "idea-1"), or null for any other page. */
@@ -75,8 +88,22 @@ export function badgeCount(inbox: Partial<Pick<InboxView, 'cards' | 'attention'>
   return inbox?.attention?.count ?? inbox?.cards?.length ?? 0;
 }
 
-/** A failed call's sentence (the server's reason). */
-export const callFailedWords = (reason: string) => fillWords(ATTENTION_WORDS.callFailed, { reason });
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+/**
+ * A refused call, in one plain sentence: a retry queued already in core's words; any other refusal is the server's
+ * reason without the ids it names ("(01a…)").
+ */
+export function callFailedWords(reason: string): string {
+  if (/already queued or running/i.test(reason)) return ATTENTION_WORDS.retry.running;
+  const plain = reason
+    .replace(new RegExp(`\\s*\\([^()]*${UUID}[^()]*\\)`, 'gi'), '')
+    .replace(new RegExp(`\\b(job|project)?\\s*${UUID}`, 'gi'), '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([:;,.])/g, '$1')
+    .trim();
+  return fillWords(ATTENTION_WORDS.callFailed, { reason: plain || reason });
+}
 
 // ── The activity feed ──────────────────────────────────────────────────────
 
