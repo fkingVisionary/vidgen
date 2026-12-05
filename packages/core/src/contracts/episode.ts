@@ -1138,6 +1138,11 @@ export interface EpisodeTopicIdeasView {
   mock: boolean;
   /** What the stored set cost by the price table (its calls, a retry included): what "Fresh ideas" may spend. Null: unpriced, or none yet. */
   costUsd: number | null;
+  /**
+   * Each topic's era span ("1902", "2010s", "301 AD and 2008"), for a channel with an era policy (ERA-1): the
+   * dropdown shows it beside the topic. Absent for any other channel.
+   */
+  eras?: Record<string, string>;
 }
 
 /** POST /api/channels/:ref/topic-ideas: the fresh set (its unused topics), whether it is MOCK, and what it cost (null: unpriced). */
@@ -1145,6 +1150,8 @@ export interface TopicIdeasFreshView {
   topics: string[];
   mock: boolean;
   costUsd: number | null;
+  /** Each topic's era span, for a channel with an era policy (absent for any other channel). */
+  eras?: Record<string, string>;
 }
 
 /** One story the owner named, as it stands, in plain words. */

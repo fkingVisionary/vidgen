@@ -162,7 +162,8 @@ export class TitlePreviewService {
 
   private async topics(channelId: string): Promise<string[]> {
     const row = await this.deps.db.channelTopicIdeas.findUnique({ where: { channelId }, select: { topics: true } });
-    const topics = z.array(z.string()).safeParse(row?.topics).data ?? [];
+    // A channel with an era policy stores each topic with its era (ERA-1): the topic is what is read here.
+    const topics = z.array(z.union([z.string(), z.object({ topic: z.string() }).transform((t) => t.topic)])).safeParse(row?.topics).data ?? [];
     return topics.filter((t) => t.trim() && t.length <= TITLE_PREVIEW_MAX_CHARS).slice(0, MAX_TOPICS);
   }
 

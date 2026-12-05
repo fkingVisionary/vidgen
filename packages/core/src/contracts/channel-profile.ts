@@ -168,6 +168,28 @@ const IDEA_CRITERIA: z.input<typeof CommissioningCriterion>[] = [
 
 const Score = z.number().min(0).max(10);
 
+/** The era policies a channel may state (ERA-1). */
+export const ERA_MIXES = ['mixed'] as const;
+export type EraMix = (typeof ERA_MIXES)[number];
+
+/**
+ * Which times the channel's stories come from (ERA-1, SW-036). 'mixed' (Say What?): an episode may be all modern, all
+ * historic or a mix, as its theme decides; the channel's ideas offered at once spread across the recent band (within
+ * `recentYears` of today, very recent and well-documented stories included) and the earlier one, no band holding more
+ * than `maxBandShare` of them (an idea that spans both counts half in each: code checks it, packages/core/src/era.ts);
+ * each idea carries its era span; the pitch, research and commissioning prompts are era-neutral, their examples modern
+ * and historic side by side, with the evidence rules as strict for a recent story. Absent: no policy, and every prompt
+ * and check is as it was (History & Economics, and every guide version stored before it).
+ */
+export const EraPolicy = z.strictObject({
+  mix: z.enum(ERA_MIXES),
+  /** The recent band: stories within this many years of today; the rest are earlier. */
+  recentYears: z.number().int().min(10).max(200),
+  /** The most of the ideas offered at once that one band may hold (a share; "about": rounded to whole ideas). */
+  maxBandShare: z.number().min(0.5).max(0.95),
+});
+export type EraPolicy = z.infer<typeof EraPolicy>;
+
 /**
  * How the channel commissions ideas: weighted criteria (weights sum to 1);
  * optionally the score from which an idea is a strong candidate and the
@@ -182,6 +204,8 @@ export const CommissioningProfile = z
     strongAt: Score.nullable().default(null),
     reviewAt: Score.nullable().default(null),
     hardFailures: z.array(Text(300)).max(20).default([]),
+    /** The era policy (ERA-1, SW-036). Absent: none (every prompt and check as it was). */
+    era: EraPolicy.optional(),
   })
   .superRefine((c, ctx) => {
     if (!unique(c.criteria.map((x) => x.key))) ctx.addIssue({ code: 'custom', message: 'criterion keys repeat', path: ['criteria'] });

@@ -383,12 +383,18 @@ export {
 } from './episodes/service.ts';
 // TOPICS-1: the channel's topic ideas for the New video sheet (made from its guide, stored, refilled in the background).
 export {
+  ERA_LABEL_MAX_CHARS,
+  ERA_TOPIC_FORMATS,
+  EraTopicIdeasOutput,
   MAKING_STALE_MS,
+  MOCK_ERA_TOPIC_IDEAS,
   MOCK_TOPIC_IDEAS,
   REFILL_BELOW,
   REFILL_PAUSE_MS,
   TOPIC_IDEAS_ASKED,
   TOPIC_IDEAS_BUSY,
+  TOPIC_IDEAS_ERA_PROMPT_VERSION,
+  TOPIC_IDEAS_ERA_TASK,
   TOPIC_IDEAS_FAILED,
   TOPIC_IDEAS_MOCK_FIXTURES,
   TOPIC_IDEAS_PROMPT_VERSION,
@@ -402,6 +408,7 @@ export {
   isMaking,
   isUsedTopic,
   lastFailed,
+  eraSection,
   makeTopicIdeas,
   refillDue,
   topicIdeasPrompt,
