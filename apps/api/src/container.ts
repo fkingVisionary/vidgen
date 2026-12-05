@@ -287,7 +287,7 @@ export function createContainer(
     config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
   });
   const nudgeMember = nudgeAfterDecision(db, autopilot, logger);
-  if (env.EPISODES_ENABLED) director = new EpisodeDirector({ db, projects, logger, nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director") });
+  if (env.EPISODES_ENABLED) director = new EpisodeDirector({ db, projects, judge, scripts: projects, logger, nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director") });
   const episodes = env.EPISODES_ENABLED ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId) }) : null;
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), ...(env.EPISODES_ENABLED ? { episodesEnabled: true } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
   // With episodes on, an anthology channel gets no single-film ideas. It is pitched episodes by the scheduler only with

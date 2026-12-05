@@ -475,3 +475,25 @@ export { ApprovedEpisodePublication, CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPRO
 // shows the ask being answered with ownerTopUps (or pendingTopUp alone).
 export { askHeldKey, ownerTopUps, pendingTopUp, readOwnerAsks, type OwnerAsk } from './episodes/steps/pitching.ts';
 export { initialPitchCount, noteBlock, survivorsWanted } from './episodes/pitch.ts';
+// A5b2: the Director's production steps (ORDERING, NARRATING, PRODUCING): the EPISODE gate's artifact, the events a
+// dashboard reads to show the order, the runtime checks, the segments and the frame lane moving, and the catalogue.
+export { STORY_DIGEST_MIN_CHARS, episodeArtifact, episodeArtifactId, type EpisodeArtifactResult, type EpisodeDigestInput, type EpisodeDigestStory } from './episodes/episode-artifact.ts';
+export {
+  EPISODE_ORDER_OVERRIDDEN,
+  EPISODE_ORDER_PROPOSED,
+  EPISODE_ORDER_SENT_BACK,
+  EPISODE_RUNTIME_CHECKED,
+  EPISODE_SEGMENT_RENDERED,
+  EPISODE_STORY_RELEASED,
+  loadProductionView,
+  readRecordedCheck,
+  type ProductionView,
+  type RecordedCheck,
+  type SegmentFact,
+} from './episodes/production-facts.ts';
+export { catalogueEntry, loadCatalogueFacts, renderProvenance, staleCatalogue, upsertCatalogue, type CatalogueEntry, type CatalogueFacts, type CatalogueWrite } from './episodes/catalogue.ts';
+export { decideOrdering, precheckOrder, roundsUsed, type OrderingAction } from './episodes/steps/ordering.ts';
+export { decideNarrating, measuredOf, type NarratingAction } from './episodes/steps/narrating.ts';
+export { decideFrame, decideProducing, segmentMarks, type ProducingAction, type SegmentMark } from './episodes/steps/producing.ts';
+export { EPISODE_DIRECTOR_WAITING, STALL_LOOKS, STALL_MIN_MS, type WaitingFact } from './episodes/steps/waiting.ts';
+export { noOtherOrderHold } from './episodes/steps/ordering.ts';

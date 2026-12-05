@@ -300,7 +300,7 @@ describe('SCRIPTING', () => {
   };
 
   it('moves to ORDERING once every story the episode tells has an approved script, and waits until then', () => {
-    expect(decideScripting(scripting(5))).toEqual({ kind: 'status', to: 'ORDERING', reason: "Every story's script is approved (5); the steps after this (the running order, narration and production) are not built yet, so the episode waits here." });
+    expect(decideScripting(scripting(5))).toEqual({ kind: 'status', to: 'ORDERING', reason: "Every story's script is approved (5 of 5): the Director writes the running order, checks its estimated runtime and asks the Judge about it before any story is narrated" });
     const s = scripting(5);
     s.members[3] = { ...s.members[3]!, status: 'SCRIPT_REVIEW', script: null };
     expect(decideScripting(s)).toEqual({ kind: 'wait', why: '4 of 5 scripts are approved' });
@@ -353,9 +353,9 @@ describe('the ledger, the hold reason and the dispatch table', () => {
     expect(holdReasonOf('qa', 'x'.repeat(2000))).toHaveLength(1000);
   });
 
-  it('routes every status to a handler, the six later ones to stubs that wait', () => {
+  it('routes every status to a handler, the later ones to stubs that wait', () => {
     expect(Object.keys(HANDLERS).sort()).toEqual([...EPISODE_STATUSES].sort());
-    for (const status of ['ORDERING', 'NARRATING', 'PRODUCING', 'ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED'] as const) {
+    for (const status of ['ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED'] as const) {
       const d = HANDLERS[status].decide(snapshotOf({ episode: { status } }), undefined);
       expect(d).toMatchObject({ kind: 'wait' });
       expect((d as { why: string }).why).toMatch(/its step is not built yet \(A5b[23]\)$/);

@@ -19,6 +19,7 @@ import {
 import type { Database, Job, Judgement, Prisma, Tx } from '@docengine/database';
 import { EVENT, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { EscalationCode } from '../autopilot.ts';
+import type { Judge } from '../judge.ts';
 import { commissionRecordOf, type CommissionRecord } from '../commissioning.ts';
 import { EpisodeBudgetUnreadableError, episodeBudget } from './budget.ts';
 import { readNamed, type NamedState } from './named.ts';
@@ -349,8 +350,13 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
 // ── Decisions ────────────────────────────────────────────────────────────────
 
 /** A hold the Director sets (an escalation): its kind, code, what it is about, the sentence and the owner's choices. */
-/** The Director's own escalation codes, beside the Autopilot's: a story the owner named could not be pitched; a weak pitch. */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch'] as const;
+/**
+ * The Director's own escalation codes, beside the Autopilot's: a story the owner named could not be pitched; a weak
+ * pitch; the runtime outside its window, and the Director cannot bring it in on its own (A5b2); the Judge sent the
+ * running order back and code has no other order the rules allow (A5b2, KI-280); a step that has waited with nothing
+ * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts).
+ */
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {
@@ -399,6 +405,17 @@ export interface DirectorDeps {
    * memberHold) and for a story it re-activates.
    */
   nudgeMember?: (projectId: string) => void | Promise<void>;
+  /**
+   * The Judge, for the Director's own verdicts on the frame project (EPISODE: A5b2). Without it the ORDERING step
+   * holds the episode (config): a deployment wires it; a test of earlier steps needs none.
+   */
+  judge?: Pick<Judge, 'judge' | 'rubric'>;
+  /**
+   * What the Director asks of scripts (A5b2): the frame's script written for the running order in force, a story's
+   * script tightened for the runtime (reviseScript), after its narration rewound to its approved script. Without it
+   * those steps hold the episode (config).
+   */
+  scripts?: Pick<ProjectService, 'generateFrameScript' | 'reviseScript' | 'rewind'>;
 }
 
 /** What ensureJob did: found a live job of the type and key, queued one, or was refused (why, in a sentence). */
