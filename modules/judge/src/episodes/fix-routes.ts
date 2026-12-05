@@ -45,6 +45,10 @@ export type FixRouteKind = (typeof FIX_ROUTE_KINDS)[number];
 export const FIX_ROUTE_ESTIMATES_USD: Readonly<Record<FixRouteKind, number>> = { ASSEMBLY: 0.55, PACKAGE: 0.6, FRAME_VISUAL: 0.65, FRAME_WORDS: 1.75, STORY_VISUAL: 2.75, STORY_WORDS: 7.25 };
 /** QA ($0.25) and FINAL ($0.30) again: every route ends in a new cut that is judged again. */
 export const FIX_TAIL_USD = 0.55;
+/** Packaging an episode: the package call, the pays-off check and its one repair call (USD). */
+export const EPISODE_PACKAGING_ESTIMATE_USD = 0.75;
+/** What a new cut needs of the frame: QA, its packaging and the FINAL verdict (a REOPEN grants it). */
+export const NEW_CUT_FRAME_USD = FIX_TAIL_USD + EPISODE_PACKAGING_ESTIMATE_USD;
 
 /** The ProjectEvent (on the frame project) of the routes started for a cut sent back. */
 export const EPISODE_FIX_ROUTED = 'EPISODE_FIX_ROUTED';

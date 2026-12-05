@@ -8,7 +8,7 @@ import { EPISODE_PACKAGING_LEASE_MS } from '../../packaging.ts';
 import { EPISODE_BUDGET_GRANTED, frameCapUsd } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
 import { FINAL_ARTIFACT_KIND, FINAL_GATE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary } from '../final-artifact.ts';
-import { centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, unmendableQa, type FixPlan, type QaBlocking } from '../fix-routes.ts';
+import { EPISODE_PACKAGING_ESTIMATE_USD, centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, unmendableQa, type FixPlan, type QaBlocking } from '../fix-routes.ts';
 import { applyFix, fixDecision, grantAnswer, jobsOf, liveJob, loadFinish, manifestOf, newestCut, type CutState, type FinishState, type FixAction } from './assembling.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 
@@ -38,8 +38,7 @@ import { cannotStartHold, resumedFor } from './common.ts';
  *     (COST_OVERRUN): held, and judged again after a grant to the frame (KI-121).
  */
 
-/** Packaging an episode: the package call, the pays-off check and its one repair call (USD). */
-export const EPISODE_PACKAGING_ESTIMATE_USD = 0.75;
+export { EPISODE_PACKAGING_ESTIMATE_USD };
 /** Packaging runs of one cut that may fail (each may have paid its call) before the owner is told; each "go on" allows one more. */
 export const MAX_PACKAGE_TRIES = 3;
 /**

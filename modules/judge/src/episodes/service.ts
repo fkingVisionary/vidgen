@@ -33,8 +33,8 @@ import type { Database, Episode, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
 import type { Publisher } from '../publisher.ts';
-import { commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
-import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData } from './fix-routes.ts';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
+import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData, NEW_CUT_FRAME_USD } from './fix-routes.ts';
 import { loadGuardSnapshot, themeGuard, themeWhy } from './guard.ts';
 import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, unanswered, writeNamed, type NamedStory } from './named.ts';
 import { recordEpisodeStatus } from './status-events.ts';
@@ -646,7 +646,7 @@ export class EpisodeService {
         replaced = c.candidateKey;
       }
       const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
-      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: episode.status, storiesTarget, replaced, ...(reopened ? { reopened } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
+      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
     });
     this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}), ...(result.reopened ? { reopened: result.reopened } : {}) }, "the owner cleared the episode's hold");
     this.nudge(episodeId);
@@ -694,10 +694,13 @@ export class EpisodeService {
    * REOPEN (KI-207), in resume's transaction (the frame project and the episode locked): the finished story the hold is
    * about (its key, `story-rewound:<projectId>:<phaseSeq>`) is reopened through reopenStory, granted its fix: the
    * words route's estimate when it was rewound to its script or before, else the visual route's (each less the tail,
-   * FIX_TAIL_USD). The REOPEN commitment is checked against the episode cap first (a 409 with the numbers when it does
-   * not fit). Not once the episode is approved for publishing, or over. Returns the story project reopened.
+   * FIX_TAIL_USD), and the frame granted what the new cut needs of it (NEW_CUT_FRAME_USD: QA, packaging and the FINAL
+   * verdict). The whole commitment is checked against the episode cap first (a 409 with the numbers when it does not
+   * fit). An episode past production (assembling, in QA or at Gate 2) goes back to PRODUCING in the same transaction,
+   * so the cut made before can no longer be approved while the story is made again. Not once the episode is approved
+   * for publishing, or over. Returns the story project reopened and the episode's status.
    */
-  private async reopenFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<string> {
+  private async reopenFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<{ projectId: string; status: EpisodeStatus }> {
     const m = /^story-rewound:([0-9a-f-]{36}):\d+$/i.exec(key);
     if (!m) throw new ConflictError('REOPEN answers the hold on a finished story rewound by hand: this hold is about something else');
     if (['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'].includes(episode.status)) throw new ConflictError(`Episode ${episode.id} is ${episode.status.toLowerCase()}: its stories are not reopened`);
@@ -707,12 +710,22 @@ export class EpisodeService {
     const words = statusIndex(project.status) <= statusIndex('SCRIPT_APPROVED');
     const grantUsd = Math.round((FIX_ROUTE_ESTIMATES_USD[words ? 'STORY_WORDS' : 'STORY_VISUAL'] - FIX_TAIL_USD) * 100) / 100;
     const budget = await episodeBudget(tx, episode.id);
-    const x = commitmentUsd(grantCommitment(budget, projectId, grantUsd));
+    const x = commitmentUsd(grantCommitment(budget, projectId, grantUsd)) + commitmentUsd(grantCommitment(budget, episode.frameProjectId, NEW_CUT_FRAME_USD));
     if (budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
-      throw new ConflictError(`Reopening "${project.title}" commits $${x.toFixed(2)} (its unspent cap and a $${grantUsd.toFixed(2)} grant for its fix): the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap, so it cannot be reopened. Go on with the story as it was rendered, or raise the cap`);
+      throw new ConflictError(
+        `Reopening "${project.title}" commits $${x.toFixed(2)} (its unspent cap, a $${grantUsd.toFixed(2)} grant for its fix, and $${NEW_CUT_FRAME_USD.toFixed(2)} for the new cut's QA, packaging and final review): the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap, so it cannot be reopened. Go on with the story as it was rendered, or raise the cap`,
+      );
     }
-    await reopenStory(tx, { episodeId: episode.id, projectId, grantUsd, reason: `${actor} reopened "${project.title}" after it was rewound by hand to ${project.status}${note ? `: ${note}` : ''}`.slice(0, 1000), by: actor });
-    return projectId;
+    await reopenStory(tx, { episodeId: episode.id, projectId, grantUsd, reason: `${actor} reopened "${project.title}" after it was rewound by hand${note ? `: ${note}` : ''}`.slice(0, 1000), by: actor });
+    const frameGrant = EpisodeBudgetGrantData.parse({ projectId: episode.frameProjectId, usd: NEW_CUT_FRAME_USD, reason: `QA, packaging and the final review of the new cut after "${project.title}" was reopened by ${actor}`.slice(0, 1000) });
+    await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `The frame was granted $${NEW_CUT_FRAME_USD.toFixed(2)} for the new cut after "${project.title}" was reopened`.slice(0, 2000), data: json(frameGrant) } });
+    if (episode.status === 'ASSEMBLING' || episode.status === 'QA' || episode.status === 'AWAITING_APPROVAL') {
+      await tx.episode.update({ where: { id: episode.id }, data: { status: 'PRODUCING' } });
+      const from = episode.status === 'AWAITING_APPROVAL' ? 'the cut waiting for your decision can no longer be approved, and ' : '';
+      await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, from: episode.status, to: 'PRODUCING', reason: `${actor} reopened "${project.title}": ${from}the episode goes back to production for a new cut once the story is made again`.slice(0, 1000), by: actor });
+      return { projectId, status: 'PRODUCING' };
+    }
+    return { projectId, status: episode.status };
   }
 
   /**

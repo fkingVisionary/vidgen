@@ -14,7 +14,7 @@ import { EpisodeDirector, type AdvanceResult } from './director.ts';
 import { FINAL_TARGET_RULE, TOO_LARGE_PREFIX } from './final-artifact.ts';
 import { approvedStoryboard, assembled, fakeAnimation, fakePackager, PRODUCING_STAND_IN, qaDone, renderedEpisode, segmentRendered } from './finish-fixtures.ts';
 import { FIX_STALL_LOOKS, FIX_STALL_MS } from './steps/assembling.ts';
-import { EPISODE_FIX_ROUTED, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, routeBrief, routedFix } from './fix-routes.ts';
+import { EPISODE_FIX_ROUTED, EPISODE_PACKAGING_ESTIMATE_USD, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, NEW_CUT_FRAME_USD, routeBrief, routedFix } from './fix-routes.ts';
 import { EpisodeService, STALE_CUT } from './service.ts';
 
 /**
@@ -427,10 +427,10 @@ describe('Gate 2', () => {
     expect(await routedFix(db, g.frameProjectId, w1.id)).toMatchObject({ requested: [true], failed: [{ count: 1 }] });
   });
 
-  it('offers REOPEN for a finished story rewound by hand: its grant, its segment open again, its Autopilot nudged, the episode back to production', async () => {
+  it('offers REOPEN for a finished story rewound by hand: its grant and the new cut\'s, its segment open again, its Autopilot nudged, the episode back to production at once (review SHOULD-FIX 4)', async () => {
     const s = studio();
     const f = await renderedEpisode(db);
-    await throughQa(s, f);
+    const { cut: v1 } = await throughQa(s, f);
     const s2 = f.stories[1]!;
     const rewound = await db.project.update({ where: { id: s2.projectId }, data: { status: 'SCRIPT_APPROVED', phaseSeq: { increment: 1 } } });
 
@@ -439,13 +439,22 @@ describe('Gate 2', () => {
     expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'order', code: 'hold', key: `story-rewound:${s2.projectId}:${rewound.phaseSeq}`, choices: [{ action: 'CONTINUE' }, { action: 'REOPEN' }] });
 
     const resumed = await s.service.resume(f.episodeId, { action: 'REOPEN', note: 'Its script needs the new ending (test).' }, 'owner');
-    expect(resumed).toMatchObject({ action: 'REOPEN', reopened: s2.projectId });
+    expect(resumed).toMatchObject({ action: 'REOPEN', reopened: s2.projectId, status: 'PRODUCING' });
     expect(s.nudged).toEqual([s2.projectId]);
     expect((await db.episodeSegment.findFirstOrThrow({ where: { episodeId: f.episodeId, segmentKey: 'S2' } })).status).toBe('PLANNED');
-    expect((await grants(f.frameProjectId)).map((g) => [g.projectId, g.usd])).toEqual([[s2.projectId, FIX_ROUTE_ESTIMATES_USD.STORY_WORDS - FIX_TAIL_USD]]);
+    // The story its fix, the frame the new cut's QA, packaging and final review.
+    expect((await grants(f.frameProjectId)).map((g) => [g.projectId, g.usd])).toEqual([
+      [s2.projectId, FIX_ROUTE_ESTIMATES_USD.STORY_WORDS - FIX_TAIL_USD],
+      [f.frameProjectId, NEW_CUT_FRAME_USD],
+    ]);
+    expect(NEW_CUT_FRAME_USD).toBeCloseTo(FIX_TAIL_USD + EPISODE_PACKAGING_ESTIMATE_USD, 9);
     expect(await eventsOf(f.frameProjectId, EPISODE_STORY_REOPENED)).toHaveLength(1);
+    // Out of Gate 2 in the same transaction: the cut made before is no longer approved.
+    expect(await episodeRow(f.episodeId)).toMatchObject({ status: 'PRODUCING', holdReason: null });
+    expect((await statusEvents(f.frameProjectId)).at(-1)).toMatchObject({ from: 'AWAITING_APPROVAL', to: 'PRODUCING', by: 'owner' });
+    expect((await statusEvents(f.frameProjectId)).at(-1)!.reason).toMatch(/^owner reopened ".*": the cut waiting for your decision can no longer be approved, and the episode goes back to production/);
+    await expect(s.service.decideFinal(f.episodeId, { decision: 'APPROVE', cutId: v1.id, privacy: 'private' }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: 'The episode is PRODUCING, not awaiting approval' });
 
     expect(await look(s, f.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: 'production renders S2 (test stand-in)' });
-    expect((await statusEvents(f.frameProjectId)).at(-1)).toMatchObject({ from: 'AWAITING_APPROVAL', to: 'PRODUCING' });
   });
 });
