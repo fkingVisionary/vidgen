@@ -142,6 +142,30 @@ export function ownerFailure(error: string | null): string | null {
   return `It stopped: ${e}`;
 }
 
+/**
+ * A sample's cap: the owner's, else $3 (or ANIMATION_MAX_COST_USD when that is lower). A cap above
+ * ANIMATION_MAX_COST_USD is refused (400 CAP_ABOVE_LIMIT): no sample may spend more than any one video may.
+ */
+export function sampleCap(maxCostUsd: number | undefined, ceilingUsd: number): number {
+  const capUsd = maxCostUsd ?? Math.min(SAMPLE_DEFAULT_CAP_USD, ceilingUsd);
+  if (capUsd > ceilingUsd) throw new DomainError(`A sample may spend at most $${ceilingUsd} (the server's limit for any one video): choose $${ceilingUsd} or less.`, 400, 'CAP_ABOVE_LIMIT');
+  return capUsd;
+}
+
+/** Why a sample with this estimate cannot start under `capUsd` (null: it can): unpriced, or expected to pass the cap. */
+export function overCap(e: Pick<SampleEstimate, 'usd'>, capUsd: number, ceilingUsd: number): string | null {
+  if (e.usd.total === null) return `The sample cannot be priced (${e.usd.voice === null ? 'the voice' : 'the AI or image provider'} has no price for it): a sample whose spend cannot be bounded is not started.`;
+  if (e.usd.total > capUsd) return `This sample is expected to cost about $${e.usd.total.toFixed(2)}, more than the $${capUsd} limit${capUsd < ceilingUsd ? `: raise the limit (up to $${ceilingUsd})` : ''}.`;
+  return null;
+}
+
+/** A queued or running job of SAMPLE_BLOCKING_JOBS, as the 409 says it (code SAMPLE_RUNNING or RENDER_RUNNING). */
+export function busyReason(job: { type: JobType; input: unknown; project: { title: string } }): { code: 'SAMPLE_RUNNING' | 'RENDER_RUNNING'; message: string } {
+  if (isSampleInput(job.input)) return { code: 'SAMPLE_RUNNING', message: 'A sample is already being made. Wait for it to finish: one sample at a time.' };
+  if (job.type === 'ANIMATION_RENDER') return { code: 'RENDER_RUNNING', message: `"${job.project.title}" is being rendered right now. A sample waits until no video is rendering, so it never slows real work down: try again once it is done.` };
+  return { code: 'RENDER_RUNNING', message: 'An episode is being put together right now. A sample waits until that is done, so it never slows real work down: try again once it is finished.' };
+}
+
 export class SampleService {
   constructor(private readonly deps: SampleServiceDeps) {}
 
@@ -155,12 +179,9 @@ export class SampleService {
     const job = await db.job.findFirst({
       where: { type: { in: [...SAMPLE_BLOCKING_JOBS] }, status: { in: ['QUEUED', 'RUNNING'] } },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, type: true, input: true, project: { select: { title: true } } },
+      select: { type: true, input: true, project: { select: { title: true } } },
     });
-    if (!job) return null;
-    if (isSampleInput(job.input)) return { code: 'SAMPLE_RUNNING', message: 'A sample is already being made. Wait for it to finish: one sample at a time.' };
-    if (job.type === 'ANIMATION_RENDER') return { code: 'RENDER_RUNNING', message: `"${job.project.title}" is being rendered right now. A sample waits until no video is rendering, so it never slows real work down: try again once it is done.` };
-    return { code: 'RENDER_RUNNING', message: 'An episode is being put together right now. A sample waits until that is done, so it never slows real work down: try again once it is finished.' };
+    return job ? busyReason(job) : null;
   }
 
   /** Why the channel cannot have a sample whatever runs (null: it can). */
@@ -229,13 +250,6 @@ export class SampleService {
     };
   }
 
-  /** Why this estimate cannot start under `capUsd` (null: it can). */
-  private overCap(e: SampleEstimate, capUsd: number): string | null {
-    if (e.usd.total === null) return `The sample cannot be priced (${e.usd.voice === null ? 'the voice' : 'the AI or image provider'} has no price for it): a sample whose spend cannot be bounded is not started.`;
-    if (e.usd.total > capUsd) return `This sample is expected to cost about $${e.usd.total.toFixed(2)}, more than the $${capUsd} limit: raise the limit (up to $${this.deps.ceilingUsd}).`;
-    return null;
-  }
-
   /** The page's reading: the cap, the estimate, why a tap would be refused now, the latest sample. */
   async view(channelRef: string): Promise<SampleView> {
     const { db, providers, ceilingUsd } = this.deps;
@@ -254,7 +268,7 @@ export class SampleService {
         refused ??= err.message;
       }
       estimate = await this.estimate(db, guide, sampleFixtureOf(guide), voice);
-      refused ??= this.overCap(estimate, Math.min(SAMPLE_DEFAULT_CAP_USD, ceilingUsd));
+      refused ??= overCap(estimate, sampleCap(undefined, ceilingUsd), ceilingUsd);
     } catch (err) {
       if (!(err instanceof DomainError)) throw err;
       refused ??= err.message;
@@ -262,7 +276,7 @@ export class SampleService {
     refused ??= (await this.busy(db))?.message ?? null;
     return {
       channel: { id: channel.id, slug: channel.slug, name: channel.name },
-      cap: { defaultUsd: Math.min(SAMPLE_DEFAULT_CAP_USD, ceilingUsd), maxUsd: ceilingUsd },
+      cap: { defaultUsd: sampleCap(undefined, ceilingUsd), maxUsd: ceilingUsd },
       estimate,
       refused,
       mock: { ai: providers.ai.info.mock, image: providers.image.info.mock, voice: providers.voice.info.mock, storage: providers.storage.info.mock },
@@ -274,8 +288,7 @@ export class SampleService {
   async start(channelRef: string, raw: unknown, actor: string): Promise<SampleView> {
     const body = StartSampleBody.parse(raw ?? {});
     const { db, ceilingUsd } = this.deps;
-    const capUsd = body.maxCostUsd ?? Math.min(SAMPLE_DEFAULT_CAP_USD, ceilingUsd);
-    if (capUsd > ceilingUsd) throw new DomainError(`A sample may spend at most $${ceilingUsd} (the server's limit for any one video): choose $${ceilingUsd} or less.`, 400, 'CAP_ABOVE_LIMIT');
+    const capUsd = sampleCap(body.maxCostUsd, ceilingUsd);
     const channel = await findChannel(db, channelRef);
     const guide = await getEffectiveGuide(db, channel.id);
     const blocked = await this.blocker(channel, guide);
@@ -291,7 +304,7 @@ export class SampleService {
         const project = await this.ensureProject(tx, channel, fixtureKey, actor);
         const voice = await sampleVoice(tx, this.deps.providers.voice, project.id);
         const estimate = await this.estimate(tx, guide, fixtureKey, voice);
-        const over = this.overCap(estimate, capUsd);
+        const over = overCap(estimate, capUsd, ceilingUsd);
         if (over) throw new DomainError(over, 409, 'OVER_CAP');
         const lv = await tx.languageVersion.findUniqueOrThrow({ where: { projectId_language: { projectId: project.id, language: project.masterLanguage } } });
         const sampleId = randomUUID();
