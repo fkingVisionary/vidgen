@@ -9,6 +9,7 @@ import {
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_LIVING,
+  SAY_WHAT_OPENING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PROFILE,
   SAY_WHAT_STAGING,
@@ -17,6 +18,7 @@ import {
   brandAssetKey,
   brandRole,
   channelBrandAssets,
+  channelConfigById,
   presenterMascotAssets,
   resolveChannelConfig,
   sayWhatBrandFile,
@@ -35,6 +37,8 @@ import {
   PresenterMascotFiles,
   VoiceProfileOrigin,
   presenterMascotFilesIn,
+  formatOf,
+  openingStyleOf,
   readProfileConfig,
   type ChannelProfileInput,
 } from '@docengine/core';
@@ -48,7 +52,7 @@ import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { PAINTED_ROW_FREES_KEY, importPresenterMaster, isImportedVectorMaster } from '../cast/import.ts';
 import { NARRATOR_DIR, mascotDownloads } from '../stage/job.ts';
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
-import { SAY_WHAT_LOOK_NOTE, SAY_WHAT_NARRATOR_NOTE, SAY_WHAT_SCENES_NOTE, SAY_WHAT_SFX_FLAIR, SAY_WHAT_SFX_FLAIR_NOTE, SAY_WHAT_SFX_NOTE, SAY_WHAT_SFX_V1, brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
+import { SAY_WHAT_LOOK_NOTE, SAY_WHAT_NARRATOR_NOTE, SAY_WHAT_OPENING_NOTE, SAY_WHAT_SCENES_NOTE, SAY_WHAT_SFX_FLAIR, SAY_WHAT_SFX_FLAIR_NOTE, SAY_WHAT_SFX_NOTE, SAY_WHAT_SFX_V1, SAY_WHAT_TEASER_OPENING, brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
 import { seedAnimationLibrary } from './seed.ts';
 import { createChannel, getEffectiveGuide, setChannelProfile, setProjectChannel } from './service.ts';
 
@@ -1311,5 +1315,158 @@ describe("seedSayWhat and the sound effects' flair (SOUND-2)", () => {
     expect(r).toMatchObject({ created: true, sfxFlair: null });
     const [v1] = await db.channelStyleGuide.findMany({ where: { channelId: r.channelId }, orderBy: { version: 'asc' } });
     expect(sfxOf(v1!)).toEqual(SAY_WHAT_SFX_FLAIR);
+  });
+});
+
+// ── The opening (SW-033, KI-387) ────────────────────────────────────────────
+
+type StoredFormats = { editorial: { formats: { key: string; parts: { part: string; seconds: unknown; style?: string }[] }[] } } & Record<string, unknown>;
+/** A stored version's anthology opening: its COLD_OPEN and INTRO parts. */
+const openingOf = (row: { profile: unknown }) => {
+  const parts = (row.profile as StoredFormats).editorial.formats.find((f) => f.key === 'ANTHOLOGY')!.parts;
+  return parts.filter((p) => p.part === 'COLD_OPEN' || p.part === 'INTRO');
+};
+const TEASER_PARTS: object[] = [
+  { part: 'COLD_OPEN', seconds: { ...SAY_WHAT_TEASER_OPENING.coldOpen } },
+  { part: 'INTRO', seconds: { ...SAY_WHAT_TEASER_OPENING.intro } },
+];
+const FLASH_PARTS: object[] = [
+  { part: 'COLD_OPEN', seconds: { min: 3, max: 5 }, style: 'TITLE_FLASH' },
+  { part: 'INTRO', seconds: { min: 15, max: 25 } },
+];
+/** Every stored version's anthology opening set to the given COLD_OPEN and INTRO parts (the rest of each format as it is). */
+async function setStoredOpening(channelId: string, opening: readonly object[]) {
+  for (const g of await db.channelStyleGuide.findMany({ where: { channelId } })) {
+    const p = g.profile as StoredFormats;
+    const formats = p.editorial.formats.map((f) => (f.key === 'ANTHOLOGY' ? { ...f, parts: f.parts.map((x) => (x.part === 'COLD_OPEN' ? opening[0] : x.part === 'INTRO' ? opening[1] : x)) } : f));
+    await db.channelStyleGuide.update({ where: { id: g.id }, data: { profile: { ...p, editorial: { ...p.editorial, formats } } as Prisma.InputJsonValue } });
+  }
+}
+/** Production now: v6 (the scenes), SW-030's first sound effects from v4, and the teaser opening in every version (the seed's before SW-033). */
+async function asProductionBeforeTheOpening(storage: StorageProvider) {
+  const { channelId } = await asProductionAtV6(storage);
+  await setStoredOpening(channelId, TEASER_PARTS);
+  const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+  expect(guides.map(openingOf)).toEqual(guides.map(() => TEASER_PARTS));
+  return { channelId, guides };
+}
+const OPENING_VERSION_NOTE = `${SAY_WHAT_OPENING_NOTE}: each episode opens on a 3–5 s title flash that reads its title, then a 15–25 s intro that spoils no story (the owner's decision of 2026-12-06, SW-033); the earlier versions keep the teaser for whatever is pinned to them`;
+const gaveOpening = (version: number) =>
+  `Gave the channel its opening as guide v${version} (the owner's decision of 2026-12-06, SW-033: a 3–5 s title flash that reads the episode's title, then a 15–25 s intro that spoils no story); its earlier versions are unchanged, so an episode pitched on one keeps the teaser, and every episode pitched from now on opens on the title flash`;
+
+describe('seedSayWhat and the opening (SW-033, KI-387)', () => {
+  it("gives production's channel the flair as v7 and the opening as v8 in one deploy; the earlier versions and what is pinned to them are untouched, and a pitch from now on reads v8", async () => {
+    const storage = new MockStorageProvider();
+    const { channelId, guides: was } = await asProductionBeforeTheOpening(storage);
+    // A project pinned to v6 before the deploy (an episode's frame already pitched).
+    const pinned = await new ProjectService({ db }).createProject(tulipInput, 'test');
+    await setProjectChannel(db, pinned.id, 'say-what');
+    expect(await resolveChannelConfig(db, pinned.id)).toMatchObject({ guide: { version: 6 } });
+    const before = await counts();
+
+    const r = await seed(storage);
+    // Two versions, one for each decision, in this order: the flair (SOUND-2) as v7, then the opening (SW-033) as v8.
+    expect(r).toMatchObject({ created: false, look: null, narrator: null, sfx: null, scenes: null, sfxFlair: { version: 7, sfx: SAY_WHAT_SFX_FLAIR }, opening: { version: 8 } });
+    expect(r.opening!.format.parts.slice(0, 2)).toEqual(FLASH_PARTS);
+    expect(r.notes).toEqual([gaveFlair(7), gaveOpening(8)]);
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 2 });
+    const guides = await db.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' } });
+    expect(guides.slice(0, 6)).toEqual(was);
+    expect(guides.map(openingOf)).toEqual([...was.map(() => TEASER_PARTS), TEASER_PARTS, FLASH_PARTS]);
+    expect(guides.map(sfxOf)).toEqual([undefined, undefined, undefined, SAY_WHAT_SFX_V1, SAY_WHAT_SFX_V1, SAY_WHAT_SFX_V1, SAY_WHAT_SFX_FLAIR, SAY_WHAT_SFX_FLAIR]);
+    expect(guides[7]).toMatchObject({ version: 8, createdBy: 'seed', basedOnId: guides[6]!.id, note: OPENING_VERSION_NOTE });
+    // v8 is v7 with the anthology's opening: every other part, format and field as v7 has it.
+    const v7 = JSON.parse(JSON.stringify(guides[6]!.profile)) as StoredFormats;
+    const anthology = v7.editorial.formats.find((f) => f.key === 'ANTHOLOGY')!;
+    expect(JSON.parse(JSON.stringify(guides[7]!.profile))).toEqual({
+      ...v7,
+      editorial: { ...v7.editorial, formats: v7.editorial.formats.map((f) => (f.key === 'ANTHOLOGY' ? { ...anthology, parts: [...FLASH_PARTS, ...anthology.parts.slice(2)] } : f)) },
+    });
+    expect(anthology.parts.slice(2).map((p) => p.part)).toEqual(['STORY', 'TRANSITION', 'CONCLUSION']);
+    for (const k of ['visualStyle', 'captionStyle', 'musicTone', 'pacing', 'rules', 'scriptStyle'] as const) expect(guides[7]![k], k).toEqual(guides[6]![k]);
+    // The channel's profile is still one setChannelProfile accepts as it is.
+    const now = await getEffectiveGuide(db, channelId);
+    expect(await setChannelProfile(db, 'say-what', { profile: now.content.profile }, 'editor')).toMatchObject({ changed: false, pending: [] });
+
+    // What a pitch reads (EpisodeService.pitch: channelConfigById, the newest version, its anthology format): v8, the title flash.
+    const pitched = await channelConfigById(db, channelId);
+    expect(pitched.guide?.version).toBe(8);
+    const format = formatOf(pitched.profile, 'ANTHOLOGY');
+    expect(openingStyleOf(format)).toBe('TITLE_FLASH');
+    expect(format.parts.slice(0, 2)).toEqual([SAY_WHAT_OPENING.coldOpen, SAY_WHAT_OPENING.intro]);
+    // Pinned to v6: the teaser; a project put in the channel now: v8.
+    const kept = await resolveChannelConfig(db, pinned.id);
+    expect(kept).toMatchObject({ pinned: true, guide: { version: 6 } });
+    expect(openingStyleOf(formatOf(kept.profile, 'ANTHOLOGY'))).toBe('TEASER');
+    const later = await new ProjectService({ db }).createProject({ ...tulipInput, title: 'Tulip Mania, with a title flash' }, 'test');
+    await setProjectChannel(db, later.id, 'say-what');
+    expect(await resolveChannelConfig(db, later.id)).toMatchObject({ guide: { version: 8 } });
+
+    // Once: every later deploy writes nothing.
+    const after = await counts();
+    for (let deploy = 0; deploy < 2; deploy++) expect(await seed(storage)).toMatchObject({ sfxFlair: null, opening: null, notes: [] });
+    expect(await counts()).toEqual(after);
+  });
+
+  it('a channel that has had its flair already gets the opening alone, as the next version', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionAtV6(storage);
+    expect((await seed(storage)).sfxFlair).toMatchObject({ version: 7 });
+    await setStoredOpening(channelId, TEASER_PARTS);
+    const r = await seed(storage);
+    expect(r).toMatchObject({ sfxFlair: null, opening: { version: 8 } });
+    expect(r.notes).toEqual([gaveOpening(8)]);
+  });
+
+  it('does it once: a title flash a person takes out afterwards stays out', async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionBeforeTheOpening(storage);
+    expect((await seed(storage)).opening).toMatchObject({ version: 8 });
+    const v8 = await getEffectiveGuide(db, channelId);
+    const formats = v8.content.profile.editorial.formats.map((f) => (f.key === 'ANTHOLOGY' ? { ...f, parts: f.parts.map((p) => (p.part === 'COLD_OPEN' ? { part: 'COLD_OPEN' as const, seconds: { min: 30, max: 60 } } : p.part === 'INTRO' ? { part: 'INTRO' as const, seconds: { min: 20, max: 40 } } : p)) } : f));
+    expect((await setChannelProfile(db, 'say-what', { profile: { ...v8.content.profile, editorial: { ...v8.content.profile.editorial, formats } } }, 'editor')).guide.version).toBe(9);
+    const before = await counts();
+    expect(await seed(storage)).toMatchObject({ opening: null, notes: [] });
+    expect(await counts()).toEqual(before);
+    expect(openingStyleOf(formatOf((await getEffectiveGuide(db, channelId)).content.profile, 'ANTHOLOGY'))).toBe('TEASER');
+  });
+
+  it("leaves a person's own opening as it is, and says so in the deploy log", async () => {
+    const storage = new MockStorageProvider();
+    const { channelId } = await asProductionAtV6(storage);
+    await setStoredOpening(channelId, [{ part: 'COLD_OPEN', seconds: { min: 20, max: 40 } }, TEASER_PARTS[1]!]);
+    const before = await counts();
+    const r = await seed(storage);
+    expect(r).toMatchObject({ sfxFlair: { version: 7 }, opening: null });
+    expect(r.notes).toEqual([
+      gaveFlair(7),
+      "The channel's anthology opening in guide v7 is not the one the seed gave (a 30–60 s teaser and a 20–40 s intro), a person's change: the title flash (SW-033) is theirs to set, and is left as it is",
+    ]);
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 1 });
+  });
+
+  it('a channel made from now on has the opening from its version 1, and no opening version', async () => {
+    const r = await seed();
+    expect(r).toMatchObject({ created: true, opening: null, notes: [] });
+    const guides = await db.channelStyleGuide.findMany({ where: { channelId: r.channelId }, orderBy: { version: 'asc' } });
+    expect(guides.map(openingOf)).toEqual(guides.map(() => FLASH_PARTS));
+  });
+
+  it('leaves a channel a person made with the teaser as they made it', async () => {
+    const made = await personMade();
+    await setStoredOpening(made.channelId, TEASER_PARTS);
+    const r = await seed();
+    expect(r).toMatchObject({ channelId: made.channelId, opening: null });
+    expect(await db.channelStyleGuide.count({ where: { channelId: made.channelId } })).toBe(1);
+  });
+
+  it('two deploys at once give one version of each', async () => {
+    const storage = new MockStorageProvider();
+    await asProductionBeforeTheOpening(storage);
+    const before = await counts();
+    const runs = await Promise.all([seed(storage), seed(storage)]);
+    expect(runs.filter((r) => r.opening)).toHaveLength(1);
+    expect(runs.filter((r) => r.sfxFlair)).toHaveLength(1);
+    expect(await counts()).toEqual({ ...before, guides: before.guides + 2 });
   });
 });

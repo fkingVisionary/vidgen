@@ -1,10 +1,10 @@
-import { createChannel, setChannelProfile } from '@docengine/animation';
+import { createChannel, seedSayWhat, setChannelProfile } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide, withSayWhatOpening } from '@docengine/channel';
 import { ChannelProfile, EpisodeSettings, openingStyleOf } from '@docengine/core';
 import type { PitchCandidate } from '@docengine/core';
 import type { Job } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, createStageContext, isRetryable, silentLogger } from '@docengine/pipeline';
-import { ALL_MOCK, ProviderError, createProviders, type ObjectGenerationRequest, type ProviderSet } from '@docengine/providers';
+import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type ObjectGenerationRequest, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { criterionKeysIn } from '../testing.ts';
@@ -163,6 +163,43 @@ describe('EPISODE_PITCH', () => {
     // Each frame project is pinned to the guide its episode was pitched on, and the running episode keeps its own format.
     expect([await guideOf(first.frameProjectId), await guideOf(second.frameProjectId)]).toEqual([1, 2]);
     expect((await settingsOf(first.id)).format.parts.slice(0, 2)).toEqual([teaserParts.COLD_OPEN, teaserParts.INTRO]);
+  });
+
+  it("KI-387: on production's seeded channel, an episode pitched before the deploy keeps the teaser; the deploy's seed gives the opening as a new version, and the next pitch opens on the title flash", async () => {
+    const s = setup();
+    const storage = new MockStorageProvider();
+    const seed = async () => {
+      const r = await seedSayWhat(db, storage, { voice: { model: 'test-voice-model', outputFormat: 'mp3_44100_128' } });
+      if (r.skipped) throw new Error(r.reason);
+      return r;
+    };
+    // The seeded channel as production has it before the deploy: every version opens on the seed's teaser.
+    const { channelId } = await seed();
+    const teaser = { COLD_OPEN: { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } }, INTRO: { part: 'INTRO', seconds: { min: 20, max: 40 } } } as const;
+    for (const g of await db.channelStyleGuide.findMany({ where: { channelId } })) {
+      const p = g.profile as { editorial: { formats: { key: string; parts: { part: string }[] }[] } };
+      const formats = p.editorial.formats.map((f) => (f.key === 'ANTHOLOGY' ? { ...f, parts: f.parts.map((x) => (x.part === 'COLD_OPEN' || x.part === 'INTRO' ? teaser[x.part] : x)) } : f));
+      await db.channelStyleGuide.update({ where: { id: g.id }, data: { profile: { ...p, editorial: { ...p.editorial, formats } } } });
+    }
+    const versions = await db.channelStyleGuide.count({ where: { channelId } });
+    const settingsOf = async (id: string) => EpisodeSettings.parse((await db.episode.findUniqueOrThrow({ where: { id } })).settings);
+    const guideOf = async (projectId: string) => (await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { channelGuide: { select: { version: true } } } })).channelGuide?.version;
+    const first = await s.episodes.pitch('say-what', 'owner');
+    expect(openingStyleOf((await settingsOf(first.id)).format)).toBe('TEASER');
+    await db.episode.update({ where: { id: first.id }, data: { status: 'PRODUCING' } });
+
+    // The deploy: the seed gives the opening once, as the next version.
+    const r = await seed();
+    expect(r.opening).toMatchObject({ version: versions + 1 });
+    const second = await s.episodes.pitch('say-what', 'owner');
+    const flash = (await settingsOf(second.id)).format;
+    expect(openingStyleOf(flash)).toBe('TITLE_FLASH');
+    expect(flash.parts.slice(0, 2)).toEqual([
+      { part: 'COLD_OPEN', seconds: { min: 3, max: 5 }, style: 'TITLE_FLASH' },
+      { part: 'INTRO', seconds: { min: 15, max: 25 } },
+    ]);
+    expect([await guideOf(first.frameProjectId), await guideOf(second.frameProjectId)]).toEqual([versions, versions + 1]);
+    expect((await settingsOf(first.id)).format.parts.slice(0, 2)).toEqual([teaser.COLD_OPEN, teaser.INTRO]);
   });
 
   it('a story the web cannot find is dropped after one search', async () => {

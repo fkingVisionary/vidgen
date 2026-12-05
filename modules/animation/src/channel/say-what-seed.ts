@@ -13,6 +13,7 @@ import {
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_DECISION,
+  SAY_WHAT_OPENING_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PRESENTER_LOOK,
@@ -29,11 +30,13 @@ import {
   presenterMascotAssets,
   sayWhatGuide,
   sayWhatProfile,
+  withSayWhatOpening,
   type BrandAssetMetadata,
   type BrandFile,
   type RegisteredBrandAsset,
 } from '@docengine/channel';
 import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelNarrator, type ChannelSfx, type ChannelStaging, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
+import type { ChannelFormat } from '@docengine/core';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { ELEVENLABS_SETTINGS, normalizeVoiceSettings, type ProviderInfo, type StorageProvider } from '@docengine/providers';
@@ -226,6 +229,8 @@ export interface SayWhatSeeded {
   sfxFlair?: SayWhatSfxChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
+  /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
+  opening?: SayWhatOpeningChange | null;
   /**
    * What was found and left as it is (a person's change, storage that could not be used, a file missing from the
    * image), and what this run filled in or gave the channel (the deploy log prints each).
@@ -257,6 +262,14 @@ export interface SayWhatScenesChange {
   staging: ChannelStaging;
   /** The narrator's motion it carries ("living"); null: the version has no narrator (a person took him off). */
   narratorMotion: ChannelNarrator['motion'] | null;
+}
+
+/** The one guide version the seed makes for the opening (SW-033). */
+export interface SayWhatOpeningChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The anthology format it carries, with the title flash and the intro (withSayWhatOpening). */
+  format: ChannelFormat;
 }
 
 /** The one guide version the seed makes for the look. */
@@ -507,7 +520,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))));
+    if (found.kind === 'channel') return withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -520,7 +533,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))));
+    return withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))));
   }
 }
 
@@ -921,6 +934,98 @@ async function withSfx(db: Database, seeded: SayWhatSeedResult): Promise<SayWhat
     );
   }
   return { ...seeded, sfx: change, notes };
+}
+
+// ── The opening (SW-033), after the sound effects' flair ───────────────────
+
+/** What the note of the guide version that gave the channel its opening (the title flash and the intro) starts with. */
+export const SAY_WHAT_OPENING_NOTE = `opening ${SAY_WHAT_OPENING_DECISION.decision}`;
+/** The anthology's opening as the seed gave it before SW-033: a 30–60 s teaser cold open and a 20–40 s intro. */
+export const SAY_WHAT_TEASER_OPENING = Object.freeze({ coldOpen: Object.freeze({ min: 30, max: 60 }), intro: Object.freeze({ min: 20, max: 40 }) });
+
+const OPENING_DECIDED = `the owner's decision of ${SAY_WHAT_OPENING_DECISION.date}, ${SAY_WHAT_OPENING_DECISION.decision}`;
+
+/** Whether a stored version's profile (as stored, any version's) opens any format on a title flash. */
+const hasTitleFlash = (profile: unknown): boolean => {
+  const formats = (profile as { editorial?: { formats?: { parts?: { part?: string; style?: string }[] }[] } } | null)?.editorial?.formats ?? [];
+  return formats.some((f) => (f.parts ?? []).some((p) => p.part === 'COLD_OPEN' && p.style === 'TITLE_FLASH'));
+};
+
+/** The anthology format of a stored version's profile, if it has one. */
+const anthologyOf = (profile: unknown): ChannelFormat | undefined =>
+  ((profile as { editorial?: { formats?: ChannelFormat[] } } | null)?.editorial?.formats ?? []).find((f) => f.key === 'ANTHOLOGY');
+
+/** The seed's own opening before SW-033 (the teaser, no style, and the 20–40 s intro): anything else is a person's. */
+const hasSeedTeaser = (format: ChannelFormat | undefined): boolean => {
+  const part = (name: string) => format?.parts.find((p) => p.part === name);
+  const cold = part('COLD_OPEN');
+  const intro = part('INTRO');
+  const t = SAY_WHAT_TEASER_OPENING;
+  return (
+    !!cold && !!intro && (cold.style ?? 'TEASER') === 'TEASER' &&
+    cold.seconds?.min === t.coldOpen.min && cold.seconds?.max === t.coldOpen.max &&
+    intro.seconds?.min === t.intro.min && intro.seconds?.max === t.intro.max
+  );
+};
+
+/**
+ * The opening's one guide version (SW-033): a channel the seed made, none of whose versions has had a title flash (or
+ * the seed's opening version), whose newest version still opens its anthology as the seed gave it (the teaser at
+ * 30–60 s, the intro at 20–40 s), gets its anthology format through withSayWhatOpening (a 3–5 s title flash, then a
+ * 15–25 s intro; every other part and format as it is), once, as a new version on top of its newest, under the
+ * channel's lock. It runs after the flair, so production (at v6) gets the flair as v7 and the opening as v8: one
+ * version for each decision, each marked by its note. A channel the seed makes from now on has the opening from its
+ * version 1 (the canonical profile) and gets none. A person's own opening, a channel a person made, and one that has
+ * had it (a person may take it out again) are left as they are; the earlier versions are never edited, so an episode
+ * pitched on one keeps the teaser. A new episode is pitched on the channel's newest version (channelConfigById) and
+ * snapshots its format, so every episode pitched after this deploy opens on the title flash. Never a failure of the
+ * deploy.
+ */
+async function withOpening(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatOpeningChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true, note: true } });
+      const newest = versions.at(-1);
+      if (!newest) return null;
+      // Once: a channel that has had a title flash in any version (given by this seed, made with it, or set by a person) is left as it is.
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_OPENING_NOTE) || hasTitleFlash(v.profile))) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      // Only the opening the seed gave: a person's own (other seconds, no anthology) is theirs, and the deploy log says so.
+      if (!hasSeedTeaser(anthologyOf(newest.profile))) {
+        notes.push(`The channel's anthology opening in guide v${newest.version} is not the one the seed gave (a ${SAY_WHAT_TEASER_OPENING.coldOpen.min}–${SAY_WHAT_TEASER_OPENING.coldOpen.max} s teaser and a ${SAY_WHAT_TEASER_OPENING.intro.min}–${SAY_WHAT_TEASER_OPENING.intro.max} s intro), a person's change: the title flash (${SAY_WHAT_OPENING_DECISION.decision}) is theirs to set, and is left as it is`);
+        return null;
+      }
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) => {
+          if (hasTitleFlash(content.profile) || !hasSeedTeaser(anthologyOf(content.profile))) return null;
+          const formats = content.profile.editorial.formats.map((f) => (f.key === 'ANTHOLOGY' ? withSayWhatOpening(f) : f));
+          return {
+            content: { ...content, profile: { ...content.profile, editorial: { ...content.profile.editorial, formats } } },
+            note: `${SAY_WHAT_OPENING_NOTE}: each episode opens on a 3–5 s title flash that reads its title, then a 15–25 s intro that spoils no story (${OPENING_DECIDED}); the earlier versions keep the teaser for whatever is pinned to them`,
+          };
+        },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      const format = guide ? anthologyOf(guide.content.profile) : undefined;
+      return guide && format ? { version: guide.version, format } : null;
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The opening (${SAY_WHAT_OPENING_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) {
+    notes.push(
+      `Gave the channel its opening as guide v${change.version} (${OPENING_DECIDED}: a 3–5 s title flash that reads the episode's title, then a 15–25 s intro that spoils no story); its earlier versions are unchanged, so an episode pitched on one keeps the teaser, and every episode pitched from now on opens on the title flash`,
+    );
+  }
+  return { ...seeded, opening: change, notes };
 }
 
 // ── The scenes (SW-031) ─────────────────────────────────────────────────────
