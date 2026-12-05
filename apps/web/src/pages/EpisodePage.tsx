@@ -1,21 +1,27 @@
 import type { EpisodePageView, JourneyTone } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, episodesApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
-import { HoldCard, HookCard, OpenHoldCard, SheetBar, bigButton } from '../components/episode/sheet.tsx';
+import { HoldCard, HookCard, OpenHoldCard, SheetBar, Stepper, bigButton } from '../components/episode/sheet.tsx';
 import { JourneyLanes, JourneyRail, JourneySpend, MockLabel } from '../components/progress.tsx';
 import {
+  JUST_ASKED_MS,
+  MORE_DEFAULT,
+  MORE_MAX,
+  MORE_MIN,
   SHEET_WORDS,
   barWords,
   choicesFor,
   denialProblem,
+  findingMoreCount,
   pickNumber,
   pinnedPicks,
   plainRefusal,
   startEnabled,
   startHint,
+  suggestMoreRequest,
   togglePick,
   waitingNamed,
 } from '../episode-plan.ts';
@@ -23,14 +29,15 @@ import {
 /**
  * An episode's page (/episodes/:id): step two of the New video sheet while its stories are found and picked (Gate 1),
  * then, once started, where it is: the "now" sentence, the six steps with a lane per story, its cap and its spend, and
- * any hold as one card with its choices. Read again every few seconds while the stories are being found.
+ * any hold as one card with its choices. Read again every few seconds while the stories are being found (at first, or
+ * more of them at the owner's "Suggest more").
  */
 export function EpisodePage() {
   const { id = '' } = useParams();
   const q = useQuery({
     queryKey: ['episode', id],
     queryFn: () => episodesApi.episode(id),
-    refetchInterval: (query) => (query.state.data?.status === 'PITCHING' ? 4_000 : 15_000),
+    refetchInterval: (query) => (query.state.data?.status === 'PITCHING' || query.state.data?.findingMore ? 4_000 : 15_000),
   });
   const e = q.data;
   if (q.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
@@ -50,7 +57,7 @@ export function EpisodePage() {
     <div className="space-y-5" data-episode-page={e!.status}>
       <Header e={e!} picking={picking} />
       {e!.status === 'PITCHING' && <Finding e={e!} />}
-      {e!.status === 'PITCHED' && <Picking key={e!.picks.map((p) => p.key).join(',')} e={e!} />}
+      {e!.status === 'PITCHED' && <Picking key={e!.id} e={e!} />}
       {!picking && <Following e={e!} />}
     </div>
   );
@@ -114,7 +121,7 @@ function Finding({ e }: { e: EpisodePageView }) {
         <span className="mt-1 size-4 shrink-0 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" aria-hidden="true" />
         <div className="min-w-0 space-y-1">
           <h2 className="text-base font-semibold text-stone-900">{SHEET_WORDS.finding}</h2>
-          <p className="text-sm text-stone-600">{SHEET_WORDS.findingMore}</p>
+          <p className="text-sm text-stone-600">{SHEET_WORDS.findingNote}</p>
         </div>
       </section>
       {e.openHold && e.openHold.choices.length > 0 && <OpenHoldCard episodeId={e.id} hold={e.openHold} />}
@@ -126,19 +133,21 @@ function Finding({ e }: { e: EpisodePageView }) {
 /**
  * PITCHED: the stories as hook cards. The owner's named ones first, in, numbered and marked; one that could not be
  * confirmed with its sentence and the hold's choices; the others tapped to pick, numbered in the order tapped. Start
- * approves Gate 1 with the picked first; "Not these, pitch again" turns them down with a reason and goes back to step
- * one, filled in.
+ * approves Gate 1 with the picked first; "Suggest more" asks for more stories to pick from (they join the list, and
+ * the owner's picks stay); "Not these, pitch again" turns them down with a reason and goes back to step one, filled in.
  */
 function Picking({ e }: { e: EpisodePageView }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [picked, setPicked] = useState<string[]>([]);
+  const [tapped, setPicked] = useState<string[]>([]);
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState('');
   const pinned = pinnedPicks(e.picks);
   const waiting = waitingNamed(e);
   const others = e.picks.filter((p) => !p.pinned && p.status === 'PITCHED');
   const room = Math.max(0, e.storiesTarget - pinned.length);
+  // The owner's taps, kept while stories join or a hold's answer pins one: only those still to pick, within the room.
+  const picked = tapped.filter((k) => others.some((p) => p.key === k)).slice(0, room);
   const counts = { pinned: pinned.length, picked: picked.length, count: e.storiesTarget, waiting: waiting.length > 0 };
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['episode', e.id] });
@@ -184,6 +193,7 @@ function Picking({ e }: { e: EpisodePageView }) {
           <HookCard key={p.key} p={p} n={pickNumber(e.picks, picked, p.key)} onToggle={() => setPicked(togglePick(picked, p.key, room))} disabled={picked.length >= room} />
         ))}
       </div>
+      <SuggestMore e={e} stories={others.length} />
       <p className="text-sm text-stone-600">{SHEET_WORDS.spares}</p>
 
       <div className="space-y-2">
@@ -226,6 +236,100 @@ function Picking({ e }: { e: EpisodePageView }) {
         </button>
       </SheetBar>
     </>
+  );
+}
+
+/**
+ * "Suggest more" while the stories wait for the owner: how many more (1 to 8, 4 first) and a one-line note for the
+ * writer; the studio researches that many more under the same theme, and they join the list. While they are found:
+ * "Finding 4 more stories…" (the page is read again every few seconds). A refusal is said under it in plain words.
+ */
+function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(MORE_DEFAULT);
+  const [note, setNote] = useState('');
+  const [asked, setAsked] = useState<{ n: number; at: number; stories: number } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const ask = useMutation({
+    mutationFn: () => episodesApi.suggest(e.id, suggestMoreRequest(count, note)),
+    onSuccess: (r) => {
+      setAsked({ n: r.asked, at: Date.now(), stories });
+      setOpen(false);
+      setNote('');
+      void qc.invalidateQueries({ queryKey: ['episode', e.id] });
+    },
+  });
+  // Until the read model shows the top-up, the page goes by what was just asked: look again once that while is over.
+  useEffect(() => {
+    if (!asked) return;
+    const t = setTimeout(() => setNow(Date.now()), Math.max(0, asked.at + JUST_ASKED_MS - Date.now()) + 50);
+    return () => clearTimeout(t);
+  }, [asked]);
+  const finding = findingMoreCount(e, asked, Math.max(now, asked?.at ?? 0), stories);
+
+  if (finding !== null || e.findingMore) {
+    return (
+      <section className="flex items-start gap-3 rounded-lg border border-stone-200 bg-white px-3.5 py-3" aria-live="polite" data-finding-more>
+        <span className="mt-1 size-4 shrink-0 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" aria-hidden="true" />
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-sm font-semibold text-stone-900">{SHEET_WORDS.findingMore(finding)}</p>
+          <p className="text-xs text-stone-600">{SHEET_WORDS.findingMoreNote}</p>
+        </div>
+      </section>
+    );
+  }
+  if (!open) {
+    return (
+      <div className="space-y-1">
+        <button type="button" className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-white text-sm font-semibold text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50" onClick={() => setOpen(true)} data-suggest-more>
+          <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          {SHEET_WORDS.suggestMore}
+        </button>
+        {ask.isError && (
+          <p role="alert" className="text-sm break-words text-red-700">
+            {plainRefusal(ask.error.message)}
+          </p>
+        )}
+      </div>
+    );
+  }
+  return (
+    <form
+      className="space-y-3 rounded-lg border border-stone-200 bg-white p-3"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        ask.mutate();
+      }}
+      data-suggest-more-form
+    >
+      <p className="text-sm font-semibold text-stone-900">{SHEET_WORDS.suggestMore}</p>
+      <div className="space-y-1">
+        <p className="text-sm text-stone-700">{SHEET_WORDS.suggestMoreHow}</p>
+        <Stepper value={count} min={MORE_MIN} max={MORE_MAX} label={SHEET_WORDS.suggestMoreHow} onChange={setCount} name="more" />
+      </div>
+      <div className="space-y-1">
+        <label htmlFor="more-note" className="block text-sm text-stone-700">
+          {SHEET_WORDS.suggestMoreNote}
+        </label>
+        <input id="more-note" className="w-full min-w-0 rounded-lg border border-stone-300 px-3 py-2.5 text-base" value={note} maxLength={500} placeholder={SHEET_WORDS.suggestMoreNotePlaceholder} onChange={(ev) => setNote(ev.target.value)} />
+      </div>
+      {ask.isError && (
+        <p role="alert" className="text-sm break-words text-red-700">
+          {plainRefusal(ask.error.message)}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="min-h-11 rounded-lg bg-stone-900 px-4 text-sm font-semibold text-white disabled:opacity-50" disabled={ask.isPending}>
+          {ask.isPending ? 'Asking…' : SHEET_WORDS.suggestMoreGo(count)}
+        </button>
+        <button type="button" className="min-h-11 px-3 text-sm text-stone-700 underline" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 

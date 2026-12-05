@@ -465,14 +465,32 @@ export async function loadEpisodeSummaries(db: Database, o: { open?: boolean; cl
 }
 
 /** GET /api/episodes/:id: the episode as its page shows it (a 404 for none, or one of an internal channel). */
+/** How many stories the owner asked the studio to suggest, as the episode's settings keep it (null: not asked, the writer's own count). */
+export function suggestOf(settings: unknown): number | null {
+  const n = (settings as { suggest?: unknown } | null)?.suggest;
+  return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * More stories being found for the owner to pick from: the episode's open EPISODE_PITCH job (queued or running) in
+ * TOP_UP mode, with how many it asks for (its input's `want`), and since when. Null: none, or another kind of pitch.
+ */
+export function findingMoreOf(job: { input: unknown; createdAt: Date } | null): { want: number; since: string } | null {
+  const input = job?.input as { mode?: unknown; want?: unknown } | null | undefined;
+  if (!job || input?.mode !== 'TOP_UP' || typeof input.want !== 'number') return null;
+  return { want: input.want, since: job.createdAt.toISOString() };
+}
+
 export async function loadEpisodePage(db: Database, id: string): Promise<EpisodePageView> {
   const e = UUID.test(id) ? await db.episode.findUnique({ where: { id }, include: { ...EPISODE_INCLUDE, channel: { select: { id: true, slug: true, name: true, internal: true } } } }) : null;
   if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
   const row: EpisodeRow = { ...e, channel: { id: e.channel.id, slug: e.channel.slug, name: e.channel.name } };
-  const [l, ledger, cuts] = await Promise.all([
+  const [l, ledger, cuts, pitchJob] = await Promise.all([
     loadRows(db, [row]),
     db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' } }),
+    // An open pitch job of the episode: a TOP_UP one while the stories wait for the owner is "finding more".
+    db.job.findFirst({ where: { projectId: row.frameProjectId, type: 'EPISODE_PITCH', status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'desc' }, select: { input: true, createdAt: true } }),
   ]);
   const decisions = new Map<string, CommissioningDecisionView[]>();
   for (const d of ledger) {
@@ -492,6 +510,8 @@ export async function loadEpisodePage(db: Database, id: string): Promise<Episode
     topic: settings.success ? (settings.data.topic ?? null) : null,
     brief: settings.success ? (settings.data.brief ?? null) : null,
     asked: settings.success ? (settings.data.named ?? []) : [],
+    suggest: suggestOf(row.settings),
+    findingMore: row.status === 'PITCHED' ? findingMoreOf(pitchJob) : null,
     named,
     picks: picksOf(view.candidates, namedStories),
     openHold,

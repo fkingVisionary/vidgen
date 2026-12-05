@@ -240,7 +240,7 @@ describe('the episode routes', () => {
       await sayWhat();
       const ep = await s.ok<{ id: string }>(await s.post('/api/channels/say-what/episodes/pitch', PILOT_REQUEST), 201);
       const page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
-      expect(page).toMatchObject({ id: ep.id, status: 'PITCHING', channel: { slug: 'say-what', name: 'Say What?' }, storiesTarget: 3, pilot: true, topic: TOPIC, brief: null, asked: PILOT, named: [], picks: [], openHold: null, episodeCapUsd: 66, cost: { spentUsd: 0, capUsd: 66, over: false } });
+      expect(page).toMatchObject({ id: ep.id, status: 'PITCHING', channel: { slug: 'say-what', name: 'Say What?' }, storiesTarget: 3, pilot: true, topic: TOPIC, brief: null, asked: PILOT, named: [], suggest: null, findingMore: null, picks: [], openHold: null, episodeCapUsd: 66, cost: { spentUsd: 0, capUsd: 66, over: false } });
       expect(page.journey).toMatchObject({ kind: 'EPISODE', stop: 'STORIES', now: { tone: 'NOW', text: 'Finding stories' }, lanes: [], what: 'pilot · 3 stories' });
       expect((await s.get('/api/episodes/not-an-id')).statusCode).toBe(404);
       expect((await s.get('/api/episodes/0190a5a4-0000-7000-8000-000000000000')).statusCode).toBe(404);
@@ -281,6 +281,28 @@ describe('the episode routes', () => {
       expect(page.journey.now).toMatchObject({ tone: 'YOU' });
       // The pitch was paid for by the scripted writer: the spend is the episode's.
       expect(page.cost.spentUsd).toBeGreaterThan(0);
+    });
+
+    it("while more stories are found at the owner's ask: the open TOP_UP pitch and how many it asks for; how many to suggest, as the settings keep it", async () => {
+      const s = await start();
+      const ep = await pitchedPilot(s);
+      let page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page).toMatchObject({ status: 'PITCHED', suggest: null, findingMore: null });
+      // "Suggest more" queues one TOP_UP pitch job on the frame project (the service's, in package PITCH-1): stood in here.
+      const job = await db.job.create({ data: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH', status: 'QUEUED', phaseSeq: 0, input: { episodeId: ep.id, mode: 'TOP_UP', want: 4 } } });
+      page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page.findingMore).toEqual({ want: 4, since: job.createdAt.toISOString() });
+      await db.job.update({ where: { id: job.id }, data: { status: 'RUNNING' } });
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).findingMore).toEqual({ want: 4, since: job.createdAt.toISOString() });
+      await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED' } });
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).findingMore).toBeNull();
+      // One more look for a named story is not "finding more".
+      await db.job.create({ data: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH', status: 'QUEUED', phaseSeq: 0, input: { episodeId: ep.id, mode: 'NAMED', want: 1, named: 2 } } });
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).findingMore).toBeNull();
+      // The suggestion count the owner asked for, as the episode's settings keep it.
+      const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id }, select: { settings: true } });
+      await db.episode.update({ where: { id: ep.id }, data: { settings: { ...(row.settings as object), suggest: 10 } } });
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).suggest).toBe(10);
     });
 
     it('Gate 1 waits for the answer (409); the hold takes only what it offers; then the owner picks and starts it, picks first', async () => {

@@ -4,9 +4,10 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, api, episodesApi, episodesOff, lifecycleApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
-import { SheetBar, bigButton } from '../components/episode/sheet.tsx';
+import { SheetBar, Stepper, bigButton } from '../components/episode/sheet.tsx';
 import {
   SHEET_WORDS,
+  SUGGEST_MAX,
   barWords,
   countOption,
   emptyDraft,
@@ -18,14 +19,16 @@ import {
   refusalField,
   setLength,
   validationField,
+  withStories,
   type PitchDraft,
   type PitchField,
 } from '../episode-plan.ts';
 
 /**
- * New video (SW-028, mockup 02): one sheet for one start-to-finish path. For an anthology channel, step one says what
- * the owner wants (how many stories, the length that gives, a topic, the stories they want, anything else for the
- * writer) and "Find stories" starts the episode, which opens its page (step two: picking the stories). For a
+ * New video (SW-028, mockup 02): one sheet for one start-to-finish path. For an anthology channel, step one leads with
+ * what it is about (a topic, or none: the studio chooses the theme), then how many stories, how many real stories the
+ * studio researches for the owner to pick from, and, folded away, the stories the owner has in mind and anything else
+ * for the writer; "Find stories" starts the episode, which opens its page (step two: picking the stories). For a
  * single-film channel, today's route: the film is made and its research started. /new?channel=<slug>&from=<episode>
  */
 export function NewVideoPage() {
@@ -139,10 +142,10 @@ function NotReady({ r }: { r: EpisodeReadinessView }) {
   );
 }
 
-function Field({ label, htmlFor, note, problem, children }: { label: string; htmlFor?: string; note?: ReactNode; problem?: string | null; children: ReactNode }) {
+function Field({ label, htmlFor, note, problem, big, children }: { label: string; htmlFor?: string; note?: ReactNode; problem?: string | null; big?: boolean; children: ReactNode }) {
   return (
     <div className="space-y-1">
-      <label htmlFor={htmlFor} className="block text-sm font-semibold text-stone-900">
+      <label htmlFor={htmlFor} className={`block font-semibold text-stone-900 ${big ? 'text-lg' : 'text-sm'}`}>
         {label}
       </label>
       {children}
@@ -158,6 +161,24 @@ function Field({ label, htmlFor, note, problem, children }: { label: string; htm
 
 const box = 'w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-base placeholder:text-stone-400 focus:border-stone-900 focus:outline-none';
 
+/** A part of step one folded away until the owner opens it (open from the start when it holds something). */
+function Optional({ title, open, onOpen, children, name }: { title: string; open: boolean; onOpen: () => void; children: ReactNode; name: string }) {
+  return (
+    <section className="rounded-lg border border-stone-200 bg-white" data-optional={name} data-open={open}>
+      <button type="button" className="flex min-h-12 w-full items-center gap-2 px-3 text-left" aria-expanded={open} onClick={onOpen} disabled={open}>
+        <span className="min-w-0 flex-1 text-sm font-semibold break-words text-stone-900">{title}</span>
+        <span className="text-xs text-stone-500">{SHEET_WORDS.optional}</span>
+        {!open && (
+          <svg viewBox="0 0 20 20" className="size-4 text-stone-500" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+            <path d="M5 8l5 5 5-5" />
+          </svg>
+        )}
+      </button>
+      {open && <div className="space-y-1 px-3 pb-3">{children}</div>}
+    </section>
+  );
+}
+
 /** The refusal the server gave, under the field it is about (or in the bar). */
 function refusalOf(err: unknown): { field: PitchField; message: string } | null {
   if (!(err instanceof ApiError)) return err instanceof Error ? { field: 'general', message: err.message } : null;
@@ -172,6 +193,8 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
   const qc = useQueryClient();
   const [d, setD] = useState<PitchDraft>(initial);
   const [lengthOpen, setLengthOpen] = useState(initial.minMinutes !== '');
+  const [namedOpen, setNamedOpen] = useState(initial.named.trim() !== '');
+  const [briefOpen, setBriefOpen] = useState(initial.brief.trim() !== '');
   const option = countOption(r.counts, d.stories) ?? r.counts[0]!;
   const window = option.runtimeMinutes;
   const problems = pitchProblems(d, window);
@@ -198,8 +221,16 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
   };
 
   return (
-    <form onSubmit={submit} className="space-y-5" data-step-one>
-      <h2 className="text-lg font-semibold">{SHEET_WORDS.stepOne}</h2>
+    <form onSubmit={submit} className="space-y-6" data-step-one>
+      <Field
+        label={SHEET_WORDS.topic}
+        htmlFor="sheet-topic"
+        big
+        problem={problemOf('topic')}
+        note={again && d.topic.trim() ? 'A topic you turned down is not pitched again for 90 days: change it, or leave it empty for us to choose.' : SHEET_WORDS.topicNote}
+      >
+        <input id="sheet-topic" className={box} value={d.topic} maxLength={120} placeholder={SHEET_WORDS.topicPlaceholder} onChange={(e) => set({ topic: e.target.value })} data-field="topic" />
+      </Field>
 
       <Field label={SHEET_WORDS.stories} problem={problemOf('stories')}>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={SHEET_WORDS.stories}>
@@ -209,7 +240,10 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
               type="button"
               role="radio"
               aria-checked={d.stories === c.stories}
-              onClick={() => set({ stories: c.stories, minMinutes: '', maxMinutes: '' })}
+              onClick={() => {
+                setD(withStories(d, c.stories));
+                if (start.isError) start.reset();
+              }}
               className={`inline-flex min-h-11 min-w-12 items-center justify-center rounded-full px-4 text-base font-semibold tabular-nums ${d.stories === c.stories ? 'bg-stone-900 text-white' : 'bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50'}`}
               data-count={c.stories}
             >
@@ -238,22 +272,37 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
         </Field>
       )}
 
-      <Field
-        label={SHEET_WORDS.topic}
-        htmlFor="sheet-topic"
-        problem={problemOf('topic')}
-        note={again && d.topic.trim() ? 'A topic you turned down is not pitched again for 90 days: change it, or leave it empty for the writer to choose.' : null}
-      >
-        <input id="sheet-topic" className={box} value={d.topic} maxLength={120} placeholder={SHEET_WORDS.topicPlaceholder} onChange={(e) => set({ topic: e.target.value })} data-field="topic" />
+      <Field label={SHEET_WORDS.suggest} note={SHEET_WORDS.suggestNote} problem={problemOf('suggest')}>
+        <Stepper value={d.suggest} min={d.stories} max={SUGGEST_MAX} label={SHEET_WORDS.suggest} onChange={(n) => set({ suggest: n })} name="suggest" />
       </Field>
 
-      <Field label={SHEET_WORDS.named} htmlFor="sheet-named" note={`${SHEET_WORDS.namedNote} At most ${d.stories}.`} problem={problemOf('named')}>
-        <textarea id="sheet-named" className={`${box} min-h-28`} rows={Math.max(3, Math.min(6, d.stories))} value={d.named} placeholder={'Hanoi rat bounty, 1902\nDiocletian’s price edict, 301 AD'} onChange={(e) => set({ named: e.target.value })} data-field="named" />
-      </Field>
-
-      <Field label={SHEET_WORDS.brief} htmlFor="sheet-brief" problem={problemOf('brief')}>
-        <textarea id="sheet-brief" className={`${box} min-h-20`} rows={2} value={d.brief} maxLength={2000} onChange={(e) => set({ brief: e.target.value })} data-field="brief" />
-      </Field>
+      <div className="space-y-2">
+        <Optional title={SHEET_WORDS.named} open={namedOpen || problemOf('named') !== null} onOpen={() => setNamedOpen(true)} name="named">
+          <label htmlFor="sheet-named" className="sr-only">
+            {SHEET_WORDS.named}
+          </label>
+          <textarea id="sheet-named" className={`${box} min-h-28`} rows={Math.max(3, Math.min(6, d.stories))} value={d.named} placeholder={'Hanoi rat bounty, 1902\nDiocletian’s price edict, 301 AD'} onChange={(e) => set({ named: e.target.value })} data-field="named" />
+          <p className="text-xs leading-snug text-stone-600">
+            {SHEET_WORDS.namedNote} At most {d.stories}.
+          </p>
+          {problemOf('named') && (
+            <p role="alert" className="text-sm break-words text-red-700" data-problem>
+              {problemOf('named')}
+            </p>
+          )}
+        </Optional>
+        <Optional title={SHEET_WORDS.brief} open={briefOpen || problemOf('brief') !== null} onOpen={() => setBriefOpen(true)} name="brief">
+          <label htmlFor="sheet-brief" className="sr-only">
+            {SHEET_WORDS.brief}
+          </label>
+          <textarea id="sheet-brief" className={`${box} min-h-20`} rows={2} value={d.brief} maxLength={2000} onChange={(e) => set({ brief: e.target.value })} data-field="brief" />
+          {problemOf('brief') && (
+            <p role="alert" className="text-sm break-words text-red-700" data-problem>
+              {problemOf('brief')}
+            </p>
+          )}
+        </Optional>
+      </div>
 
       <SheetBar what={bar.what} cost={bar.cost} connection={connection} connectHref={`/api/channels/${encodeURIComponent(r.channel.slug)}/youtube/connect`} error={refused?.field === 'general' ? refused.message : null}>
         <button type="submit" className={bigButton} disabled={blocked || start.isPending} data-find-stories>

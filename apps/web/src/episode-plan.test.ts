@@ -1,10 +1,13 @@
 import type { EpisodePickView } from '@docengine/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  JUST_ASKED_MS,
   barWords,
   choiceLabel,
+  clampSuggest,
   denialProblem,
   emptyDraft,
+  findingMoreCount,
   minutesWords,
   namedLines,
   pickNumber,
@@ -16,8 +19,10 @@ import {
   refusalField,
   startEnabled,
   startHint,
+  suggestMoreRequest,
   togglePick,
   validationField,
+  withStories,
 } from './episode-plan.ts';
 import { setDisplayCurrency } from './format.ts';
 
@@ -30,14 +35,29 @@ const pick = (key: string, o: Partial<EpisodePickView> = {}): EpisodePickView =>
 describe('step one: the request', () => {
   it('reads the named stories one per line, and sends only what was filled in', () => {
     expect(namedLines(`  ${PILOT[0]}\n\n${PILOT[1]}\r\n\t${PILOT[2]}  \n`)).toEqual(PILOT);
-    expect(pitchRequest(emptyDraft(3))).toEqual({ stories: 3 });
-    expect(pitchRequest({ ...emptyDraft(3), topic: ' Fixes that backfired ', named: PILOT.join('\n'), brief: 'Keep it light, please.', minMinutes: '16', maxMinutes: '20' })).toEqual({
+    expect(pitchRequest(emptyDraft(3))).toEqual({ stories: 3, suggest: 8 });
+    expect(pitchRequest({ ...emptyDraft(3), suggest: 10, topic: ' Fixes that backfired ', named: PILOT.join('\n'), brief: 'Keep it light, please.', minMinutes: '16', maxMinutes: '20' })).toEqual({
       stories: 3,
+      suggest: 10,
       topic: 'Fixes that backfired',
       named: PILOT,
       brief: 'Keep it light, please.',
       runtimeMinutes: { min: 16, max: 20 },
     });
+  });
+
+  it('suggests 8 stories to pick from by default, never fewer than the story count, at most 12', () => {
+    expect(emptyDraft(3).suggest).toBe(8);
+    expect(clampSuggest(2, 5)).toBe(5);
+    expect(clampSuggest(20, 5)).toBe(12);
+    expect(clampSuggest(9.4, 3)).toBe(9);
+    // More stories than suggestions: the suggestions rise with them; a set length is cleared.
+    const d = withStories({ ...emptyDraft(3), suggest: 4, minMinutes: '16', maxMinutes: '20' }, 6);
+    expect(d).toMatchObject({ stories: 6, suggest: 6, minMinutes: '', maxMinutes: '' });
+    expect(withStories({ ...emptyDraft(3), suggest: 10 }, 4).suggest).toBe(10);
+    expect(pitchProblems({ ...emptyDraft(5), suggest: 4 }, WINDOW_3).suggest).toBe('To pick 5 stories, ask for at least 5 suggestions.');
+    expect(pitchProblems({ ...emptyDraft(5), suggest: 13 }, WINDOW_3).suggest).toBe('At most 12 suggestions.');
+    expect(pitchProblems({ ...emptyDraft(3), suggest: 12 }, WINDOW_3)).toEqual({});
   });
 
   it('says what is wrong under each field before it is sent', () => {
@@ -52,8 +72,16 @@ describe('step one: the request', () => {
   });
 
   it('fills step one again from an episode turned down', () => {
-    expect(prefillFrom({ storiesTarget: 3, topic: 'Fixes that backfired', brief: null, asked: PILOT, runtimeMinutes: WINDOW_3 }, WINDOW_3)).toEqual({ stories: 3, minMinutes: '', maxMinutes: '', topic: 'Fixes that backfired', named: PILOT.join('\n'), brief: '' });
-    expect(prefillFrom({ storiesTarget: 3, topic: null, brief: 'Keep it light, please.', asked: [], runtimeMinutes: { min: 16, max: 20 } }, WINDOW_3)).toMatchObject({ minMinutes: '16', maxMinutes: '20', brief: 'Keep it light, please.' });
+    expect(prefillFrom({ storiesTarget: 3, topic: 'Fixes that backfired', brief: null, asked: PILOT, runtimeMinutes: WINDOW_3, suggest: 10 }, WINDOW_3)).toEqual({
+      stories: 3,
+      suggest: 10,
+      minMinutes: '',
+      maxMinutes: '',
+      topic: 'Fixes that backfired',
+      named: PILOT.join('\n'),
+      brief: '',
+    });
+    expect(prefillFrom({ storiesTarget: 3, topic: null, brief: 'Keep it light, please.', asked: [], runtimeMinutes: { min: 16, max: 20 }, suggest: null }, WINDOW_3)).toMatchObject({ minMinutes: '16', maxMinutes: '20', brief: 'Keep it light, please.', suggest: 8 });
   });
 });
 
@@ -82,6 +110,7 @@ describe('refusals', () => {
     expect(refusalField('An episode of 3 stories on Say What? runs 15 to 21.5 minutes (its anthology format): 10 to 20 minutes is outside that')).toBe('length');
     expect(refusalField('The topic "Fixes that backfired" repeats a theme the owner denied in the last 90 days: ask for another topic')).toBe('topic');
     expect(refusalField('Say What? is archived: no episode is pitched for it')).toBe('general');
+    expect(refusalField('to pick 5 stories, ask for at least 5 suggestions')).toBe('suggest');
     expect(validationField({ issues: [{ path: 'named.1', message: 'a named story is at least 3 characters' }] })).toEqual({ field: 'named', message: 'A named story is at least 3 characters.' });
     expect(validationField(null)).toBeNull();
   });
@@ -120,5 +149,24 @@ describe('picking the stories', () => {
     expect(choiceLabel({ label: `Keep looking for "${PILOT[1]}" (one more pitch call)` })).toBe(`Keep looking for "${PILOT[1]}" (one more pitch call)`);
     expect(denialProblem('no')).toBe('Say why in a few words (at least 10 characters): the next pitch learns from it.');
     expect(denialProblem('Too much about money')).toBeNull();
+  });
+});
+
+describe('suggest more', () => {
+  it('asks for 1 to 8 more, with a one-line note only when written', () => {
+    expect(suggestMoreRequest(4, '')).toEqual({ count: 4 });
+    expect(suggestMoreRequest(0, '  ')).toEqual({ count: 1 });
+    expect(suggestMoreRequest(12, ' more from\nAsia ')).toEqual({ count: 8, note: 'more from Asia' });
+    expect(suggestMoreRequest(3, 'x'.repeat(600)).note).toHaveLength(500);
+  });
+
+  it("shows the read model's top-up, else what was just asked for a short while, until a new story joins", () => {
+    const at = 1_000_000;
+    expect(findingMoreCount({ findingMore: { want: 4, since: '2026-12-05T00:00:00.000Z' } }, null, at, 3)).toBe(4);
+    expect(findingMoreCount({ findingMore: null }, null, at, 3)).toBeNull();
+    const asked = { n: 5, at, stories: 3 };
+    expect(findingMoreCount({ findingMore: null }, asked, at + 1_000, 3)).toBe(5);
+    expect(findingMoreCount({ findingMore: null }, asked, at + 1_000, 8)).toBeNull();
+    expect(findingMoreCount({ findingMore: null }, asked, at + JUST_ASKED_MS, 3)).toBeNull();
   });
 });

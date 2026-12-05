@@ -2,14 +2,17 @@ import { EpisodePitchInput, type EpisodeCountOption, type EpisodeHoldChoice, typ
 import { withLocal } from './format.ts';
 
 /**
- * The New video sheet's plain words and rules (V3), kept pure: the owner's request as typed into step one, what the
- * bottom bar says, the picking of stories at Gate 1, the hold's choices without codes, and a refusal put under the
- * field it is about. Every sentence the sheet shows that the server does not send is here.
+ * The New video sheet's plain words and rules (V3), kept pure: the owner's request as typed into step one (a topic,
+ * how many stories, how many to suggest), what the bottom bar says, the picking of stories at Gate 1 and asking for
+ * more, the hold's choices without codes, and a refusal put under the field it is about. Every sentence the sheet
+ * shows that the server does not send is here.
  */
 
 /** A request's fields, as the sheet's step one holds them (all text, as typed). */
 export interface PitchDraft {
   stories: number;
+  /** How many stories the studio researches for the owner to pick from: from the story count to SUGGEST_MAX. */
+  suggest: number;
   /** "Set the length": both empty, or both set (minutes). */
   minMinutes: string;
   maxMinutes: string;
@@ -20,7 +23,7 @@ export interface PitchDraft {
 }
 
 /** The fields a refusal can be about (`general`: the channel or the request as a whole). */
-export type PitchField = 'stories' | 'length' | 'topic' | 'named' | 'brief' | 'general';
+export type PitchField = 'stories' | 'suggest' | 'length' | 'topic' | 'named' | 'brief' | 'general';
 
 export const SHEET_WORDS = {
   title: 'New video',
@@ -28,23 +31,33 @@ export const SHEET_WORDS = {
   forEpisode: 'an episode of true stories',
   forFilm: 'a film',
   change: 'Change',
-  stepOne: 'What do you want?',
+  topic: "What's it about?",
+  topicNote: "Leave it empty and we'll choose a theme.",
+  topicPlaceholder: 'e.g. Fixes that backfired',
   stories: 'How many stories',
   setLength: 'Set the length',
   lengthNote: 'Leave it as it is unless you need a set length.',
-  topic: 'A topic (optional)',
-  topicPlaceholder: 'e.g. Fixes that backfired',
-  named: 'Stories you want (optional)',
+  suggest: 'How many to suggest',
+  suggestNote: "We'll research this many real stories for you to pick from.",
+  named: 'Have specific stories in mind?',
   namedNote: 'One per line. Each is checked as a real, documented story; if one cannot be confirmed, the studio asks you what to do before anything is made.',
-  brief: 'Anything else for the writer (optional)',
+  brief: 'Anything else for the writer',
+  optional: 'optional',
   findStories: 'Find stories',
   finding: 'Finding your stories…',
-  findingMore: 'Usually a few minutes. You can leave this page; the episode is on Making and Home while it is made.',
+  findingNote: 'Usually a few minutes. You can leave this page; the episode is on Making and Home while it is made.',
   pickTitle: (n: number) => `Pick ${n} ${n === 1 ? 'story' : 'stories'}`,
   pickOrder: 'told in the order you pick',
   youAsked: 'You asked for this',
   spares: 'The stories you do not pick are kept as spares, in case one does not check out.',
   start: 'Start',
+  suggestMore: 'Suggest more',
+  suggestMoreHow: 'How many more',
+  suggestMoreNote: 'A note for the writer (optional)',
+  suggestMoreNotePlaceholder: 'e.g. more from Asia',
+  suggestMoreGo: (n: number) => `Find ${n} more`,
+  findingMore: (n: number | null) => (n === null ? 'Finding more stories…' : `Finding ${n} more ${n === 1 ? 'story' : 'stories'}…`),
+  findingMoreNote: 'They will join the list here. You can pick and start without them.',
   notThese: 'Not these, pitch again',
   notTheseReason: 'Why not these? (one line, the next pitch learns from it)',
   notTheseGo: 'Turn these down and start again',
@@ -87,12 +100,23 @@ export function setLength(d: Pick<PitchDraft, 'minMinutes' | 'maxMinutes'>): Min
   return { min, max };
 }
 
-/** The request the sheet sends: only what the owner filled in. */
-export function pitchRequest(d: PitchDraft): EpisodePitchInput {
+/** How many stories the studio suggests at most, and by default (never fewer than the episode tells). */
+export const SUGGEST_MAX = 12;
+export const SUGGEST_DEFAULT = 8;
+
+/** A suggestion count kept from the story count to SUGGEST_MAX (the stepper's bounds). */
+export const clampSuggest = (n: number, stories: number) => Math.min(SUGGEST_MAX, Math.max(stories, Math.round(n)));
+
+/** The pitch body the sheet sends: the contract's fields, and how many stories to suggest. */
+export type PitchRequest = EpisodePitchInput & { suggest: number };
+
+/** The request the sheet sends: the story count and how many to suggest, and only what else the owner filled in. */
+export function pitchRequest(d: PitchDraft): PitchRequest {
   const named = namedLines(d.named);
   const length = setLength(d);
   return {
     stories: d.stories,
+    suggest: d.suggest,
     ...(d.topic.trim() ? { topic: d.topic.trim() } : {}),
     ...(named.length ? { named } : {}),
     ...(d.brief.trim() ? { brief: d.brief.trim() } : {}),
@@ -103,10 +127,13 @@ export function pitchRequest(d: PitchDraft): EpisodePitchInput {
 /**
  * What is wrong with the request before it is sent, under each field, in plain words: the contract's own rules (a
  * topic of 3 to 120 characters, each named story 3 to 200, a brief of at least 10), at most as many named stories as
- * the episode tells, and a set length inside the window the story count gives.
+ * the episode tells, a set length inside the window the story count gives, and at least as many suggestions as
+ * stories (at most SUGGEST_MAX).
  */
 export function pitchProblems(d: PitchDraft, window: MinuteRange | null): Partial<Record<PitchField, string>> {
   const out: Partial<Record<PitchField, string>> = {};
+  if (!Number.isInteger(d.suggest) || d.suggest < d.stories) out.suggest = `To pick ${d.stories} stories, ask for at least ${d.stories} suggestions.`;
+  else if (d.suggest > SUGGEST_MAX) out.suggest = `At most ${SUGGEST_MAX} suggestions.`;
   const named = namedLines(d.named);
   if (named.length > d.stories) out.named = `${d.stories} stories have room for ${d.stories} named ${d.stories === 1 ? 'story' : 'stories'}: name fewer, or ask for more stories.`;
   const minSet = d.minMinutes.trim() !== '';
@@ -119,7 +146,9 @@ export function pitchProblems(d: PitchDraft, window: MinuteRange | null): Partia
     else if (window && (len.min < window.min || len.max > window.max)) out.length = `${d.stories} stories run ${minutes(window.min)} to ${minutes(window.max)} minutes: set a length inside that.`;
   }
   if (d.brief.trim() && d.brief.trim().length < 10) out.brief = 'Write at least 10 characters for the writer, or leave it empty.';
-  const parsed = EpisodePitchInput.safeParse(pitchRequest(d));
+  // The contract checks the rest; the suggestion count is checked above (the same bounds as the service's).
+  const { suggest: _suggest, ...rest } = pitchRequest(d);
+  const parsed = EpisodePitchInput.safeParse(rest);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
       const field = fieldOfPath(issue.path.map(String));
@@ -139,6 +168,7 @@ const sentence = (s: string) => {
 export function fieldOfPath(path: readonly string[]): PitchField {
   const head = path[0];
   if (head === 'stories') return 'stories';
+  if (head === 'suggest') return 'suggest';
   if (head === 'runtimeMinutes') return 'length';
   if (head === 'topic') return 'topic';
   if (head === 'named') return 'named';
@@ -167,6 +197,7 @@ export function plainRefusal(message: string): string {
 /** The field a refusal of the pitch (409) is about, by what it says; anything else is about the request as a whole. */
 export function refusalField(message: string): PitchField {
   if (/tells \d+ to \d+ stories/.test(message)) return 'stories';
+  if (/suggestion/i.test(message)) return 'suggest';
   if (/has room for \d+ named stor/.test(message)) return 'named';
   if (/runs [\d.]+ to [\d.]+ minutes/.test(message)) return 'length';
   if (/^The topic "/.test(message)) return 'topic';
@@ -182,10 +213,11 @@ export function validationField(body: unknown): { field: PitchField; message: st
 }
 
 /** Step one filled in again from an episode the owner turned down ("Not these, pitch again"). */
-export function prefillFrom(p: Pick<EpisodePageView, 'storiesTarget' | 'topic' | 'brief' | 'asked' | 'runtimeMinutes'>, window: MinuteRange | null = null): PitchDraft {
+export function prefillFrom(p: Pick<EpisodePageView, 'storiesTarget' | 'topic' | 'brief' | 'asked' | 'runtimeMinutes' | 'suggest'>, window: MinuteRange | null = null): PitchDraft {
   const own = window && (p.runtimeMinutes.min !== window.min || p.runtimeMinutes.max !== window.max);
   return {
     stories: p.storiesTarget,
+    suggest: clampSuggest(p.suggest ?? SUGGEST_DEFAULT, p.storiesTarget),
     minMinutes: own ? minutes(p.runtimeMinutes.min) : '',
     maxMinutes: own ? minutes(p.runtimeMinutes.max) : '',
     topic: p.topic ?? '',
@@ -194,7 +226,10 @@ export function prefillFrom(p: Pick<EpisodePageView, 'storiesTarget' | 'topic' |
   };
 }
 
-export const emptyDraft = (stories = 3): PitchDraft => ({ stories, minMinutes: '', maxMinutes: '', topic: '', named: '', brief: '' });
+export const emptyDraft = (stories = 3): PitchDraft => ({ stories, suggest: clampSuggest(SUGGEST_DEFAULT, stories), minMinutes: '', maxMinutes: '', topic: '', named: '', brief: '' });
+
+/** A new story count: the suggestion count rises with it when it would be fewer, and a set length is cleared. */
+export const withStories = (d: PitchDraft, stories: number): PitchDraft => ({ ...d, stories, suggest: clampSuggest(d.suggest, stories), minMinutes: '', maxMinutes: '' });
 
 // ── The bottom bar ───────────────────────────────────────────────────────────
 
@@ -238,6 +273,39 @@ export function startHint(o: { pinned: number; picked: number; count: number; wa
   if (left > 0) return `Pick ${left} more ${left === 1 ? 'story' : 'stories'}.`;
   if (left < 0) return `Pick ${-left} fewer.`;
   return null;
+}
+
+// ── Suggest more ─────────────────────────────────────────────────────────────
+
+/** How many more stories one "Suggest more" asks for: 1 to 8, 4 by default. */
+export const MORE_MIN = 1;
+export const MORE_MAX = 8;
+export const MORE_DEFAULT = 4;
+
+/** "Suggest more"'s body: the count kept in its bounds, the note only when written (one line, at most 500 characters). */
+export function suggestMoreRequest(count: number, note: string): { count: number; note?: string } {
+  const n = Math.min(MORE_MAX, Math.max(MORE_MIN, Math.round(count)));
+  const line = note.replace(/\s+/g, ' ').trim().slice(0, 500);
+  return { count: n, ...(line ? { note: line } : {}) };
+}
+
+/** How long the page trusts its own "Suggest more" before the read model shows the top-up (its job is queued at once). */
+export const JUST_ASKED_MS = 20_000;
+
+/**
+ * How many more stories are being found for the page: the read model's open top-up (its count); else, for a short
+ * while after the owner asked and while no new story has joined the list, the count they asked for (the read model
+ * may not have seen the job yet); null when none is being found.
+ */
+export function findingMoreCount(
+  p: Pick<EpisodePageView, 'findingMore'>,
+  justAsked: { n: number; at: number; stories: number } | null,
+  now: number,
+  stories: number,
+): number | null {
+  if (p.findingMore) return p.findingMore.want;
+  if (!justAsked || now - justAsked.at >= JUST_ASKED_MS || stories > justAsked.stories) return null;
+  return justAsked.n;
 }
 
 /** "Hanoi, 1902": where and when, as the hook card's small line. */

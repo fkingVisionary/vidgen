@@ -751,6 +751,10 @@ export interface EpisodePageView extends EpisodeView {
   brief: string | null;
   /** The stories the owner named, one line each, as asked (from the start, before the pitch has looked for them). */
   asked: string[];
+  /** How many stories the owner asked the studio to suggest (the pitch's `suggest`), or null when not asked. */
+  suggest: number | null;
+  /** PITCHED: more stories being found at the owner's "Suggest more" (an open TOP_UP pitch), how many and since when. */
+  findingMore: { want: number; since: string } | null;
   /** Each named story's state once the pitch has looked for them (empty before). */
   named: EpisodeNamedStoryView[];
   picks: EpisodePickView[];

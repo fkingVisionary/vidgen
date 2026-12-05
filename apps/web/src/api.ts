@@ -542,7 +542,7 @@ export const episodesApi = {
   /** Whether the channel can start an episode now, and what the sheet offers for it (its story counts, or its film's length and cap). */
   readiness: (ref: string) => request<import('@docengine/core').EpisodeReadinessView>('GET', `/api/channels/${encodeURIComponent(ref)}/episodes/readiness`),
   /** Starts an episode: the Director queues its pitch job (the one thing that spends). */
-  pitch: (ref: string, input: import('@docengine/core').EpisodePitchInput) => request<StartedEpisode>('POST', `/api/channels/${encodeURIComponent(ref)}/episodes/pitch`, input),
+  pitch: (ref: string, input: import('@docengine/core').EpisodePitchInput & { suggest?: number }) => request<StartedEpisode>('POST', `/api/channels/${encodeURIComponent(ref)}/episodes/pitch`, input),
   /** The episodes, open ones first (`open`: only them). Empty while episodes are switched off. */
   list: async (open = false): Promise<import('@docengine/core').EpisodeSummaryView[]> => {
     try {
@@ -558,4 +558,6 @@ export const episodesApi = {
   decide: (id: string, input: import('@docengine/core').EpisodeDecisionInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/decision`, input),
   /** The owner's answer to the open hold: one of the choices it offers. */
   resume: (id: string, input: import('@docengine/core').EpisodeResumeInput) => request<{ status: string }>('POST', `/api/episodes/${encodeURIComponent(id)}/resume`, input),
+  /** "Suggest more" while the stories wait for the owner: one more pitch for `count` (1 to 8) stories. 202; a 409 says why not in plain words. */
+  suggest: (id: string, input: { count: number; note?: string }) => request<{ episodeId: string; asked: number }>('POST', `/api/episodes/${encodeURIComponent(id)}/suggest`, input),
 };

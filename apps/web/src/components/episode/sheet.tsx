@@ -58,6 +58,25 @@ export function SheetBar({
   );
 }
 
+/** A whole number stepped from `min` to `max`: a minus, the number, a plus (each button at least 44 px). */
+export function Stepper({ value, min, max, label, onChange, name, unit }: { value: number; min: number; max: number; label: string; onChange: (n: number) => void; name: string; unit?: string }) {
+  const btn = 'inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-xl leading-none font-semibold text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50 disabled:cursor-not-allowed disabled:text-stone-300 disabled:ring-stone-200';
+  return (
+    <div className="flex items-center gap-3" role="group" aria-label={label} data-stepper={name}>
+      <button type="button" className={btn} aria-label={`${label}: fewer`} disabled={value <= min} onClick={() => onChange(Math.max(min, value - 1))}>
+        −
+      </button>
+      <output className="min-w-8 text-center text-xl font-semibold text-stone-900 tabular-nums" aria-live="polite" data-value>
+        {value}
+      </output>
+      <button type="button" className={btn} aria-label={`${label}: more`} disabled={value >= max} onClick={() => onChange(Math.min(max, value + 1))}>
+        +
+      </button>
+      {unit && <span className="text-sm text-stone-600">{unit}</span>}
+    </div>
+  );
+}
+
 /** The bar's one button: big and black. */
 export const bigButton = 'flex min-h-12 w-full items-center justify-center rounded-lg bg-stone-900 px-4 text-base font-semibold text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600';
 
