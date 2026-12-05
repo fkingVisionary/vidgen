@@ -998,7 +998,9 @@ technical lead's (INTRO-1), below.
   after the channel's guide gains the opening gets the title flash. The
   canonical profile has the opening, so a channel the seed makes has it from
   its version 1; production's seeded channel gets it from a seed step that
-  gives it once, as a new guide version (KI-387).
+  gives it once, as a new guide version (`withOpening`, after the flair's:
+  production at v6 gets the flair as v7 and the opening as v8; KI-387,
+  fixed in INTEG-2).
 - **Built** (INTRO-1, 2026-12-06): `style: 'TITLE_FLASH'` in Say What?'s
   anthology format (`SAY_WHAT_OPENING`, `withSayWhatOpening`), the writer,
   checks, fact check and rubric in `modules/script`, the title rule in
