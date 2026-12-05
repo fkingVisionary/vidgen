@@ -1984,3 +1984,57 @@ describe('a film at Gate 2, as before', () => {
     expect(await db.approval.count()).toBe(0);
   });
 });
+
+// ── THUMB-1 (SW-035): the two styles over one painted scene ────────────────────
+
+/** One of the brand set's files registered in the channel's registry (its stored copy in this studio's storage). */
+async function registerBrandFile(s: Studio, channelId: string, role: string, path: string, approval = 'approved') {
+  const svg = readFileSync(path);
+  const storageKey = `brand/test-${uid()}/${role}.svg`;
+  await s.storage.put(storageKey, svg, { contentType: 'image/svg+xml' });
+  await db.mediaAsset.create({ data: { channelId, kind: 'VECTOR', storageKey, mimeType: 'image/svg+xml', sizeBytes: BigInt(svg.byteLength), checksumSha256: sha256(svg), metadata: json({ registry: 'brand', role, brandSet: 'say-what-test', version: 1, licence: 'owner', source: path, approval }) } });
+}
+
+const SCENE_ANSWER = {
+  ...PACKAGE_ANSWER,
+  thumbnails: [
+    { layout: 'banner-scene', text: '41 DAYS BACKWARDS', claimKeys: ['S1:C002'], story: 'S1', mascotPose: null, keyWord: 'BACKWARDS', expression: 'shocked' },
+    { layout: 'big-reaction', text: 'BACKWARDS', claimKeys: ['S1:C002'], story: 'S1', mascotPose: null, expression: 'excited', costume: 'detective-fedora' },
+    { layout: 'subject-dominant', text: '19 NIGHTS ALONE', claimKeys: ['S2:C001'], story: 'S2', mascotPose: null },
+  ],
+};
+
+describe("an episode's thumbnails in the two styles of SW-035", () => {
+  it('draws banner-scene and big-reaction over one MOCK painting in the frame ledger, with their words, face and costume', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    // The channel's guide with Say What?'s layouts of SW-035.
+    const guide = await db.channelStyleGuide.findUniqueOrThrow({ where: { id: frame.channel.guideId } });
+    const profile = guide.profile as { thumbnail: object };
+    await db.channelStyleGuide.update({ where: { id: guide.id }, data: { profile: json({ ...profile, thumbnail: { ...profile.thumbnail, layouts: ['banner-scene', 'big-reaction', 'subject-dominant'] } }) } });
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: SCENE_ANSWER });
+    const s = studio({ ai, platform });
+    await unsaidClaim(frame);
+    await renderStories(s, frame);
+    await registerPoses(s, frame.channel.channelId, ['shocked', 'shrug_laugh']);
+    for (const head of ['shocked', 'excited']) await registerBrandFile(s, frame.channel.channelId, `mascot.head.${head}`, `brand/say-what/mascot/heads/head_${head}.svg`);
+    await registerBrandFile(s, frame.channel.channelId, 'costume.detective-fedora', 'brand/say-what/costumes/costume_detective-fedora.svg', 'awaiting-owner');
+    await writeFrame(frame, ai);
+    const cut = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), chapters: cutChapters(frame), judged: 'field' });
+
+    const pkg = await s.packager.packageEpisode(frame.episodeId, cut.id);
+    const row = await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } });
+    const variants = row.thumbnails as { layout: string; assetId: string; text: string; paysOff: boolean; keyWord?: string; expression?: string; costume?: string; scene?: { source: string; mock: boolean; capUsd: number; providerCallId: string | null } }[];
+    expect(variants.map((v) => [v.layout, v.text, v.paysOff, v.keyWord ?? null, v.expression ?? null, v.costume ?? null])).toEqual([
+      ['banner-scene', '41 DAYS BACKWARDS', true, 'BACKWARDS', 'shocked', null],
+      ['big-reaction', 'BACKWARDS', true, null, 'excited', 'detective-fedora'],
+      ['subject-dominant', '19 NIGHTS ALONE', true, null, null, null],
+    ]);
+    for (const v of variants) expect(await sharp(await stored(s, v.assetId)).metadata()).toMatchObject({ width: 1280, height: 720, format: 'png' });
+    // One painting for both, MOCK, under its cap, in the frame project's ledger (the episode's spend).
+    const painted = (await db.providerCall.findMany({ where: { projectId: frame.frameProjectId } })).filter((c) => (c.request as { task?: string } | null)?.task === 'studio.package.scene');
+    expect(painted).toHaveLength(1);
+    expect(painted[0]).toMatchObject({ operation: 'image.generate', isMock: true, status: 'SUCCEEDED' });
+    for (const v of variants.slice(0, 2)) expect(v.scene).toMatchObject({ source: 'painted', mock: true, capUsd: 0.3, providerCallId: painted[0]!.id });
+    expect((row.notes as string[]).join(' ')).toMatch(/Thumbnail scene: MOCK painted scene/);
+  }, 120_000);
+});
