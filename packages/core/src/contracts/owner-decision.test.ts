@@ -91,11 +91,14 @@ describe('the OwnerDecision contract', () => {
     expect(OwnerDecisionDraft.safeParse({ ...base, mockProjects: Array.from({ length: 41 }, () => PROJECT) }).success).toBe(false);
   });
 
-  it('takes a reason as chips, one line or a skip, and never an empty answer or an unknown field', () => {
+  it('takes a reason as chips, one line or a skip, and never an empty request or an unknown field', () => {
     expect(DecisionReasonInput.parse({ tags: ['too-slow'] })).toEqual({ tags: ['too-slow'] });
     expect(DecisionReasonInput.parse({ reason: '  the second story drags  ' })).toEqual({ reason: 'the second story drags' });
     expect(DecisionReasonInput.parse({ skip: true })).toEqual({ skip: true });
-    for (const bad of [{}, { reason: '   ' }, { tags: [] }, { tags: ['nice'] }, { reason: 'x'.repeat(501) }, { skip: false }, { reason: 'ok', extra: 1 }]) {
+    // A chip tapped off, a line emptied: what is sent replaces what was there.
+    expect(DecisionReasonInput.parse({ tags: [] })).toEqual({ tags: [] });
+    expect(DecisionReasonInput.parse({ reason: '   ' })).toEqual({ reason: '' });
+    for (const bad of [{}, { tags: ['nice'] }, { reason: 'x'.repeat(501) }, { skip: false }, { reason: 'ok', extra: 1 }]) {
       expect(DecisionReasonInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
     expect(SampleNoteInput.safeParse({ sampleId: ID, tags: ['scenes-empty'] }).success).toBe(true);

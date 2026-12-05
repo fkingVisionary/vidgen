@@ -238,14 +238,17 @@ export const OwnerDecisionDraft = z.object({
 export type OwnerDecisionDraft = z.input<typeof OwnerDecisionDraft>;
 export type ParsedDecisionDraft = z.output<typeof OwnerDecisionDraft>;
 
-/** PATCH /api/decisions/:id/reason: chips, one line, or skip (the row tapped away). */
+/**
+ * PATCH /api/decisions/:id/reason: chips, one line, or skip (the row tapped away). What is sent replaces what was
+ * there (an empty line or no chips clears it: a chip tapped off); something must be sent.
+ */
 export const DecisionReasonInput = z
   .strictObject({
     reason: z.string().trim().max(500).optional(),
     tags: DecisionReasonTags.optional(),
     skip: z.literal(true).optional(),
   })
-  .refine((v) => v.skip === true || (v.reason?.length ?? 0) > 0 || (v.tags?.length ?? 0) > 0, { message: 'a reason, a chip, or skip' });
+  .refine((v) => v.skip === true || v.reason !== undefined || v.tags !== undefined, { message: 'a reason, a chip, or skip' });
 export type DecisionReasonInput = z.infer<typeof DecisionReasonInput>;
 
 /** POST /api/channels/:ref/sample/notes: the owner's word on the sample (the sample's "Why?" row, a review note). */

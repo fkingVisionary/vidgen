@@ -1,4 +1,4 @@
-import { EPISODE_FINAL_WORDS, type EpisodeFinalView, type EpisodePrivacy } from '@docengine/core';
+import { EPISODE_FINAL_WORDS, whyChipsFor, type EpisodeFinalView, type EpisodePrivacy, type WhyChipKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -23,6 +23,7 @@ import { usd } from '../../making-plan.ts';
 import { VideoPlayer } from '../player.tsx';
 import { AboutLocal } from '../progress.tsx';
 import { Details, Spinner } from './sheet.tsx';
+import { WhyChips, rejectChips, rememberWhy, sendWhyTags } from '../WhyRow.tsx';
 
 /**
  * Watch and approve (05, Gate 2 of an episode): the player with its chapters, the Judge in one line, the title and
@@ -251,6 +252,7 @@ function ConfirmSheet({ v, choice, onClose }: { v: EpisodeFinalView; choice: Fin
   const approve = useMutation({
     mutationFn: () => episodesApi.decideFinal(v.episodeId, approveRequest(v, choice)),
     onSuccess: (r) => {
+      rememberWhy(v.episodeId, r.decision.ownerDecision, whyChipsFor({ kind: 'GATE2_APPROVE', overruled: r.decision.ownerDecision?.overruled === true }));
       refresh(r.final);
       onClose();
     },
@@ -311,6 +313,7 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
   const [picked, setPicked] = useState<string[]>([]);
   const [kind, setKind] = useState<'words' | 'visual' | null>(null);
   const [line, setLine] = useState('');
+  const [tags, setTags] = useState<WhyChipKey[]>([]);
   const busy = useRef(false);
   const places = v.sendBack.places;
   const req = rejectRequest(v, picked, kind, line);
@@ -318,6 +321,7 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
   const reject = useMutation({
     mutationFn: () => episodesApi.decideFinal(v.episodeId, req.input!),
     onSuccess: (r) => {
+      sendWhyTags(r.decision.ownerDecision, tags.filter((t) => rejectChips(kind).includes(t)));
       refresh(r.final);
       onClose();
     },
@@ -353,6 +357,7 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
             </div>
           </div>
         )}
+        {!stop && <WhyChips chips={rejectChips(kind)} selected={tags} onChange={setTags} />}
         <label className="block space-y-1">
           <span className="text-sm font-semibold text-stone-700">{WATCH_WORDS.line}</span>
           <input className="w-full min-w-0 rounded-lg border border-stone-300 px-3 py-2.5 text-base" value={line} maxLength={1500} placeholder={WATCH_WORDS.linePlaceholder} onChange={(e) => setLine(e.target.value)} data-reject-line />

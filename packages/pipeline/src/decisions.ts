@@ -976,17 +976,15 @@ export async function giveReason(db: Database, id: string, raw: DecisionReasonIn
     await db.ownerDecision.updateMany({ where: { ...siblings, reasonAsked: 'ASKED', reason: null, reasonTags: { isEmpty: true } }, data: { reasonAsked: 'SKIPPED' } });
   } else {
     await db.$transaction(async (tx) => {
-      const rows = await tx.ownerDecision.findMany({ where: siblings, select: { id: true, reasonAsked: true } });
+      const rows = await tx.ownerDecision.findMany({ where: siblings, select: { id: true, reasonAsked: true, reason: true, reasonTags: true } });
       for (const r of rows) {
+        // A required reason is the decision's own (the Gate 1 denial's, the Gate 2 rejection's line): kept as given.
+        const reason = input.reason !== undefined && r.reasonAsked !== 'REQUIRED' ? input.reason || null : r.reason;
+        const reasonTags = input.tags ?? r.reasonTags;
+        const answered = reason !== null || reasonTags.length > 0;
         await tx.ownerDecision.update({
           where: { id: r.id },
-          data: {
-            // A required reason is the decision's own (the Gate 1 denial's, the Gate 2 rejection's line): kept as given.
-            ...(input.reason !== undefined && r.reasonAsked !== 'REQUIRED' ? { reason: input.reason || null } : {}),
-            ...(input.tags !== undefined ? { reasonTags: input.tags } : {}),
-            reasonAt: now,
-            ...(r.reasonAsked === 'SKIPPED' ? { reasonAsked: 'ASKED' as const } : {}),
-          },
+          data: { reason, reasonTags, reasonAt: answered ? now : null, ...(r.reasonAsked === 'SKIPPED' && answered ? { reasonAsked: 'ASKED' as const } : {}) },
         });
       }
     });
