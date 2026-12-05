@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at the PILOT-FIX-2 merge (the last small things before the pilot), which production runs once deployed. PILOT-FIX is live since `ea4d237`. PILOT-DRY is live since `e85d788`. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
+Last updated: 2026-12-05 (UTC), at INTEG-2 on staging (`int-staging`, not yet live): NARR-1, SOUND-2, TITLE-1 and INTRO-1 merged and verified together. Before it, the PILOT-FIX-2 merge (the last small things before the pilot), which production runs once deployed. PILOT-FIX is live since `ea4d237`. PILOT-DRY is live since `e85d788`. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
 gained A5b2 and A5b3 (the EpisodeDirector from the running order through narration, pictures, assembly, the
 episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
 channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
@@ -37,6 +37,13 @@ not tried again; a render never lists music as flagged when the channel has none
 plain words; and the episode's QA warns when the captions end no sentence. KI-370, KI-380, KI-381 and KI-383 are
 fixed; KI-384 and KI-385 open.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
+On staging, not yet live (INTEG-2): Say What?'s opening (SW-033, INTRO-1) is a 3-5 s title flash that reads the
+episode's title as its words animate in, with whooshes, impacts and a sting and a cast from the episode's stories
+running off (TITLE-1, drawn by the frame render), then a 15-25 s intro that spoils no story; the narrator changes
+face by a blink cut and pose by a squash, never a fade (NARR-1, SW-034); and the story mix has more sound-effect
+flair in the narrator's pauses, never over a word (SOUND-2). On deploy the seed gives production's channel, at
+guide v6, the flair as v7 and the opening as v8 (KI-387, fixed in INTEG-2); an episode pitched on an earlier
+version keeps its teaser.
 
 Related docs:
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md): the plan.
@@ -379,6 +386,7 @@ anthology episode has run on production.
 
 | Date | Milestone |
 |---|---|
+| 2026-12-05 (night) | INTEG-2 on staging, not yet live: NARR-1 (blink cuts, SW-034), SOUND-2 (flair, guide v7), TITLE-1 (the title flash) and INTRO-1 (the opening, SW-033, guide v8) merged and verified together; the seed gives the opening after the flair (KI-387) |
 | 2026-12-04 (night) | The cartoon look's third live bench run passed (6, 8, 6, 7, 6 against 6). S11 (phone media) and PRES-2 (the renderer draws the narrator) merged at `2053732`. The owner said yes to the journey (SW-028); V1 building |
 | 2026-12-04 (night) | LOOK3 (the cartoon look polished, drawing defects caught and repainted), PRES-1 (the narrator's contracts) and the YouTube client alias merged at `e361283`. A5b1 reviewed. The simple start-to-finish journey designed as phone mockups for the owner |
 | 2026-12-04 (late) | Stage 4's A4b, A5a, A6, B5 and B6, LOOK2 (the cut-out cartoon look) and dashboard S1 to S4 merged at `3c5adba`. The fold done on production; the owner raised two ceilings. The cartoon look's second live bench run (7, 8, 6, 5, 5; LOOK3 begun). The narrator-on-screen design and its defaults (SW-027) |

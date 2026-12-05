@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 (UTC), at the PILOT-FIX-2 merge (the last small things before the pilot), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 (UTC), at INTEG-2 on staging (not yet live: NARR-1, SOUND-2, TITLE-1 and INTRO-1); before it, the PILOT-FIX-2 merge (the last small things before the pilot), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -34,6 +34,14 @@ the first version.
   Stop button, Resume at the level before a pause, and holds that name the
   failed step in plain words. PILOT-FIX-2 puts the pronunciation pass's
   proposal and a one-tap "Use this" beside each name left for the owner.
+- The pilot's opening (SW-033) is on staging, not yet live: a 3-5 s title
+  flash that reads the title, then a 15-25 s intro that spoils no story
+  (INTRO-1, TITLE-1), with the narrator's blink cuts (NARR-1) and more
+  sound-effect flair (SOUND-2). Deployed, the seed gives production's
+  channel the flair as guide v7 and the opening as v8, so an episode
+  pitched after the deploy opens on its title. Seen only on MOCK and local
+  speech: the flash with the real voice and real sounds is first seen on a
+  sample or the pilot (KI-394).
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,
   8, 6, 7 and 6 against 6 ($0.10).
