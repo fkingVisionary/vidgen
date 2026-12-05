@@ -1,0 +1,177 @@
+# Sound effects in a story's mix: design
+
+Date: 2026-12-05. Status: the lead's defaults (SFX-1), built. Decision:
+[DECISIONS SW-030](../DECISIONS.md).
+
+The owner's words: "I think sound effects are extremely important, just very
+small things like ambient noise, typewriter noises, doors, footsteps etc. It
+should not be overwhelming at all, it should just simply be a background
+addition that you wouldn't notice until it's not there."
+
+## Design
+
+**Two kinds.** An *ambience bed* per scene, the sound of the place (a 1630s
+Dutch market's murmur, a quiet counting-house with a clock, rain on a
+window, a busy harbour), and *spot effects* tied to an action on screen (a
+door, footsteps, a typewriter, coins on a table, paper, a bell, a gavel), at
+most a few a minute.
+
+**Who plans them: the choreographer, in the answer it already gives.** It
+already directs each scene: it reads each shot's words (with their ids), its
+place, its mood and its people, and puts every action on a word. The sound
+of a scene is one more field of that answer (`sound`: the ambience in a
+short phrase, and up to two effects, each on the word where its action
+happens, with a rough length: short, medium or long). Behind the channel
+gate: only a guide whose profile has `sfx` asks for it, so every other
+channel's prompts, schema, checkpoints and goldens are byte for byte what
+they were. Why not a separate planning call: it would send the same brief
+again (about 4,000 to 6,000 input tokens per section) to time the same
+actions on the same words, so it costs about twice as much and can disagree
+with the staging. The extension costs a sound paragraph in the system prompt
+(about 1,500 characters, some 400 input tokens per call) and about 150
+output tokens per shot. For a 5-minute story (about 40 staged shots in 8
+calls) that is about 6,000 output tokens and 3,000 input tokens: about $0.13
+at the choreographer's output price of $20 per million tokens. A scene the
+choreographer did not stage (simply staged, or its call not made) takes the
+ambience of a scene in the same set, if one has it, and no spot effects.
+
+**Where the sounds come from: generated, then cached (option a).** Each
+effect is made by the voice provider's sound-effects endpoint, with the
+account and key the narration already uses (`ELEVENLABS_API_KEY`), and kept
+in the shared library: a media asset of kind AMBIENCE or SFX that belongs to
+no project and no channel, keyed by the effect's kind, length class and
+normalised description. "Typewriter, close, 1920s" is made once and every
+later video reuses it. The provider's own documentation, checked on
+2026-12-05:
+
+- The endpoint: `POST /v1/sound-generation` with the text, a duration of 0.5
+  to 30 s, and `loop` for a seamless loop
+  (https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert).
+- Price: on the API price list, sound effects are "$0.12 per minute"
+  (https://elevenlabs.io/pricing/api). On a credit plan a generation costs
+  "40 credits per second when duration is specified"
+  (https://elevenlabs.io/docs/overview/capabilities/sound-effects); at the
+  plans' list prices (https://elevenlabs.io/pricing: Creator 121k credits for
+  $22, Pro 600k for $99) that is about $0.40 to $0.44 a minute. The engine
+  prices a generation at the API list price, as it prices the narration.
+- Commercial use: "All paid plans include a commercial license, provided
+  you're not using Beta Services"
+  (https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform).
+  The sound-effects terms (https://elevenlabs.io/sound-effects-terms, Exhibit
+  4 §2, updated 9 October 2026) allow the output in "films, trailers,
+  advertising, video, games, applications, and other productions", for
+  commercial purposes where the plan permits, only "combined with other
+  material"; the output may not be sold, made available as isolated audio
+  files or samples, or included in a sound, sample, effects or music library
+  or other collection of sounds. The cache is our private storage, used only
+  inside our own videos and never served, shared or sold on its own: we read
+  that clause as being about offering the sounds to others, and the owner
+  should confirm that reading (below). The request sends no model, so the
+  provider's default (not a beta) model makes it.
+
+Why not a curated library of CC0 files (option b): there is none in the
+repository, and making one means downloading files from outside sources and
+listening to each one; period sounds ("a 1630s Dutch market") are rare under
+CC0. Generation describes exactly the sound a scene needs, and its licence
+is one terms page, not one per file. Every cached effect records its
+licence, as a music track does (`metadata.licence`, `licenceUrl`, the text
+it was made from).
+
+**Cost.** Ambience is generated as a 20 s seamless loop; a spot effect as
+1.5 s (short), 3 s (medium) or 5 s (long). A 5-minute story with nothing
+cached (about 5 places, about 10 spot effects) generates about 125 s: about
+$0.25 at the list price (about 5,000 credits on a credit plan), plus about
+$0.13 of planning. The most a 5-minute story can ask for (10 beds, 20 long
+spots, nothing cached) is 300 s: $0.60 at the list price. At four five-story
+episodes a month (20 stories), that is about $5 of generation and $2.60 of
+planning a month at the list price before any reuse (about 100,000 credits
+on a credit plan), and less each month as the cache fills.
+
+**The mix: never louder than it should be.** The channel's profile holds
+the numbers (`profile.sfx`, below; off unless a channel sets it). The
+mixer sets each effect's level by measurement, as it does the music's:
+
+| | Target (Say What?) | Measured how |
+|---|---|---|
+| Ambience under speech | 30 dB below the voice | short-term (3 s windows) against the voice in the same window |
+| Ambience between speech | 18 dB below the voice | short-term, against the voice's level over all its speech |
+| Spot effect | 20 dB below the voice | momentary (400 ms windows), against the voice's level |
+| All effects together | 20 dB below under speech, 18 dB between | short-term |
+| All effects together, where music plays | never above the music bus | short-term, inside each cue's body (between its fades) |
+
+- A target is "about": the `sfx-levels` check fails a mix where any measure
+  is more than `toleranceDb` (2 dB) short of it; the mixer aims at the
+  target and corrects by measurement (at most three rounds) until it holds.
+- Ducked under speech: an ambience bed drops 12 dB while the narrator
+  speaks (its speech level and its level between narration, with 400 ms
+  ramps, as a music cue's), and the effects bus is side-chained to the voice
+  with the music bus's own settings, so the duck only lowers both by the same
+  amount: an effect under the music before the duck stays under it after.
+- Fades: a bed fades in and out over 300 to 800 ms (a quarter of its length,
+  within those bounds). A spot effect keeps its attack (a 20 ms fade in, so
+  a knock still knocks) and fades out over 300 ms or a third of its length.
+- No effect over the narrator's first words of a section: from a section's
+  first word, for `sectionClearMs` (2.5 s), nothing plays. A bed starts
+  after that window and never crosses into the next section; a spot effect
+  inside it is dropped.
+- At most `spot.maxPerMinute` (4) spot effects in any minute, none on top of
+  another; extras are dropped, the later first.
+- The loudness of the whole mix stays on today's target: the effects are
+  inside the graph the mixer brings to -14 LUFS through its limiter.
+
+**Checks.** `sfx-levels` (counted in `checksPassed`, like `music-levels`)
+fails a mix that breaks the rule above, or one with an effect over a
+section's first words. `sfx` (information, like `music`, not counted) says
+what was placed, what was reused or generated, and what could not be made.
+A story whose effects cannot be made (the provider down, refused, no
+credit, the render's ceiling reached, a file that will not decode) renders
+without them and says so in `sfx`; it never fails the render.
+
+**Money.** Every generation is a provider call of the render's job, priced
+before it is made and checked against the render's ceiling like every other
+paid call; what it cost is in the render's spend (`costs.spentUsd`) and in
+the report's `sfx.costUsd`. The estimate shown before a render adds an
+upper bound for the effects (two beds and `maxPerMinute` long spots a
+minute, nothing cached) and the planning tokens.
+
+**Scope.** Story renders (ANIMATION_RENDER) only. A channel without
+`profile.sfx` renders byte for byte as before: the same prompts, schema,
+checkpoints, spec, mix graph, checks and report (History & Economics'
+goldens and the film snapshot are unchanged). The episode's connective
+presenter segments (cold open, introduction, transitions, conclusion) have
+none: they would need their own plan (no choreographer stages them: a short
+fixed ambience per segment kind, chosen by code, would do), effects passed
+to the episode frame render's mix, and the same `sfx-levels` check there.
+
+## The profile setting
+
+`profile.sfx` (packages/core `ChannelSfx`), optional: absent is off. It is
+stored in the guide version's profile, not beside `musicTone`, because a
+sibling of `musicTone` would need a new column of `channel_style_guides`.
+
+| Field | Say What? | Range |
+|---|---|---|
+| `ambience.underSpeechDbBelowVoice` | 30 | 12 to 60 |
+| `ambience.betweenSpeechDbBelowVoice` | 18 | 6 to 60, not above the under-speech figure |
+| `spot.dbBelowVoice` | 20 | 10 to 60 |
+| `spot.maxPerMinute` | 4 | 0 to 12 (0: beds only) |
+| `fadeMs.min`, `fadeMs.max` | 300, 800 | 50 to 3,000 |
+| `toleranceDb` | 2 | 0 to 6 |
+| `sectionClearMs` | 2,500 | 0 to 10,000 |
+
+Production's Say What? channel gets it once, as a new guide version on top
+of its newest (the seed's `withSfx`, the narrator's pattern): projects
+pinned to an earlier version keep rendering without effects until someone
+moves them to the new one.
+
+## Where it lives
+
+- `modules/animation/src/sfx/`: the plan from the choreographer's answers
+  (`plan.ts`), the cache and generation (`library.ts`), the choreographer's
+  sound paragraph and schema (`prompt.ts`), the checks (`checks.ts`).
+- `packages/render/src/effects.ts`: the effect level rule and its
+  measurement; `mix.ts` takes `effects` beside the music cues.
+- `packages/providers`: the voice provider's optional `soundEffect` (and its
+  MOCK).
+- `modules/animation/src/stage/job.ts`: step 10 plans, sources and mixes the
+  effects inside the mix step (checkpointed), then the two checks.
