@@ -3,7 +3,22 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { brandRoot } from '@docengine/animation';
 import { BRAND_REGISTRY, SAY_WHAT_BRAND_FILES } from '@docengine/channel';
-import { NarrationTimelineEntry, RENDER_LIMITS, type EpisodeCutManifest, type JobType, type RenderSpec } from '@docengine/core';
+import {
+  AnimationPresenterReport,
+  CARTOON_RENDER_STYLE,
+  NARRATOR_AWAY_REASONS,
+  NarrationTimelineEntry,
+  RENDER_LIMITS,
+  RenderSpec,
+  encodeMouthLevels,
+  narratorTally,
+  presenterMascotFilesIn,
+  type AnimationPublicFile,
+  type ChannelNarrator,
+  type EpisodeCutManifest,
+  type JobType,
+  type NarratorSpan,
+} from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
 import {
@@ -85,28 +100,36 @@ export interface FakeRenderer {
   render: NonNullable<EpisodeFrameRenderDeps['render']>;
   /** Every spec rendered, in order. */
   specs: RenderSpec[];
+  /** Each render's options, as `specs` (its public directory, and the frames asked for when not all). */
+  options: { publicDir: string | null; frameRange: [number, number] | null; files: string[] }[];
 }
 
 /**
- * The renderer's stand-in: it checks that every file the spec names is in the
- * public directory as a real file (the renderer serves it in place: no
- * symlink), then encodes a silent test pattern of the spec's size and frame
- * count, as the renderer's silent H.264 would be.
+ * The renderer's stand-in: it checks that every file the spec names (its
+ * scenes' and its narrator's) is in the public directory as a real file (the
+ * renderer serves it in place: no symlink), then encodes a silent test
+ * pattern of the spec's size and frame count, as the renderer's silent H.264
+ * would be: the frames of `frameRange` only when it names some.
  */
 export function fakeRenderer(): FakeRenderer {
   const specs: RenderSpec[] = [];
+  const options: FakeRenderer['options'] = [];
   const render: FakeRenderer['render'] = async (spec, opts) => {
     specs.push(spec);
-    for (const rel of specFiles(spec.scenes)) {
+    const files = specFiles([spec.scenes, spec.narrator?.files ?? null]);
+    options.push({ publicDir: opts.publicDir ?? null, frameRange: opts.frameRange ? [opts.frameRange[0], opts.frameRange[1]] : null, files });
+    for (const rel of files) {
       const st = await lstat(join(opts.publicDir ?? '.', rel)).catch(() => null);
       if (!st) throw new Error(`The spec names ${rel}, which is not in the public directory`);
       if (st.isSymbolicLink()) throw new Error(`${rel} is a symlink: the renderer serves files in place`);
     }
-    const frames = Math.round((spec.durationMs * spec.fps) / 1000);
+    const all = Math.round((spec.durationMs * spec.fps) / 1000);
+    if (opts.frameRange && !(opts.frameRange[0] >= 0 && opts.frameRange[1] >= opts.frameRange[0] && opts.frameRange[1] < all)) throw new Error(`Frames ${opts.frameRange[0]}..${opts.frameRange[1]} are not a range of the spec's ${all} frames`);
+    const frames = opts.frameRange ? opts.frameRange[1] - opts.frameRange[0] + 1 : all;
     await runFfmpeg(testVideoArgs(opts.outFile, (frames * 1000) / spec.fps, { width: spec.width, height: spec.height }), opts.signal);
     return { frames, framesPerSecond: 999, renderMs: 1, bundleMs: 0 };
   };
-  return { render, specs };
+  return { render, specs, options };
 }
 
 /** The presenter's vector set and the outlined logos registered on a channel, from the repository's brand files, as the Say What? seed registers them. */
@@ -157,6 +180,82 @@ export interface SeededRender {
   scenes: { id: string; shotKey: string; startMs: number; endMs: number }[];
   /** Its narration's words. */
   words: number;
+}
+
+/** The narrator the tests give a channel: SW-027's defaults (0.42 of the frame, 75% of each story, a 60% floor). */
+export const TEST_NARRATOR: ChannelNarrator = { targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 };
+
+/**
+ * The narrator on screen (SW-024) turned on for the frame project's channel, in a test only: its effective guide
+ * version's profile given `narrator` (null takes him off), as PRES-6 will set it.
+ */
+export async function setFrameNarrator(db: Database, frameProjectId: string, narrator: ChannelNarrator | null): Promise<void> {
+  const project = await db.project.findUniqueOrThrow({ where: { id: frameProjectId }, select: { channelId: true, channelGuideId: true } });
+  const row = project.channelGuideId
+    ? await db.channelStyleGuide.findUniqueOrThrow({ where: { id: project.channelGuideId } })
+    : await db.channelStyleGuide.findFirstOrThrow({ where: { channelId: project.channelId! }, orderBy: { version: 'desc' } });
+  const profile = row.profile as { visual?: Record<string, unknown> } & Record<string, unknown>;
+  const { narrator: _old, ...visual } = profile.visual ?? {};
+  await db.channelStyleGuide.update({ where: { id: row.id }, data: { profile: json({ ...profile, visual: narrator ? { ...visual, narrator } : visual }) } });
+}
+
+/** Where narrateStoryRender's spec plays a story's footage from, in its public directory. */
+export const footagePath = (key: string) => `footage/${key}.mp4`;
+
+/**
+ * A seeded member render (seedStoryRenders) made into one rendered with the narrator (SW-024, as the animation job
+ * leaves it): its stored spec a RenderSpec whose clip scenes play its own footage (footagePath) with `narrator` on
+ * screen in `windows` (his mouth at rest), its report listing that footage as the one public file the render read
+ * (report.publicFiles, from the render's stored file) and his figures for the windows against the narrator's target
+ * and floor (report.presenter). Returns the spec as stored.
+ */
+export async function narrateStoryRender(
+  db: Database,
+  render: Pick<SeededRender, 'renderId' | 'assetId' | 'durationMs' | 'scenes'>,
+  o: { key: string; windows: readonly NarratorSpan[]; narrator?: ChannelNarrator; size?: { width: number; height: number }; publicFiles?: AnimationPublicFile[] | null },
+): Promise<RenderSpec> {
+  const size = o.size ?? TEST_SIZE;
+  const narrator = o.narrator ?? TEST_NARRATOR;
+  const { durationMs } = render;
+  const video = footagePath(o.key);
+  const spec = RenderSpec.parse({
+    version: 2,
+    fps: RENDER_LIMITS.fps,
+    ...size,
+    durationMs,
+    transitionMs: 0,
+    style: CARTOON_RENDER_STYLE,
+    scenes: render.scenes.map((x) => ({ id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, transitionIn: 'cut', transitionOut: 'cut', template: 'clip', params: { video, inMs: x.startMs, outMs: x.endMs, vignette: 0 } })),
+    narrator: {
+      files: presenterMascotFilesIn('mascot'),
+      height: narrator.height,
+      windows: o.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs, halo: false, enter: w.fromMs === 0 ? 'cut' : 'slide', exit: w.toMs === durationMs ? 'cut' : 'slide' })),
+      track: [{ fromMs: 0, expression: 'default', pose: 'front' }],
+      mouth: { levels: encodeMouthLevels(new Uint8Array(Math.round((durationMs * RENDER_LIMITS.fps) / 1000))) },
+    },
+  });
+  const tally = narratorTally(o.windows, durationMs);
+  const runs = [...o.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })), ...tally.away.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs, reason: 'climax' as const }))].sort((a, b) => a.fromMs - b.fromMs);
+  const presenter = AnimationPresenterReport.parse({
+    coverage: +tally.coverage.toFixed(4),
+    target: narrator.targetCoverage,
+    min: narrator.minCoverage,
+    onMs: tally.onMs,
+    awayMs: tally.awayMs,
+    longestAwayMs: tally.longestAwayMs,
+    windows: runs,
+    away: { ...Object.fromEntries(NARRATOR_AWAY_REASONS.map((r) => [r, 0])), climax: tally.awayMs },
+    overlaps: 0,
+    mouthOffFrames: 0,
+  });
+  const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.renderId }, select: { report: true } });
+  const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: render.assetId }, select: { storageKey: true } });
+  const publicFiles = o.publicFiles === undefined ? [{ path: video, storageKey: asset.storageKey }] : o.publicFiles;
+  await db.animationRender.update({
+    where: { id: render.renderId },
+    data: { spec: json(spec), report: json({ ...(row.report as Record<string, unknown>), ...(publicFiles ? { publicFiles } : {}), presenter }) },
+  });
+  return spec;
 }
 
 /**
