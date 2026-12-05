@@ -714,11 +714,14 @@ const passedRender = (a: Pick<ActionRow, 'data'> | undefined): boolean => {
 };
 
 /**
- * Whether the open hold is about this story: its escalation names the story's key (the Director's sentences say
- * `K3 "<title>"`), outside a question about the running order (which offers to replace any story).
+ * Whether the open hold is about this story, outside a question about the running order (which offers to replace any
+ * story): the one story its REPLACE choice would replace, else the story its sentence names by key (the Director's
+ * sentences say `K3 "<title>"`; KI-373).
  */
-export function heldOver(esc: Pick<EpisodeEscalatedData, 'kind' | 'message'> | null | undefined, key: string | null): boolean {
+export function heldOver(esc: (Pick<EpisodeEscalatedData, 'kind' | 'message'> & { choices?: readonly { action: string; candidateKey?: string | undefined }[] }) | null | undefined, key: string | null): boolean {
   if (!esc || !key || esc.kind === 'order') return false;
+  const replaces = [...new Set((esc.choices ?? []).filter((c) => c.action === 'REPLACE' && c.candidateKey).map((c) => c.candidateKey))];
+  if (replaces.length === 1) return replaces[0] === key;
   return new RegExp(`(?<![A-Za-z0-9])${key}(?![0-9])`).test(esc.message);
 }
 

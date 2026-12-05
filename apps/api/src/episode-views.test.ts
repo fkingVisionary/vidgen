@@ -27,6 +27,11 @@ describe('heldOver', () => {
     expect(heldOver({ kind: 'order', message: 'Running order v1 with K1, K2 and K3: no other order' }, 'K2')).toBe(false);
     expect(heldOver(null, 'K2')).toBe(false);
   });
+  it('is the one story its REPLACE choice would replace, whatever its sentence says', () => {
+    const hold = { kind: 'runtime' as const, message: 'K1 and K2 run long', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K2' }] };
+    expect(heldOver(hold, 'K2')).toBe(true);
+    expect(heldOver(hold, 'K1')).toBe(false);
+  });
 });
 
 describe('needsYouOf', () => {
