@@ -241,8 +241,10 @@ describe('Watch and approve (V5)', () => {
     await db.episodeCut.delete({ where: { id: v2.id } });
 
     // A good one: what is wrong and where, in decideFinal's shape. The Director sends the episode back to production.
-    const res = await s.ok<{ decision: { decision: string; target: string[] } }>(await s.post(final(g.episodeId), { decision: 'REJECT', cutId: g.cut.id, reason: `${PILOT_TITLES[0]}: what's said. It says too little about the rats.`, target: ['S1'], kind: 'words' }));
+    const res = await s.ok<{ decision: { decision: string; target: string[] }; final: EpisodeFinalView }>(await s.post(final(g.episodeId), { decision: 'REJECT', cutId: g.cut.id, reason: `${PILOT_TITLES[0]}: what's said. It says too little about the rats.`, target: ['S1'], kind: 'words' }));
     expect(res.decision).toMatchObject({ decision: 'REJECT', target: ['S1'] });
+    // Until the Director moves it, the page says it was sent back (not that a newer cut is being made).
+    expect(res.final).toMatchObject({ cut: { stale: true }, canApprove: false, canSendBack: false, cannotApprove: 'You sent it back to be fixed: the next cut comes here when it is ready' });
     expect(await db.episodeCut.findUniqueOrThrow({ where: { id: g.cut.id } })).toMatchObject({ status: 'REJECTED', rejectedBy: 'dashboard', rejectionTarget: ['S1'] });
     expect(await db.projectEvent.count({ where: { projectId: g.frame.frameProjectId, type: GATE2_REJECTED } })).toBe(1);
     await s.lookUntil(g.episodeId, 'PRODUCING');

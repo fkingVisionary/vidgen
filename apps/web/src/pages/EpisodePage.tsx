@@ -85,7 +85,9 @@ function Final({ e }: { e: EpisodePageView }) {
     queryFn: () => episodesApi.final(e.id),
     refetchInterval: (query) => {
       const mode = query.state.data ? finalMode(query.state.data) : null;
-      return mode === 'UPLOADING' ? 4_000 : mode === 'OUT' ? 60_000 : 15_000;
+      // Uploading, or just sent back (the Director moves it on within seconds): read often.
+      const moving = mode === 'UPLOADING' || (mode === 'WATCH' && query.state.data?.cut?.stale === true);
+      return moving ? 4_000 : mode === 'OUT' ? 60_000 : 15_000;
     },
   });
   const status = q.data?.status;
@@ -96,8 +98,8 @@ function Final({ e }: { e: EpisodePageView }) {
   const v = q.data;
   const mode = v ? finalMode(v) : null;
   return (
-    <div className="space-y-5" data-episode-page={e.status} data-final={mode ?? 'none'}>
-      {mode === 'WATCH' ? <WatchHeader e={e} /> : <Header e={e} picking={false} />}
+    <div className={mode === 'WATCH' ? '-mt-2 space-y-3' : 'space-y-5'} data-episode-page={e.status} data-final={mode ?? 'none'}>
+      {mode === 'WATCH' ? <WatchHeader e={e} ready={v?.cut?.stale !== true} /> : <Header e={e} picking={false} />}
       {q.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {q.isError && <p className="text-sm break-words text-red-700">Could not load the finished episode: {plainRefusal(q.error.message)}</p>}
       {v && mode === 'WATCH' && <WatchApprove v={v} />}
@@ -109,20 +111,22 @@ function Final({ e }: { e: EpisodePageView }) {
 }
 
 /** Watch and approve's header (05): back, the episode's title, "Ready to watch". */
-function WatchHeader({ e }: { e: EpisodePageView }) {
+function WatchHeader({ e, ready }: { e: EpisodePageView; ready: boolean }) {
   return (
     <div className="flex items-center justify-between gap-2">
       <Link to="/making" className="flex min-h-11 min-w-0 items-center gap-2 text-stone-900" aria-label={`Back to Making: ${e.theme || e.topic || SHEET_WORDS.title}`}>
         <svg viewBox="0 0 24 24" className="size-5 shrink-0" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M19 12H5M11 6l-6 6 6 6" />
         </svg>
-        <h1 className="min-w-0 truncate text-xl font-semibold">{e.theme || e.topic || SHEET_WORDS.title}</h1>
+        <h1 className="line-clamp-2 min-w-0 text-lg leading-snug font-semibold break-words">{e.theme || e.topic || SHEET_WORDS.title}</h1>
       </Link>
       <div className="flex shrink-0 items-center gap-1.5">
         {e.mock && <MockLabel />}
-        <span className="rounded-full bg-amber-100 px-2.5 py-1 text-sm font-medium text-amber-900" data-chip>
-          {WATCH_WORDS.chip}
-        </span>
+        {ready && (
+          <span className="rounded-full bg-amber-100 px-2.5 py-1 text-sm font-medium text-amber-900" data-chip>
+            {WATCH_WORDS.chip}
+          </span>
+        )}
       </div>
     </div>
   );

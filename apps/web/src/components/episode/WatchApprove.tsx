@@ -1,5 +1,5 @@
 import { EPISODE_FINAL_WORDS, type EpisodeFinalView, type EpisodePrivacy } from '@docengine/core';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { episodesApi } from '../../api.ts';
@@ -190,7 +190,7 @@ function WhenCard({ v, choice, set }: { v: EpisodeFinalView; choice: FinalChoice
             {when}
           </p>
           <p className="text-sm break-words text-stone-600">
-            YouTube · {v.account.name ?? v.channel.name} · {privacyWords}
+            YouTube · {v.account.connected ? (v.account.name ?? v.channel.name) : WATCH_WORDS.accountNotConnected} · {privacyWords}
           </p>
         </div>
         {!fixed && (
@@ -371,7 +371,7 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
       <div className="mt-4 flex gap-2">
         <button
           type="button"
-          className={`flex min-h-12 flex-[1.4] items-center justify-center rounded-lg px-4 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600 ${stop ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-900 hover:bg-stone-700'}`}
+          className={`flex min-h-12 flex-[2] items-center justify-center rounded-lg px-4 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600 ${stop ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-900 hover:bg-stone-700'}`}
           disabled={!req.input || reject.isPending}
           onClick={() => {
             if (busy.current || !req.input) return;
@@ -383,7 +383,7 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
           {reject.isPending ? WATCH_WORDS.uploading : stop ? WATCH_WORDS.stopIt : WATCH_WORDS.sendBack}
         </button>
         <button type="button" className={`${plain} flex-1`} onClick={onClose}>
-          {WATCH_WORDS.keep}
+          {WATCH_WORDS.back}
         </button>
       </div>
       {!req.input && req.problem && <p className="mt-2 text-center text-xs text-stone-500">{req.problem}</p>}
@@ -420,7 +420,7 @@ export function WatchApprove({ v }: { v: EpisodeFinalView }) {
       <Verdicts v={v} />
       {v.cut.stale ? (
         <p className="rounded-lg bg-sky-50 px-3.5 py-3 text-sm break-words text-sky-950 ring-1 ring-sky-200" role="status" data-sent-back>
-          {v.status === 'AWAITING_APPROVAL' && v.cannotApprove === EPISODE_FINAL_WORDS.cannot.stale ? v.cannotApprove : WATCH_WORDS.sentBack}
+          {v.cannotApprove === EPISODE_FINAL_WORDS.cannot.stale || v.cannotApprove === EPISODE_FINAL_WORDS.cannot.sentBack ? v.cannotApprove : WATCH_WORDS.sentBack}
         </p>
       ) : (
         <>
@@ -499,6 +499,9 @@ export function WentOut({ v }: { v: EpisodeFinalView }) {
   const p = v.publication;
   const thumb = v.package?.thumbnails.find((t) => t.layout === v.package?.proposedThumbnail) ?? v.package?.thumbnails[0] ?? null;
   const ahead = p?.publishAt && new Date(p.publishAt).getTime() > Date.now();
+  // "Next episode" only while the channel has none being made (the same list Making reads).
+  const open = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true) });
+  const another = open.data ? open.data.some((o) => o.channel.id === v.channel.id && o.id !== v.episodeId) : true;
   return (
     <section className="space-y-3 rounded-xl border border-stone-200 bg-white px-4 py-4" data-went-out={p?.privacy ?? 'unknown'}>
       <div className="flex items-start gap-3">
@@ -527,9 +530,11 @@ export function WentOut({ v }: { v: EpisodeFinalView }) {
         )}
         <Cost v={v} final />
       </div>
-      <Link to={`/new?channel=${encodeURIComponent(v.channel.slug)}`} className="inline-flex min-h-11 items-center text-sm text-stone-700 underline">
-        {WATCH_WORDS.nextEpisode(v.channel.name)}
-      </Link>
+      {!another && (
+        <Link to={`/new?channel=${encodeURIComponent(v.channel.slug)}`} className="inline-flex min-h-11 items-center text-sm text-stone-700 underline" data-next-episode-link>
+          {WATCH_WORDS.nextEpisode(v.channel.name)}
+        </Link>
+      )}
     </section>
   );
 }

@@ -55,8 +55,8 @@ import { mediaUrl } from './media.ts';
  *
  * Episodes are read set-based: a fixed number of statements for any number of them (the episodes with their channel,
  * their candidates, their current running order, their story projects with whether a job of each is moving, their
- * spend, their newest picture, the events on their frames, and whether mock providers made them). One episode's page
- * adds its commissioning ledger and its cuts.
+ * spend, their picture (the thumbnail their package uses, else the newest), the events on their frames, and whether
+ * mock providers made them). One episode's page adds its commissioning ledger and its cuts.
  */
 
 /** The statuses an episode ends in. */
@@ -263,7 +263,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
       SELECT DISTINCT ON (p.episode_id) p.episode_id, a.id
         FROM media_assets a JOIN projects p ON p.id = a.project_id
        WHERE p.episode_id IN (${idList}) AND a.kind = 'IMAGE' AND a.mime_type LIKE 'image/%'
-       ORDER BY p.episode_id, a.created_at DESC, a.id DESC`,
+       ORDER BY p.episode_id, EXISTS (SELECT 1 FROM video_packages vp WHERE vp.thumbnail_asset_id = a.id) DESC, a.created_at DESC, a.id DESC`,
     db.$queryRaw<EventRow[]>`
       (SELECT DISTINCT ON (e.project_id, e.type) e.project_id, e.type, e.data, e.created_at
          FROM project_events e

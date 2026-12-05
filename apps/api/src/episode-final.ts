@@ -148,7 +148,9 @@ export async function loadEpisodeFinal(deps: FinalDeps, id: string): Promise<Epi
             : !cut
               ? w.noCut
               : stale
-                ? w.stale
+                ? cut.status === 'REJECTED' && cut.id === newest?.id
+                  ? w.sentBack
+                  : w.stale
                 : !judgement
                   ? w.noJudge
                   : !pack

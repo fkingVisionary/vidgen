@@ -33,7 +33,7 @@ export function OutCard({ o }: { o: EpisodeOutView }) {
               {o.title}
             </Link>
           </h3>
-          <p className="flex items-center gap-1.5 text-sm text-stone-600">
+          <p className="flex items-start gap-1.5 text-sm text-stone-600">
             <ChannelMark name={o.channel.name} />
             <span className="min-w-0 break-words">
               {o.channel.name}
@@ -52,7 +52,8 @@ export function OutCard({ o }: { o: EpisodeOutView }) {
             </svg>
           </a>
         ) : (
-          <span className="text-sm text-stone-500">{o.line}</span>
+          // Not on YouTube yet: the line above already says where it is.
+          <span />
         )}
         <Link to={o.href} className="inline-flex min-h-11 items-center text-sm text-stone-500 tabular-nums hover:underline" data-out-cost>
           <span className={o.cost.over ? 'font-semibold text-red-700' : ''}>

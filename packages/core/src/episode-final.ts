@@ -194,6 +194,7 @@ export const EPISODE_FINAL_WORDS = {
     held: 'The episode is on hold: answer it on this page first',
     noCut: 'There is no finished video to approve yet',
     stale: 'That cut is no longer the one waiting for you: a newer one is being made',
+    sentBack: 'You sent it back to be fixed: the next cut comes here when it is ready',
     noJudge: 'The Judge has not watched it yet',
     noPackage: 'The title and thumbnail are not ready yet',
     noTitle: 'No title passed its check: send the title and thumbnail back with "Not this one"',
