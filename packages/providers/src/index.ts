@@ -28,6 +28,8 @@ export { encodeWav, parseWav } from './mock/wav.ts';
 export { TavilyResearchProvider, type TavilyOptions } from './tavily/tavily.ts';
 export { ElevenLabsVoiceProvider, ELEVENLABS_MODELS, ELEVENLABS_PRICES_PER_1K, parseOutputFormat, type ElevenLabsOptions } from './elevenlabs/elevenlabs.ts';
 export { ELEVENLABS_SETTINGS } from './elevenlabs/settings.ts';
+export { SOUND_EFFECTS_LICENCE, SOUND_EFFECTS_RATE_MODEL, SOUND_EFFECTS_USD_PER_MINUTE } from './elevenlabs/sound-effects.ts';
+export { MOCK_SOUND_LICENCE } from './mock/sound-effects.ts';
 export { S3StorageProvider, type S3Options } from './s3/s3.ts';
 export { AnthropicAIProvider, ANTHROPIC_RATES, type AnthropicClientLike, type AnthropicOptions } from './anthropic/anthropic.ts';
 export { RunwareImageProvider, RUNWARE_DEFAULT_MODEL, RUNWARE_PRICES, runwarePriceUsd, type RunwareOptions } from './runware/runware.ts';

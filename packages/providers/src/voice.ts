@@ -143,6 +143,38 @@ export interface VoiceCheck {
   modelListed?: boolean | null;
 }
 
+/** The lengths a sound effect may be asked for (seconds). */
+export const SOUND_EFFECT_SECONDS = { min: 0.5, max: 30 } as const;
+
+/** A sound effect to generate: an ambience bed (a seamless loop) or a spot effect. */
+export interface SoundEffectRequest {
+  /** What it sounds like, in plain words ("typewriter, close, 1920s"). */
+  description: string;
+  /** Its length (SOUND_EFFECT_SECONDS). */
+  seconds: number;
+  /** A seamless loop (an ambience bed is looped under a scene). */
+  loop: boolean;
+  signal?: AbortSignal;
+}
+
+export interface SoundEffectResult {
+  bytes: Uint8Array;
+  mimeType: string;
+  durationMs: number;
+  /** The terms the sound may be used under, kept with it (as a music track keeps its licence). */
+  licence: { text: string; url: string | null };
+  meta: CallMeta;
+}
+
+/** A request's problem, or null (the text and the length; checked before anything is sent). */
+export function soundEffectProblem(req: Pick<SoundEffectRequest, 'description' | 'seconds'>): string | null {
+  const text = req.description.trim();
+  if (!text) return 'a sound effect needs a description';
+  if (text.length > 300) return `a sound effect's description is at most 300 characters (got ${text.length})`;
+  if (!(req.seconds >= SOUND_EFFECT_SECONDS.min && req.seconds <= SOUND_EFFECT_SECONDS.max)) return `a sound effect lasts ${SOUND_EFFECT_SECONDS.min} to ${SOUND_EFFECT_SECONDS.max} s (got ${req.seconds})`;
+  return null;
+}
+
 /** Text-to-speech narration. Vendor-neutral: implementations translate, the engine never writes vendor markup itself. */
 export interface VoiceProvider {
   readonly info: ProviderInfo;
@@ -168,4 +200,11 @@ export interface VoiceProvider {
   getAudioMetadata(audio: Uint8Array, mimeType: string): Promise<AudioMetadata>;
   /** Reach the provider without generating anything (no characters spent): the configured voice and model. */
   check?(): Promise<VoiceCheck>;
+  /**
+   * Generates a sound effect with the narration's account (absent: the provider makes none). Billed per
+   * generation, so it is never sent twice here; a failure says whether the job may try again.
+   */
+  soundEffect?(req: SoundEffectRequest): Promise<SoundEffectResult>;
+  /** What a sound effect of this length costs before it is made (USD; null: no price known). Pure. */
+  soundEffectUsd?(seconds: number): number | null;
 }

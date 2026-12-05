@@ -3,8 +3,24 @@ import { audioMetadata } from '../audio.ts';
 import { ProviderError } from '../types.ts';
 import { renderSegments } from '../voice-markup.ts';
 import { normalizeVoiceSettings, sentVoiceSettings } from '../voice-settings.ts';
-import type { AudioMetadata, CharacterAlignment, NarrationRequest, NarrationResult, PerformanceSegment, RenderedNarration, Voice, VoiceCheck, VoiceModelCapabilities, VoiceProvider, WordTiming } from '../voice.ts';
+import {
+  soundEffectProblem,
+  type AudioMetadata,
+  type CharacterAlignment,
+  type NarrationRequest,
+  type NarrationResult,
+  type PerformanceSegment,
+  type RenderedNarration,
+  type SoundEffectRequest,
+  type SoundEffectResult,
+  type Voice,
+  type VoiceCheck,
+  type VoiceModelCapabilities,
+  type VoiceProvider,
+  type WordTiming,
+} from '../voice.ts';
 import { MOCK_FAIL_MARKER, MOCK_LABEL, mockId, mockInfo, mockMeta } from './common.ts';
+import { MOCK_SOUND_LICENCE, synthesizeMockSoundEffect } from './sound-effects.ts';
 import { MOCK_VOICE_SETTINGS } from './voice-settings.ts';
 import { synthesizeMockNarration } from './wav.ts';
 
@@ -118,6 +134,26 @@ export class MockVoiceProvider implements VoiceProvider {
       dictionary: null,
       meta: mockMeta([{ unit: 'CHARACTERS', quantity: req.text.length }], req.settings.model),
     };
+  }
+
+  /** A MOCK sound effect (synthetic noise of the asked length); a description with MOCK_FAIL fails as a provider outage would. */
+  async soundEffect(req: SoundEffectRequest): Promise<SoundEffectResult> {
+    req.signal?.throwIfAborted();
+    const problem = soundEffectProblem(req);
+    if (problem) throw new ProviderError('mock', problem, false);
+    if (req.description.includes(MOCK_FAIL_MARKER)) throw new ProviderError('mock', 'Simulated sound effect failure', true);
+    const bytes = synthesizeMockSoundEffect(req.description, req.seconds, req.loop);
+    return {
+      bytes,
+      mimeType: 'audio/wav',
+      durationMs: audioMetadata(bytes, 'audio/wav').durationMs,
+      licence: { ...MOCK_SOUND_LICENCE },
+      meta: mockMeta([{ unit: 'AUDIO_SECONDS', quantity: +req.seconds.toFixed(2) }], 'mock-sound-effects'),
+    };
+  }
+
+  soundEffectUsd(): number {
+    return 0;
   }
 
   /** Nothing to reach: the answer says so. */
