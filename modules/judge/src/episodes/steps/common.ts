@@ -1,5 +1,6 @@
 import { JUDGE_GATE_LABELS, statusIndex, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
-import type { AutopilotEscalationSnap, EpisodeSnapshot, HoldSpec, MemberSnap, ResumeSnap } from '../director-ctx.ts';
+import { createHash } from 'node:crypto';
+import type { AutopilotEscalationSnap, EpisodeSnapshot, HoldSpec, MemberSnap, PendingNameSnap, ResumeSnap } from '../director-ctx.ts';
 
 /**
  * What the handlers share: the holds every status can need (nothing can start, the budget cannot be read) and the
@@ -86,12 +87,19 @@ export const MEMBER_ESCALATED = 'member-escalated:';
 /** Where a story can still be replaced from its hold (the Director commissions the replacement from there). */
 const REPLACEABLE_IN: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING'];
 
-/** The hold's kind by what the Autopilot escalated: its budget, its configuration, its research, else a step that stopped. */
-function escalationKind(x: AutopilotEscalationSnap): EpisodeHoldKind {
+/** The Autopilot's codes for a step that stopped with an error after its retries (the owner reads "stopped with an error"). */
+const FAILED_CODES: ReadonlySet<string> = new Set(['job-failed', 'render-failed', 'judge-unavailable']);
+
+/**
+ * The hold's kind by what the Autopilot escalated: its budget, its research, a step that stopped with an error, else
+ * something to fix or decide (a send-back used up, the Judge's own escalation, names, a step that cannot start: the
+ * owner reads "Something needs fixing", never "stopped with an error" for what did not fail).
+ */
+export function escalationKind(x: Pick<AutopilotEscalationSnap, 'code' | 'gate'>): EpisodeHoldKind {
   if (x.code === 'budget') return 'budget';
-  if (x.code === 'config') return 'config';
   if (x.gate === 'RESEARCH' || x.gate === 'COMMISSION') return 'research';
-  return 'job-failed';
+  if (FAILED_CODES.has(x.code)) return 'job-failed';
+  return 'config';
 }
 
 /** A member's escalation the Director surfaces: it stands, nothing runs on the project, and no other rule of the Director's holds for it. */
@@ -110,8 +118,9 @@ function surfaced(m: MemberSnap): AutopilotEscalationSnap | null {
  * the story's cap, a job that failed after its retries), and nothing on the owner's screens reads a member's project:
  * the Needs-you cards and the episode's page read the episode's hold. Without this the episode waited for ever with
  * "nothing needs you". The episode is held (code member-escalated, once per escalation) with the story by its key and
- * title and the Autopilot's own sentence; the owner decides the story on its own page (CONTINUE), or replaces it while
- * the episode can still commission a replacement. When the story moves on (a person decided it there, or the Autopilot
+ * title and the Autopilot's own sentence; the owner fixes what stopped it, or decides the story on its own page, and goes
+ * on (CONTINUE: its Autopilot is nudged to look again, EpisodeService.resume), or replaces it while the episode can still
+ * commission a replacement. When the story moves on (a person decided it there, or the Autopilot
  * acted on it again) the facts have answered the hold and the Director clears it itself (memberEscalationAnswered).
  */
 export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'resumes' | 'candidates'> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
@@ -128,7 +137,7 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
       code: 'member-escalated',
       key,
       message: `Story ${label} waits for you${x.gate ? ` at ${JUDGE_GATE_LABELS[x.gate] ?? x.gate}` : ''}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 700)}`,
-      choices: [{ action: 'CONTINUE', label: `Go on: I decide ${m.candidateKey ?? 'the story'} on its own page` }, ...(replace ? [{ action: 'REPLACE' as const, label: `Replace ${m.candidateKey}`, candidateKey: m.candidateKey! }] : [])],
+      choices: [{ action: 'CONTINUE', label: `Go on: ${m.candidateKey ?? 'the story'} is fixed, or I decide it on its own page` }, ...(replace ? [{ action: 'REPLACE' as const, label: `Replace ${m.candidateKey}`, candidateKey: m.candidateKey! }] : [])],
     };
   }
   const f = snap.frame;
@@ -141,7 +150,7 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
         code: 'member-escalated',
         key,
         message: `The episode's frame waits for you${x.gate ? ` at ${JUDGE_GATE_LABELS[x.gate] ?? x.gate}` : ''}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 700)}`,
-        choices: [{ action: 'CONTINUE', label: "Go on: I decide it on the frame's own page" }],
+        choices: [{ action: 'CONTINUE', label: "Go on: the frame is fixed, or I decide it on its own page" }],
       };
     }
   }
@@ -168,4 +177,65 @@ export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' |
   if (m && !m.archived && m.escalated?.eventId === eventId && !m.activeJobs.length) return null;
   const who = m ? (m.candidateKey ?? `"${m.title}"`) : 'the story';
   return { escalationId: escalation.id, heldAt, why: m?.archived ? `${who} is out of the episode` : `${who} moved on since its Autopilot escalated it (it is ${m?.status ?? 'gone'}${m?.activeJobs.length ? `, ${m.activeJobs.join(', ')} running` : ''})` };
+}
+
+/** The key prefix of a hold for the names the pronunciation pass left (its set's hash follows). */
+export const NAMES_PENDING = 'names:';
+
+/** The names whose member waits for them: nothing runs on it and its Autopilot is not acting (its narration waits for them). */
+function waitingNames(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'names'> & { episode: Pick<EpisodeSnapshot['episode'], 'frameProjectId'> }): PendingNameSnap[] {
+  return (snap.names ?? []).filter((n) => {
+    if (n.projectId === snap.episode.frameProjectId) return !snap.frame.archived && !snap.frame.activeJobs.length;
+    const m = snap.members.find((x) => x.projectId === n.projectId);
+    return !!m && !m.archived && !m.activeJobs.length && !m.autopilotBusy;
+  });
+}
+
+const namesKey = (names: readonly PendingNameSnap[]) =>
+  `${NAMES_PENDING}${createHash('sha256')
+    .update(names.map((n) => `${n.projectId}|${n.term}`).sort().join('\n'))
+    .digest('hex')
+    .slice(0, 32)}`;
+
+/**
+ * Names the pronunciation pass left for the owner, that a member's narration waits for (PILOT-DRY). The pass approves
+ * the names it is sure of and leaves the rest on the episode's frame (EPISODE_PRONUNCIATIONS_NEEDED), and the member's
+ * Autopilot then waits without an escalation; nothing on the owner's screens read that, so the episode waited with
+ * "nothing needs you" (the stall watch said later that "a step stopped with an error"). The episode is held (code
+ * names, once per set of names) with every name, its project and why the pass left it; the owner decides each on its
+ * project's voice page. When none of them is left the facts have answered the hold (namesAnswered) and the Director
+ * clears it and has the Autopilots look again; CONTINUE has them look again too (EpisodeService.resume).
+ */
+export function namesHold(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'names' | 'resumes'> & { episode: Pick<EpisodeSnapshot['episode'], 'frameProjectId'> }): HoldSpec | null {
+  const names = waitingNames(snap);
+  if (!names.length) return null;
+  const key = namesKey(names);
+  if (resumedFor(snap, key)) return null;
+  const by = new Map<string, { label: string; page: string; terms: string[] }>();
+  for (const n of names) {
+    // A story by its key and title ("K1 "…""), as the owner's sentence finds the story it is about.
+    const key = snap.members.find((m) => m.projectId === n.projectId)?.candidateKey;
+    const entry = by.get(n.projectId) ?? { label: n.role === 'FRAME' ? "the episode's frame (the presenter's lines)" : key ? `${key} "${n.title}"` : `"${n.title}"`, page: `/projects/${n.projectId}/voice`, terms: [] };
+    entry.terms.push(`${n.term} (${n.reason})`);
+    by.set(n.projectId, entry);
+  }
+  const list = [...by.values()].map((e) => `${e.label}: ${e.terms.join(', ')}; decide on ${e.page}`).join('. ');
+  return {
+    kind: 'config',
+    code: 'names',
+    key,
+    message: `${names.length === 1 ? '1 name waits' : `${names.length} names wait`} for you to decide how the narrator says ${names.length === 1 ? 'it' : 'them'}, and the narration starts when none is left. ${list}`.slice(0, 1900),
+    choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }],
+  };
+}
+
+/** The names hold the episode is held for, when none of its names waits any more (null: some still do, or another hold). */
+export function namesAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'names' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+  const { holdReason, heldAt } = snap.episode;
+  if (!holdReason || !heldAt || snap.names === undefined) return null;
+  const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  if (!escalation?.key.startsWith(NAMES_PENDING)) return null;
+  const names = waitingNames(snap);
+  if (names.length && namesKey(names) === escalation.key) return null;
+  return { escalationId: escalation.id, heldAt, why: names.length ? `the names to decide changed (${names.length} now wait)` : 'every name it waited for is decided' };
 }

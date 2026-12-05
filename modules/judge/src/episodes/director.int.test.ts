@@ -279,9 +279,9 @@ describe("a story its Autopilot escalated (PILOT-DRY)", () => {
 
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
     const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
-    expect(held).toMatchObject({ kind: 'job-failed', code: 'member-escalated', key: `member-escalated:${k2}:${ev.id}`, status: 'SCRIPTING', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K2' }] });
+    expect(held).toMatchObject({ kind: 'config', code: 'member-escalated', key: `member-escalated:${k2}:${ev.id}`, status: 'SCRIPTING', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K2' }] });
     expect(held!.message).toContain('waits for you at the script: its Autopilot escalated it (rounds-exhausted). Judge would send Script v3');
-    expect((await episodeRow(ep.episodeId)).holdReason).toMatch(/^job-failed: Story K2 "[^"]+" waits for you at the script/);
+    expect((await episodeRow(ep.episodeId)).holdReason).toMatch(/^config: Story K2 "[^"]+" waits for you at the script/);
     // Looked at again while held: nothing more.
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 0 });
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
@@ -291,6 +291,37 @@ describe("a story its Autopilot escalated (PILOT-DRY)", () => {
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'ORDERING' });
     const [cleared] = (await events(ep.frameProjectId, EPISODE_RESUMED)).map((e) => EpisodeResumedData.parse(e.data));
     expect(cleared).toMatchObject({ action: 'CONTINUE', by: 'director', code: 'member-escalated', note: 'K2 moved on since its Autopilot escalated it (it is SCRIPT_APPROVED)' });
+  });
+
+  it("nudges every open project's Autopilot when the owner goes on (the step it could not start is tried again), and holds for the next story", async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    await d.advance(ep.episodeId, 'test');
+    const [k1, k2] = [await storyOf(db, ep.episodeId, 'K1'), await storyOf(db, ep.episodeId, 'K2')];
+    for (const p of [k1, k2]) {
+      await db.project.update({ where: { id: p }, data: { status: 'STORY_REVIEW', statusChangedAt: new Date(Date.now() - 60_000) } });
+      await db.projectEvent.create({ data: { projectId: p, type: 'AUTOPILOT_ACTION', message: 'The autopilot could not start the next step in STORY_REVIEW: the voice profile is for another provider', data: { action: 'ESCALATED', gate: null, judgementId: null, status: 'STORY_REVIEW', level: 'L1', code: 'cannot-start' } } });
+    }
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    const nudged: string[] = [];
+    const service = new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20, nudgeMember: (id) => void nudged.push(id) });
+    const r = await service.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(r).toMatchObject({ action: 'CONTINUE', code: 'member-escalated' });
+    const open = [ep.frameProjectId, ...(await storyProjects(ep.episodeId)).map((p) => p.id)];
+    expect(nudged).toEqual(open);
+    expect(nudged).toContain(k1);
+    // K2's escalation is the next hold; its go-on nudges them all again.
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    const second = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data)).at(-1)!;
+    expect(second.key).toMatch(new RegExp(`^member-escalated:${k2}:`));
+    await service.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(nudged).toEqual([...open, ...open]);
   });
 
   it('lets the owner replace the story from the hold while the episode can still commission one', async () => {
@@ -314,6 +345,47 @@ describe("a story its Autopilot escalated (PILOT-DRY)", () => {
     expect((await db.project.findUniqueOrThrow({ where: { id: k1 } })).archivedAt).not.toBeNull();
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'COMMISSIONING' });
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+  });
+});
+
+describe('names the pronunciation pass left (PILOT-DRY)', () => {
+  it("holds the episode for them (the narration waited with 'nothing needs you'), once; clears it itself when the owner decides them, and the Autopilots look again", async () => {
+    const nudged: string[] = [];
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director({ nudged });
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'SCRIPTING' });
+    // K1's pass asked about two names and left one for the owner (its Autopilot waits, without an escalation).
+    const k1 = await storyOf(db, ep.episodeId, 'K1');
+    const name = await db.voicePronunciation.create({ data: { projectId: k1, language: 'en', term: 'Alkmaar', kind: 'FOREIGN', method: 'DEFAULT', status: 'PENDING', source: 'DETECTED', hint: 'a foreign spelling an English voice may misread' } });
+    await db.voicePronunciation.create({ data: { projectId: k1, language: 'en', term: 'Haarlem', kind: 'FOREIGN', method: 'DEFAULT', status: 'APPROVED', source: 'DETECTED' } });
+    const left = [{ term: 'Alkmaar', reason: 'the pass is 60% sure, under the 85% it needs', suggestion: { method: 'DEFAULT', pronunciation: null, confidence: 0.6, note: 'Not sure (test).' } }];
+    await db.projectEvent.create({ data: { projectId: k1, type: 'PRONUNCIATION_PASS', message: 'The pronunciation pass left 1 name (test)', data: { key: 'batch-1', language: 'en', outcome: 'ASKED', asked: ['Alkmaar', 'Haarlem'], approved: [{ term: 'Haarlem', method: 'DEFAULT', pronunciation: null, confidence: 0.95 }], left } } });
+
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
+    const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'config', code: 'names', choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(held!.message).toContain(`Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/${k1}/voice`);
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 0 });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+
+    // The owner decides it on K1's voice page, which tells no one: the sweep looks at an episode held for names (and at
+    // no other held one), finds the hold answered, clears it, and every open project's Autopilot looks again.
+    const other = await seedGate1Approved(db, { stories: 3 });
+    await db.episode.update({ where: { id: other.episodeId }, data: { holdReason: 'config: held for another reason (test)', heldAt: new Date() } });
+    nudged.length = 0;
+    await db.voicePronunciation.update({ where: { id: name.id }, data: { status: 'APPROVED', updatedBy: 'owner' } });
+    expect(await d.sweep()).toBe(1);
+    const [cleared] = (await events(ep.frameProjectId, EPISODE_RESUMED)).map((e) => EpisodeResumedData.parse(e.data));
+    expect(cleared).toMatchObject({ action: 'CONTINUE', by: 'director', code: 'names', note: 'every name it waited for is decided' });
+    expect(nudged).toContain(k1);
+    expect(nudged).toContain(ep.frameProjectId);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
   });
 });
 

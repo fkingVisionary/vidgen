@@ -23,6 +23,7 @@ import type { EscalationCode } from '../autopilot.ts';
 import type { Judge } from '../judge.ts';
 import type { Packager } from '../packaging.ts';
 import { commissionRecordOf, type CommissionRecord } from '../commissioning.ts';
+import { pendingPronunciations } from '../pronunciation.ts';
 import { EpisodeBudgetUnreadableError, episodeBudget } from './budget.ts';
 import { readNamed, type NamedState } from './named.ts';
 import { EpisodePitchResult } from './pitch.ts';
@@ -215,6 +216,18 @@ export interface EpisodeSnapshot {
   /** Oldest first. */
   resumes: ResumeSnap[];
   budget: BudgetSnap;
+  /** The names the pronunciation pass left for the owner on the episode's open projects, still not approved (absent: none read). */
+  names?: PendingNameSnap[];
+}
+
+/** A name the pronunciation pass left for the owner (pronunciation.ts pendingPronunciations): its member's narration waits for it. */
+export interface PendingNameSnap {
+  projectId: string;
+  role: 'FRAME' | 'STORY';
+  title: string;
+  term: string;
+  /** Why the pass left it ("the pass is 60% sure, under the 85% it needs"). */
+  reason: string;
 }
 
 const keyNumber = (key: string) => Number(key.slice(1)) || 0;
@@ -276,6 +289,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   for (const p of projects) if (!p.archivedAt) escalatedOf.set(p.id, await standing(p.id, p.statusChangedAt));
   const frameEscalated = frame && !frame.archivedAt ? await standing(e.frameProjectId, frame.statusChangedAt) : null;
   const named = await readNamed(db, e.frameProjectId);
+  const names = (await pendingPronunciations(db, episodeId)).map((n) => ({ projectId: n.projectId, role: n.role, title: n.projectTitle, term: n.term, reason: n.reason }));
   let budget: BudgetSnap;
   try {
     const b = await episodeBudget(db, episodeId);
@@ -377,6 +391,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
       return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
     }),
     budget,
+    names,
   };
 }
 
@@ -390,7 +405,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts); a story's or the frame's Autopilot escalated it to a person
  * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {

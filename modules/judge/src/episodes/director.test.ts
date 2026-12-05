@@ -7,7 +7,7 @@ import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, s
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
 import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
-import { memberEscalationAnswered, memberEscalationHold, rewoundStoryHold, stuckHold } from './steps/common.ts';
+import { escalationKind, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
@@ -402,7 +402,7 @@ describe('holds the facts raise or answer', () => {
     // SCRIPTING alone only waits: nothing told the owner.
     expect(decideScripting(s)).toEqual({ kind: 'wait', why: '2 of 3 scripts are approved' });
     const hold = memberEscalationHold(s);
-    expect(hold).toMatchObject({ kind: 'job-failed', code: 'member-escalated', key: 'member-escalated:proj-2:ev-1', choices: [{ action: 'CONTINUE', label: 'Go on: I decide K2 on its own page' }, { action: 'REPLACE', candidateKey: 'K2' }] });
+    expect(hold).toMatchObject({ kind: 'config', code: 'member-escalated', key: 'member-escalated:proj-2:ev-1', choices: [{ action: 'CONTINUE', label: 'Go on: K2 is fixed, or I decide it on its own page' }, { action: 'REPLACE', candidateKey: 'K2' }] });
     expect(hold!.message).toBe(`Story K2 "${s.members[1]!.title}" waits for you at the script: its Autopilot escalated it (rounds-exhausted). ${escalated.message}`);
     // Not while something runs on it or its Autopilot acts, nor once the owner answered that escalation; a new one holds again.
     expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, activeJobs: ['SCRIPT' as const] } : m)) })).toBeNull();
@@ -428,6 +428,54 @@ describe('holds the facts raise or answer', () => {
     expect(memberEscalationAnswered(sentBack)?.why).toBe('K2 moved on since its Autopilot escalated it (it is SCRIPT_DRAFT, SCRIPT running)');
     // Another hold is never cleared by it.
     expect(memberEscalationAnswered({ ...approved, escalations: [{ ...approved.escalations[0]!, key: 'commission-escalated:j-1' }] })).toBeNull();
+  });
+
+  it('says "stopped with an error" only for what failed: a send-back used up or names are something to fix (PILOT-DRY)', () => {
+    const kinds = ['job-failed', 'render-failed', 'judge-unavailable', 'rounds-exhausted', 'judge-escalated', 'pronunciation', 'cannot-start', 'budget', 'config'].map((code) => [code, escalationKind({ code, gate: 'STORYBOARD' })]);
+    expect(kinds).toEqual([
+      ['job-failed', 'job-failed'],
+      ['render-failed', 'job-failed'],
+      ['judge-unavailable', 'job-failed'],
+      ['rounds-exhausted', 'config'],
+      ['judge-escalated', 'config'],
+      ['pronunciation', 'config'],
+      ['cannot-start', 'config'],
+      ['budget', 'budget'],
+      ['config', 'config'],
+    ]);
+    expect(escalationKind({ code: 'rounds-exhausted', gate: 'COMMISSION' })).toBe('research');
+  });
+
+  it("holds for the names the pronunciation pass left (PILOT-DRY: the narration waited for them with 'nothing needs you'), once per set, and finds it answered once they are decided", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
+    const names = [
+      { projectId: 'frame', role: 'FRAME' as const, title: 'Episode (pitching)', term: 'Alkmaar', reason: 'the pass is 60% sure, under the 85% it needs' },
+      { projectId: 'proj-1', role: 'STORY' as const, title: base.members[0]!.title, term: 'Alkmaar', reason: 'the pass is 60% sure, under the 85% it needs' },
+    ];
+    const s: EpisodeSnapshot = { ...base, names };
+    const hold = namesHold(s);
+    expect(hold).toMatchObject({ kind: 'config', code: 'names', choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
+    expect(hold!.key).toMatch(/^names:[0-9a-f]{32}$/);
+    expect(hold!.message).toBe(
+      `2 names wait for you to decide how the narrator says them, and the narration starts when none is left. the episode's frame (the presenter's lines): Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/frame/voice. ${base.members[0]!.candidateKey} "${base.members[0]!.title}": Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/proj-1/voice`,
+    );
+    // None read, none left, a member at work or out of the episode: no hold; the owner's answer to this set: none either.
+    expect(namesHold({ ...s, names: undefined })).toBeNull();
+    expect(namesHold({ ...s, names: [] })).toBeNull();
+    expect(namesHold({ ...s, names: names.slice(1), members: s.members.map((m, i) => (i === 0 ? { ...m, activeJobs: ['VOICE' as const] } : m)) })).toBeNull();
+    expect(namesHold({ ...s, names: names.slice(0, 1), frame: { ...s.frame, activeJobs: ['VOICE' as const] } })).toBeNull();
+    expect(namesHold({ ...s, resumes: [resume('CONTINUE', hold!.key)] })).toBeNull();
+    // A different set is a new hold.
+    expect(namesHold({ ...s, names: names.slice(0, 1) })!.key).not.toBe(hold!.key);
+
+    const heldAt = at('2026-12-05T11:01:00.000Z');
+    const held: EpisodeSnapshot = { ...s, episode: { ...s.episode, holdReason: `config: ${hold!.message}`, heldAt }, escalations: [{ id: 'esc-n', key: hold!.key, kind: 'config', code: 'names', createdAt: heldAt }] };
+    expect(namesAnswered(held)).toBeNull();
+    expect(namesAnswered({ ...held, names: [] })).toEqual({ escalationId: 'esc-n', heldAt, why: 'every name it waited for is decided' });
+    expect(namesAnswered({ ...held, names: names.slice(1) })).toEqual({ escalationId: 'esc-n', heldAt, why: 'the names to decide changed (1 now wait)' });
+    // Not read, or another hold: never cleared by it.
+    expect(namesAnswered({ ...held, names: undefined })).toBeNull();
+    expect(namesAnswered({ ...held, names: [], escalations: [{ ...held.escalations[0]!, key: 'member-escalated:proj-2:ev-1' }] })).toBeNull();
   });
 
   it('names the stage a replaced story was at', () => {

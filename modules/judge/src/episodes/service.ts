@@ -638,7 +638,8 @@ export class EpisodeService {
    * `choices`; anything else is a 409 naming them). The hold must be one the Director set: a weak pitch's hold
    * (`pitch:`, no escalation) is decided at Gate 1, and an episode that is not held is a 409. What the choice does:
    *   - CONTINUE: nothing more; the Director looks again (after a fix made elsewhere: the cap raised, a channel resumed).
-   *     A story whose research failed for another reason than its evidence is retried by the Director.
+   *     A story whose research failed for another reason than its evidence is retried by the Director. A story (or the
+   *     frame) its Autopilot escalated (member-escalated) has its Autopilot nudged to look again.
    *   - REPITCH: one more repitch and a fresh round of replacements for the episode (replacements.ts loopAllowance).
    *   - PROCEED: the episode tells the stories at hand (accepted, or still in research), never fewer than
    *     PILOT_MIN_STORIES: storiesTarget is lowered to that count (never raised).
@@ -657,6 +658,8 @@ export class EpisodeService {
     const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
     if (!found) throw new NotFoundError('Episode', episodeId);
     const note = input.note?.trim() || null;
+    /** On CONTINUE, the episode's open projects (the frame and its stories): their Autopilots look again. */
+    let lookAgain: string[] = [];
     const result = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
@@ -680,6 +683,10 @@ export class EpisodeService {
         throw new ConflictError(`The hold on episode ${episodeId} offers ${offered}, not ${[input.action, input.named ? `named ${input.named}` : null, input.candidateKey ?? null].filter(Boolean).join(' ')}`);
       }
       const answered = input.named ? await this.answerNamed(tx, episode, input.action, input.named, input.candidateKey ?? null, actor) : null;
+      if (input.action === 'CONTINUE') {
+        const open = await tx.project.findMany({ where: { archivedAt: null, OR: [{ id: episode.frameProjectId }, { episodeId, kind: 'EPISODE_STORY' }] }, select: { id: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        lookAgain = open.map((p) => p.id);
+      }
       let storiesTarget = episode.storiesTarget;
       if (input.action === 'PROCEED') {
         const live = await tx.episodeCandidate.count({ where: { episodeId, status: { in: ['ACCEPTED', 'RESEARCHING'] }, project: { archivedAt: null } } });
@@ -733,6 +740,9 @@ export class EpisodeService {
     this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}), ...(result.reopened ? { reopened: result.reopened } : {}) }, "the owner cleared the episode's hold");
     this.nudge(episodeId);
     if (result.reopened) this.nudgeStory(result.reopened);
+    // After a fix made elsewhere (the voice set, names decided, the channel resumed, a cap raised) the step an Autopilot
+    // could not take, or waited for without an escalation (names), is tried again: every open project's Autopilot looks.
+    for (const projectId of lookAgain) this.nudgeStory(projectId);
     return result;
   }
 
