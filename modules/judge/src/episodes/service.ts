@@ -91,6 +91,9 @@ export interface EpisodeServiceDeps {
 }
 
 /** What came of the owner's Gate 2 decision (decideFinal). */
+/** Gate 2's answer to a rejection of a cut that is not the one waiting (a newer cut was made meanwhile). */
+export const STALE_CUT = 'That cut is no longer the one waiting for you';
+
 /** Why the pilot goes out private, in the approval's words. */
 export const PILOT_PRIVACY_NOTE = 'the pilot, SW-028';
 
@@ -715,8 +718,8 @@ export class EpisodeService {
   /**
    * Gate 2 (docs/design/ANTHOLOGY_EPISODES.md §9.5): the owner's decision on the episode's newest cut. APPROVE is the
    * Publisher's (approveEpisode: the cut and the episode to APPROVED, its publication), with SW-028 applied first
-   * (gate2Approval: the channel's pilot goes out private, at once, whatever was sent). REJECT (a reason, a target, a
-   * kind for a segment) in one transaction, the cut's row locked first, then the frame project and the episode (the
+   * (gate2Approval: the channel's pilot goes out private, at once, whatever was sent). REJECT names the cut the owner
+   * saw (another is a 409, STALE_CUT) and gives a reason, a target and a kind for a segment; in one transaction, the cut's row locked first, then the frame project and the episode (the
    * Publisher's order): the cut's publication that has not started is withdrawn (one uploading or published is a 409,
    * and nothing is changed); the Approval REJECTED with the reason and the cut; the cut REJECTED by the owner, with its
    * reason and target; GATE2_REJECTED. Target EPISODE closes the episode (REJECTED, one ledger row per story,
@@ -740,6 +743,8 @@ export class EpisodeService {
     if (!found) throw new NotFoundError('Episode', episodeId);
     const newest = await db.episodeCut.findFirst({ where: { episodeId }, orderBy: { version: 'desc' }, select: { id: true } });
     if (!newest) throw new ConflictError('The episode has no cut to reject');
+    // The rejection is of the cut the owner saw: a newer cut made meanwhile is never rejected unseen.
+    if (input.cutId.toLowerCase() !== newest.id.toLowerCase()) throw new ConflictError(STALE_CUT);
     const reason = input.reason.trim();
     const target: string[] = [...input.target];
     const result = await db.$transaction(async (tx) => {
@@ -749,7 +754,7 @@ export class EpisodeService {
       const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channelGuide: { select: { version: true } }, frame: { select: { status: true } } } });
       if (episode.status !== 'AWAITING_APPROVAL' && episode.status !== 'APPROVED') throw new ConflictError(`The episode is ${episode.status}: Gate 2 decides an episode awaiting approval (or approved and not yet uploaded)`);
       const cut = await tx.episodeCut.findUniqueOrThrow({ where: { id: newest.id } });
-      if (await tx.episodeCut.findFirst({ where: { episodeId, version: { gt: cut.version } }, select: { id: true } })) throw new ConflictError(`Cut v${cut.version} is no longer the episode's newest: look at the newest and decide on that`);
+      if (await tx.episodeCut.findFirst({ where: { episodeId, version: { gt: cut.version } }, select: { id: true } })) throw new ConflictError(STALE_CUT);
       if (cut.status !== 'READY' && cut.status !== 'APPROVED') throw new ConflictError(`Cut v${cut.version} is ${cut.status}: only the cut at Gate 2 is rejected`);
       const decided = await tx.approval.findFirst({ where: { episodeCutId: cut.id, gate: 'FINAL_VIDEO' }, orderBy: { createdAt: 'desc' }, select: { decision: true } });
       if (decided && decided.decision !== 'APPROVED') throw new ConflictError(`Gate 2 has already decided on cut v${cut.version} (${decided.decision.toLowerCase()})`);

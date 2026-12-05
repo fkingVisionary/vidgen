@@ -457,6 +457,8 @@ export type EpisodeApproveInput = z.infer<typeof EpisodeApproveInput>;
 export const EpisodeRejectInput = z
   .strictObject({
     decision: z.literal('REJECT'),
+    /** The cut the owner saw and rejects. It must be the one waiting at Gate 2 (the newest), or the rejection is refused (a 409). */
+    cutId: z.uuid(),
     reason: z.string().trim().min(10).max(2000),
     target: EpisodeRejectionTarget,
     kind: z.enum(['visual', 'words']).optional(),

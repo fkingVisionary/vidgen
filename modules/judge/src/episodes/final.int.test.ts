@@ -15,7 +15,7 @@ import { FINAL_TARGET_RULE, TOO_LARGE_PREFIX } from './final-artifact.ts';
 import { approvedStoryboard, assembled, fakeAnimation, fakePackager, PRODUCING_STAND_IN, qaDone, renderedEpisode, segmentRendered } from './finish-fixtures.ts';
 import { FIX_STALL_LOOKS, FIX_STALL_MS } from './steps/assembling.ts';
 import { EPISODE_FIX_ROUTED, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, routeBrief, routedFix } from './fix-routes.ts';
-import { EpisodeService } from './service.ts';
+import { EpisodeService, STALE_CUT } from './service.ts';
 
 /**
  * QA → FINAL → Gate 2 in the EpisodeDirector on a real database (A5b3), with the real Judge on a scripted AI, a
@@ -287,7 +287,7 @@ describe('Gate 2', () => {
     });
     const before = { cut: await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } }), episode: await episodeRow(f.episodeId) };
 
-    await expect(s.service.decideFinal(f.episodeId, { decision: 'REJECT', reason: 'The clock tower shot is blurred (test).', target: ['S1'], kind: 'visual' }, 'owner')).rejects.toThrow(/being uploaded right now/);
+    await expect(s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: cut.id, reason: 'The clock tower shot is blurred (test).', target: ['S1'], kind: 'visual' }, 'owner')).rejects.toThrow(/being uploaded right now/);
     expect(await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } })).toEqual(before.cut);
     expect(await episodeRow(f.episodeId)).toEqual(before.episode);
     expect((await db.approval.findMany({ where: { episodeCutId: cut.id } })).map((a) => a.decision)).toEqual(['APPROVED']);
@@ -304,7 +304,7 @@ describe('Gate 2', () => {
     const f = await renderedEpisode(db);
     const { cut: v1 } = await throughQa(s, f);
     const reason = 'The titles promise a ghost story, and it is not one (test).';
-    expect(await s.service.decideFinal(f.episodeId, { decision: 'REJECT', reason, target: ['PACKAGE'] }, 'owner')).toMatchObject({ decision: 'REJECT', cutId: v1.id, status: 'AWAITING_APPROVAL', withdrawn: 0 });
+    expect(await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: v1.id, reason, target: ['PACKAGE'] }, 'owner')).toMatchObject({ decision: 'REJECT', cutId: v1.id, status: 'AWAITING_APPROVAL', withdrawn: 0 });
     expect(await db.episodeCut.findUniqueOrThrow({ where: { id: v1.id } })).toMatchObject({ status: 'REJECTED', rejectedBy: 'owner', rejectionReason: reason, rejectionTarget: ['PACKAGE'] });
     expect(await eventsOf(f.frameProjectId, GATE2_REJECTED)).toHaveLength(1);
 
@@ -324,6 +324,10 @@ describe('Gate 2', () => {
     await qaDone(db, f, v2!.id);
     expect(await look(s, f.episodeId)).toMatchObject({ status: 'AWAITING_APPROVAL', waiting: "cut v2 waits for the owner's decision at Gate 2" });
     expect(s.packaged).toEqual([v1.id, v2!.id]);
+    // A rejection that names the cut the owner saw before (v1) is refused, and nothing is changed: v2 waits now.
+    await expect(s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: v1.id, reason, target: ['PACKAGE'] }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: STALE_CUT });
+    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: v2!.id } })).toMatchObject({ status: 'READY', rejectedBy: null });
+    expect(await eventsOf(f.frameProjectId, GATE2_REJECTED)).toHaveLength(1);
     await oneJudgementPerCut(f);
     await costsAddUp(f);
   });
@@ -335,7 +339,7 @@ describe('Gate 2', () => {
     await approvedStoryboard(db, s1);
     const { cut: v1 } = await throughQa(s, f);
     const coldOpenBefore = (await db.episodeSegment.findFirstOrThrow({ where: { episodeId: f.episodeId, segmentKey: 'COLD_OPEN' } })).assetId;
-    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', reason: 'The clock tower is blurred and the cold open is too dark (test).', target: ['S1', 'COLD_OPEN'], kind: 'visual' }, 'owner');
+    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: v1.id, reason: 'The clock tower is blurred and the cold open is too dark (test).', target: ['S1', 'COLD_OPEN'], kind: 'visual' }, 'owner');
     expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
     const fix = EpisodeFixRoutedData.parse((await eventsOf(f.frameProjectId, EPISODE_FIX_ROUTED))[0]!.data);
     expect(fix.routes.map((r) => [r.kind, r.segments])).toEqual([
@@ -389,7 +393,7 @@ describe('Gate 2', () => {
     const s1 = f.stories[0]!;
     await approvedStoryboard(db, s1);
     const { cut: v1 } = await throughQa(s, f);
-    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', reason: 'The clock tower is blurred (test).', target: ['S1'], kind: 'visual' }, 'owner');
+    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: v1.id, reason: 'The clock tower is blurred (test).', target: ['S1'], kind: 'visual' }, 'owner');
     expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING' });
     expect((await routedFix(db, f.frameProjectId, v1.id))!.requested).toEqual([true]);
     // The Director's render failed, and the Autopilot renders the story on its own: the fix's render is not made.
@@ -406,7 +410,7 @@ describe('Gate 2', () => {
     const t = studio();
     const g = await renderedEpisode(db);
     const { cut: w1 } = await throughQa(t, g);
-    await t.service.decideFinal(g.episodeId, { decision: 'REJECT', reason: 'The intro says the wrong town name (test).', target: ['INTRO'], kind: 'words' }, 'owner');
+    await t.service.decideFinal(g.episodeId, { decision: 'REJECT', cutId: w1.id, reason: 'The intro says the wrong town name (test).', target: ['INTRO'], kind: 'words' }, 'owner');
     expect((await look(t, g.episodeId)).waiting).toBe('refused: The frame has no approved script for running order v1 to revise');
     const fixed = (await routedFix(db, g.frameProjectId, w1.id))!;
     expect(fixed.data.routes.map((r) => r.kind)).toEqual(['FRAME_WORDS']);
