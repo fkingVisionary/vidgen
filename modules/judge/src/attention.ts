@@ -1,0 +1,324 @@
+import {
+  ATTENTION_GROUP_OF,
+  ATTENTION_WORDS,
+  HOME_ANCHORS,
+  JOB_TYPE_LABELS,
+  PROGRESS_ACTION_ANCHORS,
+  PROGRESS_WORDS,
+  attentionKindOf,
+  compareAttention,
+  isSideJob,
+  jobPhase,
+  needsOwner,
+  plainError,
+  retryConfirmWords,
+  retryHeldWords,
+  type AttentionAction,
+  type AttentionCard,
+  type AttentionSummary,
+  type FilmSnapshot,
+  type JobType,
+  type ProductionProgress,
+  type RetryBasis,
+  type SnapshotJob,
+} from '@docengine/core';
+import type { Database } from '@docengine/database';
+import { STEP_ESTIMATES_USD, researchEstimateUsd, stepEstimateUsd, type JobStep, type PaidStep } from './budget.ts';
+import { boardFilms, type BoardFilmsCache, type ProgressDeps } from './progress/loader.ts';
+
+/**
+ * The "Needs you" queue (dashboard S5, owner-controls OC-1): one card for everything waiting on the owner. A film's
+ * card is the progress model's answer for it (deriveProgress, needsOwner: the board's "Needs you" over the same
+ * films); an idea pitched to an active channel is a Gate 1 card; a channel whose publishing account answers with an
+ * error is a card of its own. Paused and archived channels make none (their films wait on purpose, the progress model
+ * says so), and archived films are not read.
+ *
+ * The derivation is pure (deriveAttention: rows in, cards out); the loader reads them set-based: the board's own
+ * reading of the films (a fixed number of statements, whatever their number) and one statement each for the ideas and
+ * the connections.
+ *
+ * Every action is a link to the page where it is decided, or the one call that is free to look at and safe to repeat:
+ * Retry of the job that failed a film, only where POST /api/jobs/:id/retry takes it, with its price. No card
+ * publishes, approves, or starts a paid step without its price.
+ */
+
+export interface AttentionFilm {
+  snapshot: FilmSnapshot;
+  progress: ProductionProgress;
+}
+
+/** A Gate 1 idea: pitched by its channel's Ideas agent, waiting for the owner. */
+export interface AttentionIdea {
+  id: string;
+  title: string;
+  createdAt: string;
+  channel: { id: string; slug: string; name: string };
+  mock: boolean;
+}
+
+/** A channel whose publishing account answered with an error (channel_connections.status ERROR). */
+export interface AttentionConnection {
+  channel: { id: string; slug: string; name: string };
+  error: string | null;
+  since: string;
+}
+
+/** What Home lists below the queue: a Gate 1 or Gate 2 card opens its place there. */
+export interface AttentionHome {
+  ideaIds: ReadonlySet<string>;
+  videoProjectIds: ReadonlySet<string>;
+}
+
+/** What a retry of a failed film's job is estimated to cost, by the Autopilot's own estimators, and from where. */
+export interface RetryEstimate {
+  usd: number;
+  basis: RetryBasis;
+}
+
+export interface AttentionSources {
+  serverNow: string;
+  films: readonly AttentionFilm[];
+  ideas: readonly AttentionIdea[];
+  connections: readonly AttentionConnection[];
+  home: AttentionHome;
+  /** The retries' estimates, by the failed job's id (none: the step's usual cost). */
+  estimates?: ReadonlyMap<string, RetryEstimate>;
+}
+
+const MOVING = new Set(['WORKER', 'QUEUE', 'JUDGE', 'AUTOPILOT']);
+
+/** Job types whose run is priced (the Autopilot's step estimates): a retry of any other is offered as a link only. */
+const PRICED: ReadonlySet<string> = new Set(Object.keys(STEP_ESTIMATES_USD));
+/** Held by the hard stop on visual generation when it runs for real: never a call from a card. */
+const NEVER_CALLED: ReadonlySet<JobType> = new Set(['VISUAL_GENERATION', 'INFOGRAPHIC']);
+/** The storyboard jobs: the route refuses one while another is queued or running (requireNoStoryboardJob). */
+const STORYBOARD_JOBS: ReadonlySet<JobType> = new Set(['VISUAL_PLAN', 'STORYBOARD_PREVIEW']);
+
+/** Where an estimate comes from, against the step's usual cost: more is this film's last run, less the research ceiling it ran with. */
+export function retryBasis(type: JobType, usd: number): RetryBasis {
+  const usual = STEP_ESTIMATES_USD[type as PaidStep];
+  if (usual === undefined || Math.abs(usd - usual) < 0.005) return 'USUAL';
+  return usd > usual ? 'LAST_RUN' : 'CEILING';
+}
+
+/**
+ * The job that failed a failed film, when POST /api/jobs/:id/retry recovers the film with it. The route's own rules:
+ * a FAILED job of the phase the film failed in, of the current phase sequence, the film's newest failed job (the route
+ * refuses an older one), not a side job, not held by the hard stop, no job of its type (or another storyboard job)
+ * queued or running. A second call is refused (the job is queued again already), so the call is safe to repeat. A job
+ * with no price is not called from a card. Null: the card links to the film instead.
+ */
+export function retryCall(s: FilmSnapshot): { jobId: string; type: JobType; priceUsd: number } | null {
+  if (s.project.status !== 'FAILED' || !s.project.failedFromStatus) return null;
+  const at = (j: SnapshotJob) => Date.parse(j.completedAt ?? j.createdAt) || 0;
+  const job = s.jobs.latest.filter((j) => j.status === 'FAILED').sort((a, b) => at(b) - at(a))[0];
+  if (!job || NEVER_CALLED.has(job.type) || isSideJob(job.type) || !PRICED.has(job.type)) return null;
+  let phase: string;
+  try {
+    phase = jobPhase(job.type);
+  } catch {
+    return null;
+  }
+  if (phase !== s.project.failedFromStatus || job.phaseSeq !== s.project.phaseSeq) return null;
+  // A job of its type queued or running already (or, for a storyboard job, another one): the route would refuse it.
+  if (s.jobs.active.some((j) => j.type === job.type || (STORYBOARD_JOBS.has(job.type) && STORYBOARD_JOBS.has(j.type)))) return null;
+  return { jobId: job.id, type: job.type, priceUsd: STEP_ESTIMATES_USD[job.type as PaidStep] };
+}
+
+const link = (key: AttentionAction['key'], label: string, href: string, note: string | null = null): AttentionAction => ({ key, label, href, post: null, priceUsd: null, confirm: null, note });
+
+/**
+ * A failed film's Retry: the call, asked once with what it may spend (the estimate and where it comes from) and what
+ * the video has spent of its cap; or, when the video is over its cap or the run would take it past it, the film's page
+ * with one sentence why (only the Autopilot holds a film to its cap, and only above L0: a card must not be the way past it).
+ */
+function retryActions(film: AttentionFilm, estimates: ReadonlyMap<string, RetryEstimate> | undefined): AttentionAction[] {
+  const { progress: p, snapshot: s } = film;
+  const open = link('OPEN', PROGRESS_WORDS.actions.OPEN, p.href);
+  const call = p.waitingOn.code === 'JOB_FAILED' ? retryCall(s) : null;
+  // Retry recovers the film where the route allows it; otherwise the film's page, where it is retried or rewound.
+  if (!call) return [open];
+  const estimate = estimates?.get(call.jobId) ?? { usd: call.priceUsd, basis: 'USUAL' as const };
+  const cost = { usd: estimate.usd, spentUsd: p.cost.spentUsd, capUsd: p.cost.capUsd };
+  const held = retryHeldWords({ ...cost, over: p.cost.over });
+  if (held) return [link('OPEN', PROGRESS_WORDS.actions.OPEN, p.href, held)];
+  const confirm = retryConfirmWords({ ...cost, step: JOB_TYPE_LABELS[call.type] ?? call.type, basis: estimate.basis, mock: p.flags.mock });
+  return [{ key: 'RETRY', label: p.waitingOn.action?.label ?? PROGRESS_WORDS.actions.RETRY, href: p.href, post: `/api/jobs/${call.jobId}/retry`, priceUsd: estimate.usd, confirm, note: null }, open];
+}
+
+/** The page (and the part of it) where a production's answer is decided. */
+function productionActions(film: AttentionFilm, home: AttentionHome, estimates?: ReadonlyMap<string, RetryEstimate>): AttentionAction[] {
+  const { progress: p } = film;
+  const a = p.waitingOn.action;
+  const open = link('OPEN', PROGRESS_WORDS.actions.OPEN, p.href);
+  if (!a) return [open];
+  if (a.key === 'RETRY') return retryActions(film, estimates);
+  if (a.href === '/inbox') {
+    // Gate 2 is decided on Home, in the list of videos below the queue; a film not listed there opens its Animation page.
+    const href = home.videoProjectIds.has(p.id) ? `/#${HOME_ANCHORS.video(p.id)}` : `${p.href}/animation`;
+    // After a failed upload the card opens the video, where it is approved again (or not): it approves nothing itself.
+    return [link(a.key, a.key === 'APPROVE_AGAIN' ? ATTENTION_WORDS.actions.OPEN_VIDEO : a.label, href)];
+  }
+  // The nudge runs the Autopilot, which may start a paid step: the card opens the Judge panel, where it is done.
+  const anchor = PROGRESS_ACTION_ANCHORS[a.key];
+  const href = anchor && !a.href.includes('#') ? `${a.href}#${anchor}` : a.href;
+  return [link(a.key, a.label, href)];
+}
+
+/** A film's card, or null when it does not wait on the owner (needsOwner, the board's own rule). */
+export function productionCard(film: AttentionFilm, home: AttentionHome, estimates?: ReadonlyMap<string, RetryEstimate>): AttentionCard | null {
+  const { progress: p, snapshot: s } = film;
+  if (!needsOwner(p)) return null;
+  const escalation = s.lastAction?.action === 'ESCALATED' ? s.lastAction : null;
+  // A code with no kind of its own would be a model newer than this table: it still makes a card, as a generic one.
+  const kind = attentionKindOf(p.waitingOn.code, escalation) ?? 'ESCALATION';
+  return {
+    id: `${kind}:${p.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    subject: { type: 'PRODUCTION', id: p.id, title: p.title, href: p.href },
+    production: { kind: p.kind, id: p.id, slug: s.project.slug, title: p.title, href: p.href },
+    channel: p.channel ? { id: p.channel.id, slug: p.channel.slug, name: p.channel.name } : null,
+    label: ATTENTION_WORDS.kinds[kind],
+    sentence: p.waitingOn.reason,
+    // The specifics in one plain sentence: a provider's raw body (an API error's JSON) is left out.
+    detail: plainError(p.waitingOn.detail, 400),
+    since: p.waitingOn.since,
+    code: p.waitingOn.code,
+    actions: productionActions(film, home, estimates),
+    mock: p.flags.mock,
+  };
+}
+
+export function ideaCard(idea: AttentionIdea, home: AttentionHome): AttentionCard {
+  const href = home.ideaIds.has(idea.id) ? `/#${HOME_ANCHORS.idea(idea.id)}` : `/channels/${idea.channel.slug}`;
+  return {
+    id: `GATE_1_IDEA:${idea.id}`,
+    kind: 'GATE_1_IDEA',
+    group: ATTENTION_GROUP_OF.GATE_1_IDEA,
+    subject: { type: 'IDEA', id: idea.id, title: idea.title, href },
+    production: null,
+    channel: idea.channel,
+    label: ATTENTION_WORDS.kinds.GATE_1_IDEA,
+    sentence: ATTENTION_WORDS.sentences.GATE_1_IDEA,
+    detail: null,
+    since: idea.createdAt,
+    code: null,
+    actions: [link('DECIDE_IDEA', ATTENTION_WORDS.actions.DECIDE_IDEA, href)],
+    mock: idea.mock,
+  };
+}
+
+export function connectionCard(c: AttentionConnection): AttentionCard {
+  const href = `/channels/${c.channel.slug}`;
+  return {
+    id: `CHANNEL_ERROR:${c.channel.id}`,
+    kind: 'CHANNEL_ERROR',
+    group: ATTENTION_GROUP_OF.CHANNEL_ERROR,
+    subject: { type: 'CHANNEL', id: c.channel.id, title: c.channel.name, href },
+    production: null,
+    channel: c.channel,
+    label: ATTENTION_WORDS.kinds.CHANNEL_ERROR,
+    sentence: ATTENTION_WORDS.sentences.CHANNEL_ERROR,
+    detail: plainError(c.error),
+    since: c.since,
+    code: null,
+    actions: [link('OPEN_CHANNEL', PROGRESS_WORDS.actions.OPEN_CHANNEL, href)],
+    mock: false,
+  };
+}
+
+/** The queue, in its one order (compareAttention), and the counts beside it. */
+export function deriveAttention(src: AttentionSources): { cards: AttentionCard[]; attention: AttentionSummary } {
+  const films = src.films.map((f) => productionCard(f, src.home, src.estimates)).filter((c): c is AttentionCard => c !== null);
+  const cards = [...films, ...src.ideas.map((i) => ideaCard(i, src.home)), ...src.connections.map(connectionCard)].sort(compareAttention);
+  const running = src.films.filter((f) => MOVING.has(f.progress.waitingOn.who)).length;
+  return { cards, attention: { count: cards.length, productions: films.length, running, serverNow: src.serverNow } };
+}
+
+// ── The loader ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** What a retry of a job type on a film is estimated to cost; null: not priced. */
+export type RetryEstimator = (projectId: string, type: JobType) => Promise<number | null>;
+
+/**
+ * The Autopilot's own estimators (budget.ts), so a card prices a retry as the Autopilot prices the step: research by
+ * researchEstimateUsd (its last run, else the constant held to its ceiling), any other priced step by stepEstimateUsd
+ * (the larger of the usual cost and this film's last run of it).
+ */
+export function retryEstimator(db: Database): RetryEstimator {
+  return async (projectId, type) => {
+    if (type === 'RESEARCH') return researchEstimateUsd(db, projectId);
+    if (!PRICED.has(type)) return null;
+    return stepEstimateUsd(db, projectId, type as JobStep);
+  };
+}
+
+export interface AttentionLoad {
+  /** The board's reading of the films, shared for a few seconds with the board itself (none: read now). */
+  cache?: BoardFilmsCache;
+  /** Prices each retry a card offers (none: the step's usual cost). */
+  estimate?: RetryEstimator;
+}
+
+/**
+ * The rows of the queue: the films as the board reads them (boardFilms, or the reading the board shares), and in one
+ * statement each, the ideas pitched to active channels (the newest hundred by score, as Home lists them) and the active
+ * channels whose publishing account is in error; then, for each retry a card offers (failed films only, few), its
+ * estimate. Internal channels are never read.
+ */
+export async function loadAttention(deps: ProgressDeps, home: AttentionHome, load: AttentionLoad = {}): Promise<AttentionSources> {
+  const ideasRead = deps.db.$queryRaw<{ id: string; title: string; created_at: Date; channel_id: string; slug: string; name: string; mock: boolean | null }[]>`
+    SELECT i.id, i.title, i.created_at, c.id AS channel_id, c.slug, c.name, pc.is_mock AS mock
+      FROM channel_ideas i
+      JOIN channels c ON c.id = i.channel_id
+      LEFT JOIN idea_batches b ON b.id = i.batch_id
+      LEFT JOIN provider_calls pc ON pc.id = b.provider_call_id
+     WHERE i.status = 'PITCHED' AND c.status::text = 'ACTIVE' AND NOT c.internal
+     ORDER BY i.score DESC, i.created_at DESC
+     LIMIT 100`;
+  const connectionsRead = deps.db.$queryRaw<{ channel_id: string; slug: string; name: string; last_error: string | null; updated_at: Date }[]>`
+    SELECT c.id AS channel_id, c.slug, c.name, cc.last_error, cc.updated_at
+      FROM channel_connections cc
+      JOIN channels c ON c.id = cc.channel_id
+     WHERE cc.status = 'ERROR' AND c.status::text = 'ACTIVE' AND NOT c.internal
+     ORDER BY cc.updated_at`;
+  const [{ now, films }, ideas, connections] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead]);
+  const attentionFilms = films.map((f) => ({ snapshot: f.loaded.snapshot, progress: f.progress }));
+  const estimates = new Map<string, RetryEstimate>();
+  if (load.estimate) {
+    for (const f of attentionFilms) {
+      if (!needsOwner(f.progress) || f.progress.waitingOn.code !== 'JOB_FAILED') continue;
+      const call = retryCall(f.snapshot);
+      if (!call) continue;
+      // One by one: each is two or three short statements (measured: about 2 ms a film; reading four at a time
+      // saved nothing).
+      const usd = await load.estimate(f.progress.id, call.type);
+      if (usd !== null) estimates.set(call.jobId, { usd, basis: retryBasis(call.type, usd) });
+    }
+  }
+  return {
+    serverNow: now.toISOString(),
+    films: attentionFilms,
+    ideas: ideas.map((i) => ({ id: i.id, title: i.title, createdAt: i.created_at.toISOString(), channel: { id: i.channel_id, slug: i.slug, name: i.name }, mock: i.mock === true })),
+    connections: connections.map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, error: c.last_error, since: c.updated_at.toISOString() })),
+    home,
+    estimates,
+  };
+}
+
+/** The queue as Home shows it. */
+export async function attentionQueue(deps: ProgressDeps, home: AttentionHome, load: AttentionLoad = {}): Promise<{ cards: AttentionCard[]; attention: AttentionSummary }> {
+  return deriveAttention(await loadAttention(deps, home, load));
+}
+
+/** The queue when it cannot be read: no cards, no count, and saying so (Home keeps its lists). */
+export const unavailableAttention = (now: Date = new Date()): { cards: AttentionCard[]; attention: AttentionSummary } => ({
+  cards: [],
+  attention: { count: 0, productions: 0, running: 0, serverNow: now.toISOString(), unavailable: true },
+});
+
+/** The badge's count alone (GET /api/inbox/count): the queue's summary, without its cards or their prices. */
+export async function attentionSummary(deps: ProgressDeps, load: Pick<AttentionLoad, 'cache'> = {}): Promise<AttentionSummary> {
+  return deriveAttention(await loadAttention(deps, { ideaIds: new Set(), videoProjectIds: new Set() }, { ...(load.cache ? { cache: load.cache } : {}) })).attention;
+}

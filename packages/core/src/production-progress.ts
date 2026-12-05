@@ -1160,6 +1160,11 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
     if (finished) return { who: 'NOBODY', code: 'PUBLISHED', since: publishedAt !== null ? new Date(publishedAt).toISOString() : since, action: 'OPEN', step: 'PUBLISH' };
     if (pub && pubLive) {
       if (pub.status === 'PUBLISHED') return { who: 'SCHEDULE', code: 'GOES_PUBLIC', since: pub.uploadedAt ?? pub.updatedAt, until: pub.publishAt, action: 'OPEN', step: 'PUBLISH' };
+      // An upload not started yet waits while its channel is paused or archived (the publisher holds it until the channel
+      // is active again): the pause's answer, not a stall. One already uploading runs to its end, and can still stall.
+      if ((pub.status === 'SCHEDULED' || pub.status === 'WAITING') && s.channel !== null && s.channel.status !== 'ACTIVE') {
+        return { who: 'OWNER', code: 'CHANNEL_PAUSED', vars: { channel: s.channel.name, state: s.channel.status === 'ARCHIVED' ? 'archived' : 'paused' }, since: pub.updatedAt, action: 'OPEN_CHANNEL', step: 'PUBLISH', health: 'OK' };
+      }
       if (pub.status === 'WAITING') return { who: 'SCHEDULE', code: 'UPLOAD_WAITING', detail: firstLine(pub.error), since: pub.updatedAt, until: pub.notBefore, action: 'OPEN', step: 'PUBLISH' };
       const still = now - (ms(pub.updatedAt) ?? now) > uploadStuckMs && (ms(pub.notBefore) ?? 0) <= now;
       if (still) return { who: 'STALLED', code: 'UPLOAD_STUCK', since: pub.updatedAt, action: 'OPEN', step: 'PUBLISH', health: 'STUCK' };

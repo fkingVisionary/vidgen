@@ -2,7 +2,8 @@ import type { HealthView } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
-import { ApiError, api } from '../api.ts';
+import { ApiError, api, attentionApi } from '../api.ts';
+import { badgeCount, badgeWords } from '../attention-plan.ts';
 import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
 import { PRODUCT_NAME } from '../product.ts';
 
@@ -141,10 +142,12 @@ export function Layout({ children }: { children: ReactNode }) {
   const current = activeTab(pathname);
   const health = useQuery({ queryKey: HEALTH_KEY, queryFn: fetchHealth, refetchInterval: 30_000 });
   const tone = healthTone(health.data, health.isError);
-  // The Home badge is the inbox's count, as the old Inbox link had it: ideas waiting, and finished videos the Judge did
-  // not send back. It counts what Home shows; the board's own "needs you" count is on the Making page.
-  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 60_000 });
-  const waiting = (inbox.data?.ideas.length ?? 0) + (inbox.data?.videos.filter((v) => v.judge?.verdict !== 'SEND_BACK').length ?? 0);
+  // The Home badge is the number of cards in Home's "Needs you" queue: every film the Making board counts as "needs
+  // you" (the same rule over the same films), and the ideas waiting at Gate 1 and the channels whose publishing account
+  // is in error, which are not productions and so are not on the board. It reads the count alone (GET
+  // /api/inbox/count), not the inbox; its key sits under ['inbox'], so whatever refreshes the inbox refreshes it.
+  const count = useQuery({ queryKey: ['inbox', 'count'], queryFn: attentionApi.count, refetchInterval: 60_000 });
+  const waiting = badgeCount(count.data ? { attention: count.data } : undefined);
 
   const tabs = TABS.map((t) => ({ ...t, active: current === t.key, badge: t.key === 'home' && waiting > 0 ? waiting : null }));
 
@@ -178,7 +181,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 {t.badge !== null && (
                   <span className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${t.active ? 'bg-white text-stone-900' : 'bg-red-600 text-white'}`}>
                     <span aria-hidden="true">{t.badge}</span>
-                    <span className="sr-only">, {t.badge} waiting</span>
+                    <span className="sr-only">, {badgeWords(t.badge)}</span>
                   </span>
                 )}
               </Link>
@@ -211,7 +214,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   {t.badge !== null && (
                     <span className="absolute -top-1.5 left-4 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] leading-4 text-white tabular-nums">
                       <span aria-hidden="true">{t.badge}</span>
-                      <span className="sr-only">, {t.badge} waiting</span>
+                      <span className="sr-only">, {badgeWords(t.badge)}</span>
                     </span>
                   )}
                 </span>

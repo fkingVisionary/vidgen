@@ -18,6 +18,8 @@ import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { judgeRoutes } from './routes/judge.ts';
 import { productionRoutes } from './routes/productions.ts';
+import { activityRoutes } from './routes/activity.ts';
+import { registerBoardCache } from './board-cache.ts';
 import { studioRoutes } from './routes/studio.ts';
 import { projectRoutes } from './routes/projects.ts';
 import { storyRoutes } from './routes/story.ts';
@@ -99,6 +101,8 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await brandRoutes(app, c);
   await judgeRoutes(app, c);
   await productionRoutes(app, c);
+  await activityRoutes(app, c);
+  registerBoardCache(app, c);
   await studioRoutes(app, c);
   await jobRoutes(app, c);
 

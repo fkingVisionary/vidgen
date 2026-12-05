@@ -36,3 +36,4 @@ export * from './voice-views.ts';
 export * from './storyboard-views.ts';
 export * from './production-progress.ts';
 export * from './journey.ts';
+export * from './attention.ts';

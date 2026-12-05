@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { AppContainer } from '../container.ts';
 import { withJourney } from '../progress/journey.ts';
 import { findProject } from '../views.ts';
+import { boardCacheOf } from '../board-cache.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
 const Flag = z.enum(['true', 'false']).optional();
@@ -41,6 +42,18 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
   };
 }
 
+const durationTables = new WeakMap<AppContainer, ProgressDurations>();
+
+/** The process's one measured table (the board, the card, the durations route and the inbox's "Needs you" queue read the same). */
+export function progressDurations(c: AppContainer): ProgressDurations {
+  let table = durationTables.get(c);
+  if (!table) {
+    table = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
+    durationTables.set(c, table);
+  }
+  return table;
+}
+
 /**
  * The progress model over HTTP (docs/design/STUDIO_DASHBOARD_AND_CHANNELS.md §4): where each video is, how far along,
  * who or what it is waiting on, since when, and what it has cost. Read-only: nothing here starts, decides or spends.
@@ -60,14 +73,14 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
 export async function productionRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   // One measured table for the process, kept ten minutes: the board, the card and the durations route share it. When
   // it cannot be measured the board and the card use the seeds (said once in the log); only the durations route fails.
-  const durations = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
+  const durations = progressDurations(c);
   const deps = progressDeps(c, durations);
 
   app.get('/api/productions', async (req): Promise<ProductionsJourneyBoardView> => {
     const q = BoardQuery.parse(req.query ?? {});
     // A misspelt channel is not "nothing needs you": it is no such channel (404, as the durations route answers).
     const channel = q.channel ? await findChannel(c.db, q.channel) : null;
-    const board = await productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
+    const board = await productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit }, boardCacheOf(c));
     return { ...board, items: await withJourney(c.db, board.items) };
   });
 

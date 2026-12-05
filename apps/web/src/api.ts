@@ -500,3 +500,24 @@ export const lifecycleApi = {
   /** Bring an archived film back. */
   unarchiveProject: (id: string, reason?: string) => request<ProjectDetailView>('POST', `/api/projects/${encodeURIComponent(id)}/unarchive`, reason ? { reason } : {}),
 };
+
+// ── The "Needs you" queue and the activity feed (dashboard package S5) ─────
+// Appended: nothing above this line was changed. The queue itself comes with `api.inbox` (its `cards` and `attention`).
+
+export const attentionApi = {
+  /** A card's call: the path its action names (Retry of the job that failed a film), POSTed as it is. */
+  call: (post: string) => request<unknown>('POST', post),
+  /** The badge's count alone (the queue's summary, no cards): what every page polls. */
+  count: () => request<import('@docengine/core').AttentionSummary>('GET', '/api/inbox/count'),
+  /** The activity feed, newest first: one page, and `next` to pass as `before` for the older one. */
+  activity: (q: { channel?: string; since?: string; kinds?: readonly import('@docengine/core').ActivityKind[]; before?: string; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (q.channel) params.set('channel', q.channel);
+    if (q.since) params.set('since', q.since);
+    if (q.kinds && q.kinds.length > 0) params.set('kinds', q.kinds.join(','));
+    if (q.before) params.set('before', q.before);
+    if (q.limit) params.set('limit', String(q.limit));
+    const query = params.toString();
+    return request<import('@docengine/core').ActivityView>('GET', `/api/activity${query ? `?${query}` : ''}`);
+  },
+};

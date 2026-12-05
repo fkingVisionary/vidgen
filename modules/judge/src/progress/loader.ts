@@ -618,12 +618,13 @@ function clock(deps: ProgressDeps, loaded: readonly LoadedProduction[]): Date {
  * of all of them and the same per channel. `view` narrows the items, never the counts. "All of them" is the newest
  * BOARD_MAX_FILMS films the query covers.
  */
-export async function productionsBoard(deps: ProgressDeps, query: BoardQuery = {}): Promise<ProductionsBoardView> {
+export async function productionsBoard(deps: ProgressDeps, query: BoardQuery = {}, cache?: BoardFilmsCache): Promise<ProductionsBoardView> {
   const view = query.view ?? 'all';
-  const loaded = await loadProductionSnapshots(deps.db, { ...(query.channel ? { channel: query.channel } : {}), archived: query.archived === true, internal: query.internal === true, max: BOARD_MAX_FILMS }, deps.config.videoCapUsd);
-  const now = clock(deps, loaded);
-  const context = await contextFor(deps, now, loaded.map((l) => l.channelId));
-  const all = loaded.map((l) => ({ channel: l.snapshot.channel, card: deriveProgress(l.snapshot, context(l.channelId, false)) })).sort((a, b) => compareForBoard(a.card, b.card));
+  // The default reading (every channel, no archived film, no internal channel) is the one Home's queue reads: shared
+  // for a few seconds when the caller keeps one (BoardFilmsCache).
+  const shared = cache !== undefined && !query.channel && query.archived !== true && query.internal !== true;
+  const { now, films } = shared ? await cache.read(deps) : await readBoardFilms(deps, { ...(query.channel ? { channel: query.channel } : {}), archived: query.archived === true, internal: query.internal === true, max: BOARD_MAX_FILMS });
+  const all = films.map((f) => ({ channel: f.loaded.snapshot.channel, card: f.progress })).sort((a, b) => compareForBoard(a.card, b.card));
   const shown = (card: ProductionProgress) => view === 'all' || (view === 'finished' ? card.waitingOn.who === 'NOBODY' : view === 'needs-me' ? needsOwner(card) : card.waitingOn.who !== 'NOBODY');
   const items = all.filter((x) => shown(x.card)).slice(0, Math.max(1, Math.min(query.limit ?? 50, 500))).map((x) => x.card);
   const listed = new Set(items.map((card) => card.id));
@@ -640,6 +641,66 @@ export async function productionsBoard(deps: ProgressDeps, query: BoardQuery = {
     .map((g) => ({ channel: g.channel, counts: boardCounts(g.cards), ids: g.cards.filter((card) => listed.has(card.id)).map((card) => card.id) }));
 
   return { serverNow: now.toISOString(), view, counts: boardCounts(all.map((x) => x.card)), channels, items };
+}
+
+/**
+ * Every film the board covers by default (the newest BOARD_MAX_FILMS, archived films and the films of internal or
+ * archived channels left out), each with its snapshot and its progress, read against one clock: the board's own
+ * reading, for the Needs-you queue (dashboard S5), so a film the board counts as "needs you" is exactly a card.
+ */
+export async function boardFilms(deps: ProgressDeps): Promise<BoardFilms> {
+  return readBoardFilms(deps, { archived: false, internal: false, max: BOARD_MAX_FILMS });
+}
+
+/** Films read against one clock, each with its snapshot and its progress (the board's reading). */
+export interface BoardFilms {
+  now: Date;
+  films: { loaded: LoadedProduction; progress: ProductionProgress }[];
+}
+
+async function readBoardFilms(deps: ProgressDeps, filter: SnapshotFilter): Promise<BoardFilms> {
+  const loaded = await loadProductionSnapshots(deps.db, filter, deps.config.videoCapUsd);
+  const now = clock(deps, loaded);
+  const context = await contextFor(deps, now, loaded.map((l) => l.channelId));
+  return { now, films: loaded.map((l) => ({ loaded: l, progress: deriveProgress(l.snapshot, context(l.channelId, false)) })) };
+}
+
+/**
+ * The board's default reading (boardFilms) shared for a few seconds, single-flight: the Making board, Home's queue and
+ * the badge's count read it once between them, and callers that come while it is being read wait for that one read.
+ * `clear()` drops it, so a change made through the API is seen by the next read. A failed read is not kept.
+ */
+export class BoardFilmsCache {
+  private entry: { value: Promise<BoardFilms>; settledAt: number | null } | null = null;
+  /** How many times the films were read (the measure of what the sharing saves). */
+  reads = 0;
+
+  constructor(
+    private readonly ttlMs: number,
+    private readonly nowMs: () => number = Date.now,
+    private readonly reader: (deps: ProgressDeps) => Promise<BoardFilms> = boardFilms,
+  ) {}
+
+  read(deps: ProgressDeps): Promise<BoardFilms> {
+    const e = this.entry;
+    if (e && (e.settledAt === null || this.nowMs() - e.settledAt < this.ttlMs)) return e.value;
+    const entry: { value: Promise<BoardFilms>; settledAt: number | null } = { value: this.reader(deps), settledAt: null };
+    this.entry = entry;
+    this.reads++;
+    entry.value.then(
+      () => {
+        entry.settledAt = this.nowMs();
+      },
+      () => {
+        if (this.entry === entry) this.entry = null;
+      },
+    );
+    return entry.value;
+  }
+
+  clear(): void {
+    this.entry = null;
+  }
 }
 
 /** One film's progress, with each step's start and end (the detail view). Null: no such film (an episode's story or frame is not one). */
