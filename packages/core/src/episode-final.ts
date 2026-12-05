@@ -111,7 +111,10 @@ export interface EpisodeFinalPublicationView {
   publishAt: string | null;
   url: string | null;
   uploadedAt: string | null;
-  /** The platform's or the Publisher's words when it failed or waits, else null (for "Details"). */
+  /**
+   * For "Details": when it failed, the failure in plain words (uploadFailureDetails: the platform's or the Publisher's
+   * text stays in the record and the logs, KI-383); when it waits, their words; else null.
+   */
   error: string | null;
 }
 
@@ -245,3 +248,32 @@ export const EPISODE_FINAL_WORDS = {
   },
   idle: 'nothing has moved for {n} min',
 } as const;
+
+/**
+ * Why an episode's upload did not go through, in the owner's words (KI-383), for Gate 2's Details fold: what to do
+ * where there is something to do, never the platform's or the Publisher's text (that stays in the publication's record
+ * and the Publisher's logs). The first rule whose pattern the stored error matches says it.
+ */
+export const UPLOAD_FAILURE_WORDS = {
+  rules: [
+    { key: 'copy', match: /may already hold a copy/i, words: 'The upload stopped part way, and the video may already be on your channel. Look at the channel before you approve it again, so it does not go up twice.' },
+    { key: 'unsaved', match: /the platform holds (?:it|the video) as/i, words: 'The video did go up to your channel, though its upload is marked as failed here. Look at the channel: keep that video, or remove it before you approve the episode again.' },
+    { key: 'otherAccount', match: /connected to another account/i, words: 'The channel is now connected to a different account from the one you approved it for, so nothing was sent.' },
+    { key: 'signIn', match: /sign-in no longer works|not connected|refresh token|reconnect the channel/i, words: 'The channel’s sign-in to the platform stopped working. Connect it again on the channel’s page.' },
+    { key: 'notSetUp', match: /publishing is not set up/i, words: 'Publishing is not set up on this server yet, so nothing was sent.' },
+    { key: 'limit', match: /upload limit|API quota/i, words: 'The channel reached the platform’s upload limit for now.' },
+    { key: 'refused', match: /the platform refused it/i, words: 'The platform refused the video.' },
+    { key: 'busy', match: /the platform answered \d|came back without a location|finished without a video id/i, words: 'The platform kept failing to take the video, even after trying again.' },
+    { key: 'withdrawn', match: /withdrawn/i, words: 'It was withdrawn before it was uploaded.' },
+    { key: 'mismatch', match: /nothing is sent|has no master|uploaded only as its cut approved|no Gate 2 approval|another publication of cut|another channel than|not a render of its project|configuration cannot be read/i, words: 'Nothing was sent: what was to go up no longer matched what you approved.' },
+  ],
+  other: 'Something went wrong while it was uploading.',
+  kept: 'What the platform said is kept with the episode’s record, for whoever looks into it.',
+} as const;
+
+/** The failure in plain words, then where its text is kept: what Gate 2's Details fold shows for a failed upload. */
+export function uploadFailureDetails(error: string | null | undefined): string {
+  const W = UPLOAD_FAILURE_WORDS;
+  const said = (error ? W.rules.find((r) => r.match.test(error))?.words : null) ?? W.other;
+  return error ? `${said} ${W.kept}` : said;
+}
