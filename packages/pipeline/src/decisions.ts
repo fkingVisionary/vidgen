@@ -449,16 +449,27 @@ async function draftsFromLedger(client: Client, row: { decisionKey: string; chan
 }
 
 const MEMBER_ESCALATED = 'member-escalated:';
+/**
+ * The Director's own name on an EPISODE_RESUMED it writes when the facts answered a hold (the names decided on a voice
+ * page, a story moved on: DirectorCtx.clearAnsweredHold, DIRECTOR_ACTOR in modules/judge). Nobody chose anything there:
+ * the decision it follows is recorded on its own (the name, the story's page), so it is not an owner's hold answer.
+ */
+const DIRECTOR_ACTOR = 'director';
 
 /**
  * A hold answered (EPISODE_RESUMED): HOLD_ANSWER with the action. ACCEPT and CONTINUE are linked to the judgement the
  * escalation names (the Autopilot's AUTOPILOT_ACTION event, as acceptRender reads it). The owner's note is the reason.
  */
+/** A stop of "Make one story first" (PILOT-SAFE-1): its kind, story 1's project and the judgement it was made on. */
+const FIRST_STORY_STOP = /^(first-script|first-watch):([0-9a-f-]{36}):([0-9a-f-]{36})$/;
+
 async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDraft[]> {
   const data = obj(ev.data);
   const episodeId = str(data.episodeId);
   const action = str(data.action);
   if (!episodeId || !action) return [];
+  // PILOT-DRY-2: a hold the Director cleared itself is not the owner's answer (it was recorded as one, actor "director").
+  if (str(data.by) === DIRECTOR_ACTOR) return [];
   const e = await episodeCtx(client, episodeId);
   if (!e) return [];
   const escalation = str(data.escalationId) ? await client.projectEvent.findUnique({ where: { id: str(data.escalationId)! }, select: { data: true } }) : null;
@@ -474,6 +485,13 @@ async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDr
       judgementId = str(obj(auto?.data).judgementId);
     }
   }
+  // "Make one story first" (PILOT-SAFE-1, SW-040): a stop's key names story 1 and the Judge's pass it was made on
+  // (`first-script:<projectId>:<judgementId>`, `first-watch:<projectId>:<judgementId>`); its answer is its own kind.
+  const first = FIRST_STORY_STOP.exec(key);
+  if (first) {
+    story = first[2]!;
+    judgementId = first[3]!;
+  }
   const judgement = judgementId ? await client.judgement.findUnique({ where: { id: judgementId }, select: { id: true, artifactKind: true, artifactId: true, artifactVersion: true, gate: true } }) : null;
   const detail: Record<string, unknown> = { kind: str(data.kind), code: str(data.code), candidateKey: str(data.candidateKey), named: num(data.named), key: key || null };
   if (action === 'GRANT') {
@@ -485,11 +503,11 @@ async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDr
     if (replaced) Object.assign(detail, { replacedAt: replaced.stage, storyKey: replaced.storyKey });
   }
   const status = str(held.status) as EpisodeStatus | null;
-  const stage: DecisionStage = judgement?.gate === 'ANIMATION' ? 'RENDER' : status && status in EPISODE_STATUS_STAGE ? EPISODE_STATUS_STAGE[status] : 'RENDER';
+  const stage: DecisionStage = first ? (first[1] === 'first-script' ? 'SCRIPT' : 'RENDER') : judgement?.gate === 'ANIMATION' ? 'RENDER' : status && status in EPISODE_STATUS_STAGE ? EPISODE_STATUS_STAGE[status] : 'RENDER';
   return [
     {
       sourceKey: DECISION_SOURCES.event(ev.id),
-      kind: 'HOLD_ANSWER',
+      kind: first ? (first[1] === 'first-script' ? 'FIRST_STORY_SCRIPT' : 'FIRST_STORY_WATCH') : 'HOLD_ANSWER',
       stage,
       channelId: e.channelId,
       episodeId,

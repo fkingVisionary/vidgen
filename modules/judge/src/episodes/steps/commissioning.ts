@@ -1,4 +1,4 @@
-import { PILOT_MIN_STORIES, type EpisodeHoldChoice, type EpisodePitchJobInput, type EpisodeStatus } from '@docengine/core';
+import { PILOT_MIN_STORIES, ownerNoteLine, type EpisodeHoldChoice, type EpisodePitchJobInput, type EpisodeStatus } from '@docengine/core';
 import type { Job, Prisma } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
 import { spentUsd } from '../../budget.ts';
@@ -7,6 +7,7 @@ import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type Candidate
 import { applyReconciles, pendingReconciles, researchFailureOf, type MemberReconcile } from '../ledger.ts';
 import { acceptedCommissions, loopAllowance, nextByRank, pickReplacement } from '../replacements.ts';
 import { CONTINUE, cannotStartHold, channelRefusal, resumedFor, unreadableBudgetHold } from './common.ts';
+import { firstStoryPending, firstStoryReplacement, storiesTargetNow } from './first-story.ts';
 
 /**
  * COMMISSIONING (docs/design/ANTHOLOGY_EPISODES.md §3.2, §3.7, §6.1). The Director commissions the episode's first
@@ -149,10 +150,11 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
   }
 
   const live = liveStories(snap);
-  const target = snap.episode.storiesTarget;
+  // Made one story first (PILOT-SAFE-1): the episode tells one story until the owner has watched it.
+  const target = storiesTargetNow(snap);
   if (live.length < target) return decideOpenSlot(snap, live.length);
   if (researching.length) return { kind: 'wait', why: `${researching.length} ${researching.length === 1 ? 'story is' : 'stories are'} still in research` };
-  return { kind: 'status', to: 'SCRIPTING', reason: `${live.length} stories are accepted: the episode tells ${target}` };
+  return { kind: 'status', to: 'SCRIPTING', reason: firstStoryPending(snap.episode) ? `The first story is accepted: it is made first, and the other ${snap.episode.storiesTarget - 1} wait until the owner has watched it` : `${live.length} stories are accepted: the episode tells ${target}` };
 }
 
 /**
@@ -198,7 +200,8 @@ export function answeredByFacts(snap: EpisodeSnapshot): { escalationId: string; 
 /** An open slot: the next first story, a replacement, a reserve, a repitch, or the owner. */
 function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<CommissionAction> {
   const commissioned = snap.candidates.filter((c) => c.projectId !== null).length;
-  const replacement = commissioned >= snap.episode.storiesTarget;
+  // Made one story first (PILOT-SAFE-1): its slots open in two goes (one, then the rest), each filled once by a first commission.
+  const replacement = snap.episode.oneStoryFirst ? firstStoryReplacement(snap) : commissioned >= snap.episode.storiesTarget;
   const allowance = loopAllowance(snap.resumes);
   const canReplace = snap.episode.replacementsUsed < allowance.replacements;
   const pick = !replacement ? (() => {
@@ -265,6 +268,12 @@ function unchanged(e: { status: EpisodeStatus; holdReason: string | null } | nul
   return !!e && e.status === snap.episode.status && e.holdReason === null;
 }
 
+/** The owner's notes at the stops of an episode made one story first (its episode notes, not dismissed), as brief lines. */
+export async function episodeOwnerNotes(tx: Prisma.TransactionClient, episodeId: string): Promise<string[]> {
+  const notes = await tx.reviewNote.findMany({ where: { targetKind: 'episode', targetRef: episodeId, status: { not: 'DISMISSED' } }, orderBy: { createdAt: 'asc' }, select: { text: true } });
+  return notes.map((n) => ownerNoteLine(n.text)).slice(0, 12);
+}
+
 async function applyCommission(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<CommissionAction, { kind: 'COMMISSION' }>): Promise<Applied> {
   const live = liveStories(snap).length;
   const done = await ctx.db.$transaction(async (tx): Promise<Applied | { job: Job; projectId: string }> => {
@@ -278,10 +287,19 @@ async function applyCommission(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
     const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
     const check = await canCommit(tx, e.id, x);
     if (!check.ok) return budgetShort(snap, check, `${c.candidateKey} "${c.title}"`, `commission:${c.candidateKey}`, live);
+    // Made one story first (PILOT-SAFE-1): what the owner said about story 1 at its stops goes into this story's briefs.
+    const ownerNotes = e.oneStoryFirst ? await episodeOwnerNotes(tx, e.id) : [];
     const project = await ctx.projects.createProject(
       { title: c.title.slice(0, 200), topic: c.premise.slice(0, 500), description: c.hook.slice(0, 5000) },
       DIRECTOR_ACTOR,
-      { kind: 'EPISODE_STORY', episodeId: e.id, channelId: e.channelId, channelGuideId: e.channelGuideId, format: e.format, metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey } } },
+      {
+        kind: 'EPISODE_STORY',
+        episodeId: e.id,
+        channelId: e.channelId,
+        channelGuideId: e.channelGuideId,
+        format: e.format,
+        metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey }, ...(ownerNotes.length ? { ownerNotes } : {}) },
+      },
       tx,
     );
     await tx.episodeCandidate.update({ where: { id: c.id }, data: { projectId: project.id, status: 'RESEARCHING' } });

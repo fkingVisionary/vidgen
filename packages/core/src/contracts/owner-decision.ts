@@ -43,6 +43,10 @@ export const DECISION_KINDS = [
   'RULE_DECISION',
   'SUGGESTION_DECISION',
   'CANCEL',
+  /** "Make one story first" (PILOT-SAFE-1, SW-040): the owner read story 1's script (Looks good, or Change this). */
+  'FIRST_STORY_SCRIPT',
+  /** …and watched story 1 finished (Make the rest, or Fix this). */
+  'FIRST_STORY_WATCH',
 ] as const;
 export type DecisionKind = (typeof DECISION_KINDS)[number];
 
@@ -333,6 +337,14 @@ export function decisionAgreement(a: AgreementInput): DecisionAgreement {
       if (!v) return 'NONE';
       if (a.action === 'ACCEPT') return 'OWNER_KEPT';
       if (a.action === 'CONTINUE') return 'AGREE';
+      return 'NONE';
+    case 'FIRST_STORY_SCRIPT':
+    case 'FIRST_STORY_WATCH':
+      // The stop is made once the Judge passed story 1's script (its render): going on agrees, asking for a change
+      // rejects what the Judge passed.
+      if (v !== 'PASS') return 'NONE';
+      if (a.action === 'CONTINUE') return 'AGREE';
+      if (a.action === 'CHANGE') return 'OWNER_REJECTED';
       return 'NONE';
     case 'STAGE_GATE':
       if (!v || v === 'REJECT') return 'NONE';

@@ -1,4 +1,4 @@
-import { EpisodeCancelInput, type EpisodeDecisionInput, type EpisodePageView, type EpisodePitchInput, type EpisodeReadinessView, type EpisodeResumeInput, type EpisodeSummaryView, type TopicIdeasFreshView } from '@docengine/core';
+import { EpisodeCancelInput, FirstStoryTermSampleInput, type EpisodeDecisionInput, type EpisodeFirstStoryView, type EpisodePageView, type EpisodePitchInput, type EpisodeReadinessView, type EpisodeResumeInput, type EpisodeSummaryView, type TopicIdeasFreshView } from '@docengine/core';
 import { TopicIdeasService, type EpisodeCancellation, type EpisodeResumption, type EpisodeService, type PitchedEpisode, type ThemeDecision } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
 import { episodeReadiness, loadEpisodePage, loadEpisodeSummaries } from '../episode-views.ts';
+import { loadFirstStory, sampleFirstStoryTerm, type TermSampleResult } from '../first-story.ts';
 
 /** What every episode route answers while EPISODES_ENABLED is off. */
 export const EPISODES_OFF = 'Episodes are switched off';
@@ -98,7 +99,28 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
     return loadEpisodePage(c.db, episodeId(req.params), { autopilotEnabled: c.env.AUTOPILOT_ENABLED });
   });
 
-  /** Gate 1: { decision: 'APPROVE', first?, strike? } or { decision: 'DENY', reason }. */
+  /**
+   * "Make one story first" (PILOT-SAFE-1, SW-040): the first story's section of the page at either stop (its script as
+   * it will be spoken with the Judge's scores and notes, the names to hear, the finished story, the owner's notes). A
+   * 409 for an episode that was not started with the option. The stops are answered through resume, and stopped
+   * through cancel.
+   */
+  app.get('/api/episodes/:id/first-story', async (req, reply): Promise<EpisodeFirstStoryView | undefined> => {
+    if (!service(reply)) return;
+    return loadFirstStory(c.db, c.providers, episodeId(req.params));
+  });
+
+  /** One name of the first story's script, voiced in the channel's voice ({ term, maxCostUsd? }): priced before the call, on the story's ledger, kept. */
+  app.post('/api/episodes/:id/first-story/terms/sample', async (req, reply): Promise<TermSampleResult | undefined> => {
+    if (!service(reply)) return;
+    const id = episodeId(req.params);
+    const input = FirstStoryTermSampleInput.parse(req.body ?? {});
+    const made = await sampleFirstStoryTerm(c.db, c.providers, id, input);
+    req.log.info({ actor: actorOf(req), episodeId: id, term: made.term, usd: made.usd, reused: made.reused }, "a name of the episode's first story was voiced");
+    return made;
+  });
+
+  /** Gate 1: { decision: 'APPROVE', first?, strike?, oneStoryFirst? } or { decision: 'DENY', reason }. */
   app.post('/api/episodes/:id/decision', async (req, reply): Promise<ThemeDecision | undefined> => {
     const episodes = service(reply);
     if (!episodes) return;

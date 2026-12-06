@@ -173,6 +173,8 @@ export interface ResumeSnap {
   kind: EpisodeHoldKind | null;
   code: string | null;
   createdAt: Date;
+  /** The owner's words with it (null or absent: none): CHANGE carries what to change (PILOT-SAFE-1). */
+  note?: string | null;
 }
 
 /** The episode's budget as the Director reads it: its committed cost, or why it cannot be read (an unreadable grant). */
@@ -201,6 +203,16 @@ export interface EpisodeSnapshot {
     episodeCapUsd: number;
     /** The settings snapshot (null: it cannot be read). */
     settings: EpisodeSettings | null;
+    /**
+     * "Make one story first" (PILOT-SAFE-1, SW-040; absent: off): only the first story is made until the owner has read
+     * its script and watched it finished (steps/first-story.ts). `firstStoryProjectId`: the story whose script the
+     * owner passed (its Autopilot takes it on past the episode's waits); `restStartedAt`: "Make the rest".
+     */
+    oneStoryFirst?: boolean;
+    firstStoryProjectId?: string | null;
+    restStartedAt?: Date | null;
+    /** With the option on: the commissions that were not replacements (EPISODE_STORY_COMMISSIONED, kind COMMISSION, replacement false). */
+    firstCommissions?: number;
   };
   /** The frame project (escalated: its Autopilot's escalation that still stands; null or absent: none). */
   frame: { status: ProjectStatus; archived: boolean; activeJobs: JobType[]; escalated?: AutopilotEscalationSnap | null };
@@ -233,6 +245,15 @@ export interface PendingNameSnap {
 }
 
 const keyNumber = (key: string) => Number(key.slice(1)) || 0;
+
+/** The commissions of an episode made one story first that were not replacements (its slots opened so far, filled once each). */
+async function firstCommissionsOf(db: Database, frameProjectId: string): Promise<number> {
+  const rows = await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: 'EPISODE_STORY_COMMISSIONED' }, select: { data: true } });
+  return rows.filter((r) => {
+    const d = r.data as { kind?: unknown; replacement?: unknown } | null;
+    return d?.kind === 'COMMISSION' && d.replacement === false;
+  }).length;
+}
 
 /** The episode as it is stored now (null: it does not exist). One query at a time. */
 export async function loadSnapshot(db: Database, episodeId: string, now: Date = new Date()): Promise<EpisodeSnapshot | null> {
@@ -321,6 +342,10 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
       storyCapUsd: Number(e.storyCapUsd),
       episodeCapUsd: Number(e.episodeCapUsd),
       settings: settings.success ? settings.data : null,
+      oneStoryFirst: e.oneStoryFirst,
+      firstStoryProjectId: e.firstStoryProjectId,
+      restStartedAt: e.restStartedAt,
+      ...(e.oneStoryFirst ? { firstCommissions: await firstCommissionsOf(db, e.frameProjectId) } : {}),
     },
     frame: { status: frame?.status ?? 'IDEA', archived: !!frame?.archivedAt, activeJobs: frameJobs.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type), escalated: frameEscalated },
     candidates: candidates.map((c) => ({
@@ -390,7 +415,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     resumes: events.flatMap((ev) => {
       if (ev.type !== EPISODE_RESUMED) return [];
       const d = EpisodeResumedData.safeParse(ev.data);
-      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt, note: d.data.note }] : [];
     }),
     budget,
     names,
@@ -407,7 +432,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts); a story's or the frame's Autopilot escalated it to a person
  * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {

@@ -150,8 +150,19 @@ describe('the agreement, computed by code (§4.1)', () => {
     }
   });
 
+  it('the stops of "Make one story first": going on agrees with the Judge’s pass, a change rejects it (PILOT-SAFE-1)', () => {
+    for (const kind of ['FIRST_STORY_SCRIPT', 'FIRST_STORY_WATCH'] as const) {
+      expect(agree(kind, 'CONTINUE', 'PASS')).toBe('AGREE');
+      expect(agree(kind, 'CHANGE', 'PASS')).toBe('OWNER_REJECTED');
+      expect(agree(kind, 'CANCEL', 'PASS')).toBe('NONE');
+      for (const verdict of [null, 'SEND_BACK', 'ESCALATE', 'REJECT'] as const) expect(agree(kind, 'CONTINUE', verdict)).toBe('NONE');
+    }
+    expect(WHY_ROW_KINDS).not.toContain('FIRST_STORY_SCRIPT');
+    expect(WHY_ROW_KINDS).not.toContain('FIRST_STORY_WATCH');
+  });
+
   it('every other kind compares nothing at write, whatever the verdict', () => {
-    const compared = new Set<DecisionKind>(['GATE2_APPROVE', 'GATE2_REJECT', 'HOLD_ANSWER', 'STAGE_GATE', 'PRONUNCIATION', 'TITLE_PICK', 'THUMBNAIL_PICK']);
+    const compared = new Set<DecisionKind>(['GATE2_APPROVE', 'GATE2_REJECT', 'HOLD_ANSWER', 'STAGE_GATE', 'PRONUNCIATION', 'TITLE_PICK', 'THUMBNAIL_PICK', 'FIRST_STORY_SCRIPT', 'FIRST_STORY_WATCH']);
     for (const kind of DECISION_KINDS.filter((k) => !compared.has(k))) {
       for (const verdict of [null, ...JUDGE_VERDICTS]) {
         for (const machineAgrees of [null, true, false]) expect(agree(kind, 'APPROVE', verdict, machineAgrees), `${kind} ${verdict}`).toBe('NONE');
