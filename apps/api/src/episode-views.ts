@@ -20,6 +20,7 @@ import {
   ownerHold,
   ownerNamedSentence,
   deriveEpisodeJourney,
+  episodeOutSentence,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
   EPISODE_PROGRESS_WORDS,
@@ -375,6 +376,8 @@ interface Loaded {
   autopilot: boolean;
   /** By open episode: its budget (A5a: what is committed, each member's share and spend); null when it cannot be read. */
   budgets: Map<string, EpisodeBudget | null>;
+  /** By APPROVED episode: its upload once the platform has it, in the owner's words (KI-519; episodeOutSentence). */
+  out: Map<string, string>;
 }
 
 /** What the episodes' views are read with besides the database. */
@@ -436,6 +439,8 @@ interface ActionRow {
   data: unknown;
   message: string;
   created_at: Date;
+  /** A failed render's escalation whose hold the owner answered with "Render it again" (KI-510): its Autopilot renders it again. */
+  render_again?: boolean;
 }
 
 /** The fields of an AUTOPILOT_ACTION event the progress view reads. */
@@ -488,12 +493,13 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
   const autopilot = o.autopilotEnabled ?? true;
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map() };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map(), out: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs] = await Promise.all([
+  const approved = episodes.filter((e) => e.status === 'APPROVED');
+  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs, publications] = await Promise.all([
     // The open episodes' budgets (KI-278: what is committed and expected), a few statements each.
     Promise.all(episodes.filter((e) => isOpen(e.status)).map(async (e) => [e.id, await readBudget(db, e.id)] as const)),
     // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
@@ -550,11 +556,17 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
+    // KI-510: with whether a failed render's escalation was answered by the owner's "Render it again" on its hold.
     db.$queryRaw<ActionRow[]>`
-      SELECT DISTINCT ON (e.project_id) e.project_id, e.data, e.message, e.created_at
-        FROM project_events e JOIN projects p ON p.id = e.project_id
-       WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
-       ORDER BY e.project_id, e.created_at DESC, e.id DESC`,
+      SELECT a.project_id, a.data, a.message, a.created_at,
+             (a.data ->> 'action' = 'ESCALATED' AND a.data ->> 'code' = 'render-failed' AND EXISTS (
+                SELECT 1 FROM project_events h JOIN project_events r ON r.project_id = h.project_id AND r.type = ${EPISODE_RESUMED} AND r.data ->> 'escalationId' = h.id::text
+                 WHERE h.project_id = a.frame_project_id AND h.type = ${EPISODE_ESCALATED} AND h.data ->> 'key' = ${MEMBER_ESCALATED_KEY} || a.project_id::text || ':' || a.id::text
+                   AND r.data ->> 'action' = 'CONTINUE' AND COALESCE(r.data ->> 'by', '') <> 'director')) AS render_again
+        FROM (SELECT DISTINCT ON (e.project_id) e.project_id, e.id, e.data, e.message, e.created_at, ep.frame_project_id
+                FROM project_events e JOIN projects p ON p.id = e.project_id JOIN episodes ep ON ep.id = p.episode_id
+               WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
+               ORDER BY e.project_id, e.created_at DESC, e.id DESC) a`,
     // KI-23: the frame renders moving: queued again after a restart stopped one (its job's note), or where the running
     // attempt resumed (its EPISODE_FRAME_RESUMED since it started).
     db.$queryRaw<{ project_id: string; status: string; interrupted: boolean; resumed: unknown }[]>`
@@ -564,6 +576,10 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
                ORDER BY e.created_at DESC LIMIT 1) AS resumed
         FROM jobs j
        WHERE j.project_id IN (${frameList}) AND j.type = 'EPISODE_FRAME_RENDER' AND j.status IN ('QUEUED', 'RUNNING')`,
+    // KI-519: the APPROVED episodes' uploads (their frame projects' publications), newest first.
+    approved.length
+      ? db.publication.findMany({ where: { projectId: { in: approved.map((e) => e.frameProjectId) } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { projectId: true, status: true, privacy: true, publishAt: true } })
+      : Promise.resolve([]),
   ]);
   const named = new Map<string, { at: Date; stories: NamedStory[] }>();
   const statusAt = new Map<string, Date>();
@@ -645,7 +661,20 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     channels: new Map(channels.map((ch) => [ch.id, { name: ch.name, slug: ch.slug, status: ch.status, autonomyLevel: ch.autonomyLevel }])),
     autopilot,
     budgets: new Map(budgets),
+    out: outOf(approved, publications, now),
   };
+}
+
+/** By APPROVED episode: its newest publication's sentence once it is out (KI-519), from its frame project's publications, newest first. */
+function outOf(approved: readonly EpisodeRow[], publications: readonly { projectId: string; status: string; privacy: string; publishAt: Date | null }[], now: Date): Map<string, string> {
+  const newest = new Map<string, (typeof publications)[number]>();
+  for (const p of publications) if (!newest.has(p.projectId)) newest.set(p.projectId, p);
+  const out = new Map<string, string>();
+  for (const e of approved) {
+    const said = episodeOutSentence(newest.get(e.frameProjectId), now);
+    if (said) out.set(e.id, said);
+  }
+  return out;
 }
 
 /** The episode's budget, or null when a grant on it cannot be read (the page says committed is not shown). */
@@ -802,7 +831,7 @@ function activityOf(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null):
   const named = l.named.get(e.frameProjectId)?.stories ?? [];
   const looking = e.status === 'PITCHED' && named.some((s) => namedView(s, hold).looking);
   const more = e.status === 'PITCHED' && !!l.topUps.get(e.id)?.pending;
-  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null };
+  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null, out: l.out.get(e.id) ?? null };
 }
 
 /** The stories to pick: the owner's named ones first (pinned, in the owner's order), then the pitch's by rank. Struck and dropped ones are left out. */
@@ -897,6 +926,25 @@ export function escalationOf(a: Pick<ActionRow, 'data' | 'message' | 'created_at
   const d = (a?.data ?? null) as ActionData | null;
   if (!a || d?.action !== 'ESCALATED') return null;
   return { kind: classifyEscalation({ code: d.code ?? null, key: d.key ?? null, judgementId: d.judgementId ?? null, message: a.message }), message: a.message, at: a.created_at };
+}
+
+/** The key prefix of the Director's hold for a member's escalation (modules/judge steps/common.ts MEMBER_ESCALATED). */
+const MEMBER_ESCALATED_KEY = 'member-escalated:';
+
+/**
+ * A member's escalation for a step that stopped with an error, as it stands for the owner (KI-511): not theirs any more
+ * once the step is being done again — the member has a job queued or running, or a render newer than the escalation
+ * that has not failed (rendered again from the Animation page, say), or the owner answered its hold with "Render it
+ * again" (KI-510: its Autopilot renders it at its next look). Any other escalation is as escalationOf read it.
+ */
+export function standingEscalation(
+  esc: { kind: EscalationKind; message: string; at: Date } | null,
+  f: { jobsActive: boolean; render: { status: string; createdAt: Date } | null; renderAgain: boolean },
+): { kind: EscalationKind; message: string; at: Date } | null {
+  if (!esc || !FAILED_ESCALATIONS.has(esc.kind)) return esc;
+  if (f.jobsActive || f.renderAgain) return null;
+  if (f.render && f.render.createdAt.getTime() > esc.at.getTime() && f.render.status !== 'FAILED' && f.render.status !== 'CANCELLED') return null;
+  return esc;
 }
 
 /** The Judge passed the member's newest render as its segment (the Autopilot's newest action records it). */
@@ -1009,7 +1057,11 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const jobs = projectId ? l.jobTypes.get(projectId) : undefined;
     const render = projectId ? l.renders.get(projectId)?.latest : null;
     const action = projectId ? l.actions.get(projectId) : undefined;
-    const escalation = escalationOf(action);
+    const escalation = standingEscalation(escalationOf(action), {
+      jobsActive: !!jobs && (jobs.running.length > 0 || jobs.queued.length > 0),
+      render: render ? { status: render.status, createdAt: render.created_at } : null,
+      renderAgain: !!action?.render_again,
+    });
     const names = projectId ? (l.names.get(projectId) ?? []) : [];
     const held = heldOver(esc, c?.candidateKey ?? null);
     const lane = storyLaneOf({
@@ -1036,7 +1088,7 @@ function frameOf(e: EpisodeRow, l: Loaded) {
   const member = l.members.get(e.frameProjectId) ?? null;
   const jobs = l.jobTypes.get(e.frameProjectId);
   const parts = (l.segments.get(e.id) ?? []).filter((s) => s.role !== 'STORY');
-  const escalation = escalationOf(l.actions.get(e.frameProjectId));
+  const escalation = standingEscalation(escalationOf(l.actions.get(e.frameProjectId)), { jobsActive: !!jobs && (jobs.running.length > 0 || jobs.queued.length > 0), render: null, renderAgain: false });
   const names = l.names.get(e.frameProjectId) ?? [];
   const lane = frameLaneOf({
     episodeStatus: e.status,

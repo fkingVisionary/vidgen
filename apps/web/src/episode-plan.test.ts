@@ -139,11 +139,11 @@ describe('the bottom bar', () => {
     expect(barWords({ stories: 3, window: WINDOW_3, capUsd: null, expectedUsd: null }).cost).toBeNull();
   });
 
-  it('while it runs: what is committed and what the whole episode is expected to cost, called an estimate (KI-278)', () => {
-    expect(runMoneyWords({ committedUsd: 54, expectedTotalUsd: 49.65 })).toBe('$54 committed · expected about $50 in all, an estimate');
+  it('while it runs: what is set aside, said as the parts\' limits, and what the whole episode is expected to cost, called an estimate (KI-278, KI-515)', () => {
+    expect(runMoneyWords({ committedUsd: 54, expectedTotalUsd: 49.65 })).toBe("$54 set aside (each part's limit) · expected about $50 in all, an estimate");
     setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
-    expect(runMoneyWords({ committedUsd: 48.3, expectedTotalUsd: 49.65 })).toBe('$48.30 committed · expected about $50 in all (about A$73), an estimate');
-    expect(runMoneyWords({ committedUsd: 12, expectedTotalUsd: null })).toBe('$12 committed');
+    expect(runMoneyWords({ committedUsd: 48.3, expectedTotalUsd: 49.65 })).toBe("$48.30 set aside (each part's limit) · expected about $50 in all (about A$73), an estimate");
+    expect(runMoneyWords({ committedUsd: 12, expectedTotalUsd: null })).toBe("$12 set aside (each part's limit)");
     // Over, or its budget unreadable: nothing to say.
     expect(runMoneyWords({ committedUsd: null, expectedTotalUsd: null })).toBeNull();
   });

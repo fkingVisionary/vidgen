@@ -7,7 +7,8 @@ import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, s
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
 import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
-import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, overshareGrantUsd, overshareOf, rewoundStoryHold, stuckHold } from './steps/common.ts';
+import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, overshareGrantUsd, overshareOf, renderAgainAsked, renderAgainUsd, rewoundStoryHold, stuckHold } from './steps/common.ts';
+import { renderTurnWaiting } from './steps/producing.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
@@ -477,6 +478,37 @@ describe('holds the facts raise or answer', () => {
     expect(isRenderHeld({ ...escalated, gate: 'STORYBOARD' })).toBe(false);
     expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, judgementId: null } } : m)) })).toMatchObject({ code: 'member-escalated', choices: [{ action: 'CONTINUE' }] });
     expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'render-failed' } } : m)) })).toMatchObject({ kind: 'job-failed', code: 'member-escalated' });
+  });
+
+  it("offers to render a story whose render failed again, at what it was estimated at (KI-510); the owner's answer lets it take the render turn", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
+    const message = "The animated render of storyboard v1 failed at its first try: the scene has no cue (test). Render it again from its episode's hold, or from the Animation page. Rendering it again costs about $0.56.";
+    const escalated = { eventId: 'ev-f', code: 'render-failed', gate: null, message, createdAt: at('2026-12-04T11:00:00.000Z') };
+    const s: EpisodeSnapshot = { ...base, members: base.members.map((m, i) => ({ ...m, status: 'STORYBOARD_APPROVED' as const, activeJobs: [], escalated: i === 0 ? escalated : null })) };
+    const hold = memberEscalationHold(s);
+    expect(hold).toMatchObject({ kind: 'job-failed', code: 'member-escalated', key: 'member-escalated:proj-1:ev-f', choices: [{ action: 'CONTINUE', label: 'Render K1 again (about $0.56)' }] });
+    expect(hold!.choices).toHaveLength(1);
+    expect(renderAgainUsd(message)).toBe(0.56);
+    // No estimate said: no cost in the label. Another failed step keeps "Go on".
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, message: message.replace(' Rendering it again costs about $0.56.', '') } } : m)) })?.choices).toEqual([{ action: 'CONTINUE', label: 'Render K1 again' }]);
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'job-failed' } } : m)) })?.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: K1 is fixed, or I decide it on its own page' }]);
+
+    // The render turn: before the owner answers, the failed story is not nudged (it is the owner's); once they asked
+    // for it again it waits for the turn like any story not rendered yet, and is nudged when no story renders.
+    const view = { segments: s.members.map((m, i) => ({ role: 'STORY' as const, storyProjectId: m.projectId, status: 'PLANNED' as const, segmentKey: `S${i + 1}` })) } as never;
+    expect(renderTurnWaiting(s, view)).toEqual(['proj-2', 'proj-3']);
+    const asked = { ...s, resumes: [{ ...resume('CONTINUE', 'member-escalated:proj-1:ev-f'), by: 'owner' }] };
+    expect(renderAgainAsked(asked, asked.members[0]!)).toBe(true);
+    expect(renderTurnWaiting(asked, view)).toEqual(['proj-1', 'proj-2', 'proj-3']);
+    // Answered, the same escalation does not hold the episode again.
+    expect(memberEscalationHold(asked)).toBeNull();
+    // A hold the Director cleared itself (the story moved on) is not the owner's ask; another code is not a render ask.
+    const cleared = { ...s, resumes: [{ ...resume('CONTINUE', 'member-escalated:proj-1:ev-f'), by: 'director' }] };
+    expect(renderAgainAsked(cleared, cleared.members[0]!)).toBe(false);
+    expect(renderTurnWaiting(cleared, view)).toEqual(['proj-2', 'proj-3']);
+    expect(renderAgainAsked(asked, { ...asked.members[0]!, escalated: { ...escalated, code: 'job-failed' } })).toBe(false);
+    // While a story renders, nobody is nudged.
+    expect(renderTurnWaiting({ ...asked, members: asked.members.map((m, i) => (i === 1 ? { ...m, activeJobs: ['ANIMATION_RENDER'] } : m)) }, view)).toEqual([]);
   });
 
   it('says "stopped with an error" only for what failed: a send-back used up or names are something to fix (PILOT-DRY)', () => {

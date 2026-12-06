@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
+  EPISODE_ESCALATED,
+  EPISODE_RESUMED,
   EpisodeSettings,
   JUDGE_GATE_LABELS,
   STAGE_LABELS,
@@ -33,6 +35,7 @@ import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, researchEstimateUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { shownMean, type CommissionRecord } from './commissioning.ts';
 import { EpisodeBudgetUnreadableError, FRAME_RESERVE_USD, grantsFor } from './episodes/budget.ts';
+import { MEMBER_ESCALATED } from './episodes/steps/common.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 import { JudgeUnavailableError, commissionRecordFor, type Judge, type JudgeOptions } from './judge.ts';
 import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
@@ -441,6 +444,50 @@ const unreadableConfig = (problem: string) => `the channel's configuration canno
 const sentence = (clause: string) => clause.charAt(0).toUpperCase() + clause.slice(1);
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
+/** The Director's name on a hold it cleared itself (episodes/director-ctx.ts DIRECTOR_ACTOR): never the owner's answer. */
+const DIRECTOR_ACTOR = 'director';
+
+/**
+ * How many tries a failed job used, said in a message (KI-512): "at its first try" when it was not tried again (a
+ * non-retryable error, say), "after N tries" when it was. Nothing when the job is not known. The owner's sentence
+ * (packages/core episode-hold.ts) says "even after trying again" only when the message does not say "at its first try".
+ */
+export function triesSaid(attempts: number | null | undefined): string {
+  if (attempts === null || attempts === undefined || attempts < 1) return '';
+  return attempts === 1 ? ' at its first try' : ` after ${attempts} tries`;
+}
+
+/**
+ * A story's or a film's failed render, said by the Autopilot (render-failed): the try count (KI-512), the error, and the
+ * way out. A story of an episode is rendered again from the episode's hold, which says what it costs (KI-510): the
+ * failed render's own estimate is said here ("Rendering it again costs about $0.56."), and the Director's choice carries it.
+ */
+export function renderFailedMessage(
+  ctx: { episode: unknown; project: Pick<Project, 'kind'> },
+  version: number,
+  last: { error: string | null; estimatedCostUsd: Prisma.Decimal | number | null; job: { error: string | null; attempts: number } | null },
+): string {
+  const member = !!ctx.episode && ctx.project.kind === 'EPISODE_STORY';
+  // A single film's message is as it always was (autopilot-film snapshot).
+  const head = `The animated render of storyboard v${version} failed${member ? triesSaid(last.job?.attempts) : ''}: ${short(last.error ?? last.job?.error ?? 'see the Animation page')}.`;
+  if (!member) return `${head} Render it again from the Animation page.`;
+  const about = last.estimatedCostUsd === null ? null : Number(last.estimatedCostUsd);
+  const cost = about !== null && Number.isFinite(about) && about > 0 ? ` Rendering it again costs about $${about.toFixed(2)}.` : '';
+  return `${head} Render it again from its episode's hold, or from the Animation page.${cost}`;
+}
+
+/** The fixes a render's job was asked with (AnimationService.render's opts.fixes, kept in the job's input); null: none. */
+export function renderFixesOf(input: unknown): Record<string, string[]> | null {
+  const fixes = (input as { fixes?: unknown } | null)?.fixes;
+  if (!fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return null;
+  const out: Record<string, string[]> = {};
+  for (const [shot, list] of Object.entries(fixes as Record<string, unknown>)) {
+    const said = Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+    if (said.length) out[shot] = said;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** The code of an escalation that is the Judge's own verdict: its call would pass the budget (a COST_OVERRUN risk), else its judgement. */
 function judgeEscalationCode(j: Pick<Judgement, 'risks'>): EscalationCode {
   const risks = Array.isArray(j.risks) ? (j.risks as { flag?: unknown }[]) : [];
@@ -808,8 +855,10 @@ export class Autopilot {
         this.nudge(ctx, 'research failed');
         return false;
       }
-      const job = await db.job.findFirst({ where: { projectId: project.id, status: 'FAILED' }, orderBy: { completedAt: 'desc' }, select: { id: true, type: true, error: true } });
-      await this.escalate(ctx, null, 'job-failed', `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}: ${short(job?.error ?? 'unknown error')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
+      const job = await db.job.findFirst({ where: { projectId: project.id, status: 'FAILED' }, orderBy: { completedAt: 'desc' }, select: { id: true, type: true, error: true, attempts: true } });
+      // An episode's member says how many tries the job used (KI-512); a single film's message is as it always was.
+      const tries = ctx.episode ? triesSaid(job?.attempts) : '';
+      await this.escalate(ctx, null, 'job-failed', `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}${tries}: ${short(job?.error ?? 'unknown error')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
       return false;
     }
     const gate = gateOf(project.status, project.kind);
@@ -1181,13 +1230,20 @@ export class Autopilot {
     const { project } = ctx;
     const approved = await db.storyboard.findFirst({ where: { projectId: project.id, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
     if (!approved) return false;
-    const renders = await db.animationRender.findMany({ where: { storyboardId: approved.id }, orderBy: { createdAt: 'desc' }, include: { job: { select: { status: true, error: true } } } });
+    const renders = await db.animationRender.findMany({ where: { storyboardId: approved.id }, orderBy: { createdAt: 'desc' }, include: { job: { select: { status: true, error: true, attempts: true, input: true } } } });
+    let again: { id: string; fixes: Record<string, string[]> | null } | null = null;
     if (renders.length) {
       const last = renders[0]!;
       const failed = last.status === 'FAILED' || last.job?.status === 'FAILED' || last.job?.status === 'CANCELLED';
-      if (failed) await this.escalate(ctx, null, 'render-failed', `The animated render of storyboard v${approved.version} failed: ${short(last.error ?? last.job?.error ?? 'see the Animation page')}. Render it again from the Animation page.`, `render-failed:${last.id}`);
-      if (last.status === 'SUCCEEDED') return this.judgeRender(ctx, approved, renders.length);
-      return false;
+      // KI-510: a story of an episode whose render failed is rendered again once its owner asked for it on the episode's
+      // hold ("Render it again"), once per failed render, by the same request and budget checks as its first render, and
+      // with the fixes the failed render was asked with (the Judge's, or the owner's "Fix this" at the first story's stop).
+      if (failed && last.status !== 'SUCCEEDED' && (await this.renderAgainAsked(ctx, last.id))) again = { id: last.id, fixes: renderFixesOf(last.job?.input) };
+      else {
+        if (failed) await this.escalate(ctx, null, 'render-failed', renderFailedMessage(ctx, approved.version, last), `render-failed:${last.id}`);
+        if (last.status === 'SUCCEEDED') return this.judgeRender(ctx, approved, renders.length);
+        return false;
+      }
     }
     const episodeId = project.kind === 'EPISODE_STORY' ? project.episodeId : null;
     if (episodeId && (await this.renderingStory(episodeId, project.id))) return this.holdRender(ctx);
@@ -1201,8 +1257,9 @@ export class Autopilot {
     const maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
     const request = () =>
       this.start(ctx, 'ANIMATION_RENDER', estimate.totalUsd, async () => {
-        await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
-        return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
+        await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, again?.fixes ? { fixes: again.fixes } : undefined);
+        const said = again ? ` again, as its owner asked after render ${again.id} failed${again.fixes ? ', with the fixes it was asked with' : ''}` : '';
+        return `Autopilot requested the animated render of storyboard v${approved.version}${said} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
       });
     return episodeId ? this.inRenderTurn(ctx, episodeId, request) : request();
   }
@@ -1231,6 +1288,30 @@ export class Autopilot {
       select: { projectId: true },
     });
     return job?.projectId ?? null;
+  }
+
+  /**
+   * Whether the owner asked for this failed render of a story to be rendered again (KI-510): its Autopilot escalated it
+   * (render-failed, keyed on the render), the episode's Director held the episode for that escalation (member-escalated),
+   * and the owner answered that hold with its "Render it again" (CONTINUE). A hold the Director cleared itself (the story
+   * moved on) is not the owner's answer. A single film's render is rendered again from its Animation page.
+   */
+  private async renderAgainAsked(ctx: Ctx, renderId: string): Promise<boolean> {
+    const { db } = this.deps;
+    if (!ctx.episode || ctx.project.kind !== 'EPISODE_STORY') return false;
+    const escalated = await db.projectEvent.findMany({
+      where: { projectId: ctx.project.id, type: EVENT.AUTOPILOT_ACTION, AND: [{ data: { path: ['action'], equals: 'ESCALATED' } }, { data: { path: ['key'], equals: `render-failed:${renderId}` } }] },
+      select: { id: true },
+    });
+    if (!escalated.length) return false;
+    const frame = ctx.episode.frameProjectId;
+    const holds = await db.projectEvent.findMany({ where: { projectId: frame, type: EPISODE_ESCALATED, OR: escalated.map((e) => ({ data: { path: ['key'], equals: `${MEMBER_ESCALATED}${ctx.project.id}:${e.id}` } })) }, select: { id: true } });
+    if (!holds.length) return false;
+    const answer = await db.projectEvent.findFirst({
+      where: { projectId: frame, type: EPISODE_RESUMED, AND: [{ data: { path: ['action'], equals: 'CONTINUE' } }, { NOT: { data: { path: ['by'], equals: DIRECTOR_ACTOR } } }], OR: holds.map((h) => ({ data: { path: ['escalationId'], equals: h.id } })) },
+      select: { id: true },
+    });
+    return !!answer;
   }
 
   private holdRender(ctx: Ctx, asking = false): false {

@@ -1,7 +1,7 @@
 import { EPISODE_PROGRESS_WORDS as W, type EpisodeCost } from '@docengine/core';
 import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
-import { STORY_ESTIMATE_USD, STORY_STEP_ESTIMATES_USD, budgetViewOf, escalationOf, expectedBeforeStartUsd, expectedTotalUsdOf, heldOver, needsYouOf, orderWhy } from './episode-views.ts';
+import { STORY_ESTIMATE_USD, STORY_STEP_ESTIMATES_USD, budgetViewOf, escalationOf, expectedBeforeStartUsd, expectedTotalUsdOf, heldOver, needsYouOf, orderWhy, standingEscalation } from './episode-views.ts';
 
 /** V4's derivations in the read model that are not core's: needs you, the hold over a story, the order's why, the cost. */
 
@@ -15,6 +15,32 @@ describe('escalationOf', () => {
   it('anything else is not one', () => {
     expect(escalationOf({ data: { action: 'APPROVED', gate: 'ANIMATION', segment: true }, message: 'm', created_at: at })).toBeNull();
     expect(escalationOf(undefined)).toBeNull();
+  });
+});
+
+describe('standingEscalation: a failed step is not the owner’s once it is being done again (KI-511)', () => {
+  const failed = { kind: 'render-failed' as const, message: 'The animated render of storyboard v1 failed at its first try: boom.', at };
+  const later = new Date(at.getTime() + 60_000);
+  const earlier = new Date(at.getTime() - 60_000);
+  const none = { jobsActive: false, render: null, renderAgain: false };
+  it('stands while nothing is done about it', () => {
+    expect(standingEscalation(failed, none)).toBe(failed);
+    expect(standingEscalation(failed, { ...none, render: { status: 'FAILED', createdAt: at } })).toBe(failed);
+    // The render it failed on (or an older one) is no new render.
+    expect(standingEscalation(failed, { ...none, render: { status: 'SUCCEEDED', createdAt: earlier } })).toBe(failed);
+  });
+  it('is not the owner’s while the story renders again (queued, running or finished and waiting for the Judge), or once they asked for it again', () => {
+    // PILOT-DRY-2: rendered again from the Animation page at 00:27:49, queued behind K3 until 00:51:24, judged at 01:32:43.
+    for (const status of ['QUEUED', 'RUNNING', 'SUCCEEDED']) expect(standingEscalation(failed, { ...none, render: { status, createdAt: later } }), status).toBeNull();
+    expect(standingEscalation(failed, { ...none, render: { status: 'FAILED', createdAt: later } })).toBe(failed);
+    expect(standingEscalation(failed, { ...none, jobsActive: true })).toBeNull();
+    expect(standingEscalation(failed, { ...none, renderAgain: true })).toBeNull();
+    expect(standingEscalation({ ...failed, kind: 'job-failed' }, { ...none, jobsActive: true })).toBeNull();
+  });
+  it('leaves every other escalation as it is: a budget or a send-back used up is the owner’s whatever runs', () => {
+    const budget = { kind: 'budget' as const, message: 'over its cap', at };
+    expect(standingEscalation(budget, { jobsActive: true, render: { status: 'QUEUED', createdAt: later }, renderAgain: true })).toBe(budget);
+    expect(standingEscalation(null, none)).toBeNull();
   });
 });
 

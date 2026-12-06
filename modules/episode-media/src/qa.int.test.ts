@@ -552,6 +552,30 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(captions.warnings).toEqual([]);
   });
 
+  it('holds a title flash by its whole length, as the episode opens (KI-516)', { timeout: 120_000 }, async () => {
+    const { f, cutId, manifest } = await setup();
+    const run = async (cut: { id: string }) => {
+      const job = await qaJob(f, cut.id);
+      expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+      return (await reportOf(cut.id)).doc;
+    };
+    // The cold open planned around its whole length: its narration alone is well under the range.
+    const segment = at(manifest, 'COLD_OPEN').durationMs! / 1000;
+    const narrated = (await narratedSec(manifest)).COLD_OPEN!;
+    expect(narrated).toBeLessThan(segment - 1);
+    await fit(cutId, { planned: { COLD_OPEN: { min: segment - 0.2, max: segment + 1 } } });
+    const coldOpen = (doc: ReportDoc) => all(doc).filter((x) => x.check === 'part-length' && x.segmentKey === 'COLD_OPEN');
+    // A teaser is held by its narration: outside the range.
+    expect(coldOpen(await run(await variantCut(f, cutId)))).toHaveLength(1);
+    // The same cut of an episode that opens on its title: the flash is in its range, nothing is said.
+    const cut = await db.episodeCut.findUniqueOrThrow({ where: { id: cutId }, include: { episode: true } });
+    const settings = EpisodeSettings.parse(cut.episode.settings);
+    const parts = settings.format.parts.map((p) => (p.part === 'COLD_OPEN' ? { ...p, style: 'TITLE_FLASH' as const } : p));
+    expect(parts.some((p) => p.part === 'COLD_OPEN')).toBe(true);
+    await db.episode.update({ where: { id: cut.episodeId }, data: { settings: json({ ...settings, format: { ...settings.format, parts } }) } });
+    expect(coldOpen(await run(await variantCut(f, cutId)))).toEqual([]);
+  });
+
   it('measures the presenter’s time on screen where the channel has the narrator, and warns below its floor', { timeout: 120_000 }, async () => {
     const { f, cutId, manifest } = await setup();
     // The narrator in this test only: S1 rendered with him on screen all through, S2 without him (rendered before he was on).

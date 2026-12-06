@@ -222,7 +222,7 @@ describe('queue mechanics', () => {
     expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
   });
 
-  it('returns an interrupted job to the queue on shutdown without using an attempt', async () => {
+  it('returns an interrupted job to the queue on shutdown without using an attempt, in its place (KI-513)', async () => {
     let started!: () => void;
     const startedP = new Promise<void>((r) => (started = r));
     const blocking: StageHandler = {
@@ -237,10 +237,14 @@ describe('queue mechanics', () => {
     const { projects, runner } = setup({ RESEARCH: blocking });
     const p = await projects.createProject(tulipInput, 'test');
     const job = await projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
+    const queuedAt = (await db.job.findUniqueOrThrow({ where: { id: job.id } })).runAfter;
     runner.start();
     await startedP;
     await runner.stop();
-    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'QUEUED', attempts: 0, lockedBy: null });
+    const released = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(released).toMatchObject({ status: 'QUEUED', attempts: 0, lockedBy: null });
+    // KI-513: it keeps its place, ahead of the jobs queued while it ran.
+    expect(released.runAfter.getTime()).toBe(queuedAt.getTime());
   });
 });
 
