@@ -193,12 +193,12 @@ function narrationBriefs(facts: StoryboardFacts, blocks: readonly SpineBlock[]):
   return out.join('\n\n');
 }
 
-/** The beats call's brief: the whole scope, or one section of a long one (with the subjects proposed so far). */
 /** What the owner said about the first story of an episode made one story first (PILOT-SAFE-1): absent, nothing is added. */
 function ownerNotesBrief(notes: readonly string[] | undefined): string[] {
   return notes?.length ? [`## The owner's notes on this episode's first story (follow them where they apply)\n${notes.map((n) => `- ${n}`).join('\n')}`] : [];
 }
 
+/** The beats call's brief: the whole scope, or one section of a long one (with the subjects proposed so far). */
 export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence?: number; subjects?: readonly DraftSubject[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
   const blocks = facts.spine.blocks.filter((b) => o.sequence === undefined || b.sequence === o.sequence);
   // A section's edge beside an untimed word is no cut point: the nearest ones outside it are.
