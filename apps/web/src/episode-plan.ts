@@ -313,12 +313,13 @@ export function barWords(o: { stories: number | null; window: MinuteRange | null
 }
 
 /**
- * While an episode runs: "$54 committed · expected about $50 in all (about A$73), an estimate": what its budget has set
- * aside (spent, and what its open parts may still spend) and what the app expects the whole episode to cost. Null when
- * it has neither (an episode that is over, or one whose budget could not be read).
+ * While an episode runs: "$54 set aside (each part's limit) · expected about $50 in all (about A$73), an estimate": what
+ * its budget has set aside (spent, and each open part's limit: the most it may still spend) and what the app expects the
+ * whole episode to cost. Null when it has neither (an episode that is over, or one whose budget could not be read).
+ * KI-515: "committed" beside a far smaller expectation read as a bill; the limits are said as limits.
  */
 export function runMoneyWords(c: { committedUsd: number | null; expectedTotalUsd: number | null }): string | null {
-  const committed = c.committedUsd === null ? null : `${dollars(c.committedUsd)} committed`;
+  const committed = c.committedUsd === null ? null : `${dollars(c.committedUsd)} ${PROGRESS_PAGE_WORDS.committed}`;
   const expected = c.expectedTotalUsd === null || c.expectedTotalUsd <= 0 ? null : expectedWords(c.expectedTotalUsd, ' in all');
   return [committed, expected].filter(Boolean).join(' · ') || null;
 }
@@ -655,7 +656,8 @@ export const PROGRESS_PAGE_WORDS = {
   measured: 'measured',
   window: 'window {from} to {to}',
   spent: 'spent',
-  committed: 'committed',
+  /** What the budget holds for the open parts (KI-515): their limits, not what they are expected to cost. */
+  committed: "set aside (each part's limit)",
   cap: 'cap',
   headroom: '{amount} left under the cap',
   partEstimated: 'part of it is estimated',
