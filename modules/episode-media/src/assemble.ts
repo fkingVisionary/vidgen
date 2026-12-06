@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
+  CAPTION_LOOK_CUE_STYLE,
   EpisodeChapter,
   EpisodeCutJobInput,
   EpisodeCutManifest,
@@ -16,6 +17,7 @@ import { NonRetryableError, isRetryable, type StageContext, type StageHandler } 
 import { fileStorage } from '@docengine/providers';
 import {
   TARGET_STREAM,
+  burnCaptions,
   concatFiles,
   countFrames,
   episodeChapters,
@@ -25,6 +27,7 @@ import {
   normaliseSegment,
   probeVideo,
   reencodeArgs,
+  CAPTION_BURN_VERSION,
   samplesForFrames,
   segmentTimeline,
   soundAlignment,
@@ -37,6 +40,7 @@ import {
   type VideoTarget,
 } from '@docengine/render';
 import { z } from 'zod';
+import { burnKeyOf, burnedParts, captionBurnOf, type CutCaptionBurn } from './caption-burn.ts';
 import { FrameSegmentAssetMeta } from './frame-render.ts';
 import { ffmpegBin, fileSha256, hashOf, removeDir, run, runFfmpeg } from './tools.ts';
 
@@ -54,7 +58,10 @@ import { ffmpegBin, fileSha256, hashOf, removeDir, run, runFfmpeg } from './tool
  *     picture's length (§8.3); the pictures and the sounds joined by stream
  *     copy; one loudness pass over the joined sound; the mux; the check of
  *     the master; the captions and chapters (§8.4); the uploads with putFile
- *     under `episodes/<episode>/cuts/<cut>/<job>/`.
+ *     under `episodes/<episode>/cuts/<cut>/<job>/`. A channel with a caption
+ *     look (SW-041) has it burned over the joined picture before the mux
+ *     (caption-burn.ts); its key is on the manifest, and a donor (1.) lends
+ *     its master only when its key is the same.
  *  3. One conditional final write: the asset rows and the cut READY, only
  *     while the cut is still this job's and ASSEMBLING. A stale run writes no
  *     row, and deletes the files it has just uploaded.
@@ -298,7 +305,7 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
   const parsed = EpisodeCutJobInput.safeParse(ctx.job.input ?? {});
   if (!parsed.success) throw new NonRetryableError(`The assembly's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
   const input = parsed.data;
-  const cut = await ctx.db.episodeCut.findUnique({ where: { id: input.cutId }, include: { episode: { select: { id: true, frameProjectId: true } } } });
+  const cut = await ctx.db.episodeCut.findUnique({ where: { id: input.cutId }, include: { episode: { select: { id: true, frameProjectId: true, settings: true } } } });
   if (!cut || cut.episodeId !== input.episodeId) throw new NonRetryableError(`Cut ${input.cutId} is not episode ${input.episodeId}'s`);
   if (cut.episode.frameProjectId !== ctx.project.id) throw new NonRetryableError(`Episode ${cut.episodeId} is not this frame project's`);
   if (cut.status !== 'ASSEMBLING') {
@@ -310,11 +317,16 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
   const manifest = EpisodeCutManifest.safeParse(cut.manifest);
   if (!manifest.success) throw new NonRetryableError(`Cut v${cut.version}'s manifest cannot be read: ${manifest.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
 
-  // 1. An earlier cut with the same manifest lends its master.
-  const donor = await ctx.db.episodeCut.findFirst({
+  // The caption look burned over the whole cut, if its guide version has one (SW-041): part of what the master is.
+  const target = deps.target ?? TARGET_STREAM.video;
+  const burn = await captionBurnOf(ctx.db, { frameProjectId: ctx.project.id, settings: cut.episode.settings, target });
+
+  // 1. An earlier cut with the same manifest, burned the same (or neither burned), lends its master.
+  const donors = await ctx.db.episodeCut.findMany({
     where: { episodeId: cut.episodeId, manifestHash: cut.manifestHash, id: { not: cut.id }, assetId: { not: null }, srtAssetId: { not: null }, vttAssetId: { not: null } },
     orderBy: { version: 'desc' },
   });
+  const donor = donors.find((d) => burnKeyOf(d.manifest) === (burn?.key ?? null));
   if (donor) {
     const written = await finalWrite(ctx, cut.id, async () => ({
       assetId: donor.assetId,
@@ -330,7 +342,6 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
   }
 
   // 2. From scratch, in a fresh work directory.
-  const target = deps.target ?? TARGET_STREAM.video;
   const storage = fileStorage(ctx.providers.storage);
   // An attempt's own directory: an earlier attempt of the job that is still running (its lock lost) shares nothing with this one.
   const dir = join(deps.workDir ?? process.env.EPISODE_WORK_DIR ?? '/var/tmp/episodes', cut.id, ctx.job.id, `a${ctx.job.attempts}`);
@@ -383,18 +394,29 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
     const mastered = await masterLoudness(join(dir, 'audio.wav'), join(dir, 'master.m4a'), { signal: ctx.signal });
     await step('mastered');
 
+    // The captions' words (§8.4), and the look burned over the joined picture (SW-041) before the mux.
+    const words: SegmentNarrationWords[] = [];
+    for (const s of segs) words.push(await segmentNarrationWords(ctx.db, s, rowOf.get(s.key)));
+    const parts = timeline.map((t, i) => ({ startMs: t.startMs, durationMs: t.durationMs, narrationOffsetMs: words[i]!.narrationOffsetMs, words: words[i]!.words }));
+    const cues = episodeCues(parts);
+    if (!cues.length) throw new NonRetryableError(`Cut v${cut.version} has no narration words to caption`);
+    let picture = join(dir, 'video.ts');
+    let captionBurn: CutCaptionBurn | null = null;
+    if (burn) {
+      const shown = episodeCues(burnedParts(parts, segs.map((s) => s.role), burn.skipRoles), CAPTION_LOOK_CUE_STYLE);
+      const burned = await burnCaptions({ input: picture, out: join(dir, 'burned.ts'), cues: shown, look: burn.look, target, ass: join(dir, 'captions.ass'), signal: ctx.signal });
+      picture = join(dir, 'burned.ts');
+      captionBurn = { key: burn.key, version: CAPTION_BURN_VERSION, cues: shown.length, events: burned.events, ms: burned.ms, skipRoles: burn.skipRoles };
+      await ctx.progress(`Cut v${cut.version}: ${shown.length} caption cue(s) burned in, in ${(burned.ms / 1000).toFixed(1)} s`, { cutId: cut.id, captionBurn });
+    }
     const master = join(dir, 'master.mp4');
-    await muxMaster(join(dir, 'video.ts'), join(dir, 'master.m4a'), master, ctx.signal);
+    await muxMaster(picture, join(dir, 'master.m4a'), master, ctx.signal);
     const totalMs = timeline.length ? timeline.at(-1)!.startMs + timeline.at(-1)!.durationMs : 0;
     const probe = await probeVideo(master, { width: target.width, height: target.height, durationMs: totalMs }, ctx.signal);
     if (!probe.check?.ok) throw new NonRetryableError(`Cut v${cut.version}'s master is not what its segments make: ${probe.check?.problems.join('; ') ?? 'not checked'}`);
     await step('muxed');
 
-    // Captions and chapters (§8.4).
-    const words: SegmentNarrationWords[] = [];
-    for (const s of segs) words.push(await segmentNarrationWords(ctx.db, s, rowOf.get(s.key)));
-    const cues = episodeCues(timeline.map((t, i) => ({ startMs: t.startMs, durationMs: t.durationMs, narrationOffsetMs: words[i]!.narrationOffsetMs, words: words[i]!.words })));
-    if (!cues.length) throw new NonRetryableError(`Cut v${cut.version} has no narration words to caption`);
+    // The sidecar captions and the chapters (§8.4).
     await writeFile(join(dir, 'captions.srt'), toSrt(cues));
     await writeFile(join(dir, 'captions.vtt'), toVtt(cues));
     const titles: Record<string, string> = {};
@@ -456,7 +478,7 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
         chapters: chapters as unknown as Prisma.InputJsonValue,
         loudness: loudness as unknown as Prisma.InputJsonValue,
         durationMs,
-        manifest: { ...filled, assembly: record } as unknown as Prisma.InputJsonValue,
+        manifest: { ...filled, assembly: record, captionBurn } as unknown as Prisma.InputJsonValue,
       }),
       async (tx) => {
         const common = { projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, provider: 'episode-assemble', isMock };

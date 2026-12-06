@@ -51,6 +51,9 @@ import { SAY_WHAT_NARRATOR_MODES_DECISION, sayWhatNarratorModes } from '@docengi
 import type { ChannelNarratorModes } from '@docengine/core';
 // The thumbnails' step (THUMB-1, SW-035): its own import, so it merges beside the other steps' without touching theirs.
 import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_COSTUMES_APPROVAL, SAY_WHAT_ERA_DECISION, SAY_WHAT_HONESTY_LABELS, SAY_WHAT_LABELS_DECISION, SAY_WHAT_PERIOD_COSTUME, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, sayWhatEra } from '@docengine/channel';
+// The caption look's step (CAPS-1, SW-041): its own imports, beside the other steps'.
+import { SAY_WHAT_CAPTIONS_DECISION, sayWhatCaptionLook } from '@docengine/channel';
+import { ChannelProfile, type CaptionLook } from '@docengine/core';
 
 /**
  * The Say What? seed (Stage 3; every deploy runs it, after History &
@@ -252,6 +255,8 @@ export interface SayWhatSeeded {
   scenes: SayWhatScenesChange | null;
   /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
   opening?: SayWhatOpeningChange | null;
+  /** The guide version this run made to give the channel its one caption look (SW-041, CAPS-1); null: none (done before, a person's own, or a channel a person made: see the notes). Absent from a result made before it. */
+  captions?: SayWhatCaptionsChange | null;
   /**
    * What was found and left as it is (a person's change, storage that could not be used, a file missing from the
    * image), and what this run filled in or gave the channel (the deploy log prints each).
@@ -542,7 +547,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withNarratorModes(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))))))))));
+    if (found.kind === 'channel') return withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))))))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -555,7 +560,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withNarratorModes(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))))))))));
+    return withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))))))))));
   }
 }
 
@@ -1535,6 +1540,80 @@ async function withRedrawnMembers(db: Database, seeded: SayWhatSeedResult): Prom
   }
   if (marked) notes.push(`Marked ${marked} group member${marked === 1 ? '' : 's'} drawn before LABEL-1 (KI-455) to be drawn again from the current brief the next time a render shows ${marked === 1 ? 'it' : 'them'}, with ${marked === 1 ? 'its' : 'their'} poses`);
   return { ...seeded, membersMarked: marked, notes };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The caption look (CAPS-1, SW-041): the last step of the chain but the narrator's modes (SW-042), self-contained, so it merges beside the others.
+
+/** What the note of the guide version that gave the channel its caption look starts with: the step's once-only mark. */
+export const SAY_WHAT_CAPTIONS_NOTE = `captions ${SAY_WHAT_CAPTIONS_DECISION.decision}`;
+
+/** The one guide version the seed makes for the caption look (SW-041). */
+export interface SayWhatCaptionsChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The caption look it carries (SAY_WHAT_CAPTION_LOOK). */
+  look: CaptionLook;
+}
+
+/** Whether a stored version's profile (as stored, any version's) has a caption look. */
+const hasCaptionLook = (profile: unknown): boolean => {
+  const look = (profile as { visual?: { captionLook?: unknown } } | null)?.visual?.captionLook;
+  return look !== undefined && look !== null;
+};
+
+/**
+ * Gives a channel this seed made its one caption look (SW-041): ONCE, as one new guide version on top of its newest,
+ * when none of its versions has had a look (production's, seeded before CAPS-1); a channel the seed makes from now on
+ * has it from its version 1. The earlier versions are never edited: a project pinned to one keeps its captions as they
+ * were (the sample's subtitle box; an episode without burned captions). A channel a person made, or whose versions
+ * have had a look in any version (given here, or a person's), is left as it is. A newest version the look cannot sit on
+ * (brand colours a person changed, a narrator corner that would meet the band) is noted and left as it is.
+ */
+async function withCaptionLook(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatCaptionsChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true, note: true } });
+      if (!versions.length) return null;
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_CAPTIONS_NOTE) || hasCaptionLook(v.profile))) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      const refused: { reason: string | null } = { reason: null };
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) => {
+          if (content.profile.visual.captionLook) return null;
+          const profile = ChannelProfile.safeParse({ ...content.profile, visual: { ...content.profile.visual, captionLook: sayWhatCaptionLook() } });
+          if (!profile.success) {
+            refused.reason = profile.error.issues.map((i) => i.message).join('; ');
+            return null;
+          }
+          return {
+            content: { ...content, profile: profile.data },
+            note: `${SAY_WHAT_CAPTIONS_NOTE}: one caption look (${SAY_WHAT_CAPTIONS_DECISION.date}): Montserrat ExtraBold at 8.6% of the frame's height, white with the spoken word brand yellow, a thick dark outline and a hard shadow, no box, at most two short lines in one fixed band clear of the narrator's corner; the sample and films draw it, and episodes burn it in once over the whole cut; the earlier versions keep their captions for whatever is pinned to them`,
+          };
+        },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      if (refused.reason) throw new ConflictError(`its newest version cannot take it (${refused.reason})`);
+      const look = guide?.content.profile.visual.captionLook;
+      return guide && look ? { version: guide.version, look: { ...look, colours: { ...look.colours }, band: { ...look.band } } } : null;
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The caption look (${SAY_WHAT_CAPTIONS_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) {
+    notes.push(
+      `Gave the channel its caption look as guide v${change.version} (${SAY_WHAT_CAPTIONS_DECISION.decision}: Montserrat ExtraBold, white with the spoken word yellow, outlined, no box, two short lines in a fixed band); its earlier versions are unchanged, so a project pinned to one keeps its captions as they were, and every render and episode made on it from now on draws the look`,
+    );
+  }
+  return { ...seeded, captions: change, notes };
 }
 
 // ── The narrator's modes inside a story (SW-042) ────────────────────────────

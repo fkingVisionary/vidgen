@@ -2,6 +2,7 @@ import { narratorZone, type RenderCaptions, type RenderNarrator } from '@docengi
 import { type FC, useMemo } from 'react';
 import { Easing, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { CAPTION_RULES, buildCaptionCues, captionLines, cueAt } from './captions.ts';
+import { LookCue } from './caption-look.tsx';
 import { clamp, useTheme, withAlpha } from './theme.tsx';
 
 /** The word being spoken at a time: the last one started (held through short gaps). */
@@ -45,6 +46,8 @@ export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<Render
   const cue = cueAt(cues, ms);
   if (!cue) return null;
   const k = currentIndex(cue.words, ms);
+  // The channel's caption look (CAPS-1): its own band, size and colours, whatever the style draws (the style cut the cues).
+  if (captions.look) return <LookCue look={captions.look} words={cue.words} spoken={k} />;
   const { palette, fonts } = style;
 
   if (captions.style === 'shorts') {

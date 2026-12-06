@@ -319,6 +319,8 @@ export const JOURNEY_WORDS = {
     QA: 'The Judge is watching the video',
     AWAITING_APPROVAL: 'Finished: ready to watch',
     APPROVED: 'Approved: going out',
+    /** APPROVED, the upload done, before the Director marks the episode published (KI-519). */
+    OUT: 'Out on YouTube, {privacy}',
     PUBLISHED: 'Out: published',
     REJECTED: 'Not going out: you turned it down',
     CANCELLED: 'Cancelled',
@@ -541,6 +543,20 @@ export interface EpisodeActivity {
   fresh: boolean;
   /** PITCHED: what is still being found before the stories can be picked (null: nothing). */
   finding?: 'LOOKING' | 'MORE' | null;
+  /** APPROVED: the upload is out, in the owner's words (episodeOutSentence), until the Director marks it published (KI-519). */
+  out?: string | null;
+}
+
+/**
+ * KI-519: an APPROVED episode's upload once the platform has it (its newest publication PUBLISHED), for the minute
+ * before the Director's next look marks the episode published: "Out on YouTube, private", or, for one scheduled to go
+ * public later, that it goes public at the set time. Null: not out yet (the journey says the step as it stands).
+ */
+export function episodeOutSentence(p: { status: string; privacy: string; publishAt: Date | null } | null | undefined, now: Date): string | null {
+  if (!p || p.status !== 'PUBLISHED') return null;
+  if (p.publishAt && p.publishAt.getTime() > now.getTime()) return JOURNEY_WORDS.now.GOES_PUBLIC;
+  const privacy = p.privacy === 'public' || p.privacy === 'unlisted' ? p.privacy : 'private';
+  return fill(JOURNEY_WORDS.episode.OUT, { privacy });
 }
 
 /** What an episode's journey reads: the merged episode contracts, and each story's own row. */
@@ -710,6 +726,10 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
     } else if (own === 'PITCHED' || own === 'AWAITING_APPROVAL' || own === 'PUBLISHED') {
       tone = own === 'PUBLISHED' ? 'DONE' : 'YOU';
       text = w.episode[own];
+    } else if (own === 'APPROVED' && act?.out) {
+      // KI-519: uploaded, and the Director has not looked yet: said as out, not as a step being got ready.
+      tone = 'DONE';
+      text = act.out;
     } else {
       // The episode's own step: said as being done only while something is doing it.
       [tone, text] = act && !act.running && !act.queued && act.fresh && own !== 'PITCHING' ? ['NOW', w.episode.NEXT] : moving(act, w.episode[own]);

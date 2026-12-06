@@ -15,6 +15,7 @@ import {
   RENDER_LIMITS,
   RenderSpec,
   assembledCharacters,
+  captionLift,
   decodeMouthLevels,
   narratorMouthOffFrames,
   narratorTally,
@@ -489,6 +490,8 @@ class FrameRenderRun {
     const opening = openingStyleOf(episode.settings);
     this.flashRule = flashEffectRule(guide.content.profile.sfx);
     const look = renderLookOf(guide.content);
+    // The episode's captions are burned in its caption look (SW-041): the lower thirds sit above their band (in every segment's hash).
+    const captionLiftShare = look.captionLook ? captionLift(look.captionLook) : undefined;
     const tracks = await eligibleTracks(ctx.db, guide);
     // The renderer's version is an input of every segment's hash: a hash without it would skip a segment a new renderer draws differently.
     const renderer = await rendererVersion();
@@ -499,6 +502,7 @@ class FrameRenderRun {
       limits: RENDER_LIMITS,
       size: { width: this.width, height: this.height },
       style: look.style,
+      ...(captionLiftShare !== undefined ? { captionLift: captionLiftShare } : {}),
       rig: brand.rigVersion,
       voiceProfileId: assembly.profileId,
     };
@@ -547,7 +551,7 @@ class FrameRenderRun {
           brandFetched = true;
         }
         try {
-          const done = await this.renderSegment(prepared, { pub, style: look.style, assemblyId: assembly.id, stories, tracks, episodeId: episode.id });
+          const done = await this.renderSegment(prepared, { pub, style: look.style, ...(captionLiftShare !== undefined ? { captionLift: captionLiftShare } : {}), assemblyId: assembly.id, stories, tracks, episodeId: episode.id });
           if (!done) return this.summary(episode.id, true);
         } catch (err) {
           // A shutdown (a deploy) hands the job back without using an attempt: the segment in hand is abandoned, never FAILED (KI-23).
@@ -993,7 +997,7 @@ class FrameRenderRun {
   }
 
   /** Steps 3–5 for one segment; false when the order was superseded meanwhile (nothing written). */
-  private async renderSegment(p: Prepared, a: { pub: string; style: RenderStylePack; assemblyId: string; stories: StoryRender[]; tracks: Awaited<ReturnType<typeof eligibleTracks>>; episodeId: string }): Promise<boolean> {
+  private async renderSegment(p: Prepared, a: { pub: string; style: RenderStylePack; captionLift?: number; assemblyId: string; stories: StoryRender[]; tracks: Awaited<ReturnType<typeof eligibleTracks>>; episodeId: string }): Promise<boolean> {
     const { ctx } = this;
     const key = p.segment.segmentKey;
     const lead = p.flash ? TITLE_FLASH_TIMING.leadMs : CONNECTIVE_TIMING.leadMs;
@@ -1040,7 +1044,7 @@ class FrameRenderRun {
 
     // The spec.
     // The lively mouth is timed on the narration as heard: a joined MP3 is heard its priming late (narrationLateMs, as a story's is).
-    const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides, tailMs: p.tailMs, mouth: p.lively ? { lateMs: this.narrationLate } : null };
+    const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides, tailMs: p.tailMs, mouth: p.lively ? { lateMs: this.narrationLate } : null, ...(a.captionLift !== undefined ? { captionLift: a.captionLift } : {}) };
     let built: SegmentSpec;
     let flash: TitleFlashSpec | null = null;
     const clipIds: string[] = [];

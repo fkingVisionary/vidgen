@@ -43,10 +43,14 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  *   period-costume rule it inherited from History & Economics. The canonical
  *   profile has the mixed era policy and costumes of the story's own time and
  *   place; the era's own tests turn them on (or use SAY_WHAT_PROFILE).
+ * - `visual.captionLook` is left out: Say What? as stored before its one
+ *   caption look (SW-041, CAPS-1), its captions in the subtitle preset's box.
+ *   The canonical profile has the look; its own tests turn it on (or use
+ *   SAY_WHAT_PROFILE).
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
-const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, ...visualNow } = canonical.visual!;
+const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, captionLook: _captionLook, ...visualNow } = canonical.visual!;
 const visual = { ...visualNow, periodCostume: true };
 const { era: _era, ...commissioningBefore } = canonical.editorial!.commissioning!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];

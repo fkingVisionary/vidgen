@@ -19,6 +19,7 @@ import {
   type JobType,
   type NarratorSpan,
 } from '@docengine/core';
+import type { CaptionLook } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
 import {
@@ -197,6 +198,20 @@ export async function setFrameNarrator(db: Database, frameProjectId: string, nar
   const profile = row.profile as { visual?: Record<string, unknown> } & Record<string, unknown>;
   const { narrator: _old, ...visual } = profile.visual ?? {};
   await db.channelStyleGuide.update({ where: { id: row.id }, data: { profile: json({ ...profile, visual: narrator ? { ...visual, narrator } : visual }) } });
+}
+
+/**
+ * The channel's caption look (SW-041) set on the frame project's guide version, in a test only (null takes it off),
+ * as the seed's captions step gives it.
+ */
+export async function setFrameCaptionLook(db: Database, frameProjectId: string, look: CaptionLook | null): Promise<void> {
+  const project = await db.project.findUniqueOrThrow({ where: { id: frameProjectId }, select: { channelId: true, channelGuideId: true } });
+  const row = project.channelGuideId
+    ? await db.channelStyleGuide.findUniqueOrThrow({ where: { id: project.channelGuideId } })
+    : await db.channelStyleGuide.findFirstOrThrow({ where: { channelId: project.channelId! }, orderBy: { version: 'desc' } });
+  const profile = row.profile as { visual?: Record<string, unknown> } & Record<string, unknown>;
+  const { captionLook: _old, ...visual } = profile.visual ?? {};
+  await db.channelStyleGuide.update({ where: { id: row.id }, data: { profile: json({ ...profile, visual: look ? { ...visual, captionLook: look } : visual }) } });
 }
 
 /** Where narrateStoryRender's spec plays a story's footage from, in its public directory. */

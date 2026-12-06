@@ -7,6 +7,8 @@ import {
   NARRATOR_LIMITS,
   NARRATOR_TIMING,
   RenderSpec,
+  captionBlock,
+  captionLift,
   decodeMouthLevels,
   narratorZone,
   presenterIssues,
@@ -14,7 +16,7 @@ import {
   type RenderClipParams,
   type RenderPresenterParams,
 } from '@docengine/core';
-import { SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING } from '@docengine/channel';
+import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING } from '@docengine/channel';
 import { HALO, LIVELY_MOUTH_RULE, MOUTH_RULE, shiftTimings, specFrames, timedMouthLevels, type LoudnessEnvelope } from '@docengine/render';
 import { framePartCharacters } from './frame-render.ts';
 import {
@@ -298,6 +300,30 @@ describe('buildPresenterSpec', () => {
     expect(decodeMouthLevels(p.mouth.levels)).toHaveLength(Math.round((built.durationMs * 30) / 1000));
   });
 
+  it("lifts the lower third above the episode's burned-in captions (SW-041), and only then", () => {
+    const narration = transitionNarration(61_000);
+    const durationMs = presenterSegmentMs('TRANSITION', narration);
+    const input = {
+      ...common,
+      role: 'TRANSITION' as const,
+      segmentKey: 'T2',
+      narration,
+      envelope: envelopeOf(durationMs, shiftTimings(narration.timings, lead - 61_000).words),
+      backdrop: { image: FRAME_PUBLIC.still('T2'), darken: 0.4, blurPx: 8 },
+      lowerThird: { kicker: 'STORY 2 OF 4', title: 'The Tulip Crash' },
+    };
+    const lift = captionLift(SAY_WHAT_CAPTION_LOOK);
+    // Above the band with two lines on screen: the bar ends at 0.698 of the height, the captions' top is at 0.714.
+    expect(lift).toBe(0.302);
+    expect(1 - lift).toBeLessThan(captionBlock(SAY_WHAT_CAPTION_LOOK).y0);
+    const lifted = presenterOf(RenderSpec.parse(buildPresenterSpec({ ...input, captionLift: lift }).spec));
+    expect(lifted.lowerThird).toMatchObject({ kicker: 'STORY 2 OF 4', bottom: lift });
+    // Without a look the spec is as it was, byte for byte.
+    const before = buildPresenterSpec(input);
+    expect(presenterOf(RenderSpec.parse(before.spec)).lowerThird).not.toHaveProperty('bottom');
+    expect(JSON.stringify({ ...lifted, lowerThird: { ...lifted.lowerThird, bottom: undefined } })).toBe(JSON.stringify(presenterOf(before.spec)));
+  });
+
   it('applies a fix: another set, a face, no lower third', () => {
     const narration = transitionNarration(0);
     const built = buildPresenterSpec({
@@ -419,6 +445,9 @@ describe('the cold open', () => {
     ]);
     const clip = spec.scenes[0]!.params as RenderClipParams;
     expect(clip).toEqual({ video: 'clips/a.mp4', inMs: 10_000, outMs: 12_400, lowerThird: { kicker: 'COMING UP', title: 'The Tulip Crash' }, vignette: 0.35 });
+    // A channel whose captions are burned in lifts the clip's lower third above them (SW-041).
+    const lifted = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope, clips, backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, captionLift: captionLift(SAY_WHAT_CAPTION_LOOK) });
+    expect((RenderSpec.parse(lifted.spec).scenes[0]!.params as RenderClipParams).lowerThird).toEqual({ kicker: 'COMING UP', title: 'The Tulip Crash', bottom: 0.302 });
     const fallback = presenterOf(spec, 1);
     expect(fallback.track).toEqual([{ fromMs: 0, expression: 'shocked', pose: 'shocked' }]);
     expect(fallback.lowerThird).toBeUndefined();

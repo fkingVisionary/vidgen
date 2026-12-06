@@ -1,4 +1,4 @@
-import { AnimationRenderReport, roundUsd, type AnimationCheck } from '@docengine/core';
+import { AnimationRenderReport, CaptionLook, roundUsd, type AnimationCheck } from '@docengine/core';
 import { BrandRegistryError, channelBrandAssets, presenterMascotAssets } from '@docengine/channel';
 import type { Channel, Database, Job, JobType, Prisma, Project, Tx } from '@docengine/database';
 import { ConflictError, DomainError, EVENT, type ProjectService } from '@docengine/pipeline';
@@ -89,7 +89,8 @@ export interface SampleResult {
   /** Null: the channel's guide has no narrator on screen. */
   narrator: { coverage: number; target: number; min: number; ok: boolean } | null;
   music: { played: boolean; cues: number; coverage: number; note: string };
-  captions: { style: string; words: number } | null;
+  /** The captions' cue style and words, and the channel's caption look they are drawn in (SW-041; null: the guide's preset). */
+  captions: { style: string; words: number; look?: CaptionLook | null } | null;
   checks: AnimationCheck[];
   checksPassed: boolean;
   costs: { spentUsd: number; ceilingUsd: number; voiceUsd: number; aiUsd: number; imagesUsd: number };
@@ -401,7 +402,7 @@ export class SampleService {
   }
 }
 
-const JobResult = z.object({ assetId: z.string(), report: z.unknown(), captions: z.object({ style: z.string(), words: z.number() }).nullable().optional() });
+const JobResult = z.object({ assetId: z.string(), report: z.unknown(), captions: z.object({ style: z.string(), words: z.number(), look: CaptionLook.nullable().optional() }).nullable().optional() });
 
 /** The result of a finished sample: its video and its report's facts, in what the page says. */
 function resultOf(job: Job, spent: { total: number; voice: number; ai: number; image: number }): SampleResult | null {

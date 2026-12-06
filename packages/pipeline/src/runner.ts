@@ -226,10 +226,12 @@ export class JobRunner {
 
   private async release(job: Job, log: Logger): Promise<void> {
     try {
+      // KI-513: it keeps its place in the queue (its run_after, never later than now): it was the one to run, and is
+      // not put behind the jobs queued while it ran.
       await this.o.db.$executeRaw`
         UPDATE jobs
            SET status = 'QUEUED', attempts = GREATEST(attempts - 1, 0), locked_at = NULL, locked_by = NULL,
-               run_after = now(), updated_at = now()
+               run_after = LEAST(run_after, now()), updated_at = now()
          WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${this.workerId}`;
       log.warn({ status: 'RELEASED' }, 'job interrupted by shutdown; returned to the queue');
     } catch (err) {

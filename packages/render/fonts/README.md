@@ -22,3 +22,18 @@ stay next to its fonts, and the fonts may not be sold on their own.
 To add a font: put the file and its licence here, add it to `BUNDLED_FONTS`
 in `packages/render/src/fonts.ts` and to the `FONT_URLS` imports in
 `packages/render/src/compositions/fonts.ts`.
+
+## `captions/`: the caption look's static instance (CAPS-1, SW-041)
+
+| File | Family (as libass names it) | Weight | Made from | Licence |
+|---|---|---|---|---|
+| `captions/Montserrat-ExtraBold.ttf` | Montserrat Captions | 800 | `Montserrat-Variable.ttf` at `wght=800`: `fonttools varLib.instancer Montserrat-Variable.ttf wght=800 --update-name-table --static` (fonttools 4.69.1), then renamed (name IDs 1-6 "Montserrat Captions", 16-17 removed) | SIL Open Font License 1.1, `captions/OFL-Montserrat.txt` |
+
+The episode's caption burn (libass, through FFmpeg's `subtitles` filter with `fontsdir` set to this folder) draws the
+caption look with this file. libass cannot pick a variable font's ExtraBold instance from memory (it takes the default
+instance, Thin, and emboldens it), so the look's font is vendored here as the variable font's own ExtraBold instance:
+the same outlines the browser draws from `Montserrat-Variable.ttf` at weight 800. It is a Modified Version under the
+OFL (Montserrat has no Reserved Font Name). It is kept out of the folder above on purpose: the image installs only the
+top-level files system-wide, so fontconfig and sharp/librsvg see the fonts exactly as before, and the Remotion bundle
+does not carry it. It has a family name of its own ("Montserrat Captions") so that libass never takes the installed
+variable font's ExtraBold instance in its place: a burn draws the same pixels on a laptop and in the image.

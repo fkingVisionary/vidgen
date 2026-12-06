@@ -38,7 +38,7 @@ export const ClipScene: FC<{ params: RenderClipParams }> = ({ params }) => {
           style={{ background: `radial-gradient(ellipse at center, rgba(0,0,0,0) ${Math.round(60 - 18 * v)}%, rgba(0,0,0,${+(0.8 * v).toFixed(3)}) 100%)` }}
         />
       )}
-      {params.lowerThird && <LowerThird kicker={params.lowerThird.kicker} title={params.lowerThird.title} inFrame={0} outFrame={frames} side={clipLowerThirdSide(props.narrator)} maxWidth={width * 0.62} />}
+      {params.lowerThird && <LowerThird kicker={params.lowerThird.kicker} title={params.lowerThird.title} inFrame={0} outFrame={frames} side={clipLowerThirdSide(props.narrator)} maxWidth={width * 0.62} bottom={params.lowerThird.bottom} />}
     </AbsoluteFill>
   );
 };

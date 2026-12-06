@@ -1,3 +1,4 @@
+import { SAY_WHAT_CAPTION_LOOK } from '@docengine/channel';
 import { ChannelProfile, RenderSpec, formatOf } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
@@ -84,10 +85,14 @@ describe('extrapolate', () => {
 describe("the probe's synthetic specs", () => {
   const look = sayWhatLook();
 
-  it("renders in Say What?'s look: its render style and its caption preset", () => {
+  it("renders in Say What?'s look: its render style and its caption look (SW-041), cut by the bold rules", () => {
     expect(look.style.name).toBe('Say What?');
     expect(look.style.fonts.display).toContain('Bebas Neue');
-    expect(look.captions).toBe('subtitle');
+    expect(look.captions).toBe('bold');
+    expect(look.captionLook).toEqual(SAY_WHAT_CAPTION_LOOK);
+    expect(stageSpec(10, 1920, 1080, look).captions?.look).toEqual(SAY_WHAT_CAPTION_LOOK);
+    // A portrait frame keeps its own layout.
+    expect(stageSpec(10, 1080, 1920, look).captions).not.toHaveProperty('look');
   });
 
   it.each([2, 3, 10, 30, 47, 120])('a %i-second stage part and presenter part are valid specs at 1920×1080', (seconds) => {
