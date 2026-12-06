@@ -110,6 +110,12 @@ async function termsOf(db: Database, projectId: string, language: string, text: 
   ].slice(0, 40);
 }
 
+/** What the narration says for a term (its approved alias, else the term) and the phonemes it is said with. */
+function spokenOf(term: { term: string; entry: { term: string; method: string; pronunciation: string | null; status: string } }) {
+  const rules = rulesFor(term.term, [term.entry].filter((x) => x.status === 'APPROVED') as Parameters<typeof rulesFor>[1]);
+  return { spoken: rules.aliases.find((a) => a.term === term.term)?.alias ?? term.term, phonemes: rules.phonemes };
+}
+
 /** The samples already made of the story's terms, by term (the newest of each). */
 async function samplesOf(db: Database, projectId: string) {
   const rows = await db.mediaAsset.findMany({ where: { projectId, kind: 'OTHER', metadata: { path: ['role'], equals: TERM_ROLE } }, orderBy: { createdAt: 'desc' }, select: { id: true, isMock: true, metadata: true } });
@@ -172,15 +178,21 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
         parts: loaded.sections.map((s, i) => ({ n: i + 1, title: s.title, paragraphs: s.blocks.map((b) => ({ text: b.text, quote: b.speakerId !== null })) })),
       };
       const samples = await samplesOf(db, projectId);
+      let v: Awaited<ReturnType<typeof sampleVoice>> | null = null;
+      try {
+        v = await sampleVoice(db, providers.voice, projectId);
+      } catch {
+        v = null;
+      }
+      // Each term priced as the sample call will be (the same spoken text, the same voice): the page sends it as the most it may cost.
       terms = (await termsOf(db, projectId, project.masterLanguage, text, loaded.pronunciations)).map((t) => {
         const s = samples.get(t.term);
-        return { term: t.term, sayAs: t.sayAs, why: t.why, sample: s ? { url: mediaUrl(s.id), mock: s.mock } : null };
+        const aboutUsd = v ? voiceUsd(providers.voice, v.effective.model, spokenOf(t).spoken.length) : null;
+        return { term: t.term, sayAs: t.sayAs, why: t.why, aboutUsd: v?.mock ? 0 : aboutUsd, sample: s ? { url: mediaUrl(s.id), mock: s.mock } : null };
       });
-      try {
-        const v = await sampleVoice(db, providers.voice, projectId);
-        termSample = { aboutUsd: voiceUsd(providers.voice, v.effective.model, 24), voice: v.label, mock: v.mock };
-      } catch {
-        termSample = null;
+      if (v) {
+        const prices = terms.map((t) => t.aboutUsd).filter((x): x is number => x !== null);
+        termSample = { aboutUsd: v.mock ? 0 : prices.length === terms.length && prices.length ? Math.max(...prices) : null, voice: v.label, mock: v.mock };
       }
     }
     if (stop !== 'WATCH' && row) {
@@ -259,10 +271,9 @@ export async function sampleFirstStoryTerm(db: Database, providers: ProviderSet,
   const { voice, storage } = providers;
   const v = await sampleVoice(db, voice, projectId);
   const { effective } = v;
-  const rules = rulesFor(term.term, [term.entry].filter((x) => x.status === 'APPROVED') as Parameters<typeof rulesFor>[1]);
-  const spoken = rules.aliases.find((a) => a.term === term.term)?.alias ?? term.term;
+  const { spoken, phonemes } = spokenOf(term);
   const voiceKey = `${effective.provider}:${effective.voiceId}:${effective.model}`;
-  const textHash = createHash('sha256').update(`${spoken}|${JSON.stringify(rules.phonemes)}`).digest('hex');
+  const textHash = createHash('sha256').update(`${spoken}|${JSON.stringify(phonemes)}`).digest('hex');
   const kept = (await samplesOf(db, projectId)).get(term.term);
   if (kept && kept.textHash === textHash && kept.voiceKey === voiceKey) return { term: term.term, url: mediaUrl(kept.id), mock: kept.mock, usd: 0, reused: true };
   if (!voice.info.mock && storage.info.mock) throw new ConflictError('A real sample needs durable storage: the configured storage is in memory and would lose paid audio on restart');
@@ -284,7 +295,7 @@ export async function sampleFirstStoryTerm(db: Database, providers: ProviderSet,
       language: effective.language,
       settings: { voiceId: effective.voiceId, model: effective.model, provider: voice.sentSettings(effective.providerSettings, effective.model).sent },
       outputFormat: effective.outputFormat,
-      ...(rules.phonemes.length ? { pronunciations: rules.phonemes } : {}),
+      ...(phonemes.length ? { pronunciations: phonemes } : {}),
     }),
     { request: { purpose: 'first-story term sample', term: term.term, characters: spoken.length, model: effective.model, voiceId: effective.voiceId, profile: v.label }, summarize: (r) => ({ durationMs: r.durationMs, mimeType: r.mimeType, bytes: r.audio.byteLength }) },
   );

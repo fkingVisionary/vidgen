@@ -193,6 +193,10 @@ describe('episodeNowOf: the now line', () => {
 
   it('a hold, Gate 1 and Gate 2 need the owner; an ended episode is stopped', () => {
     expect(episodeNowOf(now({ held: true })).sentence).toBe(W.now.held);
+    // "Make one story first" (PILOT-SAFE-1): its stops say which, and that nothing else is spent meanwhile.
+    expect(episodeNowOf(now({ held: true, stop: 'READ' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: read story 1’s script', more: W.now.heldStopMore });
+    expect(episodeNowOf(now({ held: true, stop: 'WATCH' })).sentence).toBe('Waiting for you: watch story 1');
+    expect(episodeNowOf(now({ held: false, stop: 'READ' })).sentence).not.toBe(W.now.heldRead);
     expect(episodeNowOf(now({ status: 'PITCHED' })).sentence).toBe(W.now.pick);
     expect(episodeNowOf(now({ status: 'AWAITING_APPROVAL' })).sentence).toBe(W.now.approve);
     expect(episodeNowOf(now({ status: 'CANCELLED', held: true }))).toMatchObject({ tone: 'ENDED', sentence: 'Stopped: the episode was cancelled' });

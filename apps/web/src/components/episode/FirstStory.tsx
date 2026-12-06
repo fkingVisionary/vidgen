@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { episodeMediaApi, episodesApi } from '../../api.ts';
 import { captionsVtt, plainRefusal } from '../../episode-plan.ts';
-import { FIRST_STORY_WORDS as W, cents, changeProblem, fill, firstStoryRefetchMs, otherStories, spokenTime } from '../../first-story-plan.ts';
+import { FIRST_STORY_WORDS as W, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine } from '../../first-story-plan.ts';
 import { VideoPlayer } from '../player.tsx';
 import { MockLabel } from '../progress.tsx';
 import { ReviewNoteItem } from '../review-notes.tsx';
@@ -284,7 +284,7 @@ function Terms({ e, v }: { e: EpisodePageView; v: EpisodeFirstStoryView }) {
   const [made, setMade] = useState<Record<string, string>>({});
   const audio = useRef<HTMLAudioElement | null>(null);
   const sample = useMutation({
-    mutationFn: (term: string) => episodesApi.sampleTerm(e.id, { term, ...(v.termSample?.aboutUsd ? { maxCostUsd: Math.max(0.01, Math.ceil(v.termSample.aboutUsd * 100) / 100) } : {}) }),
+    mutationFn: (term: string) => episodesApi.sampleTerm(e.id, { term, ...sampleLimit(v.terms.find((t) => t.term === term)?.aboutUsd ?? null) }),
     onSuccess: (r) => {
       setMade((m) => ({ ...m, [r.term]: r.url }));
       play(r.url);
@@ -304,7 +304,7 @@ function Terms({ e, v }: { e: EpisodePageView; v: EpisodeFirstStoryView }) {
         <p className="text-sm text-stone-600">{W.terms.none}</p>
       ) : (
         <>
-          {price && <p className="text-xs leading-snug text-stone-600">{price.mock || !price.aboutUsd ? W.terms.costMock : fill(W.terms.cost, { cents: cents(price.aboutUsd), voice: price.voice })}</p>}
+          {price && <p className="text-xs leading-snug text-stone-600">{termCostLine(price)}</p>}
           <ul className="divide-y divide-stone-100">
             {v.terms.map((t) => {
               const url = made[t.term] ?? t.sample?.url ?? null;
@@ -319,7 +319,7 @@ function Terms({ e, v }: { e: EpisodePageView; v: EpisodeFirstStoryView }) {
                     type="button"
                     className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-stone-900 px-3 text-sm font-semibold text-white disabled:opacity-50"
                     aria-label={fill(W.terms.play, { term: t.term })}
-                    disabled={pending}
+                    disabled={pending || (!url && !playable(price, t.aboutUsd))}
                     onClick={() => (url ? play(url) : sample.mutate(t.term))}
                     data-play-term
                   >

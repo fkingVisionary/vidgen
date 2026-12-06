@@ -1135,9 +1135,12 @@ export interface EpisodeFirstStoryView {
   script: { version: number; seconds: number | null; words: number; parts: { n: number; title: string; paragraphs: { text: string; quote: boolean }[] }[] } | null;
   /** The Judge on what the stop is about (the script at the first, the finished story at the second). */
   judge: { verdict: string; score: number | null; summary: string; scores: { label: string; score: number; reason: string }[]; notes: string[] } | null;
-  /** The names and words the narrator could say wrong, each with how it is to be said (null: as the voice reads it) and its sample, once made. */
-  terms: { term: string; sayAs: string | null; why: string | null; sample: { url: string; mock: boolean } | null }[];
-  /** What one term's sample costs (about, in US$; null: the voice has no price) and the voice it is made with. */
+  /**
+   * The names and words the narrator could say wrong, each with how it is to be said (null: as the voice reads it), what
+   * its sample costs (about, in US$, priced as the call will be; 0 with a stand-in voice; null: no price) and its sample, once made.
+   */
+  terms: { term: string; sayAs: string | null; why: string | null; aboutUsd: number | null; sample: { url: string; mock: boolean } | null }[];
+  /** What a term's sample costs at most (about, in US$; null: the voice has no price) and the voice it is made with. */
   termSample: { aboutUsd: number | null; voice: string; mock: boolean } | null;
   /** The finished story (the second stop): its video, with captions from the narration it was timed on. */
   video: { url: string; seconds: number | null; captions: { timelineUrl: string; narrationOffsetMs: number } | null; mock: boolean } | null;

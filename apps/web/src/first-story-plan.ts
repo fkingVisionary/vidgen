@@ -37,7 +37,7 @@ export const FIRST_STORY_WORDS = {
     title: 'Watch story 1',
     lead: 'Story 1 as it will be in the episode: the voice, music, sound effects, captions and the narrator.',
     makeRest: 'Make the rest',
-    makeRestNote: 'Starts the other {n}.',
+    makeRestNote: 'Starts the {n}.',
     fix: 'Fix this',
     fixLabel: 'What should change?',
     fixPlaceholder: 'e.g. The narrator covers the map in the middle',
@@ -57,8 +57,9 @@ export const FIRST_STORY_WORDS = {
     none: 'No names the narrator could get wrong.',
     play: 'Hear {term}',
     playing: 'Making…',
-    cost: 'Each costs about {cents} to hear, in the channel’s voice ({voice}).',
+    cost: 'Each costs at most about {cents} to hear, in the channel’s voice ({voice}), once: played again, it is free.',
     costMock: 'Played with a stand-in voice (MOCK), not the channel’s voice. Nothing is spent.',
+    costNone: 'The channel’s voice ({voice}) has no price here, so names cannot be played from this page.',
     sayAs: 'Said as {sayAs}',
   },
   send: 'Send',
@@ -98,3 +99,17 @@ export const changeProblem = (text: string): string | null => (text.trim().lengt
 
 /** How often the section is read again: often while story 1 is made, never once the rest has started. */
 export const firstStoryRefetchMs = (v: Pick<EpisodeFirstStoryView, 'stage'> | undefined): number | false => (!v ? 5_000 : v.stage === 'REST' ? false : v.stage === 'READ' || v.stage === 'WATCH' ? 15_000 : 5_000);
+
+/** The line under the names: what one costs to hear, a stand-in (MOCK), or why none can be played. */
+export function termCostLine(price: EpisodeFirstStoryView['termSample']): string | null {
+  if (!price) return null;
+  if (price.mock) return FIRST_STORY_WORDS.terms.costMock;
+  if (price.aboutUsd === null) return fill(FIRST_STORY_WORDS.terms.costNone, { voice: price.voice });
+  return fill(FIRST_STORY_WORDS.terms.cost, { cents: cents(price.aboutUsd), voice: price.voice });
+}
+
+/** A name can be played: with a stand-in voice (free), or priced. */
+export const playable = (price: EpisodeFirstStoryView['termSample'], aboutUsd: number | null): boolean => !!price && (price.mock || aboutUsd !== null);
+
+/** The most a name's sample may cost, as sent with it: the price shown, rounded up to the cent (nothing for a stand-in voice). */
+export const sampleLimit = (aboutUsd: number | null): { maxCostUsd?: number } => (aboutUsd ? { maxCostUsd: Math.min(1, Math.max(aboutUsd, 0.01, Math.ceil(aboutUsd * 100) / 100)) } : {});
