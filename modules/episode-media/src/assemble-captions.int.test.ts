@@ -9,7 +9,7 @@ import { CAPTION_BURN_VERSION, probeVideo } from '@docengine/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type EpisodeAssembleDeps } from './assemble.ts';
-import { CutCaptionBurn, captionBurnKey } from './caption-burn.ts';
+import { CutCaptionBurn, burnKeyOf, captionBurnKey } from './caption-burn.ts';
 import { createEpisodeQaStage } from './qa.ts';
 import { previewStoryCaptions } from './story-preview.ts';
 import { TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, setFrameCaptionLook, type EpisodeMediaFixture } from './testing.ts';
@@ -107,7 +107,7 @@ const reportOf = async (cutId: string) => {
 const stored = async (f: EpisodeMediaFixture, assetId: string) => new TextDecoder().decode(await f.providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey));
 
 describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
-  it('burns the look over the whole cut once; the sidecars are unchanged; a donor lends its master only when burned the same', { timeout: 180_000 }, async () => {
+  it('burns the look over the whole cut once; the sidecars are unchanged; a donor lends its master only when burned the same; a re-cut burns again', { timeout: 240_000 }, async () => {
     const f = await setup();
     // Before the look: no burn, as before CAPS-1.
     const v1 = await createCut(db, f);
@@ -165,6 +165,16 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     expect(third.status, third.error ?? '').toBe('SUCCEEDED');
     expect(third.result).toMatchObject({ written: true, reusedFrom: v2.id });
     expect((await db.episodeCut.findUniqueOrThrow({ where: { id: v3.id } })).assetId).toBe(two.assetId);
+
+    // A re-cut (another manifest: here an assembly fix re-encoding S1) lends nothing and is burned afresh.
+    const recut = await createCut(db, f, { reencode: ['S1'] });
+    expect(recut.manifestHash).not.toBe(v2.manifestHash);
+    const fifth = await assembleJob(f, recut.id);
+    expect(fifth.status, fifth.error ?? '').toBe('SUCCEEDED');
+    expect(fifth.result).not.toHaveProperty('reusedFrom');
+    const re = await db.episodeCut.findUniqueOrThrow({ where: { id: recut.id } });
+    expect(re.assetId).not.toBe(two.assetId);
+    expect(burnKeyOf(re.manifest)).toBe(burn.key);
 
     // The look taken off: the unburned cut v1 is the donor again.
     await setFrameCaptionLook(db, f.frame.frameProjectId, null);
