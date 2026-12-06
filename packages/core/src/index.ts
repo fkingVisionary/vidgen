@@ -19,6 +19,8 @@ export * from './contracts/infographic.ts';
 export * from './contracts/judge.ts';
 export * from './contracts/music.ts';
 export * from './contracts/narrator.ts';
+// CAPS-1: the channel's one caption look (SW-041).
+export * from './contracts/caption-look.ts';
 export * from './contracts/owner-decision.ts';
 export * from './contracts/render-spec.ts';
 export * from './contracts/research.ts';

@@ -1,3 +1,4 @@
+import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_PROFILE } from '@docengine/channel';
 import { CARTOON_RENDER_STYLE, ChannelProfile, historyEconomicsGuide, type ChannelStyleGuideContent } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { DRAMATIC_LOOK_PROFILE_V1, SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
@@ -121,5 +122,30 @@ describe('the episode-member variant', () => {
     expect(film.offsetMs).toBe(TITLE_CARD_MS - 1000);
     expect(film.spec.captions?.style).toBe('bold');
     expect(film.cueScenes[0]).toMatchObject({ id: 'title', purpose: 'title' });
+  });
+});
+
+/** The channel's one caption look (SW-041, CAPS-1): the profile's look, drawn by the renderer in a film and the sample. */
+describe('the caption look', () => {
+  const withLook: ChannelStyleGuideContent = { ...he, profile: ChannelProfile.parse(SAY_WHAT_PROFILE) };
+
+  it("draws a film's captions in the profile's look, cut by the bold rules (as the episode's burn cuts them)", () => {
+    const look = renderLookOf(withLook);
+    expect(look).toMatchObject({ captions: 'bold', captionLook: SAY_WHAT_CAPTION_LOOK });
+    const { spec } = assembleSpec({ ...base, width: 1920, height: 1080, ...look });
+    expect(spec.captions).toEqual({ style: 'bold', look: SAY_WHAT_CAPTION_LOOK, words: [{ text: 'Say', startMs: 3000, endMs: 3400 }, { text: 'what?', startMs: 3400, endMs: 3900 }] });
+    // The look changes nothing but the captions.
+    const before = assembleSpec({ ...base, width: 1920, height: 1080, ...renderLookOf(sayWhat) }).spec;
+    expect({ ...spec, captions: undefined }).toEqual({ ...before, captions: undefined });
+  });
+
+  it('has no look without one in the profile, none with the captions off, none in an episode member, none on a portrait frame', () => {
+    expect(renderLookOf(sayWhat)).not.toHaveProperty('captionLook');
+    expect(renderLookOf(captionsOff(withLook))).toEqual({ style: renderLookOf(withLook).style, captions: null });
+    const look = renderLookOf(withLook);
+    expect(assembleSpec({ ...base, ...look, variant: 'EPISODE_MEMBER' }).spec.captions).toBeUndefined();
+    const portrait = assembleSpec({ ...base, width: 1080, height: 1920, ...look }).spec;
+    expect(portrait.captions).toMatchObject({ style: 'bold' });
+    expect(portrait.captions).not.toHaveProperty('look');
   });
 });

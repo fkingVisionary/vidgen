@@ -680,7 +680,7 @@ class RenderRun {
           ...summary.data,
           report: JSON.parse(JSON.stringify(stored)) as unknown,
           narrator: !!spec.narrator,
-          captions: spec.captions ? { style: spec.captions.style, words: spec.captions.words.length } : null,
+          captions: spec.captions ? { style: spec.captions.style, words: spec.captions.words.length, look: spec.captions.look ?? null } : null,
           ...(soundKept ? { sound: JSON.parse(JSON.stringify(soundKept)) as unknown } : {}),
         };
       return { renderId: input.renderId, assetId, ...summary.data };

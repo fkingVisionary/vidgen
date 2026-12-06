@@ -415,6 +415,7 @@ export const PresenterScene: FC<{ params: RenderPresenterParams }> = ({ params }
           outFrame={msToFrame(lt.toMs, fps)}
           side={ltSide}
           maxWidth={Math.max(width * 0.3, freeWidth(box, width, ltSide, 40 * u))}
+          bottom={lt.bottom}
         />
       )}
     </AbsoluteFill>

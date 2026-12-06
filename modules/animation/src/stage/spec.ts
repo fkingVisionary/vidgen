@@ -1,4 +1,5 @@
 import {
+  CAPTION_LOOK_CUE_STYLE,
   CARTOON_RENDER_STYLE,
   RENDER_LIMITS,
   RENDER_SPEC_VERSION,
@@ -11,6 +12,7 @@ import {
   type RenderScene,
   type RenderStylePack,
   type AnimationRenderVariant,
+  type CaptionLook,
   type RenderTemplate,
   type ScenePurpose,
 } from '@docengine/core';
@@ -135,13 +137,18 @@ export type SpecCaptions = RenderCaptions['style'] | null;
  * look other than the flat cut-out cartoon acts calmly on the stage (no
  * squash, bob, hops or bouncing landings) unless its pack says how it moves.
  * A profile whose visual.burnInCaptions is false leaves the captions out of
- * the picture.
+ * the picture. A profile with a caption look (visual.captionLook, SW-041)
+ * has its captions drawn in it, cut by the look's rules (bold), as the
+ * episode's burn draws them; without one, captionLook is absent and the look
+ * is as it was.
  */
-export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>): { style: RenderStylePack; captions: SpecCaptions } {
+export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>): { style: RenderStylePack; captions: SpecCaptions; captionLook?: CaptionLook } {
   const own = guide.profile.visual.render;
   const pack = own ?? CARTOON_RENDER_STYLE;
   const style: RenderStylePack = pack.motion || flatLook(visualPolicy(guide.profile)) ? pack : { ...pack, motion: 'calm' };
-  return { style, captions: guide.profile.visual.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
+  const captions = guide.profile.visual.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold';
+  const look = captions === null ? undefined : guide.profile.visual.captionLook;
+  return look ? { style, captions: CAPTION_LOOK_CUE_STYLE, captionLook: look } : { style, captions };
 }
 
 /** The variant a project's render is built as: an anthology episode's story is a member segment (§6.5); anything else a film. */
@@ -160,6 +167,8 @@ export function assembleSpec(a: {
   style?: RenderStylePack;
   /** The burned-in captions' style (default: bold); null: no burned-in captions. */
   captions?: SpecCaptions;
+  /** The channel's caption look (SW-041) the captions are drawn in; absent: the style's own. A portrait frame keeps its own layout (no look). */
+  captionLook?: CaptionLook;
   /** FILM (default) or EPISODE_MEMBER: a member has no title card and no burned-in captions, whatever `titleMs` and `captions` say. */
   variant?: AnimationRenderVariant;
   /** The story's narrator on screen (narrator.ts plans it on this spec's timeline); absent: none, and the spec is as it always was. */
@@ -205,7 +214,7 @@ export function assembleSpec(a: {
     transitionMs: TRANSITION_MS,
     style: a.style ?? CARTOON_RENDER_STYLE,
     scenes,
-    ...(captions === null ? {} : { captions: { words, style: captions ?? 'bold' } }),
+    ...(captions === null ? {} : { captions: { words, style: captions ?? 'bold', ...(a.captionLook && a.width > a.height ? { look: a.captionLook } : {}) } }),
     audio: { narration: NARRATION_FILE },
     ...(a.narrator ? { narrator: a.narrator } : {}),
   });

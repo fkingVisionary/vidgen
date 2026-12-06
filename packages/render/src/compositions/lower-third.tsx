@@ -1,5 +1,5 @@
 import { type FC, useMemo } from 'react';
-import { Easing, interpolate, useCurrentFrame } from 'remotion';
+import { Easing, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { useBundledFamilies } from './fonts.ts';
 import { useTheme } from './theme.tsx';
 
@@ -54,10 +54,13 @@ export interface LowerThirdProps {
   side: 'left' | 'right';
   /** The widest the bar may grow (px); a long title shrinks to fit, then wraps. */
   maxWidth: number;
+  /** The bar's bottom edge above the frame's, a share of its height (burned-in captions below it); absent: bottomU. */
+  bottom?: number | undefined;
 }
 
-export const LowerThird: FC<LowerThirdProps> = ({ kicker, title, inFrame, outFrame, side, maxWidth }) => {
+export const LowerThird: FC<LowerThirdProps> = ({ kicker, title, inFrame, outFrame, side, maxWidth, bottom }) => {
   const frame = useCurrentFrame();
+  const { height } = useVideoConfig();
   const { u } = useTheme();
   const ready = useBundledFamilies(BRAND_FAMILIES);
   const L = LOWER_THIRD;
@@ -87,7 +90,7 @@ export const LowerThird: FC<LowerThirdProps> = ({ kicker, title, inFrame, outFra
     <div
       style={{
         position: 'absolute',
-        bottom: L.bottomU * u,
+        bottom: bottom === undefined ? L.bottomU * u : bottom * height,
         [side]: 0,
         width: layout.width,
         transform: `translateX(${offset.toFixed(2)}px)`,

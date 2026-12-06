@@ -6,6 +6,7 @@ import {
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
   THUMBNAIL_COSTUMES,
+  type CaptionLook,
   type ChannelFormat,
   type ThumbnailCostume,
   type ChannelNarrator,
@@ -391,6 +392,38 @@ export const SAY_WHAT_LABELS_DECISION = { decision: 'SW-039', date: '2026-12-05'
  */
 export const SAY_WHAT_HONESTY_LABELS: HonestyLabels = 'spoken';
 
+// ── The caption look (SW-041, CAPS-1) ───────────────────────────────────────
+
+/** The owner (2026-12-06): "refine subtitle sizing and positioning with a consistent safe area, ensuring they're clear and readable on mobile". */
+export const SAY_WHAT_CAPTIONS_DECISION = { decision: 'SW-041', date: '2026-12-06' } as const;
+
+/**
+ * Say What?'s one caption look (SW-041): Montserrat ExtraBold (the brand's headline face), white with the words spoken
+ * so far in the brand yellow, a thick near-black outline and a hard shadow (no box: the cut-out look reads on any
+ * picture), at most two lines of about 17 characters, in one band for the whole video.
+ *
+ * Size: 0.086 of the frame's height (93 px at 1080p): its capitals are 0.060 of the frame's height, about 13 pt on a
+ * phone held upright (a 16:9 video about 220 pt tall on a 390 pt screen), against the old subtitle's 44 px (about
+ * 9 pt of type, its capitals about 6 pt). The band: x 0.25–0.75 (clear of the narrator's corner at his largest, x up
+ * to 0.242, and well inside title-safe), the last line's baseline at 0.89 of the height (above the phone player's
+ * controls and progress bar); two lines reach from 0.714 (the dots of i and j, a slash) to 0.925, below the faces in
+ * the middle of the frame.
+ */
+export const SAY_WHAT_CAPTION_LOOK: CaptionLook = Object.freeze({
+  font: 'Montserrat ExtraBold',
+  size: 0.086,
+  lineHeight: 1.12,
+  outline: 0.09,
+  shadow: 0.07,
+  colours: Object.freeze({ text: '#FFFFFF', spoken: '#FFD700', outline: '#0B0B0E', shadow: '#0B0B0E' }),
+  maxLines: 2,
+  lineChars: 17,
+  band: Object.freeze({ x0: 0.25, x1: 0.75, baseline: 0.89 }),
+}) as CaptionLook;
+
+/** A copy of the caption look a profile may hold (the constant is frozen). */
+export const sayWhatCaptionLook = (): CaptionLook => ({ ...SAY_WHAT_CAPTION_LOOK, colours: { ...SAY_WHAT_CAPTION_LOOK.colours }, band: { ...SAY_WHAT_CAPTION_LOOK.band } });
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -490,6 +523,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       },
       // Burned in until the episode's sidecar captions exist (KNOWN_ISSUES KI-56).
       burnInCaptions: true,
+      // One caption look for films, the sample and the episode's burn over its whole cut (SW-041).
+      captionLook: sayWhatCaptionLook(),
       // People in every shot, no floating words, props on the floor or a table (SW-031).
       staging: { ...SAY_WHAT_STAGING },
       // No honesty tag on a story scene: the narration says it is a later tale, uncertain or imagined (SW-039).
