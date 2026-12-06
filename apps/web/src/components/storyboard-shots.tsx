@@ -52,6 +52,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { cutPointsBetween, decisionText, lowerClasses, moved, nextInBeat, nextShot, rangeText, recommendationText, relationText, secondsText, shotCostText, shotForm, shotFormProblems, shotPatch, estimateUsd, type ShotForm, type SubjectRow } from '../storyboard-plan.ts';
+import { blockingFix } from '../storyboard-fix.ts';
 import { ClassBadge } from './script.tsx';
 import { DepictionBadge, RaceNotice, ReviewBadge, StoryboardFindings, ToneChip, TreatmentBadge, WhyChain, useEdits, useStoryboardRequest, type EditContext } from './storyboard.tsx';
 import { approve, danger, input, link, pill, primary, secondary, summary } from './ui.ts';
@@ -251,6 +252,48 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
     </details>
   ) : (
     body
+  );
+}
+
+/**
+ * One tap for a version's blocking findings (KI-595): re-plan the beats they
+ * fall in, with the findings as the planner's instructions — the same paid
+ * re-plan as "Re-plan beats", without choosing beats or writing instructions.
+ * A new version is saved and this one is kept.
+ */
+export function FixBlockingFindings({ version: v, replan }: { version: StoryboardVersionView; replan: EditorialAction }) {
+  const fix = blockingFix(v);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const request = JSON.stringify({ id: v.id, keys: fix?.beatKeys ?? [] });
+  const send = useStoryboardRequest(
+    () => api.regenerateBeats(v.id, { beatKeys: fix!.beatKeys, instructions: fix!.instructions, expectedVersion: v.version, confirm: true }),
+    () => setConfirmed(null),
+  );
+  if (!fix) return null;
+  const n = fix.findings.length;
+  return (
+    <div className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-3 text-sm" data-fix-blocking>
+      <p className="font-medium text-sky-900">Fix {n === 1 ? 'the blocking finding' : `the ${n} blocking findings`} in one go</p>
+      <p className="text-xs text-sky-900">
+        Re-plans {fix.beatKeys.length === 1 ? `beat ${fix.beatKeys[0]}` : `beats ${fix.beatKeys.join(', ')}`} — the {fix.beatKeys.length === 1 ? 'beat they are' : 'beats they are'} in — and tells the planner each finding. Everything else is copied unchanged; a new version is saved and this one is kept.
+        {fix.unplaced > 0 ? ` ${fix.unplaced} other blocking finding(s) are not in a beat, so this does not reach them.` : ''}
+      </p>
+      {!replan.allowed ? (
+        <p className="text-xs text-stone-600">{replan.reason}</p>
+      ) : (
+        <>
+          <label className="flex items-start gap-2 text-xs">
+            <input type="checkbox" className="mt-0.5" checked={confirmed === request} onChange={(e) => setConfirmed(e.target.checked ? request : null)} />
+            <span>I confirm a paid planning job for {fix.beatKeys.join(', ')}: model calls only, within the planning ceiling. Nothing is generated.</span>
+          </label>
+          <button type="button" disabled={confirmed !== request || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>
+            Fix {n === 1 ? 'it' : `these ${n}`}
+          </button>
+        </>
+      )}
+      {send.error && <p className="text-xs text-red-700">{send.error.message}</p>}
+      {send.isSuccess && <p className="text-xs text-sky-800">Queued: the page updates when the new version is saved (usually 10–20 minutes).</p>}
+    </div>
   );
 }
 

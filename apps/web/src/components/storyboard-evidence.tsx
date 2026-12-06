@@ -10,6 +10,7 @@ import {
   type DetailBasis,
   type StoryboardClaimView,
   type StoryboardVersionView,
+  type EditorialAction,
 } from '@docengine/core';
 import { useState, type ReactNode } from 'react';
 import { designDetailsFrom, detailRows, evidenceRows, findingCounts, rangeText, rhythmRows, sameSettings, type DetailRow, type EvidenceState } from '../storyboard-plan.ts';
@@ -18,6 +19,7 @@ import { ClassBadge } from './script.tsx';
 import { PresentationBadge } from './story-v2.tsx';
 import { DepictionBadge, RaceNotice, Stat, StoryboardFindings, ToneChip, TreatmentBadge, useEdits, type EditContext } from './storyboard.tsx';
 import { input, link, primary, secondary } from './ui.ts';
+import { FixBlockingFindings } from './storyboard-shots.tsx';
 
 /**
  * The Evidence, Continuity and QA tabs: what each picture rests on (the
@@ -345,7 +347,7 @@ function SubjectForm({ subject: c, ctx, onClose }: { subject: ContinuitySubjectV
 // ── QA ───────────────────────────────────────────────────────────────────────
 
 /** Every finding — blocking ones stop approval, warnings are for a person to check — live and as saved, the rhythm, and what code changed in the model's output. */
-export function QaTab({ version: v }: { version: StoryboardVersionView }) {
+export function QaTab({ version: v, replan }: { version: StoryboardVersionView; replan: EditorialAction }) {
   const live = findingCounts(v.qa.live);
   const saved = findingCounts(v.qa.saved);
   return (
@@ -355,6 +357,7 @@ export function QaTab({ version: v }: { version: StoryboardVersionView }) {
           Now: {live.blocking} blocking, {live.warnings} to check
         </h3>
         <p className="text-xs text-stone-500">Judged again on every read, against the script, narration, verdicts, profile and prices as they are now: approval is for this version as it stands.</p>
+        <FixBlockingFindings version={v} replan={replan} />
         <StoryboardFindings findings={v.qa.live} />
       </section>
       <details>

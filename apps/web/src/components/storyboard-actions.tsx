@@ -15,7 +15,7 @@ import { api } from '../api.ts';
 import { withLocal } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
 import { approvalNeeds, assemblyText, blockRange, inputsStrip, planDefaults, planKind, planRunText, productionText, sameSettings, statusWords } from '../storyboard-plan.ts';
-import { ReplanBeats } from './storyboard-shots.tsx';
+import { FixBlockingFindings, ReplanBeats } from './storyboard-shots.tsx';
 import { RaceNotice, Why, useEdits, useStoryboardRequest, versionRace, type EditContext } from './storyboard.tsx';
 import { ProductionLine, VisualSelectionForm } from './visual-profiles.tsx';
 import { approve, danger, input, link, primary, secondary, summary } from './ui.ts';
@@ -443,6 +443,7 @@ function DecisionPanel({ project: p, view, version: v, onReload }: { project: Pr
               </ul>
             </div>
           )}
+          <FixBlockingFindings version={v} replan={view.editorial.regenerateBeats} />
           <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} rows={2} placeholder="Note (optional) — what you checked, what to change" aria-label="Decision note" className="w-full rounded-md border border-violet-200 bg-white px-2 py-1.5 text-sm" />
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={decide.isPending || needs.length > 0} onClick={() => decide.mutate('APPROVED')} className={approve}>

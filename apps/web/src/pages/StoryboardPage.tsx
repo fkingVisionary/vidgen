@@ -168,7 +168,7 @@ export function StoryboardPage() {
             {tab === 'costs' && <CostsTab key={v.version} version={v} ctx={ctx} />}
             {tab === 'evidence' && <EvidenceTab version={v} onOpenShot={openShot} />}
             {tab === 'continuity' && <ContinuityTab key={v.version} version={v} ctx={ctx} onOpenShot={openShot} />}
-            {tab === 'qa' && <QaTab version={v} />}
+            {tab === 'qa' && <QaTab version={v} replan={view.editorial.regenerateBeats} />}
           </div>
         </>
       ) : (

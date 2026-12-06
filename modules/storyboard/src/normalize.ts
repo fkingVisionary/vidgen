@@ -513,6 +513,8 @@ export function applyBeatRevisions(beats: DraftBeat[], revisions: ShotsOutput['b
 export const REPAIRABLE: readonly StoryboardQaFinding['kind'][] = [
   'CLAIM_INVALID',
   'UNCERTAIN_AS_FACT',
+  // A declared device the shots do not show (two accounts named, one shown): the beat's shots are re-planned to show it (KI-595).
+  'DEVICE_UNREALIZED',
   'GENERATED_RECORD',
   'FICTION_IN_DOCUMENTED',
   'FICTION_REAL_INTERACTION',
