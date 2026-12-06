@@ -238,12 +238,16 @@ export interface ThemeDecision {
   reason: string | null;
   decidedBy: string;
   decidedAt: string;
+  /** "Make one story first" was chosen (PILOT-SAFE-1; absent: it was not). */
+  oneStoryFirst?: true;
   /** The owner decision recorded (docs/design/LEARNING_LOOP.md §3.2): the phone attaches its "Why?" to it (null: not recorded; the reconciler writes it). */
   ownerDecision?: DecisionRef | null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+/** A stop of "Make one story first" (PILOT-SAFE-1): `first-script:<story>:<pass>` or `first-watch:<story>:<pass>`. */
+const FIRST_STOP_KEY = /^first-(script|watch):([0-9a-f-]{36}):/;
 /**
  * The commissioning stage a story was at when the owner replaced it (its REPLACE ledger row): RESEARCH while its
  * research is undecided, then by where its project stands (a failed one where it failed): STORY up to its approved
@@ -665,21 +669,23 @@ export class EpisodeService {
       if (first.length || kept.length) await rankPitched(tx, episodeId, [...kept, ...first]);
       const status: EpisodeStatus = input.decision === 'APPROVE' ? 'COMMISSIONING' : 'DENIED';
       const pitchHold = episode.holdReason?.startsWith(PITCH_HOLD_PREFIX) === true;
+      // "Make one story first" (PILOT-SAFE-1, SW-040): chosen with the approval, kept on the episode.
+      const oneStoryFirst = input.decision === 'APPROVE' && input.oneStoryFirst === true;
       await tx.episode.update({
         where: { id: episodeId },
-        data: { status, themeDecidedBy: actor, themeDecidedAt: now, themeReason: reason, ...(input.decision === 'APPROVE' && pitchHold ? { holdReason: null, heldAt: null } : {}) },
+        data: { status, themeDecidedBy: actor, themeDecidedAt: now, themeReason: reason, ...(input.decision === 'APPROVE' && pitchHold ? { holdReason: null, heldAt: null } : {}), ...(oneStoryFirst ? { oneStoryFirst: true } : {}) },
       });
       if (input.decision === 'DENY') await tx.project.update({ where: { id: episode.frameProjectId }, data: { archivedAt: now } });
       await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId, from: 'PITCHED', to: status, reason: input.decision === 'APPROVE' ? 'Gate 1: the theme was approved' : 'Gate 1: the theme was denied', by: actor });
       const message =
         input.decision === 'APPROVE'
-          ? `Gate 1: ${actor} approved the theme "${episode.theme}"${strike.length ? `, striking ${strike.join(', ')}${retire ? ' (retired)' : ''}` : ''}${kept.length ? `, the stories they named first (${kept.join(', ')})` : ''}${first.length ? `, putting ${first.join(', ')} first${kept.length ? ' after them' : ''}` : ''}${reason ? `: ${reason}` : ''}`
+          ? `Gate 1: ${actor} approved the theme "${episode.theme}"${strike.length ? `, striking ${strike.join(', ')}${retire ? ' (retired)' : ''}` : ''}${kept.length ? `, the stories they named first (${kept.join(', ')})` : ''}${first.length ? `, putting ${first.join(', ')} first${kept.length ? ' after them' : ''}` : ''}${oneStoryFirst ? ', making one story first' : ''}${reason ? `: ${reason}` : ''}`
           : `Gate 1: ${actor} denied the theme "${episode.theme}": ${reason}. The frame project is archived`;
-      const decided = await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED, message, data: json({ episodeId, decision: input.decision, actor, reason, strike, strikeRetire: retire, ...(first.length ? { first } : {}), ...(kept.length ? { pinned: kept } : {}) }) }, select: { id: true } });
+      const decided = await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED, message, data: json({ episodeId, decision: input.decision, actor, reason, strike, strikeRetire: retire, ...(first.length ? { first } : {}), ...(kept.length ? { pinned: kept } : {}), ...(oneStoryFirst ? { oneStoryFirst: true } : {}) }) }, select: { id: true } });
       // The learning loop's record (LEARNING_LOOP.md §3.2): the stories picked and left, and each strike's ledger row.
       const captured = await captureFact(tx, { event: decided.id }, { live: true, logger: this.logger });
       for (const key of strike) await captureFact(tx, { ledger: DECISION_KEYS.strike(episodeId, key) }, { live: true, logger: this.logger });
-      return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, first, reason, decidedBy: actor, decidedAt: now.toISOString(), ownerDecision: primaryDecision(captured) } satisfies ThemeDecision;
+      return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, first, reason, decidedBy: actor, decidedAt: now.toISOString(), ...(oneStoryFirst ? { oneStoryFirst: true } : {}), ownerDecision: primaryDecision(captured) } satisfies ThemeDecision;
     });
     this.logger.info({ episodeId, decision: result.decision, struck: result.struck, ...(result.first.length ? { first: result.first } : {}) }, 'Gate 1 decided');
     this.nudge(episodeId);
@@ -747,7 +753,17 @@ export class EpisodeService {
         storiesTarget = Math.min(episode.storiesTarget, live);
       }
       const now = new Date();
-      await tx.episode.update({ where: { id: episodeId }, data: { holdReason: null, heldAt: null, storiesTarget } });
+      // "Make one story first" (PILOT-SAFE-1): "Looks good" lets story 1 be made; "Make the rest" lets the others start.
+      const stop = FIRST_STOP_KEY.exec(held.data.key);
+      const firstStory = stop && input.action === 'CONTINUE' ? (stop[1] === 'script' ? { firstStoryProjectId: stop[2]! } : { restStartedAt: now }) : {};
+      await tx.episode.update({ where: { id: episodeId }, data: { holdReason: null, heldAt: null, storiesTarget, ...firstStory } });
+      // "Looks good": story 1's Autopilot takes it on at once (voice, storyboard, render).
+      if (stop && input.action === 'CONTINUE' && stop[1] === 'script') lookAgain = [...lookAgain, stop[2]!];
+      // Their words at either stop: an episode note the other stories' briefs carry ("The owner said, about story 1: …"),
+      // which the episode's page offers to make a channel rule (never on its own).
+      if (stop && input.action === 'CHANGE' && note) {
+        await tx.reviewNote.create({ data: { channelId: episode.channelId, projectId: stop[2]!, targetKind: 'episode', targetRef: episodeId, text: note.slice(0, 4000), author: actor } });
+      }
       const data = EpisodeResumedData.parse({ episodeId, action: input.action, candidateKey: input.candidateKey ?? null, note, kind: held.data.kind, code: held.data.code, escalationId: escalation.id, by: actor, ...(input.named ? { named: input.named } : {}) });
       const event = await tx.projectEvent.create({
         data: {

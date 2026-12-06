@@ -460,6 +460,9 @@ const DIRECTOR_ACTOR = 'director';
  * A hold answered (EPISODE_RESUMED): HOLD_ANSWER with the action. ACCEPT and CONTINUE are linked to the judgement the
  * escalation names (the Autopilot's AUTOPILOT_ACTION event, as acceptRender reads it). The owner's note is the reason.
  */
+/** A stop of "Make one story first" (PILOT-SAFE-1): its kind, story 1's project and the judgement it was made on. */
+const FIRST_STORY_STOP = /^(first-script|first-watch):([0-9a-f-]{36}):([0-9a-f-]{36})$/;
+
 async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDraft[]> {
   const data = obj(ev.data);
   const episodeId = str(data.episodeId);
@@ -482,6 +485,13 @@ async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDr
       judgementId = str(obj(auto?.data).judgementId);
     }
   }
+  // "Make one story first" (PILOT-SAFE-1, SW-040): a stop's key names story 1 and the Judge's pass it was made on
+  // (`first-script:<projectId>:<judgementId>`, `first-watch:<projectId>:<judgementId>`); its answer is its own kind.
+  const first = FIRST_STORY_STOP.exec(key);
+  if (first) {
+    story = first[2]!;
+    judgementId = first[3]!;
+  }
   const judgement = judgementId ? await client.judgement.findUnique({ where: { id: judgementId }, select: { id: true, artifactKind: true, artifactId: true, artifactVersion: true, gate: true } }) : null;
   const detail: Record<string, unknown> = { kind: str(data.kind), code: str(data.code), candidateKey: str(data.candidateKey), named: num(data.named), key: key || null };
   if (action === 'GRANT') {
@@ -493,11 +503,11 @@ async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDr
     if (replaced) Object.assign(detail, { replacedAt: replaced.stage, storyKey: replaced.storyKey });
   }
   const status = str(held.status) as EpisodeStatus | null;
-  const stage: DecisionStage = judgement?.gate === 'ANIMATION' ? 'RENDER' : status && status in EPISODE_STATUS_STAGE ? EPISODE_STATUS_STAGE[status] : 'RENDER';
+  const stage: DecisionStage = first ? (first[1] === 'first-script' ? 'SCRIPT' : 'RENDER') : judgement?.gate === 'ANIMATION' ? 'RENDER' : status && status in EPISODE_STATUS_STAGE ? EPISODE_STATUS_STAGE[status] : 'RENDER';
   return [
     {
       sourceKey: DECISION_SOURCES.event(ev.id),
-      kind: 'HOLD_ANSWER',
+      kind: first ? (first[1] === 'first-script' ? 'FIRST_STORY_SCRIPT' : 'FIRST_STORY_WATCH') : 'HOLD_ANSWER',
       stage,
       channelId: e.channelId,
       episodeId,

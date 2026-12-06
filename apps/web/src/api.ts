@@ -593,6 +593,11 @@ export const episodesApi = {
   /** Gate 2: approve (the picked title and thumbnail, the privacy and date) or "Not this one" (what is wrong and where). A 409 or 400 says why not. */
   decideFinal: (id: string, input: import('@docengine/core').EpisodeFinalDecisionInput) =>
     request<{ decision: { ownerDecision?: import('@docengine/core').DecisionRef | null }; final: import('@docengine/core').EpisodeFinalView }>('POST', `/api/episodes/${encodeURIComponent(id)}/final`, input),
+  /** "Make one story first" (PILOT-SAFE-1): the first story at either stop (its script, the names, the finished story, the notes). */
+  firstStory: (id: string) => request<import('@docengine/core').EpisodeFirstStoryView>('GET', `/api/episodes/${encodeURIComponent(id)}/first-story`),
+  /** One name of the first story's script, voiced in the channel's voice (priced before the call; a 409 says why not). */
+  sampleTerm: (id: string, input: import('@docengine/core').FirstStoryTermSampleInput) =>
+    request<{ term: string; url: string; mock: boolean; usd: number; reused: boolean }>('POST', `/api/episodes/${encodeURIComponent(id)}/first-story/terms/sample`, input),
   /** Making's Out tab: the episodes going out next and the ones out. Empty while episodes are switched off. */
   out: async (): Promise<import('@docengine/core').EpisodesOutView> => {
     try {

@@ -8,6 +8,7 @@ import { Uploading, WatchApprove, WentOut } from '../components/episode/WatchApp
 import { WATCH_WORDS, finalMode } from '../episode-final-plan.ts';
 import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, WorkingCard, bigButton } from '../components/episode/sheet.tsx';
 import { ChannelNote, CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNow, RunningOrder, RuntimeWindow, StoryLanes } from '../components/episode/EpisodeProgress.tsx';
+import { FirstStoryPanel, OneStoryFirstOption, answeredHere } from '../components/episode/FirstStory.tsx';
 import { JourneyRail, MockLabel } from '../components/progress.tsx';
 import { ConfirmSheet } from '../components/lifecycle.tsx';
 import { PendingWhy, WhyChips, rememberWhy, sendWhyTags } from '../components/WhyRow.tsx';
@@ -262,6 +263,8 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
   const [denyTags, setDenyTags] = useState<WhyChipKey[]>([]);
   // Start stays pressed once it is accepted, until the page has read the episode again (and moves on).
   const [started, setStarted] = useState(false);
+  // "Make one story first" (PILOT-SAFE-1): on by default before the channel's first finished episode.
+  const [oneFirst, setOneFirst] = useState(e.oneStoryFirstDefault);
   const once = useOnce();
   const pinned = pinnedPicks(e.picks);
   const waiting = waitingNamed(e);
@@ -282,7 +285,7 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
   const refresh = () =>
     Promise.all([qc.invalidateQueries({ queryKey: ['episode', e.id] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
   const start = useMutation({
-    mutationFn: () => episodesApi.decide(e.id, { decision: 'APPROVE', ...(picked.length ? { first: picked } : {}) }),
+    mutationFn: () => episodesApi.decide(e.id, { decision: 'APPROVE', ...(picked.length ? { first: picked } : {}), oneStoryFirst: oneFirst }),
     onSuccess: async (r) => {
       rememberWhy(e.id, r.ownerDecision, whyChipsFor({ kind: 'GATE1_PICK' }));
       setStarted(true);
@@ -347,6 +350,7 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
       </div>
       <SuggestMore e={e} stories={others.length} />
       <p className="text-sm text-stone-600">{SHEET_WORDS.spares}</p>
+      <OneStoryFirstOption on={oneFirst} onChange={setOneFirst} firstTime={e.oneStoryFirstDefault} />
 
       <div className="space-y-2">
         {!denying ? (
@@ -544,6 +548,8 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
       {/* The paused channel's sentence is the now sentence itself; the note under it is its way back (and L0's words). */}
       <ChannelNote note={p.channelNote} />
       {p.shows.needsYou && <NeedsYouStack e={e} />}
+      {/* "Make one story first" (PILOT-SAFE-1): where story 1 stands, and its two stops answered here. */}
+      <FirstStoryPanel e={e} stop={answeredHere(e) && !EPISODE_NOT_STOPPABLE.includes(e.status) ? <StopEpisode e={e} /> : null} />
       {p.shows.rail && (
         <section className="rounded-lg border border-stone-200 bg-white px-3 py-4" aria-label="Where it is" data-journey>
           <JourneyRail j={e.journey} />
@@ -560,7 +566,7 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
           Start a new video
         </Link>
       )}
-      {!EPISODE_NOT_STOPPABLE.includes(e.status) && <StopEpisode e={e} />}
+      {!EPISODE_NOT_STOPPABLE.includes(e.status) && !answeredHere(e) && <StopEpisode e={e} />}
     </>
   );
 }

@@ -193,8 +193,13 @@ function narrationBriefs(facts: StoryboardFacts, blocks: readonly SpineBlock[]):
   return out.join('\n\n');
 }
 
+/** What the owner said about the first story of an episode made one story first (PILOT-SAFE-1): absent, nothing is added. */
+function ownerNotesBrief(notes: readonly string[] | undefined): string[] {
+  return notes?.length ? [`## The owner's notes on this episode's first story (follow them where they apply)\n${notes.map((n) => `- ${n}`).join('\n')}`] : [];
+}
+
 /** The beats call's brief: the whole scope, or one section of a long one (with the subjects proposed so far). */
-export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence?: number; subjects?: readonly DraftSubject[]; candidates?: StoryboardInputs['candidates'] }): string {
+export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence?: number; subjects?: readonly DraftSubject[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
   const blocks = facts.spine.blocks.filter((b) => o.sequence === undefined || b.sequence === o.sequence);
   // A section's edge beside an untimed word is no cut point: the nearest ones outside it are.
   const points = facts.spine.points;
@@ -210,6 +215,7 @@ export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence
     ...(era ? [era] : []),
     continuityBrief(facts, sequences),
     ...(o.subjects?.length ? [`${subjectsBrief(o.subjects)}\nKeep these keys for the same subjects; number new ones after them.`] : []),
+    ...ownerNotesBrief(o.ownerNotes),
     `# Task\nPlan the visual beats from ${first.id} to ${last.id}${o.sequence !== undefined ? ` (section ${o.sequence} only)` : ''}: every word in exactly one beat, beats in order, each from and to a cut point above. Give each beat its three approach options, and propose the continuity subjects.`,
   ].join('\n\n');
 }
@@ -232,7 +238,7 @@ function blocksOfBeats(facts: StoryboardFacts, beats: readonly DraftBeat[]): Spi
 }
 
 /** A shots call's brief: one section's beats, the approach's treatment for each, their narration, the subjects and the cast. */
-export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: readonly DraftBeat[]; subjects: readonly DraftSubject[]; approach: VisualApproach; instructions?: string; current?: readonly DraftShot[]; candidates?: StoryboardInputs['candidates'] }): string {
+export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: readonly DraftBeat[]; subjects: readonly DraftSubject[]; approach: VisualApproach; instructions?: string; current?: readonly DraftShot[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
   const blocks = blocksOfBeats(facts, o.beats);
   const era = o.candidates ? eraBrief(facts, o.candidates, [...new Set(blocks.map((b) => b.sequence))]) : null;
   const parts = [
@@ -245,6 +251,7 @@ export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: r
     ...(era ? [era] : []),
   ];
   if (o.current?.length) parts.push(`## Their shots now (to be replaced)\n${o.current.map((s) => `- ${s.key} of ${s.beatKey}: ${s.narration ? `${s.narration.from} → ${s.narration.to}` : `silence at ${s.silenceAt}`}, ${s.treatment ?? 'no plan'} — ${s.spec.description || '(no description)'}`).join('\n')}`);
+  parts.push(...ownerNotesBrief(o.ownerNotes));
   if (o.instructions) parts.push(`## The editor's instructions\n${o.instructions}`);
   parts.push(
     `# Task\nPlan the shots of ${o.beats.map((b) => b.key).join(', ')}: each beat tiled by its shots from its first cut point to its last.${o.instructions ? ' Follow the editor\'s instructions; you may revise a beat\'s concept or treatment (beats), within the class matrix.' : ' Leave beats empty unless a beat\'s concept must change.'}`,

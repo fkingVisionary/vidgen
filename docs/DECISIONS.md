@@ -1435,6 +1435,33 @@ it's getting so fucking close now". Built by LABEL-1.
   loosely. History & Economics keeps its variants and its golden files
   (KI-456).
 
+## SW-040: Make one story first: read its script, watch it, then make the rest
+
+Date: 2026-12-06. Decided by: the owner ("I wanna get the system as perfect as
+possible before wasting 100$ on a full video"); built in PILOT-SAFE-1.
+
+- "Make one story first" is chosen at Gate 1's Start and stored on the
+  episode (`episodes.one_story_first`). It is on by default while the channel
+  has no episode that reached Gate 2. With it off nothing changes.
+- Story 1 is the first story by the pitch's stored rank (Gate 1's order, the
+  owner's "first" picks first), the one the Director always commissions
+  first. While the option waits the episode tells one story: the others are
+  not commissioned, researched or charged. Their caps are committed when
+  "Make the rest" releases them, each checked against the episode's cap as
+  always. The running order is still decided after all are scripted.
+- Stop 1 (hold `first-script`): story 1's script passed the Judge, nothing is
+  voiced. Looks good, Change this (the owner's words as the revision's
+  brief), or Stop the episode. Stop 2 (hold `first-watch`): its render passed
+  the Judge. Make the rest, Fix this (rendered again with the owner's words as
+  its fixes), or Stop the episode. Each stop comes back after a change.
+- Both answers are owner decisions (`FIRST_STORY_SCRIPT`, `FIRST_STORY_WATCH`)
+  with no "Why?" row. A change's words are an episode note: the other
+  stories' script and storyboard briefs carry it, and the page offers to make
+  it a channel rule, never on its own.
+- Names in story 1's script can be heard in the channel's voice, priced
+  before the call and charged to the story. A sample is made once.
+- **Built** (PILOT-SAFE-1, 2026-12-06). Open issues: KI-490 to KI-497.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

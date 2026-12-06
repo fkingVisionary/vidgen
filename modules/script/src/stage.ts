@@ -1,4 +1,5 @@
 import {
+  ownerNotesOf,
   scriptStyleProfile,
   withScriptStyle,
   type ScriptStyleProfile,
@@ -139,7 +140,8 @@ class ScriptRun {
     const written = mode === 'SECTIONS' ? input.revise!.sections : mode === 'FACT_CHECK' ? [] : all;
     const unknown = written.filter((n) => !all.includes(n));
     if (unknown.length) throw new NonRetryableError(`Sections ${unknown.join(', ')} are not sequences of architecture v${arch.version}`);
-    const brief = input.notes?.trim() || null;
+    // An episode made one story first (PILOT-SAFE-1): what its owner said about story 1 is in every other story's brief.
+    const brief = [input.notes?.trim(), ...ownerNotesOf(ctx.project.metadata)].filter(Boolean).join('\n') || null;
     // A fact check rewrites nothing, but its own fixes may touch any block.
     const allowed = new Set(mode === 'FACT_CHECK' ? all : written);
     // What the fact checker reviews: the sections this run may change. When the base was never fact-checked as a whole

@@ -1,5 +1,6 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodeOwnerTopUps, EpisodePickView, EpisodeView } from './contracts/episode.ts';
+import { holdKindOf } from './contracts/episode.ts';
 import type { EpisodeWaitingView } from './episode-final.ts';
 import type { EpisodeProgressSummaryView, EpisodeProgressView } from './episode-progress.ts';
 import { statusIndex } from './pipeline.ts';
@@ -322,6 +323,9 @@ export const JOURNEY_WORDS = {
     REJECTED: 'Not going out: you turned it down',
     CANCELLED: 'Cancelled',
     HELD: 'Waiting for you: it is on hold',
+    /** "Make one story first" (PILOT-SAFE-1, SW-040): its two stops. */
+    HELD_FIRST_SCRIPT: 'Waiting for you: read story 1’s script',
+    HELD_FIRST_WATCH: 'Waiting for you: watch story 1',
     NEXT: 'Getting the next step ready',
     /** A job no worker has taken yet. */
     QUEUED: 'Waiting to start',
@@ -676,7 +680,8 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
     text = w.episode[e.status as 'DENIED' | 'REJECTED' | 'CANCELLED'];
   } else if (held) {
     tone = 'YOU';
-    text = w.episode.HELD;
+    const kind = holdKindOf(e.hold!.reason);
+    text = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : w.episode.HELD;
     more = w.more.held;
   } else if (LANE_STATUSES.has(e.status)) {
     const working = numbers('NOW');
@@ -823,4 +828,9 @@ export interface EpisodePageView extends EpisodeView {
   mock: boolean;
   /** V4: the page as a progress view (episode-progress.ts): now, needs you, the lanes, the order, runtime and cost. */
   progress: EpisodeProgressView;
+  /**
+   * Gate 1's "Make one story first" (PILOT-SAFE-1, SW-040): on by default while the channel has no episode that reached
+   * Gate 2 yet, off once one has.
+   */
+  oneStoryFirstDefault: boolean;
 }

@@ -312,6 +312,9 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   if (!answer && e.status === 'AWAITING_APPROVAL') return gate2Card(e, href);
   if (!pickable && !answer) return null;
   const kind = answer ? 'EPISODE_HOLD' : 'GATE_1_EPISODE';
+  // "Make one story first" (PILOT-SAFE-1): each stop is its own card, said as what it waits for.
+  const stop = answer && e.escalation?.code === 'first-script' ? 'read' : answer && e.escalation?.code === 'first-watch' ? 'watch' : null;
+  const F = ATTENTION_WORDS.firstStory;
   const hold = held
     ? ownerHold({
         kind: e.escalation?.kind ?? null,
@@ -330,12 +333,12 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
     production: { kind: 'EPISODE', id: e.id, slug: `episode-${e.id}`, title: e.title, href },
     episode: { id: e.id, title: e.title, href },
     channel: e.channel,
-    label: ATTENTION_WORDS.kinds[kind],
+    label: stop === 'read' ? F.readLabel : stop === 'watch' ? F.watchLabel : ATTENTION_WORDS.kinds[kind],
     sentence: answer ? hold!.sentence : ATTENTION_WORDS.sentences.GATE_1_EPISODE,
     detail: !answer && hold ? hold.sentence : null,
     since: answer ? (e.heldAt ?? e.statusAt) : e.statusAt,
     code: null,
-    actions: [answer ? link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, href) : link('CHOOSE_STORIES', ATTENTION_WORDS.actions.PICK_STORIES, href)],
+    actions: [answer ? link('OPEN', stop === 'read' ? F.read : stop === 'watch' ? F.watch : ATTENTION_WORDS.actions.OPEN_EPISODE, stop ? `${href}#first-story` : href) : link('CHOOSE_STORIES', ATTENTION_WORDS.actions.PICK_STORIES, href)],
     mock: e.mock,
   };
 }
