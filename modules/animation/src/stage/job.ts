@@ -182,6 +182,18 @@ export function mascotDownloads(mascot: PresenterMascotAssets, dir = NARRATOR_DI
  * ceiling, given what it has spent. A call without a price (null) never
  * fits: its spend could not be bounded (a MOCK call is priced at $0).
  */
+/**
+ * A chunked render's progress over the whole video (KI-514): the frames of the parts it keeps (drawn by an earlier
+ * attempt, or unchanged after a look re-stage) count as drawn, so a render resumed after a restart says where it is in
+ * the whole video, not in what is left to draw (it said 40%, then 10% after a restart).
+ */
+export function wholeRenderProgress(keptFrames: number, p: { renderedFrames: number; totalFrames: number; progress: number }): { renderedFrames: number; totalFrames: number; progress: number } {
+  const kept = Math.max(0, keptFrames);
+  const total = kept + p.totalFrames;
+  if (kept === 0 || total <= 0) return { renderedFrames: p.renderedFrames, totalFrames: p.totalFrames, progress: p.progress };
+  return { renderedFrames: kept + p.renderedFrames, totalFrames: total, progress: (kept + p.progress * p.totalFrames) / total };
+}
+
 export const withinCeiling = (spentUsd: number, usd: number | null, maxUsd: number): boolean => usd !== null && spentUsd + usd <= maxUsd + 1e-9;
 
 class RenderRun {
@@ -928,6 +940,8 @@ class RenderRun {
         rendered = true;
         await ctx.progress(`Rendering ${spec.scenes.length} scenes, ${(spec.durationMs / 1000).toFixed(1)} s at ${spec.width}×${spec.height}${step === 'render' ? '' : ' (after the look review re-staged some)'}`, { step });
         let reported = 0;
+        // KI-514: the frames of the parts kept (an earlier attempt's, or unchanged after a re-stage) count as drawn.
+        let keptFrames = 0;
         // In chunks (KI-23): the ones an earlier attempt stored whole are kept, the rest rendered and stored one by one.
         const r = await renderVideoInChunks(spec, {
           outFile: silent,
@@ -938,10 +952,14 @@ class RenderRun {
           workDir: join(dirname(silent), `chunks-${step}`),
           targetMs: cfg.chunkMs ?? CHUNK_TARGET_MS,
           ...(cfg.renderChunk ? { render: cfg.renderChunk } : {}),
-          onPlan: (e) => this.chunksPlanned(step, e),
+          onPlan: (e) => {
+            keptFrames = e.chunks.filter((c) => c.reused).reduce((n, c) => n + c.frames, 0);
+            return this.chunksPlanned(step, e);
+          },
           ...(cfg.concurrency ? { concurrency: cfg.concurrency } : {}),
           ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}),
-          onProgress: (p) => {
+          onProgress: (q) => {
+            const p = wholeRenderProgress(keptFrames, q);
             const tenth = Math.floor(p.progress * 10);
             if (tenth > reported && tenth < 10) {
               reported = tenth;
