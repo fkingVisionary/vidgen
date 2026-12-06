@@ -136,6 +136,42 @@ async function episodeOf(db: Database, id: string) {
   return e;
 }
 
+/** What Stop 2 plays of story 1 (firstStoryPlayback). */
+export interface FirstStoryPlayback {
+  /** The render it is of: the Judge's ANIMATION judgement on it is the one shown. */
+  renderId: string;
+  /** The media asset the player plays. */
+  assetId: string;
+  seconds: number | null;
+  /** Captions the page lays over the player from the narration's timeline (null: none, or burned into the asset). */
+  captions: { timelineUrl: string; narrationOffsetMs: number } | null;
+  mock: boolean;
+}
+
+/**
+ * The one place that chooses what Stop 2 ("Watch story 1") plays: story 1's newest render that succeeded on its
+ * approved storyboard (null: none yet), as it is (no burned-in captions: the page lays them over it from the
+ * narration's timeline). A captioned preview of the render can be returned here instead (its asset, with `captions`
+ * null so the page does not lay a second set over it); nothing else on the page or the API reads the render's asset.
+ */
+export async function firstStoryPlayback(db: Database, projectId: string): Promise<FirstStoryPlayback | null> {
+  const render = await db.animationRender.findFirst({
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, assetId: true, voiceAssemblyId: true, report: true, asset: { select: { durationMs: true, isMock: true } } },
+  });
+  if (!render?.assetId) return null;
+  const report = (render.report ?? {}) as { durationMs?: unknown; narrationOffsetMs?: unknown };
+  const ms = typeof report.durationMs === 'number' ? report.durationMs : (render.asset?.durationMs ?? null);
+  return {
+    renderId: render.id,
+    assetId: render.assetId,
+    seconds: ms !== null ? Math.round(ms / 1000) : null,
+    captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
+    mock: render.asset?.isMock ?? false,
+  };
+}
+
 /** The first story's section of the episode's page (409: the episode was not made one story first). */
 export async function loadFirstStory(db: Database, providers: ProviderSet, id: string): Promise<EpisodeFirstStoryView> {
   const e = await episodeOf(db, id);
@@ -201,23 +237,12 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
       judge = j ? judgeView(j) : null;
     }
     if (state.stage === 'WATCH' || state.stage === 'REST' || state.stage === 'MAKING') {
-      const render = await db.animationRender.findFirst({
-        where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, assetId: true, voiceAssemblyId: true, report: true, asset: { select: { durationMs: true, isMock: true } } },
-      });
-      if (render?.assetId) {
-        const report = (render.report ?? {}) as { durationMs?: unknown; narrationOffsetMs?: unknown };
-        const ms = typeof report.durationMs === 'number' ? report.durationMs : (render.asset?.durationMs ?? null);
-        video = {
-          url: mediaUrl(render.assetId),
-          seconds: ms !== null ? Math.round(ms / 1000) : null,
-          captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
-          mock: render.asset?.isMock ?? mock,
-        };
+      const play = await firstStoryPlayback(db, projectId);
+      if (play) {
+        video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock };
         if (video.mock) mock = true;
         if (stop === 'WATCH') {
-          const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: render.id, advisory: false }, orderBy: { createdAt: 'desc' }, select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
+          const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: play.renderId, advisory: false }, orderBy: { createdAt: 'desc' }, select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
           judge = j ? judgeView(j) : null;
         }
       }
