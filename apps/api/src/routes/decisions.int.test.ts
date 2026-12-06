@@ -195,6 +195,13 @@ describe('Gate 1', () => {
     // A second answer: refused as before (nothing held), nothing written.
     expect((await s.inject('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE' })).statusCode).toBe(409);
     expect(await db.ownerDecision.count({ where: { kind: 'HOLD_ANSWER' } })).toBe(1);
+    // PILOT-DRY-2: a hold the Director cleared itself, the facts having answered it (as DirectorCtx.clearAnsweredHold
+    // writes it, by "director"), is no owner's answer: nothing is recorded, live or rebuilt.
+    const cleared = await db.projectEvent.create({
+      data: { projectId: e.frameProjectId, type: 'EPISODE_RESUMED', message: 'The Director cleared the hold (config): every name it waited for is decided', data: { episodeId: ep.id, action: 'CONTINUE', candidateKey: null, note: 'every name it waited for is decided', kind: 'config', code: 'names', escalationId: escalated.id, by: 'director' } },
+    });
+    expect(await captureFact(db, { event: cleared.id }, { live: true })).toEqual([]);
+    expect(await db.ownerDecision.count({ where: { kind: 'HOLD_ANSWER' } })).toBe(1);
     await s.c.director?.settled();
     await rebuildsTheSame();
   });

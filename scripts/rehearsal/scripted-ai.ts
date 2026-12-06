@@ -1,7 +1,8 @@
 import type { PitchCandidate, StoryTone } from '../../packages/core/src/index.ts';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, TOPIC_IDEAS_TASK, judgeTask } from '../../modules/judge/src/index.ts';
+import { COSTUME_DRAW_TASK, COSTUME_JUDGE_TASK, EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, TOPIC_IDEAS_ERA_TASK, TOPIC_IDEAS_TASK, judgeTask } from '../../modules/judge/src/index.ts';
+import { THUMBNAIL_LAYOUTS } from '../../packages/core/src/index.ts';
 import { FakePitchAI, pitchStory, themedPitch } from '../../modules/judge/src/episodes/testing.ts';
 import { FakeStudioAI } from '../../modules/judge/src/testing.ts';
 import type { AIProvider, ObjectGenerationRequest, ObjectGenerationResult } from '../../packages/providers/src/index.ts';
@@ -225,7 +226,8 @@ export class ScriptedAI extends FakeStudioAI {
     this.asked.push(req.task);
     const user = req.messages.map((m) => m.content).join('\n');
     const answer = (object: unknown, out = 1_500): ObjectGenerationResult<T> => ({ object: req.schema.parse(object), meta: meta(user, out) });
-    if (req.task === TOPIC_IDEAS_TASK) return this.mock.generateObject(req);
+    // The topic ideas, with or without the channel's era policy (ERA-1 asks a channel with one under its own task).
+    if (req.task === TOPIC_IDEAS_TASK || req.task === TOPIC_IDEAS_ERA_TASK) return this.mock.generateObject(req);
     if (req.task === EPISODE_PITCH_TASK) {
       // The theme is the owner's topic (code keeps the writer's wording only when it carries the topic's words).
       if (!this.pitch.answers.length) this.pitch.queue(pilotPitch('Money that stopped working'));
@@ -234,7 +236,19 @@ export class ScriptedAI extends FakeStudioAI {
     if (req.task === EPISODE_PACKAGE_TASK) {
       // Kept for the report: what the Packager was asked (the rehearsal's scripted answer reads its story and claim lines).
       if (process.env.REHEARSAL_DIR) writeFileSync(resolve(process.env.REHEARSAL_DIR, 'package-prompt.txt'), user);
-      return answer(episodePackage(user), 600);
+      return answer(episodePackage(user, req.system ?? ''), 600);
+    }
+    // COSTUME-2: the episode's costume, designed (drawn) and judged. The scripted designer draws a gilded top hat (the
+    // library's top hat, its crown painted gold: a drawing in the costume contract) and the scripted Judge scores
+    // every candidate above the bar, so the designed path (registered awaiting the owner, worn on big-reaction) runs.
+    if (req.task === COSTUME_DRAW_TASK) {
+      this.note('costume: the designer draws a gilded top hat (scripted)');
+      return answer({ antennae: 'over', svg: gildedTopHat(), notes: 'A gilded banker’s top hat (rehearsal: the library’s top hat, its crown painted gold).' }, 3_000);
+    }
+    if (req.task === COSTUME_JUDGE_TASK) {
+      const labels = req.messages.flatMap((m) => (m.images ?? []).map((i) => i.label)).filter((l): l is string => !!l);
+      this.note(`costume: the Judge scores ${labels.length} candidate(s) 8 (scripted)`);
+      return answer({ candidates: (labels.length ? labels : ['A']).map((label) => ({ label, scores: { onModel: 8, readsAtPhoneSize: 8, fitsTheme: 8, craft: 8, faceClear: 8 }, clean: true, notes: ['Scripted judgement (rehearsal).'] })) }, 300);
     }
     if (req.task === 'qa.episode.frames') return answer({ findings: [] }, 200);
     if (req.task === 'script.episode' || req.task === 'script.episode.repair') return answer(frameWriter(user), 2_000);
@@ -314,7 +328,7 @@ export class ScriptedAI extends FakeStudioAI {
           ...(popsOff ? {} : { pops: [] }),
           shapes: [],
           camera: i % 3 === 0 ? [{ at: w(0), zoom: 1, x: 0.5, y: 0.5, ease: 'smooth' }, { at: w(5), zoom: 1.08, x: 0.5, y: 0.5, ease: 'smooth' }] : [],
-          ...(sound ? { sound: { ambience: 'a busy market square, murmuring crowd', effects: i % 2 === 0 ? [{ what: 'coins clinking in a purse', at: w(1), length: 'short' as const }] : [] } } : {}),
+          ...(sound ? { sound: { ambience: 'a busy market square, murmuring crowd', effects: i % 2 === 0 ? [{ cue: 'the purse of coins changes hands', what: 'coins clinking in a purse', at: w(1), length: 'short' as const }] : [] } } : {}),
         };
       }),
       newCast: { characters: [], poses: [{ character: `townsman-${n}`, pose: 'point', description: null }], props: [], sets: [] },
@@ -383,8 +397,27 @@ export function frameWriter(prompt: string) {
   return { parts: out };
 }
 
+/** The scripted designer's costume: the library's top hat with its crown gilded (the costume contract's own drawing). */
+function gildedTopHat(): string {
+  const file = resolve(import.meta.dirname, '../../brand/say-what/costumes/costume_top-hat.svg');
+  return readFileSync(file, 'utf8')
+    .replace('data-costume="top-hat"', 'data-costume="gilded-top-hat"')
+    .replace(/<title>[^<]*<\/title>/, '<title>Say What? topic costume: a gilded banker’s top hat</title>')
+    .replace(/<desc>[^<]*<\/desc>/, '<desc>A designed topic costume (rehearsal): the top hat, its crown painted gold.</desc>')
+    .replaceAll('#26262E', '#C9A227')
+    .replaceAll('#33333C', '#B08A1E')
+    .replaceAll('#45454F', '#E8C860');
+}
+
+/** The thumbnails' layouts the Packager's instructions ask for, in their order ("one per layout: banner-scene: …"). */
+function layoutsAsked(system: string): string[] {
+  const line = system.split('\n').find((l) => l.startsWith('THUMBNAILS (exactly')) ?? '';
+  const at = (l: string) => line.indexOf(`${l}:`);
+  return THUMBNAIL_LAYOUTS.filter((l) => at(l) >= 0).sort((a, b) => at(a) - at(b));
+}
+
 /** The episode Packager, scripted: titles and thumbnails from each story's ESTABLISHED claims, as its prompt lists them. */
-export function episodePackage(prompt: string) {
+export function episodePackage(prompt: string, system = '') {
   const stories: { key: string; title: string; claims: ListedClaim[] }[] = [];
   for (const l of prompt.split('\n')) {
     const s = /^- ([A-Z]+\d+): (.+)$/.exec(l);
@@ -400,11 +433,25 @@ export function episodePackage(prompt: string) {
   };
   const keyOf = (s: { key: string }, c: ListedClaim) => (c.key.includes(':') ? c.key : `${s.key}:${c.key}`);
   const titles = firm.flatMap((s) => s.claims.slice(0, 2).map((c) => ({ text: titleOf(c), claimKeys: [keyOf(s, c)] }))).slice(0, 5);
-  const layouts = ['subject-dominant', 'character-side', 'mascot-reaction'] as const;
-  const thumbnails = firm
-    .filter((s) => s.claims.length)
-    .slice(0, 3)
-    .map((s, i) => ({ layout: layouts[i]!, text: s.title.toUpperCase().replace(/[^A-Z ]/g, '').split(/\s+/).filter(Boolean).slice(-3).join(' ') || 'SAY WHAT', claimKeys: [keyOf(s, s.claims[0]!)], story: s.key, mascotPose: i === 0 ? null : i === 1 ? 'presenting' : 'shocked' }));
+  // The channel's own layouts (THUMB-1's banner-scene, big-reaction, subject-dominant on Say What?), else the old three.
+  const asked = layoutsAsked(system);
+  const layouts = asked.length ? asked : ['subject-dominant', 'character-side', 'mascot-reaction'];
+  // big-reaction's fallback from the library: the top hat when offered, else the first piece the prompt lists.
+  const offered = [...(/^- costume: .*?null when none fits: (.*?); null for the other layouts\./m.exec(system)?.[1] ?? '').matchAll(/(?:^|; )([a-z0-9-]+) \(/g)].map((m) => m[1]!);
+  const fallback = offered.includes('top-hat') ? 'top-hat' : (offered[0] ?? null);
+  const withClaims = firm.filter((s) => s.claims.length);
+  const words = (s: { title: string }, n: number) => s.title.toUpperCase().replace(/[^A-Z ]/g, '').split(/\s+/).filter(Boolean).slice(-n).join(' ') || 'SAY WHAT';
+  const thumbnails = layouts.slice(0, 3).flatMap((layout, i) => {
+    const s = withClaims[i % Math.max(1, withClaims.length)];
+    if (!s) return [];
+    const base = { layout, claimKeys: [keyOf(s, s.claims[0]!)], story: s.key };
+    if (layout === 'big-reaction') return [{ ...base, text: words(s, 2), mascotPose: 'shocked', expression: 'shocked', costume: fallback, costumeDesign: { name: 'a gilded banker’s top hat', setting: 'the treasuries and markets of the stories, 301 AD to 1902' } }];
+    if (layout === 'banner-scene') {
+      const text = words(s, 3);
+      return [{ ...base, text, mascotPose: 'presenting', keyWord: text.split(' ').at(-1)!, expression: 'excited' }];
+    }
+    return [{ ...base, text: words(s, 3), mascotPose: layout === 'subject-dominant' ? null : i === 1 ? 'presenting' : 'shocked' }];
+  });
   return {
     titles,
     lead: 'Three times money stopped meaning what everyone thought it meant, and the people who noticed first (rehearsal).',

@@ -37,7 +37,7 @@ class ScriptedVision implements AIProvider {
     const images = req.messages[0]?.images ?? [];
     this.seen.push({ system: req.system ?? '', user: String(req.messages[0]?.content ?? ''), labels: images.map((i) => i.label ?? ''), images: images.map((i) => i.data as Uint8Array) });
     const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
-    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], issues: [] };
+    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], offBrief: [], issues: [] };
     return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 6000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }
 }
@@ -108,6 +108,30 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(prop.item.status).toBe('APPROVED');
     expect(ai.seen.at(-1)!.labels).toEqual(['STYLE ANCHOR', 'CANDIDATE', 'KEYED SPRITE']);
     expect(ai.seen.at(-1)!.user).not.toContain('FACE CLOSE-UP');
+  });
+
+  it("Say What?: a listener in a jerkin and hose drawn in a skirt and bodice with a man's moustache is rejected, told so, and the next picture passes (LABEL-1)", async () => {
+    const SKIRT = 'a grey skirt and a mustard laced bodice where the brief says a brown woollen jerkin and grey woollen hose';
+    const MOUSTACHE = 'a thick moustache on a figure dressed as a woman';
+    const ai = new ScriptedVision([{ offBrief: [SKIRT, MOUSTACHE] }, {}]);
+    const { set, requests } = providers(ai);
+    const seeded = await seedSayWhat(db, set.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    const cast = await CastLibrary.forChannel({ db, providers: set, period: 'Strasbourg, 1518' }, SAY_WHAT_CHANNEL.slug);
+    const listener = { key: 'the-listeners-at-the-market-3', name: 'Listener 3', description: 'one single listener, a man, stooped and elderly', role: 'listens to the tale', basis: 'GENERIC' as const, costume: 'a plain linen shirt, a brown woollen jerkin, grey woollen hose, a felt hat, leather shoes', features: 'grey stubble and a lined face' };
+    const made = await cast.ensureCharacter(listener);
+    expect(made.item.status).toBe('APPROVED');
+    expect(made.qa!.attempts.map((a) => a.passed)).toEqual([false, true]);
+    expect(made.qa!.attempts[0]!.reasons).toEqual([`not the brief: ${SKIRT}`, `not the brief: ${MOUSTACHE}`]);
+    expect(made.qa!.attempts[0]!.vision).toMatchObject({ offBrief: [SKIRT, MOUSTACHE] });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.prompt).toContain(`The previous attempt was rejected because: not the brief: ${SKIRT}; not the brief: ${MOUSTACHE}. Avoid that this time`);
+    // The QA was asked for it, with the brief's clothes in the item it judges.
+    for (const call of ai.seen) {
+      expect(call.system).toContain("- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes");
+      expect(call.user).toContain('a brown woollen jerkin, grey woollen hose');
+      expect(call.user).toContain('a man');
+    }
   });
 
   it("Say What?: a character built unlike the anchor's figure is rejected with that reason, each retry told it; a defect that never goes away rejects too", async () => {

@@ -2,7 +2,7 @@ import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { castKeyOf, characterProblem, choreographed, planCharactersOf, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
+import { castKeyOf, characterProblem, choreographed, coherentGroups, planCharactersOf, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
 
@@ -29,6 +29,15 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
 export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.3-2026-12-07';
+
+/**
+ * The group rule of a channel whose anchors are style only (LABEL-1, Say What?): the owner's second sample drew one
+ * of "the listeners at the market" (a linen shirt, a brown woollen jerkin, grey woollen hose, a felt hat) in a white
+ * bonnet, a mustard laced bodice and a grey skirt with a basket, and with a man's thick moustache. Its prompt, and a
+ * render under such a guide, record MEMBERS_PROMPT_SUFFIX; every other channel's prompt and version are as they were.
+ */
+export const GROUP_MEMBERS_RULE = "- A GROUP'S MEMBERS STAY THE GROUP: each member wears the group's costume, the same garments (only their shade may vary), and differs in face, build, age and hair. Say in each member's description whether they are a man or a woman: as the group's words or clothes say, and where they leave it open, choose and say it. Keep the face and the clothes in agreement: facial hair only on a man, a skirt, bodice or bonnet only where the costume names one.";
+export const MEMBERS_PROMPT_SUFFIX = 'members-1';
 export const ART_DIRECTION_MAX_TOKENS = 12_000;
 export const MAX_PLAN_CHARACTERS = 12;
 
@@ -111,6 +120,9 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     : v.presence === 'every-scene'
       ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.${presenter}`
       : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${presenter}`;
+  // A group's members stay inside its description (LABEL-1): where the anchors are style only, the members of a group
+  // differ in face, build, age, hair and shade, never clothes, and each is a man or a woman with a face to match.
+  const members = coherentGroups(v) ? `\n${GROUP_MEMBERS_RULE}` : '';
   // The cut-out cartoon without a guide stages its comparisons and lone objects with devices the cast must hold.
   const devices = cartoonWithoutGuide(v)
     ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (${people ? "held up or stared at by the shot's people, or resting on the floor or a table in front of them" : 'it is shown large on an insert card, or resting on a table or the floor of its set'}), with its real sizeVsPerson.`
@@ -122,7 +134,7 @@ ${anchored.character ? `The first image is the channel's approved CHARACTER STYL
 ${anchored.set ? 'The SET STYLE ANCHOR image shows how a set is drawn.' : ''}
 
 RULES
-- ONE PERSON PER CHARACTER. Never a group, crowd, couple, ${examples ? '"the florists"' : '"the workers"'}, "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).
+- ONE PERSON PER CHARACTER. Never a group, crowd, couple, ${examples ? '"the florists"' : '"the workers"'}, "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).${members}
 - ${costume} and DISTINGUISHING FEATURES (build, age, beard or hair, one signature colour or object) so no two characters can be confused. Never a bare, unclothed figure.
 - ${drawn}
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic ${v.periodCostume ? 'period ' : ''}figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
@@ -232,7 +244,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       continue;
     }
     // The guide (FICTION) is one person by definition: splitting "the viewer's companion" made three different Thijses.
-    const members = c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(base, 3, v.periodCostume) : [base];
+    const members = c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(base, 3, v.periodCostume, coherentGroups(v)) : [base];
     if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
     for (const m of members) {
       const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);

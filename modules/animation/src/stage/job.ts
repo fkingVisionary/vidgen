@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BrandRegistryError, channelBrandAssets, presenterMascotAssets, type BrandFileRef, type PresenterMascotAssets } from '@docengine/channel';
 import {
+  honestyLabelsOf,
   AnimationRenderJobInput,
   CastQaRecord,
   PRESENTER_HEAD_EXPRESSIONS,
@@ -22,11 +23,12 @@ import {
   type LookReviewReport,
   type LookSceneScore,
   type RenderNarrator,
+  type RenderSpec,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort } from '@docengine/providers';
-import { meterFrames, mixAudio, muxVideo, probeVideo, renderVideo, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue } from '@docengine/render';
+import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
@@ -47,6 +49,7 @@ import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './
 import {
   ART_DIRECTION_MAX_TOKENS,
   ART_DIRECTION_PROMPT_VERSION,
+  MEMBERS_PROMPT_SUFFIX,
   ART_DIRECTION_TASK,
   ArtDirectionOutput,
   CAST_REVIEW_TASK,
@@ -61,17 +64,18 @@ import {
   periodOf,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, SPOKEN_LOOK_SUFFIX, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
-import { MAX_PROP_HEIGHT, choreographed, planScenes, type PlannedScene } from './plan.ts';
+import { MAX_PROP_HEIGHT, choreographed, coherentGroups, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
+import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
@@ -129,7 +133,17 @@ export interface AnimationRenderConfig {
    * video (the shared library). Off (the default): it is kept for, and found by, the render that made it only.
    */
   sfxReuseAcrossVideos?: boolean;
+  /**
+   * About this much video per chunk of the silent render (default CHUNK_TARGET_MS, 60 s; KI-23,
+   * docs/design/RENDER_RESUME.md): a restart loses at most the chunk in hand. A video up to 1.5 of it is one chunk.
+   */
+  chunkMs?: number;
+  /** The silent render of a chunk (default renderVideo). Tests wrap it. */
+  renderChunk?: (spec: RenderSpec, opts: RenderVideoOptions) => Promise<RenderVideoResult>;
 }
+
+/** The render's row while its job waits for the next worker after a restart (a deploy): it carries on where it stopped. */
+export const INTERRUPTED_NOTE = 'Interrupted by a restart: it carries on where it stopped';
 
 export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD };
 
@@ -172,6 +186,10 @@ export const withinCeiling = (spentUsd: number, usd: number | null, maxUsd: numb
 
 class RenderRun {
   private steps!: StepCheckpoint<string>;
+  /** This attempt (recorded on the chunks it renders: a chunk of another run was rendered before a restart). */
+  private readonly runId = randomUUID();
+  /** This attempt said where it resumed (a look re-stage after it says what it keeps instead). */
+  private resumeSaid = false;
   private readonly stepsMs: Record<string, number> = {};
   private input!: RenderJobInput;
 
@@ -193,9 +211,14 @@ class RenderRun {
     try {
       return await this.work();
     } catch (err) {
-      const final = !isRetryable(err) || ctx.job.attempts >= ctx.job.maxAttempts;
+      // A shutdown (a deploy) aborts the job: the runner hands it back without using an attempt, so it is never the last
+      // one; the next worker resumes it from its stored chunks (KI-23).
+      const interrupted = ctx.signal.aborted;
+      const final = !interrupted && (!isRetryable(err) || ctx.job.attempts >= ctx.job.maxAttempts);
       const message = err instanceof Error ? err.message : String(err);
-      await ctx.db.animationRender.update({ where: { id: row.id }, data: final ? { status: 'FAILED', error: message, finishedAt: new Date() } : { status: 'QUEUED', error: `Retrying: ${message}` } });
+      await ctx.db.animationRender.update({ where: { id: row.id }, data: final ? { status: 'FAILED', error: message, finishedAt: new Date() } : { status: 'QUEUED', error: interrupted ? INTERRUPTED_NOTE : `Retrying: ${message}` } });
+      // A render that failed for good keeps no chunks (a new render is a new job).
+      if (final) await deleteChunks(ctx.providers.storage, row.id).catch(() => 0);
       throw err;
     }
   }
@@ -231,6 +254,10 @@ class RenderRun {
   private async work(): Promise<Record<string, unknown>> {
     const { ctx, cfg, input } = this;
     const started = Date.now();
+    // Chunks left by renders that never finished, older than the TTL, go first (never a reason to fail this render).
+    await sweepChunks(ctx.db, ctx.providers.storage)
+      .then((r) => (r.deleted ? ctx.logger.info({ deleted: r.deleted, renders: r.renders }, 'old render chunks deleted') : undefined))
+      .catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'old render chunks could not be swept'));
     const source = await this.timed('inputs', () => this.source());
     const { inputs } = source;
     this.guideContent = inputs.guide.content;
@@ -247,7 +274,9 @@ class RenderRun {
     const prechecks = staging ? ['precheck', 'precheck.2', 'precheck.3', 'precheck.4'] : [];
     // A guide with an era policy (ERA-1): its prompts take the time and place from the story; every other render's version is what it was.
     const era = !!inputs.guide.content.profile.editorial.commissioning.era;
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}`);
+    // A guide whose honesty labels are spoken (SW-039): no legend or fiction tag, and the look judge is told so; every other render's version is what it was.
+    const spoken = honestyLabelsOf(inputs.guide.content.profile) === 'spoken';
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
     const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
@@ -563,8 +592,6 @@ class RenderRun {
           metadata: { renderId: input.renderId, ...source.metadata, attributions: used.map((t) => t.attribution).filter(Boolean) } as Prisma.InputJsonValue,
         },
       });
-      for (const key of [render.storageKey, mixedKey, ...this.silentKeys]) await ctx.providers.storage.delete(key).catch(() => undefined);
-
       const costs = await this.spent();
       const report: AnimationRenderReport = {
         width: spec.width,
@@ -626,6 +653,9 @@ class RenderRun {
         });
       });
       await this.steps.clear();
+      // The checkpoints and the chunks once the render is recorded (a restart before that still finds them).
+      for (const key of [render.storageKey, mixedKey, ...this.silentKeys]) await ctx.providers.storage.delete(key).catch(() => undefined);
+      await deleteChunks(ctx.providers.storage, input.renderId).catch(() => 0);
       const summary = summaryOf(report, input, source.what);
       ctx.logger.info(summary.data, summary.line);
       await ctx.progress(summary.line, summary.data);
@@ -898,10 +928,17 @@ class RenderRun {
         rendered = true;
         await ctx.progress(`Rendering ${spec.scenes.length} scenes, ${(spec.durationMs / 1000).toFixed(1)} s at ${spec.width}×${spec.height}${step === 'render' ? '' : ' (after the look review re-staged some)'}`, { step });
         let reported = 0;
-        const r = await renderVideo(spec, {
+        // In chunks (KI-23): the ones an earlier attempt stored whole are kept, the rest rendered and stored one by one.
+        const r = await renderVideoInChunks(spec, {
           outFile: silent,
           publicDir: pub,
           signal: ctx.signal,
+          store: storageChunkStore(ctx.providers.storage, input.renderId),
+          run: this.runId,
+          workDir: join(dirname(silent), `chunks-${step}`),
+          targetMs: cfg.chunkMs ?? CHUNK_TARGET_MS,
+          ...(cfg.renderChunk ? { render: cfg.renderChunk } : {}),
+          onPlan: (e) => this.chunksPlanned(step, e),
           ...(cfg.concurrency ? { concurrency: cfg.concurrency } : {}),
           ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}),
           onProgress: (p) => {
@@ -921,6 +958,25 @@ class RenderRun {
       await this.download(render.storageKey, silent);
     }
     return render;
+  }
+
+  /**
+   * What the chunked render keeps, said before it draws: after a restart, the scene it resumes at (the episode's
+   * progress reads the event); after a look re-stage, the parts it keeps. Nothing for a video of one chunk.
+   */
+  private async chunksPlanned(step: 'render' | 'render.2', e: ChunkedPlanEvent): Promise<void> {
+    const { ctx, input } = this;
+    if (e.chunks.length < 2) return;
+    const kept = e.chunks.filter((c) => c.reused).length;
+    const data = { step, chunks: e.chunks.length, kept, fromEarlierRun: e.fromEarlierRun, scene: e.next ? e.next.firstScene + 1 : null, scenes: e.scenes };
+    if (e.fromEarlierRun > 0 && e.next && !this.resumeSaid) {
+      this.resumeSaid = true;
+      const line = `Rendering: resumed at scene ${e.next.firstScene + 1} of ${e.scenes} after a restart (${kept} of ${e.chunks.length} parts were already drawn)`;
+      await ctx.progress(line, data);
+      await ctx.db.projectEvent.create({ data: { projectId: ctx.project.id, jobId: ctx.job.id, type: EVENT.ANIMATION_RENDER_RESUMED, message: line, data: { renderId: input.renderId, scene: e.next.firstScene + 1, scenes: e.scenes, kept, chunks: e.chunks.length } as Prisma.InputJsonValue } });
+    } else if (!e.next) await ctx.progress(`Rendering: every part was already drawn${e.fromEarlierRun > 0 ? ' before the restart' : ''}; joining them`, data);
+    else if (kept > 0) await ctx.progress(`Rendering again: ${kept} of ${e.chunks.length} parts are unchanged and kept; drawing from scene ${e.next.firstScene + 1} of ${e.scenes}`, data);
+    else await ctx.progress(`Rendering in ${e.chunks.length} parts of about ${Math.round((this.cfg.chunkMs ?? CHUNK_TARGET_MS) / 1000)} s each: a restart carries on from the part in hand`, data);
   }
 
   private async download(storageKey: string, file: string): Promise<void> {

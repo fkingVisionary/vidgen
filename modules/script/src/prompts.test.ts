@@ -1,6 +1,6 @@
 import { styleBibleText } from '@docengine/writing';
 import { describe, expect, it } from 'vitest';
-import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, withEpisodeStory, withFictionPolicy, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, SPOKEN_MARKING, withEpisodeStory, withFictionPolicy, withHonestyLabels, writerSystemPrompt } from './prompts.ts';
 import { EPISODE_REFERENCE_PATTERN } from './rules.ts';
 
 /**
@@ -154,6 +154,23 @@ describe("the channel's fiction policy in the script prompts", () => {
     expect(NO_FICTION_DEVICES).toMatch(/no invented dialogue/);
     expect(NO_FICTION_DEVICES).toMatch(/No invented thoughts, feelings or motives/);
     expect(NO_FICTION_DEVICES).not.toMatch(TOPIC);
+  });
+});
+
+describe("the channel's spoken honesty marking in the script prompts (SW-039)", () => {
+  it("adds nothing where the channel tags (every channel but one that chose 'spoken'): every prompt is unchanged", () => {
+    for (const text of Object.values(prompts)) expect(withHonestyLabels(text, 'tag')).toBe(text);
+  });
+
+  it("where it is 'spoken', says the words are the only marking and asks for the hedge in the sentence that tells it", () => {
+    const w = withHonestyLabels(withFictionPolicy(prompts.writer, 'forbidden'), 'spoken');
+    expect(w.startsWith(`${prompts.writer}\n\n${NO_FICTION_DEVICES}`)).toBe(true);
+    expect(w.endsWith(`\n\n${SPOKEN_MARKING}`)).toBe(true);
+    expect(SPOKEN_MARKING).toMatch(/no label is drawn on screen/);
+    expect(SPOKEN_MARKING).toMatch(/The narration is the only marking/);
+    expect(SPOKEN_MARKING).toMatch(/in the same sentence that tells it/);
+    expect(SPOKEN_MARKING).toMatch(/Never drop a hedge/);
+    expect(SPOKEN_MARKING).not.toMatch(TOPIC);
   });
 });
 

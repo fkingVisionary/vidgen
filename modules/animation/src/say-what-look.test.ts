@@ -1,6 +1,7 @@
 import { sayWhatGuide } from '@docengine/channel';
 import { ChannelStyleGuideContent, HISTORY_ECONOMICS_PROFILE, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { spokenMarking } from '@docengine/storyboard';
 import { beforeTheScenes } from '../../../test/fixtures/say-what-profile.ts';
 import { SAY_WHAT_BENCH_DIRECTION, SAY_WHAT_FIXTURE } from './bench/fixtures.ts';
 import { buildScenes } from './stage/build.ts';
@@ -250,9 +251,20 @@ describe('the Say What? bench fixture is directed as a real video is', () => {
     expect(p.actors[0]!.talk.length).toBeGreaterThan(0);
     expect(p.props).toEqual([]);
     expect(p.pops).toEqual([]);
-    // The legend keeps its honesty label (the corner tag, the only words on the picture).
-    expect([p.label, p.labelStyle]).toEqual(['A later tale', 'tag']);
+    // No corner tag since SW-039 (the channel's honesty labels are spoken): the narration says it is a later tale
+    // ("Later tales said fifteen died a day. The records? They don't say so."), and the storyboard checks those words.
+    expect([p.label, p.labelStyle]).toEqual([undefined, undefined]);
+    expect(spokenMarking(f.narration!.find((l) => l.shotKey === 'SH002')!.text, 'legend')).toBe('Later tales');
     expect(keysOf(s.needs, 'prop')).toEqual([]);
+  });
+
+  it('a guide that tags (every version before SW-039, which what is pinned to it keeps) still draws "A later tale" as the corner tag', () => {
+    const { honestyLabels: _labels, ...visual } = sayWhat.profile.visual;
+    const tagging = { ...sayWhat, profile: { ...sayWhat.profile, visual } };
+    const p = stage(planScenes({ ...ctx, guide: tagging }, [direction]).scenes.find((x) => x.id === 'SH002')!.params);
+    expect([p.label, p.labelStyle]).toEqual(['A later tale', 'tag']);
+    expect(stage(simpleStaging(f.shots.find((x) => x.key === 'SH002')!, { ...ctx, guide: tagging }).params)).toMatchObject({ label: 'A later tale', labelStyle: 'tag' });
+    expect(stage(simpleStaging(f.shots.find((x) => x.key === 'SH002')!, ctx).params).label).toBeUndefined();
   });
 
   it('the worn-out dancers stand at the shrine as the priest holds out the red shoes, and the document is a person holding the paper with no words in a bubble', () => {

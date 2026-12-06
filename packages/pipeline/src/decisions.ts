@@ -449,6 +449,12 @@ async function draftsFromLedger(client: Client, row: { decisionKey: string; chan
 }
 
 const MEMBER_ESCALATED = 'member-escalated:';
+/**
+ * The Director's own name on an EPISODE_RESUMED it writes when the facts answered a hold (the names decided on a voice
+ * page, a story moved on: DirectorCtx.clearAnsweredHold, DIRECTOR_ACTOR in modules/judge). Nobody chose anything there:
+ * the decision it follows is recorded on its own (the name, the story's page), so it is not an owner's hold answer.
+ */
+const DIRECTOR_ACTOR = 'director';
 
 /**
  * A hold answered (EPISODE_RESUMED): HOLD_ANSWER with the action. ACCEPT and CONTINUE are linked to the judgement the
@@ -462,6 +468,8 @@ async function holdDrafts(client: Client, ev: EventRow): Promise<OwnerDecisionDr
   const episodeId = str(data.episodeId);
   const action = str(data.action);
   if (!episodeId || !action) return [];
+  // PILOT-DRY-2: a hold the Director cleared itself is not the owner's answer (it was recorded as one, actor "director").
+  if (str(data.by) === DIRECTOR_ACTOR) return [];
   const e = await episodeCtx(client, episodeId);
   if (!e) return [];
   const escalation = str(data.escalationId) ? await client.projectEvent.findUnique({ where: { id: str(data.escalationId)! }, select: { data: true } }) : null;

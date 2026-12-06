@@ -1,4 +1,4 @@
-import { SCRIPT_TIMING, fmtClock, wordsForSeconds, type RuntimeTarget } from '@docengine/core';
+import { SCRIPT_TIMING, fmtClock, wordsForSeconds, type HonestyLabels, type RuntimeTarget } from '@docengine/core';
 import { styleBibleText } from '@docengine/writing';
 
 /**
@@ -391,4 +391,21 @@ export function withEpisodeStory(system: string, story: { min: number; max: numb
 
 export function withFictionPolicy(system: string, policy: 'allowed' | 'forbidden'): string {
   return policy === 'forbidden' ? `${system}\n\n${NO_FICTION_DEVICES}` : system;
+}
+
+/**
+ * SW-039: a channel whose honesty labels are spoken (visual.honestyLabels 'spoken') draws no "A later tale",
+ * "Reconstruction" or "Imagined" tag on its scenes, so its narration is the only marking: this paragraph is appended
+ * to every script system prompt (after the fiction policy). The storyboard's rules then check, by code, that the words
+ * over each such shot carry the hedge. A channel that tags (every other channel, the default) gets nothing: its prompts
+ * stay as they were, so PROMPT_VERSION does not change with it (as with the fiction policy).
+ */
+export const SPOKEN_MARKING = `THE CHANNEL MARKS HONESTY IN WORDS — no label is drawn on screen: no "A later tale", no "Reconstruction", no "Imagined" tag. The narration is the only marking, so the words must carry it.
+- A legend, a later tale, a rumour or a claim the records do not support is said to be one in the same sentence that tells it: "later tales said…", "legend has it…", "the story goes…", "nobody can prove…", "the records don't say so".
+- Anything uncertain carries its hedge in the sentence that says it ("probably", "reportedly", "the accounts differ", "nobody knows").
+- An imagined scene or a composite figure, where the channel allows one, is introduced as imagined in the words over it ("picture this", "imagine", "let's say").
+- Never drop a hedge to tighten a line: a tale told without its hedge would be shown as fact.`;
+
+export function withHonestyLabels(system: string, labels: HonestyLabels): string {
+  return labels === 'spoken' ? `${system}\n\n${SPOKEN_MARKING}` : system;
 }

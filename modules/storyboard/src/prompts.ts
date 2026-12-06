@@ -88,6 +88,22 @@ const PEOPLE = `PEOPLE IN EVERY SHOT (the channel's rule)
 const people = (on: boolean) => (on ? `\n\n${PEOPLE}` : '');
 
 /**
+ * SW-039: a channel whose honesty labels are spoken (visual.honestyLabels 'spoken', Say What?) draws no
+ * reconstruction, legend or fiction label on its stage scenes; the narration over the shot is the marking, and the
+ * rules check it by code (spoken.ts). Behind the same kind of gate as the people rule: only such a channel's beats,
+ * shots and repair prompts get this paragraph, under a version of its own. Every other channel's prompts are as they were.
+ */
+export const STORYBOARD_SPOKEN_VERSION = 'spoken-1';
+
+export const SPOKEN = `HONESTY IN WORDS (the channel's rule; it overrides every instruction above that asks for a reconstruction or fiction label)
+- No label is drawn on the picture: no reconstruction, legend or fiction tag. A LABELLED_LEGEND shot, a shot of uncertain material with no device of its own and a shot of a fictional device are marked by the narration over them, and code checks the words: they must say it is a later tale or a legend ("later tales said", "legend has it", "nobody can prove it"), that it is uncertain ("probably", "reportedly", "nobody knows"), or that it is imagined ("picture this", "imagine").
+- A shot hears the whole sentences its words belong to: place a legend's shot over the sentence that carries the hedge, never over a hedge-free sentence after it.
+- A drawn document still carries its "Illustration" label when no source shows it: never make a drawn page look like a real record.`;
+
+/** The spoken-honesty rule for a channel that asks for it, else nothing (the prompt is unchanged). */
+const spoken = (on: boolean) => (on ? `\n\n${SPOKEN}` : '');
+
+/**
  * What the storyboard is told the film is: the channel profile's
  * visual.framing, "documentary" without one (History & Economics, and every
  * project in no channel).
@@ -106,7 +122,7 @@ function look(p: VisualStyleProfileConfig): string {
 - Rhythm (${p.density.toLowerCase()}): an average shot of ${d.averageShotSec.min}–${d.averageShotSec.max} s, at most ${d.maxCutsPerMinute} cuts a minute.${p.notes ? `\n- Notes: ${p.notes}` : ''}`;
 }
 
-export function beatsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false): string {
+export function beatsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
   return `You plan the visual beats of ${filmOf(framing)} storyboard over narration that has already been recorded. A visual beat is one visual idea over a span of the narration: one block may need several beats, and one beat may span several blocks.
 
 ${NEUTRAL}
@@ -130,10 +146,10 @@ ${CLASSES}
 
 ${STORY}
 
-${look(profile)}${people(withPeople)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
 }
 
-export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false): string {
+export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
   return `You plan the shots of some visual beats of ${filmOf(framing)} storyboard, over narration that has already been recorded. Each beat has one or more shots; together they tile the beat.
 
 ${NEUTRAL}
@@ -150,10 +166,10 @@ ${DEVICES}
 
 ${STORY}
 
-${look(profile)}${people(withPeople)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
 }
 
-export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false): string {
+export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
   return `You repair the shots of some visual beats of ${filmOf(framing)} storyboard. Each beat comes with its shots as they are and what the checks found. Return replacement shots for each beat: the whole beat, tiling it from its first cut point to its last, with the findings fixed and nothing else made worse. A replacement is kept only when it removes blocking findings and adds none.
 
 ${NEUTRAL}
@@ -166,5 +182,5 @@ ${RULES}
 
 ${DEVICES}
 
-${look(profile)}${people(withPeople)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
 }
