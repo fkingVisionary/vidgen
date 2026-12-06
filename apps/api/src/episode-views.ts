@@ -20,6 +20,7 @@ import {
   ownerHold,
   ownerNamedSentence,
   deriveEpisodeJourney,
+  episodeOutSentence,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
   EPISODE_PROGRESS_WORDS,
@@ -374,6 +375,8 @@ interface Loaded {
   autopilot: boolean;
   /** By open episode: its budget (A5a: what is committed, each member's share and spend); null when it cannot be read. */
   budgets: Map<string, EpisodeBudget | null>;
+  /** By APPROVED episode: its upload once the platform has it, in the owner's words (KI-519; episodeOutSentence). */
+  out: Map<string, string>;
 }
 
 /** What the episodes' views are read with besides the database. */
@@ -489,12 +492,13 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
   const autopilot = o.autopilotEnabled ?? true;
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map() };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map(), out: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs] = await Promise.all([
+  const approved = episodes.filter((e) => e.status === 'APPROVED');
+  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs, publications] = await Promise.all([
     // The open episodes' budgets (KI-278: what is committed and expected), a few statements each.
     Promise.all(episodes.filter((e) => isOpen(e.status)).map(async (e) => [e.id, await readBudget(db, e.id)] as const)),
     // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
@@ -571,6 +575,10 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
                ORDER BY e.created_at DESC LIMIT 1) AS resumed
         FROM jobs j
        WHERE j.project_id IN (${frameList}) AND j.type = 'EPISODE_FRAME_RENDER' AND j.status IN ('QUEUED', 'RUNNING')`,
+    // KI-519: the APPROVED episodes' uploads (their frame projects' publications), newest first.
+    approved.length
+      ? db.publication.findMany({ where: { projectId: { in: approved.map((e) => e.frameProjectId) } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { projectId: true, status: true, privacy: true, publishAt: true } })
+      : Promise.resolve([]),
   ]);
   const named = new Map<string, { at: Date; stories: NamedStory[] }>();
   const statusAt = new Map<string, Date>();
@@ -652,7 +660,20 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     channels: new Map(channels.map((ch) => [ch.id, { name: ch.name, slug: ch.slug, status: ch.status, autonomyLevel: ch.autonomyLevel }])),
     autopilot,
     budgets: new Map(budgets),
+    out: outOf(approved, publications, now),
   };
+}
+
+/** By APPROVED episode: its newest publication's sentence once it is out (KI-519), from its frame project's publications, newest first. */
+function outOf(approved: readonly EpisodeRow[], publications: readonly { projectId: string; status: string; privacy: string; publishAt: Date | null }[], now: Date): Map<string, string> {
+  const newest = new Map<string, (typeof publications)[number]>();
+  for (const p of publications) if (!newest.has(p.projectId)) newest.set(p.projectId, p);
+  const out = new Map<string, string>();
+  for (const e of approved) {
+    const said = episodeOutSentence(newest.get(e.frameProjectId), now);
+    if (said) out.set(e.id, said);
+  }
+  return out;
 }
 
 /** The episode's budget, or null when a grant on it cannot be read (the page says committed is not shown). */
@@ -809,7 +830,7 @@ function activityOf(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null):
   const named = l.named.get(e.frameProjectId)?.stories ?? [];
   const looking = e.status === 'PITCHED' && named.some((s) => namedView(s, hold).looking);
   const more = e.status === 'PITCHED' && !!l.topUps.get(e.id)?.pending;
-  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null };
+  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null, out: l.out.get(e.id) ?? null };
 }
 
 /** The stories to pick: the owner's named ones first (pinned, in the owner's order), then the pitch's by rank. Struck and dropped ones are left out. */

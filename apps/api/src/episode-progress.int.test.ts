@@ -278,7 +278,7 @@ describe('the episode as a progress view (V4)', () => {
     expect((await loadEpisodePage(db, fr.episodeId)).progress.channelNote).toBeNull();
   });
 
-  it('at Gate 2: the finished video waits for the owner, its length on the runtime scale', async () => {
+  it('at Gate 2: the finished video waits for the owner, its length on the runtime scale; approved and uploaded, it says it is out (KI-519)', async () => {
     const providers = createProviders(ALL_MOCK);
     const g2 = await gate2Stage(db, providers.storage);
     const page = await loadEpisodePage(db, g2.episodeId);
@@ -292,5 +292,19 @@ describe('the episode as a progress view (V4)', () => {
     expect(g.order!.parts.every((p) => p.state === 'DONE' && p.measured && p.videoUrl)).toBe(true);
     expect(g.shows).toMatchObject({ needsYou: true, cuts: true, runtime: true, order: true });
     noCodes(page);
+
+    // KI-519: approved and uploaded, before the Director's next look marks it published: it says it is out.
+    await db.episode.update({ where: { id: g2.episodeId }, data: { status: 'APPROVED' } });
+    const ep = await db.episode.findUniqueOrThrow({ where: { id: g2.episodeId }, select: { channelId: true } });
+    const pub = await db.publication.create({ data: { projectId: g2.frameProjectId, channelId: ep.channelId, renderId: g2.gate2.cut.id, episodeCutId: g2.gate2.cut.id, packageId: g2.gate2.packageId, title: 'The pilot (test)', privacy: 'private', approvedBy: 'owner', status: 'UPLOADING' } });
+    const uploading = await loadEpisodePage(db, g2.episodeId);
+    expect(uploading.progress.now.sentence).not.toBe('Out on YouTube, private');
+    await db.publication.update({ where: { id: pub.id }, data: { status: 'PUBLISHED', uploadedAt: new Date(), url: 'https://example.invalid/watch' } });
+    const out = await loadEpisodePage(db, g2.episodeId);
+    expect(out.progress.now).toEqual({ tone: 'DONE', sentence: 'Out on YouTube, private', more: null });
+    expect(out.progress.now.sentence).not.toMatch(/next step/i);
+    noCodes(out);
+    const [card] = await loadEpisodeSummaries(db, {});
+    expect(card!.progress.now.sentence).toBe('Out on YouTube, private');
   });
 });

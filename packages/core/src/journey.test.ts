@@ -8,6 +8,7 @@ import {
   aboutLeft,
   deriveEpisodeJourney,
   deriveJourney,
+  episodeOutSentence,
   journeySpan,
   storiesWords,
   type EpisodeJourneyInput,
@@ -359,6 +360,18 @@ describe('an episode', () => {
     // Just reached: the next look may be starting it.
     expect(at('ORDERING', { ...quiet, fresh: true }).now).toMatchObject({ tone: 'NOW', text: 'Getting the next step ready' });
     expect(at('ASSEMBLING', { ...quiet, running: true }).now).toMatchObject({ tone: 'NOW', text: 'Putting the video together' });
+    // KI-519: approved and uploaded, before the Director marks it published: out, not "getting the next step ready".
+    expect(at('APPROVED', { ...quiet, fresh: true }).now).toMatchObject({ tone: 'NOW', text: 'Getting the next step ready' });
+    const t0 = new Date('2026-12-06T02:19:51Z');
+    const out = episodeOutSentence({ status: 'PUBLISHED', privacy: 'private', publishAt: null }, t0);
+    expect(out).toBe('Out on YouTube, private');
+    const uploaded = at('APPROVED', { ...quiet, fresh: true, out });
+    expect(uploaded.now).toMatchObject({ tone: 'DONE', text: 'Out on YouTube, private', more: null });
+    expect(uploaded.stops.find((s) => s.stop === 'OUT')!.state).toBe('DONE');
+    expect(episodeOutSentence({ status: 'PUBLISHED', privacy: 'public', publishAt: new Date(t0.getTime() + 86_400_000) }, t0)).toBe('Uploaded: it goes public at the set time');
+    expect(episodeOutSentence({ status: 'PUBLISHED', privacy: 'public', publishAt: new Date(t0.getTime() - 1) }, t0)).toBe('Out on YouTube, public');
+    expect(episodeOutSentence({ status: 'UPLOADING', privacy: 'private', publishAt: null }, t0)).toBeNull();
+    expect(episodeOutSentence(null, t0)).toBeNull();
     // A job no worker has taken.
     expect(at('PITCHING', { ...quiet, queued: true, fresh: true }, { candidates: [] }).now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start', more: 'Nothing has picked it up yet.' });
     expect(at('PITCHING', { ...quiet, running: true }, { candidates: [] }).now).toMatchObject({ tone: 'NOW', text: 'Finding stories' });
