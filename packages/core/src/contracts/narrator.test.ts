@@ -4,6 +4,7 @@ import {
   NARRATOR_FRAMING,
   NARRATOR_LAYOUT,
   NARRATOR_LIMITS,
+  NARRATOR_MOMENT_KINDS,
   NARRATOR_MOUTH,
   NARRATOR_OPTIONAL_AWAY,
   NARRATOR_REACTIONS,
@@ -12,6 +13,7 @@ import {
   NARRATOR_TIMING,
   narratorCoverage,
   narratorCutMs,
+  narratorModeIssues,
   narratorMouthOffFrames,
   narratorTally,
   narratorTimeIssues,
@@ -392,5 +394,29 @@ describe('his mouth against the narration (narratorMouthOffFrames)', () => {
     expect(narratorMouthOffFrames(levels, [{ fromMs: 1500, toMs: 2000 }], [{ startMs: 2000, endMs: 2500 }], fps)).toBe(6);
     // Levels shorter than the window: frames past their end are rest.
     expect(narratorMouthOffFrames(levels.slice(0, 45), [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(5);
+  });
+});
+
+describe("his modes inside a story (NARR-2's prototype: RenderNarrator.modes)", () => {
+  const modes = (moments: Record<string, unknown>[], extra: Record<string, unknown> = {}) => narrator({ modes: { moments, ...extra } });
+
+  it('is optional: a narrator without it parses as before, and one with it keeps it', () => {
+    expect(RenderNarrator.parse(narrator()).modes).toBeUndefined();
+    const m = { fromMs: 6000, toMs: 8500, kind: 'presenter', height: 0.75, enter: 'squash', exit: 'cut' };
+    const parsed = RenderNarrator.parse(modes([m, { fromMs: 9000, toMs: 10_200, kind: 'punch', zoom: 1.25 }, { fromMs: 10_500, toMs: 11_800, kind: 'pop', height: 0.75 }], { returns: 'pop' }));
+    expect(parsed.modes?.moments[0]).toEqual(m);
+    expect(parsed.modes?.returns).toBe('pop');
+  });
+
+  it('checks the moments: in order, inside a window, each kind with its own fields and length', () => {
+    expect(issues(modes([{ fromMs: 3000, toMs: 5000, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.fromMs: A moment lies outside his windows']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.toMs: A presenter beat lasts at least 1500 ms']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 9000, kind: 'pop', height: 0.75 }]))).toEqual(['modes.moments.0.toMs: A reaction lasts 600 to 2500 ms']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'punch' }]))).toEqual(['modes.moments.0.zoom: A punch needs its zoom']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'pop', height: 0.7, enter: 'squash' }]))).toEqual(['modes.moments.0.enter: Only a presenter beat has edges']);
+    expect(issues(modes([{ fromMs: 8000, toMs: 9000, kind: 'punch', zoom: 1.2 }, { fromMs: 6000, toMs: 7000, kind: 'punch', zoom: 1.2 }]))).toEqual(['modes.moments.1.fromMs: Moments overlap or are out of order']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'punch', zoom: 2 }]))).toHaveLength(1);
+    expect(NARRATOR_MOMENT_KINDS).toEqual(['presenter', 'punch', 'pop']);
+    expect(narratorModeIssues({ moments: [] }, [])).toEqual([]);
   });
 });
