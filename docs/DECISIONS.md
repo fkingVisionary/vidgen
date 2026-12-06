@@ -1313,6 +1313,58 @@ Date: 2026-12-05. Decided by: the owner (the learning loop, LEARNING_LOOP.md
   siblings; and the reconciler's timing. Open issues: KI-405 to KI-415.
 - **Built** (LEARN-0, 2026-12-05).
 
+## SW-038: A render resumes where it stopped: the silent picture in chunks keyed by what they show
+
+Date: 2026-12-05. Decided by: the builder (RESUME-1, KI-23), within the
+brief's terms (a chunk keyed by the digest of its inputs; the final video byte
+for byte or perceptually identical to one pass; no seam). Design:
+[design/RENDER_RESUME.md](design/RENDER_RESUME.md).
+
+- The unit is a chunk of a story render's silent picture: about 60 s
+  (`CHUNK_TARGET_MS`), cut at a scene start (a hard cut first, between 30
+  and 90 s; else the nearest scene start; inside a scene only when one runs
+  past 90 s). A video up to 90 s long is one chunk and renders exactly as
+  before: the sample, every golden and every short render are unchanged byte
+  for byte.
+- Each chunk is drawn from the whole spec with a frame range, so a
+  transition across a chunk's edge is drawn as one pass draws it: no overlap,
+  no blend. Only the picture is chunked: the sound is mixed once over the
+  whole video, as before, and the join is a stream copy, so the audio is
+  sample for sample a single pass's and no click can come from a join.
+- Identity is perceptual, not byte for byte, for a video over 90 s: the
+  frames are the same, the H.264 encoding differs at each chunk's start (its
+  own keyframe). Measured: every frame of a chunked render against one pass
+  above 40 dB PSNR, the mean above 45. A byte-identical join would need one
+  encoder across attempts, which a restart cannot keep.
+- A chunk's key is the sha256 of its frames, the drawing code its frames run,
+  the slice of the spec they show and the bytes of the files that slice
+  names. The drawing code is hashed from the source the image ships (the
+  composition files reachable from the entry, each template's own files, and
+  the declarations of the core package they read), not from the built
+  bundle: the bundle changed on an edit to core that draws nothing, so every
+  deploy would have re-rendered every chunk. A deploy that changes no drawing
+  code re-renders nothing; one that changes a template re-renders only the
+  chunks that show it.
+- A stored chunk is reused only when its manifest names the same key and
+  frames, the file's size and sha256 match, and it has exactly its frames.
+  Chunks live under `render-chunks/<render>/` and are deleted when the final
+  MP4 is stored or the render fails for good; a sweep at the start of each
+  story render deletes those older than 7 days whose render has no live job.
+- A shutdown abandons the chunk in hand only. The render's row goes back to
+  QUEUED with a note ("Interrupted by a restart"), never FAILED; the frame
+  render marks no segment FAILED on a shutdown and notes it on its job. The
+  episode's progress says "Waits to carry on after a restart", then
+  "Animating: resumed at scene 7 of 12 after a restart" (the presenter's
+  lane: "resumed at part 3 of 5").
+- The frame render keeps its own unit, the connective segment (already
+  skipped when unchanged): its parts are short, so chunks would add cost for
+  little.
+- What the brief left open, decided by the builder: the chunk length and the
+  window for a hard cut; reuse by a perceptual bar for long videos; the
+  conservative parts of the key (the narrator and captions whole, a
+  template's files whole: KI-417); the 7-day sweep; the wording.
+- **Built** (RESUME-1, 2026-12-05).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

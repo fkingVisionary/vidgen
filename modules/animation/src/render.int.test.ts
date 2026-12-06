@@ -1,6 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
-import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
+import { EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, encodeWav, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
@@ -8,6 +12,7 @@ import { seedFakeDossier } from '@docengine/story/testing';
 import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengine/storyboard/testing';
 import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
+import { renderVideo, type RenderVideoOptions } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { CastLibrary } from './cast/service.ts';
@@ -15,7 +20,8 @@ import { seedSayWhat } from './channel/say-what-seed.ts';
 import { seedAnimationLibrary } from './channel/seed.ts';
 import { setProjectChannel } from './channel/service.ts';
 import { importTrack } from './music/library.ts';
-import { createAnimationRenderStage } from './stage/job.ts';
+import { CHUNK_PREFIX } from './stage/chunk-store.ts';
+import { INTERRUPTED_NOTE, createAnimationRenderStage } from './stage/job.ts';
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
 
@@ -47,6 +53,8 @@ class FakeRenderAI extends FakeStoryboardAI {
   animationCalls: Record<string, number> = {};
   lookCalls = 0;
   rejectQuay = false;
+  /** The contact-sheet review flags the bulb (once per render); off, it flags nothing. */
+  reviewFlags = true;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -70,7 +78,7 @@ class FakeRenderAI extends FakeStoryboardAI {
       return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], issues: reject ? ['two porters stand on the quay'] : [] });
     }
     if (req.task === 'animation.cast-review') {
-      const bulb = Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0);
+      const bulb = this.reviewFlags ? Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0) : 0;
       return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: bulb ? [{ item: bulb, issue: 'make the bulb rounder and browner' }] : [], notes: [] });
     }
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [{ label: 'quay wall', y: 0.7, x0: 0.2, x1: 0.8 }] });
@@ -164,26 +172,31 @@ function setup(image?: ImageProvider) {
   const catalog = acmeCatalog();
   const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
-  const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
-  const runner = new JobRunner({
-    db,
-    queue: new PostgresJobQueue(db),
-    projects,
-    providers,
-    handlers: {
-      ...createMockStageHandlers(),
-      STORY_MINING: createStoryMiningStage(),
-      STORY_ARCHITECTURE: createStoryArchitectureStage(),
-      SCRIPT: createScriptStage(),
-      VOICE: createVoiceStage({ concurrency: 2 }),
-      STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
-      ANIMATION_RENDER: render,
-    },
-    retryBaseDelayMs: 0,
-  });
+  /** A runner of these providers; the render stage with `extra` settings (its chunks, a wrapped renderer). */
+  const makeRunner = (extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {}) => {
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
+    return new JobRunner({
+      db,
+      queue: new PostgresJobQueue(db),
+      projects,
+      providers,
+      handlers: {
+        ...createMockStageHandlers(),
+        STORY_MINING: createStoryMiningStage(),
+        STORY_ARCHITECTURE: createStoryArchitectureStage(),
+        SCRIPT: createScriptStage(),
+        VOICE: createVoiceStage({ concurrency: 2 }),
+        STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
+        ANIMATION_RENDER: render,
+      },
+      retryBaseDelayMs: 0,
+      pollIntervalMs: 200,
+    });
+  };
+  const runner = makeRunner();
   const storyboards = new StoryboardService({ db, projects, catalog, realStage: true, planningCeilingUsd: 5, toJobView: (j) => j });
   const animation = new AnimationService({ db, projects, providers, ceilingUsd: 3, realStage: true });
-  return { ai, providers, projects, runner, voice, storyboards, animation };
+  return { ai, providers, projects, runner, makeRunner, voice, storyboards, animation };
 }
 type Setup = ReturnType<typeof setup>;
 
@@ -451,5 +464,93 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(report.render?.frames).toBe(Math.round((report.durationMs / 1000) * 30));
     const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: view.assetId! } });
     expect(asset).toMatchObject({ projectId, kind: 'VIDEO_CLIP', mimeType: 'video/mp4' });
+  });
+  it('resumes a render interrupted by a restart from the chunks it stored, and the video matches a single pass frame for frame and sample for sample (KI-23)', { timeout: 900_000 }, async () => {
+    const s = setup();
+    // Both renders draw the same video: no review redraw, every scene passes its first look.
+    s.ai.reviewFlags = false;
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s);
+    await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
+
+    // A: one pass (the default chunk is a minute: this video is one chunk, rendered as it always was).
+    const a = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+    expect((await db.job.findUniqueOrThrow({ where: { id: a.job.id } })).status).toBe('SUCCEEDED');
+
+    // B: the same video in 4-second chunks; a restart while the third is drawn.
+    const b = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    let stopping: Promise<void> | null = null;
+    const first: (readonly [number, number] | undefined)[] = [];
+    const runner1 = s.makeRunner({
+      chunkMs: 4000,
+      renderChunk: (spec, o: RenderVideoOptions) => {
+        first.push(o.frameRange);
+        if (first.length === 3) setTimeout(() => (stopping = runner1.stop()), 800);
+        return renderVideo(spec, o);
+      },
+    });
+    runner1.start();
+    const until = async (ok: () => Promise<boolean>, what: string) => {
+      for (let i = 0; i < 1500 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 200));
+      if (!(await ok())) throw new Error(`timed out waiting for ${what}`);
+    };
+    await until(async () => stopping !== null, 'the restart');
+    await stopping;
+    // Handed back: queued again with its attempt given back; the render waits, not failed; two chunks stored.
+    const released = await db.job.findUniqueOrThrow({ where: { id: b.job.id } });
+    expect([released.status, released.attempts]).toEqual(['QUEUED', 0]);
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: b.render.id } })).toMatchObject({ status: 'QUEUED', error: INTERRUPTED_NOTE });
+    expect(first).toHaveLength(3);
+    const stored = await s.providers.storage.list(`${CHUNK_PREFIX}/${b.render.id}/`);
+    expect(stored.filter((o) => o.key.endsWith('.json'))).toHaveLength(2);
+
+    // The next worker resumes: the two stored chunks kept, the rest drawn.
+    const second: (readonly [number, number] | undefined)[] = [];
+    const runner2 = s.makeRunner({ chunkMs: 4000, renderChunk: (spec, o: RenderVideoOptions) => (second.push(o.frameRange), renderVideo(spec, o)) });
+    runner2.start();
+    await until(async () => ['SUCCEEDED', 'FAILED'].includes((await db.job.findUniqueOrThrow({ where: { id: b.job.id } })).status), 'the resumed render');
+    await runner2.stop();
+    const done = await db.job.findUniqueOrThrow({ where: { id: b.job.id } });
+    expect(done.error).toBeNull();
+    expect([done.status, done.attempts]).toEqual(['SUCCEEDED', 1]);
+    expect(second[0]).toEqual(first[2]);
+    expect(second.some((r) => r?.[0] === first[0]![0] || r?.[0] === first[1]![0])).toBe(false);
+    // The progress says where it resumed, plainly; the episode's lane reads the event.
+    const resumed = await db.projectEvent.findFirstOrThrow({ where: { projectId, type: EVENT.ANIMATION_RENDER_RESUMED } });
+    expect(resumed.message).toMatch(/^Rendering: resumed at scene \d+ of \d+ after a restart \(2 of \d+ parts were already drawn\)$/);
+    expect(resumed.data).toMatchObject({ renderId: b.render.id, kept: 2 });
+    // The chunks are gone once the video is stored.
+    expect(await s.providers.storage.list(`${CHUNK_PREFIX}/${b.render.id}/`)).toEqual([]);
+
+    // The same spec, and the same video: every frame within the encoder's noise, the sound sample for sample.
+    const [rowA, rowB] = [await db.animationRender.findUniqueOrThrow({ where: { id: a.render.id } }), await db.animationRender.findUniqueOrThrow({ where: { id: b.render.id } })];
+    expect(rowB.spec).toEqual(rowA.spec);
+    const dir = await mkdtemp(join(tmpdir(), 'resume-int-'));
+    try {
+      const file = async (assetId: string | null, name: string) => {
+        const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId! } });
+        const path = join(dir, name);
+        await writeFile(path, await s.providers.storage.get(asset.storageKey));
+        return path;
+      };
+      const [va, vb] = [await file(rowA.assetId, 'a.mp4'), await file(rowB.assetId, 'b.mp4')];
+      const ff = process.env.FFMPEG_PATH ?? 'ffmpeg';
+      const stats = join(dir, 'psnr.txt');
+      execFileSync(ff, ['-v', 'error', '-i', vb, '-i', va, '-lavfi', `[0:v][1:v]psnr=stats_file=${stats}`, '-f', 'null', '-']);
+      const db_ = execFileSync('cat', [stats]).toString().trim().split('\n').map((l) => (/psnr_avg:inf/.test(l) ? Infinity : Number(/psnr_avg:(\S+)/.exec(l)?.[1])));
+      const count = (f: string) => Number(execFileSync(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', f]).toString().trim());
+      expect(count(vb)).toBe(count(va));
+      expect(db_).toHaveLength(count(va));
+      expect(Math.min(...db_)).toBeGreaterThan(40);
+      const finite = db_.filter((x) => Number.isFinite(x));
+      const mean = finite.reduce((n, x) => n + x, 0) / Math.max(1, finite.length);
+      expect(mean).toBeGreaterThan(45);
+      console.info(`${resumed.message}; ${first.length + second.length - 1} chunk renders; against the single pass: PSNR min ${Math.min(...db_).toFixed(2)} dB, mean ${mean.toFixed(2)} dB, ${db_.length - finite.length} of ${db_.length} frames identical`);
+      const pcm = (f: string) => execFileSync(ff, ['-v', 'error', '-i', f, '-map', '0:a:0', '-f', 's16le', '-'], { maxBuffer: 64 * 1024 * 1024 });
+      expect(pcm(vb).equals(pcm(va))).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

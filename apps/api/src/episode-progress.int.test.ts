@@ -1,4 +1,6 @@
+import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { EPISODE_PROGRESS_WORDS as W, type EpisodePageView } from '@docengine/core';
+import { EVENT } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { frameRenderingStage, gate2Stage, heldStage, startedStage } from '../../../test/fixtures/episode-progress.ts';
@@ -141,6 +143,48 @@ describe('the episode as a progress view (V4)', () => {
     const [card] = await loadEpisodeSummaries(db, { open: true });
     expect(card!.progress.needsYou.map((n) => n.title)).toEqual([`Check how 1 name is said in “${g.stories[1]!.title}”`]);
     expect(card!.progress.storiesLine).toBe('All 3 stories animated');
+  });
+
+  it('a render a restart stopped: it waits to carry on, then says where it resumed (a story at its scene, the presenter at its part; KI-23)', async () => {
+    const ep = await heldStage(db);
+    const k1 = ep.stories[0]!;
+    const script = await db.script.findFirstOrThrow({ where: { projectId: k1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: k1, scriptId: script.id, version: 1, status: 'APPROVED', shotCount: 12 } });
+    await db.project.update({ where: { id: k1 }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date() } });
+    // As the render job leaves it when a shutdown stops it (modules/animation/src/stage/job.ts).
+    const render = await db.animationRender.create({ data: { projectId: k1, storyboardId: board.id, storyboardVersion: 1, status: 'QUEUED', error: INTERRUPTED_NOTE, maxCostUsd: 1, startedAt: new Date(Date.now() - 120_000) } });
+    const resumed = (scene: number, at: Date) =>
+      db.projectEvent.create({ data: { projectId: k1, type: EVENT.ANIMATION_RENDER_RESUMED, message: `Rendering: resumed at scene ${scene} of 12 after a restart (test)`, data: { renderId: render.id, scene, scenes: 12, kept: 2, chunks: 5 }, createdAt: at } });
+    const page = () => loadEpisodePage(db, ep.episodeId);
+
+    const waiting = await page();
+    expect(waiting.progress.stories[0]).toMatchObject({ step: 'Animation', state: 'WAIT', doing: W.wait.RESTART });
+    noCodes(waiting);
+    // An earlier attempt's resumption is not this one's: the next attempt starts and says nothing of it until it resumes.
+    await resumed(3, new Date(Date.now() - 60_000));
+    await db.animationRender.update({ where: { id: render.id }, data: { status: 'RUNNING', error: null, startedAt: new Date() } });
+    expect((await page()).progress.stories[0]).toMatchObject({ state: 'WORKING', doing: W.working.RENDER });
+    await resumed(7, new Date(Date.now() + 1_000));
+    const running = await page();
+    expect(running.progress.stories[0]).toMatchObject({ state: 'WORKING', doing: 'Animating: resumed at scene 7 of 12 after a restart' });
+    noCodes(running);
+    const [card] = await loadEpisodeSummaries(db, { open: true });
+    expect(card!.progress.stories[0]!.doing).toBe('Animating: resumed at scene 7 of 12 after a restart');
+
+    // The presenter's parts: a frame render a restart stopped waits to carry on, then says the part it resumed at.
+    const fr = await frameRenderingStage(db);
+    await db.voicePronunciation.updateMany({ where: { term: { in: fr.names } }, data: { status: 'APPROVED' } });
+    const frameJob = await db.job.findFirstOrThrow({ where: { projectId: fr.frameProjectId, type: 'EPISODE_FRAME_RENDER' } });
+    await db.job.update({ where: { id: frameJob.id }, data: { status: 'QUEUED', checkpoint: { interrupted: new Date().toISOString() } } });
+    const frameWaits = await loadEpisodePage(db, fr.episodeId);
+    expect(frameWaits.progress.frame).toMatchObject({ state: 'WAIT', doing: W.wait.RESTART });
+    noCodes(frameWaits);
+    await db.job.update({ where: { id: frameJob.id }, data: { status: 'RUNNING', checkpoint: {}, startedAt: new Date() } });
+    expect((await loadEpisodePage(db, fr.episodeId)).progress.frame!.doing).toBe("Making the presenter's parts (2 of 5 done)");
+    await db.projectEvent.create({ data: { projectId: fr.frameProjectId, jobId: frameJob.id, type: EVENT.EPISODE_FRAME_RESUMED, message: 'Resumed at part 3 of 5 after a restart (test)', data: { episodeId: fr.episodeId, orderVersion: 1, part: 3, parts: 5, kept: 2 }, createdAt: new Date(Date.now() + 1_000) } });
+    const frameResumed = await loadEpisodePage(db, fr.episodeId);
+    expect(frameResumed.progress.frame).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts: resumed at part 3 of 5 after a restart" });
+    noCodes(frameResumed);
   });
 
   it('its channel paused: the page and the card lead with it; resumed at L0: they say the stories wait (KI-365, KI-366)', async () => {

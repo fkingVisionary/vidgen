@@ -66,6 +66,7 @@ import {
   type StoryLaneStep,
   STORY_LANE_STEPS,
 } from '@docengine/core';
+import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
 import {
@@ -361,6 +362,8 @@ interface Loaded {
   jobTypes: Map<string, { running: JobType[]; queued: JobType[] }>;
   /** V4, by story project: its newest animation render, and its newest finished one (with its MP4). */
   renders: Map<string, { latest: RenderRow | null; finished: RenderRow | null }>;
+  /** By frame project: its frame render a restart stopped (queued again) or that resumed after one (KI-23). */
+  frameRestarts: Map<string, { interrupted: boolean; resumed: { part: number; parts: number } | null }>;
   /** V4, by project: the Autopilot's newest action since the project came to its status. */
   actions: Map<string, ActionRow>;
   /** V4, by project: the names that wait for the owner's pronunciation (the newest card's, not yet approved). */
@@ -402,7 +405,30 @@ interface RenderRow {
   created_at: Date;
   /** SUCCEEDED with its MP4. */
   finished: boolean;
+  /** Queued again after a restart stopped it (KI-23). */
+  interrupted: boolean;
+  /** Where its running attempt resumed after a restart: the newest ANIMATION_RENDER_RESUMED since it started (KI-23). */
+  resumed: unknown;
 }
+
+const ResumedAt = z.object({ scene: z.number().int().positive(), scenes: z.number().int().positive() });
+const FrameResumedAt = z.object({ part: z.number().int().positive(), parts: z.number().int().positive() });
+
+/** By frame project: whether its queued frame render waits after a restart, and where its running one resumed (KI-23). */
+function frameRestartsOf(rows: readonly { project_id: string; status: string; interrupted: boolean; resumed: unknown }[]) {
+  const out = new Map<string, { interrupted: boolean; resumed: { part: number; parts: number } | null }>();
+  for (const r of rows) {
+    const cur = out.get(r.project_id) ?? { interrupted: false, resumed: null };
+    const at = r.status === 'RUNNING' ? FrameResumedAt.safeParse(r.resumed) : null;
+    out.set(r.project_id, { interrupted: cur.interrupted || (r.status === 'QUEUED' && r.interrupted), resumed: cur.resumed ?? (at?.success ? { part: at.data.part, parts: at.data.parts } : null) });
+  }
+  return out;
+}
+/** Where a render's running attempt resumed, as its event says (null: it did not resume, or the event cannot be read). */
+const resumedOf = (data: unknown): { scene: number; scenes: number } | null => {
+  const r = ResumedAt.safeParse(data);
+  return r.success ? { scene: r.data.scene, scenes: r.data.scenes } : null;
+};
 
 interface ActionRow {
   project_id: string;
@@ -461,12 +487,12 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
   const autopilot = o.autopilotEnabled ?? true;
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map() };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions] = await Promise.all([
+  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs] = await Promise.all([
     // The open episodes' budgets (KI-278: what is committed and expected), a few statements each.
     Promise.all(episodes.filter((e) => isOpen(e.status)).map(async (e) => [e.id, await readBudget(db, e.id)] as const)),
     // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
@@ -513,7 +539,12 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     // V4: each story's newest render, and its newest finished one.
     db.$queryRaw<RenderRow[]>`
       SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id, r.report, r.created_at,
-             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished
+             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished,
+             COALESCE(r.error = ${INTERRUPTED_NOTE}, false) AS interrupted,
+             (SELECT e.data FROM project_events e
+               WHERE e.project_id = r.project_id AND e.type = ${EVENT.ANIMATION_RENDER_RESUMED} AND e.data ->> 'renderId' = r.id::text
+                 AND e.created_at >= COALESCE(r.started_at, r.created_at)
+               ORDER BY e.created_at DESC LIMIT 1) AS resumed
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
@@ -523,6 +554,15 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
         FROM project_events e JOIN projects p ON p.id = e.project_id
        WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
        ORDER BY e.project_id, e.created_at DESC, e.id DESC`,
+    // KI-23: the frame renders moving: queued again after a restart stopped one (its job's note), or where the running
+    // attempt resumed (its EPISODE_FRAME_RESUMED since it started).
+    db.$queryRaw<{ project_id: string; status: string; interrupted: boolean; resumed: unknown }[]>`
+      SELECT j.project_id, j.status::text AS status, (j.checkpoint ->> 'interrupted') IS NOT NULL AS interrupted,
+             (SELECT e.data FROM project_events e
+               WHERE e.project_id = j.project_id AND e.job_id = j.id AND e.type = ${EVENT.EPISODE_FRAME_RESUMED} AND e.created_at >= j.started_at
+               ORDER BY e.created_at DESC LIMIT 1) AS resumed
+        FROM jobs j
+       WHERE j.project_id IN (${frameList}) AND j.type = 'EPISODE_FRAME_RENDER' AND j.status IN ('QUEUED', 'RUNNING')`,
   ]);
   const named = new Map<string, { at: Date; stories: NamedStory[] }>();
   const statusAt = new Map<string, Date>();
@@ -598,6 +638,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     members: new Map(members.map((m) => [m.id, m])),
     jobTypes: new Map(jobs.map((j) => [j.project_id, { running: (j.running_types ?? []) as JobType[], queued: (j.queued_types ?? []) as JobType[] }])),
     renders: renderOf,
+    frameRestarts: frameRestartsOf(frameJobs),
     actions: new Map(actions.map((a) => [a.project_id, a])),
     names,
     channels: new Map(channels.map((ch) => [ch.id, { name: ch.name, slug: ch.slug, status: ch.status, autonomyLevel: ch.autonomyLevel }])),
@@ -975,7 +1016,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       failedFromStatus: member?.failedFromStatus ?? null,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
-      render: render ? { status: render.status, passed: passedRender(action) } : null,
+      render: render ? { status: render.status, passed: passedRender(action), resumed: render.status === 'RUNNING' ? resumedOf(render.resumed) : null, interrupted: render.status === 'QUEUED' && render.interrupted } : null,
       segment: segment ? { status: segment.status } : null,
       otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),
       escalation: escalation ? { kind: escalation.kind } : null,
@@ -1003,6 +1044,7 @@ function frameOf(e: EpisodeRow, l: Loaded) {
     parts: parts.map((p) => ({ role: p.role, status: p.status })),
     escalation: escalation ? { kind: escalation.kind } : null,
     names: names.length,
+    ...(l.frameRestarts.get(e.frameProjectId) ?? {}),
   });
   return { member, parts, escalation, names, lane };
 }

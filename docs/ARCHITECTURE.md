@@ -363,7 +363,11 @@ stateDiagram-v2
   job runs, abandoned-job recovery, exponential backoff (5 s → 5 min cap),
   non-retryable classification (`NonRetryableError`, non-retryable
   `ProviderError`, zod validation errors). On SIGTERM, in-flight jobs are
-  returned to the queue without consuming an attempt.
+  returned to the queue without consuming an attempt; the server stops the
+  runner before anything else, so a job is handed back well inside the 25 s
+  before the forced exit. A story render's silent picture is drawn in chunks
+  that survive this, and its next attempt resumes from them
+  ([design/RENDER_RESUME.md](design/RENDER_RESUME.md), SW-038).
 - **Consistency:** job completion and the resulting project transition happen
   in one transaction; a worker that lost its lock cannot overwrite the job.
 - **Stage handlers:** `StageHandler { type, mock, run(ctx) }`. Handlers get

@@ -3,14 +3,15 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RenderTitleFlashParams } from '@docengine/core';
+import { EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { probeVideo } from '@docengine/render';
 import { buildAssetKey, fileStorage } from '@docengine/providers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { FLASH_PUBLIC } from './frame-render-flash.ts';
-import { FrameSegmentAssetMeta } from './frame-render.ts';
+import { FrameSegmentAssetMeta, createEpisodeFrameRenderStage } from './frame-render.ts';
 import { CONNECTIVE_TIMING, FRAME_PUBLIC, FRAME_RENDER_VERSION, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
-import { TEST_SIZE, renderFrame, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
+import { TEST_SIZE, narrationFrom, renderFrame, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
 import { TITLE_FLASH_THEMES, TITLE_FLASH_TIMING, shownWord, titleFlashMs, type TitleFlashThemeKey } from './title-flash.ts';
 import { runFfmpeg } from './tools.ts';
 
@@ -299,6 +300,57 @@ describe('EPISODE_FRAME_RENDER (mock providers, a scripted renderer, real databa
     expect(back.result).toMatchObject({ rendered: ['COLD_OPEN'], skipped: ['INTRO', 'T1', 'CONCLUSION'] });
     expect((await segmentsOf(s)).COLD_OPEN!.inputHash).toBe(before.COLD_OPEN!.inputHash);
     expect(s.renderer.specs.at(-1)).toEqual(teaserSpec);
+  });
+
+  it('a shutdown abandons only the part in hand: the job goes back to the queue, nothing failed, and the next worker carries on at that part and says so (KI-23)', { timeout: 120_000 }, async () => {
+    const s = await setup();
+    const project = await db.project.findUniqueOrThrow({ where: { id: s.frame.frameProjectId } });
+    const job = await db.job.create({ data: { projectId: project.id, languageVersionId: s.frame.frameLanguageVersionId, type: 'EPISODE_FRAME_RENDER', phaseSeq: project.phaseSeq, maxAttempts: 1, input: { episodeId: s.frame.episodeId, orderVersion: s.frame.orderVersion } } });
+    // A deploy stops the worker while it draws the link (T1, the third part): its render is cut off by the signal.
+    let stopped: Promise<void> | null = null;
+    const runner = (render = s.renderer.render) =>
+      new JobRunner({
+        db,
+        queue: new PostgresJobQueue(db),
+        projects: new ProjectService({ db }),
+        providers: s.providers,
+        handlers: { ...createMockStageHandlers(), EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(s.narration.file), ...TEST_SIZE, render, workDir: s.dir }) },
+        retryBaseDelayMs: 0,
+        pollIntervalMs: 100,
+      });
+    const first = runner(async (spec, opts) => {
+      if (spec.scenes.at(-1)!.id !== 'T1') return s.renderer.render(spec, opts);
+      stopped = first.stop();
+      return new Promise((_, reject) => {
+        if (opts.signal?.aborted) reject(opts.signal.reason);
+        opts.signal?.addEventListener('abort', () => reject(opts.signal!.reason), { once: true });
+      });
+    });
+    first.start();
+    for (let i = 0; i < 600 && !stopped; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(stopped).not.toBeNull();
+    await stopped;
+
+    // Handed back without using its attempt; the parts made are kept, the one in hand is not failed.
+    const released = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(released).toMatchObject({ status: 'QUEUED', attempts: 0 });
+    expect((released.checkpoint as { interrupted?: string }).interrupted).toMatch(/^\d{4}-/);
+    const kept = await segmentsOf(s);
+    expect([kept.COLD_OPEN!.status, kept.INTRO!.status, kept.T1!.status, kept.CONCLUSION!.status]).toEqual(['RENDERED', 'RENDERED', 'PLANNED', 'PLANNED']);
+    expect(kept.T1!.error).toBeNull();
+
+    // The next worker carries on at the link: the parts made are not drawn again, and it says where it resumed.
+    const drawn = s.renderer.specs.length;
+    await runner().drain();
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.status, done.error ?? '').toBe('SUCCEEDED');
+    expect(done.attempts).toBe(1);
+    expect(done.result).toMatchObject({ rendered: ['T1', 'CONCLUSION'], skipped: ['COLD_OPEN', 'INTRO'] });
+    expect(s.renderer.specs.slice(drawn).map((x) => x.scenes.at(-1)!.id)).toEqual(['T1', 'CONCLUSION']);
+    expect((done.checkpoint as { interrupted?: string }).interrupted).toBeUndefined();
+    const resumed = await db.projectEvent.findMany({ where: { jobId: job.id, type: EVENT.EPISODE_FRAME_RESUMED } });
+    expect(resumed.map((e) => [e.message, e.data])).toEqual([['Resumed at part 3 of 4 after a restart (2 already made)', { episodeId: s.frame.episodeId, orderVersion: 1, part: 3, parts: 4, kept: 2 }]]);
+    expect(Object.values(await segmentsOf(s)).every((x) => x.status === 'RENDERED')).toBe(true);
   });
 
   it('refuses an order whose stories are not all rendered, and leaves a superseded order alone', { timeout: 60_000 }, async () => {
