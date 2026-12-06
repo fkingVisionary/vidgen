@@ -17,6 +17,13 @@
  * - `scripted`: the scripted voice of scripted-voice.ts (the MOCK voice's timings, a speech-like signal, reported as not
  *   MOCK), on this storage reported as durable (the voice refuses MOCK storage for a voice that is not MOCK). The
  *   pictures, music, video, render, research and publishing slots stay MOCK.
+ * REHEARSAL_PLATFORM:
+ * - unset (default): no publishing client, as a server without the platform's client id: Gate 2's Approve is refused in
+ *   the page's words and nothing is recorded (PILOT-DRY).
+ * - `scripted`: the scripted platform of the Gate 2 fixtures (test/fixtures/episode-gate2.ts: no network, a token and
+ *   video id answered in place) as the publishing client, and Say What? connected to a stand-in account, so that Gate 2's
+ *   Approve is taken, recorded (LEARN-0) and uploaded to nowhere (PILOT-DRY-2). No credential: the client id is a
+ *   placeholder and the stand-in refresh token is sealed with the development key.
  *
  * Production's flags: EPISODES_ENABLED, AUTOPILOT_ENABLED on, EPISODES_AUTOPITCH off, QA_MODEL set, the raised
  * ceilings (STUDIO_MAX_VIDEO_COST_USD 16, ANIMATION_MAX_COST_USD 5), VOICE_MAX_CHARACTERS 12000, DISPLAY_FX_RATE 1.45.
@@ -28,7 +35,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { seedAnimationLibrary, seedSayWhat } from '../../modules/animation/src/index.ts';
-import { TOPIC_IDEAS_MOCK_FIXTURES } from '../../modules/judge/src/index.ts';
+import { TOPIC_IDEAS_MOCK_FIXTURES, YouTubeClient, tokenKey } from '../../modules/judge/src/index.ts';
 import { truncateAll } from '../../packages/database/src/testing.ts';
 import { ProjectService } from '../../packages/pipeline/src/index.ts';
 import { ALL_MOCK, createProviders, describeProviders, type ProviderSet } from '../../packages/providers/src/index.ts';
@@ -120,8 +127,12 @@ async function main(): Promise<void> {
   const refused = notMock.filter((p) => !allowed.has(p));
   if (refused.length) throw new Error(`Refusing to start: not MOCK: ${refused.join(', ')}`);
 
+  // REHEARSAL_PLATFORM=scripted: the publishing client answers from a script, never from the network.
+  const platform = process.env.REHEARSAL_PLATFORM === 'scripted' ? (await import('../../test/fixtures/episode-gate2.ts')) : null;
+  const youtube = platform ? new YouTubeClient({ clientId: 'rehearsal-stand-in', clientSecret: 'rehearsal-stand-in', fetch: platform.scriptedPlatform().fetch }) : undefined;
+
   // The boot seed (apps/api/src/seed.ts), into this server's storage.
-  const c = createContainer(env, logger, { providers });
+  const c = createContainer(env, logger, { providers, ...(youtube ? { youtube } : {}) });
   if (process.env.REHEARSAL_RESET === '1') {
     // A fresh rehearsal: only a rehearsal database is ever emptied.
     if (!/pilotdry|rehearsal/.test(env.DATABASE_URL)) throw new Error('REHEARSAL_RESET empties the database: its name must contain "pilotdry" or "rehearsal"');
@@ -136,6 +147,11 @@ async function main(): Promise<void> {
   logger.info({ sayWhat: sw }, 'rehearsal seed: Say What?');
   await mockVoiceForSayWhat(c, logger);
   scripted?.install(c);
+  if (platform) {
+    const channel = await c.db.channel.findUnique({ where: { slug: 'say-what' }, select: { id: true } });
+    if (channel && !(await c.db.channelConnection.findUnique({ where: { channelId: channel.id } }))) await platform.connectChannel(c.db, channel.id, tokenKey(env), { title: 'Say What? (rehearsal stand-in)' });
+    logger.warn('rehearsal: publishing goes to the scripted platform (REHEARSAL_PLATFORM=scripted): nothing leaves this machine');
+  }
 
   const app = await buildApp(c);
   let shuttingDown = false;
@@ -178,7 +194,7 @@ async function main(): Promise<void> {
   c.decisionReconciler.start();
   c.publisher.start();
   if (runsEpisodeSweep(env, 'server')) c.director?.start();
-  logger.info({ port: env.PORT, mode, voice: providers.voice.info.name, storage: providers.storage.info.name }, 'rehearsal server started');
+  logger.info({ port: env.PORT, mode, voice: providers.voice.info.name, storage: providers.storage.info.name, platform: platform ? 'scripted' : 'none' }, 'rehearsal server started');
 }
 
 main().catch((err) => {
