@@ -14,6 +14,7 @@ export interface BlockingFix {
 const GUIDE =
   "Fix every blocking QA finding listed below. Keep each beat's range and what its narration says, and change only what the findings need. " +
   'Where a shot uses competing versions, show both accounts in the beat (a shot for each, each tied to its own claim) or name both accounts in a caption. ' +
+  "If the words over a beat give only one account, do not declare competing versions there: show where that account comes from instead (its claim as the shot's source, the device 'source shown'). " +
   "A disputed or uncertain detail is never shown as plain fact: use competing versions, the source shown or a labelled legend, as the finding says, and let the narrator's words carry the doubt.";
 
 /**

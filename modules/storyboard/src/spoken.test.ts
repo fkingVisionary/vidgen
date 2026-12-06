@@ -144,6 +144,24 @@ describe('LABELLED_LEGEND: a label, or on a channel that marks in words, the wor
   });
 });
 
+describe('COMPETING_VERSIONS: two accounts in the beat, a caption naming two, or on a channel that marks in words, the words over the shot (KI-596)', () => {
+  /** History's beat over 2.2, one shot that gives one account (its claim as context only) and declares competing versions. */
+  const versions = (facts: StoryboardFacts) =>
+    blocking(plan(facts, [{ to: '1.3:end' }, { to: '2.1:end' }, { to: '2.2:end', treatment: 'CINEMATIC_RECONSTRUCTION', shots: [{ claims: [{ claimKey: 'H4', role: 'CONTEXT' }], spec: { uncertaintyDevice: 'COMPETING_VERSIONS' } }] }, { to: '⟨end⟩' }], [MIRA, BRANDT]), 'DEVICE_UNREALIZED');
+
+  it('a channel that tags: one account and no caption is refused, whatever the words', () => {
+    expect(versions(film('history', { '2.2': 'Accounts differ on who started the fire.' }))).toEqual(['SH003 declares COMPETING_VERSIONS, but the beat shows only one account, and no caption names two']);
+  });
+
+  it('a channel that marks in words: the words saying the accounts differ are the other version; plain words are not', () => {
+    expect(versions(film('history', { '2.2': 'Accounts differ on who started the fire.' }, { spoken: true }))).toEqual([]);
+    expect(versions(film('history', { '2.2': 'Others say the harbourmaster started the fire.' }, { spoken: true }))).toEqual([]);
+    expect(versions(film('history', { '2.2': 'Smugglers started the fire.' }, { spoken: true }))).toEqual([
+      'SH003 declares COMPETING_VERSIONS, but the beat shows only one account, and the narration over it does not say that the accounts differ ("the accounts differ", "others say", "it is disputed", "reportedly"), and the channel marks it in words (no label is drawn)',
+    ]);
+  });
+});
+
 describe('UNCERTAINTY_MARKED: a map, timeline or diagram of uncertain material', () => {
   const LABEL = { kind: 'RECONSTRUCTION_LABEL' as const, text: 'Reconstruction', reason: 'test', claimKeys: [], auto: false };
   /** Investigation's 2.1 ("Witnesses disagree …"), drawn as a diagram with no device. */

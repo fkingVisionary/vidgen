@@ -266,7 +266,14 @@ export function deviceRealized(shot: PlannedShot, ctx: ShotContext, p: PlannedSt
     case 'COMPETING_VERSIONS': {
       const beatClaims = new Set(p.shots.filter((s) => s.beatKey === shot.beatKey).flatMap((s) => s.claims.filter((c) => c.role === 'DEPICTS' || c.role === 'SHOWS_SOURCE').map((c) => c.claimKey)));
       const caption = shot.direction.overlays.some((o) => o.kind === 'CAPTION' && o.claimKeys.length >= 2);
-      return beatClaims.size >= 2 || caption ? null : 'the beat shows only one account, and no caption names two';
+      if (beatClaims.size >= 2 || caption) return null;
+      // A channel that marks in words (SW-039) draws no caption: the words heard over the shot saying the accounts
+      // differ are the other version (KI-596), as the words are a legend's label.
+      if (facts.spoken) {
+        const missing = spokenMarkingMissing(wordsHeardOver(facts.spine, shot), 'versions');
+        return missing ? `the beat shows only one account, and ${missing}` : null;
+      }
+      return 'the beat shows only one account, and no caption names two';
     }
     case 'LABELLED_LEGEND':
       // A channel that marks in words (SW-039) draws no label: the words heard over the shot are the marking, and nothing

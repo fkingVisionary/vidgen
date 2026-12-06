@@ -17,8 +17,10 @@ import type { Spine } from './spine.ts';
  *   the records do not back, or as something to picture; never "probably", which would make a legend likely.
  * - 'uncertain' (a map, timeline or diagram of uncertain material): any of those, or a probable claim's hedge.
  * - 'fiction' (a fictional device the script promised to label): the words say it is imagined or made up.
+ * - 'versions' (a COMPETING_VERSIONS shot whose beat shows one account): the words say the accounts differ, or that
+ *   the one given cannot be confirmed — the other version is heard, not drawn (KI-596).
  */
-export type SpokenNeed = 'legend' | 'uncertain' | 'fiction';
+export type SpokenNeed = 'legend' | 'uncertain' | 'fiction' | 'versions';
 
 /** A later tale, a legend, a rumour, what nobody can confirm, what the records do not say: said as such. */
 const LEGEND_WORDS =
@@ -34,7 +36,9 @@ export function spokenMarking(text: string, need: SpokenNeed): string | null {
   const patterns: RegExp[] =
     need === 'fiction'
       ? [IMAGINED_WORDS]
-      : need === 'legend'
+      : need === 'versions'
+        ? [DISPUTED_PATTERN, UNVERIFIED_PATTERN, LEGEND_WORDS]
+        : need === 'legend'
         ? [LEGEND_WORDS, MYTH_PATTERN, UNVERIFIED_PATTERN, DISPUTED_PATTERN, IMAGINED_WORDS]
         : [LEGEND_WORDS, MYTH_PATTERN, UNVERIFIED_PATTERN, DISPUTED_PATTERN, IMAGINED_WORDS, HEDGE_PATTERN];
   for (const p of patterns) {
@@ -78,6 +82,9 @@ export function wordsHeardOver(spine: Spine, shot: Pick<PlannedShot, 'narration'
 /** Why a shot's words do not mark it as `need` asks (null: they do; the reason names the need in words). */
 export function spokenMarkingMissing(words: string, need: SpokenNeed): string | null {
   if (spokenMarking(words, need)) return null;
-  const what = need === 'fiction' ? 'that it is imagined or made up ("picture this", "imagine", "let\'s say")' : need === 'legend' ? 'that it is a later tale or a legend ("a later tale", "legend has it", "the story goes", "nobody can prove it")' : 'that it is uncertain ("probably", "reportedly", "nobody knows", "the accounts differ")';
+  const what =
+    need === 'versions'
+      ? 'that the accounts differ ("the accounts differ", "others say", "it is disputed", "reportedly")'
+      : need === 'fiction' ? 'that it is imagined or made up ("picture this", "imagine", "let\'s say")' : need === 'legend' ? 'that it is a later tale or a legend ("a later tale", "legend has it", "the story goes", "nobody can prove it")' : 'that it is uncertain ("probably", "reportedly", "nobody knows", "the accounts differ")';
   return `the narration over it does not say ${what}, and the channel marks it in words (no label is drawn)`;
 }
