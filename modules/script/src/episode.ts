@@ -18,6 +18,8 @@ import {
   type EpisodeFrameRef,
   type EpisodeScriptJobInput,
   type FictionDevicePolicy,
+  type HonestyLabels,
+  honestyLabelsOf,
   type OpeningStyle,
   type QualityCheck,
   type QualityReport,
@@ -37,7 +39,7 @@ import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
 import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
-import { withFictionPolicy } from './prompts.ts';
+import { withFictionPolicy, withHonestyLabels } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
 import { WORDING, inventedInteriorities } from './rules.ts';
 import { FactCheckOutput } from './schemas.ts';
@@ -924,6 +926,8 @@ export interface EpisodeFrameContext {
   };
   style: ScriptStyleProfile;
   fictionDevices: FictionDevicePolicy;
+  /** SW-039: 'spoken' where the channel draws no honesty labels (absent: 'tag'); its prompts then say the words are the only marking. */
+  honestyLabels?: HonestyLabels;
   union: EvidenceBase;
   /**
    * How the episode opens (its format's COLD_OPEN style), and for a title flash (SW-033) the title it reads and each
@@ -1067,6 +1071,7 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
     },
     style: configScriptStyle(config),
     fictionDevices: profile.narrative.fictionDevices,
+    honestyLabels: honestyLabelsOf(profile),
     union: EvidenceBase.union(stories.map((s) => ({ prefix: s.key, base: s.evidence }))),
     opening,
     flash,
@@ -1904,7 +1909,7 @@ class FrameRun {
           schema,
           schemaName: step === 'factCheck' ? 'EpisodeScriptFactCheck' : 'EpisodeScript',
           // The channel's style and fiction policy, then (for the parts' writer) what the frame's parts do that a story does not.
-          system: `${withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices)}${step === 'factCheck' ? '' : `\n\n${frameStyleOverride(this.context.opening)}`}`,
+          system: `${withHonestyLabels(withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices), this.context.honestyLabels ?? 'tag')}${step === 'factCheck' ? '' : `\n\n${frameStyleOverride(this.context.opening)}`}`,
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

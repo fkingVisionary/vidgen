@@ -60,6 +60,7 @@ export { continuityRequirement, planSubjects, resolveDetail, resolveSubject, sho
 export { allowedMethods, archivalOnly, candidatesFor, costRollup, excludedTreatment, priceCandidate, pricingSnapshot, rerollsFor, rollupBasis, rollupTotal, routeShot, type CostedShot, type RouteRequest, type RouteResult } from './route.ts';
 export { approachSummaries, beatPeople, beatsToReplan, checkOptions, chooseApproach, optionAllowed, replacedOptions, switchApproach } from './approaches.ts';
 export { costAlternatives } from './alternatives.ts';
+export { spokenMarking, spokenMarkingMissing, wordsHeardOver, type SpokenNeed } from './spoken.ts';
 export { checkStoryboard, deviceRealized, onlookerAction, shotContext, DATA_TREATMENTS, type CheckOptions, type ShotContext } from './rules.ts';
 export { isMoving, rhythmFindings, rhythmStats } from './rhythm.ts';
 export { avoidedMatches, periodDetails, shownWords, visibleText } from './anachronism.ts';
@@ -87,7 +88,7 @@ export {
 export { BeatOutput, BeatRevision, BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
 export { createStoryboardStage } from './stage.ts';
 export { BEATS_BATCH_BLOCKS, DEFAULT_STORYBOARD_CONFIG, STORYBOARD_STEP_KINDS, parseStoryboardModels, stepKind, storyboardSteps, type StoryboardConfig, type StoryboardStepKind } from './config.ts';
-export { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
+export { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 export { beatsPrompt, blockBrief, clock, eraBrief, markedText, repairPrompt, sectionBrief, shotsPrompt } from './render.ts';
 export { InputError, gateAssemblyId, liveFacts, liveFactsMany, narrationInputs, pinnedFacts, readNarration, resolveInputs, versionFacts, type ResolveArgs, type ResolvedInputs } from './inputs.ts';
 export { STORYBOARD_INCLUDE, contentOf, latestShotDecisions, loadStoryboard, lockProject, saveVersion, toLoaded, usedShotKeys, type LoadedStoryboard, type SaveVersionArgs, type SavedVersion, type StoryboardPins, type StoryboardRow } from './store.ts';

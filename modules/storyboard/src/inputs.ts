@@ -5,6 +5,7 @@ import {
   ScriptVisual,
   StoryArchitectureContentV2,
   StoryDesign,
+  honestyLabelsOf,
   type ArtifactStatus,
   type ClaimVerdict,
   type NarrationApproval,
@@ -246,13 +247,15 @@ export async function versionFacts(
 
 /**
  * StoryboardFacts.people for a project whose channel asks for people in every shot (its profile's
- * visual.staging.peopleInEveryShot, SW-031, as the storyboard's prompts read it); nothing for every other project,
- * so its facts are as they were. A channel whose configuration cannot be read is checked without the rule.
+ * visual.staging.peopleInEveryShot, SW-031, as the storyboard's prompts read it), and StoryboardFacts.spoken for one
+ * whose channel marks a legend, an uncertain account or a fiction in words (visual.honestyLabels 'spoken', SW-039);
+ * nothing for every other project, so its facts are as they were. A channel whose configuration cannot be read is
+ * checked without either.
  */
-async function peopleRule(db: Db, projectId: string): Promise<{ people: true } | Record<string, never>> {
+async function peopleRule(db: Db, projectId: string): Promise<{ people?: true; spoken?: true }> {
   try {
     const config = await resolveChannelConfig(db, projectId);
-    return config.profile.visual.staging?.peopleInEveryShot === true ? { people: true } : {};
+    return { ...(config.profile.visual.staging?.peopleInEveryShot === true ? { people: true as const } : {}), ...(honestyLabelsOf(config.profile) === 'spoken' ? { spoken: true as const } : {}) };
   } catch {
     return {};
   }

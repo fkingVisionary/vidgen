@@ -33,7 +33,7 @@ class ScriptedVision implements AIProvider {
     const images = req.messages[0]?.images ?? [];
     this.seen.push({ system: req.system ?? '', labels: images.map((i) => i.label ?? ''), bytes: images.map((i) => (i.data as Uint8Array).byteLength) });
     const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
-    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, matchesProportions: null, drawingDefects: [], issues: [] };
+    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, matchesProportions: null, drawingDefects: [], offBrief: [], issues: [] };
     return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }
 }

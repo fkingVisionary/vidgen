@@ -11,6 +11,8 @@ import {
   runtimeTarget,
   scriptTiming,
   type FictionDevicePolicy,
+  type HonestyLabels,
+  honestyLabelsOf,
   type RuntimeTarget,
   type ScriptChangeLog,
   type ScriptContent,
@@ -28,7 +30,7 @@ import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText }
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
 import { fitPerformance, performanceBudget, renderBudget, type PerformanceBudget } from './performance.ts';
-import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST, scriptPromptVersion, withEpisodeStory, withFictionPolicy, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST, scriptPromptVersion, withEpisodeStory, withFictionPolicy, withHonestyLabels, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
 import { renderTrimPlan, selfReportMismatch, type Refrain } from './craft.ts';
 import { computeScriptReport } from './quality.ts';
 import { renderArchitecture, renderEvidence, renderScript } from './render.ts';
@@ -127,6 +129,7 @@ class ScriptRun {
     const channelConfig = await resolveChannelConfig(ctx.db, ctx.project.id);
     this.style = configScriptStyle(channelConfig);
     this.fictionDevices = channelConfig.profile.narrative.fictionDevices;
+    this.honestyLabels = honestyLabelsOf(channelConfig.profile);
     // One story of an anthology episode stands on its own: its prompts say so and its narration is checked for it.
     this.episodeStory = ctx.project.kind === 'EPISODE_STORY' ? { min: ctx.project.targetMinutesMin, max: ctx.project.targetMinutesMax } : null;
     const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style, fictionDevices: this.fictionDevices, episodeStory: this.episodeStory !== null });
@@ -818,6 +821,8 @@ class ScriptRun {
 
   private style: ScriptStyleProfile = scriptStyleProfile(null);
   private fictionDevices: FictionDevicePolicy = 'allowed';
+  /** SW-039: 'spoken' where the channel draws no honesty labels, so the words are the only marking (its prompts say so). */
+  private honestyLabels: HonestyLabels = 'tag';
   /** Set for a story of an anthology episode: its length in minutes (the paragraph its writing prompts get). */
   private episodeStory: { min: number; max: number } | null = null;
 
@@ -831,7 +836,7 @@ class ScriptRun {
           task,
           schema,
           schemaName,
-          system: withFictionPolicy(withEpisodeStory(withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'), step === 'factCheck' || step === 'perform' ? null : this.episodeStory), this.fictionDevices),
+          system: withHonestyLabels(withFictionPolicy(withEpisodeStory(withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'), step === 'factCheck' || step === 'perform' ? null : this.episodeStory), this.fictionDevices), this.honestyLabels),
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

@@ -75,7 +75,7 @@ class FakeRenderAI extends FakeStoryboardAI {
     // Every picture passes, but (when told to) the quay: the QA sees people in it, every time.
     if (req.task === 'animation.cast-qa') {
       const reject = this.rejectQuay && user.includes('canal quay');
-      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], issues: reject ? ['two porters stand on the quay'] : [] });
+      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], offBrief: [], issues: reject ? ['two porters stand on the quay'] : [] });
     }
     if (req.task === 'animation.cast-review') {
       const bulb = this.reviewFlags ? Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0) : 0;

@@ -210,6 +210,82 @@ const VARIATIONS = [
   { build: 'medium height with broad shoulders', mark: 'clean-shaven with thick eyebrows' },
   { build: 'stooped and elderly', mark: 'white whiskers and small spectacles' },
 ];
+/** Words that would put text into a sprite (plan.ts's TEXT_WORDS, which characterProblem refuses), kept out of a member's description. */
+const SPRITE_TEXT = /\b(text|texts|writing|written|words?|letters?|lettering|inscri\w*|label(?:led|ed)?|captions?|signs? (?:saying|reading)|reads?|says|titled|headline|logo|numbers?|digits?)\b|["“”]/i;
+
+/** A member's sex as the group's words or clothes give it (LABEL-1). */
+export type MemberSex = 'man' | 'woman';
+
+const MAN_WORDS = /\b(?:men|man|male|males|boys?|gentlem[ae]n|husbands?|fathers?|sons?|brothers?|monks?|friars?|kings?|lords?|he|his|him|beards?|bearded|moustaches?|mustaches?|whiskers|jerkins?|doublets?|breeches|codpieces?)\b/i;
+const WOMAN_WORDS = /\b(?:women|woman|female|females|girls?|ladies|lady|wives|wife|mothers?|daughters?|sisters?|nuns?|queens?|she|her|hers|skirts?|bodices?|kirtles?|bonnets?|gowns?|dress|dresses|petticoats?|wimples?)\b/i;
+
+/**
+ * Whom a group's words make its people: men, women, both (each named or dressed), or null where they leave it open.
+ * Its name, description, costume and features are read: "townsfolk… a brown woollen jerkin, grey woollen hose" are men.
+ */
+export function groupSexOf(...texts: (string | null | undefined)[]): MemberSex | 'mixed' | null {
+  const text = texts.filter(Boolean).join(' ');
+  const man = MAN_WORDS.test(text);
+  const woman = WOMAN_WORDS.test(text);
+  return man && woman ? 'mixed' : man ? 'man' : woman ? 'woman' : null;
+}
+
+/** How coherent members differ: face, build, age and hair (facial hair for a man only), never the clothes. */
+const MEMBER_LOOKS: Record<MemberSex, readonly { build: string; age: string; mark: string }[]> = {
+  man: [
+    { build: 'tall and thin with a long face', age: 'in his forties', mark: 'a short dark beard' },
+    { build: 'short and round with rosy cheeks', age: 'in his twenties', mark: 'clean-shaven with thick eyebrows' },
+    { build: 'medium height with broad shoulders', age: 'in his thirties', mark: 'a bushy brown moustache' },
+    { build: 'stooped and elderly', age: 'in his sixties', mark: 'grey stubble and a lined face' },
+  ],
+  woman: [
+    { build: 'tall and thin with a long face', age: 'in her thirties', mark: 'dark hair pinned up and freckles' },
+    { build: 'short and round with rosy cheeks', age: 'in her twenties', mark: 'a long fair braid' },
+    { build: 'medium height with a round face', age: 'in her forties', mark: 'red hair and a wide smile' },
+    { build: 'stooped and elderly', age: 'in her sixties', mark: 'grey hair and a kind lined face' },
+  ],
+};
+/** The shade of the group's clothes each member wears (the same garments). */
+const MEMBER_SHADES = [null, 'a lighter shade', 'a darker shade', 'a more faded shade'] as const;
+
+function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n: number, period: boolean): CastPlanCharacter[] {
+  const one = singularOf(c.name);
+  const hash = createHash('sha256').update(c.key).digest();
+  const h = hash[0]! % 4;
+  // Who they are, from the group's name, description and clothes (its features may be code's stand-in marks, a moustache).
+  const sex = groupSexOf(c.name, c.description, c.costume);
+  // Open or mixed: the members alternate, starting where the key's hash says, and each is said to be one or the other.
+  const first: MemberSex = sex === 'man' || sex === 'woman' ? sex : hash[1]! % 2 ? 'woman' : 'man';
+  const of = (i: number): MemberSex => (sex === 'man' || sex === 'woman' ? sex : i % 2 ? (first === 'man' ? 'woman' : 'man') : first);
+  // The group's own words, as a member's: what it says of who they are, never another costume. A clause that names
+  // the group as a group ("townsfolk of a later year…") or would put text into the sprite is left out: the cast
+  // library refuses a character described as a crowd, and one with words on it (CastCharacterSpec, characterProblem).
+  const fits = (x: string) => !!x && !groupWords('', x).length && !SPRITE_TEXT.test(x);
+  const group = (c.description ?? '').split(';').map((x) => x.trim()).filter(fits).join('; ');
+  const named = c.name.trim().replace(/^The\b/, 'the');
+  const of_ = fits(named) ? named : null;
+  const facial = /\b(?:beards?|bearded|moustaches?|mustaches?|whiskers|stubble|sideburns)\b/i;
+  return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {
+    const who = of(i);
+    const look = MEMBER_LOOKS[who][(h + i) % 4]!;
+    const shade = MEMBER_SHADES[i % MEMBER_SHADES.length];
+    const name = `${one[0]!.toUpperCase()}${one.slice(1)} ${i + 1}`;
+    return {
+      key: `${c.key}-${i + 1}`.slice(0, 60).replace(/-+$/, '') || `person-${i + 1}`,
+      name,
+      subjectKey: c.subjectKey,
+      basis: c.basis === 'REAL_LABELLED' ? 'GENERIC' : c.basis,
+      reuse: false,
+      description: `one single ${one}, a ${who}${period ? ' of the period' : ''}, ${look.age}, ${look.build}${of_ ? `, one of ${of_}` : ''}${group ? `; ${group}` : ''}`.slice(0, 800),
+      costume: c.costume,
+      features: [look.mark, shade ? `the same clothes in ${shade}` : null, who === 'woman' ? 'no beard or moustache' : null, ...(c.features ?? '').split(';').map((x) => x.trim()).filter((x) => x && !facial.test(x))].filter(Boolean).join('; ').slice(0, 300),
+      role: c.role.slice(0, 200),
+      genericFigure: null,
+      group: c.key,
+    };
+  });
+}
+
 const SINGULAR: Record<string, string> = { men: 'man', women: 'woman', people: 'person', persons: 'person', craftsmen: 'craftsman', townsfolk: 'townsperson', villagers: 'villager', families: 'family member', everyone: 'person' };
 
 /** The singular person of a group's name ("The florists of the tavern colleges" → "florist"), or "onlooker". */
@@ -230,8 +306,14 @@ export const isGroup = (c: { name: string; description: string }) => groupWords(
  * A group request split into N single people with visible variations (build,
  * a beard, a colour), the costume kept. Keys: `${key}-1`…. `period` false (a
  * channel whose figures wear their own time and place, ERA-1): no "of the period".
+ * `coherent` (a channel whose anchors are style only, Say What?, LABEL-1): the
+ * members stay inside the group's description and differ in face, build, age,
+ * hair and the shade of their clothes, never the clothes; each is said to be a
+ * man or a woman (the group's own words or clothes decide; where they leave it
+ * open, the members alternate); facial hair is each member's own mark (a man's only), never the group's.
  */
-export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'>, n = 3, period = true): CastPlanCharacter[] {
+export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n = 3, period = true, coherent = false): CastPlanCharacter[] {
+  if (coherent) return coherentMembers(c, n, period);
   const one = singularOf(c.name);
   const h = createHash('sha256').update(c.key).digest()[0]! % VARIATIONS.length;
   return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {

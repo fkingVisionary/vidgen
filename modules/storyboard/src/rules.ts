@@ -23,6 +23,7 @@ import { avoidedMatches, avoidWords, periodDetails, showsAll, visibleText } from
 import { droppedReferences, type PlannedShot, type PlannedStoryboard, type PlannedSubject, type StoryboardFacts } from './draft.ts';
 import { beatBases, claimFacts, contextClaims, coveredClaims, inheritedMustAvoid, inheritedMustShow, isFictional, isReal, labelObligation, shownClaimKeys, shownFacts, type ClaimFact } from './inherit.ts';
 import { rhythmFindings } from './rhythm.ts';
+import { spokenMarkingMissing, wordsHeardOver } from './spoken.ts';
 import { minDurationMs, rangeOf, silenceInside } from './timing.ts';
 
 /**
@@ -268,6 +269,9 @@ export function deviceRealized(shot: PlannedShot, ctx: ShotContext, p: PlannedSt
       return beatClaims.size >= 2 || caption ? null : 'the beat shows only one account, and no caption names two';
     }
     case 'LABELLED_LEGEND':
+      // A channel that marks in words (SW-039) draws no label: the words heard over the shot are the marking, and nothing
+      // stands in for them (a caption is not drawn on a stage scene, KI-450).
+      if (facts.spoken) return spokenMarkingMissing(wordsHeardOver(facts.spine, shot), 'legend');
       return shot.direction.overlays.some((o) => o.kind === 'RECONSTRUCTION_LABEL' || o.kind === 'CAPTION') ? null : 'no reconstruction label or caption';
     case 'STYLISED_UNREAL': {
       const realism = shot.direction.styleOverrides.realism ?? facts.profile.effective.realism;
@@ -358,7 +362,14 @@ function shotRules(shot: PlannedShot, p: PlannedStoryboard, facts: StoryboardFac
   }
   const captioned = shot.direction.overlays.some((o) => o.kind === 'CAPTION');
   if (rule?.condition === 'VISIBLE_DEVICE' && !visible(device)) uncertain.push(`a ${t} of uncertain material needs a visible device (${device === 'NONE' ? 'none' : 'narrator-led is not one'})`);
-  if (rule?.condition === 'UNCERTAINTY_MARKED' && device === 'NONE' && !captioned && !shot.direction.overlays.some((o) => o.kind === 'RECONSTRUCTION_LABEL')) uncertain.push(`a ${t} of uncertain material marks what is uncertain (a device or a caption)`);
+  if (rule?.condition === 'UNCERTAINTY_MARKED' && device === 'NONE') {
+    // A channel that marks in words (SW-039) draws no label: the words heard over the shot are the marking, and nothing
+    // stands in for them (a caption is not drawn on a stage scene, KI-450).
+    if (facts.spoken) {
+      const missing = spokenMarkingMissing(wordsHeardOver(facts.spine, shot), 'uncertain');
+      if (missing) uncertain.push(`a ${t} of uncertain material marks what is uncertain (a device, or the words over it): ${missing}`);
+    } else if (!captioned && !shot.direction.overlays.some((o) => o.kind === 'RECONSTRUCTION_LABEL')) uncertain.push(`a ${t} of uncertain material marks what is uncertain (a device or a caption)`);
+  }
   if (rule?.condition === 'HEDGED_DATA') {
     const weak = role('DATA').filter((c) => c.claim?.verdict !== 'ESTABLISHED' && c.claim?.verdict !== 'PROBABLE');
     if (weak.length) uncertain.push(`reconstructed data rests on ${weak.map((c) => `${c.key} (${c.claim?.verdict})`).join(', ')}`);
@@ -461,12 +472,23 @@ function subjectRules(s: PlannedSubject, facts: StoryboardFacts, out: Storyboard
   }
 }
 
-/** FICTION_LABEL_MISSING: a block whose script promised an on-screen label for its fictional device has a labelled shot. */
+/**
+ * FICTION_LABEL_MISSING: a block whose script promised an on-screen label for its fictional device has a labelled shot;
+ * on a channel that marks in words (SW-039), a shot over it whose words say the device is imagined.
+ */
 function labels(p: PlannedStoryboard, facts: StoryboardFacts, subjects: ReadonlyMap<string, PlannedSubject>, out: StoryboardQaFinding[]): void {
   for (const b of facts.spine.blocks) {
     if (!labelObligation(b.block)) continue;
     const covering = p.shots.filter((s) => shotContext(s, facts, subjects).blocks.some((x) => x.key === b.key) && s.narration);
-    if (covering.length && !covering.some((s) => s.direction.overlays.some((o) => o.kind === 'FICTION_LABEL'))) {
+    if (!covering.length) continue;
+    // A channel that marks in words (SW-039) draws no label: the words heard over a shot of the block say it is imagined.
+    if (facts.spoken) {
+      if (covering.every((s) => spokenMarkingMissing(wordsHeardOver(facts.spine, s), 'fiction') !== null)) {
+        out.push(finding('FICTION_LABEL_MISSING', covering[0]!.key, `The script introduces the fictional device in ${b.key}, and the channel marks it in words (no label is drawn), but no narration over a shot of it says it is imagined or made up ("picture this", "imagine", "let's say")`));
+      }
+      continue;
+    }
+    if (!covering.some((s) => s.direction.overlays.some((o) => o.kind === 'FICTION_LABEL'))) {
       out.push(finding('FICTION_LABEL_MISSING', covering[0]!.key, `The script labels the fictional device in ${b.key} on screen, and no shot over it carries the label`));
     }
   }

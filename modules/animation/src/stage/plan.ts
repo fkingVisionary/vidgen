@@ -17,6 +17,7 @@ import {
   type AnimationSceneSource,
   type CastBasis,
   type ChannelStyleGuideContent,
+  honestyLabelsOf,
   type ContinuitySpec,
   type RenderTemplate,
   type StageActor,
@@ -28,7 +29,7 @@ import {
 } from '@docengine/core';
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
-import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
@@ -214,10 +215,17 @@ function cameraKey(atMs: number, zoom: number, x: number, y: number, ease: Stage
 /** A slow push-in over the whole scene: the simple staging's camera. */
 const cameraPush = (sceneMs: number): StageCameraKey[] => [cameraKey(0, 1, 0, 0, 'snap'), cameraKey(sceneMs, 1.08, 0, 0, 'smooth')];
 
-/** The scene label a shot's overlays ask for (a fiction or reconstruction label), or "Illustration" for an unsourced document. */
-function sceneLabel(shot: ShotInput, document: boolean): string | undefined {
+/**
+ * The scene label a shot's overlays ask for (a fiction or reconstruction label), or "Illustration" for an unsourced
+ * document. Where the channel's honesty labels are spoken (visual.honestyLabels, SW-039) no fiction or reconstruction
+ * label is drawn on a stage scene: the narration over the shot says it, and the storyboard's rules check those words by
+ * code before anything is rendered (LABELLED_LEGEND, UNCERTAINTY_MARKED, FICTION_LABEL_MISSING). An unsourced document
+ * keeps its plain "Illustration" label, so a drawn page never passes for a real record. A channel that tags (the
+ * default) is as it was.
+ */
+function sceneLabel(shot: ShotInput, document: boolean, spoken = false): string | undefined {
   const overlay = shot.spec.overlays.find((o) => o.kind === 'FICTION_LABEL' || o.kind === 'RECONSTRUCTION_LABEL');
-  const text = overlay?.text.trim();
+  const text = spoken ? undefined : overlay?.text.trim();
   if (document) return text ? `${ILLUSTRATION_LABEL} · ${text}`.slice(0, 120) : ILLUSTRATION_LABEL;
   return text ? text.slice(0, 120) : undefined;
 }
@@ -275,6 +283,14 @@ export function featuresOf(spec: ContinuitySpec, key: string): string {
   return marks[createHash('sha256').update(key).digest()[0]! % marks.length]!;
 }
 
+/**
+ * Whether a group's members are split coherently (LABEL-1): where the anchors are style only (Say What?) each member
+ * stays inside the group's description, is said to be a man or a woman, and differs in face, build, age, hair and
+ * shade, never clothes (splitGroup). Every other channel's members are split as they were (its golden files).
+ */
+export const coherentGroups = (v: Partial<Pick<VisualPolicy, 'lighting' | 'shading' | 'presence' | 'periodCostume'>>): boolean =>
+  v.lighting !== undefined && v.shading !== undefined && anchorIsStyleOnly({ lighting: v.lighting, shading: v.shading, ...(v.presence !== undefined ? { presence: v.presence } : {}), ...(v.periodCostume !== undefined ? { periodCostume: v.periodCostume } : {}) });
+
 /** Whether a storyboard subject is the channel's presenter (by its name): it is never cast in a story scene. */
 export const presenterSubject = (v: Pick<VisualPolicy, 'presenter'>, subject: SubjectInput | undefined): boolean => !!subject && isPresenter(v, subject.spec.name);
 
@@ -282,7 +298,7 @@ export const presenterSubject = (v: Pick<VisualPolicy, 'presenter'>, subject: Su
  * The plan characters of a storyboard subject (code's derivation: the art
  * director's fallback); a group is split. None for the channel's presenter.
  */
-export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolicy, 'presenter'> & Partial<Pick<VisualPolicy, 'periodCostume'>> = DEFAULT_VISUAL_POLICY): CastPlanCharacter[] {
+export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolicy, 'presenter'> & Partial<Pick<VisualPolicy, 'periodCostume' | 'lighting' | 'shading' | 'presence'>> = DEFAULT_VISUAL_POLICY): CastPlanCharacter[] {
   if (presenterSubject(visual, subject)) return [];
   // A channel whose figures wear their own time and place (periodCostume false, ERA-1): no "period" in code's fallbacks.
   const period = visual.periodCostume !== false;
@@ -303,7 +319,7 @@ export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolic
     group: null,
   };
   const group = subject.spec.castKind === 'REAL_GROUP' || isGroup({ name: base.name, description: '' }) || (basis !== 'REAL_LABELLED' && isGroup({ name: '', description: look }));
-  return group ? splitGroup(base, 3, period) : [base];
+  return group ? splitGroup(base, 3, period, coherentGroups(visual)) : [base];
 }
 
 /** The cast need of a plan character. */
@@ -446,7 +462,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     }
   }
   if (!insert && !known('sets', set.key)) needs.unshift(set);
-  const label = sceneLabel(shot, document && !shot.sourcedImage);
+  const label = sceneLabel(shot, document && !shot.sourcedImage, honestyLabelsOf(ctx.guide?.profile) === 'spoken');
   // Dramatic light is drawn into the set: no tint over the stage. The cartoon without a guide grades the scene (a tint seen at a glance).
   const tint = dramaticLight(v) ? null : shotTint(shot, cartoonWithoutGuide(v));
   const params: RenderStageParams = {
@@ -589,7 +605,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       if (ctx.cast.characters.some((x) => x.key === c.key)) continue;
       const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
       const members: CastPlanCharacter[] = isGroup(c)
-        ? splitGroup({ key: c.key, name: c.name, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis }, 3, v.periodCostume)
+        ? splitGroup({ key: c.key, name: c.name, description: c.description, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis }, 3, v.periodCostume, coherentGroups(v))
         : [{ key: c.key, name: c.name, subjectKey: c.subjectKey, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null }];
       if (members.length > 1) notes.push(`new character "${c.key}" is a group: split into ${members.map((m) => m.key).join(', ')} (one person per character)`);
       for (const m of members) {
@@ -951,7 +967,7 @@ export function stageFromChoreography(
     notes.push(`no actors, props or pops: the ${deviceOf(shot)} pops added (a shot is never a bare picture)`);
   }
   if (!actors.length && cameraKeys.length < 2) cameraKeys = insert ? cameraPush(sceneMs) : panAcross(sceneMs);
-  const label = sceneLabel(shot, document && !shot.sourcedImage);
+  const label = sceneLabel(shot, document && !shot.sourcedImage, honestyLabelsOf(ctx.guide?.profile) === 'spoken');
   // Dramatic light is drawn into the set: no tint over the stage. The cartoon without a guide grades the scene (a tint seen at a glance).
   const tint = dramaticLight(v) ? null : shotTint(shot, cartoonWithoutGuide(v));
   const params = {

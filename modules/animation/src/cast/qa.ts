@@ -32,14 +32,17 @@ import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolic
  * drawing defect it can see (drawingDefects: two pupils in one eye, a third
  * arm, a melted outline, a held object hanging in the air; any one fails).
  * For those it is shown one more image, the face enlarged (faceCloseUp):
- * small features cannot be judged at sprite scale. A failure is a rejection
+ * small features cannot be judged at sprite scale. Since LABEL-1 a figure there is also held to its brief
+ * (offBrief): clothes that are not the brief's (a skirt and a bodice for "a jerkin and hose") and a face that
+ * contradicts the clothes or the brief (a thick moustache on a figure dressed as a woman) are listed, and any entry
+ * fails; a shade, a hat brim or a moustache's length stays a small detail. A failure is a rejection
  * with its reason, so the next attempt is told what to avoid. History &
  * Economics, which has none of this, is asked exactly what it always was (its
  * prompts are frozen by its golden file).
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.5-2026-12-08';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.6-2026-12-06';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -103,17 +106,18 @@ export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
 /** A verdict as judged: resemblesPresenter only on a channel with a presenter; rightPlace, matchesProportions and drawingDefects only where the anchors are style only. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[] };
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[] };
 
 /** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
 const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
 
 /**
  * What a character or a pose is also asked where the anchors are style only: the anchor's build (null for other
- * kinds, and with no anchor), and its drawing defects, each in a few words ([] when clean, and for other kinds).
- * Both are required keys: an answer without them is no answer.
+ * kinds, and with no anchor), its drawing defects, and where it contradicts its brief (clothes not the brief's, a face
+ * at odds with the clothes), each in a few words ([] when clean, and for other kinds). All are required keys: an
+ * answer without them is no answer.
  */
-const FIGURE_CHECKS = { matchesProportions: z.boolean().nullable(), drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8) };
+const FIGURE_CHECKS = { matchesProportions: z.boolean().nullable(), drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8), offBrief: z.array(z.string().trim().min(1).max(200)).max(6) };
 
 /** A figure: the kinds whose build and drawing defects are checked. */
 const isFigure = (kind: QaKind): boolean => kind === 'character' || kind === 'pose';
@@ -153,7 +157,8 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   // Where the anchors are style only, a figure is also held to the anchor's build, and searched for drawing defects.
   const figureChecks = anchorIsStyleOnly(v)
     ? `\n- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs, the same simple hands and feet. Judge the build only, never the person (another face, hair and costume are expected). false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor's are thin, a small head where the anchor's is large, a tall realistic body where the anchor's is small, a heavy detailed face where the anchor's is a few lines. null when no STYLE ANCHOR is shown.
-- drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.`
+- drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.
+- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes, each in a few words ("a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"); [] when it is. Check two things. THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet, a basket or an apron the brief never mentions is not its costume. THE FACE AND THE CLOTHES agree with each other and with the brief (a man, a woman, as the brief says or its clothes show): a beard or a moustache on a figure dressed as a woman, or a woman's dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it. Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries. Any entry fails the picture, which is then drawn again and told what you wrote.`
     : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
@@ -260,12 +265,15 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;
   // A figure built unlike the anchor's, or with a drawing defect (where the anchors are style only: else the keys are absent).
-  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length)) return false;
+  // A figure that is not the brief's person (clothes not the brief's, a face at odds with them): another person on screen.
+  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length || !!v.offBrief?.length)) return false;
   return v.singleFigure && v.noText && v.fullBody;
 }
 
 /** How a drawing defect reads among an attempt's reasons. */
 export const DEFECT_PREFIX = 'drawing defect: ';
+/** How a contradiction of the brief reads among an attempt's reasons (the next attempt is told it). */
+export const OFF_BRIEF_PREFIX = 'not the brief: ';
 
 /** The failed checks of a verdict, in words. */
 export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[] {
@@ -284,6 +292,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   if (kind === 'pose' && v.sameCharacter === false) out.push('not the same person as the base drawing');
   if (isFigure(kind) && v.matchesProportions === false) out.push(PROPORTIONS_REASON);
   if (isFigure(kind)) for (const d of v.drawingDefects ?? []) out.push(`${DEFECT_PREFIX}${d}`);
+  if (isFigure(kind)) for (const d of v.offBrief ?? []) out.push(`${OFF_BRIEF_PREFIX}${d}`);
   if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];
