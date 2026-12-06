@@ -241,6 +241,8 @@ export interface SayWhatSeeded {
   era?: SayWhatEraChange | null;
   /** The guide version this run made to mark honesty in words, not tags (SW-039, LABEL-1); null: none (done before, a person's own setting, or a channel a person made: see the notes). Absent from a result made before it. */
   labels?: SayWhatLabelsChange | null;
+  /** Group members (and their poses) this run marked to be drawn again because they were drawn before LABEL-1's checks (KI-455); 0: none left. Absent from a result made before it. */
+  membersMarked?: number;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
@@ -535,7 +537,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))))))));
+    if (found.kind === 'channel') return withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -548,7 +550,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))))))));
+    return withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))))))));
   }
 }
 
@@ -1463,4 +1465,67 @@ async function withSpokenLabels(db: Database, seeded: SayWhatSeedResult): Promis
     notes.push(`Made the channel's honesty labels spoken as guide v${change.version} (${LABELS_DECIDED}: no later-tale, reconstruction or fiction tag on a story scene; the narration says it); its earlier versions are unchanged, so a project pinned to one keeps its tags, and the next sample reads the new version`);
   }
   return { ...seeded, labels: change, notes };
+}
+
+// ── Group members drawn before LABEL-1 (KI-455) ─────────────────────────────
+
+/** The drawing defect the seed marks on a group member drawn before LABEL-1 (its next showing draws it again, told this). */
+export const SAY_WHAT_MEMBER_REDRAW = 'drawn before its group was given one costume and the check of its brief: draw exactly the brief, its clothes and whether a man or a woman';
+
+/** A group member's key: its group's key and its number ("the-listeners-at-the-market-3", splitGroup). */
+const MEMBER_KEY = /-\d+$/;
+
+/** Whether a stored QA record's last check is from before LABEL-1: no brief verdict (offBrief) on its vision check. */
+function checkedBeforeLabels(qa: unknown): boolean {
+  const attempts = (qa as { attempts?: unknown } | null)?.attempts;
+  const last = Array.isArray(attempts) ? (attempts.at(-1) as { vision?: unknown } | undefined) : undefined;
+  const vision = last?.vision;
+  return !(vision && typeof vision === 'object' && Array.isArray((vision as { offBrief?: unknown }).offBrief));
+}
+
+/**
+ * The QA record's once-only stamp of this step. It outlives the mark: a redraw that fails its check keeps the old
+ * picture and takes the marks off (the library's rule), and the stamp stops the next deploy from marking it again.
+ */
+const REDRAW_STAMP = 'memberRedrawKI455';
+
+/** A QA record with the redraw mark added (as CastLibrary.markDefect: once, at most eight) and the stamp. */
+function withRedrawMark(qa: unknown): Prisma.InputJsonValue {
+  const base = (qa && typeof qa === 'object' ? qa : {}) as Record<string, unknown>;
+  const marks = Array.isArray(base.lookDefects) ? base.lookDefects.filter((m): m is string => typeof m === 'string' && m.trim().length > 0) : [];
+  return json({ ...base, lookDefects: [...new Set([...marks, SAY_WHAT_MEMBER_REDRAW])].slice(0, 8), [REDRAW_STAMP]: true });
+}
+
+/** Whether this step has marked the record before (whatever became of the mark). */
+const stamped = (qa: unknown): boolean => !!qa && typeof qa === 'object' && (qa as Record<string, unknown>)[REDRAW_STAMP] === true;
+
+/**
+ * KI-455 (LABEL-1): the cast library reuses an APPROVED picture by key, so a group member drawn before its group was
+ * given one costume and before the cast QA checked the brief (offBrief) keeps its picture: the listener in a bonnet,
+ * bodice and skirt with a moustache in the owner's sample. Every APPROVED character of the channel whose key is a
+ * member's ("-<n>") and whose last check has no brief verdict is marked with a drawing defect (as markDefect), with its
+ * APPROVED poses, so the next render that shows it draws it again from its current brief under the current check; a
+ * picture that fails that check leaves the old one in place (shouldPaint, the library's rule). Nothing is drawn here
+ * and nothing is spent until a render shows the member. Once per member (a stamp on its QA record that outlives the mark): one marked before, or checked since, is left
+ * alone, so every later deploy finds none. Never a failure of the deploy.
+ */
+async function withRedrawnMembers(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  let marked = 0;
+  try {
+    const members = await db.castCharacter.findMany({ where: { channelId: seeded.channelId, status: 'APPROVED' }, select: { id: true, key: true, qa: true, poses: { where: { status: 'APPROVED' }, select: { id: true, qa: true } } } });
+    for (const m of members) {
+      if (!MEMBER_KEY.test(m.key) || !checkedBeforeLabels(m.qa) || stamped(m.qa)) continue;
+      await db.$transaction([
+        db.castCharacter.update({ where: { id: m.id }, data: { qa: withRedrawMark(m.qa) } }),
+        ...m.poses.filter((p) => !stamped(p.qa)).map((p) => db.castPose.update({ where: { id: p.id }, data: { qa: withRedrawMark(p.qa) } })),
+      ]);
+      marked += 1;
+    }
+  } catch (err) {
+    notes.push(`The group members drawn before LABEL-1 could not all be marked to be drawn again (KI-455): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (marked) notes.push(`Marked ${marked} group member${marked === 1 ? '' : 's'} drawn before LABEL-1 (KI-455) to be drawn again from the current brief the next time a render shows ${marked === 1 ? 'it' : 'them'}, with ${marked === 1 ? 'its' : 'their'} poses`);
+  return { ...seeded, membersMarked: marked, notes };
 }
