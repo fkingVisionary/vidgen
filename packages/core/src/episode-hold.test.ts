@@ -281,3 +281,30 @@ describe('ownerNamedSentence', () => {
     expect(ownerNamedSentence({ line, status: 'PINNED', why: null }, { message: null, asks: false })).toBeNull();
   });
 });
+
+describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => {
+  const T = { K1: 'The Cobra Effect' };
+  const stop = (code: 'first-script' | 'first-watch' | 'first-refused', message: string) =>
+    ownerHold({ kind: code === 'first-refused' ? 'config' : code, code, message, choices: code === 'first-refused' ? [{ action: 'CONTINUE', label: 'Go on' }] : [{ action: 'CONTINUE', label: 'Go on' }, { action: 'CHANGE', label: 'Change it' }], titles: T }, COSTS);
+
+  it('names the story, says nothing is spent on the others, and labels the choices in plain words', () => {
+    const read = stop('first-script', 'Story K1 "The Cobra Effect"\'s script v1 passed the Judge: read it before anything is voiced');
+    expect(read.sentence).toBe('Read the script of “The Cobra Effect”, the first story, before anything is recorded. Nothing has been spent on the other stories yet.');
+    expect(read.choices.map((c) => [c.action, c.label, c.aboutUsd])).toEqual([
+      ['CONTINUE', 'Looks good', null],
+      ['CHANGE', 'Change this', null],
+    ]);
+    clean(read);
+    const watch = stop('first-watch', 'Story K1 "The Cobra Effect" is finished and passed the Judge: watch it before the other stories are made');
+    expect(watch.sentence).toBe('Watch “The Cobra Effect”, the first story, finished. The other stories start when you say so.');
+    expect(watch.choices.map((c) => c.label)).toEqual(['Make the rest', 'Fix this']);
+    clean(watch);
+  });
+
+  it('says where to make a change it could not make', () => {
+    const h = stop('first-refused', "Story K1's script cannot be changed from here: the script is not approved. Change it on the story's script page");
+    expect(h.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.');
+    expect(h.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
+    clean(h);
+  });
+});

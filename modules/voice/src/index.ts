@@ -45,6 +45,6 @@ export { narrationFingerprint, narrationSpine, spineCharacters, spineOf, SpineEr
 // The voice stage's take functions, shared with a channel's sample (the animation module narrates it with them).
 export { prepareTake, type PrepareTakeInput, type PreparedTake, type TakeBlock } from './prepare.ts';
 export { alignTake } from './alignment.ts';
-export { rulesFor } from './pronunciation.ts';
+export { proposeEntries, rulesFor } from './pronunciation.ts';
 export { headSentences, seedFor, tailSentences } from './runs.ts';
 export { isEmptyOverride } from './config.ts';

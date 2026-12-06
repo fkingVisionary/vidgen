@@ -666,6 +666,8 @@ export const PROGRESS_PAGE_WORDS = {
   cut: { ASSEMBLING: 'Being put together', READY: 'Ready', REJECTED: 'Sent back', APPROVED: 'Approved', FAILED: 'Could not be put together' } as Readonly<Record<string, string>>,
   chapters: 'Chapters',
   newVideo: 'Start a new video',
+  /** A stop of "Make one story first" (PILOT-SAFE-1): answered in its own section below. */
+  answerBelow: 'Answer below',
 } as const;
 
 /** A story's seven steps as cells on its card: the done ones, then the one it is at (as it stands), then the rest. */

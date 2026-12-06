@@ -8,7 +8,7 @@ import { candidatesByKey, memberOf, narratedOrLater, openMembers, promoteStandby
 import { nextByRank } from '../replacements.ts';
 import { proposeRunningOrder, type OrderStory } from '../running-order.ts';
 import { tightenToSec } from '../runtime.ts';
-import { budgetHold, EPISODE_STORY_COMMISSIONED, liveStories } from './commissioning.ts';
+import { budgetHold, EPISODE_STORY_COMMISSIONED, episodeOwnerNotes, liveStories } from './commissioning.ts';
 import { cannotStartHold } from './common.ts';
 
 /**
@@ -101,10 +101,12 @@ async function commissionStandby(ctx: DirectorCtx, tx: Tx, snap: EpisodeSnapshot
   const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
   const check = await canCommit(tx, e.id, x);
   if (!check.ok) return 'budget';
+  // "Make one story first" (PILOT-SAFE-1): the owner's notes on story 1 go into the standby's briefs too.
+  const ownerNotes = snap.episode.oneStoryFirst ? await episodeOwnerNotes(tx, e.id) : [];
   const project = await ctx.projects.createProject(
     { title: c.title.slice(0, 200), topic: c.premise.slice(0, 500), description: c.hook.slice(0, 5000) },
     DIRECTOR_ACTOR,
-    { kind: 'EPISODE_STORY', episodeId: e.id, channelId: e.channelId, channelGuideId: e.channelGuideId, format: e.format, metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey, standby: true } } },
+    { kind: 'EPISODE_STORY', episodeId: e.id, channelId: e.channelId, channelGuideId: e.channelGuideId, format: e.format, metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey, standby: true }, ...(ownerNotes.length ? { ownerNotes } : {}) } },
     tx,
   );
   await tx.episodeCandidate.update({ where: { id: c.id }, data: { projectId: project.id, status: 'STANDBY' } });

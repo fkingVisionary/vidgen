@@ -1,5 +1,5 @@
 import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
-import { honestyLabelsOf, scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { honestyLabelsOf, ownerNotesOf, scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
 import { AssemblyEntry, StoryboardJobInput, type StoryboardInputs, type StoryboardProvenance } from '@docengine/core';
 import type { Prisma, Tx } from '@docengine/database';
 import { EVENT, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
@@ -197,19 +197,25 @@ class StoryboardRun {
     }
   }
 
+  /** What the owner said about the first story of its episode (PILOT-SAFE-1; nothing when there is none). */
+  private ownerNotes(): { ownerNotes?: string[] } {
+    const notes = ownerNotesOf(this.ctx.project.metadata);
+    return notes.length ? { ownerNotes: notes } : {};
+  }
+
   /** S2: the beats call, or one per section on a long scope (each told the subjects proposed before it). */
   private async beats(facts: StoryboardFacts, title: string, sequences: readonly number[], batched: boolean, candidates: StoryboardInputs['candidates']): Promise<BeatsOutput> {
     const system = beatsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken);
     const summarize = (x: BeatsOutput) => ({ beats: x.beats.length, subjects: x.subjects.length });
     if (!batched) {
       await this.ceiling.check();
-      return this.call('beats', 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, candidates }), summarize, 'the visual beats');
+      return this.call('beats', 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, candidates, ...this.ownerNotes() }), summarize, 'the visual beats');
     }
     const all: BeatsOutput = { beats: [], subjects: [] };
     for (const n of sequences) {
       await this.ceiling.check();
       const subjects = all.subjects.map((s) => ({ key: s.key, spec: { ...s, castKind: null, basis: 'RECONSTRUCTION' as const, referenceAsset: { required: false, status: 'MISSING' as const, note: '' } } })) as DraftSubject[];
-      const out = await this.call(`beats.${n}`, 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, sequence: n, subjects, candidates }), summarize, `the visual beats of section ${n}`);
+      const out = await this.call(`beats.${n}`, 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, sequence: n, subjects, candidates, ...this.ownerNotes() }), summarize, `the visual beats of section ${n}`);
       all.beats.push(...out.beats);
       for (const s of out.subjects) if (!all.subjects.some((x) => x.key === s.key)) all.subjects.push(s);
     }
@@ -228,7 +234,7 @@ class StoryboardRun {
     for (const n of sequences) {
       const section = beats.filter((b) => sequenceOf(b) === n);
       await this.ceiling.check();
-      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`);
+      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...this.ownerNotes(), ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`);
       let next = draft;
       if (replan && out.beats.length) next = { ...next, beats: applyBeatRevisions(next.beats, out.beats.filter((r) => section.some((b) => b.key === r.beatKey)), next.approach, facts, notes) };
       const sectionBeats = next.beats.filter((b) => section.some((x) => x.key === b.key));

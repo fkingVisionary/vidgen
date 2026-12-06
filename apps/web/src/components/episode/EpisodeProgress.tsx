@@ -121,7 +121,15 @@ export function NeedsYouStack({ e }: { e: EpisodePageView }) {
       </h2>
       {needs.map((n, i) =>
         n.kind === 'HOLD' && e.openHold ? (
-          e.openHold.choices.length > 0 ? (
+          e.openHold.code === 'first-script' || e.openHold.code === 'first-watch' ? (
+            // "Make one story first" (PILOT-SAFE-1): the stop is answered in its own section, under this stack.
+            <div key={`hold-${i}`} className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3" data-need="FIRST_STORY">
+              <p className="text-sm leading-snug break-words text-amber-950">{e.openHold.sentence}</p>
+              <a href="#first-story" className="inline-flex min-h-11 items-center justify-center rounded-md bg-amber-900 px-4 text-sm font-semibold text-white hover:bg-amber-800">
+                {P.answerBelow}
+              </a>
+            </div>
+          ) : e.openHold.choices.length > 0 ? (
             <OpenHoldCard key={`hold-${i}`} episodeId={e.id} hold={e.openHold} />
           ) : (
             <div key={`hold-${i}`} className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm break-words text-amber-950" data-need="HOLD">
@@ -157,7 +165,7 @@ function Thumb({ url }: { url: string | null }) {
 }
 
 /** A WebVTT text as a URL a <track> can read, for as long as the player is on screen. */
-function useVttUrl(vtt: string | null): string | null {
+export function useVttUrl(vtt: string | null): string | null {
   const url = useMemo(() => (vtt ? URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' })) : null), [vtt]);
   useEffect(() => () => (url ? URL.revokeObjectURL(url) : undefined), [url]);
   return url;

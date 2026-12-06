@@ -262,10 +262,16 @@ const CANDIDATE_OUT: readonly EpisodeCandidateStatus[] = ['RESERVE', 'REJECTED',
 export interface MemberState {
   kind: ProjectKind;
   status: ProjectStatus;
-  /** The project's episode row as it is now (null: the project has none, or it is gone). */
-  episode: { status: EpisodeStatus } | null;
+  /**
+   * The project's episode row as it is now (null: the project has none, or it is gone). `firstStoryGo` (PILOT-SAFE-1):
+   * while an episode made one story first waits for "Make the rest", the story whose script the owner passed ("Looks
+   * good"); it is voiced, storyboarded and rendered before the episode narrates.
+   */
+  episode: { status: EpisodeStatus; firstStoryGo?: string | null } | null;
   /** A story's candidate row (null: none). */
   candidate: { status: EpisodeCandidateStatus } | null;
+  /** The project's id (read with `episode.firstStoryGo`; absent: no story is let through). */
+  projectId?: string;
 }
 
 /**
@@ -291,6 +297,8 @@ export function memberOut(m: Omit<MemberState, 'status'>): string | null {
 export function memberHold(m: MemberState): string | null {
   const out = memberOut(m);
   if (out || m.kind !== 'EPISODE_STORY' || !m.episode) return out;
+  // The story an episode makes first, once its owner read its script: made now, whatever the episode's status.
+  if (m.projectId !== undefined && !!m.episode.firstStoryGo && m.episode.firstStoryGo === m.projectId) return null;
   if (m.status === 'SCRIPT_APPROVED') {
     if (BEFORE_NARRATING.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}: stories are narrated once the running order has passed`;
     if (m.candidate?.status === 'STANDBY') return 'the story is a standby: it is narrated only if the episode needs it';
@@ -404,6 +412,8 @@ interface EpisodeCtx {
   orderVersion: number;
   /** The snapshot taken when the episode was pitched (EpisodeSettings), as stored. */
   settings: unknown;
+  /** Made one story first (PILOT-SAFE-1), before "Make the rest": the story the owner let through (memberHold); else null. */
+  firstStoryGo: string | null;
 }
 
 interface Ctx {
@@ -712,7 +722,7 @@ export class Autopilot {
   private async context(projectId: string): Promise<Ctx | null> {
     const project = await this.deps.db.project.findUnique({
       where: { id: projectId },
-      include: { channel: true, episode: { select: { id: true, status: true, storyCapUsd: true, frameProjectId: true, orderVersion: true, settings: true } }, episodeCandidate: { select: { id: true, status: true } } },
+      include: { channel: true, episode: { select: { id: true, status: true, storyCapUsd: true, frameProjectId: true, orderVersion: true, settings: true, oneStoryFirst: true, firstStoryProjectId: true, restStartedAt: true } }, episodeCandidate: { select: { id: true, status: true } } },
     });
     if (!project) return null;
     const { channel, episode, episodeCandidate, ...rest } = project;
@@ -721,7 +731,17 @@ export class Autopilot {
       channel,
       // A paused or archived channel never acts on its own, whatever level its row holds.
       level: channel && channel.status === 'ACTIVE' ? channel.autonomyLevel : 'L0',
-      episode: episode ? { id: episode.id, status: episode.status, storyCapUsd: Number(episode.storyCapUsd), frameProjectId: episode.frameProjectId, orderVersion: episode.orderVersion, settings: episode.settings } : null,
+      episode: episode
+        ? {
+            id: episode.id,
+            status: episode.status,
+            storyCapUsd: Number(episode.storyCapUsd),
+            frameProjectId: episode.frameProjectId,
+            orderVersion: episode.orderVersion,
+            settings: episode.settings,
+            firstStoryGo: episode.oneStoryFirst && !episode.restStartedAt ? episode.firstStoryProjectId : null,
+          }
+        : null,
       candidate: episodeCandidate,
     };
   }
@@ -842,7 +862,7 @@ export class Autopilot {
     // A member of an episode waits where its episode is not ready for it: a planned wait, nothing escalated.
     const story = project.kind === 'EPISODE_STORY';
     const frame = project.kind === 'EPISODE_FRAME';
-    const hold = memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate });
+    const hold = memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate, projectId: project.id });
     if (hold) {
       this.logger.debug({ projectId: project.id, status: project.status, hold }, 'the autopilot holds the episode member');
       return false;
@@ -1692,7 +1712,7 @@ export class Autopilot {
     }
     if (!this.enabled) return waiting(stageOf(project.status), 'The autopilot is off (AUTOPILOT_ENABLED=false): start the next step yourself.');
     // A member of an episode that waits where its episode is not ready for it: nobody's turn, so it is not WAITING.
-    const hold = (await this.out(ctx)) ?? (gate ? null : memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate }));
+    const hold = (await this.out(ctx)) ?? (gate ? null : memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate, projectId: project.id }));
     return { ...base, state: 'WORKING', stage: gate ? JUDGE_GATE_LABELS[gate] : stageOf(project.status), reason: hold ? `${sentence(hold)}, so nothing starts on it yet.` : null };
   }
 }

@@ -332,6 +332,12 @@ describe('an episode', () => {
     expect(held.now).toMatchObject({ tone: 'YOU', text: 'Waiting for you: it is on hold', left: null, more: 'Nothing moves until you answer.' });
     expect(states(held)).toMatchObject({ PICTURES: 'YOU' });
     expect(held.badge).toBe('You');
+
+    // "Make one story first" (PILOT-SAFE-1): its two stops say which.
+    const stop = (reason: string) => deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason, at: ago(1) } } }).now;
+    expect(stop('first-script: Story K1 "The Cobra Effect"\'s script v1 passed the Judge').text).toBe('Waiting for you: read story 1’s script');
+    expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').text).toBe('Waiting for you: watch story 1');
+    expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').tone).toBe('YOU');
   });
 
   it('its own steps: the order, the cut, out, and an end', () => {
