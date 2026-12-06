@@ -206,7 +206,7 @@ async function main(): Promise<void> {
     const id = await start();
     const e = await watch(id, (x) => x.status === 'PITCHED' && !x.openHold, { stallMs: 5 * 60_000 });
     if (e.status !== 'PITCHED' || e.openHold) return;
-    log('pick', { candidates: (e.candidates ?? []).map((c: any) => `${c.key} ${c.title} named=${c.named ?? '-'} ${c.status}`), picks: e.picks, named: e.named });
+    log('pick', { candidates: (e.candidates ?? []).map((c: any) => `${c.candidateKey} ${c.title} named=${c.named ?? '-'} ${c.status}`), picks: e.picks, named: e.named });
     const decided = await call('POST', `/api/episodes/${id}/decision`, { decision: 'APPROVE' });
     log('start-gate1', { status: decided.status, body: decided.json });
     // The Gate 1 "Why?" row, answered once (LEARN-0), then the record as GET /api/decisions shows it.
