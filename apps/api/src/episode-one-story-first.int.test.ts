@@ -268,6 +268,9 @@ const statuses = async (frameProjectId: string) =>
 const lastEscalation = async (frameProjectId: string) =>
   EpisodeEscalatedData.parse((await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_ESCALATED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).at(-1)!.data);
 
+/** The channel's own narrator (Say What? narrates only with a voice chosen for it; a MOCK provider speaks with a stand-in). */
+const narratorOf = async (s: Run) => (await s.c.voice.createProfileFamily({ name: 'Say What narrator (test)' }, 'editor')).familyId;
+
 /** Nothing of the waiting stories: no project, no job, no provider call, the candidates as Gate 1 left them. */
 async function othersUntouched(episodeId: string, keys: readonly string[]) {
   const others = await db.episodeCandidate.findMany({ where: { episodeId, candidateKey: { in: [...keys] } }, select: { candidateKey: true, status: true, projectId: true } });
@@ -283,7 +286,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     const s = await start();
     const slug = 'say-what-one-first';
     const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
-    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1', voiceProfileFamilyId: await narratorOf(s) } });
     const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
     const look = async () => {
       const r = await s.director.advance(ep.id, 'test');
@@ -321,6 +324,8 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     // Stop 1: story 1's script passed the Judge; the episode holds before anything is voiced.
     await cancelQueued(db, ep.id);
     await scriptApproved(db, p1);
+    // As the story stage leaves it today: a Story Engine 2.0 architecture (the script engine revises only those).
+    await db.storyArchitecture.updateMany({ where: { projectId: p1 }, data: { engineVersion: 2 } });
     await scriptCites(p1);
     const pass1 = await scriptPassed(p1);
     expect(await look()).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
@@ -461,7 +466,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(await statuses(ep.frameProjectId)).toEqual([
       '->PITCHING (owner)',
       'PITCHING>PITCHED (pitch)',
-      'PITCHED>COMMISSIONING (owner)',
+      'PITCHED>COMMISSIONING (dashboard)',
       'COMMISSIONING>SCRIPTING (director)',
       'SCRIPTING>COMMISSIONING (director)',
       'COMMISSIONING>SCRIPTING (director)',
@@ -484,7 +489,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     const s = await start();
     const slug = 'say-what-one-first-fix';
     const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
-    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1', voiceProfileFamilyId: await narratorOf(s) } });
     const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
     const look = async () => {
       const r = await s.director.advance(ep.id, 'test');
@@ -519,8 +524,9 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     const fix = 'The map covers the narrator in the middle: move it to the side.';
     const answered = await s.episodes.resume(ep.id, { action: 'CHANGE', note: fix }, 'owner');
     expect(await db.ownerDecision.findUniqueOrThrow({ where: { id: answered.ownerDecision!.id } })).toMatchObject({ kind: 'FIRST_STORY_WATCH', agreement: 'OWNER_REJECTED', reason: fix });
-    // On MOCK the renderer refuses every render (it needs the real choreographer), so the Director cannot render story 1
-    // again from here: it says so in a hold of its own (never the stop), and the owner makes the fix on the story's page.
+    // Here the Director cannot render story 1 again (the storyboard is a stand-in the renderer cannot read, and on MOCK
+    // the renderer refuses every render: it needs the real choreographer): it says so in a hold of its own (never the
+    // stop), and the owner makes the fix on the story's page.
     expect(await look()).toMatchObject({ outcome: 'HELD' });
     expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ kind: 'config', code: 'first-refused', choices: [{ action: 'CONTINUE' }] });
     expect(await db.job.count({ where: { projectId: p1, type: 'ANIMATION_RENDER' } })).toBe(0);

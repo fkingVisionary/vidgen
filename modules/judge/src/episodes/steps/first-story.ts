@@ -213,6 +213,24 @@ async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
       choices: [{ action: 'CONTINUE', label: 'Go on: I fixed it on its page' }],
     },
   });
+  // The owner asked for this once: where it cannot be done (its storyboard cannot be priced or read, the renderer
+  // refuses it), they are told so in the hold above, never left with a Director that fails on every look.
+  try {
+    return await renderAgainNow(ctx, snap, a, storyboard, held, fixes);
+  } catch (err) {
+    ctx.logger.warn({ err, episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, "story 1 cannot be rendered again as the owner asked");
+    return held(err instanceof Error ? err.message.replace(/\.$/, '') : String(err));
+  }
+}
+
+async function renderAgainNow(
+  ctx: DirectorCtx,
+  snap: EpisodeSnapshot,
+  a: Extract<FirstStoryAction, { kind: 'FIRST_RENDER_AGAIN' }>,
+  storyboard: { id: string; version: number },
+  held: (why: string) => Applied,
+  fixes: NonNullable<DirectorCtx['deps']['fixes']>,
+): Promise<Applied> {
   return ctx.db.$transaction(
     async (tx): Promise<Applied> => {
       const [turn] = await tx.$queryRaw<{ free: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`episode-render:${ctx.episodeId}`}, 0)) AS free`;

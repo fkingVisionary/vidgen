@@ -199,8 +199,9 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
   let spentUsd = 0;
   let mock = false;
   if (projectId) {
-    const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { masterLanguage: true, isMock: true } });
-    mock = project.isMock;
+    const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { masterLanguage: true } });
+    // MOCK where a stand-in made any of it: a job run on mocks, or a provider call answered by one (as the episode views tell it).
+    mock = (await db.job.count({ where: { projectId, isMock: true } })) > 0;
     const calls = await db.providerCall.findMany({ where: { projectId }, select: { actualCostUsd: true, estimatedCostUsd: true, isMock: true } });
     spentUsd = Math.round(calls.reduce((t, x) => t + Number(x.actualCostUsd ?? x.estimatedCostUsd ?? 0), 0) * 100) / 100;
     if (calls.some((x) => x.isMock)) mock = true;
