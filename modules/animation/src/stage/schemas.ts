@@ -35,7 +35,8 @@ export const ActorOutput = z
     poses: z.array(z.object({ at: Word, pose: Ref }).strict()).max(12),
     /** Ranges of words the actor acts out while the narrator speaks (a faster bob). */
     talk: z.array(z.object({ from: Word, to: Word }).strict()).max(8),
-    hops: z.array(Word).max(8),
+    /** Hops on words (word ids); one given as { at } like the other timed lists is read the same (KI-599). */
+    hops: z.array(z.union([Word, z.object({ at: Word }).strict()])).max(8),
     /** A deliberate size gag or a child: exempt from the same-height rule. */
     sizeGag: z.boolean(),
   })

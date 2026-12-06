@@ -3,7 +3,7 @@ import { subject } from '@docengine/storyboard/testing';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { mockPainting } from '@docengine/providers';
-import { ArtDirectionOutput, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, periodOf } from './direction.ts';
+import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, periodOf } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
 import type { CastIndex, ShotInput } from './types.ts';
 
@@ -108,5 +108,15 @@ describe('the look judge (pure parts)', () => {
     expect(scoreOf(scene, undefined, 6)).toBeNull();
     const f = new Uint8Array([1]);
     expect(lookImages([scene], new Map([['SH001', [f, f]]]), f).map((i) => i.label)).toEqual(['STYLE ANCHOR', 'SH001 frame 1', 'SH001 frame 2']);
+  });
+});
+
+describe('the art director budget (KI-598)', () => {
+  it('keeps a sample at 12,000 output tokens and gives a whole story more, up to the cap', () => {
+    expect(artDirectionMaxTokens(12)).toBe(ART_DIRECTION_MAX_TOKENS);
+    expect(artDirectionMaxTokens(40)).toBe(ART_DIRECTION_MAX_TOKENS);
+    expect(artDirectionMaxTokens(80)).toBe(24_000);
+    expect(artDirectionMaxTokens(107)).toBe(ART_DIRECTION_MAX_TOKENS_CAP);
+    expect(artDirectionMaxTokens(400)).toBe(ART_DIRECTION_MAX_TOKENS_CAP);
   });
 });

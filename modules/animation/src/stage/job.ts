@@ -47,7 +47,7 @@ import { ChoreographyWithSoundOutput, ERA_RENDER_PROMPT_SUFFIX, SFX_PROMPT_VERSI
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs as LoadedRenderInputs, type RenderSource } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
 import {
-  ART_DIRECTION_MAX_TOKENS,
+  artDirectionMaxTokens,
   ART_DIRECTION_PROMPT_VERSION,
   MEMBERS_PROMPT_SUFFIX,
   ART_DIRECTION_TASK,
@@ -1022,7 +1022,7 @@ class RenderRun {
     const Saved = z.object({ output: ArtDirectionOutput.nullable(), note: z.string().nullable() });
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
-      const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, ART_DIRECTION_MAX_TOKENS, cfg.model ?? cfg.priceModel);
+      const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), cfg.model ?? cfg.priceModel);
       if (!(await this.fits(estimate))) return { output: null, note: estimate === null ? 'the art director call has no price (the AI provider lists none for its model): the cast plan is derived' : `the art director call (≈ $${estimate.toFixed(3)}) would pass the ceiling: the cast plan is derived` };
       await ctx.progress('Art direction: designing the cast of this video (a model call)', { step: 'direct' });
       const images = [
@@ -1041,7 +1041,7 @@ class RenderRun {
               system,
               messages: [{ role: 'user', content, ...(images.length ? { images } : {}) }],
               effort: cfg.effort,
-              maxTokens: ART_DIRECTION_MAX_TOKENS,
+              maxTokens: artDirectionMaxTokens(inputs.shots.length),
               ...(cfg.model ? { model: cfg.model } : {}),
               signal: ctx.signal,
             }),

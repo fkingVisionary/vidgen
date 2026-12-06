@@ -784,7 +784,7 @@ export function stageFromChoreography(
         return s === null || e === null ? [] : [[s, e]];
       }),
     );
-    const hops = [...new Set(a.hops.map((h) => clock.start(h)).filter((t): t is number => t !== null))].sort((x, y) => x - y);
+    const hops = [...new Set(a.hops.map((h) => clock.start(typeof h === 'string' ? h : h.at)).filter((t): t is number => t !== null))].sort((x, y) => x - y);
     const label = standing === 'real-person' ? name.slice(0, 60) : known?.nameLabel ? name.slice(0, 60) : undefined;
     placed.push({
       standing,

@@ -39,6 +39,13 @@ export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.3-2026-12
 export const GROUP_MEMBERS_RULE = "- A GROUP'S MEMBERS STAY THE GROUP: each member wears the group's costume, the same garments (only their shade may vary), and differs in face, build, age and hair. Say in each member's description whether they are a man or a woman: as the group's words or clothes say, and where they leave it open, choose and say it. Keep the face and the clothes in agreement: facial hair only on a man, a skirt, bodice or bonnet only where the costume names one.";
 export const MEMBERS_PROMPT_SUFFIX = 'members-1';
 export const ART_DIRECTION_MAX_TOKENS = 12_000;
+/** The most the art director's call is budgeted, thinking included. */
+export const ART_DIRECTION_MAX_TOKENS_CAP = 32_000;
+/**
+ * The art director's output budget for a render of this many shots: 12,000 for a sample of a minute or two, more for
+ * a whole story (one call over story 1's 107 shots, 7:54, ran out at 12,000 and the cast plan was derived: KI-598).
+ */
+export const artDirectionMaxTokens = (shots: number): number => Math.min(ART_DIRECTION_MAX_TOKENS_CAP, Math.max(ART_DIRECTION_MAX_TOKENS, shots * 300));
 export const MAX_PLAN_CHARACTERS = 12;
 
 const Ref = z.string().trim().min(1).max(64);

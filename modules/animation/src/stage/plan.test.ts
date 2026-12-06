@@ -12,7 +12,7 @@ import { visualPolicy } from '../visual-policy.ts';
 import { checkCastPlan, derivedCastPlan } from './direction.ts';
 import { DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
-import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
+import { SceneOutput, type ChoreographyOutput } from './schemas.ts';
 import { TITLE_CARD_MS, assembleSpec, tileShots } from './spec.ts';
 import { spritePath, type CastIndex, type PlanContext, type ShotInput, type StageWord } from './types.ts';
 
@@ -114,6 +114,14 @@ const staged = (r: ReturnType<typeof stageFromChoreography>) => {
 };
 
 describe('the choreography → a stage scene', () => {
+  it('reads a hop given as { at } like one given as a word id (KI-599)', () => {
+    const base = scene();
+    const asObject = scene({ actors: [{ ...base.actors[0]!, hops: [{ at: 'w6' }] }] });
+    expect(SceneOutput.safeParse(asObject).success).toBe(true);
+    const r = staged(stageFromChoreography(asObject, shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    expect(r.params.actors[0]!.hops).toEqual([2400]);
+  });
+
   it('resolves word ids to ms from the scene start, never seconds from the model', () => {
     const r = staged(stageFromChoreography(scene(), shot(), ctx(), checkNewCast(empty, ctx(), [])));
     const actor = r.params.actors[0]!;
