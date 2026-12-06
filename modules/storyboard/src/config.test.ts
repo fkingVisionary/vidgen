@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_STORYBOARD_CONFIG, parseStoryboardModels, stepKind, storyboardSteps } from './config.ts';
+import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, parseStoryboardModels, stepKind, storyboardSteps } from './config.ts';
 import { PROMPT_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 import { profileSnapshot } from './testing.ts';
 
@@ -15,6 +15,16 @@ describe('storyboard settings', () => {
     expect(storyboardSteps([1, 2], false)).toEqual(['beats', 'shots.1', 'shots.2', 'repair']);
     expect(storyboardSteps([1, 2, 3], true)).toEqual(['beats.1', 'beats.2', 'beats.3', 'shots.1', 'shots.2', 'shots.3', 'repair']);
     expect(['beats', 'beats.2', 'shots.4', 'repair'].map(stepKind)).toEqual(['beats', 'beats', 'shots', 'repair']);
+  });
+
+  it('plans the beats once per section on many blocks, or on a long narration of several sections (KI-594)', () => {
+    // The pilot's story 1: 39 blocks, 7 sections, 7:54 of narration; one beats call ran out of output.
+    expect(beatsPerSection({ blocks: 39, sections: 7, durationMs: 474_500 })).toBe(true);
+    expect(beatsPerSection({ blocks: 61, sections: 1, durationMs: 60_000 })).toBe(true);
+    // A short preview stays one call; so does one long section (nothing to split).
+    expect(beatsPerSection({ blocks: 12, sections: 3, durationMs: 180_000 })).toBe(false);
+    expect(beatsPerSection({ blocks: 12, sections: 3, durationMs: 240_000 })).toBe(false);
+    expect(beatsPerSection({ blocks: 30, sections: 1, durationMs: 400_000 })).toBe(false);
   });
 
   it('reads per-step models and refuses an unknown step', () => {

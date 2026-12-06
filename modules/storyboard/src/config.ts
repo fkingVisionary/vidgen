@@ -9,6 +9,18 @@ export type StoryboardStepKind = (typeof STORYBOARD_STEP_KINDS)[number];
 export const BEATS_BATCH_BLOCKS = 60;
 
 /**
+ * Above this much narration a scope of several sections has its beats planned
+ * once per section too: one beats call over a whole 7:54 story (39 blocks)
+ * ran out of output at its token limit (KI-594).
+ */
+export const BEATS_BATCH_SECONDS = 240;
+
+/** True when the beats are planned once per section: many blocks, or a long narration over more than one section. */
+export function beatsPerSection(scope: { blocks: number; sections: number; durationMs: number }): boolean {
+  return scope.blocks > BEATS_BATCH_BLOCKS || (scope.sections > 1 && scope.durationMs > BEATS_BATCH_SECONDS * 1000);
+}
+
+/**
  * A job's steps, in the order a checkpoint keeps them: the beats call (or
  * one per section on a long scope), a shots call per section in scope, then
  * the repair call. Checkpoint steps must be declared before they are saved.

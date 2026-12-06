@@ -7,7 +7,7 @@ import { CostCeiling, StepCheckpoint } from '@docengine/story/shared';
 import { approvedScript, narrationFingerprint } from '@docengine/voice';
 import { z } from 'zod';
 import { chooseApproach, switchApproach } from './approaches.ts';
-import { BEATS_BATCH_BLOCKS, DEFAULT_STORYBOARD_CONFIG, stepKind, storyboardSteps, type StoryboardConfig } from './config.ts';
+import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, stepKind, storyboardSteps, type StoryboardConfig } from './config.ts';
 import { carryDecisions } from './decisions.ts';
 import { droppedNote, type DraftBeat, type DraftSubject, type PlannedStoryboard, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { versionChanges } from './edits.ts';
@@ -96,7 +96,7 @@ class StoryboardRun {
     const { facts } = resolved;
     const title = `${ctx.project.title} — ${ctx.project.topic}`;
     const sequences = [...new Set(facts.spine.blocks.map((b) => b.sequence))];
-    const batched = facts.spine.blocks.length > BEATS_BATCH_BLOCKS;
+    const batched = beatsPerSection({ blocks: facts.spine.blocks.length, sections: sequences.length, durationMs: facts.spine.totalDurationMs });
     this.steps = new StepCheckpoint(ctx, storyboardSteps(sequences, batched), this.promptVersion);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the storyboard engine was ignored; starting again');
     const n = facts.spine.narration;
