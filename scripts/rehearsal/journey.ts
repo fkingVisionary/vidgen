@@ -46,8 +46,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** What the owner sees of the episode, reduced to what changes. */
 function seen(e: any) {
   const j = e.journey ?? {};
+  const p = e.progress ?? {};
   return {
     status: e.status,
+    // What the phone's page shows first (EpisodePage's Following reads the progress model): the now sentence, what
+    // needs the owner, and each story's step and what it is doing.
+    page: p.now ? `${p.now.sentence}${p.now.more ? ` · ${p.now.more}` : ''}` : null,
+    pageNeeds: (p.needsYou ?? []).map((n: any) => `${n.title}: ${n.detail ?? ''}`),
+    pageStories: (p.stories ?? []).map((x: any) => `${x.n} ${x.step}: ${x.doing} (${x.state})`),
+    pageFrame: p.frame ? `${p.frame.doing ?? p.frame.state ?? ''}` : null,
     now: j.now?.sentence ?? null,
     more: j.now?.more ?? null,
     stop: j.stop ?? null,
