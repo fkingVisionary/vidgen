@@ -65,6 +65,9 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * render gives every lower third of a channel whose guide version has a caption look, so it sits above the captions'
  * band. The lift is in the segment's data, and so in its hash: such a segment renders again. Without it every spec
  * and every frame is what it was. A new digest, the same version.
+ * episode-frame.6 (SW-042, the narrator's modes), on top of CAPS-1's digest: episode.tsx and narrator-overlay.tsx
+ * draw a story narrator's modes from narrator-modes.ts, which joined SOURCES. A connective segment's narrator has no
+ * modes: its picture is episode-frame.5's to the pixel (the 16:9 pixel goldens), and the version moves with the code.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -73,6 +76,7 @@ const SOURCES = [
   '../../../packages/render/src/compositions/clip.tsx',
   '../../../packages/render/src/compositions/narrator-overlay.tsx',
   '../../../packages/render/src/compositions/narrator-motion.ts',
+  '../../../packages/render/src/compositions/narrator-modes.ts',
   '../../../packages/render/src/compositions/episode.tsx',
   '../../../packages/render/src/compositions/lower-third.tsx',
   '../../../packages/render/src/compositions/mascot-rig.ts',
@@ -103,7 +107,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.5', digest: 'f94f55ebd79acae7dbb53d64f2cb8a560a46423c551f0df8bd4cd9576e72bd62' };
+const RECORDED = { version: 'episode-frame.6', digest: 'c5b4c08a82a3b9c97f5f503ff78a7e4f70e44340cf229f77669542e12055a8e8' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

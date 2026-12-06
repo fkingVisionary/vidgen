@@ -232,6 +232,246 @@ export const RenderNarratorMotion = z.object({
 });
 export type RenderNarratorMotion = z.infer<typeof RenderNarratorMotion>;
 
+// ── His modes inside a story (SW-042: docs/design/NARRATOR_MODES.md) ──────────
+
+/**
+ * Inside a window he stands in his corner (the default); a moment changes that for a stretch of it:
+ * - corner: he stays in his corner and acts (a look, a point, a lean, a hop, a shrug, a bob), or arrives in it or
+ *   leaves it by a move of its own at a window's edge;
+ * - presenter: he steps in large, standing whole on the left (his face whole on screen, his art left of the captions'
+ *   band), to set up the story, sign-post a turn or deliver a payoff line straight to camera;
+ * - pop: a reaction, he springs up large from the frame's foot on the left, and drops back out of it;
+ * - peek: an aside, he leans in partly from the frame's left edge at a medium size;
+ * - punch: a reaction, the frame (the scene and he together) punches in toward his corner on a hard cut (a channel may
+ *   use it; Say What? does not, SW-042).
+ * Away (the scene alone, full screen) is outside the windows, as before. He moves by transforms of the existing rig
+ * only (a translate, a scale, a lean, a squash): never a fade, never a mirror, never new art.
+ */
+export const NARRATOR_MOMENT_KINDS = ['corner', 'presenter', 'pop', 'peek', 'punch'] as const;
+export type NarratorMomentKind = (typeof NARRATOR_MOMENT_KINDS)[number];
+
+/**
+ * How he arrives in a moment's place: pop-up (springs up from the frame's foot, a full overshoot), rise (rises from the
+ * frame's foot, slower, settling gently), slide-in (comes in from the frame's left edge, his lean settling), peek
+ * (leans in from behind the left edge), spring (on screen: steps from his corner to the new size and place with a
+ * stretch and a settle), cut (on a hard cut, a punch's).
+ */
+export const NARRATOR_ENTRANCES = ['pop-up', 'rise', 'slide-in', 'peek', 'spring', 'cut'] as const;
+export type NarratorEntrance = (typeof NARRATOR_ENTRANCES)[number];
+
+/** How he leaves a moment's place: drop (falls out of the frame's foot), duck (a squash, then a quick drop), slide-out (out past the left edge), spring (back to his corner on screen), cut. */
+export const NARRATOR_EXITS = ['drop', 'duck', 'slide-out', 'spring', 'cut'] as const;
+export type NarratorExit = (typeof NARRATOR_EXITS)[number];
+
+/**
+ * What he does in place (his own movement; the scene behind him is still): look (a lean toward a figure or the scene's
+ * centre, the rig having no sideways-looking face), point (the presenting pose's held-out hand, leaning toward what
+ * the line names), lean-in (a tense line), hop (an excited one), shrug (the shrugging pose, an uncertain one), bob (a
+ * settle at the end of a beat).
+ */
+export const NARRATOR_ACTIONS = ['look', 'point', 'lean-in', 'hop', 'shrug', 'bob'] as const;
+export type NarratorActionKind = (typeof NARRATOR_ACTIONS)[number];
+
+/** The modes' bounds (SW-042; docs/design/NARRATOR_MODES.md): the spec's moments and the profile's settings (ChannelNarratorModes) are held to them. */
+export const NARRATOR_MODES = {
+  maxMoments: 500,
+  /** presenter, pop and peek: his whole figure's height, a fraction of the frame's height (the frame presenter's is 0.86). */
+  height: { min: 0.45, max: 0.86 },
+  /** presenter, pop and peek: his face's distance from the frame's left edge, a share of its width (his place varies a little per moment, always on the left; rest: where a moment without one stands). */
+  faceX: { min: 0.004, rest: 0.008, max: 0.08 },
+  /** punch: how far the frame zooms toward his corner. */
+  zoom: { min: 1.05, max: 1.5 },
+  /** A reaction (punch or pop) lasts this long, ms. */
+  reactionMs: { min: 600, max: 2500 },
+  /** A presenter beat lasts at least this long, ms. */
+  presenterMinMs: 1500,
+  /** A peek lasts this long, ms. */
+  peekMs: { min: 1000, max: 8000 },
+  /** An action lasts this long, ms; a moment holds at most maxActions. */
+  actionMs: { min: 300, max: 4000 },
+  maxActions: 4,
+  /** pop-up: he rises from the frame's foot over this many frames, with an overshoot, and drops out over dropFrames. */
+  riseFrames: 7,
+  dropFrames: 5,
+} as const;
+
+const NarratorMomentHeight = z.number().min(NARRATOR_MODES.height.min).max(NARRATOR_MODES.height.max);
+
+/** A point of the frame (shares of its width and height). */
+const FramePoint = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) });
+
+const FrameShare = z.number().min(0).max(1);
+
+/** A box of the frame (shares of its width and height), not empty. */
+const FrameBox = z
+  .object({ x0: FrameShare, x1: FrameShare, y0: FrameShare, y1: FrameShare })
+  .refine((b) => b.x0 < b.x1 && b.y0 < b.y1, { message: 'A box of the frame runs from its x0 to its x1 and its y0 to its y1' });
+
+/** Something he does in place during a moment (NARRATOR_ACTIONS). */
+export const RenderNarratorAction = z.object({
+  fromMs: Ms,
+  toMs: Ms,
+  kind: z.enum(NARRATOR_ACTIONS),
+  /** look and point: what he turns to (the figure's head, the named thing, or the scene's centre). */
+  toward: FramePoint.optional(),
+});
+export type RenderNarratorAction = z.infer<typeof RenderNarratorAction>;
+
+/** A stretch of a window he is out of his plain corner (NARRATOR_MOMENT_KINDS). */
+export const RenderNarratorMoment = z.object({
+  fromMs: Ms,
+  toMs: Ms,
+  kind: z.enum(NARRATOR_MOMENT_KINDS),
+  /** presenter, pop and peek: his figure's height (the renderer gives way where his art would reach the captions' band). */
+  height: NarratorMomentHeight.optional(),
+  /** presenter, pop and peek: his face's distance from the frame's left edge (a share of its width). Absent: NARRATOR_MODES.faceX.rest. */
+  faceX: z.number().min(NARRATOR_MODES.faceX.min).max(NARRATOR_MODES.faceX.max).optional(),
+  /** punch: the frame's zoom toward his corner. */
+  zoom: z.number().min(NARRATOR_MODES.zoom.min).max(NARRATOR_MODES.zoom.max).optional(),
+  /** How he arrives (a corner moment: only at a window's start, after a run away). Absent: the kind's own (narratorMomentEdges). */
+  enter: z.enum(NARRATOR_ENTRANCES).optional(),
+  /** How he leaves (a corner moment: only at a window's end, before a run away). Absent: the kind's own. */
+  exit: z.enum(NARRATOR_EXITS).optional(),
+  /** What he does in place, in time order, none overlapping, inside the moment. */
+  actions: z.array(RenderNarratorAction).max(NARRATOR_MODES.maxActions).optional(),
+});
+export type RenderNarratorMoment = z.infer<typeof RenderNarratorMoment>;
+
+/** A moment's entrance and exit, its own or its kind's (a corner moment has none unless it says). */
+export const narratorMomentEdges = (m: Pick<RenderNarratorMoment, 'kind' | 'enter' | 'exit'>): { enter: NarratorEntrance | null; exit: NarratorExit | null } => {
+  const own = { corner: [null, null], presenter: ['spring', 'spring'], pop: ['pop-up', 'drop'], peek: ['peek', 'slide-out'], punch: ['cut', 'cut'] } as const;
+  const [enter, exit] = own[m.kind];
+  return { enter: m.enter ?? enter, exit: m.exit ?? exit };
+};
+
+/** His modes (SW-042): the moments he is out of his corner or acting in it, and how he comes back from away. Absent: his corner in every window, as before. */
+export const RenderNarratorModes = z.object({
+  /** In time order, none overlapping, each inside one window. */
+  moments: z.array(RenderNarratorMoment).max(NARRATOR_MODES.maxMoments),
+  /** pop: a window after a run away starts with him rising from the frame's foot (never a fade), and one before a run away ends with him dropping out of it, unless a moment at that edge says otherwise. Absent: the windows' own edges. */
+  returns: z.enum(['pop']).optional(),
+  /**
+   * The captions' band his moments keep clear of, as the planner measured them (the channel's caption look's block,
+   * captionBlock, whether the captions are drawn on this spec or burned over the episode's cut later); the renderer
+   * draws with the same band. Absent: the spec's own caption look's block, or the renderer's default band.
+   */
+  band: FrameBox.optional(),
+});
+export type RenderNarratorModes = z.infer<typeof RenderNarratorModes>;
+
+/**
+ * How the story makes room for a presenter beat (the planner's, SW-042): staging, the shot's people, props and pops
+ * stand right of his presenter box for the whole shot, and where they cannot, the shot's camera eases a little to the
+ * right of him while he stands there (the fallback, no larger than the camera room); camera, the camera ease only.
+ */
+export const NARRATOR_MODE_ROOMS = ['staging', 'camera'] as const;
+export type NarratorModeRoom = (typeof NARRATOR_MODE_ROOMS)[number];
+
+/** A big reaction out of his corner: pop (he springs up large from the frame's foot) or punch (the frame punches in toward him). */
+export const NARRATOR_REACTION_KINDS = ['pop', 'punch'] as const satisfies readonly NarratorMomentKind[];
+export type NarratorReactionKind = (typeof NARRATOR_REACTION_KINDS)[number];
+
+const Count = z.number().int().min(0).max(12);
+const ShareOf = (max: number) => z.number().min(0).max(max);
+const MsBetween = (min: number, max: number) => z.number().int().min(min).max(max);
+const MsRange = (min: number, max: number) => z.strictObject({ min: MsBetween(min, max), max: MsBetween(min, max) });
+
+/**
+ * A channel's narrator modes (SW-042, the profile's visual.narrator.modes): how often, how big and how he steps out
+ * of his corner inside a story, how he comes back from away, and how much he acts in place. The planner places the
+ * moments (modules/animation's narrator.ts); the renderer draws them. Absent: his corner in every window, as before.
+ */
+export const ChannelNarratorModes = z
+  .strictObject({
+    /** Presenter beats: he steps in large on the left for a set-up, a turn or a payoff line. */
+    presenter: z.strictObject({
+      /** His figure's height, a share of the frame's (given way where his art would reach the captions' band or the honesty label). */
+      height: NarratorMomentHeight,
+      /** How the shot makes room for him (NARRATOR_MODE_ROOMS). */
+      room: z.enum(NARRATOR_MODE_ROOMS),
+      /** How many a story aims for (min: fewer is a warning) and allows (max). */
+      perStory: z.strictObject({ min: Count, max: Count }),
+      /** How long one lasts, ms. */
+      ms: MsRange(NARRATOR_MODES.presenterMinMs, 20_000),
+    }),
+    /** Big reactions: the strongest of his reactions, out of his corner (the rest stay in it, as before). */
+    reaction: z.strictObject({
+      kind: z.enum(NARRATOR_REACTION_KINDS),
+      /** pop: his figure's height (given way as a presenter beat's). */
+      height: NarratorMomentHeight,
+      /** punch: the frame's zoom toward him (given way where his art would reach the band); a pop channel has none. */
+      zoom: z.number().min(NARRATOR_MODES.zoom.min).max(NARRATOR_MODES.zoom.max).optional(),
+      /** At most this many in a story, at least gapMs apart. */
+      maxPerStory: Count,
+      gapMs: MsBetween(6000, 180_000),
+      /** How long one lasts, ms. */
+      ms: MsRange(NARRATOR_MODES.reactionMs.min, NARRATOR_MODES.reactionMs.max),
+    }),
+    /** Peeks: he leans in partly from the left edge on a hedged line ("allegedly", "the story goes"). */
+    peek: z.strictObject({ height: NarratorMomentHeight, maxPerStory: Count, ms: MsRange(NARRATOR_MODES.peekMs.min, NARRATOR_MODES.peekMs.max) }),
+    /** His actions in place: at most one a sentence, at most maxPerStory, at least gapMs apart (and changeGapMs from any change of mode). */
+    actions: z.strictObject({ maxPerStory: z.number().int().min(0).max(60), gapMs: MsBetween(1000, 30_000) }),
+    /** pop: he rises into a window after a run away and drops out before one (RenderNarratorModes.returns); edges: the windows' own edges, as before. */
+    returns: z.enum(['pop', 'edges']),
+    /** He holds his corner at least this long between two moments out of it, ms. */
+    minCornerMs: MsBetween(1000, 30_000),
+    /** Any two changes of mode at least this far apart, ms. */
+    changeGapMs: MsBetween(500, 30_000),
+    /** The shares of a story's length the planner keeps to: presenter beats between min and max (under min: a warning), reactions at most max. */
+    shares: z.strictObject({ presenter: z.strictObject({ min: ShareOf(0.5), max: ShareOf(0.5) }), reaction: z.strictObject({ max: ShareOf(0.2) }) }),
+  })
+  .superRefine((m, ctx) => {
+    const order = (path: (string | number)[], lo: number, hi: number) => lo > hi && ctx.addIssue({ code: 'custom', path, message: 'min is above max' });
+    order(['presenter', 'perStory'], m.presenter.perStory.min, m.presenter.perStory.max);
+    order(['presenter', 'ms'], m.presenter.ms.min, m.presenter.ms.max);
+    order(['reaction', 'ms'], m.reaction.ms.min, m.reaction.ms.max);
+    order(['peek', 'ms'], m.peek.ms.min, m.peek.ms.max);
+    order(['shares', 'presenter'], m.shares.presenter.min, m.shares.presenter.max);
+    if (m.reaction.kind === 'punch' && m.reaction.zoom === undefined) ctx.addIssue({ code: 'custom', path: ['reaction', 'zoom'], message: 'A punch needs its zoom' });
+  });
+export type ChannelNarratorModes = z.infer<typeof ChannelNarratorModes>;
+
+/** The checks of moments against the windows: in time order, none overlapping, each inside one window, each kind with its own fields, edges and length, its actions inside it. Paths are relative to the modes. */
+export const narratorModeIssues = (modes: Pick<RenderNarratorModes, 'moments'>, windows: readonly NarratorSpan[]): StageIssue[] => {
+  const out: StageIssue[] = [];
+  modes.moments.forEach((m, i) => {
+    const at = (key: string | number, message: string, ...rest: (string | number)[]) => out.push({ path: ['moments', i, key, ...rest], message });
+    if (m.toMs <= m.fromMs) at('toMs', 'A moment ends before it starts');
+    const prev = modes.moments[i - 1];
+    if (prev && m.fromMs < prev.toMs) at('fromMs', 'Moments overlap or are out of order');
+    const w = windows.find((x) => m.fromMs >= x.fromMs && m.toMs <= x.toMs);
+    if (!w) at('fromMs', 'A moment lies outside his windows');
+    const ms = m.toMs - m.fromMs;
+    const sized = m.kind === 'presenter' || m.kind === 'pop' || m.kind === 'peek';
+    if (m.kind === 'punch' && m.zoom === undefined) at('zoom', 'A punch needs its zoom');
+    if (m.kind !== 'punch' && m.zoom !== undefined) at('zoom', 'Only a punch has a zoom');
+    if (sized && m.height === undefined) at('height', `A ${m.kind} moment needs his height`);
+    if (!sized && (m.height !== undefined || m.faceX !== undefined)) at('height', `A ${m.kind} moment keeps his corner's size and place`);
+    if (m.kind === 'punch' && ((m.enter && m.enter !== 'cut') || (m.exit && m.exit !== 'cut'))) at('enter', 'A punch cuts in and out');
+    if (m.kind !== 'punch' && (m.enter === 'cut' || m.exit === 'cut') && m.kind !== 'presenter') at('enter', 'Only a presenter beat or a punch cuts');
+    // A corner moment's own edges are a window's: he arrives in his corner after a run away, or leaves it before one.
+    if (m.kind === 'corner' && m.enter && w && m.fromMs !== w.fromMs) at('enter', "A corner moment's entrance is at its window's start");
+    if (m.kind === 'corner' && m.exit && w && m.toMs !== w.toMs) at('exit', "A corner moment's exit is at its window's end");
+    if (m.kind === 'corner' && (m.enter === 'spring' || m.exit === 'spring')) at('enter', 'His corner does not spring to itself');
+    const edges = narratorMomentEdges(m);
+    if (w && edges.enter === 'spring' && m.fromMs === w.fromMs) at('enter', 'A spring needs him on screen before it (a window starts here)');
+    if (w && edges.exit === 'spring' && m.toMs === w.toMs) at('exit', 'A spring needs him on screen after it (a window ends here)');
+    if (m.kind === 'presenter' && ms < NARRATOR_MODES.presenterMinMs) at('toMs', `A presenter beat lasts at least ${NARRATOR_MODES.presenterMinMs} ms`);
+    if ((m.kind === 'pop' || m.kind === 'punch') && (ms < NARRATOR_MODES.reactionMs.min || ms > NARRATOR_MODES.reactionMs.max)) at('toMs', `A reaction lasts ${NARRATOR_MODES.reactionMs.min} to ${NARRATOR_MODES.reactionMs.max} ms`);
+    if (m.kind === 'peek' && (ms < NARRATOR_MODES.peekMs.min || ms > NARRATOR_MODES.peekMs.max)) at('toMs', `A peek lasts ${NARRATOR_MODES.peekMs.min} to ${NARRATOR_MODES.peekMs.max} ms`);
+    if (m.kind === 'corner' && !m.enter && !m.exit && !m.actions?.length) at('actions', 'A corner moment arrives, leaves or acts');
+    (m.actions ?? []).forEach((x, k) => {
+      const len = x.toMs - x.fromMs;
+      if (x.fromMs < m.fromMs || x.toMs > m.toMs) at('actions', 'An action lies outside its moment', k, 'fromMs');
+      const before = m.actions![k - 1];
+      if (before && x.fromMs < before.toMs) at('actions', 'Actions overlap or are out of order', k, 'fromMs');
+      if (len < NARRATOR_MODES.actionMs.min || len > NARRATOR_MODES.actionMs.max) at('actions', `An action lasts ${NARRATOR_MODES.actionMs.min} to ${NARRATOR_MODES.actionMs.max} ms`, k, 'toMs');
+      if ((x.kind === 'look' || x.kind === 'point') && !x.toward) at('actions', `A ${x.kind} needs what he turns to`, k, 'toward');
+    });
+  });
+  return out;
+};
+
 const RenderNarratorObject = z.object({
   /** The presenter's vector set (SW-006), as a presenter scene names it. */
   files: PresenterMascotFiles,
@@ -249,6 +489,8 @@ const RenderNarratorObject = z.object({
   mouth: z.object({ levels: NarratorMouthLevels }),
   /** His living motion (SW-031). Absent: he stands as before. */
   motion: RenderNarratorMotion.optional(),
+  /** His modes (SW-042): moments out of his corner. Absent: his corner in every window, as before. A portrait (Short) spec has none (KI-536). */
+  modes: RenderNarratorModes.optional(),
 });
 
 /** A span of the video's timeline (ms), as windows and away runs are. */
@@ -273,6 +515,7 @@ const narratorShapeIssues = (n: z.infer<typeof RenderNarratorObject>): StageIssu
   ...narratorWindowIssues(n.windows).map((i) => ({ path: ['windows', ...i.path], message: i.message })),
   ...(n.track.every((b, i) => i === 0 || b.fromMs > n.track[i - 1]!.fromMs) ? [] : [{ path: ['track'], message: 'Beats are out of time order' }]),
   ...(!n.motion || n.motion.sentenceEndsMs.every((t, i, all) => i === 0 || t > all[i - 1]!) ? [] : [{ path: ['motion', 'sentenceEndsMs'], message: 'Sentence ends are out of time order' }]),
+  ...(n.modes ? narratorModeIssues(n.modes, n.windows).map((i) => ({ path: ['modes', ...i.path], message: i.message })) : []),
 ];
 
 /** The presenter as the story's narrator, drawn in the bottom-left corner over the scenes (see the file's comment). */

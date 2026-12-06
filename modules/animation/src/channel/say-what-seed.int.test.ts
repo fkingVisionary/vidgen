@@ -10,6 +10,7 @@ import {
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_LIVING,
+  SAY_WHAT_NARRATOR_MODES,
   SAY_WHAT_OPENING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PROFILE,
@@ -198,7 +199,7 @@ describe('seedSayWhat on an empty database', () => {
     expect(guide.content.visualStyle.promptFragment).toBe(CARTOON_STYLE_PACK.promptFragment);
     expect(guide.content.pacing.onScreenText).toBe('none');
     expect(guide.content.profile.visual).toMatchObject({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'presenter-only', narrator: SAY_WHAT_NARRATOR, staging: SAY_WHAT_STAGING });
-    expect((guides[0]!.profile as { visual: { narrator?: unknown } }).visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
+    expect((guides[0]!.profile as { visual: { narrator?: unknown } }).visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES });
     expect(sfxOf(guides[0]!)).toEqual(SAY_WHAT_SFX_FLAIR);
     expect(guide.content.profile.sfx).toEqual(SAY_WHAT_SFX_FLAIR);
     // The anchors: the cartoon look's approved drawings (the files History & Economics was seeded with), in this channel's library.
@@ -1181,7 +1182,8 @@ describe('seedSayWhat and the scenes (SW-031)', () => {
     expect(guides[5]).toMatchObject({ version: 6, createdBy: 'seed', basedOnId: was[4]!.id, note: SCENES_VERSION_NOTE });
     // Its content is v5's with the staging, the living narrator and no words on the picture: nothing else changes.
     const v5 = was[4]!.profile as StoredProfile;
-    expect(JSON.parse(JSON.stringify(guides[5]!.profile))).toEqual({ ...v5, visual: { ...v5.visual, staging: SAY_WHAT_STAGING, narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING } } });
+    // The living narrator given now has his modes with it (SW-042): no modes version of its own.
+    expect(JSON.parse(JSON.stringify(guides[5]!.profile))).toEqual({ ...v5, visual: { ...v5.visual, staging: SAY_WHAT_STAGING, narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES } } });
     expect(guides[5]!.pacing).toEqual({ ...(was[4]!.pacing as object), onScreenText: 'none' });
     expect((was[4]!.pacing as { onScreenText: string }).onScreenText).toBe('words');
     for (const k of ['visualStyle', 'captionStyle', 'musicTone', 'rules', 'scriptStyle'] as const) expect(guides[5]![k], k).toEqual(was[4]![k]);

@@ -108,7 +108,7 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
     });
   }
   const words: StageWord[] = facts.spine.words.map((w) => ({ id: `w${w.index}`, text: w.text, startMs: w.startMs, endMs: w.endMs, ...(written.has(w.index) ? { written: written.get(w.index)! } : {}) }));
-  const blocks = facts.spine.blocks.map((b) => ({ startMs: b.startMs, endMs: b.endMs, emotion: b.block.delivery.emotion }));
+  const blocks = facts.spine.blocks.map((b) => ({ startMs: b.startMs, endMs: b.endMs, emotion: b.block.delivery.emotion, emphasis: b.block.delivery.emphasis }));
   const beats = new Map(storyboard.planned.beats.map((b) => [b.key, b]));
   const rows = new Map(storyboard.row.shots.map((s) => [s.shotKey, s]));
   const selected = [...new Set(storyboard.row.shots.map((s) => s.selectedAssetId).filter((x): x is string => !!x))];
@@ -135,6 +135,8 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
       beatTitle: beat?.content.title ?? null,
       beatKey: s.beatKey,
       emotion: emotionAt(blocks, (s.startMs + s.endMs) / 2),
+      // The stressed words of the blocks heard over the shot (the narrator's modes, SW-042).
+      emphasis: blocks.filter((b) => b.startMs < s.endMs! && b.endMs > s.startMs!).flatMap((b) => b.emphasis.map((e) => ({ text: e.text, level: e.level }))),
       sourcedImage: path,
     });
   }

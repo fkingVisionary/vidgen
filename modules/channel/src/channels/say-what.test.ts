@@ -5,6 +5,7 @@ import {
   CARTOON_STYLE_PACK,
   CHANNEL_VISUAL_PRESETS,
   ChannelFormat,
+  ChannelNarratorModes,
   ChannelProfile,
   ChannelSfx,
   HISTORY_ECONOMICS_PROFILE,
@@ -34,6 +35,8 @@ import {
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_LIVING,
   SAY_WHAT_NARRATOR_DECISION,
+  SAY_WHAT_NARRATOR_MODES,
+  SAY_WHAT_NARRATOR_MODES_DECISION,
   SAY_WHAT_OPENING_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
@@ -253,10 +256,10 @@ describe('the canonical Say What? profile against its bible', () => {
     // The profile parses with him (a narrator needs a presenter-only stage and a presenter) and carries the four numbers.
     expect(ChannelProfile.safeParse(profile).success).toBe(true);
     expect(SAY_WHAT_NARRATOR).toEqual({ targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 });
-    expect(profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
+    expect(profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES });
     expect(profile.visual).toMatchObject({ presence: 'presenter-only' });
     expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
-    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES });
     // Each number is the one SW-027 gives, as a share of the story or of the frame's height, and in seconds.
     expect(SAY_WHAT_NARRATOR_DECISION).toEqual({ decision: 'SW-024', defaults: 'SW-027', date: '2026-12-04' });
     const defaults = decision(SAY_WHAT_NARRATOR_DECISION.defaults).replace(/\s+/g, ' ');
@@ -273,6 +276,37 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(bible).toContain('narrates every story from the bottom-left corner of the frame');
     expect(bible).toContain(`(${SAY_WHAT_NARRATOR_DECISION.decision}, with the defaults of ${SAY_WHAT_NARRATOR_DECISION.defaults})`);
     expect(bible).toContain('never cast or painted into a story scene');
+  });
+
+  it("steps out of his corner as the story asks, the scene behind him still: the owner's pick of option B (SW-042)", () => {
+    expect(ChannelNarratorModes.parse(SAY_WHAT_NARRATOR_MODES)).toEqual(SAY_WHAT_NARRATOR_MODES);
+    expect(profile.visual.narrator?.modes).toEqual(SAY_WHAT_NARRATOR_MODES);
+    // A copy: a profile built from it never shares the constant.
+    expect(sayWhatProfile().visual?.narrator?.modes).not.toBe(SAY_WHAT_NARRATOR_MODES);
+    // Pops only: no whole-frame punch on Say What?; the staging makes a presenter beat's room.
+    expect(SAY_WHAT_NARRATOR_MODES.reaction.kind).toBe('pop');
+    expect(SAY_WHAT_NARRATOR_MODES.reaction).not.toHaveProperty('zoom');
+    expect(SAY_WHAT_NARRATOR_MODES.presenter.room).toBe('staging');
+    expect(SAY_WHAT_NARRATOR_MODES.returns).toBe('pop');
+    // History & Economics has none.
+    expect(HISTORY_ECONOMICS_PROFILE.visual.narrator).toBeUndefined();
+    // The decision quotes the owner and states the numbers; the bible says so.
+    const { presenter, reaction, peek, actions } = SAY_WHAT_NARRATOR_MODES;
+    const d = decision(SAY_WHAT_NARRATOR_MODES_DECISION.decision).replace(/\s+/g, ' ');
+    expect(d).toContain(`## ${SAY_WHAT_NARRATOR_MODES_DECISION.decision}: The narrator steps out of his corner as the story asks`);
+    expect(d).toContain(`Date: ${SAY_WHAT_NARRATOR_MODES_DECISION.date}. Decided by: the owner`);
+    expect(d).toContain('"I prefer option B. The mascot popping up from the bottom feels much more like an actual character interacting with the scene rather than a static overlay.');
+    expect(d).toContain('Use your judgment on how best to integrate this into the existing composition system."');
+    expect(d).toContain('No whole-frame punch on Say What?');
+    expect(d).toContain(`${presenter.perStory.min} to ${presenter.perStory.max} presenter beats a story, ${presenter.ms.min / 1000} to ${presenter.ms.max / 1000} s each`);
+    expect(d).toContain(`at most ${reaction.maxPerStory} pops a story, ${reaction.gapMs / 1000} s apart`);
+    expect(d).toContain(`at most ${peek.maxPerStory} peeks`);
+    expect(d).toContain(`at most ${actions.maxPerStory} actions, ${actions.gapMs / 1000} s apart`);
+    expect(d).toContain(`a presenter beat ${presenter.height} of the frame's height`);
+    const bible = section('### Scenes').replace(/\s+/g, ' ');
+    expect(bible).toContain(`He steps out of his corner as the story asks (${SAY_WHAT_NARRATOR_MODES_DECISION.decision}, ${SAY_WHAT_NARRATOR_MODES_DECISION.date}`);
+    expect(bible).toContain(`a presenter beat at ${presenter.height} of the frame's height`);
+    expect(bible).toContain(`at most ${reaction.maxPerStory} a story, ${reaction.gapMs / 1000} s apart`);
   });
 
   it("has subtle sound effects in every story, with the lead's defaults (SW-030)", () => {

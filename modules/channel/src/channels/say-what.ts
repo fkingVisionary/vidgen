@@ -10,6 +10,7 @@ import {
   type ChannelFormat,
   type ThumbnailCostume,
   type ChannelNarrator,
+  type ChannelNarratorModes,
   type ChannelProfileInput,
   type ChannelSfx,
   type ChannelStaging,
@@ -322,6 +323,41 @@ export const SAY_WHAT_NARRATOR_FRAMING = { scale: 1.4, bleed: { left: 0.1, below
 /** What guide v6 adds to the narrator (SW-031): the living motion, the lively mouth, and his size and place. */
 export const SAY_WHAT_NARRATOR_LIVING = { motion: SAY_WHAT_NARRATOR_MOTION, mouth: SAY_WHAT_NARRATOR_MOUTH, ...SAY_WHAT_NARRATOR_FRAMING } as const satisfies Partial<ChannelNarrator>;
 
+// ── His modes inside a story (SW-042) ───────────────────────────────────────
+
+/**
+ * The owner (2026-12-06), choosing among NARR-2's prototypes: "I prefer option B. The mascot popping up from the
+ * bottom feels much more like an actual character interacting with the scene rather than a static overlay. Explore
+ * developing this as the primary presentation approach, with dynamic entrances, exits, scaling and positioning
+ * depending on the narrative context. I'd also like the mascot to have independent movement where appropriate, rather
+ * than always zooming the entire background with it. The goal is to make the mascot feel like it's participating in
+ * the story, while keeping the underlying scenes visually immersive. Use your judgment on how best to integrate this
+ * into the existing composition system."
+ */
+export const SAY_WHAT_NARRATOR_MODES_DECISION = { decision: 'SW-042', date: '2026-12-06' } as const;
+
+/**
+ * Say What?'s narrator modes (SW-042, docs/design/NARRATOR_MODES.md): every value of the owner's pick in one place.
+ * Presenter beats at 0.83 (3 to 5 a story, 2.5 to 8 s), the shot staged right of him (the camera ease only where the
+ * staging cannot fit); big reactions pop up from the frame's foot at 0.84 asked (at most 4 a story, 30 s apart, 1 to
+ * 2 s); peeks at 0.62 on hedged lines (at most 2); his actions in place at most 12 a story, 4 s apart; he comes back
+ * from away by a pop; at least 4 s in his corner between moments, 3 s between any two changes. No punch: the scene
+ * behind him stays still.
+ */
+export const SAY_WHAT_NARRATOR_MODES = {
+  presenter: { height: 0.83, room: 'staging', perStory: { min: 3, max: 5 }, ms: { min: 2500, max: 8000 } },
+  reaction: { kind: 'pop', height: 0.84, maxPerStory: 4, gapMs: 30_000, ms: { min: 1000, max: 2000 } },
+  peek: { height: 0.62, maxPerStory: 2, ms: { min: 1500, max: 5000 } },
+  actions: { maxPerStory: 12, gapMs: 4000 },
+  returns: 'pop',
+  minCornerMs: 4000,
+  changeGapMs: 3000,
+  shares: { presenter: { min: 0.06, max: 0.2 }, reaction: { max: 0.05 } },
+} as const satisfies ChannelNarratorModes;
+
+/** A copy of Say What?'s modes (a profile built from it never shares the constant). */
+export const sayWhatNarratorModes = (): ChannelNarratorModes => JSON.parse(JSON.stringify(SAY_WHAT_NARRATOR_MODES)) as ChannelNarratorModes;
+
 // ── The opening: a title flash, then a 20-second intro (SW-033) ─────────────
 
 /**
@@ -510,7 +546,7 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       framing: 'illustrated true-story documentary',
       // The presenter is never cast into a story scene; he narrates each story from his corner (SW-024, SW-027).
       presence: 'presenter-only',
-      narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING },
+      narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: sayWhatNarratorModes() },
       // The story's own time and place, never "period" by default (SW-036).
       periodCostume: SAY_WHAT_PERIOD_COSTUME,
       visualProfileFamilyId: ids.visualProfileFamilyId ?? null,

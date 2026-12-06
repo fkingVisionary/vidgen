@@ -152,7 +152,8 @@ approved library people (not its presenter).
 
 ## Versions and what does not change
 
-`FRAME_RENDER_VERSION` is `episode-frame.5` for a segment that has its own
+`FRAME_RENDER_VERSION` is `episode-frame.5` (`episode-frame.6` since SW-042,
+the same picture) for a segment that has its own
 look (the title flash, the channel's narrator in the cold open, the lively
 mouth); a segment with none of them keeps `episode-frame.3` or `.2` and is
 not rendered again. The digest in `frame-look.test.ts` covers the three new

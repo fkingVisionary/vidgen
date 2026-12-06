@@ -255,7 +255,8 @@ Also the little mascot needs some body movement".
   about 248 px tall at 1080p, his shins and shoes below the frame and the
   side of his casing past its left edge, so he leans in from the corner. His
   face, eyes, mouth and antennae are whole on screen at every frame; he
-  fades in and out in place where he used to slide. His corner, which the
+  fades in and out in place where he used to slide (with his modes,
+  SW-042, he rises and drops instead). His corner, which the
   scenes and the captions keep clear, holds everything his art reaches (a
   held-out hand, a question mark on a nod, the halo): x 0 to 0.242, y 0.450
   to 1 of a 16:9 frame. Story figures stand at x ≥ 0.33 and the captions
@@ -275,6 +276,17 @@ Also the little mascot needs some body movement".
   render reads the voice's character times from its narration's takes, as
   the sample does, and the cold open's narrator and the presenter's own
   segments talk the same way on their part of the narration (SW-032).
+- He steps out of his corner as the story asks (SW-042, 2026-12-06, the
+  owner's pick of NARR-2's option B): a presenter beat at 0.83 of the
+  frame's height on the set-up, a turn, a question's answer and the
+  story's last line (3 to 5 a story, the shot staged right of him); a pop-up from the frame's foot on a
+  surprise or a "?" line (at most 4 a story, 30 s apart); a peek from the
+  left edge on a hedged line (at most 2); and his own small actions in
+  place (a look, a point at what the line names, a lean-in, a hop, a shrug,
+  a bob; at most 12, 4 s apart). He comes and goes by a rise, a pop-up, a
+  slide or a spring, never a fade, and the scene behind him stays still: no
+  zoom of the whole frame. Every size keeps his art out of the captions'
+  band, off the honesty label and off the story's faces.
 - The captions show the script's words as written, with their punctuation
   and capitals, and a caption breaks at every sentence end and every scene
   cut: no word is carried into the next sentence or the next shot.

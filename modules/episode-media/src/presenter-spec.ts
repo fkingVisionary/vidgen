@@ -69,8 +69,14 @@ import { frameAt, frameMs } from './tools.ts';
  * (title-flash.ts, packages/render's title-flash.tsx), always hashed with this version. The segments episode-frame.4
  * named (the channel's narrator over the cold open, the lively mouth) move to it too: the narrator's blink cut
  * (narrator-overlay.tsx, presenter.tsx) changes their picture. A segment with neither keeps episode-frame.3 or .2.
+ *
+ * episode-frame.6 (SW-042, the narrator's modes): episode.tsx and narrator-overlay.tsx draw a story narrator's modes
+ * (narrator-modes.ts: presenter beats, pop-ups, peeks, his small actions, his rises and drops). A connective segment's
+ * narrator has no modes, so its picture is episode-frame.5's to the pixel (the 16:9 pixel goldens prove it); the
+ * version moves with the code that draws it. The segments episode-frame.5 named move to it; a segment with none of
+ * them keeps episode-frame.3 or .2.
  */
-export const FRAME_RENDER_VERSION = 'episode-frame.5';
+export const FRAME_RENDER_VERSION = 'episode-frame.6';
 
 /** The version of a segment SCENE-2 does not touch that shows a clip or a still rendered again without a story's narrator: its picture is episode-frame.3's to the pixel. */
 export const NARRATED_FRAME_RENDER_VERSION = 'episode-frame.3';

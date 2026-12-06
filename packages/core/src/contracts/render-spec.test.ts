@@ -440,6 +440,18 @@ describe('the Short layout (docs/design/SHORTS.md)', () => {
     expect(issues(portrait({ layout: { ...L, safe: { x0: 500, y0: 288, x1: 400, y1: 1248 } } }))).toContain('An empty box');
   });
 
+  it("refuses the narrator's modes in a portrait layout (KI-536)", () => {
+    const narrator = {
+      files: presenterMascotFilesIn('mascot'),
+      height: 0.42,
+      windows: [{ fromMs: 0, toMs: 6000, halo: false, enter: 'cut', exit: 'cut' }],
+      track: [{ fromMs: 0, expression: 'default', pose: 'front' }],
+      mouth: { levels: encodeMouthLevels(new Uint8Array(180)) },
+    };
+    expect(issues(portrait({ layout: renderSpec.SHORTS_LAYOUT, narrator }))).toEqual([]);
+    expect(issues(portrait({ layout: renderSpec.SHORTS_LAYOUT, narrator: { ...narrator, modes: { moments: [] } } }))).toEqual(["The narrator's modes are the 16:9 frame's: a portrait layout has none"]);
+  });
+
   it("the hook cue names the captions' first words and its emphasis inside them", () => {
     expect(issues(portrait({ captions: { style: 'shorts', words, hookCue: { wordCount: 3, emphasis: [0, 2] } } }))).toEqual([]);
     expect(issues(portrait({ captions: { style: 'shorts', words, hookCue: { wordCount: 4, emphasis: [] } } }))).toEqual(['The hook cue has more words than the captions']);

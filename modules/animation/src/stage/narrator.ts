@@ -1,6 +1,7 @@
 import {
   MOUTH_LEVEL,
   NARRATOR_AWAY_REASONS,
+  NARRATOR_MODES,
   NARRATOR_LAYOUT,
   NARRATOR_LIMITS,
   NARRATOR_REACTIONS,
@@ -9,6 +10,8 @@ import {
   RenderStageParams,
   encodeMouthLevels,
   narratorCutMs,
+  narratorModeIssues,
+  narratorMomentEdges,
   narratorMouthOffFrames,
   narratorTally,
   narratorZone,
@@ -16,7 +19,9 @@ import {
   type AnimationCheck,
   type AnimationPresenterReport,
   type BeatFunction,
+  type CaptionLook,
   type ChannelNarrator,
+  type ChannelNarratorModes,
   type ChannelProfile,
   type DeliveryEmotion,
   type LookSceneScore,
@@ -27,7 +32,11 @@ import {
   type PresenterBeat,
   type PresenterExpression,
   type PresenterMascotFiles,
+  type PresenterPose,
   type RenderNarrator,
+  type RenderNarratorAction,
+  type RenderNarratorModes,
+  type RenderNarratorMoment,
   type RenderNarratorWindow,
   type StageActor,
   type StageCameraKey,
@@ -36,7 +45,41 @@ import {
   type StageProp,
 } from '@docengine/core';
 import { parseMp3 } from '@docengine/providers';
-import { cameraAt, LIVELY_MOUTH_RULE, longestStillMs, MOUTH_RULE, msToFrame, needsHalo, propAt, shiftTimings, specFrames, timedMouthLevels, type CameraPose, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
+import {
+  artRightBelow,
+  captionBandFor,
+  captionBandOf,
+  cameraAt,
+  clearOfBand,
+  clearOfLabel,
+  FIGURE_BOX,
+  furthestFaceX,
+  LIVELY_MOUTH_RULE,
+  longestStillMs,
+  modeFrames,
+  modeShares,
+  MOUTH_RULE,
+  msToFrame,
+  narratorBox,
+  narratorWindowFrames,
+  needsHalo,
+  PEEK_PLACE,
+  placeLean,
+  posesOver,
+  propAt,
+  punchedBox,
+  shiftTimings,
+  specFrames,
+  standingBox,
+  standingHeight,
+  timedMouthLevels,
+  type CameraPose,
+  type LoudnessEnvelope,
+  type ModeBand,
+  type ModeFrame,
+  type MouthTimings,
+  type NarratorCanvas,
+} from '@docengine/render';
 import sharp from 'sharp';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
@@ -787,6 +830,562 @@ export function withSentenceFaces(track: readonly PresenterBeat[], sentences: re
   return out.slice(0, NARRATOR_LIMITS.maxBeats);
 }
 
+// ── His modes inside a story (SW-042) ────────────────────────────────────────
+
+/** A line of the narration on the video's clock, with its words as the captions show them. */
+export interface ModeSentence extends SpecSentence {
+  words: readonly { text: string; startMs: number; endMs: number }[];
+}
+
+/** The sentences with their words (timelineCaptionWords' words that start inside each). */
+export const modeSentences = (sentences: readonly SpecSentence[], words: readonly { text: string; startMs: number; endMs: number }[]): ModeSentence[] =>
+  sentences.map((x) => ({ ...x, words: words.filter((w) => w.startMs >= x.startMs && w.startMs < x.endMs) }));
+
+/** A hedged line (a peek, or a shrug in his corner): the story's own words of caution. */
+export const HEDGE_WORDS = /\b(allegedly|reportedly|supposedly|apparently|the story goes|legend has it|legend says|some say|it is said|they say|rumou?red|perhaps|maybe|may have|might have|according to|probably)\b/i;
+
+/** A line that hands over or turns to what follows (a slide-in): its first words. */
+export const HANDOVER_WORDS = /^\W*(meanwhile|so|then|after that|afterwards|later|soon|in the end|and so|as a result|by then|back in|elsewhere)\b/i;
+
+/** What a sentence asks of him (SW-042's table), from its shot's beat functions and emotion, its words and its mark. */
+export interface SentenceCues {
+  /** The story's set-up: a COLD_OPEN or ORIENTATION beat's first line, or the story's first. */
+  setup: boolean;
+  /** A "?" line. */
+  question: boolean;
+  /** A reveal: a TURN or REVEAL beat's first line, or an excited exclamation. */
+  surprise: boolean;
+  /** An uncertain or hedged line. */
+  hedge: boolean;
+  /** A handover or a consequence: a CONSEQUENCE or TRANSITION beat's first line, or a "meanwhile" turn. */
+  handover: boolean;
+  tense: boolean;
+  excited: boolean;
+  /** A payoff: the story's last line, or the answer to a question in the same shot. */
+  payoff: boolean;
+  /** The last line of its beat (a settle bob). */
+  beatEnd: boolean;
+  /** The time of its first stressed word (STRONG before LIGHT); null: none. */
+  stressMs: number | null;
+  /** Its first line in a shot. */
+  shotStart: boolean;
+}
+
+const bare = (t: string) => t.toLowerCase().replace(/[^a-z0-9']/g, '');
+
+/** Each sentence's cues (see SentenceCues). */
+export function sentenceCues(sentences: readonly ModeSentence[], shotAt: (ms: number) => Shot | undefined): SentenceCues[] {
+  const shots = sentences.map((x) => shotAt(x.startMs + 1));
+  return sentences.map((x, i) => {
+    const s = shots[i];
+    const fn = (f: BeatFunction) => !!s?.beatFunctions.includes(f);
+    const prev = shots[i - 1];
+    const next = shots[i + 1];
+    const firstOfBeat = i === 0 || !s || !prev || beatOf(prev) !== beatOf(s);
+    const text = x.words.map((w) => w.text).join(' ');
+    const e = s?.emotion ?? null;
+    const stressed = (level: 'STRONG' | 'LIGHT') => {
+      for (const m of (s as Partial<ShotInput> | undefined)?.emphasis ?? []) {
+        if (m.level !== level) continue;
+        const head = bare(m.text.split(/\s+/)[0] ?? '');
+        const w = head ? x.words.find((y) => bare(y.text) === head) : undefined;
+        if (w) return w.startMs;
+      }
+      return null;
+    };
+    return {
+      setup: i === 0 || (firstOfBeat && (fn('COLD_OPEN') || fn('ORIENTATION'))),
+      question: x.mark === '?',
+      surprise: (firstOfBeat && !!s && isTurn(s)) || (x.mark === '!' && e === 'EXCITED'),
+      hedge: HEDGE_WORDS.test(text) || s?.infoClass === 'UNCERTAIN',
+      handover: HANDOVER_WORDS.test(text) || (firstOfBeat && (fn('CONSEQUENCE') || fn('TRANSITION'))),
+      tense: e === 'TENSE' || fn('STAKES') || fn('CONFLICT'),
+      excited: e === 'EXCITED' || fn('ESCALATION'),
+      payoff: i === sentences.length - 1 || (i > 0 && sentences[i - 1]!.mark === '?' && prev === s),
+      beatEnd: i === sentences.length - 1 || !s || !next || beatOf(next) !== beatOf(s),
+      stressMs: stressed('STRONG') ?? stressed('LIGHT'),
+      shotStart: i === 0 || prev !== s,
+    };
+  });
+}
+
+/** How far right of the frame's left edge a presenter beat needs the shot clear (SW-042: the shot is staged right of it). */
+export const PRESENTER_ROOM: NarratorBox = { x0: 0, x1: 0.36, y0: 0.1, y1: 1 };
+
+/** The camera ease a presenter beat may fall back on (the room the camera variant had: no larger), and how long it takes. */
+export const PRESENTER_CAMERA = { maxZoom: 1.16, easeMs: 500 } as const;
+
+/** How a stage scene makes room for a presenter beat (ms on the scene's clock): its params, staged right of PRESENTER_ROOM for the whole scene, else with the camera eased for the beat; null: no room. */
+export interface PresenterRoom {
+  how: 'staging' | 'camera';
+  params: RenderStageParams;
+  notes: string[];
+}
+
+/**
+ * Room for a presenter beat in a stage scene (SW-042): staging first (clearNarratorZone with PRESENTER_ROOM: the
+ * people, props and pops right of it for the whole shot); where they do not fit, the fallback, the camera eased a
+ * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left) so
+ * no face, pop or label is in the room while he stands there, his corner still clear while it eases. Null: neither.
+ */
+export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; room?: ModeRoom }): PresenterRoom | null {
+  const fps = opts.fps;
+  const zone = PRESENTER_ROOM;
+  if ((opts.room ?? 'staging') === 'staging') {
+    const staged = clearNarratorZone(input, sceneMs, zone, opts);
+    if (staged.cleared) return { how: 'staging', params: staged.params, notes: staged.changed ? staged.notes.map((n) => n.replace("the narrator's corner", "the narrator's presenter beat")) : [] };
+  }
+  const ease = PRESENTER_CAMERA.easeMs;
+  const a = Math.max(0, fromMs - ease);
+  const b = Math.min(sceneMs, toMs + ease);
+  const keys = input.camera.keys;
+  const hold = (ms: number): StageCameraKey => ({ atMs: Math.round(ms), ...cameraAt(keys, ms), ease: 'smooth' });
+  const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
+  for (let zoom = 1.02; zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
+    const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
+    const cam = cameraAt(keys, fromMs);
+    const eased: StageCameraKey = { atMs: Math.round(fromMs), zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom), ease: 'smooth' };
+    const next: StageCameraKey[] = [
+      ...keys.filter((k) => k.atMs < a),
+      ...(fromMs > 0 ? [hold(a)] : []),
+      eased,
+      { ...eased, atMs: Math.round(toMs) },
+      ...(toMs < sceneMs ? [hold(b)] : []),
+      ...keys.filter((k) => k.atMs > b),
+    ].filter((k, i, all) => i === 0 || k.atMs > all[i - 1]!.atMs);
+    const parsed = RenderStageParams.safeParse({ ...input, camera: { keys: next } });
+    if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
+    if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
+    // His corner stays clear while the camera eases in and out.
+    if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
+    return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (no staging fits right of him)`] };
+  }
+  return null;
+}
+
+/** How the story makes room for a presenter beat: the profile's presenter.room. */
+export type ModeRoom = ChannelNarratorModes['presenter']['room'];
+
+/** A span of his track to hold a pose or a face (a moment's or an action's). */
+interface TrackSpan {
+  fromMs: number;
+  toMs: number;
+  pose?: PresenterPose;
+  expression?: PresenterExpression;
+}
+
+/** His track with each span's pose and face held over it (the rest of the track as it was): repeats dropped, at most maxBeats. */
+export function overlayTrack(track: readonly PresenterBeat[], spans: readonly TrackSpan[]): PresenterBeat[] {
+  const base = (ms: number) => track.findLast((b) => b.fromMs <= ms) ?? track[0]!;
+  const points = [...new Set([...track.map((b) => b.fromMs), ...spans.flatMap((x) => [Math.round(x.fromMs), Math.round(x.toMs)])])].sort((x, y) => x - y);
+  const out: PresenterBeat[] = [];
+  for (const t of points) {
+    const b = base(t);
+    const span = spans.find((x) => t >= Math.round(x.fromMs) && t < Math.round(x.toMs));
+    const v: PresenterBeat = { fromMs: t, expression: span?.expression ?? b.expression, pose: span?.pose ?? b.pose };
+    const last = out[out.length - 1];
+    if (last && last.expression === v.expression && last.pose === v.pose) continue;
+    out.push(v);
+  }
+  if (out[0] && out[0].fromMs > 0) out[0] = { ...out[0], fromMs: 0 };
+  return out.slice(0, NARRATOR_LIMITS.maxBeats);
+}
+
+export interface ModePlanInput {
+  modes: ChannelNarratorModes;
+  /** planNarrator's plan: his windows, the scenes' states and his track. */
+  plan: Pick<NarratorPlan, 'windows' | 'states' | 'track'>;
+  /** The spec's scenes on the video's clock (their params: the corner cleared where he is on screen). */
+  scenes: readonly NarratorScene[];
+  shots: NarratorPlanInput['shots'];
+  sentences: readonly ModeSentence[];
+  size: NarratorSize;
+  width: number;
+  height: number;
+  fps: number;
+  durationMs: number;
+  /** Room for a presenter beat in scene i (ms on the scene's clock); null: none (the beat is not placed there). */
+  room: (i: number, fromMs: number, toMs: number) => PresenterRoom | null;
+  aspect?: SpriteAspect;
+  /** The captions' band (captionBandOf). */
+  band?: ModeBand;
+}
+
+export type ModeTally = NonNullable<AnimationPresenterReport['modes']>;
+
+export interface ModePlan {
+  modes: RenderNarratorModes;
+  track: PresenterBeat[];
+  /** The stage scenes given room for a presenter beat: their params. */
+  params: Map<string, { params: RenderStageParams; how: 'staging' | 'camera'; notes: string[] }>;
+  tally: ModeTally;
+  /** Every frame's mode (the overlaps are measured on it). */
+  frames: ModeFrame[];
+  notes: string[];
+}
+
+/** The frame-clock beats of a track (posesOver's). */
+const trackFrames = (track: readonly PresenterBeat[], fps: number) => track.map((b) => ({ from: msToFrame(b.fromMs, fps), pose: b.pose }));
+
+/** What he looks at or points to at a time of a stage scene: the figure or the thing a line names, else the one talking, else the tallest on screen, else the scene's centre (a point of the frame). */
+function lookTarget(p: RenderStageParams | null, ms: number, words: readonly string[]): { x: number; y: number; named: boolean } {
+  if (!p) return { x: 0.62, y: 0.45, named: false };
+  const cam = cameraAt(p.camera.keys, ms);
+  const onFrame = (x: number, y: number) => ({ x: clamp(0.5 + cam.zoom * (x - 0.5 - cam.x), 0.3, 1), y: clamp(0.5 + cam.zoom * (y - 0.5 - cam.y), 0, 1) });
+  const said = new Set(words.map(bare).flatMap((w) => [w, w.replace(/s$/, '')]));
+  const names = (t: string) => t.split(/[^A-Za-z]+/).filter((w) => w.length >= 4).some((w) => said.has(w.toLowerCase()));
+  const up = p.actors.filter((a) => ms >= a.enter.atMs && !(a.exit && ms >= a.exit.atMs));
+  const head = (a: StageActor) => onFrame(a.x, a.y - a.height * 0.85);
+  const named = up.find((a) => names(a.label ?? '') || names(a.id));
+  if (named) return { ...head(named), named: true };
+  for (const prop of p.props) {
+    const st = propAt(prop, ms);
+    if (st && names(prop.id)) return { ...onFrame(st.x, st.y), named: true };
+  }
+  const talking = up.find((a) => a.talk.some(([s, e]) => ms >= s && ms < e));
+  const tallest = [...up].sort((x, y) => y.height - x.height)[0];
+  const who = talking ?? tallest;
+  return who ? { ...head(who), named: false } : { x: 0.62, y: 0.45, named: false };
+}
+
+/**
+ * His modes over a story (SW-042), planned from its lines: where he steps in large (presenter beats: the set-up, a
+ * turn's answer, the payoff, with room made by staging or, failing that, the camera), where he pops up (a "?" line, a
+ * reveal), where he peeks in (a hedged line), how he comes back from away and leaves for it (a slide for a handover,
+ * else the profile's returns) and what he does in place (a point at what a line names, a look at who talks, a lean-in
+ * on a tense line, a hop on an excited one, a shrug on a hedged one, a bob at a beat's end): each entrance and exit
+ * from the line's beat function, emotion and emphasis, every count, gap and share under the profile's rules (at most
+ * one action a sentence, none away). The track holds each moment's pose (the front pose stands tallest in the band) and
+ * each action's (a point's presenting pose, a shrug's).
+ */
+export function planModes(a: ModePlanInput): ModePlan {
+  const M = a.modes;
+  const { width: W, height: H, fps } = a;
+  const band = a.band ?? captionBandFor(null);
+  const corner = narratorBox(a.size, W, H);
+  const cornerZone = narratorZone(a.size, W / H).reserved;
+  const n = a.scenes.length;
+  const at = a.scenes.map((x, i) => (i === 0 ? 0 : narratorCutMs(a.scenes[i - 1]!, x)));
+  at.push(a.durationMs);
+  const sceneAt = (ms: number) => Math.max(0, at.findLastIndex((t, j) => j < n && t <= ms));
+  const shotOf = new Map(a.shots.map((x) => [x.key, x]));
+  const shot = (i: number) => (a.scenes[i]?.shotKey ? shotOf.get(a.scenes[i]!.shotKey!) : undefined);
+  const cues = sentenceCues(a.sentences, (ms) => shot(sceneAt(ms)));
+  const windows = a.plan.windows;
+  const windowOf = (from: number, to: number) => windows.find((w) => from >= w.fromMs && to <= w.toMs);
+  const stageParams = (i: number): RenderStageParams | null => {
+    const s = a.scenes[i];
+    if (!s || s.template !== 'stage') return null;
+    const p = RenderStageParams.safeParse(s.params);
+    return p.success ? p.data : null;
+  };
+  const params = new Map<string, { params: RenderStageParams; how: 'staging' | 'camera'; notes: string[] }>();
+  const paramsOf = (i: number) => params.get(a.scenes[i]!.id)?.params ?? stageParams(i);
+  const moments: RenderNarratorMoment[] = [];
+  const spans: TrackSpan[] = [];
+  const notes: string[] = [];
+  const room = { staging: 0, camera: 0, none: 0 };
+  /** Clear of every moment out of his corner by `gap` on each side. */
+  const free = (from: number, to: number, gap: number) => moments.every((m) => m.kind === 'corner' || to + gap <= m.fromMs || from >= m.toMs + gap);
+  const place = (m: RenderNarratorMoment) => {
+    moments.push(m);
+    moments.sort((x, y) => x.fromMs - y.fromMs);
+  };
+  const changeGap = M.changeGapMs;
+  const cornerGap = Math.max(M.minCornerMs, changeGap);
+  /** The frames of [from, to) on which a standing box's art (from its antennae down, left of its widest reach) meets a face, a pop or a label. */
+  const meetsFaces = (box: NarratorCanvas, from: number, to: number, poses: readonly PresenterPose[], lean?: ReturnType<typeof placeLean>) => {
+    const zone: NarratorBox = { x0: 0, x1: Math.min(1, artRightBelow(box, 0, poses, lean) / W + 0.01), y0: Math.max(0, (box.top + FIGURE_BOX.y0 * box.unit) / H - 0.02), y1: 1 };
+    for (let i = sceneAt(from); i < n && at[i]! < to; i++) {
+      const p = paramsOf(i);
+      if (!p) continue;
+      const start = a.scenes[i]!.startMs;
+      const f0 = msToFrame(Math.max(from, at[i]!) - start, fps);
+      const f1 = msToFrame(Math.min(to, at[i + 1]!) - start, fps);
+      if (cornerFrames(p, a.scenes[i]!.endMs - start, zone, fps, 'overlap', a.aspect).some((f) => f >= f0 && f < f1)) return true;
+    }
+    return false;
+  };
+  const durationOf = (kind: RenderNarratorMoment['kind']) => moments.filter((m) => m.kind === kind).reduce((t, m) => t + m.toMs - m.fromMs, 0);
+
+  // ── Presenter beats: the set-up and the story's last line first; the payoffs and the turns after the reactions
+  // (a question's pop-up comes before its answer's beat). One shot each, with room made.
+  const presenterRank = (i: number) => {
+    const c = cues[i]!;
+    if (c.setup) return 0;
+    if (i === a.sentences.length - 1) return 1;
+    if (c.payoff) return 2;
+    // A turn's first line (an exclamation is a reaction's).
+    if (c.surprise && !c.question && a.sentences[i]!.mark !== '!') return 3;
+    return 9;
+  };
+  const presenterBeats = (ranks: readonly number[]) => {
+    const candidates = a.sentences.map((x, i) => ({ x, i, c: cues[i]!, rank: presenterRank(i) })).filter((c) => ranks.includes(c.rank)).sort((p, q) => p.rank - q.rank || p.i - q.i);
+    for (const { x, i, c } of candidates) {
+      if (moments.filter((m) => m.kind === 'presenter').length >= M.presenter.perStory.max) break;
+      const si = sceneAt(x.startMs + 1);
+      const w = windowOf(x.startMs, x.startMs + 1);
+      if (!w || a.scenes[si]!.template !== 'stage') continue;
+      const s0 = Math.max(at[si]!, w.fromMs);
+      const s1 = Math.min(at[si + 1]!, w.toMs);
+      let from = Math.max(s0, x.startMs - 200);
+      if (from - w.fromMs < 700) from = w.fromMs;
+      // Whole lines inside the shot while they fit the profile's length; else the least length, ended on a word's end.
+      let to = Math.min(s1, x.endMs + 300);
+      for (let k = i + 1; k < a.sentences.length && to - from < M.presenter.ms.min; k++) {
+        const end = a.sentences[k]!.endMs + 300;
+        if (end <= s1 && end - from <= M.presenter.ms.max) to = end;
+        else {
+          const word = a.sentences[k]!.words.find((y) => y.endMs + 150 - from >= M.presenter.ms.min);
+          to = Math.min(s1, word ? word.endMs + 150 : from + M.presenter.ms.min);
+          break;
+        }
+      }
+      if (to - from < M.presenter.ms.min) to = Math.min(s1, from + M.presenter.ms.min);
+      if (w.toMs - to < 700) to = w.toMs;
+      if (to - from < M.presenter.ms.min || to - from > M.presenter.ms.max || to > s1 + 1) continue;
+      if (!free(from, to, cornerGap) || (durationOf('presenter') + to - from) / a.durationMs > M.shares.presenter.max) continue;
+      const made = a.room(si, from - a.scenes[si]!.startMs, to - a.scenes[si]!.startMs);
+      if (!made) {
+        room.none++;
+        notes.push(`no room for a presenter beat in ${a.scenes[si]!.id}: its staging does not fit right of him and the camera cannot ease enough`);
+        continue;
+      }
+      params.set(a.scenes[si]!.id, { params: made.params, how: made.how, notes: made.notes });
+      room[made.how]++;
+      const atStart = from === w.fromMs;
+      const atEnd = to === w.toMs;
+      const nextLine = a.sentences.findIndex((y) => y.startMs >= to);
+      const enter = atStart ? (c.handover ? 'slide-in' : 'rise') : 'spring';
+      const exit = atEnd ? (nextLine >= 0 && cues[nextLine]!.handover ? 'slide-out' : 'drop') : 'spring';
+      place({ fromMs: Math.round(from), toMs: Math.round(to), kind: 'presenter', height: M.presenter.height, enter, exit });
+      spans.push({ fromMs: from, toMs: to, pose: 'front' });
+    }
+  };
+  presenterBeats([0, 1]);
+
+  // ── Big reactions: a "?" line or a reveal, timed on its stressed word (a question: its last word), at most
+  // maxPerStory, gapMs apart, clear of the story's faces.
+  const reactionMs = clamp(1500, M.reaction.ms.min, M.reaction.ms.max);
+  const popBox = standingBox(standingHeight(M.reaction.height, W, H, ['front'], band), W, H);
+  const reactionCandidates = a.sentences.map((x, i) => ({ x, i, c: cues[i]! })).filter(({ c }) => c.question || c.surprise);
+  for (const { x, c } of reactionCandidates) {
+    const placed = moments.filter((m) => m.kind === 'pop' || m.kind === 'punch');
+    if (placed.length >= M.reaction.maxPerStory) break;
+    const last = x.words[x.words.length - 1];
+    const start = c.question && last ? last.startMs - 100 : (c.stressMs ?? x.startMs) - 100;
+    const from = Math.round(Math.max(x.startMs - 100, start));
+    const to = Math.round(from + clamp(x.endMs + 500 - from, M.reaction.ms.min, reactionMs));
+    const w = windowOf(from, to);
+    if (!w || from - w.fromMs < 600 || w.toMs - to < 600) continue;
+    if (placed.some((m) => Math.abs(m.fromMs - from) < M.reaction.gapMs)) continue;
+    if (!free(from, to, cornerGap)) continue;
+    if ((durationOf('pop') + durationOf('punch') + to - from) / a.durationMs > M.shares.reaction.max) continue;
+    if (M.reaction.kind === 'pop' && meetsFaces(popBox, from, to, ['front'])) {
+      notes.push(`no pop-up at ${(from / 1000).toFixed(1)} s: a face of the story is where he would stand`);
+      continue;
+    }
+    place(M.reaction.kind === 'pop' ? { fromMs: from, toMs: to, kind: 'pop', height: M.reaction.height, ...(c.question ? { exit: 'duck' as const } : {}) } : { fromMs: from, toMs: to, kind: 'punch', zoom: M.reaction.zoom ?? 1.2 });
+    spans.push({ fromMs: from, toMs: to, pose: 'front', expression: c.question ? 'skeptical' : 'shocked' });
+  }
+
+  presenterBeats([2, 3]);
+
+  // ── Peeks: a hedged line, clear of the faces.
+  const peekHeight = standingHeight(M.peek.height, W, H, ['front'], band, PEEK_PLACE);
+  const peekBox = standingBox(peekHeight, W, H, PEEK_PLACE);
+  for (const [i, x] of a.sentences.entries()) {
+    if (moments.filter((m) => m.kind === 'peek').length >= M.peek.maxPerStory) break;
+    if (!cues[i]!.hedge) continue;
+    const from = Math.round(x.startMs - 150);
+    const to = Math.round(from + clamp(x.endMs + 300 - from, M.peek.ms.min, M.peek.ms.max));
+    const w = windowOf(from, to);
+    if (!w || from - w.fromMs < 600 || w.toMs - to < 600 || !free(from, to, cornerGap)) continue;
+    if (meetsFaces(peekBox, from, to, ['front'], placeLean(peekBox, PEEK_PLACE))) continue;
+    place({ fromMs: from, toMs: to, kind: 'peek', height: M.peek.height, faceX: PEEK_PLACE.faceX });
+    spans.push({ fromMs: from, toMs: to, pose: 'front', expression: 'skeptical' });
+  }
+
+  // ── His comings and goings at the windows' edges: a slide for a handover (or for a map, a document or a card he
+  // steps aside for), else the profile's returns (rise and drop) as the renderer draws them.
+  const edgeMs = 1200;
+  windows.forEach((w, j) => {
+    const prev = windows[j - 1];
+    const next = windows[j + 1];
+    const afterAway = w.fromMs > 0 && !(prev && prev.toMs === w.fromMs);
+    const beforeAway = w.toMs < a.durationMs && !(next && next.fromMs === w.toMs);
+    const first = a.sentences.findIndex((x) => x.startMs >= w.fromMs - 300 && x.startMs < w.fromMs + 1500);
+    const inn = afterAway && first >= 0 && cues[first]!.handover && !moments.some((m) => m.fromMs === w.fromMs) && free(w.fromMs, w.fromMs + edgeMs, changeGap);
+    const awayAfter = beforeAway ? a.plan.states[sceneAt(w.toMs + 1)] : null;
+    const out = beforeAway && awayAfter === 'template' && !moments.some((m) => m.toMs === w.toMs) && free(w.toMs - edgeMs, w.toMs, changeGap);
+    if (w.toMs - w.fromMs < 2 * edgeMs + 400) return;
+    if (inn) place({ fromMs: w.fromMs, toMs: w.fromMs + edgeMs, kind: 'corner', enter: 'slide-in' });
+    if (out) place({ fromMs: w.toMs - edgeMs, toMs: w.toMs, kind: 'corner', exit: 'slide-out' });
+  });
+
+  // ── His actions in place: one a sentence at most, actions.gapMs apart, clear of every change of mode.
+  const actions: (RenderNarratorAction & { host: RenderNarratorMoment | null })[] = [];
+  const edges = () => moments.flatMap((m) => (m.kind === 'corner' ? [m.enter ? m.fromMs : null, m.exit ? m.toMs : null] : [m.fromMs, m.toMs]).filter((t): t is number => t !== null));
+  for (const [i, x] of a.sentences.entries()) {
+    if (actions.length >= M.actions.maxPerStory) break;
+    const c = cues[i]!;
+    const si = sceneAt(x.startMs + 1);
+    const host = moments.find((m) => m.kind !== 'corner' && x.startMs + 1 >= m.fromMs && x.startMs + 1 < m.toMs) ?? null;
+    if (host && host.kind !== 'presenter') continue;
+    const target = lookTarget(paramsOf(si), x.startMs - a.scenes[si]!.startMs + 400, x.words.map((w) => w.text));
+    const said = target.named ? x.words.find((w) => lookTargetNamed(w.text, paramsOf(si))) : undefined;
+    type Pick = { kind: RenderNarratorAction['kind']; fromMs: number; toMs: number; toward?: { x: number; y: number } };
+    const pick = (): Pick | null => {
+      const t0 = x.startMs + 150;
+      if (target.named) return { kind: host ? 'look' : 'point', fromMs: (said?.startMs ?? t0) - 100, toMs: (said?.startMs ?? t0) + 1400, toward: { x: target.x, y: target.y } };
+      if (c.tense) return { kind: 'lean-in', fromMs: t0, toMs: Math.min(x.endMs, t0 + 1800) };
+      if (c.excited) return { kind: 'hop', fromMs: (c.stressMs ?? t0) - 100, toMs: (c.stressMs ?? t0) + 500 };
+      if (c.hedge && !host) return { kind: 'shrug', fromMs: t0, toMs: t0 + 900 };
+      if (c.shotStart && a.scenes[si]!.template === 'stage') return { kind: 'look', fromMs: t0 + 200, toMs: t0 + 1700, toward: { x: target.x, y: target.y } };
+      if (c.beatEnd) return { kind: 'bob', fromMs: x.endMs - 250, toMs: x.endMs + 300 };
+      return null;
+    };
+    const p = pick();
+    if (!p) continue;
+    const len = Math.max(p.toMs - p.fromMs, NARRATOR_MODES.actionMs.min);
+    const fits = (from: number, to: number) => {
+      const w = windowOf(from, to);
+      // Every change he makes (a window's edge, a moment's move, an action) at least changeGapMs from the next.
+      if (!w || from - w.fromMs < changeGap || w.toMs - to < changeGap) return false;
+      if (host && (from < host.fromMs + changeGap || to > host.toMs - changeGap)) return false;
+      if (!host && !moments.every((m) => m.kind === 'corner' || to + changeGap <= m.fromMs || from >= m.toMs + changeGap)) return false;
+      if (edges().some((e) => Math.abs(e - from) < changeGap || Math.abs(e - to) < changeGap || (e > from && e < to))) return false;
+      return !actions.some((y) => from < y.toMs + M.actions.gapMs && to + M.actions.gapMs > y.fromMs);
+    };
+    // Where it is due, else a little later in its line (a word or two on), never past the line's end.
+    let from = Math.round(p.fromMs);
+    while (!fits(from, from + len) && from + 400 + len <= x.endMs + 300) from += 400;
+    const to = from + Math.round(len);
+    if (!fits(from, to)) continue;
+    actions.push({ fromMs: from, toMs: to, kind: p.kind, ...(p.toward ? { toward: { x: round3(p.toward.x), y: round3(p.toward.y) } } : {}), host });
+    if (p.kind === 'point') spans.push({ fromMs: from, toMs: to, pose: 'presenting' });
+    if (p.kind === 'shrug') spans.push({ fromMs: from, toMs: to, pose: 'shrug_laugh' });
+  }
+  // Each action in its moment: a presenter beat's, a corner moment at a window's edge, or its own corner moment.
+  for (const { host, ...x } of actions) {
+    // A corner moment the action meets (a window's edge) stretches to hold it: he stays in his corner throughout.
+    const own = host ?? moments.find((m) => m.kind === 'corner' && x.fromMs < m.toMs && x.toMs > m.fromMs) ?? null;
+    if (own && own.kind === 'corner') {
+      own.fromMs = Math.min(own.fromMs, x.fromMs);
+      own.toMs = Math.max(own.toMs, x.toMs);
+    }
+    if (own) own.actions = [...(own.actions ?? []), x].sort((p, q) => p.fromMs - q.fromMs);
+    else place({ fromMs: x.fromMs, toMs: x.toMs, kind: 'corner', actions: [x] });
+  }
+  // A moment's settled size (the renderer's, for the poses the track shows over it) and its place.
+  const track = overlayTrack(a.plan.track, spans);
+  const beats = trackFrames(track, fps);
+  for (const m of moments) {
+    if (m.kind !== 'presenter' && m.kind !== 'pop' && m.kind !== 'peek') continue;
+    const poses = posesOver(beats, msToFrame(m.fromMs, fps), msToFrame(m.toMs, fps));
+    const placeOf = m.kind === 'peek' ? PEEK_PLACE : {};
+    m.height = standingHeight(m.height ?? M.presenter.height, W, H, poses, band, placeOf);
+    if (m.kind !== 'peek') {
+      // A little further right where his size leaves room (never past the band, the label or the faces).
+      const room = furthestFaceX(m.height, W, H, poses, band);
+      const k = moments.filter((y) => y.kind === m.kind).indexOf(m) % 3;
+      const faceX = round3(NARRATOR_MODES.faceX.rest + ((room - NARRATOR_MODES.faceX.rest) * k) / 2);
+      if (faceX > NARRATOR_MODES.faceX.rest && !meetsFaces(standingBox(m.height, W, H, { faceX }), m.fromMs, m.toMs, poses)) m.faceX = faceX;
+    }
+  }
+  // The band he was measured against goes on the spec, so the renderer draws him with the same one.
+  const modes: RenderNarratorModes = { moments: moments.slice(0, NARRATOR_MODES.maxMoments), ...(M.returns === 'pop' ? { returns: 'pop' as const } : {}), band: { x0: band.x0, x1: band.x1, y0: band.y0, y1: band.y1 } };
+
+  // ── The tally, as planned: the shares, the counts, the moves, the room, and the band, the label and the floors on every frame.
+  const frameCount = Math.round((a.durationMs * fps) / 1000);
+  const fw = narratorWindowFrames(windows, fps);
+  const frames = modeFrames({ modes, windows: fw, corner, width: W, height: H, fps, frames: frameCount, band, posesIn: (from, to) => posesOver(beats, from, to) });
+  const shares = modeShares(frames, fw);
+  let bandFrames = 0;
+  let labelFrames = 0;
+  frames.forEach((m, f) => {
+    if (m.kind === 'corner' || !fw.some((w) => f >= w.from && f < w.to)) return;
+    const box = punchedBox(m);
+    const lean = m.kind === 'peek' ? placeLean(m.box, PEEK_PLACE) : undefined;
+    if (!clearOfBand(box, W, H, posesOver(beats, f, f + 1), band, lean)) bandFrames++;
+    if (!clearOfLabel(box, W, H)) labelFrames++;
+  });
+  const moves: Record<string, number> = {};
+  const count = (k: string) => (moves[k] = (moves[k] ?? 0) + 1);
+  for (const m of modes.moments) {
+    const e = narratorMomentEdges(m);
+    if (e.enter) count(`enter:${e.enter}`);
+    if (e.exit) count(`exit:${e.exit}`);
+    for (const x of m.actions ?? []) count(`action:${x.kind}`);
+  }
+  if (M.returns === 'pop') {
+    windows.forEach((w, j) => {
+      if (w.fromMs > 0 && !(windows[j - 1]?.toMs === w.fromMs) && !modes.moments.some((m) => m.fromMs === w.fromMs && narratorMomentEdges(m).enter)) count('enter:rise (return)');
+      if (w.toMs < a.durationMs && !(windows[j + 1]?.fromMs === w.toMs) && !modes.moments.some((m) => m.toMs === w.toMs && narratorMomentEdges(m).exit)) count('exit:drop (return)');
+    });
+  }
+  const issues = narratorModeIssues(modes, windows);
+  const r4 = (v: number) => Math.round(v * 10000) / 10000;
+  const tally: ModeTally = {
+    shares: { corner: r4(shares.corner), presenter: r4(shares.presenter), reaction: r4(shares.pop + shares.punch), peek: r4(shares.peek), away: r4(shares.away) },
+    presenter: modes.moments.filter((m) => m.kind === 'presenter').length,
+    reactions: modes.moments.filter((m) => m.kind === 'pop' || m.kind === 'punch').length,
+    peeks: modes.moments.filter((m) => m.kind === 'peek').length,
+    actions: modes.moments.reduce((t, m) => t + (m.actions?.length ?? 0), 0),
+    moves,
+    room,
+    band: bandFrames,
+    label: labelFrames,
+    short: issues.length,
+  };
+  if (issues.length) notes.push(...issues.map((x) => `narrator modes: ${x.path.join('.')}: ${x.message}`));
+  return { modes, track, params, tally, frames, notes };
+}
+
+/** Whether a word names a figure or a prop of a stage scene (lookTarget's match). */
+function lookTargetNamed(word: string, p: RenderStageParams | null): boolean {
+  if (!p) return false;
+  const w = bare(word);
+  if (w.length < 4) return false;
+  const names = [...p.actors.flatMap((a) => [a.label ?? '', a.id]), ...p.props.map((x) => x.id)].flatMap((t) => t.split(/[^A-Za-z]+/)).filter((t) => t.length >= 4).map((t) => t.toLowerCase());
+  return names.some((t) => t === w || t === w.replace(/s$/, ''));
+}
+
+/**
+ * The frames his art in a mode out of his corner meets a story face, a pop or a name label (KI-534: each mode's own
+ * zone, the art's reach from his antennae down to the frame's foot): must be 0. His corner's frames are
+ * narratorOverlaps'.
+ */
+export function modeOverlaps(scenes: readonly NarratorScene[], frames: readonly ModeFrame[], width: number, height: number, fps: number, track: readonly PresenterBeat[], aspect?: SpriteAspect): number {
+  const beats = trackFrames(track, fps);
+  let count = 0;
+  const parsed = scenes.map((s) => (s.template === 'stage' ? RenderStageParams.safeParse(s.params) : null));
+  // A scene's overlap frames for a zone, once per zone (a moment's zone barely changes from frame to frame).
+  const memo = new Map<string, ReadonlySet<number>>();
+  const overlapping = (i: number, p: RenderStageParams, zone: NarratorBox): ReadonlySet<number> => {
+    const key = `${i}:${zone.x1.toFixed(4)}:${zone.y0.toFixed(4)}`;
+    let hit = memo.get(key);
+    if (!hit) {
+      const s = scenes[i]!;
+      hit = new Set(cornerFrames(p, s.endMs - s.startMs, zone, fps, 'overlap', aspect));
+      memo.set(key, hit);
+    }
+    return hit;
+  };
+  frames.forEach((m, f) => {
+    if (m.kind === 'corner' || m.kind === 'punch') return;
+    const ms = (f * 1000) / fps;
+    const i = scenes.findIndex((s) => ms >= s.startMs && ms < s.endMs);
+    const p = parsed[i];
+    if (i < 0 || !p?.success) return;
+    const box = m.box;
+    const lean = m.kind === 'peek' ? placeLean(box, PEEK_PLACE) : undefined;
+    const zone: NarratorBox = { x0: 0, x1: Math.min(1, artRightBelow(box, 0, posesOver(beats, f, f + 1), lean) / width + 0.01), y0: Math.max(0, (box.top + FIGURE_BOX.y0 * box.unit) / height - 0.02), y1: 1 };
+    if (overlapping(i, p.data, zone).has(msToFrame(ms - scenes[i]!.startMs, fps))) count++;
+  });
+  return count;
+}
+
 // ── The spec, the measures, the report ───────────────────────────────────────
 
 /** The characters of a narration as its voice timed them (NarrationAlignment's), on some clock. */
@@ -886,6 +1485,7 @@ export function presenterReport(
   durationMs: number,
   overlaps: number,
   mouthOff: number | null = null,
+  modes?: ModeTally,
 ): AnimationPresenterReport {
   const t = narratorTally(plan.windows, durationMs);
   return {
@@ -899,21 +1499,32 @@ export function presenterReport(
     away: plan.away,
     overlaps,
     mouthOffFrames: mouthOff,
+    ...(modes ? { modes } : {}),
   };
 }
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 /** The render's 'presenter' check: ok when he is on screen at least the profile's floor and his corner met nothing. */
-export function presenterCheck(r: AnimationPresenterReport, scenes: readonly NarratorScene[], plan: Pick<NarratorPlan, 'states'>): AnimationCheck {
+export function presenterCheck(r: AnimationPresenterReport, scenes: readonly NarratorScene[], plan: Pick<NarratorPlan, 'states'>, modes?: ChannelNarratorModes): AnimationCheck {
   const ok = r.coverage >= r.min && r.overlaps === 0;
   const at = scenes.map((s, i) => (i === 0 ? 0 : narratorCutMs(scenes[i - 1]!, s)));
   at.push(r.onMs + r.awayMs);
   const tally = r.windows.length || r.onMs + r.awayMs > 0 ? narratorTally(r.windows.filter((w) => !w.reason), r.onMs + r.awayMs) : null;
   const longest = tally?.away.reduce((m, x) => (x.toMs - x.fromMs > m.toMs - m.fromMs ? x : m), { fromMs: 0, toMs: 0 });
   const what = longest && longest.toMs > longest.fromMs ? awayWhat(scenes, plan.states, at, longest) : '';
-  const detail = `on screen ${pct(r.coverage)} of the story (target ${pct(r.target)}, floor ${pct(r.min)}); ${r.longestAwayMs ? `longest away ${(r.longestAwayMs / 1000).toFixed(1)} s${what ? ` (${what})` : ''}` : 'never away'}; ${r.overlaps} overlap(s) of his corner with a face, a pop or a label`;
-  return { name: 'presenter', ok, detail };
+  const detail = `on screen ${pct(r.coverage)} of the story (target ${pct(r.target)}, floor ${pct(r.min)}); ${r.longestAwayMs ? `longest away ${(r.longestAwayMs / 1000).toFixed(1)} s${what ? ` (${what})` : ''}` : 'never away'}; ${r.overlaps} overlap(s) of his corner${r.modes ? ' or a mode' : ''} with a face, a pop or a label`;
+  if (!r.modes) return { name: 'presenter', ok, detail };
+  // His modes (SW-042): a moment off its rules, or his art in the band or over the label, fails; a share or a count
+  // outside the profile's aim is a warning in the detail.
+  const m = r.modes;
+  const modesOk = m.short === 0 && m.band === 0 && m.label === 0;
+  const warn: string[] = [];
+  if (modes && m.presenter < modes.presenter.perStory.min) warn.push(`${m.presenter} presenter beat(s), under the ${modes.presenter.perStory.min} aimed for`);
+  if (modes && m.shares.presenter < modes.shares.presenter.min) warn.push(`presenter beats ${pct(m.shares.presenter)} of the story, under ${pct(modes.shares.presenter.min)}`);
+  const room = m.room ? `; room: staging ${m.room.staging}, camera ${m.room.camera}, none ${m.room.none}` : '';
+  const modeDetail = `; modes: ${m.presenter} presenter beat(s) (${pct(m.shares.presenter)}), ${m.reactions} reaction(s), ${m.peeks ?? 0} peek(s), ${m.actions ?? 0} action(s)${room}; ${m.band} frame(s) in the captions' band, ${m.label} over the label, ${m.short} moment(s) off their rules${warn.length ? `; warning: ${warn.join('; ')}` : ''}`;
+  return { name: 'presenter', ok: ok && modesOk, detail: detail + modeDetail };
 }
 
 // ── The whole narrator of a build ────────────────────────────────────────────
@@ -950,6 +1561,10 @@ export interface NarrateInput {
   maxHold: number;
   motion: StageMotion;
   aspect?: SpriteAspect;
+  /** The sets' surfaces by background, as buildScenes has them (a presenter beat's staging puts a moved prop on one, SW-042); absent: the floor. */
+  surfaces?: ReadonlyMap<string, SetSurfaces | null>;
+  /** The guide's caption look (visual.captionLook, SW-041): his modes keep clear of its block whether the captions are on this spec or burned over the episode's cut. */
+  captionLook?: CaptionLook | null;
 }
 
 export interface Narrated {
@@ -962,6 +1577,8 @@ export interface Narrated {
   /** The mouth levels the spec carries (one a frame). */
   mouth: Uint8Array;
   notes: string[];
+  /** His modes as planned (SW-042), when the profile has them. */
+  modes?: ModePlan;
 }
 
 /**
@@ -973,8 +1590,11 @@ export function narrate(a: NarrateInput): Narrated {
   const first = a.assemble(a.final);
   const living = a.narrator.motion === 'living';
   const { spec } = first;
-  // Living (SW-031): the narration's sentences on the video's timeline, from the words as the captions show them.
-  const sentences = living ? sentencesOf(timelineCaptionWords(a.words ?? [], first.offsetMs, spec.durationMs)) : [];
+  // His modes (SW-042) are the 16:9 frame's: a portrait layout keeps him in its own corner (KI-536).
+  const M = spec.layout ? undefined : a.narrator.modes;
+  // Living (SW-031) and the modes: the narration's sentences on the video's timeline, from the words as the captions show them.
+  const lineWords = living || M ? timelineCaptionWords(a.words ?? [], first.offsetMs, spec.durationMs) : [];
+  const sentences = living || M ? sentencesOf(lineWords) : [];
   const blocked = new Set([...a.corners].filter(([, c]) => !c.cleared).map(([id]) => id));
   const paramsOf = new Map(a.final.map((s) => [s.id, s.params]));
   const plan = planNarrator({
@@ -1011,6 +1631,48 @@ export function narrate(a: NarrateInput): Narrated {
     }
     return { ...s, params: c.params };
   });
+  // His modes (SW-042): planned over the scenes as staged for his corner; a presenter beat's shot staged (or its camera
+  // eased) to make room for him, and the track holding each moment's and each action's pose.
+  const byId = new Map(scenes.map((s) => [s.id, s]));
+  const cornerZone = narratorZone(a.narrator, spec.width / spec.height).reserved;
+  const modePlan = M
+    ? planModes({
+        modes: M,
+        plan,
+        scenes: spec.scenes.map((s) => ({ ...s, params: byId.get(s.id)?.params ?? s.params })),
+        shots: a.shots,
+        sentences: modeSentences(sentences, lineWords),
+        size: a.narrator,
+        width: spec.width,
+        height: spec.height,
+        fps: spec.fps,
+        durationMs: spec.durationMs,
+        ...(a.aspect ? { aspect: a.aspect } : {}),
+        // The band of the captions over him: the channel's caption look's block, drawn on this spec or burned over the
+        // episode's cut later (a story inside an episode has none on its spec), else the spec's own.
+        band: a.captionLook ? captionBandFor(a.captionLook) : captionBandOf(spec),
+        room: (i, fromMs, toMs) => {
+          const s = spec.scenes[i]!;
+          const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
+          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: a.surfaces?.get(p.data.set.background ?? '') ?? null, room: M.presenter.room }) : null;
+        },
+      })
+    : null;
+  const staged = modePlan
+    ? scenes.map((s) => {
+        const room = modePlan.params.get(s.id);
+        if (!room) return s;
+        const row = a.reports.find((r) => r.id === s.id);
+        row?.notes.push(...room.notes);
+        const still = a.stills.find((x) => x.id === s.id);
+        if (still) {
+          const longest = longestStillMs(room.params, s.endMs - s.startMs, a.motion);
+          Object.assign(still, { longestStillMs: longest, ok: longest <= a.maxHold });
+        }
+        return { ...s, params: room.params };
+      })
+    : scenes;
+  if (modePlan) notes.push(...modePlan.notes);
   // Lively (SW-031): the syllabic rule, with the characters on the video's clock, timed on the narration as heard.
   const lively: LivelyMouth | undefined = a.narrator.mouth === 'lively' ? { characters: a.characters ?? null, offsetMs: first.offsetMs, lateMs: a.narrationLateMs ?? 0 } : undefined;
   const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec), lively);
@@ -1022,16 +1684,20 @@ export function narrate(a: NarrateInput): Narrated {
     ...(a.narrator.scale !== undefined ? { scale: a.narrator.scale } : {}),
     ...(a.narrator.bleed ? { bleed: a.narrator.bleed } : {}),
     windows,
-    track: plan.track,
+    track: modePlan?.track ?? plan.track,
     mouth: { levels: encodeMouthLevels(levels) },
     // Living (SW-031): where each sentence ends, he settles.
     ...(living ? { motion: { sentenceEndsMs: sentenceEnds(sentences) } } : {}),
+    ...(modePlan ? { modes: modePlan.modes } : {}),
   };
-  const assembled = a.assemble(scenes, narrator);
+  const assembled = a.assemble(staged, narrator);
   const corner = narratorZone(a.narrator, assembled.spec.width / assembled.spec.height).reserved;
-  const overlaps = narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect);
-  const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps));
-  const check = presenterCheck(report, assembled.spec.scenes, plan);
+  // His corner's frames, and each mode's own (KI-534).
+  const overlaps =
+    narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect) +
+    (modePlan ? modeOverlaps(assembled.spec.scenes, modePlan.frames, assembled.spec.width, assembled.spec.height, assembled.spec.fps, narrator.track, a.aspect) : 0);
+  const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps), modePlan?.tally);
+  const check = presenterCheck(report, assembled.spec.scenes, plan, M);
   if (plan.taken.length) notes.push(`the narrator steps aside for ${plan.taken.map((t) => `${t.sceneId} (${t.reason})`).join(', ')} to land near his target of ${pct(a.narrator.targetCoverage)}`);
-  return { final: scenes, assembled, plan, report, check, mouth: levels, notes };
+  return { final: staged, assembled, plan: modePlan ? { ...plan, track: modePlan.track } : plan, report, check, mouth: levels, notes, ...(modePlan ? { modes: modePlan } : {}) };
 }

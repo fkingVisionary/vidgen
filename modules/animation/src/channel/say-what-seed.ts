@@ -46,6 +46,9 @@ import { importStyleAnchor } from '../cast/anchors.ts';
 import { PAINTED_ROW_FREES_KEY, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type PresenterImport } from '../cast/import.ts';
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
 import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems, reviseGuide } from './service.ts';
+// The narrator modes' step (SW-042): its own import, so it merges beside the other steps' without touching theirs.
+import { SAY_WHAT_NARRATOR_MODES_DECISION, sayWhatNarratorModes } from '@docengine/channel';
+import type { ChannelNarratorModes } from '@docengine/core';
 // The thumbnails' step (THUMB-1, SW-035): its own import, so it merges beside the other steps' without touching theirs.
 import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_COSTUMES_APPROVAL, SAY_WHAT_ERA_DECISION, SAY_WHAT_HONESTY_LABELS, SAY_WHAT_LABELS_DECISION, SAY_WHAT_PERIOD_COSTUME, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, sayWhatEra } from '@docengine/channel';
 // The caption look's step (CAPS-1, SW-041): its own imports, beside the other steps'.
@@ -246,6 +249,8 @@ export interface SayWhatSeeded {
   labels?: SayWhatLabelsChange | null;
   /** Group members (and their poses) this run marked to be drawn again because they were drawn before LABEL-1's checks (KI-455); 0: none left. Absent from a result made before it. */
   membersMarked?: number;
+  /** The guide version this run made to give the narrator his modes inside a story (SW-042, the narrator modes build); null: none (done before, a person's own, a narrator that is not the living one, or a channel a person made: see the step). Absent from a result made before it. */
+  modes?: SayWhatModesChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
@@ -542,7 +547,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))))))))));
+    if (found.kind === 'channel') return withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))))))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -555,7 +560,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))))))))));
+    return withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))))))))));
   }
 }
 
@@ -1064,7 +1069,9 @@ const hasStaging = (profile: unknown): boolean => {
  * The scenes' one guide version (see the module's comment): decided and made
  * under the channel's lock, in one transaction, so two deploys at once make
  * it once. Never a failure of the deploy: what cannot be done now is noted
- * and left for the next one.
+ * and left for the next one. The living narrator it gives has his modes
+ * (SW-042) with it, as the canonical profile's has, so the modes' own step
+ * (withNarratorModes) makes no second version on the same deploy.
  */
 async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
   if (seeded.skipped) return seeded;
@@ -1098,7 +1105,7 @@ async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayW
             content: {
               ...content,
               pacing: { ...content.pacing, onScreenText: 'none' },
-              profile: { ...content.profile, visual: { ...content.profile.visual, staging: { ...SAY_WHAT_STAGING }, ...(narrator ? { narrator: { ...narrator, ...SAY_WHAT_NARRATOR_LIVING } } : {}) } },
+              profile: { ...content.profile, visual: { ...content.profile.visual, staging: { ...SAY_WHAT_STAGING }, ...(narrator ? { narrator: { ...narrator, ...SAY_WHAT_NARRATOR_LIVING, ...(narrator.modes ? {} : { modes: sayWhatNarratorModes() }) } } : {}) } },
             },
             note: `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table${narrator ? ', and the narrator alive in his corner, larger and leaning in from it, his lips following the words' : ''} (the owner's decision of ${SAY_WHAT_SCENES_DECISION.date}, ${SCENES_DECIDED}); the earlier versions keep their scenes for whatever is pinned to them`,
           };
@@ -1536,7 +1543,7 @@ async function withRedrawnMembers(db: Database, seeded: SayWhatSeedResult): Prom
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The caption look (CAPS-1, SW-041): the last step of the chain, self-contained, so it merges beside the others.
+// The caption look (CAPS-1, SW-041): the last step of the chain but the narrator's modes (SW-042), self-contained, so it merges beside the others.
 
 /** What the note of the guide version that gave the channel its caption look starts with: the step's once-only mark. */
 export const SAY_WHAT_CAPTIONS_NOTE = `captions ${SAY_WHAT_CAPTIONS_DECISION.decision}`;
@@ -1607,4 +1614,82 @@ async function withCaptionLook(db: Database, seeded: SayWhatSeedResult): Promise
     );
   }
   return { ...seeded, captions: change, notes };
+}
+
+// ── The narrator's modes inside a story (SW-042) ────────────────────────────
+
+/** What the note of the guide version that gave the narrator his modes starts with: the step's once-only mark. */
+export const SAY_WHAT_MODES_NOTE = `modes ${SAY_WHAT_NARRATOR_MODES_DECISION.decision}`;
+
+/** The one guide version the seed makes for the narrator's modes (SW-042). */
+export interface SayWhatModesChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The modes it carries (SAY_WHAT_NARRATOR_MODES). */
+  modes: ChannelNarratorModes;
+}
+
+const MODES_DECIDED = `the owner's words of ${SAY_WHAT_NARRATOR_MODES_DECISION.date}, ${SAY_WHAT_NARRATOR_MODES_DECISION.decision}`;
+
+/** The stored profile's narrator (any version's, as stored). */
+const storedNarrator = (profile: unknown): { motion?: unknown; modes?: unknown } | null => {
+  const n = (profile as { visual?: { narrator?: unknown } } | null)?.visual?.narrator;
+  return n && typeof n === 'object' ? (n as { motion?: unknown; modes?: unknown }) : null;
+};
+
+/**
+ * The narrator's modes' one guide version (SW-042, the owner's pick of NARR-2's option B): a channel the seed made
+ * whose newest version has the living narrator (SW-031) without modes, and none of whose versions is the seed's modes
+ * version, gets visual.narrator.modes (SAY_WHAT_NARRATOR_MODES), once, as a new version on top of its newest, under
+ * the channel's lock: presenter beats, pop-up reactions, peeks and his small actions, the scene behind him still. It
+ * runs last, so it is the newest version on every deploy that adds it. Everything else of the newest version is kept.
+ * A channel the seed makes from now on has the modes from its version 1 (the canonical profile), and one given the
+ * living narrator only now (the scenes step) has them with it: neither gets this version. A channel whose newest
+ * narrator has modes (a person's own numbers), is not the living one or is absent (a person took him off), a channel
+ * that has had this version (a person may have taken the modes out since), and a channel a person made are left as
+ * they are. The earlier versions are never edited: a project or episode pinned to one keeps him in his corner. Never a
+ * failure of the deploy.
+ */
+async function withNarratorModes(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatModesChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true, note: true } });
+      if (!versions.length) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      // Once: a channel that has had this version is left as it is (a person may have taken the modes out since).
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_MODES_NOTE))) return null;
+      const newest = storedNarrator(versions[versions.length - 1]!.profile);
+      if (!newest || newest.motion !== 'living' || (newest.modes !== undefined && newest.modes !== null)) return null;
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) => {
+          const narrator = content.profile.visual.narrator;
+          if (!narrator || narrator.motion !== 'living' || narrator.modes) return null;
+          return {
+            content: { ...content, profile: { ...content.profile, visual: { ...content.profile.visual, narrator: { ...narrator, modes: sayWhatNarratorModes() } } } },
+            note: `${SAY_WHAT_MODES_NOTE}: the narrator steps out of his corner as the story asks, never by a fade: presenter beats on the set-up, the turns and the payoff, the shot staged right of him; big reactions popping up from the frame's foot; peeks on hedged lines; his own small actions (a look, a point, a lean-in, a hop, a shrug, a bob); the scene behind him still (${MODES_DECIDED}); the earlier versions keep him in his corner for whatever is pinned to them`,
+          };
+        },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      const modes = guide?.content.profile.visual.narrator?.modes;
+      return guide && modes ? { version: guide.version, modes } : null;
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The narrator's modes (${SAY_WHAT_NARRATOR_MODES_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) {
+    const m = change.modes;
+    notes.push(
+      `Gave the narrator his modes as guide v${change.version} (${MODES_DECIDED}: ${m.presenter.perStory.min} to ${m.presenter.perStory.max} presenter beats a story at ${m.presenter.height} of the frame's height, at most ${m.reaction.maxPerStory} pop-up reactions ${m.reaction.gapMs / 1000} s apart, at most ${m.peek.maxPerStory} peeks and ${m.actions.maxPerStory} small actions; the scene behind him stays still); its earlier versions are unchanged, so a project pinned to one keeps him in his corner`,
+    );
+  }
+  return { ...seeded, modes: change, notes };
 }
