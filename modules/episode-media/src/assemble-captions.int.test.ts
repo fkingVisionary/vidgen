@@ -11,7 +11,7 @@ import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type EpisodeAssembleDeps } from './assemble.ts';
 import { CutCaptionBurn, burnKeyOf, captionBurnKey } from './caption-burn.ts';
 import { createEpisodeQaStage } from './qa.ts';
-import { previewStoryCaptions, storyCaptionPreviewAsset, storyPreviewAssetId } from './story-preview.ts';
+import { findStoryCaptionPreview, previewStoryCaptions, storyCaptionPreviewAsset, storyPreviewAssetId } from './story-preview.ts';
 import { TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, setFrameCaptionLook, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
 import { CAPTIONS_BRAND_RULE, EPISODE_QA_TASK } from './vision-review.ts';
@@ -204,6 +204,7 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     await expect(previewStoryCaptions(db, f.providers.storage, { storyProjectId, renderId: f.renders.S2!.renderId, out: join(dir, 'other.mp4') })).rejects.toThrow(/not found/);
 
     // Stored, on demand: the first call burns and stores one asset of the story project; a later one (by the render's id alone) returns it.
+    expect(await findStoryCaptionPreview(db, { renderId: s1.renderId })).toBeNull();
     const asset = await storyCaptionPreviewAsset(db, f.providers.storage, { storyProjectId, workDir: dir });
     expect(asset).toMatchObject({ assetId: storyPreviewAssetId(s1.renderId, preview.key), renderId: s1.renderId, sourceAssetId: s1.assetId, key: preview.key, reused: false });
     expect(asset.ms).toBeGreaterThan(0);
@@ -218,6 +219,8 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     const again = await storyCaptionPreviewAsset(db, f.providers.storage, { renderId: s1.renderId, workDir: dir });
     expect(again).toMatchObject({ assetId: asset.assetId, reused: true, durationMs: asset.durationMs, ms: asset.ms });
     expect(await db.mediaAsset.count({ where: { provider: 'story-caption-preview' } })).toBe(1);
+    // Found without burning (what a page can play at once).
+    expect(await findStoryCaptionPreview(db, { renderId: s1.renderId })).toMatchObject({ assetId: asset.assetId, reused: true });
   });
 
   it('EPISODE_QA passes the burned cut, its reviewer told the captions are intended, and borrows no report from the unburned cut', { timeout: 240_000 }, async () => {

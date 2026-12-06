@@ -134,6 +134,23 @@ export const storyPreviewAssetId = (renderId: string, key: string): string => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16)}${h.slice(18, 20)}-${h.slice(20, 32)}`;
 };
 
+/**
+ * The stored preview of a story render, if one is made (nothing is burned or stored): what a page can play at once,
+ * null until storyCaptionPreviewAsset has made it (or when the story's channel has no caption look).
+ */
+export async function findStoryCaptionPreview(db: Database, a: Omit<StoryPreviewSource, 'signal'>): Promise<StoryCaptionPreviewAsset | null> {
+  let r: ResolvedPreview;
+  try {
+    r = await resolvePreview(db, a);
+  } catch (err) {
+    if (err instanceof NotFoundError) return null;
+    throw err;
+  }
+  const asset = await db.mediaAsset.findUnique({ where: { id: storyPreviewAssetId(r.render.id, r.key) }, select: { durationMs: true, metadata: true, isMock: true } });
+  if (!asset) return null;
+  return { assetId: storyPreviewAssetId(r.render.id, r.key), renderId: r.render.id, sourceAssetId: r.render.assetId, durationMs: asset.durationMs ?? 0, look: r.look, lookFrom: r.lookFrom, key: r.key, reused: true, ms: (asset.metadata as { captionBurn?: { ms?: number } } | null)?.captionBurn?.ms ?? 0, isMock: asset.isMock };
+}
+
 const isUniqueViolation = (err: unknown): boolean => !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002';
 
 /**
