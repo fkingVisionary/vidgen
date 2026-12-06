@@ -109,7 +109,7 @@ describe('the asset QA where the anchors are style only', () => {
     expect(qa).toContain('a "study" walled with the anchor\'s house fronts');
     const schema = qaVisionSchema(sayWhat.content);
     // (With the figure checks every such channel's answer also carries: figure-qa.test.ts.)
-    const figure = { matchesProportions: null, drawingDefects: [] };
+    const figure = { matchesProportions: null, drawingDefects: [], offBrief: [] };
     expect(schema.safeParse({ ...fine, ...figure, resemblesPresenter: false, rightPlace: false }).success).toBe(true);
     expect(schema.safeParse({ ...fine, ...figure, resemblesPresenter: false }).success).toBe(false);
   });

@@ -15,6 +15,7 @@ import {
   type ChannelStylePack,
   type CreateChannelInput,
   type EraPolicy,
+  type HonestyLabels,
   type FormatPart,
   type MusicTone,
   type PacingRules,
@@ -377,6 +378,19 @@ export const sayWhatEra = (): EraPolicy => ({ ...SAY_WHAT_ERA });
  */
 export const SAY_WHAT_PERIOD_COSTUME = false;
 
+// ── Honesty in words (SW-039) ────────────────────────────────────────────────
+
+/** The owner (2026-12-05), of the "A later tale" tag on the second sample: "Okay so I don't like the a later tale in the top corner but it's getting so fucking close now". */
+export const SAY_WHAT_LABELS_DECISION = { decision: 'SW-039', date: '2026-12-05' } as const;
+
+/**
+ * Say What?'s honesty labels (SW-039, LABEL-1): spoken. No "A later tale", "Reconstruction" or "Imagined" tag is drawn
+ * on a story scene; the narration says it, and the storyboard's rules check the words over each such shot by code (a
+ * shot whose words carry no hedge fails as it did without its label). A drawn document keeps its "Illustration" label.
+ * Every guide version before SW-039 has no setting ('tag', the default): what is pinned to one keeps its tags.
+ */
+export const SAY_WHAT_HONESTY_LABELS: HonestyLabels = 'spoken';
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -478,6 +492,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       burnInCaptions: true,
       // People in every shot, no floating words, props on the floor or a table (SW-031).
       staging: { ...SAY_WHAT_STAGING },
+      // No honesty tag on a story scene: the narration says it is a later tale, uncertain or imagined (SW-039).
+      honestyLabels: SAY_WHAT_HONESTY_LABELS,
     },
     brand: {
       colors: [

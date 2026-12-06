@@ -1365,6 +1365,76 @@ for byte or perceptually identical to one pass; no seam). Design:
   template's files whole: KI-417); the 7-day sweep; the wording.
 - **Built** (RESUME-1, 2026-12-05).
 
+## SW-039: Say What? marks honesty in words, not a corner tag
+
+Date: 2026-12-05. Decided by: the owner, of the "A later tale" tag on the
+second sample: "Okay so I don't like the a later tale in the top corner but
+it's getting so fucking close now". Built by LABEL-1.
+
+- **A channel's honesty labels** are a setting of its visual profile
+  (`visual.honestyLabels`): **tag** (the default, and every channel and
+  guide version without the setting: the corner label as before, byte for
+  byte) or **spoken** (no reconstruction, legend or fiction label is drawn on
+  a stage scene; the narration says it). `honestyLabelsOf` in
+  @docengine/core reads it.
+- **Say What? is spoken.** The canonical profile has it, and the seed's last
+  step (`withSpokenLabels`, after the era mix) gives a seeded channel whose
+  newest version says nothing of it one new guide version (note
+  `labels SW-039: …`), once. A version that already has a setting (either), a
+  channel that has had that version, and a person's channel are left alone.
+  Earlier versions are never edited: a project or episode pinned to one keeps
+  its tags. The sample reads the newest version, so the next sample draws no
+  "A later tale".
+- **Honesty does not drop: the words are checked by code.** On a spoken
+  channel the storyboard rules LABELLED_LEGEND, UNCERTAINTY_MARKED and
+  FICTION_LABEL_MISSING (`modules/storyboard/src/rules.ts`) accept the words
+  over the shot instead of a label: the whole sentences the shot's narration
+  belongs to must carry a hedge of the kind the rule needs
+  (`modules/storyboard/src/spoken.ts`, with its test list): a later tale or
+  a legend ("later tales said", "legend has it", "the story goes", "nobody
+  can prove it", "the records don't say so"), uncertainty (those, or
+  "probably", "reportedly", "the accounts differ"), or fiction ("picture
+  this", "imagine", "let's say"). The patterns are the script QA's own
+  (DISPUTED, UNVERIFIED and MYTH wording, the core hedge words), so a line
+  the script passed passes here. A shot whose words carry no hedge fails as
+  it did without its label, and its finding names the phrases; a label or a
+  caption alone no longer counts there (neither is drawn on a stage scene). A channel that tags is checked exactly as before.
+- **The prompts say it.** A spoken channel's script prompts get one more
+  paragraph ("THE CHANNEL MARKS HONESTY IN WORDS": the hedge in the same
+  sentence that tells the tale, never dropped to tighten a line), as the
+  fiction policy is appended; the storyboard's beats, shots and repair
+  prompts get "HONESTY IN WORDS" under their own version (`+spoken-1`); the
+  look judge is told only a drawn document carries a tag and never to ask
+  for another (`+spoken-1` on the render's saved progress). The script QA
+  already asked for a hedge on every probable, disputed, unverified or myth
+  claim; that is unchanged.
+- **"Illustration" stays on a drawn document, on either setting.** A drawn
+  page that no source shows keeps its plain "Illustration" tag (without the
+  legend's text after it). Why: the bar is that a viewer never takes a drawn
+  document for a real record. The words over a document shot say what the
+  record says, plainly; a hedge there would misstate the record, and no code
+  can check a spoken "this picture is not the record". The tag is a fact
+  about the picture, not the claim, so it stays where only the picture can
+  carry it. It is the smallest honest change; drawing documents so they
+  cannot pass for a record, and saying so, is left to the owner (KI-451).
+- **Also:** the storyboard's own "Reconstruction" label (a reconstruction of
+  documented circumstances) is not drawn on a spoken channel: no rule asks
+  for it, and every Say What? scene is a drawn cartoon.
+- **A group's members stay the group (the same frame's third listener, drawn
+  in a bonnet, a bodice and a skirt with a moustache for "a linen shirt, a
+  brown woollen jerkin, grey woollen hose").** On a channel whose anchors are
+  style only (Say What?), `splitGroup` (`modules/animation/src/stage/rules.ts`)
+  keeps each member inside the group's description and costume and varies
+  only face, build, age, hair and the shade of the same clothes; each member
+  is said to be a man or a woman (the group's words or clothes decide; where
+  they leave it open, the members alternate), and facial hair is a man's own
+  mark only. The art director is told the same (`+members-1`). The cast
+  check fails a figure whose clothes are not the brief's, or whose face and
+  clothes contradict each other (`offBrief`, cast QA 1.6), judging real
+  contradictions strictly and small details (a shade, a thinner moustache)
+  loosely. History & Economics keeps its variants and its golden files
+  (KI-456).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

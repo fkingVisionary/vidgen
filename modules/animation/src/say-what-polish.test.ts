@@ -6,7 +6,7 @@ import { SAY_WHAT_BENCH_DIRECTION, SAY_WHAT_FIXTURE } from './bench/fixtures.ts'
 import { tintOf } from './cast/prompts.ts';
 import { buildScenes } from './stage/build.ts';
 import { derivedCastPlan } from './stage/direction.ts';
-import { gradedLight, lookPrompt, lookSystemPrompt } from './stage/look.ts';
+import { SPOKEN_CORNER_LABEL, gradedLight, lookPrompt, lookSystemPrompt } from './stage/look.ts';
 import { spritesOf } from './stage/motion.ts';
 import { planScenes, simpleStaging, thoughtBubbles } from './stage/plan.ts';
 import { choreographySystemPrompt } from './stage/prompts.ts';
@@ -192,8 +192,14 @@ describe('a thought bubble needs a thinker', () => {
 
 describe('the honesty label stays, and reads', () => {
   it('the look judge is told the corner label is required and never an issue', () => {
+    // Since SW-039 Say What? marks honesty in words: only a drawn document's "Illustration" tag, and never ask for another.
     const p = lookSystemPrompt(sayWhat, true);
-    expect(p).toContain("- THE CORNER LABEL: the small tag in the top-left corner (\"Illustration\", or the label of an invented character or a reconstruction) is this channel's honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.");
+    expect(p).toContain(SPOKEN_CORNER_LABEL.trim());
+    expect(SPOKEN_CORNER_LABEL).toContain('- THE CORNER LABEL: the small "Illustration" tag in the top-left corner of a drawn document is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.');
+    expect(SPOKEN_CORNER_LABEL).toContain('A legend, a reconstruction or an invented figure carries no tag on this channel (the narration says what it is): never ask for one.');
+    // A guide that tags (every version before SW-039) is told what it always was.
+    const { honestyLabels: _labels, ...visual } = sayWhat.profile.visual;
+    expect(lookSystemPrompt({ ...sayWhat, profile: { ...sayWhat.profile, visual } }, true)).toContain("- THE CORNER LABEL: the small tag in the top-left corner (\"Illustration\", or the label of an invented character or a reconstruction) is this channel's honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.");
     // History & Economics is told about its corner label where it always was (its golden prompts).
     expect(lookSystemPrompt(history, true)).not.toContain('THE CORNER LABEL');
   });
