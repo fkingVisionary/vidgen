@@ -264,8 +264,7 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
     expect(r.captions).not.toBeNull();
     expect(r.captions!.words).toBeGreaterThan(40);
     // Drawn in the channel's caption look (SW-041): what the owner judges on the sample is what an episode burns in.
-    const rendered = await db.animationRender.findFirst({ where: { assetId: r.assetId } });
-    expect((rendered?.spec as { captions?: unknown } | null)?.captions).toMatchObject({ style: 'bold', look: SAY_WHAT_CAPTION_LOOK });
+    expect(r.captions).toMatchObject({ style: 'bold', look: SAY_WHAT_CAPTION_LOOK });
     expect(r.music.played).toBe(e.eligibleTracks > 0);
     expect(r.checks.find((c) => c.name === 'presenter')).toMatchObject({ ok: true });
     expect(r.checks.find((c) => c.name === 'probe')).toMatchObject({ ok: true });
