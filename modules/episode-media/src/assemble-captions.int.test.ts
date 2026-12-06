@@ -2,21 +2,26 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SAY_WHAT_CAPTION_LOOK } from '@docengine/channel';
-import { EpisodeCutManifest } from '@docengine/core';
-import { fileStorage } from '@docengine/providers';
+import { EpisodeCutManifest, EpisodeSettings } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
+import { MockAIProvider, fileStorage, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
 import { CAPTION_BURN_VERSION, probeVideo } from '@docengine/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type EpisodeAssembleDeps } from './assemble.ts';
 import { CutCaptionBurn, captionBurnKey } from './caption-burn.ts';
+import { createEpisodeQaStage } from './qa.ts';
 import { previewStoryCaptions } from './story-preview.ts';
 import { TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, setFrameCaptionLook, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
+import { CAPTIONS_BRAND_RULE, EPISODE_QA_TASK } from './vision-review.ts';
 
 /**
  * The episode's burned-in captions (CAPS-1, SW-041) in EPISODE_ASSEMBLE, against a real database, ffmpeg with libass
  * and mock storage: a channel with a caption look has it burned over the whole cut once, before the mux; the sidecar
- * captions are what they were; an earlier cut lends its master only when it was burned the same.
+ * captions are what they were; an earlier cut lends its master only when it was burned the same. EPISODE_QA passes the
+ * burned cut (a scripted reviewer standing in for the QA model, told the captions are intended) and borrows no report
+ * from the unburned cut of the same manifest.
  */
 
 const db = useTestDatabase();
@@ -61,6 +66,43 @@ function changed(a: Buffer, b: Buffer, y0: number, y1: number, min = 90): number
   }
   return n;
 }
+
+/** The QA model's stand-in: no findings on any review call; the requests kept. */
+class Reviewer extends MockAIProvider {
+  readonly requests: ObjectGenerationRequest<unknown>[] = [];
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    if (req.task !== EPISODE_QA_TASK) return super.generateObject(req);
+    this.requests.push(req as ObjectGenerationRequest<unknown>);
+    return new MockAIProvider({ [EPISODE_QA_TASK]: { findings: [] } }).generateObject(req);
+  }
+}
+
+const qaJob = (f: EpisodeMediaFixture, cutId: string, reviewer: Reviewer) =>
+  runFrameJob(db, { frame: f.frame, providers: { ...f.providers, ai: reviewer } }, 'EPISODE_QA', { episodeId: f.frame.episodeId, cutId }, { EPISODE_QA: createEpisodeQaStage({ qaModel: 'test-qa-model', workDir: join(f.dir, 'qa'), target: TEST_TARGET, frameWidth: 160 }) }, { maxAttempts: 1 });
+
+/** The episode's settings and its parts' planned lengths fitted to the test's seconds-long cut (as qa.int.test.ts's fit does). */
+async function fit(cutId: string) {
+  const cut = await db.episodeCut.findUniqueOrThrow({ where: { id: cutId }, include: { episode: true } });
+  const m = EpisodeCutManifest.parse(cut.manifest);
+  const total = m.segments.reduce((n, s) => n + s.durationMs!, 0);
+  const stories = m.segments.filter((s) => s.role === 'STORY').map((s) => s.durationMs!);
+  const settings = EpisodeSettings.parse(cut.episode.settings);
+  const next = EpisodeSettings.parse({
+    ...settings,
+    runtimeMinutes: { min: (total - 10_000) / 60_000, max: (total + 10_000) / 60_000 },
+    format: { ...settings.format, totalMinutes: { min: 0.5, max: 60 }, stories: { ...settings.format.stories!, minutesEach: { min: Math.min(...stories) / 60_000, max: Math.max(...stories) / 60_000 } } },
+  });
+  await db.episode.update({ where: { id: cut.episodeId }, data: { settings: next as unknown as Prisma.InputJsonValue } });
+  for (const s of m.segments.filter((x) => x.role !== 'STORY')) {
+    const narrated = ((await db.mediaAsset.findUniqueOrThrow({ where: { id: s.assetId } })).metadata as { narrationMs: number }).narrationMs / 1000;
+    await db.episodeSegment.updateMany({ where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion, segmentKey: s.key }, data: { plannedSec: { min: Math.floor(narrated) - 1, max: Math.ceil(narrated) + 1 } } });
+  }
+}
+
+const reportOf = async (cutId: string) => {
+  const cut = await db.episodeCut.findUniqueOrThrow({ where: { id: cutId } });
+  return db.qaReport.findUniqueOrThrow({ where: { id: cut.qaReportId! } });
+};
 
 const stored = async (f: EpisodeMediaFixture, assetId: string) => new TextDecoder().decode(await f.providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey));
 
@@ -150,5 +192,37 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     expect(probe.hasAudio).toBe(true);
     // Another story project's render is not this one's.
     await expect(previewStoryCaptions(db, f.providers.storage, { storyProjectId, renderId: f.renders.S2!.renderId, out: join(dir, 'other.mp4') })).rejects.toThrow(/not found/);
+  });
+
+  it('EPISODE_QA passes the burned cut, its reviewer told the captions are intended, and borrows no report from the unburned cut', { timeout: 240_000 }, async () => {
+    const f = await setup();
+    const reviewer = new Reviewer();
+    // The unburned cut v1, checked and reviewed: no caption rule.
+    const v1 = await createCut(db, f);
+    expect((await assembleJob(f, v1.id)).status).toBe('SUCCEEDED');
+    await fit(v1.id);
+    const first = await qaJob(f, v1.id, reviewer);
+    expect(first.status, first.error ?? '').toBe('SUCCEEDED');
+    expect(await reportOf(v1.id)).toMatchObject({ hasBlockingErrors: false, overallScore: 100 });
+    expect(reviewer.requests).toHaveLength(1);
+    expect(reviewer.requests[0]!.system).not.toContain(CAPTIONS_BRAND_RULE);
+
+    // The burned cut v2, the same manifest: checked and reviewed afresh (v1's report is of another picture), and clean.
+    await setFrameCaptionLook(db, f.frame.frameProjectId, SAY_WHAT_CAPTION_LOOK);
+    const v2 = await createCut(db, f);
+    expect(v2.manifestHash).toBe(v1.manifestHash);
+    expect((await assembleJob(f, v2.id)).status).toBe('SUCCEEDED');
+    await fit(v2.id);
+    const second = await qaJob(f, v2.id, reviewer);
+    expect(second.status, second.error ?? '').toBe('SUCCEEDED');
+    expect(second.result).not.toHaveProperty('reused');
+    const report = await reportOf(v2.id);
+    const doc = report.findings as { categoryScores: Record<string, number>; blockingErrors: unknown[]; warnings: unknown[]; copiedFrom?: unknown };
+    expect(report).toMatchObject({ hasBlockingErrors: false, overallScore: 100 });
+    expect(doc).toMatchObject({ blockingErrors: [], warnings: [] });
+    expect(doc.copiedFrom).toBeUndefined();
+    expect(doc.categoryScores).toMatchObject({ SUBTITLE_ALIGNMENT: 100, VISUAL_QUALITY: 100, TECHNICAL_RENDER: 100 });
+    expect(reviewer.requests).toHaveLength(2);
+    expect(reviewer.requests[1]!.system).toContain(CAPTIONS_BRAND_RULE);
   });
 });
