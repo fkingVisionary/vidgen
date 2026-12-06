@@ -1,6 +1,6 @@
 # Known issues
 
-Last updated: 2026-12-06, PILOT-FIX-2 (the pilot's story 1 storyboard and render: KI-594 to KI-599 fixed); the lines below are the earlier ones.
+Last updated: 2026-12-06, PILOT-FIX-3 (the pilot's story 1 storyboard and render: KI-594 to KI-599 fixed); the lines below are the earlier ones.
 Last updated: 2026-12-06, the NARR-2 build (the narrator's modes, SW-042: KI-393, KI-530, KI-531, KI-533 and KI-534 fixed, KI-535, KI-537, KI-538 and KI-541 narrowed, KI-540 to KI-548 open); before that NARR-2 (a design and prototype: KI-530 to KI-539).
 Last updated: 2026-12-06, PILOT-FIX-1 (PILOT-DRY-2's findings before the pilot: KI-510 to KI-516 and KI-519 fixed, KI-517 planned, KI-518 left for the owner, KI-560 open); before that PILOT-DRY-2 (KI-510 to KI-519)
 Last updated: 2026-12-06, CAPS-1 (one caption look, burned into the episode, SW-041: KI-520 to KI-525); the lines below are the earlier ones.

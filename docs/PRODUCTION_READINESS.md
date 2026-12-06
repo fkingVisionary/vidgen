@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-06 (UTC): ERA-1, COSTUME-2, RESUME-1, LEARN-0, LABEL-1, PILOT-SAFE-1, PILOT-FIX-1, CAPS-1, COST-1 and NARR-2 are LIVE since the deploy of staging `02a6cef`, with `ANIMATION_MAX_COST_USD` at 12. Before it, 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-06 23:45 (UTC): PILOT-FIX-3's storyboard part is LIVE at `8254ef1`; its render part (KI-597 to KI-599) is on staging until story 1's render ends. Before it, 2026-12-06 (UTC): ERA-1, COSTUME-2, RESUME-1, LEARN-0, LABEL-1, PILOT-SAFE-1, PILOT-FIX-1, CAPS-1, COST-1 and NARR-2 are LIVE since the deploy of staging `02a6cef`, with `ANIMATION_MAX_COST_USD` at 12. Before it, 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -34,6 +34,17 @@ the first version.
   Stop button, Resume at the level before a pause, and holds that name the
   failed step in plain words. PILOT-FIX-2 puts the pronunciation pass's
   proposal and a one-tap "Use this" beside each name left for the owner.
+- PILOT-FIX-3 answers what the pilot's story 1 met on production. Live at
+  `8254ef1`: a long story's beats are planned a section at a time (one
+  call over 7:54 ran out of output, KI-594), the storyboard's QA tab
+  re-plans every beat with a blocking finding in one tap (KI-595), and Say
+  What?'s narration saying the accounts differ counts as the second version
+  (KI-596). On staging until story 1's render ends: an over-long text field
+  is clipped rather than failing a paid call (KI-597), the art director's
+  budget scales with the shots (story 1's cast was derived after it ran
+  out, KI-598), and a hop given as { at } is read (KI-599). Story 1's
+  storyboard took about US$13 of planning including the failed calls, over
+  the US$5 per-job ceiling once (Retry reused the finished calls).
 - The pilot's opening (SW-033) is live since `5c99183`: a 3-5 s title
   flash that reads the title, then a 15-25 s intro that spoils no story
   (INTRO-1, TITLE-1), with the narrator's blink cuts (NARR-1) and more
