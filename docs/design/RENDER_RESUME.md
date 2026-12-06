@@ -159,7 +159,7 @@ start, the frames at each chunk edge aligned with their neighbours (no frame
 dropped or doubled), and the audio PCM equal sample for sample. Measured
 (2026-12-05):
 
-| Test (ranges over three runs: the encoder's threads vary a little) | Chunks | PSNR min | PSNR mean | Frames identical |
+| Test (ranges over the runs made: two of the first, three of the second; the encodes vary a little between runs) | Chunks | PSNR min | PSNR mean | Frames identical |
 |---|---|---|---|---|
 | `packages/render/src/chunked-render.int.test.ts` (6 s, 640×360, a cut, a fade and a dip across chunk edges; interrupted in its third chunk) | 6 of 1 s | 41.42–41.44 dB | 47.36–47.37 dB | 1 of 180 |
 | `modules/animation/src/render.int.test.ts` (the story render job, interrupted 0.8 s into its third chunk by a runner stop, resumed by a second runner) | 7 of 4 s | 48.8–49.0 dB | 53.0–53.5 dB | 63 to 82 of 773 |
