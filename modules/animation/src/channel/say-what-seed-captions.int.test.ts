@@ -112,7 +112,7 @@ describe('seedSayWhat and the caption look (SW-041)', () => {
     const r = await seed();
     expect(r).toMatchObject({ created: true, captions: null });
     const guides = await guidesOf(r.channelId);
-    expect(guides.every((g) => JSON.stringify(lookOf(g)) === JSON.stringify(SAY_WHAT_CAPTION_LOOK))).toBe(true);
+    for (const g of guides) expect(lookOf(g), `version ${g.version}`).toEqual(SAY_WHAT_CAPTION_LOOK);
     expect(guides.every((g) => !g.note?.startsWith(SAY_WHAT_CAPTIONS_NOTE))).toBe(true);
   });
 

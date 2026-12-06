@@ -313,8 +313,8 @@ describe('buildPresenterSpec', () => {
       lowerThird: { kicker: 'STORY 2 OF 4', title: 'The Tulip Crash' },
     };
     const lift = captionLift(SAY_WHAT_CAPTION_LOOK);
-    // Above the band with two lines on screen: the bar ends at 0.71 of the height, the captions' top is at 0.726.
-    expect(lift).toBe(0.29);
+    // Above the band with two lines on screen: the bar ends at 0.698 of the height, the captions' top is at 0.714.
+    expect(lift).toBe(0.302);
     expect(1 - lift).toBeLessThan(captionBlock(SAY_WHAT_CAPTION_LOOK).y0);
     const lifted = presenterOf(RenderSpec.parse(buildPresenterSpec({ ...input, captionLift: lift }).spec));
     expect(lifted.lowerThird).toMatchObject({ kicker: 'STORY 2 OF 4', bottom: lift });
@@ -446,8 +446,8 @@ describe('the cold open', () => {
     const clip = spec.scenes[0]!.params as RenderClipParams;
     expect(clip).toEqual({ video: 'clips/a.mp4', inMs: 10_000, outMs: 12_400, lowerThird: { kicker: 'COMING UP', title: 'The Tulip Crash' }, vignette: 0.35 });
     // A channel whose captions are burned in lifts the clip's lower third above them (SW-041).
-    const lifted = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope, clips, backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, captionLift: 0.29 });
-    expect((RenderSpec.parse(lifted.spec).scenes[0]!.params as RenderClipParams).lowerThird).toEqual({ kicker: 'COMING UP', title: 'The Tulip Crash', bottom: 0.29 });
+    const lifted = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope, clips, backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, captionLift: captionLift(SAY_WHAT_CAPTION_LOOK) });
+    expect((RenderSpec.parse(lifted.spec).scenes[0]!.params as RenderClipParams).lowerThird).toEqual({ kicker: 'COMING UP', title: 'The Tulip Crash', bottom: 0.302 });
     const fallback = presenterOf(spec, 1);
     expect(fallback.track).toEqual([{ fromMs: 0, expression: 'shocked', pose: 'shocked' }]);
     expect(fallback.lowerThird).toBeUndefined();

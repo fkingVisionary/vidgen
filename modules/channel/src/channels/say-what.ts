@@ -392,7 +392,8 @@ export const SAY_WHAT_CAPTIONS_DECISION = { decision: 'SW-041', date: '2026-12-0
  * phone held upright (a 16:9 video about 220 pt tall on a 390 pt screen), against the old subtitle's 44 px (about
  * 9 pt of type, its capitals about 6 pt). The band: x 0.25–0.75 (clear of the narrator's corner at his largest, x up
  * to 0.242, and well inside title-safe), the last line's baseline at 0.89 of the height (above the phone player's
- * controls and progress bar); two lines reach from 0.726 to 0.925, below the faces in the middle of the frame.
+ * controls and progress bar); two lines reach from 0.714 (the dots of i and j, a slash) to 0.925, below the faces in
+ * the middle of the frame.
  */
 export const SAY_WHAT_CAPTION_LOOK: CaptionLook = Object.freeze({
   font: 'Montserrat ExtraBold',

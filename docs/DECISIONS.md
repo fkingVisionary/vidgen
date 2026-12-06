@@ -1390,12 +1390,12 @@ numbers by the builder (CAPS-1).
   far in the brand yellow (#FFD700), a near-black outline of 9% of the size
   and a hard shadow of 7%, no box, at most two lines of 17 characters. The
   band: x 25% to 75% of the width, the last baseline at 89% of the height;
-  with two lines the captions cover y 72.6% to 92.5%. Inside title safe (5%
+  with two lines the captions cover y 71.4% to 92.5%. Inside title safe (5%
   each side, baseline at most 90%) and clear of the narrator's corner at its
   largest (x 0 to 24.2%). The palette is the approved one.
 - **Where the band meets other things.** The story narrator's corner: clear.
   The presenter's lower thirds (intro, transitions) and the teaser cold
-  open's "COMING UP": lifted above the band (`captionLift`, 29% of the height
+  open's "COMING UP": lifted above the band (`captionLift`, 30.2% of the height
   for Say What?). A title-flash cold open: no burned captions (its title is
   read as it slams on). The presenter's full figure in the intro,
   transitions and conclusion: the band meets his hands, legs and shoes

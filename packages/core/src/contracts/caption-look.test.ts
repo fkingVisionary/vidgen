@@ -21,12 +21,12 @@ const LOOK = CaptionLook.parse({
 const NARRATOR = { height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
 
 describe('a caption look', () => {
-  it('covers its band from the top line’s capitals to the last line’s shadow, inside title safe', () => {
+  it('covers its band from the top line’s tallest glyphs to the last line’s shadow, inside title safe', () => {
     const b = captionBlock(LOOK);
     expect(b.x0).toBe(0.25);
     expect(b.x1).toBe(0.75);
-    // Two lines: the last baseline less one line, less the capitals and the outline.
-    expect(b.y0).toBeCloseTo(0.89 - 1.12 * 0.086 - (0.7 + 0.09) * 0.086, 9);
+    // Two lines: the last baseline less one line, less the tallest glyphs (a slash; the dots of i and j nearly) and the outline.
+    expect(b.y0).toBeCloseTo(0.89 - 1.12 * 0.086 - (0.842 + 0.09) * 0.086, 9);
     expect(b.y1).toBeCloseTo(0.89 + (0.251 + 0.09 + 0.07) * 0.086, 9);
     expect(b.y1).toBeLessThan(0.95);
     expect(captionBlock({ ...LOOK, maxLines: 1 }).y0).toBeGreaterThan(b.y0);

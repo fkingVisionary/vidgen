@@ -28,11 +28,13 @@ export const CAPTION_LOOK_CUE_STYLE = 'bold' as const;
 
 /**
  * Each look font's CSS family and weight, and its metrics (shares of the font size, from the font file): the capitals'
- * height, the ascender and descender (hhea, what the browser lays out with) and the Windows ascent and descent (what
- * libass sizes and places a line by: an ASS font size is winAscent + winDescent).
+ * height, the top of its tallest unaccented glyph (`inkTop`: Montserrat's / and \ at 0.842; the dots of i and j reach
+ * 0.804, the ascenders 0.742; an accented capital, rare in captions, reaches 0.913), the ascender and descender (hhea,
+ * what the browser lays out with; no glyph goes below the descender) and the Windows ascent and descent (what libass
+ * sizes and places a line by: an ASS font size is winAscent + winDescent).
  */
-export const CAPTION_FONT_METRICS: Record<CaptionLookFont, { family: string; weight: number; capHeight: number; ascent: number; descent: number; winAscent: number; winDescent: number }> = {
-  'Montserrat ExtraBold': { family: 'Montserrat', weight: 800, capHeight: 0.7, ascent: 0.968, descent: 0.251, winAscent: 1.109, winDescent: 0.453 },
+export const CAPTION_FONT_METRICS: Record<CaptionLookFont, { family: string; weight: number; capHeight: number; inkTop: number; ascent: number; descent: number; winAscent: number; winDescent: number }> = {
+  'Montserrat ExtraBold': { family: 'Montserrat', weight: 800, capHeight: 0.7, inkTop: 0.842, ascent: 0.968, descent: 0.251, winAscent: 1.109, winDescent: 0.453 },
 };
 
 /** Where captions may sit (shares of the frame): title-safe at the sides, and no lower than the phone player's controls and progress bar. */
@@ -81,13 +83,13 @@ export const CaptionLook = z
 export type CaptionLook = z.infer<typeof CaptionLook>;
 
 /**
- * The most a look's captions can cover (shares of the frame): the band's width, from the top line's capitals (less
- * the outline) down to the last line's descenders, outline and shadow. Nothing that must be seen (the narrator's
- * corner, a face) may be inside it.
+ * The most a look's captions can cover (shares of the frame): the band's width, from the top of the top line's tallest
+ * glyphs (inkTop) and their outline down to the last line's descenders, outline and shadow. Nothing that must be seen
+ * (the narrator's corner, a face, a lower third) may be inside it.
  */
 export function captionBlock(look: Pick<CaptionLook, 'font' | 'size' | 'lineHeight' | 'outline' | 'shadow' | 'maxLines' | 'band'>): NarratorBox {
   const m = CAPTION_FONT_METRICS[look.font];
-  const top = look.band.baseline - (look.maxLines - 1) * look.lineHeight * look.size - (m.capHeight + look.outline) * look.size;
+  const top = look.band.baseline - (look.maxLines - 1) * look.lineHeight * look.size - (m.inkTop + look.outline) * look.size;
   const bottom = look.band.baseline + (m.descent + look.outline + look.shadow) * look.size;
   return { x0: look.band.x0, x1: look.band.x1, y0: top, y1: bottom };
 }

@@ -11,7 +11,7 @@ import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type EpisodeAssembleDeps } from './assemble.ts';
 import { CutCaptionBurn, burnKeyOf, captionBurnKey } from './caption-burn.ts';
 import { createEpisodeQaStage } from './qa.ts';
-import { previewStoryCaptions } from './story-preview.ts';
+import { previewStoryCaptions, storyCaptionPreviewAsset, storyPreviewAssetId } from './story-preview.ts';
 import { TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, setFrameCaptionLook, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
 import { CAPTIONS_BRAND_RULE, EPISODE_QA_TASK } from './vision-review.ts';
@@ -183,7 +183,7 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     expect(fourth.result).toMatchObject({ written: true, reusedFrom: v1.id });
   });
 
-  it("previews one story's render with its own captions burned in the look, its sound kept", { timeout: 120_000 }, async () => {
+  it("previews one story's render with its own captions burned in the look, its sound kept, as a file or a stored asset made once", { timeout: 180_000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'story-preview-'));
     dirs.push(dir);
     const f = await seedEpisodeMedia(db, { dir });
@@ -202,6 +202,22 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     expect(probe.hasAudio).toBe(true);
     // Another story project's render is not this one's.
     await expect(previewStoryCaptions(db, f.providers.storage, { storyProjectId, renderId: f.renders.S2!.renderId, out: join(dir, 'other.mp4') })).rejects.toThrow(/not found/);
+
+    // Stored, on demand: the first call burns and stores one asset of the story project; a later one (by the render's id alone) returns it.
+    const asset = await storyCaptionPreviewAsset(db, f.providers.storage, { storyProjectId, workDir: dir });
+    expect(asset).toMatchObject({ assetId: storyPreviewAssetId(s1.renderId, preview.key), renderId: s1.renderId, sourceAssetId: s1.assetId, key: preview.key, reused: false });
+    expect(asset.ms).toBeGreaterThan(0);
+    const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: asset.assetId } });
+    expect(row).toMatchObject({ projectId: storyProjectId, kind: 'RENDER', mimeType: 'video/mp4', provider: 'story-caption-preview', width: TEST_TARGET.width, height: TEST_TARGET.height });
+    expect(row.metadata).toMatchObject({ role: 'story-caption-preview', renderId: s1.renderId, sourceAssetId: s1.assetId, captionBurn: { key: preview.key, version: CAPTION_BURN_VERSION, cues: preview.cues } });
+    const local = join(dir, 'stored.mp4');
+    await fileStorage(f.providers.storage).getToFile(row.storageKey, local);
+    const kept = await probeVideo(local, { width: TEST_TARGET.width, height: TEST_TARGET.height, durationMs: s1.durationMs });
+    expect(kept.check?.problems).toEqual([]);
+    expect(kept.hasAudio).toBe(true);
+    const again = await storyCaptionPreviewAsset(db, f.providers.storage, { renderId: s1.renderId, workDir: dir });
+    expect(again).toMatchObject({ assetId: asset.assetId, reused: true, durationMs: asset.durationMs, ms: asset.ms });
+    expect(await db.mediaAsset.count({ where: { provider: 'story-caption-preview' } })).toBe(1);
   });
 
   it('EPISODE_QA passes the burned cut, its reviewer told the captions are intended, and borrows no report from the unburned cut', { timeout: 240_000 }, async () => {

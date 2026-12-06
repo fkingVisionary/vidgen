@@ -56,7 +56,7 @@ const spec = (captions: RenderCaptions | undefined): RenderSpec => ({
   fps: FPS,
   width: W,
   height: H,
-  durationMs: 5000,
+  durationMs: 6000,
   transitionMs: 0,
   style: CARTOON_RENDER_STYLE,
   scenes: [
@@ -64,7 +64,7 @@ const spec = (captions: RenderCaptions | undefined): RenderSpec => ({
       id: 'story',
       shotKey: 'SH001',
       startMs: 0,
-      endMs: 5000,
+      endMs: 6000,
       transitionIn: 'cut',
       transitionOut: 'cut',
       template: 'stage',
