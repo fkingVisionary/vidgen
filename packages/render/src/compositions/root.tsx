@@ -2,6 +2,7 @@ import { DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec } from '@doc
 import type { FC } from 'react';
 import { Composition } from 'remotion';
 import { Episode } from './episode.tsx';
+import { EpisodeWithModes } from './narrator-modes.tsx';
 import { loadStyleFonts } from './fonts.ts';
 import { EPISODE_COMPOSITION_ID, specFrames } from './timing.ts';
 
@@ -19,10 +20,13 @@ const PREVIEW: RenderSpec = {
   ],
 };
 
+/** A spec whose narrator has modes (NARR-2's prototype) is drawn by narrator-modes.tsx; every other spec by episode.tsx, exactly as before. */
+const AnyEpisode: FC<RenderSpec> = (spec) => (spec.narrator?.modes ? <EpisodeWithModes {...spec} /> : <Episode {...spec} />);
+
 export const Root: FC = () => (
   <Composition
     id={EPISODE_COMPOSITION_ID}
-    component={Episode}
+    component={AnyEpisode}
     defaultProps={PREVIEW}
     durationInFrames={specFrames(PREVIEW)}
     fps={PREVIEW.fps}

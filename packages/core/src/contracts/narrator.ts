@@ -232,6 +232,83 @@ export const RenderNarratorMotion = z.object({
 });
 export type RenderNarratorMotion = z.infer<typeof RenderNarratorMotion>;
 
+// ── His modes inside a story (NARR-2, a prototype: docs/design/NARRATOR_MODES.md) ──
+
+/**
+ * Inside a window he stands in his corner (the default); a moment puts him elsewhere for a stretch of it:
+ * - presenter: he steps in large, standing whole on the left (his face whole on screen, his art left of the captions'
+ *   band), to set up the story, sign-post a turn or deliver a payoff line straight to camera;
+ * - punch: a reaction, the frame (the scene and he together) punches in toward his corner on a hard cut;
+ * - pop: a reaction, he springs up large from the frame's foot on the left, and drops back out of it.
+ * Away (the scene alone, full screen) is outside the windows, as before.
+ */
+export const NARRATOR_MOMENT_KINDS = ['presenter', 'punch', 'pop'] as const;
+export type NarratorMomentKind = (typeof NARRATOR_MOMENT_KINDS)[number];
+
+/** How a presenter beat starts and ends: cut (at a shot cut, which hides the change) or squash (inside a shot: the pose change's squash, the swap of size and place on its low point). */
+export const NARRATOR_MOMENT_EDGES = ['cut', 'squash'] as const;
+
+/** The modes' bounds (the prototype's; the planner's rules and the profile's settings come with the build). */
+export const NARRATOR_MODES = {
+  maxMoments: 500,
+  /** presenter and pop: his whole figure's height, a fraction of the frame's height (the frame presenter's is 0.86). */
+  height: { min: 0.45, max: 0.86 },
+  /** punch: how far the frame zooms toward his corner. */
+  zoom: { min: 1.05, max: 1.5 },
+  /** A reaction (punch or pop) lasts this long, ms. */
+  reactionMs: { min: 600, max: 2500 },
+  /** A presenter beat lasts at least this long, ms. */
+  presenterMinMs: 1500,
+  /** pop: he rises from the frame's foot over this many frames, with an overshoot, and drops out over dropFrames. */
+  riseFrames: 7,
+  dropFrames: 5,
+} as const;
+
+const NarratorMomentHeight = z.number().min(NARRATOR_MODES.height.min).max(NARRATOR_MODES.height.max);
+
+/** A stretch of a window he is out of his corner (NARRATOR_MOMENT_KINDS). */
+export const RenderNarratorMoment = z.object({
+  fromMs: Ms,
+  toMs: Ms,
+  kind: z.enum(NARRATOR_MOMENT_KINDS),
+  /** presenter and pop: his figure's height (the renderer gives way where his art would reach the captions' band). */
+  height: NarratorMomentHeight.optional(),
+  /** punch: the frame's zoom toward his corner. */
+  zoom: z.number().min(NARRATOR_MODES.zoom.min).max(NARRATOR_MODES.zoom.max).optional(),
+  /** presenter: how he steps in and out (a punch cuts, a pop rises and drops). Absent: cut. */
+  enter: z.enum(NARRATOR_MOMENT_EDGES).optional(),
+  exit: z.enum(NARRATOR_MOMENT_EDGES).optional(),
+});
+export type RenderNarratorMoment = z.infer<typeof RenderNarratorMoment>;
+
+/** His modes (NARR-2's prototype): the moments he is out of his corner, and how he comes back from away. Absent: his corner in every window, as before. */
+export const RenderNarratorModes = z.object({
+  /** In time order, none overlapping, each inside one window. */
+  moments: z.array(RenderNarratorMoment).max(NARRATOR_MODES.maxMoments),
+  /** pop: a window after a run away starts with him rising from the frame's foot (never a fade), and one before a run away ends with him dropping out of it. Absent: the windows' own edges. */
+  returns: z.enum(['pop']).optional(),
+});
+export type RenderNarratorModes = z.infer<typeof RenderNarratorModes>;
+
+/** The checks of moments against the windows: in time order, none overlapping, each inside one window, each kind with its own fields and length. Paths are relative to the modes. */
+export const narratorModeIssues = (modes: Pick<RenderNarratorModes, 'moments'>, windows: readonly NarratorSpan[]): StageIssue[] => {
+  const out: StageIssue[] = [];
+  modes.moments.forEach((m, i) => {
+    const at = (key: string, message: string) => out.push({ path: ['moments', i, key], message });
+    if (m.toMs <= m.fromMs) at('toMs', 'A moment ends before it starts');
+    const prev = modes.moments[i - 1];
+    if (prev && m.fromMs < prev.toMs) at('fromMs', 'Moments overlap or are out of order');
+    if (!windows.some((w) => m.fromMs >= w.fromMs && m.toMs <= w.toMs)) at('fromMs', 'A moment lies outside his windows');
+    const ms = m.toMs - m.fromMs;
+    if (m.kind === 'punch' && m.zoom === undefined) at('zoom', 'A punch needs its zoom');
+    if (m.kind !== 'punch' && m.height === undefined) at('height', `A ${m.kind} moment needs his height`);
+    if (m.kind !== 'presenter' && (m.enter !== undefined || m.exit !== undefined)) at('enter', 'Only a presenter beat has edges');
+    if (m.kind === 'presenter' && ms < NARRATOR_MODES.presenterMinMs) at('toMs', `A presenter beat lasts at least ${NARRATOR_MODES.presenterMinMs} ms`);
+    if (m.kind !== 'presenter' && (ms < NARRATOR_MODES.reactionMs.min || ms > NARRATOR_MODES.reactionMs.max)) at('toMs', `A reaction lasts ${NARRATOR_MODES.reactionMs.min} to ${NARRATOR_MODES.reactionMs.max} ms`);
+  });
+  return out;
+};
+
 const RenderNarratorObject = z.object({
   /** The presenter's vector set (SW-006), as a presenter scene names it. */
   files: PresenterMascotFiles,
@@ -249,6 +326,8 @@ const RenderNarratorObject = z.object({
   mouth: z.object({ levels: NarratorMouthLevels }),
   /** His living motion (SW-031). Absent: he stands as before. */
   motion: RenderNarratorMotion.optional(),
+  /** His modes (NARR-2's prototype): moments out of his corner. Absent: his corner in every window, as before. */
+  modes: RenderNarratorModes.optional(),
 });
 
 /** A span of the video's timeline (ms), as windows and away runs are. */
@@ -273,6 +352,7 @@ const narratorShapeIssues = (n: z.infer<typeof RenderNarratorObject>): StageIssu
   ...narratorWindowIssues(n.windows).map((i) => ({ path: ['windows', ...i.path], message: i.message })),
   ...(n.track.every((b, i) => i === 0 || b.fromMs > n.track[i - 1]!.fromMs) ? [] : [{ path: ['track'], message: 'Beats are out of time order' }]),
   ...(!n.motion || n.motion.sentenceEndsMs.every((t, i, all) => i === 0 || t > all[i - 1]!) ? [] : [{ path: ['motion', 'sentenceEndsMs'], message: 'Sentence ends are out of time order' }]),
+  ...(n.modes ? narratorModeIssues(n.modes, n.windows).map((i) => ({ path: ['modes', ...i.path], message: i.message })) : []),
 ];
 
 /** The presenter as the story's narrator, drawn in the bottom-left corner over the scenes (see the file's comment). */
