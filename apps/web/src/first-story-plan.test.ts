@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FIRST_STORY_WORDS as W, cents, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine } from './first-story-plan.ts';
+import { FIRST_STORY_WORDS as W, cents, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine, verdictWords } from './first-story-plan.ts';
 
 describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
   it('prices a name’s sample in cents, rounded up, and never sends less than it showed', () => {
@@ -31,6 +31,12 @@ describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
     expect(spokenTime(160)).toBe('2 min 40 s');
     expect(fill(W.watch.makeRestNote, { n: otherStories(2) })).toBe('Starts the other 2 stories.');
     expect(fill(W.watch.makeRestNote, { n: otherStories(1) })).toBe('Starts the other story.');
+  });
+
+  it('says the Judge’s verdict in plain words', () => {
+    expect(verdictWords('PASS')).toBe('The Judge passed it');
+    expect(verdictWords('ESCALATE')).toBe('The Judge left it to you');
+    expect(verdictWords('SOMETHING_NEW')).toBe('The Judge’s view');
   });
 
   it('needs a few words before a change is sent', () => {

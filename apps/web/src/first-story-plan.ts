@@ -47,6 +47,8 @@ export const FIRST_STORY_WORDS = {
   judge: {
     title: 'What the Judge thought',
     passed: 'The Judge passed it',
+    verdicts: { PASS: 'The Judge passed it', SEND_BACK: 'The Judge asked for changes', ESCALATE: 'The Judge left it to you', REJECT: 'The Judge turned it down' } as Record<string, string>,
+    other: 'The Judge’s view',
     score: '{score} out of 10',
     notes: 'The Judge’s notes',
     noNotes: 'No notes.',
@@ -113,3 +115,6 @@ export const playable = (price: EpisodeFirstStoryView['termSample'], aboutUsd: n
 
 /** The most a name's sample may cost, as sent with it: the price shown, rounded up to the cent (nothing for a stand-in voice). */
 export const sampleLimit = (aboutUsd: number | null): { maxCostUsd?: number } => (aboutUsd ? { maxCostUsd: Math.min(1, Math.max(aboutUsd, 0.01, Math.ceil(aboutUsd * 100) / 100)) } : {});
+
+/** The Judge's verdict in plain words (never its code). */
+export const verdictWords = (verdict: string): string => FIRST_STORY_WORDS.judge.verdicts[verdict] ?? FIRST_STORY_WORDS.judge.other;

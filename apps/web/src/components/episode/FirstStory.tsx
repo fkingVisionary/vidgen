@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { episodeMediaApi, episodesApi } from '../../api.ts';
 import { captionsVtt, plainRefusal } from '../../episode-plan.ts';
-import { FIRST_STORY_WORDS as W, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine } from '../../first-story-plan.ts';
+import { FIRST_STORY_WORDS as W, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine, verdictWords } from '../../first-story-plan.ts';
 import { VideoPlayer } from '../player.tsx';
 import { MockLabel } from '../progress.tsx';
 import { ReviewNoteItem } from '../review-notes.tsx';
@@ -246,7 +246,7 @@ function Judge({ v }: { v: EpisodeFirstStoryView }) {
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <h3 className="text-base font-semibold text-violet-950">{W.judge.title}</h3>
         <span className="text-sm text-violet-900 tabular-nums">
-          {j.verdict === 'PASS' ? W.judge.passed : j.verdict}
+          {verdictWords(j.verdict)}
           {j.score !== null ? ` · ${fill(W.judge.score, { score: j.score.toFixed(1) })}` : ''}
         </span>
       </div>
