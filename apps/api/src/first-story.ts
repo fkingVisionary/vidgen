@@ -13,6 +13,7 @@ import {
   type Rubric,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
+import { episodeBudget } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { buildAssetKey, type ProviderSet } from '@docengine/providers';
 import { loadScriptForVoice, proposeEntries, rulesFor } from '@docengine/voice';
@@ -283,9 +284,10 @@ export async function sampleFirstStoryTerm(db: Database, providers: ProviderSet,
   if (usd === null && !voice.info.mock) throw new ConflictError(`The voice has no price for its model, so the sample is not made`);
   const cost = usd ?? 0;
   if (input.maxCostUsd !== undefined && cost > input.maxCostUsd) throw new ConflictError(`The sample would cost about $${cost.toFixed(2)}, more than the $${input.maxCostUsd.toFixed(2)} shown: it was not made`);
-  const spent = await db.providerCall.findMany({ where: { projectId }, select: { actualCostUsd: true, estimatedCostUsd: true } });
-  const spentUsd = spent.reduce((t, x) => t + Number(x.actualCostUsd ?? x.estimatedCostUsd ?? 0), 0);
-  const capUsd = Number(e.storyCapUsd);
+  // What the story may spend: the episode's cap per story and any grant to it, less what it spent (as its other steps).
+  const member = (await episodeBudget(db, e.id)).members.find((m) => m.projectId === projectId);
+  const spentUsd = member?.spentUsd ?? 0;
+  const capUsd = member?.capUsd ?? Number(e.storyCapUsd);
   if (spentUsd + cost > capUsd) throw new ConflictError(`The first story has $${Math.max(0, capUsd - spentUsd).toFixed(2)} left of its budget: the sample (about $${cost.toFixed(2)}) is not made`);
 
   const call = libraryCaller(db, providers, { projectId });
