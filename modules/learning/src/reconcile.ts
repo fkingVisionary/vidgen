@@ -45,7 +45,9 @@ export async function reconcileDecisions(db: Database, opts: { logger?: Logger }
     wanted.push({ at: a.createdAt, fact: { approval: a.id }, keys: [DECISION_SOURCES.approval(a.id)] });
   }
 
-  const events = await db.projectEvent.findMany({ where: { type: { in: decisionEventTypes() } }, select: { id: true, createdAt: true } });
+  // A hold the Director cleared itself (EPISODE_RESUMED by "director", the facts having answered it) is nobody's
+  // decision: it has no record (PILOT-DRY-2), so it is not looked for either.
+  const events = await db.projectEvent.findMany({ where: { type: { in: decisionEventTypes() }, NOT: { type: 'EPISODE_RESUMED', data: { path: ['by'], equals: 'director' } } }, select: { id: true, createdAt: true } });
   for (const e of events) wanted.push({ at: e.createdAt, fact: { event: e.id }, keys: [DECISION_SOURCES.event(e.id)] });
 
   const strikes = await db.commissioningDecision.findMany({ where: { decisionKey: { startsWith: 'strike:' } }, select: { decisionKey: true, createdAt: true } });
