@@ -1062,7 +1062,7 @@ the transition".
   changes too: every presenter segment and the cold open's narrator.
 - **Built** (NARR-1, 2026-12-05).
 
-## SW-035: A render resumes where it stopped: the silent picture in chunks keyed by what they show
+## SW-038: A render resumes where it stopped: the silent picture in chunks keyed by what they show
 
 Date: 2026-12-05. Decided by: the builder (RESUME-1, KI-23), within the
 brief's terms (a chunk keyed by the digest of its inputs; the final video byte
@@ -1111,7 +1111,7 @@ for byte or perceptually identical to one pass; no seam). Design:
 - What the brief left open, decided by the builder: the chunk length and the
   window for a hard cut; reuse by a perceptual bar for long videos; the
   conservative parts of the key (the narrator and captions whole, a
-  template's files whole: KI-411); the 7-day sweep; the wording.
+  template's files whole: KI-417); the 7-day sweep; the wording.
 - **Built** (RESUME-1, 2026-12-05).
 
 ## Found in code, not yet written up

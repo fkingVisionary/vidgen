@@ -179,7 +179,7 @@ Items stay unchecked until done and recorded in STATUS.md.
 - [x] `EPISODES_ENABLED` turned on with `QA_MODEL` set, once the New video screen and routes (V3) are live (2026-12-05); `EPISODES_AUTOPITCH` stays off until the pilot is published (SW-028)
 - [ ] Say What? set to L1 by the owner before the pilot's Start (New video warns at L0)
 - [ ] `AUTOPILOT_ENABLED` decided (false keeps the Judge advisory only)
-- [x] Renders kept safe from deploys: since RESUME-1 a deploy during a render costs the chunk in hand (about 60 s of video), and the next worker carries on from the chunks stored (KI-23 fixed). A separate render worker is still open (KI-31); a crash without a shutdown waits for the lock timeout (KI-410)
+- [x] Renders kept safe from deploys: since RESUME-1 a deploy during a render costs the chunk in hand (about 60 s of video), and the next worker carries on from the chunks stored (KI-23 fixed). A separate render worker is still open (KI-31); a crash without a shutdown waits for the lock timeout (KI-416)
 - [ ] `/api/health` reports real versus mock honestly (KI-09; the dashboard half is fixed)
 
 **Measure before the first episode**

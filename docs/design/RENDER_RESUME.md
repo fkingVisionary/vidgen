@@ -176,15 +176,15 @@ flat cartoon.
   13 minutes of render at 7 fps).
 - The narrator and the captions are in every chunk's digest whole: a change
   to his plan (a step-aside the look judge asks for) renders every chunk
-  again (KI-411).
+  again (KI-417).
 - A deploy that changes a drawing file of a template re-renders every chunk
   with that template, even where the change does not touch what it shows
-  (KI-411).
+  (KI-417).
 - Chunks of one render are not shared with another render of the same story
   (a send-back renders again in full), and an abandoned render's chunks wait
-  for the next story render's sweep (KI-412).
+  for the next story render's sweep (KI-418).
 - The frame render's segments are not split into chunks (they are short): a
   restart draws the segment in hand again.
 - The final upload and the silent checkpoint still buffer whole files (KI-24).
 - A crash without SIGTERM still waits for the lock timeout before the job is
-  picked up again (KI-410).
+  picked up again (KI-416).
