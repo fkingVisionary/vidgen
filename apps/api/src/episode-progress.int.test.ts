@@ -1,5 +1,5 @@
 import { INTERRUPTED_NOTE } from '@docengine/animation';
-import { EPISODE_PROGRESS_WORDS as W, type EpisodePageView } from '@docengine/core';
+import { EPISODE_ESCALATED, EPISODE_PROGRESS_WORDS as W, EPISODE_RESUMED, type EpisodePageView } from '@docengine/core';
 import { EVENT } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
@@ -185,6 +185,65 @@ describe('the episode as a progress view (V4)', () => {
     const frameResumed = await loadEpisodePage(db, fr.episodeId);
     expect(frameResumed.progress.frame).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts: resumed at part 3 of 5 after a restart" });
     noCodes(frameResumed);
+  });
+
+  it("a story's failed render: on Needs-you until it is rendered again, from its hold or the Animation page, not until its status moves (KI-510, KI-511)", async () => {
+    const ep = await heldStage(db);
+    const k1 = ep.stories[0]!;
+    const script = await db.script.findFirstOrThrow({ where: { projectId: k1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: k1, scriptId: script.id, version: 1, status: 'APPROVED', shotCount: 12 } });
+    await db.project.update({ where: { id: k1 }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date(Date.now() - 600_000) } });
+    const failed = await db.animationRender.create({ data: { projectId: k1, storyboardId: board.id, storyboardVersion: 1, status: 'FAILED', error: 'out of credit', maxCostUsd: 1, createdAt: new Date(Date.now() - 300_000) } });
+    // As the Autopilot escalates it (modules/judge/src/autopilot.ts renderFailedMessage), and the Director's hold over it.
+    const escalation = await db.projectEvent.create({
+      data: {
+        projectId: k1,
+        type: EVENT.AUTOPILOT_ACTION,
+        message: "The animated render of storyboard v1 failed at its first try: out of credit. Render it again from its episode's hold, or from the Animation page. Rendering it again costs about $0.56.",
+        data: { action: 'ESCALATED', gate: null, judgementId: null, status: 'STORYBOARD_APPROVED', level: 'L1', code: 'render-failed', key: `render-failed:${failed.id}` },
+        createdAt: new Date(Date.now() - 240_000),
+      },
+    });
+    const hold = await db.projectEvent.create({
+      data: {
+        projectId: ep.frameProjectId,
+        type: EPISODE_ESCALATED,
+        message: 'The Director needs you (job-failed): story K1 stopped',
+        data: { episodeId: ep.episodeId, kind: 'job-failed', code: 'member-escalated', key: `member-escalated:${k1}:${escalation.id}`, status: 'COMMISSIONING', message: 'story K1 stopped', choices: [{ action: 'CONTINUE', label: 'Render K1 again (about $0.56)' }] },
+        createdAt: new Date(Date.now() - 200_000),
+      },
+    });
+    const resumed = (by: string) =>
+      db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_RESUMED, message: `Resumed (test, ${by})`, data: { episodeId: ep.episodeId, action: 'CONTINUE', candidateKey: null, note: null, kind: 'job-failed', code: 'member-escalated', escalationId: hold.id, by } } });
+    const k1Card = async () => (await loadEpisodePage(db, ep.episodeId)).progress.needsYou.filter((n) => n.kind === 'STORY' && n.href === `/projects/${k1}`);
+    const k1Lane = async () => (await loadEpisodePage(db, ep.episodeId)).progress.stories.find((s) => s.projectId === k1)!;
+
+    const before = await k1Card();
+    expect(before).toHaveLength(1);
+    // KI-512: one try, said as one.
+    expect(before[0]!.detail).not.toMatch(/again/i);
+    expect((await k1Lane()).state).toBe('YOU');
+    noCodes(await loadEpisodePage(db, ep.episodeId));
+
+    // The Director clearing its own hold is not the owner's answer: it stays.
+    await resumed('director');
+    expect(await k1Card()).toHaveLength(1);
+
+    // The owner answers the hold with "Render it again": not theirs any more, before its Autopilot has looked.
+    const owner = await resumed('owner');
+    expect(await k1Card()).toEqual([]);
+    expect((await k1Lane()).state).not.toBe('YOU');
+    await db.projectEvent.delete({ where: { id: owner.id } });
+    expect(await k1Card()).toHaveLength(1);
+
+    // Rendered again from the Animation page: a newer render queued, then running, takes it off; failing again brings it back.
+    const again = await db.animationRender.create({ data: { projectId: k1, storyboardId: board.id, storyboardVersion: 1, status: 'QUEUED', maxCostUsd: 1 } });
+    expect(await k1Card()).toEqual([]);
+    expect((await k1Lane()).state).not.toBe('YOU');
+    await db.animationRender.update({ where: { id: again.id }, data: { status: 'RUNNING', startedAt: new Date() } });
+    expect(await k1Card()).toEqual([]);
+    await db.animationRender.update({ where: { id: again.id }, data: { status: 'FAILED', error: 'out of credit' } });
+    expect(await k1Card()).toHaveLength(1);
   });
 
   it('its channel paused: the page and the card lead with it; resumed at L0: they say the stories wait (KI-365, KI-366)', async () => {

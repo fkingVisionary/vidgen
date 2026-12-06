@@ -9,7 +9,7 @@ import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { applyFix, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
-import { EPISODE_RENDER_ACCEPTED, cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
+import { EPISODE_RENDER_ACCEPTED, cannotStartHold, renderAgainAsked, resumedFor, unreadableBudgetHold } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
 import { watched } from './waiting.ts';
@@ -351,11 +351,13 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
  * takes the turn, the others wait for the next) or judges a render that has finished. A nudge that changes nothing
  * leaves the stall watch as it was (the decision is the same).
  */
-export function renderTurnWaiting(snap: Pick<EpisodeSnapshot, 'members'>, view: Pick<ProductionView, 'segments'>): string[] {
+export function renderTurnWaiting(snap: Pick<EpisodeSnapshot, 'members'> & Partial<Pick<EpisodeSnapshot, 'resumes'>>, view: Pick<ProductionView, 'segments'>): string[] {
   const live = snap.members.filter((m) => !m.archived);
   if (live.some((m) => m.activeJobs.includes('ANIMATION_RENDER'))) return [];
   const open = new Set(view.segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED').map((s) => s.storyProjectId!));
-  return live.filter((m) => open.has(m.projectId) && m.status === 'STORYBOARD_APPROVED' && !m.activeJobs.length && !m.autopilotBusy && !m.escalated).map((m) => m.projectId);
+  // A story whose failed render the owner asked for again (KI-510) waits for the turn too: its escalation is answered.
+  const waits = (m: (typeof live)[number]) => !m.escalated || renderAgainAsked({ resumes: snap.resumes ?? [] }, m);
+  return live.filter((m) => open.has(m.projectId) && m.status === 'STORYBOARD_APPROVED' && !m.activeJobs.length && !m.autopilotBusy && waits(m)).map((m) => m.projectId);
 }
 
 /**

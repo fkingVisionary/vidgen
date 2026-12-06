@@ -173,6 +173,8 @@ export interface ResumeSnap {
   kind: EpisodeHoldKind | null;
   code: string | null;
   createdAt: Date;
+  /** Who answered it: the owner, or the Director when the facts answered it (DIRECTOR_ACTOR; absent: not read). */
+  by?: string | null;
 }
 
 /** The episode's budget as the Director reads it: its committed cost, or why it cannot be read (an unreadable grant). */
@@ -390,7 +392,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     resumes: events.flatMap((ev) => {
       if (ev.type !== EPISODE_RESUMED) return [];
       const d = EpisodeResumedData.safeParse(ev.data);
-      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt, by: d.data.by }] : [];
     }),
     budget,
     names,

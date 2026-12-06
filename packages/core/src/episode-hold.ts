@@ -97,6 +97,13 @@ export const OWNER_HOLD_WORDS = {
    * stored message, the job and the logs.
    */
   stepFailed: '{Step} stopped with an error, even after trying again.',
+  /** A step that failed at its first try, not tried again (a non-retryable error, KI-512): no retry is claimed. */
+  stepFailedOnce: '{Step} stopped with an error.',
+  /**
+   * A story whose render failed (KI-510): what its "Render it again" does, after the step's sentence. The render starts
+   * over (no part of the failed one is kept), waits for the episode's render turn, and the episode carries on after it.
+   */
+  renderAgain: 'Render it again here: it starts over, and the episode carries on once it is done.',
   stepStopped: '{Step} was stopped before it finished.',
   stepStuck: '{Step} keeps stopping with the same error, so it is not tried again on its own.',
   stepMissing: '{Step} finished, but some of them are still not rendered.',
@@ -197,6 +204,7 @@ export const OWNER_HOLD_WORDS = {
     namesDecided: 'Go on: the names are decided',
     grant: 'Give {story} more from the episode’s budget',
     lookAgainNow: 'Go on: look again',
+    renderAgain: 'Render {story} again',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -416,10 +424,21 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       break;
     }
     case 'member-escalated': {
-      // A story's (or the frame's) Autopilot escalated a step that failed after its retries: the step, named.
+      // A story's (or the frame's) Autopilot escalated a step that failed: the step, named (with "even after trying
+      // again" only when it was tried again, KI-512).
       if (kind === 'job-failed') {
         const failed = failedStepOf(raw, story);
-        if (failed) sentence = fill(W.stepFailed, { Step: upper(failed) });
+        if (failed) sentence = fill(triedAgain(raw) ? W.stepFailed : W.stepFailedOnce, { Step: upper(failed) });
+        // KI-510: a story's failed render is rendered again from here, at about what the failed one was estimated at.
+        // A hold written before it offered this (its CONTINUE "Go on: … is fixed") keeps its own words.
+        if (/\(render-failed\)/.test(raw) && story && input.choices.some((c) => c.action === 'CONTINUE' && /^Render\b/.test(c.label))) {
+          if (sentence) sentence = `${sentence} ${W.renderAgain}`;
+          choices = input.choices.map((c) => {
+            if (c.action !== 'CONTINUE' || !/^Render\b/.test(c.label)) return generic(c);
+            const usd = Number(/\(about \$(\d+(?:\.\d+)?)\)/.exec(c.label)?.[1]);
+            return choice(c, fill(C.renderAgain, { story }), Number.isFinite(usd) && usd > 0 ? usd : null);
+          });
+        }
       }
       break;
     }
@@ -445,10 +464,17 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   return { sentence, details, choices: choices ?? input.choices.map(generic) };
 }
 
+/**
+ * Whether a failed step was tried again before it was escalated (KI-512): the Autopilot says "at its first try" of a job
+ * that was not (a non-retryable error), "after N tries" of one that was. A message that says neither (written before
+ * the count was said, or by the Director) keeps "even after trying again", as it always did.
+ */
+export const triedAgain = (message: string): boolean => !/ failed(?: in [A-Za-z_ ]+?)? at its first try\b/.test(message);
+
 /** "Rendering “…” stopped with an error, even after trying again.": a story's or the frame's failed step, said for the owner (KI-369). */
 export function failedStepSentence(message: string, story: string | null, frame?: boolean): string {
   const step = failedStepOf(message, story, frame) ?? OWNER_HOLD_WORDS.steps.some;
-  return fill(OWNER_HOLD_WORDS.stepFailed, { Step: upper(step) });
+  return fill(triedAgain(message) ? OWNER_HOLD_WORDS.stepFailed : OWNER_HOLD_WORDS.stepFailedOnce, { Step: upper(step) });
 }
 
 /** The episode's own step a job-failed hold is about, from the Director's words (null: not one it names). */

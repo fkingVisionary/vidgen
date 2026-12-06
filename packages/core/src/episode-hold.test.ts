@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, ownerHold, ownerNamedSentence, type OwnerHoldInput } from './episode-hold.ts';
+import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, failedStepSentence, ownerHold, ownerNamedSentence, type OwnerHoldInput } from './episode-hold.ts';
 
 const TITLES = { K3: 'The Cobra Effect', K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
 const COSTS = { researchUsd: 4.5, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
@@ -188,6 +188,33 @@ describe('ownerHold: every hold in the owner words', () => {
     expect(hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [] }).details).toBe('What the error said is kept with the episode’s record, for whoever looks into it.');
     // A hold that is not a failure keeps its own words in the details.
     expect(hold({ kind: 'job-failed', code: 'stalled', message: 'The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: the frame render. Look at what it waits for', choices: [] }).details).toMatch(/^The episode has waited 4 min/);
+  });
+
+  it("a story's failed render: one choice renders it again, says what that costs, and what happens then (KI-510); no retry is claimed that did not happen (KI-512)", () => {
+    const FFMPEG = 'ffmpeg exited with code 1: [libx264 @ 0x55d] height not divisible by 2';
+    // PILOT-DRY-2: K1's render failed at attempt 1 of 3 on a non-retryable error.
+    const message = `Story K5 "The Great Hanoi Rat Hunt" waits for you: its Autopilot escalated it (render-failed). The animated render of storyboard v1 failed at its first try: ${FFMPEG}. Render it again from its episode's hold, or from the Animation page. Rendering it again costs about $0.56.`;
+    const h = hold({ kind: 'job-failed', code: 'member-escalated', message, choices: [{ action: 'CONTINUE', label: 'Render K5 again (about $0.56)' }] });
+    expect(h).toEqual({
+      sentence: 'Rendering “The Great Hanoi Rat Hunt” stopped with an error. Render it again here: it starts over, and the episode carries on once it is done.',
+      details: 'What the error said is kept with the episode’s record, for whoever looks into it.',
+      choices: [{ action: 'CONTINUE', label: 'Render “The Great Hanoi Rat Hunt” again', aboutUsd: 0.56 }],
+    });
+    clean(h);
+    // Tried three times: said so. With no estimate the choice says no cost.
+    const retried = hold({ kind: 'job-failed', code: 'member-escalated', message: message.replace('failed at its first try', 'failed after 3 tries').replace(' Rendering it again costs about $0.56.', ''), choices: [{ action: 'CONTINUE', label: 'Render K5 again' }] });
+    expect(retried.sentence).toBe('Rendering “The Great Hanoi Rat Hunt” stopped with an error, even after trying again. Render it again here: it starts over, and the episode carries on once it is done.');
+    expect(retried.choices).toEqual([{ action: 'CONTINUE', label: 'Render “The Great Hanoi Rat Hunt” again', aboutUsd: null }]);
+    // A hold set before it offered "Render it again" keeps its own words: its choice is not said to render anything.
+    const before = hold({ kind: 'job-failed', code: 'member-escalated', message: message.replace('failed at its first try', 'failed'), choices: [{ action: 'CONTINUE', label: 'Go on: K5 is fixed, or I decide it on its own page' }] });
+    expect(before.sentence).toBe('Rendering “The Great Hanoi Rat Hunt” stopped with an error, even after trying again.');
+    expect(before.choices.map((c) => c.label)).toEqual(['Go on']);
+    // Any other step of a story that failed at its first try: no "even after trying again" either, on the hold or in Needs you.
+    const once = 'Story K3 "The Cobra Effect" waits for you: its Autopilot escalated it (job-failed). SCRIPT failed in SCRIPTING at its first try: boom. Retry it or rewind the project.';
+    expect(hold({ kind: 'job-failed', code: 'member-escalated', message: once, choices: [{ action: 'CONTINUE', label: 'Go on: K3 is fixed, or I decide it on its own page' }] }).sentence).toBe('Writing the script of “The Cobra Effect” stopped with an error.');
+    expect(failedStepSentence(once, '“The Cobra Effect”')).toBe('Writing the script of “The Cobra Effect” stopped with an error.');
+    expect(failedStepSentence(once.replace(' at its first try', ' after 2 tries'), '“The Cobra Effect”')).toBe('Writing the script of “The Cobra Effect” stopped with an error, even after trying again.');
+    expect(failedStepSentence('A job failed in a phase at its first try: boom.', null)).toBe('A step of this episode stopped with an error.');
   });
 
   it('stories the owner named that could not be confirmed: each by its line, each choice saying which', () => {

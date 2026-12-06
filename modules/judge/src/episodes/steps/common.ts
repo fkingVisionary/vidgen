@@ -208,12 +208,20 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
         ],
       };
     }
+    // KI-510: a story whose render failed. "Go on" alone never rendered it again (its Autopilot escalates a failed render
+    // once, and waits): the owner's CONTINUE here is "Render it again", and the story's Autopilot renders it once more
+    // (Autopilot.renderAgainAsked), with what the failed render was estimated at, as the Autopilot said it.
+    const about = x.code === 'render-failed' ? renderAgainUsd(x.message) : null;
+    const go =
+      x.code === 'render-failed'
+        ? { action: 'CONTINUE' as const, label: `Render ${m.candidateKey ?? 'the story'} again${about !== null ? ` (about $${about.toFixed(2)})` : ''}` }
+        : { action: 'CONTINUE' as const, label: `Go on: ${m.candidateKey ?? 'the story'} is fixed, or I decide it on its own page` };
     return {
       kind: escalationKind(x),
       code: 'member-escalated',
       key,
       message: `Story ${label} waits for you${x.gate ? ` at ${JUDGE_GATE_LABELS[x.gate] ?? x.gate}` : ''}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 700)}`,
-      choices: [{ action: 'CONTINUE', label: `Go on: ${m.candidateKey ?? 'the story'} is fixed, or I decide it on its own page` }, ...(replace ? [{ action: 'REPLACE' as const, label: `Replace ${m.candidateKey}`, candidateKey: m.candidateKey! }] : [])],
+      choices: [go, ...(replace ? [{ action: 'REPLACE' as const, label: `Replace ${m.candidateKey}`, candidateKey: m.candidateKey! }] : [])],
     };
   }
   const f = snap.frame;
@@ -232,6 +240,27 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
   }
   return null;
 }
+
+/** What rendering a failed story again costs, as its Autopilot said it ("Rendering it again costs about $0.56."); null: not said. */
+export function renderAgainUsd(message: string): number | null {
+  const m = /Rendering it again costs about \$(\d+(?:\.\d+)?)\./.exec(message);
+  const usd = m ? Number(m[1]) : NaN;
+  return Number.isFinite(usd) && usd > 0 ? usd : null;
+}
+
+/**
+ * A story whose render failed and whose owner asked for it again on the episode's hold (KI-510: the CONTINUE of its
+ * member-escalated hold, never one the Director wrote itself): its Autopilot renders it again at its next look, so it
+ * is not the owner's any more, and it waits for the episode's render turn like a story that has not rendered yet.
+ */
+export function renderAgainAsked(snap: Pick<EpisodeSnapshot, 'resumes'>, m: Pick<MemberSnap, 'projectId' | 'escalated'>): boolean {
+  const x = m.escalated;
+  if (!x || x.code !== 'render-failed') return false;
+  return snap.resumes.some((r) => r.escalationKey === `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}` && r.action === 'CONTINUE' && r.by !== DIRECTOR_RESUMER);
+}
+
+/** The Director's name on a hold it cleared itself (director-ctx.ts DIRECTOR_ACTOR). */
+const DIRECTOR_RESUMER = 'director';
 
 /**
  * The member escalation the episode is held for, when the facts have answered it since (null: they have not): its

@@ -435,6 +435,8 @@ interface ActionRow {
   data: unknown;
   message: string;
   created_at: Date;
+  /** A failed render's escalation whose hold the owner answered with "Render it again" (KI-510): its Autopilot renders it again. */
+  render_again?: boolean;
 }
 
 /** The fields of an AUTOPILOT_ACTION event the progress view reads. */
@@ -549,11 +551,17 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
+    // KI-510: with whether a failed render's escalation was answered by the owner's "Render it again" on its hold.
     db.$queryRaw<ActionRow[]>`
-      SELECT DISTINCT ON (e.project_id) e.project_id, e.data, e.message, e.created_at
-        FROM project_events e JOIN projects p ON p.id = e.project_id
-       WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
-       ORDER BY e.project_id, e.created_at DESC, e.id DESC`,
+      SELECT a.project_id, a.data, a.message, a.created_at,
+             (a.data ->> 'action' = 'ESCALATED' AND a.data ->> 'code' = 'render-failed' AND EXISTS (
+                SELECT 1 FROM project_events h JOIN project_events r ON r.project_id = h.project_id AND r.type = ${EPISODE_RESUMED} AND r.data ->> 'escalationId' = h.id::text
+                 WHERE h.project_id = a.frame_project_id AND h.type = ${EPISODE_ESCALATED} AND h.data ->> 'key' = ${MEMBER_ESCALATED_KEY} || a.project_id::text || ':' || a.id::text
+                   AND r.data ->> 'action' = 'CONTINUE' AND COALESCE(r.data ->> 'by', '') <> 'director')) AS render_again
+        FROM (SELECT DISTINCT ON (e.project_id) e.project_id, e.id, e.data, e.message, e.created_at, ep.frame_project_id
+                FROM project_events e JOIN projects p ON p.id = e.project_id JOIN episodes ep ON ep.id = p.episode_id
+               WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
+               ORDER BY e.project_id, e.created_at DESC, e.id DESC) a`,
     // KI-23: the frame renders moving: queued again after a restart stopped one (its job's note), or where the running
     // attempt resumed (its EPISODE_FRAME_RESUMED since it started).
     db.$queryRaw<{ project_id: string; status: string; interrupted: boolean; resumed: unknown }[]>`
@@ -896,6 +904,25 @@ export function escalationOf(a: Pick<ActionRow, 'data' | 'message' | 'created_at
   return { kind: classifyEscalation({ code: d.code ?? null, key: d.key ?? null, judgementId: d.judgementId ?? null, message: a.message }), message: a.message, at: a.created_at };
 }
 
+/** The key prefix of the Director's hold for a member's escalation (modules/judge steps/common.ts MEMBER_ESCALATED). */
+const MEMBER_ESCALATED_KEY = 'member-escalated:';
+
+/**
+ * A member's escalation for a step that stopped with an error, as it stands for the owner (KI-511): not theirs any more
+ * once the step is being done again — the member has a job queued or running, or a render newer than the escalation
+ * that has not failed (rendered again from the Animation page, say), or the owner answered its hold with "Render it
+ * again" (KI-510: its Autopilot renders it at its next look). Any other escalation is as escalationOf read it.
+ */
+export function standingEscalation(
+  esc: { kind: EscalationKind; message: string; at: Date } | null,
+  f: { jobsActive: boolean; render: { status: string; createdAt: Date } | null; renderAgain: boolean },
+): { kind: EscalationKind; message: string; at: Date } | null {
+  if (!esc || !FAILED_ESCALATIONS.has(esc.kind)) return esc;
+  if (f.jobsActive || f.renderAgain) return null;
+  if (f.render && f.render.createdAt.getTime() > esc.at.getTime() && f.render.status !== 'FAILED' && f.render.status !== 'CANCELLED') return null;
+  return esc;
+}
+
 /** The Judge passed the member's newest render as its segment (the Autopilot's newest action records it). */
 const passedRender = (a: Pick<ActionRow, 'data'> | undefined): boolean => {
   const d = (a?.data ?? null) as ActionData | null;
@@ -1006,7 +1033,11 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const jobs = projectId ? l.jobTypes.get(projectId) : undefined;
     const render = projectId ? l.renders.get(projectId)?.latest : null;
     const action = projectId ? l.actions.get(projectId) : undefined;
-    const escalation = escalationOf(action);
+    const escalation = standingEscalation(escalationOf(action), {
+      jobsActive: !!jobs && (jobs.running.length > 0 || jobs.queued.length > 0),
+      render: render ? { status: render.status, createdAt: render.created_at } : null,
+      renderAgain: !!action?.render_again,
+    });
     const names = projectId ? (l.names.get(projectId) ?? []) : [];
     const held = heldOver(esc, c?.candidateKey ?? null);
     const lane = storyLaneOf({
@@ -1033,7 +1064,7 @@ function frameOf(e: EpisodeRow, l: Loaded) {
   const member = l.members.get(e.frameProjectId) ?? null;
   const jobs = l.jobTypes.get(e.frameProjectId);
   const parts = (l.segments.get(e.id) ?? []).filter((s) => s.role !== 'STORY');
-  const escalation = escalationOf(l.actions.get(e.frameProjectId));
+  const escalation = standingEscalation(escalationOf(l.actions.get(e.frameProjectId)), { jobsActive: !!jobs && (jobs.running.length > 0 || jobs.queued.length > 0), render: null, renderAgain: false });
   const names = l.names.get(e.frameProjectId) ?? [];
   const lane = frameLaneOf({
     episodeStatus: e.status,
