@@ -3229,6 +3229,14 @@ model Episode {
   themeDecidedBy   String?       @map("theme_decided_by")
   themeDecidedAt   DateTime?     @map("theme_decided_at") @db.Timestamptz(3)
   themeReason      String?       @map("theme_reason")
+  /// "Make one story first" (PILOT-SAFE-1, SW-040), chosen at Gate 1's Start: the Director commissions the first story
+  /// alone, the owner reads its script and watches it finished, and only then are the others made.
+  oneStoryFirst    Boolean       @default(false) @map("one_story_first")
+  /// The story the owner read and passed at the first stop ("Looks good"): until the rest start, it alone is voiced,
+  /// storyboarded and rendered before the episode narrates (memberHold). No foreign key: it only names the project.
+  firstStoryProjectId String?    @map("first_story_project_id") @db.Uuid
+  /// When the owner watched story 1 and tapped "Make the rest" (null: not yet).
+  restStartedAt    DateTime?     @map("rest_started_at") @db.Timestamptz(3)
   /// Director lease: one advancer per episode across processes.
   leaseOwner       String?       @map("lease_owner")
   leaseUntil       DateTime?     @map("lease_until") @db.Timestamptz(3)
@@ -3508,6 +3516,8 @@ enum OwnerDecisionKind {
   RULE_DECISION
   SUGGESTION_DECISION
   CANCEL
+  FIRST_STORY_SCRIPT
+  FIRST_STORY_WATCH
 }
 
 /// Where it was decided: the progress model's steps (PRODUCTION_STEPS), plus SAMPLE and LIBRARY.

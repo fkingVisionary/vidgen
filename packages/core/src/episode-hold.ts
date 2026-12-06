@@ -74,6 +74,8 @@ export const OWNER_HOLD_WORDS = {
     config: 'Something needs fixing before this episode can go on.',
     'job-failed': 'A step of this episode stopped with an error, even after trying again.',
     pitch: 'The stories for this episode need you.',
+    'first-script': 'The first story’s script is ready for you to read before anything is recorded.',
+    'first-watch': 'The first story is finished: watch it before the other stories are made.',
   } satisfies Record<EpisodeHoldKind, string>,
   unknownKind: 'This episode is on hold and needs you.',
   /** "It is about "…"." after a sentence by kind alone, when the hold names a story. */
@@ -171,6 +173,10 @@ export const OWNER_HOLD_WORDS = {
   themeRepeat: 'A note on these stories: the theme is close to another episode’s, open or turned down lately.',
   topicRepeat: 'A note on these stories: the topic you asked for ({topic}) is close to another episode’s, open or turned down lately.',
   pitchNote: 'A note on these stories before you pick them.',
+  /** "Make one story first" (PILOT-SAFE-1, SW-040): the two stops, by the story's title. */
+  firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
+  firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
+  firstRefused: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.',
   what: { pitch: 'finding stories', repitch: 'finding more stories', look: 'the second look for {line}', story: '{story}', unknown: 'the next step' },
   states: { paused: 'paused', archived: 'archived' },
   choice: {
@@ -197,6 +203,10 @@ export const OWNER_HOLD_WORDS = {
     namesDecided: 'Go on: the names are decided',
     grant: 'Give {story} more from the episode’s budget',
     lookAgainNow: 'Go on: look again',
+    looksGood: 'Looks good',
+    changeThis: 'Change this',
+    makeTheRest: 'Make the rest',
+    fixThis: 'Fix this',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -388,6 +398,21 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       if (terms.length === 1) sentence = fill(W.namesOne, { term: terms[0]!, story: where });
       else if (terms.length > 1) sentence = fill(W.namesMany, { count: terms.length, terms: `${terms.slice(0, -1).join(', ')} and ${terms.at(-1)}` });
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.namesDecided, null) : generic(c)));
+      break;
+    }
+    case 'first-script':
+    case 'first-watch': {
+      // "Make one story first" (PILOT-SAFE-1): "Story K1 "…"'s script passed …" / "Story K1 "…" is finished …".
+      const s = story ?? (/^Story K\d+ "([^"]+)"/.exec(raw)?.[1] ? quoted(/^Story K\d+ "([^"]+)"/.exec(raw)![1]!) : 'the first story');
+      const script = input.code === 'first-script';
+      sentence = fill(script ? W.firstScript : W.firstWatch, { story: s });
+      choices = input.choices.map((c) =>
+        c.action === 'CONTINUE' ? choice(c, script ? C.looksGood : C.makeTheRest, null) : c.action === 'CHANGE' ? choice(c, script ? C.changeThis : C.fixThis, null) : generic(c),
+      );
+      break;
+    }
+    case 'first-refused': {
+      sentence = W.firstRefused;
       break;
     }
     case 'config': {

@@ -153,7 +153,7 @@ export type EpisodeStatusChangedData = z.infer<typeof EpisodeStatusChangedData>;
  * is the start of episodes.hold_reason (`<kind>: <sentence>`, as a weak pitch's `pitch:` always was) and travels in
  * the EPISODE_ESCALATED event's data, so the dashboard reads it without a column.
  */
-export const EPISODE_HOLD_KINDS = ['budget', 'runtime', 'order', 'research', 'qa', 'final', 'config', 'job-failed', 'pitch'] as const;
+export const EPISODE_HOLD_KINDS = ['budget', 'runtime', 'order', 'research', 'qa', 'final', 'config', 'job-failed', 'pitch', 'first-script', 'first-watch'] as const;
 export type EpisodeHoldKind = (typeof EPISODE_HOLD_KINDS)[number];
 
 /** episodes.hold_reason for a hold of `kind`: `<kind>: <sentence>` (at most 1000 characters). */
@@ -193,8 +193,13 @@ export function holdSentenceOf(reason: string): string {
  *
  * GRANT answers the hold on a story over its share of the episode's budget (story-over-share, PILOT-DRY): the story is
  * given more from what the episode has not committed (EPISODE_BUDGET_GRANTED), and its Autopilot tries the step again.
+ *
+ * CHANGE answers the stops of "Make one story first" (PILOT-SAFE-1, SW-040) with the owner's words (`note`, required):
+ * at the first ("Read story 1's script") story 1's script is revised with them as the brief, at the second ("Watch
+ * story 1") story 1 is rendered again with them as its fixes; the stop comes back once the Judge passes the change.
+ * CONTINUE at those stops is "Looks good" and "Make the rest".
  */
-export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN', 'ACCEPT', 'GRANT'] as const;
+export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN', 'ACCEPT', 'GRANT', 'CHANGE'] as const;
 export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
 /** The choices about one story the owner named: each names it by its number (1 = the first named). */
 export const NAMED_RESUME_ACTIONS = ['KEEP_LOOKING', 'DROP', 'SWAP'] as const satisfies readonly EpisodeResumeAction[];
@@ -251,6 +256,7 @@ export const EpisodeResumeInput = z
     if (d.action !== 'REPLACE' && d.action !== 'SWAP' && d.candidateKey) ctx.addIssue({ code: 'custom', message: 'only REPLACE and SWAP name a story', path: ['candidateKey'] });
     if (aboutNamed && d.named === undefined) ctx.addIssue({ code: 'custom', message: `${d.action} says which story you named it is about (named: its number)`, path: ['named'] });
     if (!aboutNamed && d.named !== undefined) ctx.addIssue({ code: 'custom', message: 'only KEEP_LOOKING, DROP and SWAP are about a story you named', path: ['named'] });
+    if (d.action === 'CHANGE' && (d.note?.length ?? 0) < 3) ctx.addIssue({ code: 'custom', message: 'say what to change (a few words, in note)', path: ['note'] });
   });
 export type EpisodeResumeInput = z.infer<typeof EpisodeResumeInput>;
 
@@ -514,8 +520,15 @@ export const EpisodeDecisionInput = z
      * struck; at most as many as the episode tells stories (the service checks both against the episode).
      */
     first: z.array(CandidateKey).max(12).optional(),
+    /**
+     * "Make one story first" (PILOT-SAFE-1, SW-040): the first story alone is made until the owner has read its script
+     * and watched it finished. Approve only. Absent: off, as before (the dashboard sends it, on by default before the
+     * channel's first episode reaches Gate 2: oneStoryFirstDefault).
+     */
+    oneStoryFirst: z.boolean().optional(),
   })
   .superRefine((d, ctx) => {
+    if (d.decision === 'DENY' && d.oneStoryFirst) ctx.addIssue({ code: 'custom', message: 'one story first is chosen when the stories are approved; a denial ends the pitch', path: ['oneStoryFirst'] });
     if (d.decision === 'DENY' && (d.reason?.length ?? 0) < 10) ctx.addIssue({ code: 'custom', message: 'a denial needs a reason (at least 10 characters): the next pitch learns from it', path: ['reason'] });
     if (d.decision === 'DENY' && d.strike?.length) ctx.addIssue({ code: 'custom', message: 'candidates are struck when the theme is approved; a denial ends the pitch', path: ['strike'] });
     if (d.strikeRetire && !d.strike?.length) ctx.addIssue({ code: 'custom', message: 'strikeRetire needs the candidates struck', path: ['strikeRetire'] });
@@ -1057,6 +1070,10 @@ export interface EpisodeView {
   hold: { reason: string; at: string | null } | null;
   /** Gate 1. */
   themeDecision: { decidedBy: string; decidedAt: string; reason: string | null } | null;
+  /** "Make one story first" (PILOT-SAFE-1, SW-040), as chosen at Gate 1's Start. */
+  oneStoryFirst: boolean;
+  /** Where the first story stands while the option is on (null: off). */
+  firstStory: EpisodeFirstStoryState | null;
   frameProjectId: string;
   candidates: CandidateView[];
   /** The current running order. */
@@ -1065,6 +1082,88 @@ export interface EpisodeView {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * An episode made one story first (PILOT-SAFE-1, SW-040): the stage the owner's two stops have reached. WRITING: story 1
+ * is researched and written (the others wait, nothing spent on them); READ: its script waits for the owner (the first
+ * stop); MAKING: the owner passed it, and it is voiced, drawn and rendered; WATCH: it is finished and waits for the
+ * owner (the second stop); REST: the owner tapped "Make the rest", and the episode goes on as any other.
+ */
+export const FIRST_STORY_STAGES = ['WRITING', 'READ', 'MAKING', 'WATCH', 'REST'] as const;
+export type FirstStoryStage = (typeof FIRST_STORY_STAGES)[number];
+
+export interface EpisodeFirstStoryState {
+  stage: FirstStoryStage;
+  /** The story made first: its project, once commissioned (null: not yet). */
+  projectId: string | null;
+  title: string | null;
+  /** When the owner tapped "Make the rest" (null: not yet). */
+  restStartedAt: string | null;
+}
+
+/** Which of the two stops waits for the owner (from the hold's kind). */
+export type FirstStoryStop = 'READ' | 'WATCH';
+
+/** One of the owner's notes at the stops (a review note on the episode: it may become a channel rule, never on its own). */
+export interface FirstStoryNoteView {
+  id: string;
+  channelId: string;
+  projectId: string | null;
+  target: { kind: string; ref: string };
+  text: string;
+  author: string;
+  status: 'OPEN' | 'RULED' | 'DISMISSED';
+  ruleId: string | null;
+  guideId: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+/**
+ * The first story's page section (GET /api/episodes/:id/first-story; PILOT-SAFE-1, SW-040): what the owner reads at
+ * either stop, in plain words. `mock`: something shown was made with stand-ins (the page says MOCK).
+ */
+export interface EpisodeFirstStoryView {
+  episodeId: string;
+  stage: FirstStoryStage;
+  /** The stop waiting for the owner now (null: neither). */
+  stop: FirstStoryStop | null;
+  story: { projectId: string; title: string } | null;
+  /** The script as it will be spoken: its parts in order, each with its paragraphs (null: no approved script yet). */
+  script: { version: number; seconds: number | null; words: number; parts: { n: number; title: string; paragraphs: { text: string; quote: boolean }[] }[] } | null;
+  /** The Judge on what the stop is about (the script at the first, the finished story at the second). */
+  judge: { verdict: string; score: number | null; summary: string; scores: { label: string; score: number; reason: string }[]; notes: string[] } | null;
+  /** The names and words the narrator could say wrong, each with how it is to be said (null: as the voice reads it) and its sample, once made. */
+  terms: { term: string; sayAs: string | null; why: string | null; sample: { url: string; mock: boolean } | null }[];
+  /** What one term's sample costs (about, in US$; null: the voice has no price) and the voice it is made with. */
+  termSample: { aboutUsd: number | null; voice: string; mock: boolean } | null;
+  /** The finished story (the second stop): its video, with captions from the narration it was timed on. */
+  video: { url: string; seconds: number | null; captions: { timelineUrl: string; narrationOffsetMs: number } | null; mock: boolean } | null;
+  /** The owner's notes on the first story, oldest first. */
+  notes: FirstStoryNoteView[];
+  /** The stop's choices, labelled (empty: no stop waits). */
+  choices: OwnerHoldChoice[];
+  /** How many other stories "Make the rest" starts, and what the story made first has spent. */
+  rest: { stories: number; spentUsd: number };
+  mock: boolean;
+}
+
+/** POST /api/episodes/:id/first-story/terms/sample: one term, voiced in the channel's voice (priced before the call). */
+export const FirstStoryTermSampleInput = z.strictObject({ term: z.string().trim().min(1).max(120), maxCostUsd: z.number().positive().max(1).optional() });
+export type FirstStoryTermSampleInput = z.infer<typeof FirstStoryTermSampleInput>;
+
+/** How an owner's note at either stop is carried into the other stories' briefs. */
+export const ownerNoteLine = (text: string) => `The owner said, about story 1: ${text.trim()}`;
+
+/**
+ * The owner's notes a story of an episode made one story first was commissioned with (project.metadata.ownerNotes,
+ * each "The owner said, about story 1: …"): its script and storyboard briefs include them. Empty: none.
+ */
+export function ownerNotesOf(metadata: unknown): string[] {
+  const notes = (metadata && typeof metadata === 'object' ? (metadata as { ownerNotes?: unknown }).ownerNotes : undefined) ?? [];
+  return Array.isArray(notes) ? notes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0).map((n) => n.trim()).slice(0, 12) : [];
 }
 
 // ── The New video sheet (V3): what the dashboard reads before and after Gate 1 ──

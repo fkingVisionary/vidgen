@@ -91,6 +91,7 @@ import {
 import { EVENT, NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
 import { ownerWaitSentence, waitingData, waitingViewOf, type StoryTitles, type WaitingData } from './episode-words.ts';
+import { firstStoryState, oneStoryFirstDefault, stopOfHold } from './first-story.ts';
 import { mediaUrl } from './media.ts';
 
 /**
@@ -816,6 +817,8 @@ function episodeView(e: EpisodeRow, l: Loaded, extra: { decisions?: Map<string, 
     repitchesUsed: e.repitchesUsed,
     hold: e.holdReason ? { reason: e.holdReason, at: e.heldAt?.toISOString() ?? null } : null,
     themeDecision: e.themeDecidedBy && e.themeDecidedAt ? { decidedBy: e.themeDecidedBy, decidedAt: e.themeDecidedAt.toISOString(), reason: e.themeReason } : null,
+    oneStoryFirst: e.oneStoryFirst,
+    firstStory: firstStoryState(e, l.candidates.get(e.id) ?? []),
     frameProjectId: e.frameProjectId,
     candidates: (l.candidates.get(e.id) ?? []).map((c) => candidateView(c, extra.decisions?.get(c.id) ?? [])),
     segments: (l.segments.get(e.id) ?? []).map(segmentView),
@@ -1031,6 +1034,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     status: e.status,
     storiesTarget: e.storiesTarget,
     held: hold !== null && isOpen(e.status),
+    stop: stopOfHold(e.holdReason),
     journey: journey.now,
     finding: !!activity.finding,
     ownRunning: (l.jobTypes.get(e.frameProjectId)?.running ?? []).some((t) => OWN_JOBS.includes(t)),
@@ -1297,11 +1301,12 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
   const e = UUID.test(id) ? await db.episode.findUnique({ where: { id }, include: { ...EPISODE_INCLUDE, channel: { select: { id: true, slug: true, name: true, internal: true } } } }) : null;
   if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
   const row: EpisodeRow = { ...e, channel: { id: e.channel.id, slug: e.channel.slug, name: e.channel.name } };
-  const [l, ledger, cuts, channel] = await Promise.all([
+  const [l, ledger, cuts, channel, firstDefault] = await Promise.all([
     loadRows(db, [row], o),
     db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' } }),
     db.channel.findUniqueOrThrow({ where: { id: row.channelId }, select: { status: true } }),
+    row.status === 'PITCHED' || row.status === 'PITCHING' ? oneStoryFirstDefault(db, row.channelId) : Promise.resolve(false),
   ]);
   const decisions = new Map<string, CommissioningDecisionView[]>();
   for (const d of ledger) {
@@ -1336,5 +1341,6 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
     since: (l.statusAt.get(row.frameProjectId) ?? row.createdAt).toISOString(),
     mock: l.mock.has(row.id),
     progress,
+    oneStoryFirstDefault: firstDefault,
   };
 }

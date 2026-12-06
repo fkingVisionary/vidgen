@@ -1,0 +1,311 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { libraryCaller, sampleVoice, voiceUsd } from '@docengine/animation';
+import {
+  EpisodeEscalatedData,
+  holdKindOf,
+  ownerHold,
+  type EpisodeFirstStoryState,
+  type EpisodeFirstStoryView,
+  type FirstStoryNoteView,
+  type FirstStoryStop,
+  type FirstStoryTermSampleInput,
+  type JudgeScore,
+  type Rubric,
+} from '@docengine/core';
+import type { Database, Prisma } from '@docengine/database';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import { buildAssetKey, type ProviderSet } from '@docengine/providers';
+import { loadScriptForVoice, proposeEntries, rulesFor } from '@docengine/voice';
+import { mediaUrl } from './media.ts';
+
+/**
+ * "Make one story first" (PILOT-SAFE-1, SW-040) on the episode's page: the option's state (on the episode view), its
+ * default at Gate 1, and the first story's section at either stop (the script as it will be spoken with the Judge's
+ * scores and notes, the names to hear, the finished story with its captions, the owner's notes).
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The stops' own escalation key: `first-script:<story>:<pass>`, `first-watch:<story>:<pass>`. */
+const STOP_KEY = /^first-(script|watch):([0-9a-f-]{36}):/;
+/** What a term's sample is kept as on story 1 (an asset reused for the same term, voice and text). */
+const TERM_ROLE = 'first-story-term';
+
+type FirstStoryEpisode = { oneStoryFirst: boolean; firstStoryProjectId: string | null; restStartedAt: Date | null; holdReason: string | null };
+type FirstStoryCandidate = { status: string; rank: number; candidateKey: string; title: string; projectId: string | null };
+
+/** The stop the hold is (null: none of the two). */
+export function stopOfHold(holdReason: string | null): FirstStoryStop | null {
+  const kind = holdReason ? holdKindOf(holdReason) : null;
+  return kind === 'first-script' ? 'READ' : kind === 'first-watch' ? 'WATCH' : null;
+}
+
+/** The story made first: the one the owner passed, else the first live story by rank. */
+function firstCandidate(e: Pick<FirstStoryEpisode, 'firstStoryProjectId'>, candidates: readonly FirstStoryCandidate[]): FirstStoryCandidate | null {
+  if (e.firstStoryProjectId) return candidates.find((c) => c.projectId === e.firstStoryProjectId) ?? null;
+  return [...candidates].filter((c) => (c.status === 'ACCEPTED' || c.status === 'RESEARCHING') && c.projectId).sort((a, b) => a.rank - b.rank)[0] ?? null;
+}
+
+/** Where the first story stands (null: the option is off). */
+export function firstStoryState(e: FirstStoryEpisode, candidates: readonly FirstStoryCandidate[]): EpisodeFirstStoryState | null {
+  if (!e.oneStoryFirst) return null;
+  const c = firstCandidate(e, candidates);
+  const stop = stopOfHold(e.holdReason);
+  const stage = e.restStartedAt ? 'REST' : stop === 'WATCH' ? 'WATCH' : stop === 'READ' ? 'READ' : e.firstStoryProjectId ? 'MAKING' : 'WRITING';
+  return { stage, projectId: c?.projectId ?? null, title: c?.title ?? null, restStartedAt: e.restStartedAt?.toISOString() ?? null };
+}
+
+/** The episode statuses that are Gate 2 or after it (a rejection is Gate 2's answer). */
+const AT_OR_AFTER_GATE_2 = ['AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED', 'REJECTED'] as const;
+
+/**
+ * Gate 1's default for "Make one story first": on while no episode of the channel has reached Gate 2, off once one has
+ * (its status is Gate 2 or after it, or it was there once: an EPISODE_STATUS_CHANGED to AWAITING_APPROVAL on its frame).
+ */
+export async function oneStoryFirstDefault(db: Database, channelId: string): Promise<boolean> {
+  const reached = await db.episode.findFirst({ where: { channelId, status: { in: [...AT_OR_AFTER_GATE_2] } }, select: { id: true } });
+  if (reached) return false;
+  const frames = await db.episode.findMany({ where: { channelId }, select: { frameProjectId: true } });
+  if (!frames.length) return true;
+  const once = await db.projectEvent.findFirst({
+    where: { projectId: { in: frames.map((f) => f.frameProjectId) }, type: 'EPISODE_STATUS_CHANGED', data: { path: ['to'], equals: 'AWAITING_APPROVAL' } },
+    select: { id: true },
+  });
+  return !once;
+}
+
+function noteView(n: { id: string; channelId: string; projectId: string | null; targetKind: string; targetRef: string; text: string; author: string; status: string; ruleId: string | null; guideId: string | null; resolvedBy: string | null; resolvedAt: Date | null; createdAt: Date }): FirstStoryNoteView {
+  return {
+    id: n.id,
+    channelId: n.channelId,
+    projectId: n.projectId,
+    target: { kind: n.targetKind, ref: n.targetRef },
+    text: n.text,
+    author: n.author,
+    status: n.status as FirstStoryNoteView['status'],
+    ruleId: n.ruleId,
+    guideId: n.guideId,
+    resolvedBy: n.resolvedBy,
+    resolvedAt: n.resolvedAt?.toISOString() ?? null,
+    createdAt: n.createdAt.toISOString(),
+  };
+}
+
+/** The Judge's scores in the rubric's own words (its labels), and its notes (the fixes it would still make). */
+function judgeView(j: { verdict: string; score: number | null; summary: string; scores: Prisma.JsonValue; fixes: Prisma.JsonValue; rubric: Prisma.JsonValue }): EpisodeFirstStoryView['judge'] {
+  const rubric = j.rubric as Partial<Rubric> | null;
+  const labels = new Map((rubric?.criteria ?? []).map((c) => [c.id, c.label]));
+  const scores = (Array.isArray(j.scores) ? (j.scores as unknown as JudgeScore[]) : []).map((s) => ({ label: labels.get(s.criterion) ?? s.criterion.replace(/-/g, ' '), score: s.score, reason: s.reason }));
+  const notes = (Array.isArray(j.fixes) ? (j.fixes as { instruction?: unknown }[]) : []).map((f) => (typeof f.instruction === 'string' ? f.instruction : null)).filter((x): x is string => !!x);
+  return { verdict: j.verdict, score: j.score, summary: j.summary, scores, notes };
+}
+
+/** The terms of a script the narrator could say wrong: the project's list first, then the script's notes and what detection finds. */
+async function termsOf(db: Database, projectId: string, language: string, text: string, notes: Parameters<typeof proposeEntries>[1]) {
+  const listed = await db.voicePronunciation.findMany({ where: { projectId, language }, orderBy: { term: 'asc' }, select: { term: true, method: true, pronunciation: true, status: true, hint: true } });
+  const present = listed.filter((r) => text.includes(r.term));
+  const fresh = proposeEntries(text, notes, new Set(listed.map((r) => r.term)));
+  return [
+    ...present.map((r) => ({ term: r.term, sayAs: r.status === 'APPROVED' && r.method === 'ALIAS' && r.pronunciation ? r.pronunciation : r.hint, why: null as string | null, entry: { term: r.term, method: r.method, pronunciation: r.pronunciation, status: r.status } })),
+    ...fresh.map((e) => ({ term: e.term, sayAs: e.source === 'SCRIPT' ? e.hint : null, why: e.source === 'DETECTED' ? e.hint : null, entry: { term: e.term, method: e.method, pronunciation: e.pronunciation, status: e.status } })),
+  ].slice(0, 40);
+}
+
+/** The samples already made of the story's terms, by term (the newest of each). */
+async function samplesOf(db: Database, projectId: string) {
+  const rows = await db.mediaAsset.findMany({ where: { projectId, kind: 'OTHER', metadata: { path: ['role'], equals: TERM_ROLE } }, orderBy: { createdAt: 'desc' }, select: { id: true, isMock: true, metadata: true } });
+  const out = new Map<string, { id: string; mock: boolean; textHash: string | null; voiceKey: string | null }>();
+  for (const r of rows) {
+    const m = (r.metadata ?? {}) as { term?: unknown; textHash?: unknown; voiceKey?: unknown };
+    if (typeof m.term === 'string' && !out.has(m.term)) out.set(m.term, { id: r.id, mock: r.isMock, textHash: typeof m.textHash === 'string' ? m.textHash : null, voiceKey: typeof m.voiceKey === 'string' ? m.voiceKey : null });
+  }
+  return out;
+}
+
+async function episodeOf(db: Database, id: string) {
+  const e = UUID.test(id)
+    ? await db.episode.findUnique({ where: { id }, select: { id: true, channelId: true, frameProjectId: true, status: true, storiesTarget: true, storyCapUsd: true, oneStoryFirst: true, firstStoryProjectId: true, restStartedAt: true, holdReason: true, heldAt: true, channel: { select: { internal: true } } } })
+    : null;
+  if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
+  return e;
+}
+
+/** The first story's section of the episode's page (409: the episode was not made one story first). */
+export async function loadFirstStory(db: Database, providers: ProviderSet, id: string): Promise<EpisodeFirstStoryView> {
+  const e = await episodeOf(db, id);
+  if (!e.oneStoryFirst) throw new ConflictError('This episode makes all its stories at once: it was not started with "Make one story first"');
+  const candidates = await db.episodeCandidate.findMany({ where: { episodeId: e.id }, select: { status: true, rank: true, candidateKey: true, title: true, projectId: true } });
+  const state = firstStoryState(e, candidates)!;
+  const stop = stopOfHold(e.holdReason);
+  const c = firstCandidate(e, candidates);
+  const projectId = c?.projectId ?? null;
+  const notes = await db.reviewNote.findMany({ where: { targetKind: 'episode', targetRef: e.id }, orderBy: { createdAt: 'asc' } });
+
+  // The stop's choices, labelled as the episode's hold labels them.
+  let choices: EpisodeFirstStoryView['choices'] = [];
+  if (stop && e.heldAt) {
+    const ev = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: 'EPISODE_ESCALATED', createdAt: e.heldAt }, orderBy: { id: 'desc' }, select: { data: true } });
+    const held = EpisodeEscalatedData.safeParse(ev?.data);
+    if (held.success && STOP_KEY.test(held.data.key)) choices = ownerHold({ kind: held.data.kind, code: held.data.code, message: held.data.message, choices: held.data.choices, titles: c ? { [c.candidateKey]: c.title } : {} }).choices;
+  }
+
+  let script: EpisodeFirstStoryView['script'] = null;
+  let judge: EpisodeFirstStoryView['judge'] = null;
+  let terms: EpisodeFirstStoryView['terms'] = [];
+  let termSample: EpisodeFirstStoryView['termSample'] = null;
+  let video: EpisodeFirstStoryView['video'] = null;
+  let spentUsd = 0;
+  let mock = false;
+  if (projectId) {
+    const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { masterLanguage: true, isMock: true } });
+    mock = project.isMock;
+    const calls = await db.providerCall.findMany({ where: { projectId }, select: { actualCostUsd: true, estimatedCostUsd: true, isMock: true } });
+    spentUsd = Math.round(calls.reduce((t, x) => t + Number(x.actualCostUsd ?? x.estimatedCostUsd ?? 0), 0) * 100) / 100;
+    if (calls.some((x) => x.isMock)) mock = true;
+    const row = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true, estimatedDurationSec: true } });
+    const loaded = row ? await loadScriptForVoice(db, row.id) : null;
+    if (row && loaded) {
+      const text = loaded.sections.flatMap((s) => s.blocks.map((b) => b.text)).join('\n');
+      script = {
+        version: row.version,
+        seconds: row.estimatedDurationSec !== null ? Math.round(row.estimatedDurationSec) : null,
+        words: text.split(/\s+/).filter(Boolean).length,
+        parts: loaded.sections.map((s, i) => ({ n: i + 1, title: s.title, paragraphs: s.blocks.map((b) => ({ text: b.text, quote: b.speakerId !== null })) })),
+      };
+      const samples = await samplesOf(db, projectId);
+      terms = (await termsOf(db, projectId, project.masterLanguage, text, loaded.pronunciations)).map((t) => {
+        const s = samples.get(t.term);
+        return { term: t.term, sayAs: t.sayAs, why: t.why, sample: s ? { url: mediaUrl(s.id), mock: s.mock } : null };
+      });
+      try {
+        const v = await sampleVoice(db, providers.voice, projectId);
+        termSample = { aboutUsd: voiceUsd(providers.voice, v.effective.model, 24), voice: v.label, mock: v.mock };
+      } catch {
+        termSample = null;
+      }
+    }
+    if (stop !== 'WATCH' && row) {
+      const j = await db.judgement.findFirst({ where: { projectId, gate: 'SCRIPT', artifactId: row.id, advisory: false }, orderBy: { createdAt: 'desc' }, select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
+      judge = j ? judgeView(j) : null;
+    }
+    if (state.stage === 'WATCH' || state.stage === 'REST' || state.stage === 'MAKING') {
+      const render = await db.animationRender.findFirst({
+        where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true, assetId: true, voiceAssemblyId: true, report: true, asset: { select: { durationMs: true, isMock: true } } },
+      });
+      if (render?.assetId) {
+        const report = (render.report ?? {}) as { durationMs?: unknown; narrationOffsetMs?: unknown };
+        const ms = typeof report.durationMs === 'number' ? report.durationMs : (render.asset?.durationMs ?? null);
+        video = {
+          url: mediaUrl(render.assetId),
+          seconds: ms !== null ? Math.round(ms / 1000) : null,
+          captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
+          mock: render.asset?.isMock ?? mock,
+        };
+        if (video.mock) mock = true;
+        if (stop === 'WATCH') {
+          const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: render.id, advisory: false }, orderBy: { createdAt: 'desc' }, select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
+          judge = j ? judgeView(j) : null;
+        }
+      }
+    }
+  }
+  return {
+    episodeId: e.id,
+    stage: state.stage,
+    stop,
+    story: c && projectId ? { projectId, title: c.title } : null,
+    script,
+    judge,
+    terms,
+    termSample,
+    video,
+    notes: notes.map(noteView),
+    choices,
+    rest: { stories: Math.max(0, e.storiesTarget - 1), spentUsd },
+    mock,
+  };
+}
+
+export interface TermSampleResult {
+  term: string;
+  url: string;
+  mock: boolean;
+  /** What it cost (US$; 0: reused, or a stand-in voice). */
+  usd: number;
+  reused: boolean;
+}
+
+/**
+ * One term of the first story's script, voiced in the channel's voice (sampleVoice: a MOCK voice speaks with its own
+ * placeholder, and says so), as the narration will say it (the project's approved pronunciation, when it has one).
+ * Priced before the call (voiceUsd, refused over `maxCostUsd` or over what the story has left), recorded on the story's
+ * ledger (the episode's spend), and kept: the same term in the same voice is never bought twice.
+ */
+export async function sampleFirstStoryTerm(db: Database, providers: ProviderSet, id: string, input: FirstStoryTermSampleInput): Promise<TermSampleResult> {
+  const e = await episodeOf(db, id);
+  if (!e.oneStoryFirst) throw new ConflictError('This episode was not started with "Make one story first"');
+  const candidates = await db.episodeCandidate.findMany({ where: { episodeId: e.id }, select: { status: true, rank: true, candidateKey: true, title: true, projectId: true } });
+  const projectId = firstCandidate(e, candidates)?.projectId;
+  if (!projectId) throw new ConflictError('The first story has no script yet');
+  const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { masterLanguage: true } });
+  const row = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } });
+  const loaded = row ? await loadScriptForVoice(db, row.id) : null;
+  if (!loaded) throw new ConflictError('The first story has no approved script yet');
+  const text = loaded.sections.flatMap((s) => s.blocks.map((b) => b.text)).join('\n');
+  const term = (await termsOf(db, projectId, project.masterLanguage, text, loaded.pronunciations)).find((t) => t.term === input.term);
+  if (!term) throw new ConflictError(`"${input.term}" is not one of the names in the first story's script`);
+
+  const { voice, storage } = providers;
+  const v = await sampleVoice(db, voice, projectId);
+  const { effective } = v;
+  const rules = rulesFor(term.term, [term.entry].filter((x) => x.status === 'APPROVED') as Parameters<typeof rulesFor>[1]);
+  const spoken = rules.aliases.find((a) => a.term === term.term)?.alias ?? term.term;
+  const voiceKey = `${effective.provider}:${effective.voiceId}:${effective.model}`;
+  const textHash = createHash('sha256').update(`${spoken}|${JSON.stringify(rules.phonemes)}`).digest('hex');
+  const kept = (await samplesOf(db, projectId)).get(term.term);
+  if (kept && kept.textHash === textHash && kept.voiceKey === voiceKey) return { term: term.term, url: mediaUrl(kept.id), mock: kept.mock, usd: 0, reused: true };
+  if (!voice.info.mock && storage.info.mock) throw new ConflictError('A real sample needs durable storage: the configured storage is in memory and would lose paid audio on restart');
+
+  // Priced before the call, in cents: never over what the owner was shown, nor over what the story has left.
+  const usd = voiceUsd(voice, effective.model, spoken.length);
+  if (usd === null && !voice.info.mock) throw new ConflictError(`The voice has no price for its model, so the sample is not made`);
+  const cost = usd ?? 0;
+  if (input.maxCostUsd !== undefined && cost > input.maxCostUsd) throw new ConflictError(`The sample would cost about $${cost.toFixed(2)}, more than the $${input.maxCostUsd.toFixed(2)} shown: it was not made`);
+  const spent = await db.providerCall.findMany({ where: { projectId }, select: { actualCostUsd: true, estimatedCostUsd: true } });
+  const spentUsd = spent.reduce((t, x) => t + Number(x.actualCostUsd ?? x.estimatedCostUsd ?? 0), 0);
+  const capUsd = Number(e.storyCapUsd);
+  if (spentUsd + cost > capUsd) throw new ConflictError(`The first story has $${Math.max(0, capUsd - spentUsd).toFixed(2)} left of its budget: the sample (about $${cost.toFixed(2)}) is not made`);
+
+  const call = libraryCaller(db, providers, { projectId });
+  const result = await call('voice', 'generateNarration', () =>
+    voice.generateNarration({
+      text: spoken,
+      language: effective.language,
+      settings: { voiceId: effective.voiceId, model: effective.model, provider: voice.sentSettings(effective.providerSettings, effective.model).sent },
+      outputFormat: effective.outputFormat,
+      ...(rules.phonemes.length ? { pronunciations: rules.phonemes } : {}),
+    }),
+    { request: { purpose: 'first-story term sample', term: term.term, characters: spoken.length, model: effective.model, voiceId: effective.voiceId, profile: v.label }, summarize: (r) => ({ durationMs: r.durationMs, mimeType: r.mimeType, bytes: r.audio.byteLength }) },
+  );
+  const assetId = randomUUID();
+  const ext = result.mimeType === 'audio/mpeg' ? 'mp3' : 'wav';
+  const key = buildAssetKey({ projectId, language: effective.language, kind: 'OTHER', assetId, ext });
+  await storage.put(key, result.audio, { contentType: result.mimeType, metadata: { term: term.term.slice(0, 100) } });
+  await db.mediaAsset.create({
+    data: {
+      id: assetId,
+      projectId,
+      kind: 'OTHER',
+      storageKey: key,
+      mimeType: result.mimeType,
+      sizeBytes: BigInt(result.audio.byteLength),
+      durationMs: result.durationMs,
+      checksumSha256: createHash('sha256').update(result.audio).digest('hex'),
+      provider: voice.info.name,
+      isMock: voice.info.mock,
+      metadata: { role: TERM_ROLE, term: term.term, spoken, textHash, voiceKey, voice: v.label },
+    },
+  });
+  return { term: term.term, url: mediaUrl(assetId), mock: voice.info.mock, usd: voice.info.mock ? 0 : cost, reused: false };
+}
