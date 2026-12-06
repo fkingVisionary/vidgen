@@ -1017,6 +1017,9 @@ class RenderRun {
                 schema,
                 schemaName: 'AnimationChoreography',
                 system,
+                // The same system prompt for every section, re-staging and re-ask of a render (it depends on the guide
+                // only), sent one after another: the provider caches it (COST-1; headers only, the words are unchanged).
+                cacheSystemPrompt: true,
                 messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
                 effort: cfg.effort,
                 maxTokens: cfg.maxTokens,

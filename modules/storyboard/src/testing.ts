@@ -544,6 +544,8 @@ export class FakeStoryboardAI extends FakeScriptAI {
   repair: (prompt: string) => RepairOutput = () => ({ beats: [] });
   /** System prompts of the storyboard calls, by task. */
   storyboardSystems: Record<string, string[]> = {};
+  /** Whether each storyboard call asked the provider to cache its system prompt, by task (COST-1). */
+  storyboardCached: Record<string, boolean[]> = {};
   /** Beat ranges it proposed, by the key code gives them (VB01… in clock order). */
   private proposed = new Map<string, { from: string; to: string }>();
 
@@ -559,6 +561,7 @@ export class FakeStoryboardAI extends FakeScriptAI {
     const user = req.messages.map((m) => m.content).join('\n');
     (this.prompts[req.task] ??= []).push(user);
     (this.storyboardSystems[req.task] ??= []).push(req.system ?? '');
+    (this.storyboardCached[req.task] ??= []).push(req.cacheSystemPrompt === true);
     if (this.failNextTask === req.task) {
       this.failNextTask = null;
       throw new ProviderError('fake-ai', 'overloaded (test)', true);

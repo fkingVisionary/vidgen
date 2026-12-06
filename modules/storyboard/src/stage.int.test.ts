@@ -158,6 +158,13 @@ describe('the storyboard job (scripted model, MOCK voice, real database)', () =>
     const newCalls = await db.providerCall.findMany({ where: { projectId, jobId: job.id } });
     expect(newCalls.length).toBe(s.ai.calls['storyboard.beats']! + s.ai.calls['storyboard.shots']! + (s.ai.calls['storyboard.repair'] ?? 0));
     expect(newCalls.every((c) => c.kind === 'AI' && c.shotId === null)).toBe(true);
+    // COST-1: a system prompt sent again in the job (the shots call of each section) asks the provider to cache it; the
+    // words are the same for every section. A call made once (the beats call of a short scope, the repair) does not.
+    const shotsCached = s.ai.storyboardCached['storyboard.shots']!;
+    expect(shotsCached).toEqual(shotsCached.map(() => shotsCached.length > 1));
+    expect(new Set(s.ai.storyboardSystems['storyboard.shots']).size).toBe(1);
+    expect(s.ai.storyboardCached['storyboard.beats']).toEqual([false]);
+    expect(s.ai.storyboardCached['storyboard.repair'] ?? []).not.toContain(true);
     expect(await db.providerCall.count({ where: { projectId } })).toBe(calls + newCalls.length);
     expect(await db.mediaAsset.count({ where: { projectId, kind: { not: 'NARRATION_AUDIO' } } })).toBe(0);
     const summary = s.log.lines.find((l) => l.msg.startsWith('storyboard summary: v1 PARTIAL'));
