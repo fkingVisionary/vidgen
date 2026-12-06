@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DEFAULT_MASTER_LANGUAGE, LANGUAGE_CODES } from '../languages.ts';
-import { NARRATOR_LIMITS, NarratorBleed, NarratorScale } from './narrator.ts';
+import { ChannelNarratorModes, NARRATOR_LIMITS, NarratorBleed, NarratorScale } from './narrator.ts';
 import { RenderStylePack } from './render-spec.ts';
 import { IDEA_SCORE_WEIGHTS } from './studio.ts';
 
@@ -375,6 +375,13 @@ export const ChannelNarrator = z
      */
     scale: NarratorScale.optional(),
     bleed: NarratorBleed.optional(),
+    /**
+     * His modes inside a story (SW-042, docs/design/NARRATOR_MODES.md): presenter beats, big reactions (a pop-up, or
+     * a punch-in for a channel that wants one), peeks, his actions in place and how he comes and goes, never by a
+     * fade; every size kept clear of the captions' band and the honesty label. Absent: his corner in every window, as
+     * before.
+     */
+    modes: ChannelNarratorModes.optional(),
   })
   .refine((n) => n.minCoverage <= n.targetCoverage, { message: 'minCoverage is above targetCoverage', path: ['minCoverage'] });
 export type ChannelNarrator = z.infer<typeof ChannelNarrator>;

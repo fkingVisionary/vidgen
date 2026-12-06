@@ -1,11 +1,11 @@
-import { decodeMouthLevels, NARRATOR_LIMITS, narratorBleeds, narratorZone, type NarratorSize, type RenderNarrator, type RenderNarratorWindow } from '@docengine/core';
+import { decodeMouthLevels, NARRATOR_LIMITS, narratorBleeds, type NarratorSize, type RenderNarrator } from '@docengine/core';
 import { type FC, useId, useLayoutEffect, useMemo } from 'react';
 import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
-import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, presenterFrame, presenterTimeline, type PresenterTimeline, RIG_CHANGES, rigChanges, type TimelineBeat } from './mascot-rig.ts';
-import { blinkAt, bodyLimits, bodyStyle, LIVING_MOTION, type LivingTimeline, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
+import { fadeWeight, FIGURE_BOX, HALO, NO_SQUASH, presenterFrame, presenterTimeline, type PresenterTimeline, RIG_CHANGES, rigChanges, type TimelineBeat } from './mascot-rig.ts';
+import { type ModeBand, type ModeFrame, modeFrames, modeLimits, moveStyle, type NarratorCanvas, narratorBox, type NarratorWindowFrames, narratorWindowFrames, posesOver, punchStyle } from './narrator-modes.ts';
+import { blinkAt, bodyLimits, bodyOrigin, bodyStyle, LIVING_MOTION, type LivingTimeline, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
 import { Mascot, useMascotRig } from './presenter.tsx';
 import { useTheme } from './theme.tsx';
-import { msToFrame } from './timing.ts';
 
 /**
  * The narrator on screen (SW-024): the presenter, small in the bottom-left
@@ -41,35 +41,18 @@ import { msToFrame } from './timing.ts';
  *   screen at every frame, so a 'slide' edge is a fade in place (a slide
  *   would take his face over the frame's edge). Without them, as before.
  *
+ * - With spec.narrator.modes (SW-042) he leaves his corner for moments of
+ *   a window (narrator-modes.ts: a presenter beat, a pop-up, a peek, a
+ *   punch) and acts in place (a look, a point, a lean, a hop, a shrug, a
+ *   bob), coming and going by a rise, a drop, a slide or a spring, never a
+ *   fade: episode.tsx computes every frame's mode once (useNarratorModes)
+ *   and this draws it. Without modes, every frame as before.
+ *
  * A spec without a narrator, or with no window, draws nothing here.
  */
 
-/** Where the master canvas sits (px), in the shape the presenter's drawing takes (mascotBox's). */
-export interface NarratorCanvas {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  /** One master unit, px. */
-  unit: number;
-}
-
-/** The master canvas placed so the figure (FIGURE_BOX) fills narratorZone's figure box in a frame of width × height px, soles on its floor. */
-export const narratorBox = (size: NarratorSize, width: number, height: number): NarratorCanvas => {
-  const { figure } = narratorZone(size, width / height);
-  const unit = ((figure.y1 - figure.y0) * height) / (FIGURE_BOX.y1 - FIGURE_BOX.y0);
-  return { left: figure.x0 * width - FIGURE_BOX.x0 * unit, top: figure.y1 * height - FIGURE_BOX.y1 * unit, width: MASCOT_CANVAS.width * unit, height: MASCOT_CANVAS.height * unit, unit };
-};
-
-/** A window on the frame clock: he is on screen in frames from .. to − 1. */
-export interface NarratorWindowFrames {
-  from: number;
-  to: number;
-  window: RenderNarratorWindow;
-}
-
-export const narratorWindowFrames = (windows: readonly RenderNarratorWindow[], fps: number): NarratorWindowFrames[] =>
-  windows.map((window) => ({ from: msToFrame(window.fromMs, fps), to: msToFrame(window.toMs, fps), window }));
+// The canvas and the windows on the frame clock live with the modes (pure: the planner measures with them).
+export { type NarratorCanvas, narratorBox, type NarratorWindowFrames, narratorWindowFrames } from './narrator-modes.ts';
 
 /** The window a frame falls in; null: he is away. */
 export const narratorWindowAt = (windows: readonly NarratorWindowFrames[], frame: number): NarratorWindowFrames | null =>
@@ -199,6 +182,68 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   );
 };
 
-/** The narrator over the scenes (see the file's comment): nothing without spec.narrator or without a window. */
-export const NarratorOverlay: FC<{ narrator: RenderNarrator | undefined }> = ({ narrator }) =>
-  narrator && narrator.windows.length > 0 ? <NarratorFigure narrator={narrator} /> : null;
+// ── His modes (SW-042) ───────────────────────────────────────────────────────
+
+/** His modes over a video, computed once: the windows, his timeline, his corner, every frame's mode, and whether any punch scales the frame. */
+export interface NarratorModesPlan {
+  windows: NarratorWindowFrames[];
+  tl: PresenterTimeline;
+  corner: NarratorCanvas;
+  frames: ModeFrame[];
+  punches: boolean;
+}
+
+/** His modes for a spec's narrator (null: none, or no window): the frames every layer of the episode reads. */
+export const useNarratorModes = (narrator: RenderNarrator | undefined, width: number, height: number, band: ModeBand): NarratorModesPlan | null => {
+  const { fps, durationInFrames } = useVideoConfig();
+  return useMemo(() => {
+    if (!narrator?.modes || !narrator.windows.length) return null;
+    const windows = narratorWindowFrames(narrator.windows, fps);
+    const tl = narratorTimeline(narrator, windows, durationInFrames, fps);
+    const corner = narratorBox(narrator, width, height);
+    const frames = modeFrames({ modes: narrator.modes, windows, corner, width, height, fps, frames: durationInFrames, band, posesIn: (from, to) => posesOver(tl.beats, from, to) });
+    return { windows, tl, corner, frames, punches: narrator.modes.moments.some((m) => m.kind === 'punch') };
+  }, [narrator, fps, durationInFrames, width, height, band]);
+};
+
+/**
+ * The narrator in his corner or in a moment's mode at the current frame: a punch's scale (with the scenes), the
+ * move's or the action's shift and lean, then his living motion and a change's squash about his soles, as in his
+ * corner. A window's own edges are cuts here: he comes and goes by the modes' moves (a rise, a drop, a slide, a
+ * spring), never by a fade.
+ */
+const NarratorModesFigure: FC<{ narrator: RenderNarrator; modes: NarratorModesPlan }> = ({ narrator, modes }) => {
+  const frame = useCurrentFrame();
+  const { width, height } = useTheme();
+  const { rig, release } = useMascotRig(narrator.files);
+  const ns = useNamespace();
+  const { windows, tl, corner, frames } = modes;
+  const size: NarratorSize = narrator;
+  const life = useMemo(() => (narrator.motion ? narratorLife(narrator.motion, tl) : null), [narrator.motion, tl]);
+  const cornerLimits = useMemo(() => (life ? bodyLimits(corner, size, width, height) : null), [life, corner, size, width, height]);
+  useLayoutEffect(() => {
+    if (rig) release();
+  }, [rig, release]);
+  const shown = narratorShown(windows, corner, frame);
+  if (!rig || !shown) return null;
+  const m = frames[frame] ?? { kind: 'corner' as const, box: corner, squash: NO_SQUASH, eyes: 0, dx: 0, dy: 0, deg: 0, pivotY: null };
+  const rigSquash = presenterFrame(tl, frame).squash;
+  const body = life && cornerLimits ? narratorBody(life, tl, frame, modeLimits(cornerLimits, corner, m.box), m.box === corner ? rigSquash : undefined) : { deg: 0, y: 0 };
+  // His own squash for a move, unless the rig is squashing him for a pose change on the same frames.
+  const sq = rigSquash.x === 1 && rigSquash.y === 1 ? m.squash : NO_SQUASH;
+  const o = bodyOrigin(m.box);
+  const blink = Math.max(life ? blinkAt(life, frame) : 0, m.eyes);
+  return (
+    <AbsoluteFill style={punchStyle(m)}>
+      <AbsoluteFill style={moveStyle(m)}>
+        <AbsoluteFill style={{ transform: `translate(0px, ${body.y.toFixed(2)}px) rotate(${body.deg.toFixed(3)}deg) scale(${sq.x.toFixed(4)}, ${sq.y.toFixed(4)})`, transformOrigin: `${o.x.toFixed(2)}px ${o.y.toFixed(2)}px` }}>
+          <Mascot rig={rig} tl={tl} frame={frame} box={m.box} ns={ns} halo={shown.halo} {...(blink > 0 ? { blink } : {})} />
+        </AbsoluteFill>
+      </AbsoluteFill>
+    </AbsoluteFill>
+  );
+};
+
+/** The narrator over the scenes (see the file's comment): nothing without spec.narrator or without a window; with `modes`, in his modes. */
+export const NarratorOverlay: FC<{ narrator: RenderNarrator | undefined; modes?: NarratorModesPlan | null }> = ({ narrator, modes }) =>
+  narrator && narrator.windows.length > 0 ? modes ? <NarratorModesFigure narrator={narrator} modes={modes} /> : <NarratorFigure narrator={narrator} /> : null;

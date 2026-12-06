@@ -1,4 +1,4 @@
-import type { BeatFunction, CastBasis, ChannelStyleGuideContent, ContinuitySpec, DeliveryEmotion, ScriptBlockClass, ShotSpec, ShotSubjectDetail, VisualTreatment } from '@docengine/core';
+import type { BeatFunction, CastBasis, ChannelStyleGuideContent, ContinuitySpec, DeliveryEmotion, EmphasisLevel, ScriptBlockClass, ShotSpec, ShotSubjectDetail, VisualTreatment } from '@docengine/core';
 
 /**
  * The pure inputs of the animated render's planning: the storyboard's shots
@@ -36,6 +36,8 @@ export interface ShotInput {
   beatKey?: string;
   /** The delivery emotion of the spine block over the shot's midpoint (the narrator's reactions); absent or null: not said. */
   emotion?: DeliveryEmotion | null;
+  /** The script's stressed words and phrases of the spine blocks under the shot (the narrator's modes time a pop-up or a hop on them, SW-042); absent: not said. */
+  emphasis?: { text: string; level: EmphasisLevel }[];
   /** A sourced image attached to the shot (a document, an archival image), as a public-dir path; null: none. */
   sourcedImage: string | null;
   /** Revision 2: the first shot of its section (a text/motion treatment may be a chapter card only here). */

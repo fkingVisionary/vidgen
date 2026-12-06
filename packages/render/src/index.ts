@@ -58,6 +58,32 @@ export {
   type Span,
 } from './loudness.ts';
 export { FIGURE_BOX, HALO, needsHalo } from './compositions/mascot-rig.ts';
+export {
+  ALL_POSES,
+  artRightBelow,
+  ASSUMED_CAPTION_BAND,
+  captionBandOf,
+  clearOfBand,
+  clearOfLabel,
+  furthestFaceX,
+  MODE_ROOM,
+  modeFrames,
+  modeShares,
+  momentFrames,
+  narratorBox,
+  narratorWindowFrames,
+  PEEK_PLACE,
+  placeLean,
+  posesOver,
+  punchedBox,
+  standingBox,
+  standingHeight,
+  type ModeBand,
+  type ModeFrame,
+  type MomentFrames,
+  type NarratorCanvas,
+  type NarratorWindowFrames,
+} from './compositions/narrator-modes.ts';
 export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
 export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFrames, type SceneTiming } from './compositions/timing.ts';
 export { frameEnergies, LIVELY_MOUTH_RULE, MOUTH_RULE, mouthLevels, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthRule, type MouthTimings, type SyllableRule } from './mouth.ts';

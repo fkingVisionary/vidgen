@@ -1,6 +1,12 @@
 // narrator.ts first: it loads on its own (it imports render-parts.ts, never render-spec.ts).
 import {
+  ChannelNarratorModes,
+  NARRATOR_ACTIONS,
   NARRATOR_AWAY_REASONS,
+  NARRATOR_ENTRANCES,
+  NARRATOR_EXITS,
+  NARRATOR_MODE_ROOMS,
+  NARRATOR_REACTION_KINDS,
   NARRATOR_FRAMING,
   NARRATOR_LAYOUT,
   NARRATOR_LIMITS,
@@ -14,6 +20,7 @@ import {
   narratorCoverage,
   narratorCutMs,
   narratorModeIssues,
+  narratorMomentEdges,
   narratorMouthOffFrames,
   narratorTally,
   narratorTimeIssues,
@@ -397,26 +404,93 @@ describe('his mouth against the narration (narratorMouthOffFrames)', () => {
   });
 });
 
-describe("his modes inside a story (NARR-2's prototype: RenderNarrator.modes)", () => {
+describe('his modes inside a story (SW-042: RenderNarrator.modes)', () => {
   const modes = (moments: Record<string, unknown>[], extra: Record<string, unknown> = {}) => narrator({ modes: { moments, ...extra } });
 
   it('is optional: a narrator without it parses as before, and one with it keeps it', () => {
     expect(RenderNarrator.parse(narrator()).modes).toBeUndefined();
-    const m = { fromMs: 6000, toMs: 8500, kind: 'presenter', height: 0.75, enter: 'squash', exit: 'cut' };
-    const parsed = RenderNarrator.parse(modes([m, { fromMs: 9000, toMs: 10_200, kind: 'punch', zoom: 1.25 }, { fromMs: 10_500, toMs: 11_800, kind: 'pop', height: 0.75 }], { returns: 'pop' }));
+    const m = { fromMs: 6500, toMs: 8800, kind: 'presenter', height: 0.75, faceX: 0.02, enter: 'spring', exit: 'spring', actions: [{ fromMs: 7000, toMs: 8000, kind: 'point', toward: { x: 0.6, y: 0.4 } }] };
+    const parsed = RenderNarrator.parse(modes([m, { fromMs: 9000, toMs: 10_200, kind: 'punch', zoom: 1.25 }, { fromMs: 10_500, toMs: 11_800, kind: 'pop', height: 0.75, exit: 'duck' }], { returns: 'pop' }));
     expect(parsed.modes?.moments[0]).toEqual(m);
     expect(parsed.modes?.returns).toBe('pop');
   });
 
-  it('checks the moments: in order, inside a window, each kind with its own fields and length', () => {
+  it('checks the moments: in order, inside a window, each kind with its own fields, edges and length', () => {
     expect(issues(modes([{ fromMs: 3000, toMs: 5000, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.fromMs: A moment lies outside his windows']);
-    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.toMs: A presenter beat lasts at least 1500 ms']);
+    expect(issues(modes([{ fromMs: 6500, toMs: 7500, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.toMs: A presenter beat lasts at least 1500 ms']);
     expect(issues(modes([{ fromMs: 6000, toMs: 9000, kind: 'pop', height: 0.75 }]))).toEqual(['modes.moments.0.toMs: A reaction lasts 600 to 2500 ms']);
     expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'punch' }]))).toEqual(['modes.moments.0.zoom: A punch needs its zoom']);
-    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'pop', height: 0.7, enter: 'squash' }]))).toEqual(['modes.moments.0.enter: Only a presenter beat has edges']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'pop', height: 0.7, zoom: 1.2 }]))).toEqual(['modes.moments.0.zoom: Only a punch has a zoom']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'punch', zoom: 1.2, enter: 'pop-up' }]))).toEqual(['modes.moments.0.enter: A punch cuts in and out']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'pop', height: 0.7, enter: 'cut' }]))).toEqual(['modes.moments.0.enter: Only a presenter beat or a punch cuts']);
     expect(issues(modes([{ fromMs: 8000, toMs: 9000, kind: 'punch', zoom: 1.2 }, { fromMs: 6000, toMs: 7000, kind: 'punch', zoom: 1.2 }]))).toEqual(['modes.moments.1.fromMs: Moments overlap or are out of order']);
     expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'punch', zoom: 2 }]))).toHaveLength(1);
-    expect(NARRATOR_MOMENT_KINDS).toEqual(['presenter', 'punch', 'pop']);
+    expect(NARRATOR_MOMENT_KINDS).toEqual(['corner', 'presenter', 'pop', 'peek', 'punch']);
     expect(narratorModeIssues({ moments: [] }, [])).toEqual([]);
+  });
+
+  it("keeps a corner moment's edges at its window's edges, and a spring on screen", () => {
+    // The window is 6000–12000 ms.
+    expect(issues(modes([{ fromMs: 6000, toMs: 7000, kind: 'corner', enter: 'slide-in' }]))).toEqual([]);
+    expect(issues(modes([{ fromMs: 6500, toMs: 7500, kind: 'corner', enter: 'slide-in' }]))).toEqual(["modes.moments.0.enter: A corner moment's entrance is at its window's start"]);
+    expect(issues(modes([{ fromMs: 10_000, toMs: 12_000, kind: 'corner', exit: 'slide-out' }]))).toEqual([]);
+    expect(issues(modes([{ fromMs: 6500, toMs: 7500, kind: 'corner' }]))).toEqual(['modes.moments.0.actions: A corner moment arrives, leaves or acts']);
+    expect(issues(modes([{ fromMs: 6500, toMs: 7500, kind: 'corner', height: 0.7, actions: [{ fromMs: 6500, toMs: 7100, kind: 'hop' }] }]))).toEqual(["modes.moments.0.height: A corner moment keeps his corner's size and place"]);
+    expect(issues(modes([{ fromMs: 6000, toMs: 9000, kind: 'presenter', height: 0.8 }]))).toEqual(['modes.moments.0.enter: A spring needs him on screen before it (a window starts here)']);
+    expect(issues(modes([{ fromMs: 6000, toMs: 9000, kind: 'presenter', height: 0.8, enter: 'rise' }]))).toEqual([]);
+    expect(issues(modes([{ fromMs: 9000, toMs: 12_000, kind: 'presenter', height: 0.8 }]))).toEqual(['modes.moments.0.exit: A spring needs him on screen after it (a window ends here)']);
+    expect(narratorMomentEdges({ kind: 'pop' })).toEqual({ enter: 'pop-up', exit: 'drop' });
+    expect(narratorMomentEdges({ kind: 'peek', exit: 'drop' })).toEqual({ enter: 'peek', exit: 'drop' });
+    expect(narratorMomentEdges({ kind: 'corner' })).toEqual({ enter: null, exit: null });
+  });
+
+  it('checks the actions: inside their moment, in order, each of its length, a look or a point with what he turns to', () => {
+    const corner = (actions: unknown[]) => modes([{ fromMs: 6500, toMs: 9500, kind: 'corner', actions }]);
+    expect(issues(corner([{ fromMs: 6500, toMs: 7000, kind: 'hop' }, { fromMs: 7000, toMs: 8500, kind: 'look', toward: { x: 0.7, y: 0.3 } }]))).toEqual([]);
+    expect(issues(corner([{ fromMs: 6000, toMs: 6800, kind: 'hop' }]))).toEqual(['modes.moments.0.actions.0.fromMs: An action lies outside its moment']);
+    expect(issues(corner([{ fromMs: 6500, toMs: 6600, kind: 'bob' }]))).toEqual(['modes.moments.0.actions.0.toMs: An action lasts 300 to 4000 ms']);
+    expect(issues(corner([{ fromMs: 6500, toMs: 7000, kind: 'point' }]))).toEqual(['modes.moments.0.actions.0.toward: A point needs what he turns to']);
+    expect(issues(corner([{ fromMs: 7000, toMs: 8000, kind: 'hop' }, { fromMs: 6500, toMs: 7100, kind: 'bob' }]))).toEqual(['modes.moments.0.actions.1.fromMs: Actions overlap or are out of order']);
+    expect(NARRATOR_ACTIONS).toEqual(['look', 'point', 'lean-in', 'hop', 'shrug', 'bob']);
+    expect(NARRATOR_ENTRANCES).toEqual(['pop-up', 'rise', 'slide-in', 'peek', 'spring', 'cut']);
+    expect(NARRATOR_EXITS).toEqual(['drop', 'duck', 'slide-out', 'spring', 'cut']);
+  });
+});
+
+describe("a channel's narrator modes (SW-042: ChannelNarrator.modes)", () => {
+  const modes = {
+    presenter: { height: 0.83, room: 'staging', perStory: { min: 3, max: 5 }, ms: { min: 2500, max: 8000 } },
+    reaction: { kind: 'pop', height: 0.84, maxPerStory: 4, gapMs: 30_000, ms: { min: 1000, max: 2000 } },
+    peek: { height: 0.62, maxPerStory: 2, ms: { min: 1500, max: 5000 } },
+    actions: { maxPerStory: 12, gapMs: 4000 },
+    returns: 'pop',
+    minCornerMs: 4000,
+    changeGapMs: 3000,
+    shares: { presenter: { min: 0.06, max: 0.2 }, reaction: { max: 0.05 } },
+  };
+  const parse = (m: unknown) => ChannelNarratorModes.safeParse(m);
+
+  it('parses a whole setting and refuses an unknown field', () => {
+    expect(parse(modes).success).toBe(true);
+    expect(parse({ ...modes, extra: 1 }).success).toBe(false);
+    expect(NARRATOR_MODE_ROOMS).toEqual(['staging', 'camera']);
+    expect(NARRATOR_REACTION_KINDS).toEqual(['pop', 'punch']);
+  });
+
+  it("holds every number to the spec's bounds, and each range in order", () => {
+    expect(parse({ ...modes, presenter: { ...modes.presenter, height: 0.9 } }).success).toBe(false);
+    expect(parse({ ...modes, reaction: { ...modes.reaction, zoom: 1.6 } }).success).toBe(false);
+    expect(parse({ ...modes, reaction: { ...modes.reaction, ms: { min: 500, max: 2000 } } }).success).toBe(false);
+    expect(parse({ ...modes, presenter: { ...modes.presenter, ms: { min: 1000, max: 8000 } } }).success).toBe(false);
+    const flipped = parse({ ...modes, presenter: { ...modes.presenter, perStory: { min: 5, max: 3 } } });
+    expect(flipped.success).toBe(false);
+    expect(flipped.error?.issues.map((i) => i.path.join('.'))).toEqual(['presenter.perStory']);
+    expect(parse({ ...modes, shares: { ...modes.shares, presenter: { min: 0.2, max: 0.1 } } }).success).toBe(false);
+    expect(parse({ ...modes, peek: { ...modes.peek, ms: { min: 4000, max: 2000 } } }).success).toBe(false);
+  });
+
+  it('asks a punch channel for its zoom; a pop channel has none', () => {
+    expect(parse({ ...modes, reaction: { ...modes.reaction, kind: 'punch' } }).error?.issues.map((i) => i.path.join('.'))).toEqual(['reaction.zoom']);
+    expect(parse({ ...modes, reaction: { ...modes.reaction, kind: 'punch', zoom: 1.28 } }).success).toBe(true);
   });
 });

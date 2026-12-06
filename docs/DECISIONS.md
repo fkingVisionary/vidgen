@@ -1435,6 +1435,85 @@ it's getting so fucking close now". Built by LABEL-1.
   loosely. History & Economics keeps its variants and its golden files
   (KI-456).
 
+## SW-042: The narrator steps out of his corner as the story asks (NARR-2's option B)
+
+Date: 2026-12-06. Decided by: the owner, choosing among NARR-2's three
+prototypes (docs/design/NARRATOR_MODES.md): "I prefer option B. The mascot
+popping up from the bottom feels much more like an actual character
+interacting with the scene rather than a static overlay. Explore developing
+this as the primary presentation approach, with dynamic entrances, exits,
+scaling and positioning depending on the narrative context. I'd also like
+the mascot to have independent movement where appropriate, rather than
+always zooming the entire background with it. The goal is to make the
+mascot feel like it's participating in the story, while keeping the
+underlying scenes visually immersive. Use your judgment on how best to
+integrate this into the existing composition system." How it is fitted into
+the composition system is the coordinator's call, below. Built by the
+NARR-2 build. On 2026-12-06, after seeing the build's preview of option B
+(the planner's own output on a stand-in story), the owner said "Okay yeah
+that's looking strong", and asked for no changes.
+
+- **His modes are planned, never drawn by hand.** The planner
+  (`modules/animation/src/stage/narrator.ts`, `planModes`) writes them on
+  the spec as moments (`RenderNarrator.modes`), each with its kind, its
+  entrance, its exit and his actions; the renderer moves only the narrator
+  layer (`packages/render/src/compositions/narrator-modes.ts`). A channel
+  has them through its profile (`visual.narrator.modes`); a channel or a
+  guide version without it keeps his corner in every window, byte for byte.
+- **No whole-frame punch on Say What?** The scene behind him never zooms
+  with him: a big reaction pops him up from the frame's foot. The punch-in
+  stays in the contract for a channel that wants it.
+- **Room for a presenter beat comes from the staging first.** The beat's
+  shot is staged with its people, props and pops right of x 0.36 for the
+  whole shot. Only where they cannot fit there does the camera ease toward
+  the set's left over the beat, never further than the camera variant did
+  (zoom 1.16, x −0.068). The report counts which one each beat used
+  (`modes.room`: staging, camera, none).
+- **Entrances by the line**, from its beat function, emotion and emphasis:
+  a pop-up (squash, then an overshoot settle) on a surprise, a reveal or a
+  "?" line; a rise on the set-up (COLD_OPEN, ORIENTATION); a slide-in on a
+  handover, a consequence or a "meanwhile" turn; a peek, leaning in partly
+  from the left edge at a medium size, on a hedged line. From his corner to
+  a presenter beat on screen he steps forward and grows with a spring,
+  never a cut. Never a fade.
+- **Exits:** a drop, or a duck (a squash, then down) after a question's
+  pop; a slide-out past the left edge after a peek and before a map, a
+  document or a card; a spring back to the corner; and, with `returns:
+  'pop'`, a drop before every run away and a rise after it.
+- **Sizes and place:** his corner as before; a presenter beat 0.83 of the
+  frame's height; a pop 0.84 asked (0.83 drawn: the front pose is the
+  tallest that keeps clear of the captions); a peek 0.62, sunk 0.1 below
+  the frame's foot and leaning 7° from past the left edge. Every size gives
+  way so his art never reaches the captions' band, the honesty label or a
+  story face. His place may move right a little per moment where his size
+  leaves room. Always on the left, never mirrored, no new art: only
+  transforms of the existing rig.
+- **His own movement, the scene still:** a look (a lean, since the rig has
+  no sideways face) toward who talks or the scene's centre; a point (the
+  presenting pose) toward a figure or a thing the line names; a lean-in on
+  a tense line; a hop on an excited one; a shrug (the shrug pose) on a
+  hedged one; a settle bob at a beat's end. At most one a sentence, at
+  least `actions.gapMs` apart and `changeGapMs` clear of any other change
+  he makes (a window's edge, a move in or out),
+  never while he is away; only the existing faces and poses.
+- **Say What?'s numbers** (`SAY_WHAT_NARRATOR_MODES`): 3 to 5 presenter
+  beats a story, 2.5 to 8 s each, 6% to 20% of the story; at most 4 pops a
+  story, 30 s apart, 1 to 2 s, at most 5% of it; at most 2 peeks of 1.5 to
+  5 s; at most 12 actions, 4 s apart; at least 4 s in his corner between
+  two moments out of it, 3 s between any two changes; `returns: 'pop'`.
+- **Checked by code:** the render's presenter check fails a moment off its
+  rules, or a frame of his art in the captions' band or over the honesty
+  label, and counts a frame of a moment over a story face, a pop or a
+  label among its overlaps (which must be 0). Fewer presenter beats or a
+  smaller share than the profile aims for is a warning.
+- **The seed** gives a channel the seed made, whose newest version has the
+  living narrator without modes, one new guide version with them (note
+  `modes SW-042: …`), once, as its last step. Earlier versions are never
+  edited: a project pinned to one keeps him in his corner. A channel made
+  from now on has them in its version 1.
+- **Not in this build** (NARR-3): walking across the scene, handling a
+  prop, a right-facing drawing, modes in portrait (KI-536).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

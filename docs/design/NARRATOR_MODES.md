@@ -1,7 +1,8 @@
 # The narrator's modes inside a story (NARR-2)
 
-Date: 2026-12-06. Status: a design and a working prototype for the owner to
-choose from. **No SW decision yet.** The owner's decisions are listed in §8.
+Date: 2026-12-06. Status: **built (SW-042).** The owner picked option B;
+§10 is what was built, and supersedes §7 where they differ. §1 to §9 are
+the design and prototype as the owner saw them.
 
 The owner, 2026-12-06: "Review the video composition and subtitle
 presentation. Explore making the mascot interact more dynamically with the
@@ -411,3 +412,116 @@ About 5 working days in one task, after SH-2 and CAPS-1 have landed:
 ## 9. Known issues
 
 KI-530 to KI-539 in [KNOWN_ISSUES.md](../KNOWN_ISSUES.md).
+
+## 10. The build: B, as the owner picked it (SW-042)
+
+The owner: "I prefer option B. The mascot popping up from the bottom feels
+much more like an actual character interacting with the scene rather than
+a static overlay. Explore developing this as the primary presentation
+approach, with dynamic entrances, exits, scaling and positioning depending
+on the narrative context. I'd also like the mascot to have independent
+movement where appropriate, rather than always zooming the entire
+background with it. The goal is to make the mascot feel like it's
+participating in the story, while keeping the underlying scenes visually
+immersive. Use your judgment on how best to integrate this into the
+existing composition system." The coordinator's integration decisions are
+in SW-042; this section is how they are built.
+
+### 10.1 Moments
+
+Everything is planned as moments on the spec (`RenderNarrator.modes`,
+`packages/core/src/contracts/narrator.ts`), each with its kind, its
+entrance, its exit and his actions; the renderer moves only the narrator
+layer. Kinds: `corner` (his corner, for an entrance, an exit or an action
+there), `presenter`, `pop`, `peek`, and `punch` (kept for other channels;
+never on Say What?).
+
+| Entrance | When (from the line) | How it moves |
+|---|---|---|
+| `rise` | the set-up (COLD_OPEN, ORIENTATION, the story's first line) at a window's start | from the frame's foot, a gentle overshoot |
+| `pop-up` | a surprise, a reveal, a "?" line | his corner's anticipation dip, then up from the foot, stretched, with an overshoot settle |
+| `slide-in` | a handover, a consequence, a "meanwhile" turn after a run away | from past the left edge, leaning, with a small swing past and back |
+| `peek` | a hedged line ("allegedly", "some say", "maybe") | his corner slides out; he leans in 7° from past the left edge, sunk below the foot |
+| `spring` | his corner to a presenter beat, on screen | he steps forward and grows, stretched on the way, a squash on landing |
+
+| Exit | When | How |
+|---|---|---|
+| `drop` | after a pop; a beat that ends a window | down out of the foot (his corner rises back if the window goes on) |
+| `duck` | after a question's pop | a squash, eyes half shut, then down |
+| `slide-out` | after a peek; before a map, a document or a card; a beat before a handover | past the left edge (his corner slides back in) |
+| `spring` | a presenter beat back to his corner | shrinks back, stretched, a squash on landing |
+| return drop and rise | `returns: 'pop'`: every run away | a drop before it, a rise after it |
+
+| Action | When | How |
+|---|---|---|
+| `look` | a shot's first line with nothing named | a body lean (3°, 0.6 of it in his corner) toward who talks, the tallest figure or the scene's centre; the rig has no sideways face |
+| `point` | the line names a figure or a thing | the presenting pose, a 4° lean toward it |
+| `lean-in` | a tense line | 6° forward, sinking a little |
+| `hop` | an excited line, on its stressed word | crouch, hop, land |
+| `shrug` | a hedged line in his corner | the shrug pose, his shoulders lifting twice |
+| `bob` | a beat's last line | a settle dip at its end |
+
+A lean pivots at the captions' band's top, so his art below it moves left,
+never into the band. At most one action a sentence, `actions.gapMs` apart
+and `changeGapMs` (3 s) clear of every other change he makes (a window's
+edge, a move in or out); none while he is away.
+
+### 10.2 The planner (`planModes`, `modules/animation/src/stage/narrator.ts`)
+
+It runs after his windows and track, on the lines as the captions show
+them (`sentenceCues`: beat function, emotion, emphasis, words, mark), in
+this order:
+
+1. Presenter beats for the set-up and the story's last line, then the big
+   reactions (pops, on a question's last word or a reveal's stressed word),
+   then presenter beats for a question's answer and a turn, then peeks.
+2. Room for a presenter beat (`presenterRoom`): the shot staged right of x
+   0.36 for its whole length (`clearNarratorZone`); only where that cannot
+   fit, the camera eased toward the set's left over the beat (zoom 1.02 to
+   1.16, x −(0.5 − 0.5/zoom), over 0.5 s); else no beat. `modes.room` in
+   the report counts each.
+3. A slide-in for a handover line after a run away and a slide-out before
+   a template scene (a map, a card), as corner moments.
+4. Actions, one a sentence.
+5. Each moment's drawn size for the poses his track shows over it
+   (`standingHeight`), and the tally: shares, counts, every move
+   (`modes.moves`), the room, and the frames in the band or over the label.
+
+A portrait layout plans no modes (KI-536).
+
+### 10.3 Sizes, measured at 1920 × 1080 against CAPS-1's block
+
+| | Asked | Drawn |
+|---|---|---|
+| Presenter beat (front pose) | 0.83 | 0.83 |
+| Pop (front pose) | 0.84 | 0.83 (KI-540) |
+| Peek (sunk 0.1, leaning 7°) | 0.62 | 0.62 (0.70 would fit) |
+| Shocked pose | | at most 0.77 |
+| Any pose | | at most 0.76 |
+
+The band is CAPS-1's Say What? caption block (x 0.25 to 0.75, y 0.726 to
+0.925), one constant (`ASSUMED_CAPTION_BAND`) read through `captionBandOf`
+by the planner and the renderer alike (KI-531, KI-541).
+
+### 10.4 The preview
+
+A silent MOCK 1080p clip of the real planner's output on a stand-in story
+(the dancing plague, 8 shots, 95 s): 3 presenter beats (11% of the story,
+all staged, no camera), 1 pop, 1 peek, 6 actions, every entrance, exit and
+action above at least once, 0 frames in the band or over the label, 0
+overlaps. The planner's test (`narrator-modes.test.ts` in
+`modules/animation/src/stage`) holds the same story to it.
+
+### 10.5 Not built (NARR-3)
+
+- Walking across the scene, handling a prop.
+- A right-facing drawing, or a sideways-look face (KI-539, KI-545).
+- Modes in portrait (KI-536).
+- Pixel goldens of each move (KI-548).
+- Telling the choreographer and the look judge of the moments (KI-544,
+  KI-547).
+- A medium presenter size, so his place across the frame can vary (KI-542);
+  a pop drawn at the asked 0.84 (KI-540).
+- The camera fallback's rate measured over real stories, not the stand-in
+  alone (KI-543); cue words beyond English (KI-546).
+

@@ -2,8 +2,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { SAY_WHAT_CHANNEL, SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_FRAMING, SAY_WHAT_NARRATOR_LIVING, resolveChannelConfig } from '@docengine/channel';
-import { AnimationRenderReport, CARTOON_STYLE_PACK, NARRATOR_AWAY_REASONS, PRESENTER_HEAD_EXPRESSIONS, PRESENTER_MOUTH_KEYS, PRESENTER_POSE_FILES, RenderSpec, RenderStageParams, SCOPE_END, decodeMouthLevels, narratorTally, narratorZone, presenterMascotFilesIn } from '@docengine/core';
+import { SAY_WHAT_CHANNEL, SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_FRAMING, SAY_WHAT_NARRATOR_LIVING, SAY_WHAT_NARRATOR_MODES, resolveChannelConfig } from '@docengine/channel';
+import { AnimationRenderReport, CARTOON_STYLE_PACK, type ChannelNarrator, NARRATOR_AWAY_REASONS, PRESENTER_HEAD_EXPRESSIONS, PRESENTER_MOUTH_KEYS, PRESENTER_POSE_FILES, RenderSpec, RenderStageParams, SCOPE_END, decodeMouthLevels, narratorTally, narratorZone, presenterMascotFilesIn } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type AIProvider, type ImageProvider, type ImageRequest, type ImageResult, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { specFrames } from '@docengine/render';
@@ -18,7 +18,7 @@ import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { getEffectiveGuide, setProjectChannel } from '../channel/service.ts';
 import { NARRATOR_DIR, createAnimationRenderStage } from '../stage/job.ts';
-import { NARRATOR_LOOK_LINE } from '../stage/look.ts';
+import { NARRATOR_LOOK_BLEED, narratorLookLine } from '../stage/look.ts';
 import { NeverBlankError } from '../stage/never-blank.ts';
 import type { ChoreographyOutput } from '../stage/schemas.ts';
 import { AnimationService } from '../stage/service.ts';
@@ -44,6 +44,10 @@ import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, lookBe
  */
 
 const db = useTestDatabase();
+
+/** The look judge's line for the guide's narrator, as lookSystemPrompt writes it (his corner as the guide draws him, KI-393). */
+const lookLineOf = (n: ChannelNarrator) => `- ${narratorLookLine(n)}${n.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}`;
+
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
@@ -225,9 +229,10 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(judge.every((c) => c.labels[0] === 'STYLE ANCHOR' && c.system.includes('The STYLE ANCHOR image is the approved look'))).toBe(true);
     // Since SW-031 an empty shot is told through its people (no insert card), and floating words are a defect.
     expect(judge.every((c) => !c.system.includes('sunburst insert card') && c.system.includes('- FLOATING WORDS are a defect on this channel'))).toBe(true);
-    // The channel's guide has the narrator on screen, so the judge is told he is intended; the bench's own video does
-    // not draw him (KI-241): his look is judged on a story render through the job (the last test).
-    expect(judge.every((c) => c.system.includes(`- ${NARRATOR_LOOK_LINE}`))).toBe(true);
+    // The channel's guide has the narrator on screen, so the judge is told he is intended, in his corner as the guide
+    // draws him (narratorLookLine, KI-393); the bench's own video does not draw him (KI-241): his look is judged on a
+    // story render through the job (the last test).
+    expect(judge.every((c) => c.system.includes(lookLineOf(guide.content.profile.visual.narrator!)))).toBe(true);
     // The judge is told what is the channel's own doing: the honesty label is required, and which scenes are graded for a time of day.
     expect(judge.every((c) => c.system.includes('- THE CORNER LABEL: ') && c.system.includes('It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark'))).toBe(true);
     expect(judge.every((c) => c.system.includes('- TIME OF DAY: '))).toBe(true);
@@ -520,8 +525,8 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     const seeded = await seedSayWhat(db, providers.storage, { voice: VOICE });
     if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
     const channelGuide = await getEffectiveGuide(db, seeded.channelId);
-    // Guide v6 (SW-031): living, the lively mouth, bigger and a bit off the screen.
-    expect(channelGuide.content.profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
+    // Guide v6 (SW-031): living, the lively mouth, bigger and a bit off the screen; and his modes (SW-042).
+    expect(channelGuide.content.profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES });
     const guidesBefore = await db.channelStyleGuide.count({ where: { channelId: seeded.channelId } });
 
     // A two-shot storyboard of a 20-second opening audition (MOCK voice), then the project put in the channel (pinned to
@@ -600,7 +605,7 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     // so the render ran once (no NARRATOR: step-aside, no second render).
     const looks = ai.animationCalls.filter((c) => c.task === 'animation.look-judge');
     expect(looks.length).toBeGreaterThan(0);
-    expect(looks.every((c) => c.system.includes(`- ${NARRATOR_LOOK_LINE}`))).toBe(true);
+    expect(looks.every((c) => c.system.includes(lookLineOf(channelGuide.content.profile.visual.narrator!)))).toBe(true);
     expect(report.look).toMatchObject({ ran: true, rounds: 1 });
     expect(Object.keys(report.stepsMs)).not.toContain('render.2');
     expect(pr.away.look).toBe(0);

@@ -60,6 +60,9 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * INTEG-2, before episode-frame.5 went live: a slam grows from its capitals' top (and after another word of its line,
  * from its left edge) and is capped inside the frame, so a last line no longer covers the line above as it slams in.
  * A new digest, the same version: nothing has been rendered at episode-frame.5 outside staging.
+ * episode-frame.6 (SW-042, the narrator's modes): episode.tsx and narrator-overlay.tsx draw a story narrator's modes
+ * from narrator-modes.ts, which joined SOURCES. A connective segment's narrator has no modes: its picture is
+ * episode-frame.5's to the pixel (the 16:9 pixel goldens), and the version moves with the code.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -68,6 +71,7 @@ const SOURCES = [
   '../../../packages/render/src/compositions/clip.tsx',
   '../../../packages/render/src/compositions/narrator-overlay.tsx',
   '../../../packages/render/src/compositions/narrator-motion.ts',
+  '../../../packages/render/src/compositions/narrator-modes.ts',
   '../../../packages/render/src/compositions/episode.tsx',
   '../../../packages/render/src/compositions/lower-third.tsx',
   '../../../packages/render/src/compositions/mascot-rig.ts',
@@ -98,7 +102,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.5', digest: '69c69a0bb8ffca926da21f0db8ea340aae9ddfb122e6f1c277ce0382e9d5fe5f' };
+const RECORDED = { version: 'episode-frame.6', digest: '4edb216a1b65c14bbc65b716f2f160feb1e5faf2368e136eb2c819ed676d2bef' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

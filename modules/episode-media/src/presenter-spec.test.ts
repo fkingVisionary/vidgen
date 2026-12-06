@@ -622,11 +622,11 @@ describe('the narrator\'s halo over a clip', () => {
 });
 
 describe('the frame render version', () => {
-  it('moves to episode-frame.5 only for a title flash or a segment the narrator is drawn in, and keeps every other segment on its version', () => {
-    expect(FRAME_RENDER_VERSION).toBe('episode-frame.5');
+  it('moves to episode-frame.6 only for a title flash or a segment the narrator is drawn in, and keeps every other segment on its version', () => {
+    expect(FRAME_RENDER_VERSION).toBe('episode-frame.6');
     // The title flash, the cold open with the channel's narrator, or any segment of a channel with the lively mouth.
-    expect(frameRenderVersionOf(true, true)).toBe('episode-frame.5');
-    expect(frameRenderVersionOf(false, true)).toBe('episode-frame.5');
+    expect(frameRenderVersionOf(true, true)).toBe('episode-frame.6');
+    expect(frameRenderVersionOf(false, true)).toBe('episode-frame.6');
     // A clip or a still rendered again without a story's narrator, nothing of SCENE-2: episode-frame.3, as before.
     expect(frameRenderVersionOf(true)).toBe(NARRATED_FRAME_RENDER_VERSION);
     expect(NARRATED_FRAME_RENDER_VERSION).toBe('episode-frame.3');

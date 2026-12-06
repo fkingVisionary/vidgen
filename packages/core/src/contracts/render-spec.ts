@@ -939,6 +939,8 @@ export const RenderSpec = z
     }
     // The narrator's windows are in order and apart (its own checks); here, inside the video.
     if (spec.narrator) for (const i of narratorTimeIssues(spec.narrator, spec.durationMs)) ctx.addIssue({ code: 'custom', path: ['narrator', ...i.path], message: i.message });
+    // His modes are the 16:9 frame's: a Short keeps him in its own corner (KI-536).
+    if (spec.narrator?.modes && spec.layout) ctx.addIssue({ code: 'custom', path: ['narrator', 'modes'], message: "The narrator's modes are the 16:9 frame's: a portrait layout has none" });
     const ids = new Set<string>();
     spec.scenes.forEach((s, i) => {
       if (ids.has(s.id)) ctx.addIssue({ code: 'custom', path: ['scenes', i, 'id'], message: `Duplicate scene id "${s.id}"` });

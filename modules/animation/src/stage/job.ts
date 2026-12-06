@@ -877,6 +877,7 @@ class RenderRun {
           envelope: this.narration?.envelope ?? null,
           maxHold,
           motion,
+          surfaces,
           ...(spriteAspect ? { aspect: spriteAspect } : {}),
         })
       : null;

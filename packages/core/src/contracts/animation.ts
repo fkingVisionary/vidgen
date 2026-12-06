@@ -172,6 +172,30 @@ export const AnimationPresenterReport = z.object({
    * absent on every report written before it.
    */
   mouthOffFrames: z.number().int().min(0).nullable().optional(),
+  /**
+   * His modes (SW-042), when the profile has them, as planned: the shares of the render's length in his corner, in
+   * presenter beats, in big reactions, in peeks and away (they add up to 1); how many beats, reactions, peeks and
+   * actions, and each entrance, exit and action by kind; how each presenter beat got its room (staging, or the camera
+   * ease, the fallback) and how many found none; the frames a mode's art meets the captions' band or the honesty label
+   * (0 by construction: the sizes give way) and the moments shorter than their floor (must be 0). Absent: no modes, and
+   * on every report written before them.
+   */
+  modes: z
+    .object({
+      shares: z.object({ corner: Share, presenter: Share, reaction: Share, peek: Share.optional(), away: Share }),
+      presenter: z.number().int().min(0),
+      reactions: z.number().int().min(0),
+      peeks: z.number().int().min(0).optional(),
+      actions: z.number().int().min(0).optional(),
+      /** Each entrance, exit and action by kind, as planned (a window's return included). */
+      moves: z.record(z.string(), z.number().int().min(0)).optional(),
+      /** How the presenter beats got their room: staging, the camera ease (the fallback), none (a beat dropped). */
+      room: z.object({ staging: z.number().int().min(0), camera: z.number().int().min(0), none: z.number().int().min(0) }).optional(),
+      band: z.number().int().min(0),
+      label: z.number().int().min(0),
+      short: z.number().int().min(0),
+    })
+    .optional(),
 });
 export type AnimationPresenterReport = z.infer<typeof AnimationPresenterReport>;
 
