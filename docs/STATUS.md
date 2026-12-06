@@ -99,7 +99,9 @@ still describes V1 (KNOWN_ISSUES KI-96).
   subject: the owner's first real video is the pilot episode. Nothing was
   deleted, and both can be brought back.
 - The owner approved higher ceilings: `STUDIO_MAX_VIDEO_COST_USD` is 16 and
-  `ANIMATION_MAX_COST_USD` is 5. `VOICE_MAX_CHARACTERS` is unchanged at
+  `ANIMATION_MAX_COST_USD` is 12 (5 from 2026-12-04; 12 from 2026-12-06, the
+  owner's "Raise the limits", after COST-1's KI-500: a story render's estimate
+  is about $4.40–10.50, above 5). The pilot's cap stays US$66. `VOICE_MAX_CHARACTERS` is unchanged at
   12000.
 
 **What the owner asked for on 2026-12-04 and 2026-12-05.**

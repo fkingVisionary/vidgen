@@ -137,7 +137,7 @@ records for the Railway service, or what the lead set on production.
 | `STORY_MAX_COST_USD` | 15 (200) | One mining or architecture job | `modules/story` | Unknown | Yes per story (live mining about $1.87) |
 | `SCRIPT_MAX_COST_USD` | 15 (200) | One script job | `modules/script/src/stage.ts` | Unknown | Yes per story (live drafts about $2.15–2.42 for 15 min) |
 | `STORYBOARD_MAX_COST_USD` | 5 (200) | One storyboard job's planning calls | `modules/storyboard` | Unknown | Unmeasured for a whole story (the 110 s preview cost about $1.61) |
-| `ANIMATION_MAX_COST_USD` | 3 (50) | One render's choreography and new cast images | `modules/animation/src/stage/service.ts`, `job.ts` | **5** (raised with the owner's approval, 2026-12-04) | Unmeasured. A story renders as its own segment |
+| `ANIMATION_MAX_COST_USD` | 3 (50) | One render's choreography and new cast images | `modules/animation/src/stage/service.ts`, `job.ts` | **12** (raised with the owner's approval: 5 on 2026-12-04, 12 on 2026-12-06 after COST-1 found a story render's estimate is about $4.40–10.50, KI-500; the Railway value is set and takes effect at the next deploy) | Unmeasured. A story renders as its own segment |
 | `VOICE_MAX_CHARACTERS` | 40,000 (500,000) | Characters one voice job may send | `modules/voice/src/service.ts` | **12,000** (unchanged) | A 4–7 min story should fit by estimate, unmeasured (KI-60). A whole film or episode in one job does not; an episode narrates story by story |
 | `STUDIO_MAX_VIDEO_COST_USD` | 15 (500) | The ceiling of a video's cap: spend so far plus the next step's estimate, checked when the autopilot starts a step | `modules/judge/src/budget.ts` | **16** (raised with the owner's approval, 2026-12-04) | Yes for a story by estimate: Say What?'s profile caps a story at $16, now inside the ceiling; a story is expected to cost about $12.40 (design §11.3) |
 | Episode cap and frame reserve | Say What?'s profile: $110 for five stories, scaled by story count; $6 reserve for the frame | Committed cost across an episode's stories and frame (A5a) | `modules/judge/src/episodes/budget.ts` | From the profile | The three-story pilot is capped at $66, as SW-012 approved |
@@ -153,7 +153,7 @@ measured.
 A channel can set lower caps in its profile (`production.videoCapUsd`,
 `animationCapUsd`, `episodeCapUsd`), never higher ones than the environment
 ceilings. The owner approved raising two ceilings on Railway for the pilot
-(`STUDIO_MAX_VIDEO_COST_USD` 16, `ANIMATION_MAX_COST_USD` 5).
+(`STUDIO_MAX_VIDEO_COST_USD` 16, `ANIMATION_MAX_COST_USD` 12).
 
 ## Go-live checklist for Say What?
 
@@ -180,7 +180,7 @@ Items stay unchecked until done and recorded in STATUS.md.
 
 **Production configuration**
 - [x] The fold done: History & Economics archived and folded into Say What?, Tulip Mania archived (SW-026)
-- [x] `STUDIO_MAX_VIDEO_COST_USD` (16) and `ANIMATION_MAX_COST_USD` (5) raised for the pilot. A channel's profile can only lower them
+- [x] `STUDIO_MAX_VIDEO_COST_USD` (16) and `ANIMATION_MAX_COST_USD` (5, then 12 on 2026-12-06) raised for the pilot. A channel's profile can only lower them
 - [ ] `VOICE_MAX_CHARACTERS` (12,000) confirmed against one measured story narration
 - [ ] `TOKEN_ENCRYPTION_KEY` set before connecting the channel
 - [ ] `JUDGE_MODEL` and `ANIMATION_QA_MODEL` set to a model other than the creators' (KI-70); `QA_MODEL` set to a model of its own
