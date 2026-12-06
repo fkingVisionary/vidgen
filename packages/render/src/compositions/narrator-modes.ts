@@ -1,4 +1,6 @@
 import {
+  captionBlock,
+  type CaptionLook,
   NARRATOR_LAYOUT,
   NARRATOR_MODES,
   narratorMomentEdges,
@@ -25,7 +27,8 @@ import { msToFrame } from './timing.ts';
  * fade.
  *
  * Every size here keeps his art (with the sticker halo and the living lean) out of the captions' band, which every
- * mode leaves where it is, and his head under the scenes' honesty label. The band is CAPS-1's (captionBandOf).
+ * mode leaves where it is, and his head under the scenes' honesty label. The band is the channel's caption look's
+ * block (CAPS-1's captionBlock), read through captionBandFor and captionBandOf.
  */
 
 /** Where the master canvas sits (px), in the shape the presenter's drawing takes (mascotBox's). */
@@ -59,18 +62,24 @@ export const narratorWindowFrames = (windows: readonly RenderNarratorWindow[], f
 export type ModeBand = { x0: number; x1: number; y0: number; y1: number };
 
 /**
- * The captions' band the modes keep clear of until CAPS-1's caption look is merged (frame shares): CAPS-1's Say What?
- * caption block as it stands (SAY_WHAT_CAPTION_LOOK: x 0.25 to 0.75, two lines from 0.726 to 0.925 of the height).
- * Today's bold style beside his corner starts at the corner's edge (0.242), left of it: its lines rarely run that wide,
- * and a mode's art stops MODE_ROOM.gap short of 0.25 (KI-541).
+ * The band the modes keep clear of where the channel has no caption look (its captions in the bold or a subtitle
+ * preset), frame shares: two lines of a look's size in the middle half of the frame's width, from 0.726 to 0.925 of
+ * its height. The bold style beside his corner starts at the corner's edge (0.242), left of it: its lines rarely run
+ * that wide, and a mode's art stops MODE_ROOM.gap short of 0.25 (KI-541). A channel with a caption look keeps clear of
+ * that look's own block (captionBandFor).
  */
-export const ASSUMED_CAPTION_BAND: ModeBand = Object.freeze({ x0: 0.25, x1: 0.75, y0: 0.726, y1: 0.925 });
+export const DEFAULT_CAPTION_BAND: ModeBand = Object.freeze({ x0: 0.25, x1: 0.75, y0: 0.726, y1: 0.925 });
+
+/** The band a channel's captions cover, which every mode stays clear of: its caption look's block (captionBlock, CAPS-1), or the default band without one. */
+export const captionBandFor = (look: CaptionLook | null | undefined): ModeBand => (look ? captionBlock(look) : DEFAULT_CAPTION_BAND);
 
 /**
- * The band a spec's captions keep, which every mode stays clear of: the one place the planner and the renderer read
- * it. The merge with CAPS-1 makes it captionBlock(spec.captions.look) for a spec with a caption look.
+ * The band a spec's modes keep clear of, the one place the renderer reads it: the band the planner measured them
+ * against (spec.narrator.modes.band, the channel's caption look's block, whether the captions are drawn on this spec or
+ * burned over the episode's cut later), else the spec's own caption look's block, else the default band.
  */
-export const captionBandOf = (_spec: { captions?: unknown }): ModeBand => ASSUMED_CAPTION_BAND;
+export const captionBandOf = (spec: { captions?: { look?: CaptionLook } | undefined; narrator?: { modes?: { band?: ModeBand } | undefined } | undefined }): ModeBand =>
+  spec.narrator?.modes?.band ?? captionBandFor(spec.captions?.look);
 
 /** The rows his art's right edge is measured in, master units. */
 export const ART_ROW_UNITS = 50;
@@ -168,7 +177,7 @@ export function artRightBelow(box: NarratorCanvas, yPx: number, poses: readonly 
 }
 
 /** Whether his art keeps out of the captions' band (it lies right of the band's left edge only above the band's top). */
-export const clearOfBand = (box: NarratorCanvas, width: number, height: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = ASSUMED_CAPTION_BAND, lean?: ModeLean): boolean =>
+export const clearOfBand = (box: NarratorCanvas, width: number, height: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = DEFAULT_CAPTION_BAND, lean?: ModeLean): boolean =>
   artRightBelow(box, band.y0 * height, poses, lean) <= (band.x0 - MODE_ROOM.gap) * width;
 
 /** Whether his head (antennae under the largest nod, with the halo) stays under the honesty label's foot. */
@@ -176,7 +185,7 @@ export const clearOfLabel = (box: NarratorCanvas, width: number, height: number)
   box.top + (HEAD_REACH.y0 - HALO.widthUnits) * box.unit >= LABEL_FOOT_PX * (Math.min(width, height) / 1080) + MODE_ROOM.label * height;
 
 /** The largest standing height, at most `want`, that keeps his art out of the band in every pose given and his head under the label, at a place (NARRATOR_MODES.height.min where none does). */
-export function standingHeight(want: number, width: number, height: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = ASSUMED_CAPTION_BAND, place: StandingPlace = {}): number {
+export function standingHeight(want: number, width: number, height: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = DEFAULT_CAPTION_BAND, place: StandingPlace = {}): number {
   for (let h = want; h >= NARRATOR_MODES.height.min; h = Math.round((h - 0.005) * 1000) / 1000) {
     const box = standingBox(h, width, height, place);
     if (clearOfBand(box, width, height, poses, band, placeLean(box, place)) && clearOfLabel(box, width, height)) return h;
@@ -185,7 +194,7 @@ export function standingHeight(want: number, width: number, height: number, pose
 }
 
 /** The furthest right (faceX, in steps of 0.002) a standing mode of `height` can stand and keep that height (MODE_ROOM.face where it cannot move). */
-export function furthestFaceX(height: number, width: number, frameHeight: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = ASSUMED_CAPTION_BAND): number {
+export function furthestFaceX(height: number, width: number, frameHeight: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = DEFAULT_CAPTION_BAND): number {
   let x: number = MODE_ROOM.face;
   for (let next = x + 0.002; next <= NARRATOR_MODES.faceX.max + 1e-9; next = Math.round((next + 0.002) * 1000) / 1000) {
     if (standingHeight(height, width, frameHeight, poses, band, { faceX: next }) < height - 1e-9) break;
@@ -202,7 +211,7 @@ export const punchAnchor = (corner: NarratorCanvas, zoom: number, width: number,
 };
 
 /** The largest punch, at most `want`, that keeps his art out of the band in the poses given (1: none does). */
-export function punchZoom(want: number, corner: NarratorCanvas, width: number, height: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = ASSUMED_CAPTION_BAND): number {
+export function punchZoom(want: number, corner: NarratorCanvas, width: number, height: number, poses: readonly PresenterPose[] = ALL_POSES, band: ModeBand = DEFAULT_CAPTION_BAND): number {
   for (let z = want; z > 1; z = Math.round((z - 0.01) * 100) / 100) {
     const a = punchAnchor(corner, z, width, height);
     if (clearOfBand(zoomedCanvas(corner, z, a.x, a.y), width, height, poses, band)) return z;
@@ -339,7 +348,7 @@ export interface MomentFrames {
 /** Each moment's frames, size and place (the planner measures these; modeFrames draws them). */
 export function momentFrames(a: ModeInput): MomentFrames[] {
   const { corner, width: W, height: H } = a;
-  const band = a.band ?? ASSUMED_CAPTION_BAND;
+  const band = a.band ?? DEFAULT_CAPTION_BAND;
   return a.modes.moments.map((m) => {
     const from = msToFrame(m.fromMs, a.fps);
     const to = msToFrame(m.toMs, a.fps);
@@ -370,7 +379,7 @@ export function momentFrames(a: ModeInput): MomentFrames[] {
  */
 export function modeFrames(a: ModeInput): ModeFrame[] {
   const { corner, height: H, fps } = a;
-  const band = a.band ?? ASSUMED_CAPTION_BAND;
+  const band = a.band ?? DEFAULT_CAPTION_BAND;
   const fr = (n: number) => Math.max(1, Math.round((n * fps) / 30));
   const moments = momentFrames(a);
   const out: ModeFrame[] = Array.from({ length: a.frames }, () => ({ kind: 'corner' as const, box: corner, squash: NO_SQUASH, eyes: 0, dx: 0, dy: 0, deg: 0, pivotY: null }));

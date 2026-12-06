@@ -1559,7 +1559,9 @@ that's looking strong", and asked for no changes.
   tallest that keeps clear of the captions); a peek 0.62, sunk 0.1 below
   the frame's foot and leaning 7° from past the left edge. Every size gives
   way so his art never reaches the captions' band, the honesty label or a
-  story face. His place may move right a little per moment where his size
+  story face. The band is the channel's caption look's block (SW-041,
+  `captionBlock`: y 0.7135 to 0.9253 on Say What?), also for a story whose
+  captions are burned over the episode's cut; against it no size shrank. His place may move right a little per moment where his size
   leaves room. Always on the left, never mirrored, no new art: only
   transforms of the existing rig.
 - **His own movement, the scene still:** a look (a lean, since the rig has

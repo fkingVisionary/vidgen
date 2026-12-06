@@ -63,7 +63,8 @@ export { FIGURE_BOX, HALO, needsHalo } from './compositions/mascot-rig.ts';
 export {
   ALL_POSES,
   artRightBelow,
-  ASSUMED_CAPTION_BAND,
+  DEFAULT_CAPTION_BAND,
+  captionBandFor,
   captionBandOf,
   clearOfBand,
   clearOfLabel,

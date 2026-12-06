@@ -890,6 +890,7 @@ class RenderRun {
           maxHold,
           motion,
           surfaces,
+          captionLook: look.captionLook ?? null,
           ...(spriteAspect ? { aspect: spriteAspect } : {}),
         })
       : null;

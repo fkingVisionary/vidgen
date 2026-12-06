@@ -19,6 +19,7 @@ import {
   type AnimationCheck,
   type AnimationPresenterReport,
   type BeatFunction,
+  type CaptionLook,
   type ChannelNarrator,
   type ChannelNarratorModes,
   type ChannelProfile,
@@ -46,7 +47,7 @@ import {
 import { parseMp3 } from '@docengine/providers';
 import {
   artRightBelow,
-  ASSUMED_CAPTION_BAND,
+  captionBandFor,
   captionBandOf,
   cameraAt,
   clearOfBand,
@@ -1060,7 +1061,7 @@ function lookTarget(p: RenderStageParams | null, ms: number, words: readonly str
 export function planModes(a: ModePlanInput): ModePlan {
   const M = a.modes;
   const { width: W, height: H, fps } = a;
-  const band = a.band ?? ASSUMED_CAPTION_BAND;
+  const band = a.band ?? captionBandFor(null);
   const corner = narratorBox(a.size, W, H);
   const cornerZone = narratorZone(a.size, W / H).reserved;
   const n = a.scenes.length;
@@ -1292,7 +1293,8 @@ export function planModes(a: ModePlanInput): ModePlan {
       if (faceX > NARRATOR_MODES.faceX.rest && !meetsFaces(standingBox(m.height, W, H, { faceX }), m.fromMs, m.toMs, poses)) m.faceX = faceX;
     }
   }
-  const modes: RenderNarratorModes = { moments: moments.slice(0, NARRATOR_MODES.maxMoments), ...(M.returns === 'pop' ? { returns: 'pop' as const } : {}) };
+  // The band he was measured against goes on the spec, so the renderer draws him with the same one.
+  const modes: RenderNarratorModes = { moments: moments.slice(0, NARRATOR_MODES.maxMoments), ...(M.returns === 'pop' ? { returns: 'pop' as const } : {}), band: { x0: band.x0, x1: band.x1, y0: band.y0, y1: band.y1 } };
 
   // ── The tally, as planned: the shares, the counts, the moves, the room, and the band, the label and the floors on every frame.
   const frameCount = Math.round((a.durationMs * fps) / 1000);
@@ -1561,6 +1563,8 @@ export interface NarrateInput {
   aspect?: SpriteAspect;
   /** The sets' surfaces by background, as buildScenes has them (a presenter beat's staging puts a moved prop on one, SW-042); absent: the floor. */
   surfaces?: ReadonlyMap<string, SetSurfaces | null>;
+  /** The guide's caption look (visual.captionLook, SW-041): his modes keep clear of its block whether the captions are on this spec or burned over the episode's cut. */
+  captionLook?: CaptionLook | null;
 }
 
 export interface Narrated {
@@ -1644,8 +1648,9 @@ export function narrate(a: NarrateInput): Narrated {
         fps: spec.fps,
         durationMs: spec.durationMs,
         ...(a.aspect ? { aspect: a.aspect } : {}),
-        // The band the renderer keeps him out of: the spec's own (one function for both sides).
-        band: captionBandOf(spec),
+        // The band of the captions over him: the channel's caption look's block, drawn on this spec or burned over the
+        // episode's cut later (a story inside an episode has none on its spec), else the spec's own.
+        band: a.captionLook ? captionBandFor(a.captionLook) : captionBandOf(spec),
         room: (i, fromMs, toMs) => {
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);

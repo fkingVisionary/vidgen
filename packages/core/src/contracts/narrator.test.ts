@@ -415,6 +415,14 @@ describe('his modes inside a story (SW-042: RenderNarrator.modes)', () => {
     expect(parsed.modes?.returns).toBe('pop');
   });
 
+  it('carries the captions\' band the planner measured him against (a box of the frame), or none', () => {
+    const band = { x0: 0.25, x1: 0.75, y0: 0.7135, y1: 0.9253 };
+    expect(RenderNarrator.parse(modes([], { band })).modes?.band).toEqual(band);
+    expect(RenderNarrator.parse(modes([])).modes?.band).toBeUndefined();
+    expect(RenderNarrator.safeParse(modes([], { band: { ...band, y0: 0.95 } })).success).toBe(false);
+    expect(RenderNarrator.safeParse(modes([], { band: { ...band, x1: 1.2 } })).success).toBe(false);
+  });
+
   it('checks the moments: in order, inside a window, each kind with its own fields, edges and length', () => {
     expect(issues(modes([{ fromMs: 3000, toMs: 5000, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.fromMs: A moment lies outside his windows']);
     expect(issues(modes([{ fromMs: 6500, toMs: 7500, kind: 'presenter', height: 0.75 }]))).toEqual(['modes.moments.0.toMs: A presenter beat lasts at least 1500 ms']);

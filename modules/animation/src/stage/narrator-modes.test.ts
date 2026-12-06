@@ -1,5 +1,6 @@
-import { SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING, SAY_WHAT_NARRATOR_MODES } from '@docengine/channel';
+import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING, SAY_WHAT_NARRATOR_MODES } from '@docengine/channel';
 import {
+  captionBlock,
   NARRATOR_ACTIONS,
   NARRATOR_MODES,
   RenderSpec,
@@ -8,11 +9,12 @@ import {
   narratorMomentEdges,
   narratorZone,
   presenterMascotFilesIn,
+  type CaptionLook,
   type ChannelNarrator,
   type RenderNarrator,
   type StageActor,
 } from '@docengine/core';
-import { ASSUMED_CAPTION_BAND, narratorBox } from '@docengine/render';
+import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
 import {
@@ -135,7 +137,8 @@ const shots: ShotInput[] = SHOTS.map((s, i) => ({
 
 const assemble = (ss: readonly SpecScene[], narrator?: RenderNarrator) => assembleSpec({ scenes: ss, shots, words, title: { text: 'The Dancing Plague', subtitle: null }, width: W, height: H, titleMs: TITLE_MS, ...(narrator ? { narrator } : {}) });
 
-function narrated(profile: ChannelNarrator) {
+/** narrate over the stand-in story with a guide's caption look (Say What?'s by default; null: none). */
+function narrated(profile: ChannelNarrator, captionLook: CaptionLook | null = SAY_WHAT_CAPTION_LOOK) {
   const cornerZone = narratorZone(profile, W / H).reserved;
   const corners = new Map<string, ClearedCorner>();
   for (const s of scenes) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
@@ -152,6 +155,7 @@ function narrated(profile: ChannelNarrator) {
     envelope: null,
     maxHold: 60_000,
     motion: 'cartoon',
+    captionLook,
   });
 }
 
@@ -265,7 +269,19 @@ describe("narrate with Say What?'s modes (SW-042) on a stand-in story", () => {
     expect(modes.returns).toBe('pop');
     // Pops only: the scene behind him never zooms (no punch on Say What?).
     expect(moments.some((m) => m.kind === 'punch' || m.zoom !== undefined)).toBe(false);
-    expect(ASSUMED_CAPTION_BAND).toEqual({ x0: 0.25, x1: 0.75, y0: 0.726, y1: 0.925 });
+  });
+
+  it("keeps clear of Say What?'s caption look's block (captionBlock), and puts that band on the spec for the renderer", () => {
+    const block = captionBlock(SAY_WHAT_CAPTION_LOOK);
+    expect(block.y0).toBeCloseTo(0.7135, 4);
+    expect(block.y1).toBeCloseTo(0.9253, 4);
+    expect(modes.band).toEqual(block);
+    expect(captionBandOf(spec)).toEqual(block);
+    // The spec's own captions have no look here (as a story inside an episode, whose captions are burned over the
+    // cut): the band is still the guide's look's.
+    expect(spec.captions?.look).toBeUndefined();
+    // A guide without a caption look: the default band.
+    expect(narrated(PROFILE, null).assembled.spec.narrator!.modes!.band).toEqual(DEFAULT_CAPTION_BAND);
   });
 
   it("keeps to the profile's counts, lengths, gaps and shares", () => {

@@ -1,11 +1,12 @@
-import { NARRATOR_LAYOUT, NARRATOR_MODES, type PresenterPose, type RenderNarratorModes, type RenderNarratorWindow, type RenderScene } from '@docengine/core';
+import { CaptionLook, captionBlock, NARRATOR_LAYOUT, NARRATOR_MODES, type PresenterPose, type RenderNarratorModes, type RenderNarratorWindow, type RenderScene } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { FIGURE_BOX, NO_SQUASH, RIG_CHANGES } from './mascot-rig.ts';
 import {
   ALL_POSES,
   ART_RIGHT_ROWS,
   artRightBelow,
-  ASSUMED_CAPTION_BAND,
+  DEFAULT_CAPTION_BAND,
+  captionBandFor,
   captionBandOf,
   clearOfBand,
   clearOfLabel,
@@ -90,16 +91,26 @@ describe('his size in a mode is set by the captions band (SW-042)', () => {
     expect(clearOfLabel(standingBox(0.84, W, H), W, H)).toBe(true);
   });
 
-  it("keeps CAPS-1's caption block as the band until the merge points it at the spec's own (captionBandOf)", () => {
-    expect(ASSUMED_CAPTION_BAND).toEqual({ x0: 0.25, x1: 0.75, y0: 0.726, y1: 0.925 });
-    expect(captionBandOf({})).toBe(ASSUMED_CAPTION_BAND);
+  it("keeps clear of the band the planner measured, else the caption look's block, else the default band (captionBandFor, captionBandOf)", () => {
+    // A two-line look with its last baseline at 0.89 (as Say What?'s): its block reaches higher than the default band.
+    const look = CaptionLook.parse({ font: 'Montserrat ExtraBold', size: 0.086, lineHeight: 1.12, outline: 0.09, shadow: 0.07, colours: { text: '#FFFFFF', spoken: '#FFD700', outline: '#0B0B0E', shadow: '#0B0B0E' }, maxLines: 2, lineChars: 17, band: { x0: 0.25, x1: 0.75, baseline: 0.89 } });
+    const block = captionBlock(look);
+    expect(block.y0).toBeLessThan(DEFAULT_CAPTION_BAND.y0);
+    expect(DEFAULT_CAPTION_BAND).toEqual({ x0: 0.25, x1: 0.75, y0: 0.726, y1: 0.925 });
+    expect(captionBandFor(undefined)).toBe(DEFAULT_CAPTION_BAND);
+    expect(captionBandFor(look)).toEqual(block);
+    expect(captionBandOf({})).toBe(DEFAULT_CAPTION_BAND);
+    expect(captionBandOf({ captions: { look } })).toEqual(block);
+    const planned = { x0: 0.25, x1: 0.75, y0: 0.7, y1: 0.93 };
+    expect(captionBandOf({ captions: { look }, narrator: { modes: { band: planned } } })).toBe(planned);
+    expect(captionBandOf({ narrator: { modes: { band: planned } } })).toBe(planned);
   });
 
   it('stands a little further right only where his size allows it, and peeks leaning in from the left edge', () => {
     // At the band's limit there is no room to move right; a smaller figure has some.
     expect(furthestFaceX(0.83, W, H, ['front'])).toBeCloseTo(MODE_ROOM.face, 6);
     expect(furthestFaceX(0.75, W, H, ['front'])).toBeGreaterThan(0.02);
-    const h = standingHeight(0.7, W, H, ALL_POSES, ASSUMED_CAPTION_BAND, PEEK_PLACE);
+    const h = standingHeight(0.7, W, H, ALL_POSES, DEFAULT_CAPTION_BAND, PEEK_PLACE);
     expect(h).toBeCloseTo(0.68, 3);
     const peek = standingBox(h, W, H, PEEK_PLACE);
     // His soles below the frame's foot; his face on screen after the lean (the head's foot moves least).
@@ -110,9 +121,9 @@ describe('his size in a mode is set by the captions band (SW-042)', () => {
     expect(faceAfter).toBeCloseTo(PEEK_PLACE.faceX * W, 6);
     // Part of his casing is past the frame's left edge.
     expect(peek.left + FIGURE_BOX.x0 * peek.unit).toBeLessThan(0);
-    expect(clearOfBand(peek, W, H, ALL_POSES, ASSUMED_CAPTION_BAND, lean)).toBe(true);
+    expect(clearOfBand(peek, W, H, ALL_POSES, DEFAULT_CAPTION_BAND, lean)).toBe(true);
     // The same box without counting the lean would be judged wrongly: the lean moves his rows right.
-    expect(artRightBelow(peek, ASSUMED_CAPTION_BAND.y0 * H, ALL_POSES, lean)).toBeGreaterThan(artRightBelow(peek, ASSUMED_CAPTION_BAND.y0 * H, ALL_POSES));
+    expect(artRightBelow(peek, DEFAULT_CAPTION_BAND.y0 * H, ALL_POSES, lean)).toBeGreaterThan(artRightBelow(peek, DEFAULT_CAPTION_BAND.y0 * H, ALL_POSES));
   });
 
   it("reads the honesty label's foot from the label tag's own numbers", () => {
@@ -148,7 +159,7 @@ describe('his size in a mode is set by the captions band (SW-042)', () => {
 
   it('reads his art only in the rows below a line', () => {
     expect(artRightBelow(corner, H * 2)).toBe(-Infinity);
-    expect(artRightBelow(corner, 0)).toBeGreaterThan(artRightBelow(corner, ASSUMED_CAPTION_BAND.y0 * H) - 1);
+    expect(artRightBelow(corner, 0)).toBeGreaterThan(artRightBelow(corner, DEFAULT_CAPTION_BAND.y0 * H) - 1);
   });
 });
 
@@ -313,7 +324,7 @@ describe('his actions in place: the scene behind him still (SW-042)', () => {
       expect(f[89]!.deg).toBe(0);
       expect(f[90]!.deg).toBeGreaterThan(0);
       expect(f[110]!.deg).toBeCloseTo(deg, 6);
-      expect(f[110]!.pivotY).toBeCloseTo(ASSUMED_CAPTION_BAND.y0 * H, 6);
+      expect(f[110]!.pivotY).toBeCloseTo(DEFAULT_CAPTION_BAND.y0 * H, 6);
       expect(f[134]!.deg).toBeLessThan(deg);
       expect(f[135]!.deg).toBe(0);
     }
@@ -340,7 +351,7 @@ describe('his actions in place: the scene behind him still (SW-042)', () => {
     const f = acting('look', 'presenter');
     expect(moveStyle(f[10]!)).toBeUndefined();
     expect(moveStyle(f[110]!)!.transform).toContain('rotate(');
-    expect(moveStyle(f[110]!)!.transformOrigin).toContain(`${(ASSUMED_CAPTION_BAND.y0 * H).toFixed(2)}px`);
+    expect(moveStyle(f[110]!)!.transformOrigin).toContain(`${(DEFAULT_CAPTION_BAND.y0 * H).toFixed(2)}px`);
     expect(punchStyle(f[110]!)).toBeUndefined();
   });
 

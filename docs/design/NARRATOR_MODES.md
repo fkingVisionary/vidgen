@@ -118,7 +118,8 @@ scene's staging, so it either moves the frame (punch) or moves only him
 CAPS-1 owns the band, and every mode leaves it where it is. No mode may
 cover it. The prototype assumes a band of x 0.25 to 0.75 and y 0.74 to
 0.95 (`ASSUMED_CAPTION_BAND`). That is centred, clear of his corner, and
-holds two lines.
+holds two lines. The build reads the real one: the channel's caption
+look's block (`captionBlock`, §10.3).
 
 What limits his size is his torso and his held-out hands (`ART_RIGHT_ROWS`,
 measured on the master's vector files for each pose), plus room for the
@@ -489,19 +490,29 @@ this order:
 
 A portrait layout plans no modes (KI-536).
 
-### 10.3 Sizes, measured at 1920 × 1080 against CAPS-1's block
+### 10.3 Sizes, measured at 1920 × 1080 against Say What?'s caption look
 
 | | Asked | Drawn |
 |---|---|---|
 | Presenter beat (front pose) | 0.83 | 0.83 |
 | Pop (front pose) | 0.84 | 0.83 (KI-540) |
-| Peek (sunk 0.1, leaning 7°) | 0.62 | 0.62 (0.70 would fit) |
-| Shocked pose | | at most 0.77 |
-| Any pose | | at most 0.76 |
+| Peek (sunk 0.1, leaning 7°) | 0.62 | 0.62 (0.68 would fit in any pose) |
+| Shocked pose | | at most 0.75 |
+| Any pose | | at most 0.745 |
 
-The band is CAPS-1's Say What? caption block (x 0.25 to 0.75, y 0.726 to
-0.925), one constant (`ASSUMED_CAPTION_BAND`) read through `captionBandOf`
-by the planner and the renderer alike (KI-531, KI-541).
+The band is the channel's caption look's block (`captionBlock`, SW-041):
+for Say What? x 0.25 to 0.75, y 0.7135 to 0.9253, two lines with the
+last baseline at 0.89. The planner reads it from the guide's
+`visual.captionLook`, so a story inside an episode, whose captions are
+burned over the episode's cut and not drawn on its own spec, keeps clear
+of them too, and writes it on the spec (`narrator.modes.band`); the
+renderer draws with that band (`captionBandOf`). A channel without a
+caption look keeps clear of the default band (`DEFAULT_CAPTION_BAND`, y
+0.726 to 0.925). Against the real block, which starts 0.0125 higher than
+the band first assumed, no presenter, pop or peek size shrank: the front
+pose's 0.83 is the honesty label's limit, not the band's. Only the
+ceilings of the wider poses came down (shocked 0.77 to 0.75, any pose
+0.76 to 0.745), and no moment holds one of them at full size (KI-541).
 
 ### 10.4 The preview
 

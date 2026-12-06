@@ -300,6 +300,13 @@ const NarratorMomentHeight = z.number().min(NARRATOR_MODES.height.min).max(NARRA
 /** A point of the frame (shares of its width and height). */
 const FramePoint = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) });
 
+const FrameShare = z.number().min(0).max(1);
+
+/** A box of the frame (shares of its width and height), not empty. */
+const FrameBox = z
+  .object({ x0: FrameShare, x1: FrameShare, y0: FrameShare, y1: FrameShare })
+  .refine((b) => b.x0 < b.x1 && b.y0 < b.y1, { message: 'A box of the frame runs from its x0 to its x1 and its y0 to its y1' });
+
 /** Something he does in place during a moment (NARRATOR_ACTIONS). */
 export const RenderNarratorAction = z.object({
   fromMs: Ms,
@@ -343,6 +350,12 @@ export const RenderNarratorModes = z.object({
   moments: z.array(RenderNarratorMoment).max(NARRATOR_MODES.maxMoments),
   /** pop: a window after a run away starts with him rising from the frame's foot (never a fade), and one before a run away ends with him dropping out of it, unless a moment at that edge says otherwise. Absent: the windows' own edges. */
   returns: z.enum(['pop']).optional(),
+  /**
+   * The captions' band his moments keep clear of, as the planner measured them (the channel's caption look's block,
+   * captionBlock, whether the captions are drawn on this spec or burned over the episode's cut later); the renderer
+   * draws with the same band. Absent: the spec's own caption look's block, or the renderer's default band.
+   */
+  band: FrameBox.optional(),
 });
 export type RenderNarratorModes = z.infer<typeof RenderNarratorModes>;
 
