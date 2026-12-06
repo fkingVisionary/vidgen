@@ -161,7 +161,8 @@ describe('the storyboard job (scripted model, MOCK voice, real database)', () =>
     // COST-1: a system prompt sent again in the job (the shots call of each section) asks the provider to cache it; the
     // words are the same for every section. A call made once (the beats call of a short scope, the repair) does not.
     const shotsCached = s.ai.storyboardCached['storyboard.shots']!;
-    expect(shotsCached).toEqual(shotsCached.map(() => shotsCached.length > 1));
+    expect(shotsCached.length).toBeGreaterThan(1);
+    expect(shotsCached.every(Boolean)).toBe(true);
     expect(new Set(s.ai.storyboardSystems['storyboard.shots']).size).toBe(1);
     expect(s.ai.storyboardCached['storyboard.beats']).toEqual([false]);
     expect(s.ai.storyboardCached['storyboard.repair'] ?? []).not.toContain(true);
