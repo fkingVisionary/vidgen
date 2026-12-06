@@ -13,6 +13,7 @@ import {
   type Rubric,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
+import { findStoryCaptionPreview, storyCaptionPreviewAsset } from '@docengine/episode-media';
 import { episodeBudget } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { buildAssetKey, type ProviderSet } from '@docengine/providers';
@@ -150,9 +151,11 @@ export interface FirstStoryPlayback {
 
 /**
  * The one place that chooses what Stop 2 ("Watch story 1") plays: story 1's newest render that succeeded on its
- * approved storyboard (null: none yet), as it is (no burned-in captions: the page lays them over it from the
- * narration's timeline). A captioned preview of the render can be returned here instead (its asset, with `captions`
- * null so the page does not lay a second set over it); nothing else on the page or the API reads the render's asset.
+ * approved storyboard (null: none yet). Its captioned preview (CAPS-1: the episode's own caption look burned in, as
+ * the episode will show it) once one is stored, with `captions` null so the page lays no second set over it; until
+ * then the render as it is, with the page laying captions over it from the narration's timeline (KI-497). The preview
+ * is made in the background when the stop is first shown (startCaptionPreview); a story whose guide has no caption
+ * look gets none and keeps the overlay. Nothing else on the page or the API reads the render's asset.
  */
 export async function firstStoryPlayback(db: Database, projectId: string): Promise<FirstStoryPlayback | null> {
   const render = await db.animationRender.findFirst({
@@ -163,6 +166,9 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
   if (!render?.assetId) return null;
   const report = (render.report ?? {}) as { durationMs?: unknown; narrationOffsetMs?: unknown };
   const ms = typeof report.durationMs === 'number' ? report.durationMs : (render.asset?.durationMs ?? null);
+  // The captioned preview when one is stored (never made here: the page must not wait on a burn).
+  const preview = await findStoryCaptionPreview(db, { renderId: render.id }).catch(() => null);
+  if (preview) return { renderId: render.id, assetId: preview.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock };
   return {
     renderId: render.id,
     assetId: render.assetId,
@@ -170,6 +176,23 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
     captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
     mock: render.asset?.isMock ?? false,
   };
+}
+
+/** Renders whose captioned preview this process is making now (one burn per render at a time). */
+const previewsUnderway = new Set<string>();
+
+/**
+ * Makes story 1's captioned preview in the background (storyCaptionPreviewAsset: about a minute of CPU for a
+ * three-minute story, stored once and reused), so the next look at Stop 2 plays the episode's own captions. Never
+ * awaited and never a failure of the page: a story whose guide has no caption look, or a burn that fails, keeps the
+ * captions the page lays over the render.
+ */
+function startCaptionPreview(db: Database, providers: ProviderSet, renderId: string): void {
+  if (previewsUnderway.has(renderId)) return;
+  previewsUnderway.add(renderId);
+  void storyCaptionPreviewAsset(db, providers.storage, { renderId })
+    .catch((err: unknown) => console.warn(`Story 1's captioned preview (render ${renderId}) was not made; Stop 2 keeps the overlaid captions: ${err instanceof Error ? err.message : String(err)}`))
+    .finally(() => previewsUnderway.delete(renderId));
 }
 
 /** The first story's section of the episode's page (409: the episode was not made one story first). */
@@ -242,6 +265,7 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
       if (play) {
         video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock };
         if (video.mock) mock = true;
+        if (stop === 'WATCH' && play.captions) startCaptionPreview(db, providers, play.renderId);
         if (stop === 'WATCH') {
           const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: play.renderId, advisory: false }, orderBy: { createdAt: 'desc' }, select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
           judge = j ? judgeView(j) : null;
