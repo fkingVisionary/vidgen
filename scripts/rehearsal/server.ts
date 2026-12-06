@@ -94,6 +94,7 @@ async function main(): Promise<void> {
     PORT: process.env.PORT ?? '3471',
     LOG_LEVEL: process.env.LOG_LEVEL ?? 'info',
     WEB_DIST_DIR: '/nonexistent',
+    ...(process.env.REHEARSAL_WORKER === '0' ? { WORKER_ENABLED: 'false' } : {}),
     ...(process.env.WORKER_POLL_INTERVAL_MS ? { WORKER_POLL_INTERVAL_MS: process.env.WORKER_POLL_INTERVAL_MS } : {}),
     ...(process.env.ANIMATION_RENDER_CONCURRENCY ? { ANIMATION_RENDER_CONCURRENCY: process.env.ANIMATION_RENDER_CONCURRENCY } : {}),
     // A story over its cost share (PILOT-DRY step 4): a lower ceiling per story for the episodes pitched on this run.
@@ -148,7 +149,11 @@ async function main(): Promise<void> {
     }, 25_000);
     force.unref();
     try {
+      // As apps/api/src/server.ts (RESUME-1): the worker is told before the HTTP server drains, so a render in hand is
+      // abandoned and its job handed back at once, without using an attempt.
+      const workerStopped = c.runner.stop();
       await app.close();
+      await workerStopped;
       await c.close();
       logger.info('shutdown complete');
       process.exit(0);
@@ -161,8 +166,16 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('unhandledRejection', (err) => logger.error({ err }, 'unhandled promise rejection'));
   await app.listen({ port: env.PORT, host: env.HOST });
+  // REHEARSAL_WORKER=0: the HTTP API alone (no worker, no sweeps), as a new deployment serves the page before its
+  // worker claims anything: the restart rehearsal reads the episode page in that gap (RESUME-1's "Waits to carry on").
+  if (process.env.REHEARSAL_WORKER === '0') {
+    logger.warn({ port: env.PORT }, 'rehearsal server started without its worker (REHEARSAL_WORKER=0): it only serves the API');
+    return;
+  }
   c.runner.start();
   c.ideasScheduler.start();
+  // LEARN-0: the owner decisions' reconciler, as the app's server starts it with the worker.
+  c.decisionReconciler.start();
   c.publisher.start();
   if (runsEpisodeSweep(env, 'server')) c.director?.start();
   logger.info({ port: env.PORT, mode, voice: providers.voice.info.name, storage: providers.storage.info.name }, 'rehearsal server started');
