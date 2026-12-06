@@ -51,6 +51,8 @@ const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync
 class FakeRenderAI extends FakeStoryboardAI {
   choreographies: string[] = [];
   animationCalls: Record<string, number> = {};
+  /** Per animation task, each request's system prompt and whether it asked the provider to cache it (COST-1). */
+  animationSystems: Record<string, { system: string; cached: boolean }[]> = {};
   lookCalls = 0;
   rejectQuay = false;
   /** The contact-sheet review flags the bulb (once per render); off, it flags nothing. */
@@ -59,6 +61,7 @@ class FakeRenderAI extends FakeStoryboardAI {
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
     this.animationCalls[req.task] = (this.animationCalls[req.task] ?? 0) + 1;
+    (this.animationSystems[req.task] ??= []).push({ system: req.system ?? '', cached: req.cacheSystemPrompt === true });
     const user = req.messages.map((m) => m.content).join('\n');
     const meta = { provider: 'fake-ai', model: 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: 2_000 }] };
     const answer = (object: unknown) => ({ object: req.schema.parse(object), meta });
@@ -313,6 +316,12 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(s.ai.choreographies[0]).toMatch(/CAST FOR THIS VIDEO/);
     expect(s.ai.choreographies[1]).toMatch(/RE-STAGING[\s\S]*the trader is too small/);
     expect(s.ai.animationCalls).toMatchObject({ 'animation.art-direction': 1, 'animation.choreograph': 2, 'animation.cast-review': 1, 'animation.look-judge': 2 });
+    // COST-1: the choreographer's system prompt is the same on the first staging and the re-staging, and both ask the
+    // provider to cache it (the re-staging reads it from the cache); the instructions themselves are not changed.
+    const staging = s.ai.animationSystems['animation.choreograph']!;
+    expect(staging.map((c) => c.cached)).toEqual([true, true]);
+    expect(staging[0]!.system.length).toBeGreaterThan(0);
+    expect(staging[1]!.system).toBe(staging[0]!.system);
     // Every call through the ledger: one QA per picture (the review's redraw included).
     const calls = await db.providerCall.findMany({ where: { jobId: job.id } });
     const images = calls.filter((c) => c.operation === 'image.generate').length;

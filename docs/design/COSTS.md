@@ -1,0 +1,227 @@
+# Where an episode's money goes: costs from the code
+
+Date: 2026-12-06. Status: COST-1. Part 1 is a breakdown read from the code (no call was made); Part 2 ranks what
+would cost less at the same quality; Part 3 is what was built (prompt caching only). Every figure below is an
+**estimate** until the pilot's ledger (`provider_calls`) measures it; the live figures it is scaled from are in
+`docs/STATUS.md`. The design's estimate it is reconciled with is [ANTHOLOGY_EPISODES.md](ANTHOLOGY_EPISODES.md) §11.3.
+
+## Prices and assumptions
+
+| What | Price (the ledger's) | Where |
+|---|---|---|
+| The writing model (every creator, and the Judge, packager and vision checks when their own model is unset) | US$4 in / US$20 out per million tokens; a cache read US$0.20, a cache write US$5 | `packages/providers/src/anthropic/anthropic.ts` |
+| The cheapest listed vision model (what `ANIMATION_QA_MODEL` can name) | US$0.10 in / US$0.50 out per million | same |
+| Thinking | always on (adaptive), billed as output; `effort` per task sets how much | same |
+| Tavily | US$0.008 a credit; search advanced 2, basic 1; extract advanced 2 (basic 1) per 5 URLs | `packages/providers/src/tavily/tavily.ts` |
+| Narration | US$0.08 per 1,000 characters | `packages/providers/src/elevenlabs/elevenlabs.ts` |
+| Sound effects | US$0.12 a minute (US$0.002 a second) | `elevenlabs/sound-effects.ts` |
+| Pictures | US$0.0011 (1024²) to US$0.0033 (2048²) | `packages/providers/src/runware/runware.ts` |
+
+A Say What? story: 4–7 minutes, taken at **5.5 min ≈ 825 words ≈ 4,950 characters**, **≈ 55 shots** (5.8 s a shot,
+the live storyboard's average) in **4 sections**. Token counts are per call, input / output with thinking. System
+prompt sizes are measured from the code for Say What? (characters ÷ 4). The provider caches a prefix of at least 512
+tokens; a cached prefix lives 5 minutes from its last use.
+
+## Part 1: the breakdown
+
+### Research (one run per candidate story; `modules/research/src/stage.ts`, `config.ts`)
+
+`scaleResearchConfig` at 7 minutes (the story format's longest): 6 questions × 2 queries, 5 results each, **21
+sources read**, 5 open-access lookups, documents up to **100,000 characters**, ceiling **US$18.67**. The design's
+preset (§4.1: 12 sources, 36,000 characters, reading at effort low, ceiling US$4.50) was never built.
+
+| Call | Task | Model / price | Per call (in / out) | System prompt | Cached | Effort | Per story | US$ |
+|---|---|---|---|---|---|---|---|---|
+| Search | Tavily search, advanced | 2 credits | | | | | 12 | 0.19 |
+| Extract | Tavily extract, advanced | 2 credits per 5 URLs | | | | | ≤ 21 URLs | 0.07 |
+| Open access | Tavily search, basic, and an extract | 1 + 2 credits | | | | | ≤ 5 | 0.06 |
+| Plan | `research.plan` | writing | 2.5k / 8k (max 16k) | 747 | no | high | 1 | 0.17 |
+| Triage | `research.triage` | writing | 10k / 6k (max 16k) | 612 | no | medium | 1 | 0.16 |
+| Read | `research.read` | writing | ≈ 15k / 5k (max 24k) | 966 | **yes** | medium | **21** (4 at once) | **3.36** |
+| Synthesize | `research.synthesize` | writing | 35k / 15k (max 120k) | 1,279 | no | high | 1 | 0.44 |
+| Review | `research.review` | writing | 15k / 11k (max 32k) | 275 | no | high | 1 | 0.28 |
+| **Run** | | | | | | | | **≈ 4.70** (3.50–6.50) |
+
+The design's "normalise" call does not exist. No clean live run has been measured (KI-61, KI-102).
+
+### Story: mining and architecture (`modules/story/src/mining-stage.ts`, `architecture-stage.ts`, `config.ts`)
+
+| Call | Task | Per call (in / out) | System | Cached | Effort | Per story | US$ |
+|---|---|---|---|---|---|---|---|
+| Mine (≈ 11 candidates) | `story.mine` | 12k / 14k (max 64k) | 2,024 | no | high | 1 (a top-up only on a shortfall) | 0.33 |
+| Critic | `story.critic` | 10k / 10k | 552 | no | high | 1 | 0.24 |
+| Select | `story.select` | 6k / 7k | 728 | no | high | 1 | 0.16 |
+| **Mining** | | | | | | | **≈ 0.75** (live: 1.87 for 24 candidates) |
+| Architect | `story.architect` | 8k / 10k (max 64k) | 2,353 | no | high | 1 | 0.23 |
+| Story editor | `story.storyEditor` | 12k / 10k | 2,021 | no | high | 1 | 0.25 |
+| Fact check | `story.review` | 12k / 10k | 1,577 | no | high | 1 | 0.25 |
+| Opportunities | `story.opportunities` | 6k / 6k | 469 | no | high | 1 (a passed architecture) | 0.14 |
+| **Architecture** | | | | | | | **≈ 0.90** (the live 1.00 was engine 1's two calls) |
+
+### Script (`modules/script/src/stage.ts`, `config.ts`; a draft runs every step)
+
+| Call | Task | Per call (in / out) | System | Cached | Effort | Per story | US$ |
+|---|---|---|---|---|---|---|---|
+| Plan | `script.plan` | 10k / 10k (max 24k) | 1,157 | no | high | 1 | 0.24 |
+| Write | `script.write` | 15k / 15k (max 128k) | 2,769 | no | high | 1 | 0.36 |
+| Narration pass | `script.narrate` | 12k / 10k (max 48k) | 4,284 | no | high | 1 | 0.25 |
+| Script editor | `script.edit` | 12k / 11k (max 48k) | 3,250 | no | high | 1 | 0.27 |
+| Fact check | `script.factCheck` | 15k / 10k (max 48k) | 2,374 | no | high | 1 | 0.26 |
+| Performance | `script.perform` | 6k / 6k (max 32k) | 621 | no | medium | 1 | 0.14 |
+| **Script** | | | | | | | **≈ 1.50** (live: 2.42 for five calls, 2,259 words) |
+| Pronunciation pass | `voice.pronounce` | small | 284 | no | low | 1 | 0.05 |
+| Narration | voice | 4,950 characters × 1.25 for retakes | | | | 1 | 0.50 |
+
+### Storyboard (`modules/storyboard/src/stage.ts`, `config.ts`)
+
+| Call | Task | Per call (in / out) | System | Cached | Effort | Per story | US$ |
+|---|---|---|---|---|---|---|---|
+| Beats | `storyboard.beats` | 15k / 27k (max 32k) | 3,117 | **yes** when a long scope is split (from COST-1) | high | 1 (one a section on a scope over 60 blocks) | 0.60 |
+| Shots | `storyboard.shots` | 10k / 25k (max 64k) | 3,139 | **yes** (from COST-1) | high | **4** (one per section) | 2.20 |
+| Repair | `storyboard.repair` | 10k / 6k (max 32k) | 2,834 | no | medium | ≈ 1 (the live run had one) | 0.16 |
+| **Storyboard** | | | | | | | **≈ 3.00** (2.40–3.60; live: 1.61 for a 110 s preview in 3 calls) |
+
+### Animation render (`modules/animation/src/stage/job.ts`, `estimate.ts`, `cast/service.ts`)
+
+Two columns: the vision checks (asset QA, set surfaces, contact sheet, look judge) on the writing model, which is
+what an unset `ANIMATION_QA_MODEL` means, and on the cheapest listed vision model. Which one production runs is not
+recorded (`docs/PRODUCTION_READINESS.md`: "Unknown").
+
+| Call | Task | Per call (in / out) | System | Cached | Effort | Per story | US$ (writing) | US$ (cheap vision) |
+|---|---|---|---|---|---|---|---|---|
+| Art direction | `animation.art-direction` | 8k / 7k (max 12k) | 1,001 | no | medium | 1 | 0.17 | 0.17 |
+| Choreography | `animation.choreograph` | 7k / 2,550 a shot, ≤ 5 shots a call (max 24k) | 2,775 | **yes** (from COST-1) | medium | **≈ 12** | **3.15** | **3.15** |
+| Re-staging | `animation.choreograph` | as above | 2,775 | yes | medium | ≈ 1–2 (look judge, precheck) | 0.25 | 0.25 |
+| Pictures | image | US$0.001–0.003 each | | | | ≈ 25 with redraws (an empty cast) | 0.05 | 0.05 |
+| Asset QA | `animation.cast-qa` | 6.3k / 1.5k | 1,340 | yes | low | one a picture | 1.30 | 0.03 |
+| Set surfaces | `animation.set-surfaces` | 2k / 1k | 172 (too short to cache) | no | low | one a new set, kept on the set | 0.12 | 0.01 |
+| Contact sheet | `animation.cast-review` | 4.7k / 1.5k | 211 | no | low | 1 | 0.05 | 0.01 |
+| Look judge | `animation.look-judge` | 15.4k / 1.5k (9 images) | 1,452 | yes | low | 14 batches + ≈ 3 in round 2 | 1.55 | 0.04 |
+| Sound effects | sound | US$0.002 a second | | | | render-scoped (KI-322) | 0.25 | 0.25 |
+| **Render** | | | | | | | **≈ 6.90** | **≈ 3.95** |
+
+**The render's own estimate**, which refuses a render above `ANIMATION_MAX_COST_USD` (US$5 on production) before it
+starts, is more cautious: it prices the vision checks at the **dearest listed model** when `ANIMATION_QA_MODEL` is
+unset, the look judge at two full rounds and the sounds at their upper bound. Computed with `estimateRender` on
+Say What?'s sample fixture at list prices (no call made):
+
+| Story | Unset | Vision checks on the writing model | On the cheapest vision model |
+|---|---|---|---|
+| 30 s sample (5 shots, 23 new pictures) | 5.59 | 2.81 | 1.00 |
+| 4 min (40 shots) | 11.52 | 6.54 | 3.30 |
+| 5.5 min (55 shots) | 14.41 | 8.33 | 4.38 |
+| 7 min (75 shots) | 17.91 | 10.46 | **5.62** |
+
+So, at 5.6 s a shot, a 7-minute story's render is refused on production even with the cheapest vision model, and
+every story's is when the vision checks are unset (KI-500).
+
+### The Judge (`modules/judge/src/judge.ts`; `JUDGE_MODEL`, unset: the writing model)
+
+| Call | Per call (in / out) | System | Cached | Effort | Per story | US$ |
+|---|---|---|---|---|---|---|
+| A gate (`judge.<gate>`): COMMISSION, STORY_SELECTION, STORY, SCRIPT, STORYBOARD, ANIMATION | 8–15k / ≤ 4,000 (max) | 297 (519 COMMISSION) | no | medium | 6 | 6 × ≈ 0.10 = **0.60** |
+
+The ANIMATION gate reads a text digest, not pictures (KI-70). The rubric is in the user message, after the project's
+label, and each gate's calls are hours apart: nothing to cache.
+
+### Per episode, outside the stories
+
+| Item | Task(s) | Effort | US$ |
+|---|---|---|---|
+| Pitch: one call and a probe of ≈ 16 basic searches | `episode.pitch` (max 16k) | high | 0.35 |
+| Frame script: write, a repair when needed, fact check | `script.episode`, `.repair`, `.factCheck` | high | 0.80 |
+| Frame narration (≈ 2,800 characters) and pronunciation | voice | | 0.33 |
+| Frame render (rig and lower thirds are code) | | | 0.10 |
+| EPISODE, frame SCRIPT and EPISODE_FINAL judges | Judge | medium | 0.35 |
+| Final QA vision review on `QA_MODEL` (3 sheets a call; its 316-token system prompt is too short to cache) | `qa.episode.frames` | low | 0.25 |
+| Packaging: the package, a repair when needed, the pays-off check | `studio.package.episode`, `studio.package-check` | medium | 0.45 |
+| Thumbnail scene painting: one picture a package (cap US$0.30) | image | | 0.003 |
+| Big-reaction costume (cap US$0.40; reused by name from the library when it exists) | `studio.costume.draw`, `.paint`, `.judge` | | ≤ 0.40 |
+| Shorts (designed, not built: [SHORTS.md](SHORTS.md)) | voice, checks | | 3.30 |
+
+Calls made only on a send-back or when the owner asks, counted in the send-backs below: `story.revise` (an
+architecture revision), `script.rewrite` and `script.refine` (a script's sections or a refinement), `story.angles`
+(alternative angles), a storyboard re-plan (`storyboard.shots` for the beats it names), a render again (every render
+call above), `studio.package.episode` again. Before a pitch: `episode.topic-ideas` (and `.era`) when the owner asks
+for topic ideas. The scene painting's task is `studio.package.scene`.
+
+### Totals and the design's US$12.40
+
+| Per story | Design | From the code | Why they differ |
+|---|---|---|---|
+| Research | 3.10 | **4.70** | the preset was never built: 21 sources at up to 100,000 characters, read at effort medium |
+| COMMISSION judge | 0.15 | 0.10 | a judge call is ≤ 4,000 output tokens at medium |
+| Mining | 0.90 | 0.75 | |
+| STORY_SELECTION judge | 0.15 | 0.10 | |
+| Architecture | 0.60 | 0.90 | four calls (Story Engine 2), not two |
+| STORY judge | 0.15 | 0.10 | |
+| Script | 1.30 | 1.50 | six calls with the narration pass |
+| SCRIPT judge | 0.15 | 0.10 | |
+| Narration and pronunciation | 0.55 | 0.55 | |
+| Storyboard | 3.00 | 3.00 | |
+| STORYBOARD judge | 0.15 | 0.10 | |
+| Render | 2.00 | **3.95** (6.90 with vision checks on the writing model) | choreography alone is ≈ 3.15: 2,550 output tokens a shot × 55 shots |
+| ANIMATION judge | 0.20 | 0.10 | a text digest |
+| **Story** | **12.40** | **≈ 15.95** (18.90) | at the US$16 story cap: ≈ 12.00 is spent before the render, and the render's own estimate (4.38 at 5.5 min) takes the story past it, so the render asks for more (KI-501) |
+
+| Per episode | Design | From the code |
+|---|---|---|
+| 5 stories | 62.00 | 79.75 |
+| A candidate rejected after research and COMMISSION | 3.25 | 4.80 |
+| 0.3 more-research rounds | 0.75 | 0.90 |
+| Pitch, frame, judges, QA, packaging, costume | 3.20 | 3.03 |
+| **Expected** | **≈ 69.20** | **≈ 88.50** |
+| Typical send-backs: a storyboard re-plan 3.00, a story's visual fix at FINAL (a render again 4.00 + a partial re-plan 1.00), a story script send-back 0.80, a frame script send-back 0.30, a re-package 0.45 | +7.15 | +9.55 |
+| **Typical with send-backs** | **≈ 76** | **≈ 98** (cap 110) |
+| Shorts, once built | | +3.30 |
+| **Three-story pilot** (pitch, 3 stories, 0.6 of a rejection, the frame and episode steps) | ≈ 45 | **≈ 54**, ≈ 60 with send-backs (cap 66) |
+
+Run D's US$7.63 (`docs/STATUS.md`) ran on mocks and scripted content: a floor, not a forecast.
+
+## Part 2: what costs less at the same quality
+
+Ranked by US$ saved an episode (5 stories, 6 research runs). Savings of levers on the same calls do not add up.
+
+| # | Lever | US$ / episode | Quality risk | Effort |
+|---|---|---|---|---|
+| 1 | **Batch the research reads and the choreography** (half price): research reads ≈ 10.10, choreography ≈ 7.90 | ≈ 18.00 | none to the words; **needs the owner** for the wait (below) | L: a batch path in the provider, a job that parks and resumes, the ledger at the batch price |
+| 2 | **Vision checks on a cheaper vision model** (`ANIMATION_QA_MODEL`), if production leaves it unset: asset QA and set surfaces (yes/no checks) ≈ 7.00; look judge and contact sheet (judging) ≈ 7.50 | ≈ 14.50 | asset QA: **needs a test** (the Say What? cast-defects bench, same verdicts); look judge: **needs the owner** (judging; KI-70 wants a model of its own anyway) | S: one variable. It also unblocks the render's estimate (KI-500) |
+| 3 | **The research preset as designed** (§4.1): 12 sources instead of 21 ≈ 8.60, documents cut at 36,000 characters ≈ 4.00, reading at effort low ≈ 5.00 (combined ≈ 2.30 a run) | ≈ 14.00 | **needs the owner** (fewer sources) and **a test** (the research gate's pass rate on recorded runs) | S: the story format's research config |
+| 4 | **Choreography at effort low** (≈ 35% fewer output tokens) | ≈ 5.00 | **needs a test** (the look bench) and **the owner** (staging is what the viewer sees) | S |
+| 5 | **A render again reuses the stored choreography of the sections its fix does not touch** (today a render again repeats art direction, every choreography call, the look judge and the sounds: ≈ 4.00) | ≈ 3.00–5.00 | **needs the owner**: which send-backs need new staging | M |
+| 6 | **Storyboard shots at effort medium** (≈ a third fewer output tokens) | ≈ 3.00 | **needs the owner** (viewer-facing plan) | S |
+| 7 | **Do not render again on an `sfx-levels` send-back** that would mix the same sounds (KI-363) | ≈ 0–4.00 | low | S, next judge package |
+| 8 | **Prompt caching, built** (Part 3): choreography ≈ 0.11 a render, storyboard shots ≈ 0.03 a story | ≈ 0.75 | none | done |
+| 9 | Tavily search at basic depth (2 → 1 credit) and basic extract | ≈ 0.80 | **needs a test** (triage quality, extract failures on tables) | S |
+| 10 | Cache a document two reviewers both read (story editor and fact check; script editor and fact check): the shared part would have to come first, in a system block of its own | ≈ 0.30 | none, but **prompts reordered**: snapshots change | M |
+| 11 | Keep a story's sounds for its own render again (`SFX_REUSE_ACROSS_VIDEOS`, KI-322) | ≈ 0.25 a render again | none to quality; **needs the owner** (licence) | none: one variable |
+| 12 | The first research read alone, then the other 20 (four concurrent first calls each write the cache) | ≈ 0.10 | none | S; costs a read's time |
+
+Not worth it, or not allowed: a cheaper model for writing, judging or the pitch (never); the Judge's rubric cache (a
+297-token system prompt is below the provider's minimum, and a gate's calls are hours apart); the episode QA's cache
+marker (316 tokens: a no-op, KI-504); the scene painting on a re-package (US$0.003); the costume (already reused from
+the library by name); the set surfaces (already read once and kept on the set); a second QA of the same picture (none
+found: each check is a new picture).
+
+**What can wait for a batch.** The batch interface answers within the hour as a rule and within 24 hours at worst.
+Research reads (21 independent calls a story, no one watching) and the choreography (each section on its own, before
+a render that takes hours anyway) can wait. Mining, architecture and the script are chains of dependent calls on the
+story's critical path: each step would add up to hours. The Judge's gates decide the next step, so they cannot wait;
+only an advisory verdict nobody acts on could. The look judge sits between the silent render and the re-staging: it
+would hold the render. An episode of three stories is estimated at 6.5–7 h on production (Run D); two batched steps
+a story answered within the hour add about two hours to it, and the worst case (24 h a batch) moves Gate 2 by a day
+or more. Started in the evening, the episode is ready in the morning only when the batches answer within the hour.
+
+## Part 3: what was built
+
+Caching changes the request's headers, never the prompt's words: every prompt snapshot and golden is unchanged.
+
+- **The choreographer** (`modules/animation/src/stage/job.ts`): every `animation.choreograph` call asks the provider
+  to cache its system prompt (2,775 tokens; it depends on the guide only), sent ≈ 12 times a render, one after
+  another, then again for each re-staging and re-ask. Test: `modules/animation/src/render.int.test.ts` (both
+  stagings ask, with the same system prompt).
+- **The storyboard** (`modules/storyboard/src/stage.ts`): a shots call per section, and a beats call per section on a
+  long scope, ask the provider to cache the system prompt (≈ 3,100 tokens) when the job sends it more than once; a
+  single call and the repair do not (a cache write costs 1.25×). Test: `modules/storyboard/src/stage.int.test.ts`.
+
+Not built, because each needs the owner or a test: everything in Part 2 from 1 to 7 and 9 to 12.

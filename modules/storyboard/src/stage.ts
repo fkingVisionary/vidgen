@@ -215,7 +215,7 @@ class StoryboardRun {
     for (const n of sequences) {
       await this.ceiling.check();
       const subjects = all.subjects.map((s) => ({ key: s.key, spec: { ...s, castKind: null, basis: 'RECONSTRUCTION' as const, referenceAsset: { required: false, status: 'MISSING' as const, note: '' } } })) as DraftSubject[];
-      const out = await this.call(`beats.${n}`, 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, sequence: n, subjects, candidates, ...this.ownerNotes() }), summarize, `the visual beats of section ${n}`);
+      const out = await this.call(`beats.${n}`, 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, sequence: n, subjects, candidates, ...this.ownerNotes() }), summarize, `the visual beats of section ${n}`, sequences.length > 1);
       all.beats.push(...out.beats);
       for (const s of out.subjects) if (!all.subjects.some((x) => x.key === s.key)) all.subjects.push(s);
     }
@@ -234,7 +234,7 @@ class StoryboardRun {
     for (const n of sequences) {
       const section = beats.filter((b) => sequenceOf(b) === n);
       await this.ceiling.check();
-      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...this.ownerNotes(), ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`);
+      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...this.ownerNotes(), ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`, sequences.length > 1);
       let next = draft;
       if (replan && out.beats.length) next = { ...next, beats: applyBeatRevisions(next.beats, out.beats.filter((r) => section.some((b) => b.key === r.beatKey)), next.approach, facts, notes) };
       const sectionBeats = next.beats.filter((b) => section.some((x) => x.key === b.key));
@@ -265,8 +265,12 @@ class StoryboardRun {
     return out;
   }
 
-  /** A model call through the ledger, checkpointed with the model that served it; each one, or its reuse, reported as progress. */
-  private async call<T>(step: string, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>, what = step): Promise<T> {
+  /**
+   * A model call through the ledger, checkpointed with the model that served it; each one, or its reuse, reported as
+   * progress. `cache`: this job sends the same system prompt again, one call after another (a shots call per section,
+   * a beats call per section of a long scope), so the provider caches it (COST-1; headers only, the words unchanged).
+   */
+  private async call<T>(step: string, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>, what = step, cache = false): Promise<T> {
     const { ctx, cfg } = this;
     const kind = stepKind(step);
     let called = false;
@@ -282,6 +286,7 @@ class StoryboardRun {
             schema,
             schemaName,
             system: withScriptStyle(system, this.style, 'storyboard'),
+            ...(cache ? { cacheSystemPrompt: true } : {}),
             messages: [{ role: 'user', content }],
             effort: cfg.effort[kind],
             maxTokens: cfg.maxTokens[kind],
