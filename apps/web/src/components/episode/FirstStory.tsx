@@ -351,7 +351,7 @@ function Notes({ v, channelName }: { v: EpisodeFirstStoryView; channelName: stri
       <p className="text-sm text-stone-600">{W.notes.carried}</p>
       <ul className="space-y-2">
         {v.notes.map((n) => (
-          <ReviewNoteItem key={n.id} note={n} channelName={channelName} />
+          <ReviewNoteItem key={n.id} note={n} channelName={channelName} touch />
         ))}
       </ul>
     </section>

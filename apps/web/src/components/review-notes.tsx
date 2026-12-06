@@ -26,7 +26,9 @@ export function useChannelChange<T, R>(fn: (arg: T) => Promise<R>, onDone?: (r: 
  * otherwise it says what became of it. Every rule makes a new guide
  * version; each video keeps the version it is pinned to until it adopts one.
  */
-export function ReviewNoteItem({ note, channelName, showTarget = false }: { note: ReviewNoteView; channelName: string; showTarget?: boolean }) {
+export function ReviewNoteItem({ note, channelName, showTarget = false, touch = false }: { note: ReviewNoteView; channelName: string; showTarget?: boolean; touch?: boolean }) {
+  // On a phone-first page (`touch`): every tap at least 44 px tall.
+  const tap = touch ? ' min-h-11' : '';
   const [ruling, setRuling] = useState(false);
   const [area, setArea] = useState(() => guessArea(note.text));
   const [text, setText] = useState(note.text);
@@ -51,10 +53,10 @@ export function ReviewNoteItem({ note, channelName, showTarget = false }: { note
       {note.status === 'DISMISSED' && <p className="text-xs text-stone-500">Dismissed{note.resolvedAt ? ` on ${formatDate(note.resolvedAt)}` : ''}: it did not become a rule.</p>}
       {note.status === 'OPEN' && !ruling && (
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={secondary} onClick={() => setRuling(true)}>
+          <button type="button" className={secondary + tap} onClick={() => setRuling(true)}>
             Make it a rule…
           </button>
-          <button type="button" className={danger} disabled={dismiss.isPending} onClick={() => dismiss.mutate(undefined)}>
+          <button type="button" className={danger + tap} disabled={dismiss.isPending} onClick={() => dismiss.mutate(undefined)}>
             Dismiss
           </button>
         </div>
@@ -71,7 +73,7 @@ export function ReviewNoteItem({ note, channelName, showTarget = false }: { note
           <p className="text-xs text-stone-600">A rule is general: write it so it holds for every video of the channel, not only this one. Planners and the automatic checks read it on every video.</p>
           <label className="block">
             <span className="block text-xs text-stone-500">Area</span>
-            <select value={area} onChange={(e) => setArea(e.target.value as typeof area)} className={input} aria-label="Area">
+            <select value={area} onChange={(e) => setArea(e.target.value as typeof area)} className={input + tap} aria-label="Area">
               {RULE_AREAS.map((a) => (
                 <option key={a} value={a}>
                   {AREA_WORDS[a]}
@@ -84,10 +86,10 @@ export function ReviewNoteItem({ note, channelName, showTarget = false }: { note
             <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={1000} className={input} aria-label="Rule" />
           </label>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={primary} disabled={rule.isPending || !text.trim()}>
+            <button type="submit" className={primary + tap} disabled={rule.isPending || !text.trim()}>
               Make this a rule for {channelName}
             </button>
-            <button type="button" className={secondary} onClick={() => setRuling(false)}>
+            <button type="button" className={secondary + tap} onClick={() => setRuling(false)}>
               Cancel
             </button>
           </div>
