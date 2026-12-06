@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-06 (UTC): ERA-1, COSTUME-2, RESUME-1, LEARN-0, LABEL-1, PILOT-SAFE-1, PILOT-FIX-1, CAPS-1, COST-1 and NARR-2 are LIVE since the deploy of staging `02a6cef`, with `ANIMATION_MAX_COST_USD` at 12. Before it, 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
