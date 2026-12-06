@@ -329,7 +329,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(page.firstStory).toMatchObject({ stage: 'READ' });
     expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: 'Waiting for you: read story 1’s script' });
     let read = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
-    expect(read).toMatchObject({ stage: 'READ', stop: 'READ', story: { projectId: p1, title: 'The Great Hanoi Rat Hunt' }, judge: { verdict: 'PASS', score: 8.4 }, rest: { stories: 2 }, mock: true });
+    expect(read).toMatchObject({ stage: 'READ', stop: 'READ', story: { projectId: p1, title: 'The Great Hanoi Rat Hunt' }, judge: { verdict: 'PASS', score: 8.4 }, rest: { stories: 2 } });
     expect(read.script!.parts.flatMap((p) => p.paragraphs.map((x) => x.text))).toEqual(PILOT[0]!.claims);
     expect(read.choices.map((c) => [c.action, c.label])).toEqual([
       ['CONTINUE', 'Looks good'],
@@ -349,7 +349,10 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     await s.call('POST', `/api/episodes/${ep.id}/first-story/terms/sample`, { term: 'Atlantis' }, 409);
     const sampleCalls = await db.providerCall.findMany({ where: { projectId: p1, operation: 'generateNarration' }, select: { actualCostUsd: true } });
     expect(sampleCalls).toHaveLength(1);
-    expect((await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`)).terms.find((t) => t.term === 'Hanoi')!.sample).toMatchObject({ url: heard.url, mock: true });
+    const heardView = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
+    expect(heardView.terms.find((t) => t.term === 'Hanoi')!.sample).toMatchObject({ url: heard.url, mock: true });
+    // A stand-in was used: the section says MOCK.
+    expect(heardView.mock).toBe(true);
 
     // "Change this": the owner's words are the revision's brief and an episode note; the stop comes back on the revision.
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CHANGE', note: 'x' }, 400);
@@ -516,21 +519,19 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     const fix = 'The map covers the narrator in the middle: move it to the side.';
     const answered = await s.episodes.resume(ep.id, { action: 'CHANGE', note: fix }, 'owner');
     expect(await db.ownerDecision.findUniqueOrThrow({ where: { id: answered.ownerDecision!.id } })).toMatchObject({ kind: 'FIRST_STORY_WATCH', agreement: 'OWNER_REJECTED', reason: fix });
-    await look();
-    // Either the render is asked for again with the owner's words, or (a storyboard that cannot be priced) the owner is
-    // told to make the fix on the story's page: a hold of its own, never the stop.
-    const e = await episodeOf(ep.id);
-    const asked = await db.projectEvent.findMany({ where: { projectId: p1 }, orderBy: { createdAt: 'asc' }, select: { type: true, message: true, data: true } });
-    if (e.holdReason) {
-      expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ kind: 'config', code: 'first-refused' });
-      expect((await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`)).progress.now.sentence).not.toBe('Waiting for you: watch story 1');
-      await renderPassed(db, p1);
-      await s.episodes.resume(ep.id, { action: 'CONTINUE' }, 'owner');
-    } else {
-      expect(JSON.stringify(asked)).toContain(fix);
-      await cancelQueued(db, ep.id);
-      await renderPassed(db, p1);
-    }
+    // On MOCK the renderer refuses every render (it needs the real choreographer), so the Director cannot render story 1
+    // again from here: it says so in a hold of its own (never the stop), and the owner makes the fix on the story's page.
+    expect(await look()).toMatchObject({ outcome: 'HELD' });
+    expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ kind: 'config', code: 'first-refused', choices: [{ action: 'CONTINUE' }] });
+    expect(await db.job.count({ where: { projectId: p1, type: 'ANIMATION_RENDER' } })).toBe(0);
+    const refused = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.' });
+    expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
+    expect(refused.progress.now.sentence).not.toBe('Waiting for you: watch story 1');
+    expect(refused.firstStory).toMatchObject({ stage: 'MAKING' });
+    // The fix made on the story's page: a new render, passed; "Go on" brings the stop back on it.
+    await renderPassed(db, p1);
+    await s.episodes.resume(ep.id, { action: 'CONTINUE' }, 'owner');
     expect(await look()).toMatchObject({ outcome: 'HELD' });
     const again = await lastEscalation(ep.frameProjectId);
     expect(again.kind).toBe('first-watch');
