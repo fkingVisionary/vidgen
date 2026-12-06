@@ -476,6 +476,18 @@ export function renderFailedMessage(
   return `${head} Render it again from its episode's hold, or from the Animation page.${cost}`;
 }
 
+/** The fixes a render's job was asked with (AnimationService.render's opts.fixes, kept in the job's input); null: none. */
+export function renderFixesOf(input: unknown): Record<string, string[]> | null {
+  const fixes = (input as { fixes?: unknown } | null)?.fixes;
+  if (!fixes || typeof fixes !== 'object' || Array.isArray(fixes)) return null;
+  const out: Record<string, string[]> = {};
+  for (const [shot, list] of Object.entries(fixes as Record<string, unknown>)) {
+    const said = Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+    if (said.length) out[shot] = said;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** The code of an escalation that is the Judge's own verdict: its call would pass the budget (a COST_OVERRUN risk), else its judgement. */
 function judgeEscalationCode(j: Pick<Judgement, 'risks'>): EscalationCode {
   const risks = Array.isArray(j.risks) ? (j.risks as { flag?: unknown }[]) : [];
@@ -1218,14 +1230,15 @@ export class Autopilot {
     const { project } = ctx;
     const approved = await db.storyboard.findFirst({ where: { projectId: project.id, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
     if (!approved) return false;
-    const renders = await db.animationRender.findMany({ where: { storyboardId: approved.id }, orderBy: { createdAt: 'desc' }, include: { job: { select: { status: true, error: true, attempts: true } } } });
-    let again: string | null = null;
+    const renders = await db.animationRender.findMany({ where: { storyboardId: approved.id }, orderBy: { createdAt: 'desc' }, include: { job: { select: { status: true, error: true, attempts: true, input: true } } } });
+    let again: { id: string; fixes: Record<string, string[]> | null } | null = null;
     if (renders.length) {
       const last = renders[0]!;
       const failed = last.status === 'FAILED' || last.job?.status === 'FAILED' || last.job?.status === 'CANCELLED';
       // KI-510: a story of an episode whose render failed is rendered again once its owner asked for it on the episode's
-      // hold ("Render it again"), once per failed render, by the same request and budget checks as its first render.
-      if (failed && last.status !== 'SUCCEEDED' && (await this.renderAgainAsked(ctx, last.id))) again = last.id;
+      // hold ("Render it again"), once per failed render, by the same request and budget checks as its first render, and
+      // with the fixes the failed render was asked with (the Judge's, or the owner's "Fix this" at the first story's stop).
+      if (failed && last.status !== 'SUCCEEDED' && (await this.renderAgainAsked(ctx, last.id))) again = { id: last.id, fixes: renderFixesOf(last.job?.input) };
       else {
         if (failed) await this.escalate(ctx, null, 'render-failed', renderFailedMessage(ctx, approved.version, last), `render-failed:${last.id}`);
         if (last.status === 'SUCCEEDED') return this.judgeRender(ctx, approved, renders.length);
@@ -1244,8 +1257,9 @@ export class Autopilot {
     const maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
     const request = () =>
       this.start(ctx, 'ANIMATION_RENDER', estimate.totalUsd, async () => {
-        await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
-        return `Autopilot requested the animated render of storyboard v${approved.version}${again ? ` again, as its owner asked after render ${again} failed` : ''} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
+        await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, again?.fixes ? { fixes: again.fixes } : undefined);
+        const said = again ? ` again, as its owner asked after render ${again.id} failed${again.fixes ? ', with the fixes it was asked with' : ''}` : '';
+        return `Autopilot requested the animated render of storyboard v${approved.version}${said} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
       });
     return episodeId ? this.inRenderTurn(ctx, episodeId, request) : request();
   }

@@ -913,11 +913,11 @@ describe("a story's render the Judge would not pass (KI-360)", () => {
 describe('a story whose render failed (KI-510)', () => {
   /** The story's Autopilot on a render service that records what it is asked for (its estimate $0.60; the request queues the render's job and row). */
   function autopilotFor(ai: FakeStudioAI) {
-    const requested: { projectId: string; maxCostUsd: number; actor: string }[] = [];
+    const requested: { projectId: string; maxCostUsd: number; actor: string; fixes?: Record<string, string[]> }[] = [];
     const animation = {
       estimate: async () => ({ blocked: null, totalUsd: 0.6 }),
-      render: async (projectId: string, input: { storyboardId: string; version: number; maxCostUsd: number }, actor: string) => {
-        requested.push({ projectId, maxCostUsd: input.maxCostUsd, actor });
+      render: async (projectId: string, input: { storyboardId: string; version: number; maxCostUsd: number }, actor: string, opts?: { fixes?: Record<string, string[]> }) => {
+        requested.push({ projectId, maxCostUsd: input.maxCostUsd, actor, ...(opts?.fixes ? { fixes: opts.fixes } : {}) });
         const p = await db.project.findUniqueOrThrow({ where: { id: projectId } });
         const job = await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: p.phaseSeq } });
         await db.animationRender.create({ data: { projectId, storyboardId: input.storyboardId, storyboardVersion: input.version, status: 'QUEUED', jobId: job.id, estimatedCostUsd: 0.6, maxCostUsd: input.maxCostUsd, createdBy: actor } });
@@ -1025,6 +1025,61 @@ describe('a story whose render failed (KI-510)', () => {
     expect(requested).toHaveLength(1);
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD' });
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(2);
+  });
+});
+
+describe("a story whose render failed, at the first story's stop (KI-510 with PILOT-SAFE-1)", () => {
+  it("\"Go on\" on a first-refused hold renders nothing; the failed render's own hold does, with the owner's fix words it was asked with", async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    await producing(d, ep, profile);
+    const [s1] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    const story = s1!.storyProjectId!;
+    const p0 = await db.project.findUniqueOrThrow({ where: { id: story } });
+    await db.channel.update({ where: { id: p0.channelId! }, data: { autonomyLevel: 'L1' } });
+    // Stop 2's "Fix this": the Director rendered story 1 again with the owner's words (first-story.ts renderAgainNow), and
+    // that render failed in its job.
+    const r = await rendered(db, story);
+    const fixes = { '*': ['The owner watched this story and asked: move the map to the side (test)'] };
+    const job = await db.job.create({ data: { projectId: story, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq: p0.phaseSeq, attempts: 1, maxAttempts: 3, error: 'boom (test)', completedAt: new Date(), input: { renderId: r.renderId, fixes } } });
+    await db.animationRender.update({ where: { id: r.renderId }, data: { status: 'FAILED', assetId: null, jobId: job.id, error: 'boom (test)', estimatedCostUsd: 0.56, createdBy: 'director' } });
+    const requested: { fixes?: Record<string, string[]> }[] = [];
+    const animation = {
+      estimate: async () => ({ blocked: null, totalUsd: 0.6 }),
+      render: async (projectId: string, input: { storyboardId: string; version: number; maxCostUsd: number }, actor: string, opts?: { fixes?: Record<string, string[]> }) => {
+        requested.push({ ...(opts?.fixes ? { fixes: opts.fixes } : {}) });
+        const j = await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: p0.phaseSeq } });
+        await db.animationRender.create({ data: { projectId, storyboardId: input.storyboardId, storyboardVersion: input.version, status: 'QUEUED', jobId: j.id, estimatedCostUsd: 0.6, maxCostUsd: input.maxCostUsd, createdBy: actor } });
+      },
+    };
+    const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } } as never);
+    const autopilot = new Autopilot({ db, projects: new ProjectService({ db }), judge, voice: {} as never, storyboards: {} as never, animation: animation as never, config: { enabled: true, capUsd: 20, animationCeilingUsd: 5 } });
+    await autopilot.advance(story, 'ANIMATION_RENDER failed');
+    expect((await events(story, 'AUTOPILOT_ACTION')).at(-1)!.data).toMatchObject({ action: 'ESCALATED', code: 'render-failed' });
+
+    // A first-refused hold (KI-492) answered "Go on": not the failed render's hold, so nothing is rendered.
+    const refused = await db.projectEvent.create({
+      data: {
+        projectId: ep.frameProjectId,
+        type: EPISODE_ESCALATED,
+        message: 'The Director needs you (config): story K1 cannot be rendered again from here (test)',
+        data: { episodeId: ep.episodeId, kind: 'config', code: 'first-refused', key: `first-watch-refused:${story}:${r.storyboardId}`, status: 'PRODUCING', message: 'cannot be rendered again from here (test)', choices: [{ action: 'CONTINUE', label: 'Go on: I fixed it on its page' }] },
+      },
+    });
+    await db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: 'EPISODE_RESUMED', message: 'owner went on (test)', data: { episodeId: ep.episodeId, action: 'CONTINUE', candidateKey: null, note: null, kind: 'config', code: 'first-refused', escalationId: refused.id, by: 'owner' } } });
+    await autopilot.advance(story, 'nudge');
+    expect(requested).toEqual([]);
+
+    // The failed render's own hold says what "Render it again" does; the owner's answer renders it with the same fixes.
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ code: 'member-escalated', choices: [{ action: 'CONTINUE', label: expect.stringMatching(/^Render K\d again \(about \$0\.56\)$/) }] });
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    await autopilot.advance(story, 'nudge');
+    expect(requested).toEqual([{ fixes }]);
+    expect((await events(story, 'AUTOPILOT_ACTION')).at(-1)!.message).toMatch(/again, as its owner asked after render .+ failed, with the fixes it was asked with \(ceiling/);
   });
 });
 
