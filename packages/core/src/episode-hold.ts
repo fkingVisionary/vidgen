@@ -207,6 +207,7 @@ export const OWNER_HOLD_WORDS = {
     changeThis: 'Change this',
     makeTheRest: 'Make the rest',
     fixThis: 'Fix this',
+    changedThere: 'Go on: I made the change on the story’s page',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -413,6 +414,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
     }
     case 'first-refused': {
       sentence = W.firstRefused;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.changedThere, null) : generic(c)));
       break;
     }
     case 'config': {

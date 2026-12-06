@@ -757,6 +757,8 @@ export class EpisodeService {
       const stop = FIRST_STOP_KEY.exec(held.data.key);
       const firstStory = stop && input.action === 'CONTINUE' ? (stop[1] === 'script' ? { firstStoryProjectId: stop[2]! } : { restStartedAt: now }) : {};
       await tx.episode.update({ where: { id: episodeId }, data: { holdReason: null, heldAt: null, storiesTarget, ...firstStory } });
+      // "Looks good": story 1's Autopilot takes it on at once (voice, storyboard, render).
+      if (stop && input.action === 'CONTINUE' && stop[1] === 'script') lookAgain = [...lookAgain, stop[2]!];
       // Their words at either stop: an episode note the other stories' briefs carry ("The owner said, about story 1: …"),
       // which the episode's page offers to make a channel rule (never on its own).
       if (stop && input.action === 'CHANGE' && note) {

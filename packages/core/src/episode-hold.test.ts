@@ -258,7 +258,7 @@ describe('ownerNamedSentence', () => {
 describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => {
   const T = { K1: 'The Cobra Effect' };
   const stop = (code: 'first-script' | 'first-watch' | 'first-refused', message: string) =>
-    ownerHold({ kind: code === 'first-refused' ? 'first-script' : code, code, message, choices: [{ action: 'CONTINUE', label: 'Go on' }, { action: 'CHANGE', label: 'Change it' }], titles: T }, COSTS);
+    ownerHold({ kind: code === 'first-refused' ? 'config' : code, code, message, choices: code === 'first-refused' ? [{ action: 'CONTINUE', label: 'Go on' }] : [{ action: 'CONTINUE', label: 'Go on' }, { action: 'CHANGE', label: 'Change it' }], titles: T }, COSTS);
 
   it('names the story, says nothing is spent on the others, and labels the choices in plain words', () => {
     const read = stop('first-script', 'Story K1 "The Cobra Effect"\'s script v1 passed the Judge: read it before anything is voiced');
@@ -277,6 +277,7 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
   it('says where to make a change it could not make', () => {
     const h = stop('first-refused', "Story K1's script cannot be changed from here: the script is not approved. Change it on the story's script page");
     expect(h.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.');
+    expect(h.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
     clean(h);
   });
 });

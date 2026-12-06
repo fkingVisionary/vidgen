@@ -179,12 +179,13 @@ async function applyRevise(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<F
   const estimateUsd = await stepEstimateUsd(ctx.db, a.projectId, 'SCRIPT');
   const budget = budgetCheck(member?.spentUsd ?? 0, estimateUsd, member?.capUsd ?? snap.episode.storyCapUsd, `Changing ${a.candidateKey}'s script`, "the episode's cap per story");
   const cannot = (why: string): Applied => ({
+    // A hold of its own kind (config, as a step that cannot start): the page shows it as a hold, not as the stop.
     hold: {
-      kind: 'first-script',
+      kind: 'config',
       code: 'first-refused',
       key: `first-script-refused:${a.projectId}:${a.baseVersion}`,
       message: `Story ${a.candidateKey}'s script cannot be changed from here: ${why}. Change it on the story's script page; the first story's script comes back to you once the Judge passes it`,
-      choices: [{ action: 'CONTINUE', label: 'Go on' }],
+      choices: [{ action: 'CONTINUE', label: 'Go on: I changed it on its page' }],
     },
   });
   if (!budget.ok) return cannot(budget.reason ?? "the story's budget does not cover it");
@@ -205,11 +206,11 @@ async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
   const key = `first-watch-refused:${a.projectId}:${a.storyboardId}`;
   const held = (why: string): Applied => ({
     hold: {
-      kind: 'first-watch',
+      kind: 'config',
       code: 'first-refused',
       key,
       message: `Story ${a.candidateKey} cannot be rendered again from here: ${why}. Fix it on the story's storyboard page; the first story comes back to you once the Judge passes its render`,
-      choices: [{ action: 'CONTINUE', label: 'Go on' }],
+      choices: [{ action: 'CONTINUE', label: 'Go on: I fixed it on its page' }],
     },
   });
   return ctx.db.$transaction(
