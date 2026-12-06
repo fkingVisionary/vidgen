@@ -27,6 +27,8 @@ import {
   SAY_WHAT_ERA,
   SAY_WHAT_ERA_DECISION,
   SAY_WHAT_FIRST_LOOK,
+  SAY_WHAT_HONESTY_LABELS,
+  SAY_WHAT_LABELS_DECISION,
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
   SAY_WHAT_NARRATOR,
@@ -137,6 +139,20 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(sw036).toContain(`Date: ${SAY_WHAT_ERA_DECISION.date}.`);
     expect(sw036).toContain("it's only taking old stories when it can be a mixture of modern and old yanno or all one or the other");
     expect(sw036).toContain('so we have to future proof the system');
+  });
+
+  it('marks honesty in words, not a corner tag; a drawn document keeps "Illustration" (§7 Scenes, SW-039)', () => {
+    expect(profile.visual.honestyLabels).toBe('spoken');
+    expect(SAY_WHAT_HONESTY_LABELS).toBe('spoken');
+    const scenes = section('### Scenes').replace(/\s+/g, ' ');
+    expect(scenes).toContain('No honesty tag in the corner (SW-039, 2026-12-05)');
+    expect(scenes).toContain('A drawn document keeps its small "Illustration" tag');
+    // The owner's words, and the date the seed's note gives.
+    const sw039 = decision(SAY_WHAT_LABELS_DECISION.decision).replace(/\s+/g, ' ');
+    expect(sw039).toContain(`Date: ${SAY_WHAT_LABELS_DECISION.date}.`);
+    expect(sw039).toContain("Okay so I don't like the a later tale in the top corner but it's getting so fucking close now");
+    expect(sw039).toContain('`visual.honestyLabels`');
+    expect(sw039).toContain('the words are checked by code');
   });
 
   it('is the five-story anthology of 25–36 minutes with its parts (§2)', () => {

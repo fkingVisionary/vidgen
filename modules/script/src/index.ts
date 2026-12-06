@@ -59,9 +59,10 @@ export {
 export { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC, episodeScriptRubric } from './episode-rubric.ts';
 export { EPISODE_PROMPT_VERSION } from './episode-prompts.ts';
 export { DEFAULT_SCRIPT_CONFIG, SCRIPT_MODES, SCRIPT_STEPS, parseNarrationModes, parseScriptModels, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
-export { EPISODE_STORY_PROMPT_SUFFIX, NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, scriptPromptVersion } from './prompts.ts';
+export { EPISODE_STORY_PROMPT_SUFFIX, NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, SPOKEN_MARKING, scriptPromptVersion, withHonestyLabels } from './prompts.ts';
 export { knownNames, moneyUses, narrationBlocks, scopeMoney, scriptNames } from './editorial.ts';
 export { uncertaintyOf } from './narration.ts';
+export { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN } from './wording.ts';
 export { ScriptEditing, scopeFor, recheck, recheckForApproval } from './editing.ts';
 export { compareDrafts, diffBlocks, evidenceChanges, voicePlan, wordDiff } from './compare.ts';
 export { SCRIPT_INCLUDE, loadById, loadVersion, toDraft, type LoadedScript, type ScriptRow } from './store.ts';

@@ -219,6 +219,13 @@ export const ATTENTION_WORDS = {
     /** A finished episode waiting for Gate 2 (V5): it is watched, and approved or not, on its page. */
     GATE_2_EPISODE: 'Your episode is ready to watch',
   },
+  /** The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. */
+  firstStory: {
+    readLabel: 'Waiting for you: read story 1’s script',
+    watchLabel: 'Waiting for you: watch story 1',
+    read: 'Read the script',
+    watch: 'Watch story 1',
+  },
   /** Buttons that are not the progress model's. */
   actions: {
     DECIDE_IDEA: 'Decide',

@@ -597,7 +597,7 @@ const DIRECTOR = 'director';
 const FrameParts = z.looseObject({ orderVersion: z.number(), parts: z.array(z.looseObject({ seq: z.number(), key: z.string() })) });
 
 /** What a story's render again needs and may spend: the estimate, the most one render may cost, and what the story has left. */
-async function renderRoom(db: Db, ctx: DirectorCtx, snap: EpisodeSnapshot, projectId: string, storyboard: { id: string; version: number }) {
+export async function renderRoom(db: Db, ctx: DirectorCtx, snap: EpisodeSnapshot, projectId: string, storyboard: { id: string; version: number }) {
   const fixes = ctx.deps.fixes!;
   const estimate = await fixes.animation.estimate(projectId, storyboard.id, storyboard.version);
   const caps = await projectCaps(db, projectId, { videoUsd: ctx.deps.videoCeilingUsd ?? 15, animationUsd: fixes.renderCeilingUsd });

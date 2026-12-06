@@ -140,6 +140,8 @@ export interface FactsOptions extends SyntheticSpineOptions {
   narration?: NarrationSpine;
   /** The channel's people rule (StoryboardFacts.people; default: off, not set). */
   people?: boolean;
+  /** The channel marks in words (StoryboardFacts.spoken, SW-039; default: off, not set). */
+  spoken?: boolean;
 }
 
 /** Everything a storyboard of this script is planned against. */
@@ -156,6 +158,7 @@ export function syntheticFacts(scope: ScriptScope, script: ScriptDraft, o: Facts
     scopeKind: o.scopeKind ?? (o.blocks ? 'PARTIAL' : 'FULL'),
     narrationApproval: o.approval ?? 'TAKES_APPROVED',
     ...(o.people ? { people: true } : {}),
+    ...(o.spoken ? { spoken: true } : {}),
   };
 }
 

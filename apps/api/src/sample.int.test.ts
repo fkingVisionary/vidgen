@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_CHANNEL } from '@docengine/channel';
-import { SOUND_PREVIEW_CAP_USD, createAnimationRenderStage, seedAnimationLibrary, seedSayWhat, type SampleView, type SoundPreviewView } from '@docengine/animation';
-import { HISTORY_ECONOMICS_CHANNEL } from '@docengine/core';
+import { SOUND_PREVIEW_CAP_USD, createAnimationRenderStage, getEffectiveGuide, seedAnimationLibrary, seedSayWhat, type SampleView, type SoundPreviewView } from '@docengine/animation';
+import { HISTORY_ECONOMICS_CHANNEL, honestyLabelsOf } from '@docengine/core';
 import { TITLE_PREVIEW_CAP_USD, createEpisodeFrameRenderStage } from '@docengine/episode-media';
 import { EVENT, JobRunner, PostgresJobQueue, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, buildAssetKey, createProviders, fileStorage, type AIProvider, type ImageProvider, type ImageRequest, type ImageResult, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
@@ -76,7 +76,7 @@ class SampleAI implements AIProvider {
         notes: [],
       });
     }
-    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], issues: [] });
+    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], offBrief: [], issues: [] });
     if (req.task === 'animation.cast-review') return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: [], notes: [] });
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.92, surfaces: [] });
     if (req.task === 'animation.look-judge') return answer({ scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
@@ -236,6 +236,10 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
     // Every line it said, in order: the sample and its voice, the narration made, then the render's own lines.
     const lines = (await db.projectEvent.findMany({ where: { jobId: jobs[0]!.id, type: EVENT.JOB_PROGRESS }, orderBy: { createdAt: 'asc' } })).map((x) => x.message);
     expect(lines[0]).toMatch(/^A sample of say-what \(guide v\d+\): "The Dancing Plague", narrated with .+ \(MOCK voice: placeholder audio\); cap \$3$/);
+    // The sample reads the channel's newest guide, whose honesty labels are spoken since SW-039: no "A later tale" tag.
+    const newest = await getEffectiveGuide(db, seeded.channelId);
+    expect(lines[0]).toContain(`(guide v${newest.version})`);
+    expect(honestyLabelsOf(newest.content.profile)).toBe('spoken');
     expect(lines.findIndex((m) => /^Narrating the sample with .+: take 1 of \d+ \(\d+ characters\)$/.test(m))).toBeGreaterThan(0);
     expect(lines).toContainEqual(expect.stringMatching(/^Narration made: \d+\.\d s in \d+ take\(s\), \d+ characters$/));
     expect(lines).toContainEqual(expect.stringMatching(/^Choreographing section /));

@@ -62,6 +62,13 @@ export interface StoryboardFacts {
    * the rules are as they were.
    */
   people?: boolean;
+  /**
+   * Whether the project's channel marks a legend, an uncertain account or a fiction in words (its profile's
+   * visual.honestyLabels 'spoken', SW-039): no label is drawn, so the rules that accept a reconstruction or fiction
+   * label as the marking accept instead the words heard over the shot (spoken.ts). Absent: no, and the rules are as
+   * they were.
+   */
+  spoken?: boolean;
 }
 
 /** A shot's spec as proposed (its depiction is derived, never proposed). */

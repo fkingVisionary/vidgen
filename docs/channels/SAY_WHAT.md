@@ -213,6 +213,16 @@ Also the little mascot needs some body movement".
   captions carry the narration. The place and date of a story's first shot
   are said by the narration (the stage has no lower third; the presenter's
   own segments keep theirs).
+- No honesty tag in the corner (SW-039, 2026-12-05): a later tale, a
+  legend, a reconstruction or an invented figure is said to be one by the
+  narration, in the sentence that tells it ("later tales said…", "legend
+  has it…", "nobody can prove it"), and the storyboard checks those words;
+  nothing is drawn. A drawn document keeps its small "Illustration" tag, so
+  a drawn page never passes for a real record.
+- The members of a group (three listeners, the dancers) wear the group's
+  clothes, the same garments, and differ in face, build, age and hair; each
+  is a man or a woman as the story's words or clothes say, with a face to
+  match (no moustache on a woman, no bodice on a man in a jerkin).
 - A prop rests on the floor, the ground or a table top, or is held by a
   character: never on a wall, a window sill or a shelf, never in mid-air.
 - The narrator is alive in his corner: he breathes, sways and leans a degree or so (a bob of about 4 px at 1080p),

@@ -3,7 +3,7 @@ import { CARTOON_STYLE_PACK, ChannelStyleGuideContent, NewChannelGuideContent, h
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { HELD_IN_HAND, STICK_BUILD, characterPrompt, posePrompt } from './prompts.ts';
-import { CastQaVision, DEFECT_PREFIX, FACE_CLOSE_UP, PROPORTIONS_REASON, QA_PROMPT_VERSION, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
+import { CastQaVision, DEFECT_PREFIX, FACE_CLOSE_UP, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
 import { promptStyleOf } from './service.ts';
 
 /**
@@ -62,7 +62,7 @@ describe("the stick-figure look's prompts say how a body is built", () => {
 
 describe('the asset QA of a figure where the anchors are style only', () => {
   it('asks for the build against the anchor and for every drawing defect, as required keys', () => {
-    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.5-2026-12-08');
+    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.6-2026-12-06');
     const qa = qaSystemPrompt(sayWhat.content);
     expect(qa).toContain("- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs");
     expect(qa).toContain('false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor\'s are thin');
@@ -86,11 +86,12 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     const schema = qaVisionSchema(sayWhat.content);
     // (Say What? has a presenter and its anchors are style only: its answer also carries those two checks.)
     const asked = { ...fine, resemblesPresenter: false, rightPlace: null };
-    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [] }).success).toBe(true);
-    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'] }).success).toBe(true);
-    // Both are required: an answer without either is no answer.
-    expect(schema.safeParse({ ...asked, matchesProportions: true }).success).toBe(false);
-    expect(schema.safeParse({ ...asked, drawingDefects: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], offBrief: [] }).success).toBe(true);
+    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], offBrief: [] }).success).toBe(true);
+    // All three are required: an answer without any of them is no answer.
+    expect(schema.safeParse({ ...asked, matchesProportions: true, offBrief: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...asked, drawingDefects: [], offBrief: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [] }).success).toBe(false);
   });
 
   it('a drawing defect rejects a character or a pose, with a reason the next attempt is told', () => {
@@ -119,6 +120,34 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     for (const kind of ['prop', 'set'] as const) expect(visionPassed({ ...fine, rightPlace: true, matchesProportions: false, drawingDefects: [] }, kind)).toBe(true);
   });
 
+  it("asks whether the figure is the brief's person: its clothes the brief's, its face and clothes in agreement (LABEL-1)", () => {
+    const qa = qaSystemPrompt(sayWhat.content);
+    for (const check of [
+      "- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes",
+      '"a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"',
+      "THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet",
+      'THE FACE AND THE CLOTHES agree with each other and with the brief',
+      'a beard or a moustache on a figure dressed as a woman, or a woman\'s dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it',
+      // The spirit stays: real contradictions strictly, small details loosely.
+      'Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries',
+    ]) {
+      expect(qa, check).toContain(check);
+    }
+    expect(qa).toContain('Judge real defects strictly and small details loosely');
+  });
+
+  it("a figure that is not the brief's person is rejected, with a reason the next attempt is told; a prop or a set never is", () => {
+    const listener = { ...fine, matchesProportions: true, drawingDefects: [], offBrief: ['a grey skirt and a mustard laced bodice where the brief says a brown woollen jerkin and grey woollen hose', 'a thick moustache on a figure dressed as a woman'] };
+    for (const kind of ['character', 'pose'] as const) {
+      expect(visionPassed(listener, kind)).toBe(false);
+      expect(visionReasons(listener, kind)).toEqual(['not the brief: a grey skirt and a mustard laced bodice where the brief says a brown woollen jerkin and grey woollen hose', 'not the brief: a thick moustache on a figure dressed as a woman']);
+      expect(visionPassed({ ...listener, offBrief: [] }, kind)).toBe(true);
+      expect(visionReasons({ ...listener, offBrief: [] }, kind)).toEqual([]);
+    }
+    expect(OFF_BRIEF_PREFIX).toBe('not the brief: ');
+    for (const kind of ['prop', 'set'] as const) expect(visionPassed({ ...listener, rightPlace: true }, kind)).toBe(true);
+  });
+
   it('the face close-up is named in the request only when it is sent', () => {
     const base = { kind: 'pose' as const, description: 'a dancer; pose: dancing', period: 'Strasbourg, 1518', anchored: true };
     const plain = qaPrompt(base);
@@ -137,6 +166,7 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     const qa = qaSystemPrompt(history.content);
     expect(qa).not.toContain('matchesProportions');
     expect(qa).not.toContain('drawingDefects');
+    expect(qa).not.toContain('offBrief');
     expect(qa).not.toContain('FACE CLOSE-UP');
     expect(qaVisionSchema(history.content)).toBe(CastQaVision);
     for (const kind of ['character', 'pose', 'prop', 'set'] as const) expect(visionPassed(fine, kind)).toBe(true);

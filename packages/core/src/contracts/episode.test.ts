@@ -22,6 +22,9 @@ import {
   RunningOrder,
   SUGGEST_MORE,
   formatStoryCount,
+  holdKindOf,
+  ownerNoteLine,
+  ownerNotesOf,
   initialCandidateBounds,
   pitchOutputFor,
   scaledEpisodeCapUsd,
@@ -501,5 +504,29 @@ describe("the owner's suggestions: how many to pick from, and more at Gate 1 (PI
     expect(MAX_CANDIDATE_NUMBER).toBe(99);
     expect(EpisodeMoreAskedData.parse({ episodeId: EPISODE_ID, count: 3, requested: 3, note: null, held: null, by: 'owner' })).toMatchObject({ count: 3, by: 'owner' });
     expect(EpisodeMoreAskedData.safeParse({ episodeId: EPISODE_ID, count: 9, requested: 9, note: null, held: null, by: 'owner' }).success).toBe(false);
+  });
+});
+
+describe('"Make one story first" (PILOT-SAFE-1, SW-040)', () => {
+  it('is chosen with an approval, never with a denial, and is off when absent', () => {
+    expect(EpisodeDecisionInput.parse({ decision: 'APPROVE', oneStoryFirst: true }).oneStoryFirst).toBe(true);
+    expect(EpisodeDecisionInput.parse({ decision: 'APPROVE' }).oneStoryFirst).toBeUndefined();
+    expect(EpisodeDecisionInput.safeParse({ decision: 'DENY', reason: 'Two of these were on the channel last month.', oneStoryFirst: true }).success).toBe(false);
+    expect(EpisodeDecisionInput.safeParse({ decision: 'DENY', reason: 'Two of these were on the channel last month.', oneStoryFirst: false }).success).toBe(true);
+  });
+
+  it('answers a stop with CHANGE only with the owner’s words', () => {
+    expect(EpisodeResumeInput.parse({ action: 'CHANGE', note: '  Say less about the dates.  ' })).toEqual({ action: 'CHANGE', note: 'Say less about the dates.' });
+    for (const bad of [{ action: 'CHANGE' }, { action: 'CHANGE', note: '  ' }, { action: 'CHANGE', note: 'no' }, { action: 'CHANGE', note: 'Shorter', candidateKey: 'K1' }]) {
+      expect(EpisodeResumeInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(holdKindOf('first-script: Story K1 "X"\'s script v1 passed the Judge')).toBe('first-script');
+    expect(holdKindOf('first-watch: Story K1 "X" is finished')).toBe('first-watch');
+  });
+
+  it('carries the owner’s notes into the other stories’ briefs, as said', () => {
+    expect(ownerNoteLine('  Slower at the start. ')).toBe('The owner said, about story 1: Slower at the start.');
+    expect(ownerNotesOf({ ownerNotes: [ownerNoteLine('One'), '  ', 3, ownerNoteLine('Two')] })).toEqual(['The owner said, about story 1: One', 'The owner said, about story 1: Two']);
+    for (const none of [null, undefined, 'x', {}, { ownerNotes: 'One' }]) expect(ownerNotesOf(none)).toEqual([]);
   });
 });

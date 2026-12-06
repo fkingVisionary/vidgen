@@ -399,6 +399,17 @@ export const ChannelStaging = z.strictObject({
 });
 export type ChannelStaging = z.infer<typeof ChannelStaging>;
 
+/**
+ * How a shot that shows a legend, an uncertain account, a reconstruction or a fiction is marked (SW-039; the owner on
+ * a Say What? sample: "I don't like the a later tale in the top corner"). 'tag': a label drawn on the scene, as every
+ * channel always had it ("A later tale", "Reconstruction", "Illustration"). 'spoken': no label is drawn on a story
+ * scene for a legend, a reconstruction or a fiction; the narration over the shot says it ("a later tale", "legend has
+ * it", "picture this"), and the storyboard's checks accept that, and only that, as the marking. A drawn stand-in for an
+ * unsourced document keeps its "Illustration" label on either.
+ */
+export const HONESTY_LABELS = ['tag', 'spoken'] as const;
+export type HonestyLabels = (typeof HONESTY_LABELS)[number];
+
 export const ChannelVisual = z.strictObject({
   /** The picture medium the prompts name. */
   medium: Text(80).default('cut-out cartoon'),
@@ -440,8 +451,13 @@ export const ChannelVisual = z.strictObject({
   captionLook: CaptionLook.optional(),
   /** How the story's scenes are staged (SW-031). Absent: as before. */
   staging: ChannelStaging.optional(),
+  /** How a legend, a reconstruction or a fiction is marked (SW-039). Absent: 'tag' (every version stored before it, and every other channel). */
+  honestyLabels: z.enum(HONESTY_LABELS).optional(),
 });
 export type ChannelVisual = z.infer<typeof ChannelVisual>;
+
+/** How a channel marks a legend, a reconstruction or a fiction (its profile's visual.honestyLabels; absent: 'tag'). */
+export const honestyLabelsOf = (profile: { visual: Pick<ChannelVisual, 'honestyLabels'> } | null | undefined): HonestyLabels => profile?.visual.honestyLabels ?? 'tag';
 
 // ── Brand ────────────────────────────────────────────────────────────────────
 
