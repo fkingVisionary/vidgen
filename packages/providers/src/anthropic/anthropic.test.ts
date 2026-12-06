@@ -172,6 +172,24 @@ describe('AnthropicAIProvider', () => {
     expect(f.calls).toHaveLength(1);
   });
 
+  it('clips over-long strings to their schema limits instead of failing the call (KI-597)', async () => {
+    const schema = z.object({ shots: z.array(z.object({ key: z.string(), composition: z.string().max(40) })), note: z.string().max(12) });
+    const long = 'A wide shot of the courthouse steps at dawn, reporters waiting in the rain';
+    const reply = JSON.stringify({ shots: [{ key: 'SH001', composition: 'short' }, { key: 'SH002', composition: long }], note: 'fine' });
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(message({ text: reply })).client });
+    const r = await ai.generateObject({ task: 'storyboard.shots', schemaName: 'S', schema, messages: [] });
+    const clipped = r.object.shots[1]!.composition;
+    expect(clipped.length).toBeLessThanOrEqual(40);
+    expect(clipped).toBe('A wide shot of the courthouse steps at…');
+    expect(r.object.shots[0]!.composition).toBe('short');
+    expect(r.meta.costNote).toMatch(/1 over-long text field\(s\) clipped to their limits$/);
+
+    // Any other issue still fails the call (and length clipping does not hide it).
+    const mixed = JSON.stringify({ shots: [{ key: 7, composition: long }], note: 'fine' });
+    const bad = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(message({ text: mixed })).client });
+    await expect(bad.generateObject({ task: 't', schemaName: 'S', schema, messages: [] })).rejects.toThrow(/did not match S \(shots\.0\.key: /);
+  });
+
   it('keeps billed usage on errors when output is invalid JSON or fails the schema', async () => {
     const schema = z.object({ n: z.number() });
     const bad = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(message({ text: '{"n":"seven"}' })).client });

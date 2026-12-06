@@ -112,7 +112,17 @@ export class AnthropicAIProvider implements AIProvider {
     } catch {
       throw new ProviderError('anthropic', `${req.task}: ${constrained ? 'structured output' : 'output'} was not valid JSON`, true, { meta });
     }
-    const parsed = req.schema.safeParse(json);
+    let parsed = req.schema.safeParse(json);
+    if (!parsed.success) {
+      // Structured outputs do not enforce string maxLength, so a sentence over a field's limit would
+      // otherwise fail (and re-bill) the whole call (KI-597). Clip those strings and validate again.
+      const clipped = clipOverlongStrings(json, parsed.error.issues);
+      if (clipped.count > 0) {
+        const again = req.schema.safeParse(clipped.json);
+        if (again.success) meta.costNote = `${meta.costNote}; ${clipped.count} over-long text field(s) clipped to their limits`;
+        parsed = again;
+      }
+    }
     if (!parsed.success) {
       const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
       throw new ProviderError('anthropic', `${req.task}: output did not match ${req.schemaName} (${issues})`, true, { meta });
@@ -212,6 +222,45 @@ function jsonPart(text: string): string {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   return start >= 0 && end > start ? text.slice(start, end + 1) : text;
+}
+
+interface LengthIssue {
+  code: string;
+  origin?: string;
+  maximum?: number | bigint;
+  inclusive?: boolean;
+  path: PropertyKey[];
+}
+
+/**
+ * A copy of `json` with every string the validator found over its maximum length cut to fit, at a
+ * word break where one is near, ending in "…". Other issues are left for the validator to report.
+ */
+export function clipOverlongStrings(json: unknown, issues: readonly LengthIssue[]): { json: unknown; count: number } {
+  const targets = issues.filter((i) => i.code === 'too_big' && i.origin === 'string' && typeof i.maximum === 'number' && i.path.length > 0);
+  if (targets.length === 0) return { json, count: 0 };
+  const copy: unknown = structuredClone(json);
+  let count = 0;
+  for (const issue of targets) {
+    const limit = (issue.maximum as number) - (issue.inclusive === false ? 1 : 0);
+    let parent: unknown = copy;
+    for (const key of issue.path.slice(0, -1)) parent = parent !== null && typeof parent === 'object' ? (parent as Record<PropertyKey, unknown>)[key] : undefined;
+    const last = issue.path[issue.path.length - 1]!;
+    if (parent === null || typeof parent !== 'object') continue;
+    const value = (parent as Record<PropertyKey, unknown>)[last];
+    if (typeof value !== 'string' || value.length <= limit || limit < 1) continue;
+    (parent as Record<PropertyKey, unknown>)[last] = clipText(value, limit);
+    count++;
+  }
+  return { json: copy, count };
+}
+
+function clipText(text: string, limit: number): string {
+  let cut = text.slice(0, limit - 1);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); // never split a surrogate pair
+  const space = cut.search(/\s\S*$/);
+  if (space > limit * 0.6) cut = cut.slice(0, space);
+  return `${cut.replace(/[\s,;:–—-]+$/, '')}…`;
 }
 
 function textOf(msg: Anthropic.Beta.Messages.BetaMessage): string {
