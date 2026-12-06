@@ -10,6 +10,7 @@ import {
   type ChannelNarrator,
   type EpisodeManifestSegment,
   type EpisodeSegmentRole,
+  type OpeningStyle,
   type QaCategory,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
@@ -35,6 +36,7 @@ import {
 } from '@docengine/render';
 import { z } from 'zod';
 import { CutAssemblyRecord, manifestAssets, segmentNarrationWords } from './assemble.ts';
+import { openingStyleOf } from './frame-render-flash.ts';
 import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
 import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, ledgerSpendUsd } from './spend.ts';
 import { removeDir } from './tools.ts';
@@ -236,6 +238,13 @@ export interface OrderSegment {
 /**
  * The manifest against the running order: every segment once, in order; each story within the format's floor and
  * ceiling; each connective part within its planned range (warning), or not more than 25% outside it (blocking).
+ *
+ * A title flash (the COLD_OPEN of an episode that opens on its title, SW-033) is held by its whole length, never by
+ * its narration: its planned 3-5 s is the flash's own (titleFlashMs keeps the lead, the title's read and the tail
+ * inside it), and its narration is the title alone, read in a second or two (KI-516: every short title failed the
+ * check, and the episode was sent back for a round that could change nothing). Outside its range it is a warning at
+ * most: its words are the episode's title, written by code, so no rewrite of the presenter's lines can change its
+ * length.
  */
 export function coverageFindings(
   manifest: readonly Pick<EpisodeManifestSegment, 'key' | 'role'>[],
@@ -244,6 +253,8 @@ export function coverageFindings(
   storyMinutes: { min: number; max: number } | null,
   /** Each connective part's narrated length (ms): what its planned range was written for. A part not in it is held to its whole length. */
   narrated?: ReadonlyMap<string, number>,
+  /** How the episode opens (its settings' format, openingStyleOf): a TITLE_FLASH cold open is held by its whole length. */
+  opening: OpeningStyle = 'TEASER',
 ): EpisodeQaFinding[] {
   const out: EpisodeQaFinding[] = [];
   const keys = manifest.map((s) => s.key);
@@ -272,22 +283,25 @@ export function coverageFindings(
       continue;
     }
     if (!s.plannedSec) continue;
-    // The planned range budgets the narration (the script writer's words), not the lead-in and the tail the render adds.
-    const spoken = narrated?.get(s.segmentKey);
+    const flash = s.role === 'COLD_OPEN' && opening === 'TITLE_FLASH';
+    // The planned range budgets the narration (the script writer's words), not the lead-in and the tail the render
+    // adds; a title flash's budgets the whole flash (KI-516).
+    const spoken = flash ? undefined : narrated?.get(s.segmentKey);
     const len = spoken ?? ms;
     const min = s.plannedSec.min * 1000;
     const max = s.plannedSec.max * 1000;
     if (len >= min && len <= max) continue;
     const limit = len < min ? min * (1 - PART_LENGTH_MARGIN) : max * (1 + PART_LENGTH_MARGIN);
     const beyond = len < min ? len < limit : len > limit;
+    const said = flash ? `the title flash runs ${secs(ms)}` : spoken === undefined ? `${s.segmentKey} runs ${secs(ms)}` : `${s.segmentKey}'s narration runs ${secs(len)} (the segment ${secs(ms)})`;
     out.push(
       finding({
         check: 'part-length',
         area: 'structure',
-        severity: beyond ? 'blocking' : 'warning',
+        severity: beyond && !flash ? 'blocking' : 'warning',
         target: s.segmentKey,
         segmentKey: s.segmentKey,
-        detail: `${spoken === undefined ? `${s.segmentKey} runs ${secs(ms)}` : `${s.segmentKey}'s narration runs ${secs(len)} (the segment ${secs(ms)})`}, outside its planned ${s.plannedSec.min}–${s.plannedSec.max} s${beyond ? ' by more than 25%' : ''}`,
+        detail: `${said}, outside its planned ${s.plannedSec.min}–${s.plannedSec.max} s${beyond ? ' by more than 25%' : ''}${flash ? ": its length is the episode's title read aloud, which only another title changes" : ''}`,
         measured: len,
         threshold: Math.round(beyond ? limit : len < min ? min : max),
       }),
@@ -656,7 +670,7 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       ...timeline
         .filter((t) => !soundOf(t.segmentKey))
         .map((t) => finding({ check: 'segment-av', area: 'sync', severity: 'warning', target: 'ASSEMBLY', segmentKey: t.segmentKey, detail: `the cut records no sound length for ${t.segmentKey}: its sound was not checked against its picture`, measured: null, threshold: null })),
-      ...coverageFindings(segs, order, new Map(timeline.map((t) => [t.segmentKey, t.durationMs])), settings.data.format.stories?.minutesEach ?? null, narrated),
+      ...coverageFindings(segs, order, new Map(timeline.map((t) => [t.segmentKey, t.durationMs])), settings.data.format.stories?.minutesEach ?? null, narrated, openingStyleOf(cut.episode.settings)),
       ...captionFindings(srt, vtt, masterMs, narrationWords),
     ];
     // The narrator on screen (SW-024): his time over the episode, a fact only where the channel has him.

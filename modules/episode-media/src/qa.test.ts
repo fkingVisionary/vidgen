@@ -168,6 +168,24 @@ describe('the deterministic checks', () => {
     // What the render adds around each part's narration.
     expect((['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION'] as const).map(connectivePaddingMs)).toEqual([1900, 1900, 1900, 1100]);
   });
+
+  it('holds a title flash by its whole length, never by its title read, and never blocks on it (KI-516)', () => {
+    // PILOT-DRY-2: "Money that stopped working" read in 1.60 s, in a 3.30 s flash planned at 3-5 s.
+    const flashOrder = order.map((o) => (o.segmentKey === 'COLD_OPEN' ? { ...o, plannedSec: { min: 3, max: 5 } } : o));
+    const keys = manifestOf(flashOrder.map((o) => o.segmentKey));
+    const at = (coldOpen: number) => new Map([...durations, ['COLD_OPEN', coldOpen]]);
+    const read = (ms: number) => new Map([['COLD_OPEN', ms]]);
+    expect(coverageFindings(keys, flashOrder, at(3300), minutesEach, read(1600), 'TITLE_FLASH')).toEqual([]);
+    // A teaser cold open is still held by its narration: the same numbers block.
+    expect(brief(coverageFindings(keys, flashOrder, at(3300), minutesEach, read(1600)))).toEqual(['part-length blocking COLD_OPEN COLD_OPEN']);
+    expect(brief(coverageFindings(keys, flashOrder, at(3300), minutesEach, read(1600), 'TEASER'))).toEqual(['part-length blocking COLD_OPEN COLD_OPEN']);
+    // A long title makes a long flash: said, a warning even beyond 25% (only another title shortens it).
+    const long = coverageFindings(keys, flashOrder, at(7400), minutesEach, read(6000), 'TITLE_FLASH');
+    expect(long.map((f) => [f.check, f.severity, f.segmentKey, f.measured, f.threshold])).toEqual([['part-length', 'warning', 'COLD_OPEN', 7400, 6250]]);
+    expect(long[0]!.detail).toBe("the title flash runs 7.40 s, outside its planned 3–5 s by more than 25%: its length is the episode's title read aloud, which only another title changes");
+    // The other parts are held as before.
+    expect(brief(coverageFindings(keys, flashOrder, new Map([...at(3300), ['INTRO', 50_001]]), minutesEach, new Map([...read(1600), ['INTRO', 50_001]]), 'TITLE_FLASH'))).toEqual(['part-length blocking INTRO INTRO']);
+  });
 });
 
 describe('the captions', () => {
