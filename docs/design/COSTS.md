@@ -139,6 +139,12 @@ label, and each gate's calls are hours apart: nothing to cache.
 | Big-reaction costume (cap US$0.40; reused by name from the library when it exists) | `studio.costume.draw`, `.paint`, `.judge` | | ≤ 0.40 |
 | Shorts (designed, not built: [SHORTS.md](SHORTS.md)) | voice, checks | | 3.30 |
 
+Calls made only on a send-back or when the owner asks, counted in the send-backs below: `story.revise` (an
+architecture revision), `script.rewrite` and `script.refine` (a script's sections or a refinement), `story.angles`
+(alternative angles), a storyboard re-plan (`storyboard.shots` for the beats it names), a render again (every render
+call above), `studio.package.episode` again. Before a pitch: `episode.topic-ideas` (and `.era`) when the owner asks
+for topic ideas. The scene painting's task is `studio.package.scene`.
+
 ### Totals and the design's US$12.40
 
 | Per story | Design | From the code | Why they differ |
