@@ -60,6 +60,11 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * INTEG-2, before episode-frame.5 went live: a slam grows from its capitals' top (and after another word of its line,
  * from its left edge) and is capped inside the frame, so a last line no longer covers the line above as it slams in.
  * A new digest, the same version: nothing has been rendered at episode-frame.5 outside staging.
+ * CAPS-1 (SW-041, the caption look burned into the episode): a lower third takes an optional `bottom` (presenter.tsx,
+ * clip.tsx and lower-third.tsx draw it there; presenter-spec.ts sets it from SpecCommon.captionLift), which the frame
+ * render gives every lower third of a channel whose guide version has a caption look, so it sits above the captions'
+ * band. The lift is in the segment's data, and so in its hash: such a segment renders again. Without it every spec
+ * and every frame is what it was. A new digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -98,7 +103,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.5', digest: '69c69a0bb8ffca926da21f0db8ea340aae9ddfb122e6f1c277ce0382e9d5fe5f' };
+const RECORDED = { version: 'episode-frame.5', digest: 'f94f55ebd79acae7dbb53d64f2cb8a560a46423c551f0df8bd4cd9576e72bd62' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

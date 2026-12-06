@@ -43,6 +43,8 @@ export {
   type PlannedEffect,
 } from './effects.ts';
 export { buildCaptionCues, captionLines, CAPTION_RULES, type CaptionCue } from './compositions/captions.ts';
+export { CAPTION_ADVANCES, captionLookLayout, captionLookLines, textWidthEm, type CaptionLookLayout, type CaptionLookLine, type CaptionLookWord } from './compositions/caption-look.ts';
+export { assColour, assTime, burnCaptions, burnCaptionsArgs, CAPTION_ASS_FONT, CAPTION_BURN_VERSION, captionFontsDir, captionLookAss, frameCs, type BurnCaptionsResult } from './caption-burn.ts';
 export {
   BlockMeter,
   gapsFromWords,

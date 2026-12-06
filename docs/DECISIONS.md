@@ -1365,6 +1365,53 @@ for byte or perceptually identical to one pass; no seam). Design:
   template's files whole: KI-417); the 7-day sweep; the wording.
 - **Built** (RESUME-1, 2026-12-05).
 
+## SW-041: One caption look, readable on a phone, burned into the episode once
+
+Date: 2026-12-06. Decided by: the owner ("refine subtitle sizing and
+positioning with a consistent safe area, ensuring they're clear and readable
+on mobile"; burned-in captions for episodes, in the CAPS-1 brief), the
+numbers by the builder (CAPS-1).
+
+- **One look, defined once.** A channel's profile may carry
+  `visual.captionLook` (`packages/core/src/contracts/caption-look.ts`): the
+  font, its size as a share of the frame's height, the line height, the
+  outline and the hard shadow (shares of the size), the colours, at most two
+  lines, the characters per line and one fixed band. The renderer draws it
+  for a film and the sample (`RenderCaptions.look`, `caption-look.tsx`); the
+  episode's assembly burns it with libass from an ASS file
+  (`packages/render/src/caption-burn.ts`). Both lay a cue out with the same
+  code (`captionLookLayout`: the font's own advances, the line split that
+  keeps the wider line narrowest), so the same words fall on the same lines,
+  baselines and frames. The bold rules cut the cues (SW-031's, unchanged).
+- **Say What?'s look** (`SAY_WHAT_CAPTION_LOOK`): Montserrat ExtraBold at
+  8.6% of the height (capitals 65 px at 1080p: 13.2 pt on an upright phone's
+  1170 px player, 23.5 pt full screen in landscape; the subtitle preset's
+  were 6.3 pt and 11.1 pt), line height 1.12, white with the words spoken so
+  far in the brand yellow (#FFD700), a near-black outline of 9% of the size
+  and a hard shadow of 7%, no box, at most two lines of 17 characters. The
+  band: x 25% to 75% of the width, the last baseline at 89% of the height;
+  with two lines the captions cover y 72.6% to 92.5%. Inside title safe (5%
+  each side, baseline at most 90%) and clear of the narrator's corner at its
+  largest (x 0 to 24.2%). The palette is the approved one.
+- **Where the band meets other things.** The story narrator's corner: clear.
+  The presenter's lower thirds (intro, transitions) and the teaser cold
+  open's "COMING UP": lifted above the band (`captionLift`, 29% of the height
+  for Say What?). A title-flash cold open: no burned captions (its title is
+  read as it slams on). The presenter's full figure in the intro,
+  transitions and conclusion: the band meets his hands, legs and shoes
+  (x 25% to 40%), never his face; this is left as it is (KI-520).
+- **Episodes burn the look once**, over the whole cut, before the mux
+  (x264 medium, CRF 18, as a re-encode at normalisation); the SRT and VTT
+  are made as before. The burn's key is on the cut's manifest; an earlier
+  cut lends its master or its QA report only when burned the same. The
+  frame review is told captions are intended and must match the words.
+- **Versions.** A new guide version from the seed (`withCaptionLook`, last in
+  the chain, once); earlier versions, and the projects pinned to them, keep
+  their captions (KI-521). Every other channel is unchanged.
+- **Not done:** a caption track on YouTube (the publisher uploads none):
+  proposed in KI-523.
+- **Built** (CAPS-1, 2026-12-06).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

@@ -51,6 +51,12 @@ export const EPISODE_QA_NARRATOR_PROMPT_VERSION = 2;
 export const episodeQaPromptVersion = (narrator: boolean): number => (narrator ? EPISODE_QA_NARRATOR_PROMPT_VERSION : EPISODE_QA_PROMPT_VERSION);
 /** The brand rule a channel with the narrator adds (design §5), said of the cold open's clips too: he stands over them as well. */
 export const NARRATOR_BRAND_RULE = "In story segments and over the cold open's clips the presenter stands small in the bottom-left corner as the narrator; that is intended.";
+/**
+ * The brand rule of a channel whose captions are burned in its caption look (SW-041): the reviewer sees them on every
+ * frame with words, and holds them to the words spoken there.
+ */
+export const CAPTIONS_BRAND_RULE =
+  'Captions are burned in along the bottom: the words spoken there, white with the word being spoken in yellow, thickly outlined, no box, at most two lines, always in the same place; that is intended. A caption that does not match the words spoken, is cut off, or covers a face or a lower third is a fault.';
 /** Contact sheets per call (§9.2: one call per 3 sheets). */
 export const SHEETS_PER_CALL = 3;
 /** The most contact sheets one review looks at (12 calls): a longer cut's frames are sampled evenly down to them. */
@@ -144,7 +150,7 @@ export interface ReviewFrame {
   transcript: string;
 }
 
-/** The brand rules the reviewer holds the frames to, from the channel's profile (§9.2); with the narrator on screen, NARRATOR_BRAND_RULE too. */
+/** The brand rules the reviewer holds the frames to, from the channel's profile (§9.2); with the narrator on screen, NARRATOR_BRAND_RULE too; with captions burned in a caption look, CAPTIONS_BRAND_RULE. */
 export function brandRulesOf(profile: Pick<ChannelProfile, 'identity' | 'visual'>): string[] {
   const p = profile.identity.presenter;
   const medium = profile.visual.medium;
@@ -159,6 +165,7 @@ export function brandRulesOf(profile: Pick<ChannelProfile, 'identity' | 'visual'
       : []),
     'Lower thirds are in the brand style: legible, inside the frame, never cut off or overlapping other text.',
     'No garbled, misspelt or meaningless text drawn into a picture.',
+    ...(profile.visual.captionLook && profile.visual.burnInCaptions !== false ? [CAPTIONS_BRAND_RULE] : []),
   ];
 }
 

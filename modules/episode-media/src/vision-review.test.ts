@@ -5,6 +5,7 @@ import { ProviderError, type ObjectGenerationRequest } from '@docengine/provider
 import type { ContactSheet, FrameSample } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import {
+  CAPTIONS_BRAND_RULE,
   DEFAULT_MAX_REVIEW_COST_USD,
   EPISODE_QA_NARRATOR_PROMPT_VERSION,
   EPISODE_QA_PROMPT_VERSION,
@@ -108,6 +109,15 @@ describe('the frame-sample vision review', () => {
     // A channel without a presenter has no presenter rules.
     expect(brandRulesOf(profile(null)).some((r) => r.includes('presenter'))).toBe(false);
     expect(reviewSystemPrompt(rules)).toContain('- Illustrated only: every picture is flat 2D cartoon.');
+  });
+
+  it('holds burned-in captions to the words spoken for a channel with a caption look (SW-041), and only then', () => {
+    const plain = profile(null) as unknown as { identity: unknown; visual: Record<string, unknown> };
+    const captioned = { ...plain, visual: { ...plain.visual, captionLook: { font: 'Montserrat ExtraBold' } } } as unknown as Pick<ChannelProfile, 'identity' | 'visual'>;
+    expect(brandRulesOf(captioned)).toEqual([...brandRulesOf(profile(null)), CAPTIONS_BRAND_RULE]);
+    expect(brandRulesOf(profile(null))).not.toContain(CAPTIONS_BRAND_RULE);
+    const off = { ...captioned, visual: { ...captioned.visual, burnInCaptions: false } } as unknown as Pick<ChannelProfile, 'identity' | 'visual'>;
+    expect(brandRulesOf(off)).toEqual(brandRulesOf(profile(null)));
   });
 
   it("sends the sheets three to a call, each frame's label with the words spoken there, on the QA model", async () => {

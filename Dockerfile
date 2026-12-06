@@ -108,6 +108,11 @@ RUN mkdir -p /usr/local/share/fonts/docengine \
  && for family in "Bebas Neue" "Montserrat" "DejaVu Sans" "DejaVu Serif"; do \
       fc-list : family | tr ',' '\n' | grep -qx "$family" || { echo "fontconfig does not list the font family $family" >&2; exit 1; }; \
     done
+# The episode's burned-in captions (CAPS-1, SW-041): ffmpeg's subtitles filter (libass; Debian's ffmpeg is built with
+# it), and the caption look's static font instance, read through the filter's fontsdir (packages/render/fonts/captions,
+# copied above, not installed system-wide). The build fails if either is missing.
+RUN ffmpeg -hide_banner -filters 2>/dev/null | grep -q ' subtitles ' || { echo "ffmpeg has no subtitles filter (libass)" >&2; exit 1; } \
+ && test -f packages/render/fonts/captions/Montserrat-ExtraBold.ttf
 # Chrome Headless Shell, downloaded at build time (never at runtime) into /app/node_modules/.remotion, where
 # Remotion looks from the app's working directory (/app); a failed download fails the build. The bundler's webpack
 # cache (/app/node_modules/.cache) must be writable by the runtime user.

@@ -33,6 +33,9 @@ export {
 export { FLASH_PUBLIC, libraryCastOf, openingStyleOf, storyCastOf, type FlashCastGroup, type FlashFile } from './frame-render-flash.ts';
 export { TITLE_PREVIEW_CAP_USD, TITLE_PREVIEW_MAX_CHARS, TitlePreviewJobInput, TitlePreviewRequest, isTitlePreviewInput, titlePreviewLines, titlePreviewSoundsUsd } from './frame-render-preview.ts';
 export { ASSEMBLE_STEPS, CutAssemblyRecord, createEpisodeAssembleStage, cutJobPrefix, cutManifestHash, EPISODE_ASSEMBLER_VERSION, type AssembleStep, type EpisodeAssembleDeps } from './assemble.ts';
+// CAPS-1 (SW-041): the episode's burned-in captions, and one story previewed with them.
+export { CutCaptionBurn, burnKeyOf, captionBurnKey, captionBurnOf, type EpisodeCaptionBurn } from './caption-burn.ts';
+export { previewStoryCaptions, type StoryCaptionPreview } from './story-preview.ts';
 export {
   AV_TOLERANCE_MS,
   CAPTION_WORDS_TOLERANCE,

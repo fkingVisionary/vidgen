@@ -484,6 +484,11 @@ interface SpecCommon {
   tailMs?: number;
   /** The lively mouth (a channel whose narrator's mouth is 'lively'): the presenter's and the cold open's narrator's. Absent: MOUTH_RULE, as before. */
   mouth?: SegmentMouth | null;
+  /**
+   * The lower thirds' lift above the episode's burned-in captions (CAPS-1, SW-041: captionLift of the channel's caption
+   * look), a share of the frame's height. Absent: the brand's place, as before.
+   */
+  captionLift?: number;
 }
 
 export interface PresenterSpecInput extends SpecCommon {
@@ -527,7 +532,7 @@ function presenterParams(
     mascot: presenterMascotFilesIn(FRAME_PUBLIC.mascotDir),
     track: presenterTrack(o.blocks, (ms) => ms + o.offsetMs - o.sceneStartMs, o.sceneMs, overrides, o.fallback),
     mouth: { fps: RENDER_LIMITS.fps, levels: encodeMouthLevels(levels) },
-    ...(o.lowerThird && span ? { lowerThird: { kicker: o.lowerThird.kicker, title: o.lowerThird.title, ...span } } : {}),
+    ...(o.lowerThird && span ? { lowerThird: { kicker: o.lowerThird.kicker, title: o.lowerThird.title, ...span, ...(a.captionLift !== undefined ? { bottom: a.captionLift } : {}) } } : {}),
     ...(o.sting ? { sting: o.sting, logo: FRAME_PUBLIC.logo } : {}),
   };
 }
@@ -737,7 +742,7 @@ export function buildColdOpenSpec(a: ColdOpenSpecInput): ConnectiveSpec {
         transitionIn: 'cut',
         transitionOut: 'cut',
         template: 'clip',
-        params: { video: clip.video, inMs: Math.round(clip.inMs), outMs: Math.round(clip.outMs), ...(lowerThird ? { lowerThird } : {}), vignette: CLIP_VIGNETTE },
+        params: { video: clip.video, inMs: Math.round(clip.inMs), outMs: Math.round(clip.outMs), ...(lowerThird ? { lowerThird: { ...lowerThird, ...(a.captionLift !== undefined ? { bottom: a.captionLift } : {}) } } : {}), vignette: CLIP_VIGNETTE },
       } as RenderScene);
       out.push({ id, template: 'clip', startMs: span.startMs, endMs: span.endMs, blockKeys: span.blockKeys });
       continue;

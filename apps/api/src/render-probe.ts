@@ -14,6 +14,7 @@ import {
   RENDER_SPEC_VERSION,
   RenderSpec,
   TRANSITION_MS,
+  type CaptionLook,
   type ChannelFormat,
   type PresenterExpression,
   type PresenterPose,
@@ -582,7 +583,7 @@ function narratorOf(spans: readonly { startMs: number; endMs: number }[], durati
 }
 
 /** N seconds of a Say What? story (the member variant: a fade in from black and out to it). */
-export function stageSpec(seconds: number, width: number, height: number, look: { style: RenderStylePack; captions: 'subtitle' | 'shorts' | 'bold' }): RenderSpec {
+export function stageSpec(seconds: number, width: number, height: number, look: { style: RenderStylePack; captions: 'subtitle' | 'shorts' | 'bold'; captionLook?: CaptionLook }): RenderSpec {
   const durationMs = Math.round(seconds * 1000);
   const spans = sceneSpans(durationMs);
   const scenes = spans.map(
@@ -606,7 +607,7 @@ export function stageSpec(seconds: number, width: number, height: number, look: 
     transitionMs: TRANSITION_MS,
     style: look.style,
     scenes,
-    captions: { style: look.captions, words: captionWords(durationMs) },
+    captions: { style: look.captions, words: captionWords(durationMs), ...(look.captionLook && width > height ? { look: look.captionLook } : {}) },
     narrator: narratorOf(spans, durationMs),
   });
 }
@@ -648,10 +649,10 @@ export function presenterSpec(seconds: number, width: number, height: number, st
   });
 }
 
-/** Say What?'s render look as its guide gives it (its render style, its caption preset). */
-export function sayWhatLook(): { style: RenderStylePack; captions: 'subtitle' | 'shorts' | 'bold' } {
+/** Say What?'s render look as its guide gives it (its render style, its caption preset, its caption look: SW-041). */
+export function sayWhatLook(): { style: RenderStylePack; captions: 'subtitle' | 'shorts' | 'bold'; captionLook?: CaptionLook } {
   const look = renderLookOf(ChannelStyleGuideContent.parse(sayWhatGuide()));
-  return { style: look.style, captions: look.captions ?? 'bold' };
+  return { style: look.style, captions: look.captions ?? 'bold', ...(look.captionLook ? { captionLook: look.captionLook } : {}) };
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────

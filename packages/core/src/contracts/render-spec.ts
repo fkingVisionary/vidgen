@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { narratorTimeIssues, RenderNarrator } from './narrator.ts';
+import { CaptionLook } from './caption-look.ts';
 import { decodeMouthLevels, MOUTH_LEVEL, Ms, PRESENTER_PLACEMENTS, PRESENTER_STINGS, PresenterBeat, PresenterMascotFiles, RENDER_LIMITS, RenderAsset, type StageIssue } from './render-parts.ts';
 import { ShotKey } from './storyboard.ts';
 
@@ -611,7 +612,9 @@ const MouthLevels = z
   });
 
 /** The brand lower third: a kicker ("STORY 3 OF 5") over a title, sliding in at fromMs and out by toMs. */
-export const PresenterLowerThird = z.object({ kicker: Text(60), title: Text(120), fromMs: Ms, toMs: Ms });
+/** A lower third's bar bottom edge above the frame's, a share of its height: absent, the brand's (96 design px); a channel whose captions are burned in lifts it clear of their band (CAPS-1, captionLift). */
+const LowerThirdBottom = z.number().min(0).max(0.6);
+export const PresenterLowerThird = z.object({ kicker: Text(60), title: Text(120), fromMs: Ms, toMs: Ms, bottom: LowerThirdBottom.optional() });
 export type PresenterLowerThird = z.infer<typeof PresenterLowerThird>;
 
 const PresenterParamsObject = z.object({
@@ -667,7 +670,7 @@ export const RenderClipParams = z
     inMs: Ms,
     outMs: Ms,
     /** On screen for the whole scene, sliding in and out. */
-    lowerThird: z.object({ kicker: Text(60), title: Text(120) }).optional(),
+    lowerThird: z.object({ kicker: Text(60), title: Text(120), bottom: LowerThirdBottom.optional() }).optional(),
     /** Darkening of the frame's edges, 0 none .. 1 strong. */
     vignette: Unit,
   })
@@ -849,6 +852,12 @@ export const RenderCaptions = z.object({
    * word-by-word highlight. Absent: every cue as today.
    */
   hookCue: z.object({ wordCount: z.number().int().min(1).max(16), emphasis: z.array(z.number().int().min(0).max(15)).max(16) }).optional(),
+  /**
+   * The channel's caption look (CAPS-1, SW-041; contracts/caption-look.ts): the captions are drawn in it, in its fixed
+   * band, whatever the style draws; the style still cuts the cues (bold: at most 34 characters, a sentence end and a
+   * scene cut always break). Absent: the style draws them, as before (every spec before it stays byte-identical).
+   */
+  look: CaptionLook.optional(),
 });
 export type RenderCaptions = z.infer<typeof RenderCaptions>;
 
@@ -926,6 +935,7 @@ export const RenderSpec = z
       if (!inside(spec.layout.captions, spec.layout.safe)) ctx.addIssue({ code: 'custom', path: ['layout', 'captions'], message: 'The captions band is outside the safe box' });
       if (!inside(spec.layout.narrator.face, spec.layout.safe)) ctx.addIssue({ code: 'custom', path: ['layout', 'narrator', 'face'], message: "The narrator's face box is outside the safe box" });
     }
+    if (spec.captions?.look && spec.height > spec.width) ctx.addIssue({ code: 'custom', path: ['captions', 'look'], message: "A caption look is the 16:9 frame's: a portrait frame keeps its own layout" });
     const hook = spec.captions?.hookCue;
     if (hook) {
       if (hook.wordCount > (spec.captions?.words.length ?? 0)) ctx.addIssue({ code: 'custom', path: ['captions', 'hookCue', 'wordCount'], message: 'The hook cue has more words than the captions' });

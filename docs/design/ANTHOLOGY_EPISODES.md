@@ -1337,6 +1337,8 @@ Inside an episode, the title card would interrupt every story, and burned-in cap
 
 **Caption policy: sidecar only.** Episode captions are SRT and VTT files built from word timings (§8.4) and uploaded with the master. Nothing in an episode is burned in, so the cold-open clips cut from story renders (§7.8) never carry captions of the story's own narration under the presenter's voice.
 
+> **Changed by CAPS-1 (SW-041).** The member variant still renders no captions, but a channel whose guide version has a caption look (`visual.captionLook`) has it burned over the whole episode once, at assembly (§8.4), so the cold-open clips still carry none of their story's own words. A film or the sample of such a channel draws the same look in the renderer (`RenderCaptions.look`, cut by the bold rules). `previewStoryCaptions` (`modules/episode-media/src/story-preview.ts`) shows one story's render with its captions burned as the episode will.
+
 The Director derives the segment from durable facts (§1.9). It sets the STORY segment of the current order to:
 - `animationRenderId` and `assetId = render.assetId`;
 - `inputHash = 'render:' + renderId` and `durationMs`;
@@ -1626,6 +1628,8 @@ Each segment's word timings come from its narration's `VoiceAssembly`:
 - a connective segment uses the frame's scene range.
 
 They are shifted by `segment offset + narrationOffsetMs`. The output is stored as two `SUBTITLE` assets (`srtAssetId`, `vttAssetId`). They are offered for download at Gate 2. Uploading captions to YouTube is left to plan Stage 5 (§10.6).
+
+> **Changed by CAPS-1 (SW-041).** The sidecars are unchanged. In addition, when the frame project's guide version has a caption look (and captions are not switched off, and the target is 16:9), the joined picture is burned once before the mux: the episode's cues cut by the bold rules, written as ASS (`captionLookAss`, karaoke `\k` for the spoken word's yellow, every change on the renderer's frame) and drawn by FFmpeg's `subtitles` filter (libass) with the look's vendored static font (`packages/render/fonts/captions`). A title-flash cold open gets no burned captions (its title is on the screen as it is read). The burn's key is recorded on the manifest (`captionBurn`); an earlier cut lends its master, and its QA report, only when its key is the same. The presenter's and the cold open's lower thirds sit above the captions' band (`captionLift`).
 
 Chapters are `{startMs: segment offset, title, segmentKey}` for:
 - COLD_OPEN ("Cold open");

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEFAULT_MASTER_LANGUAGE, LANGUAGE_CODES } from '../languages.ts';
+import { CaptionLook, captionLookIssues } from './caption-look.ts';
 import { NARRATOR_LIMITS, NarratorBleed, NarratorScale } from './narrator.ts';
 import { RenderStylePack } from './render-spec.ts';
 import { IDEA_SCORE_WEIGHTS } from './studio.ts';
@@ -431,6 +432,12 @@ export const ChannelVisual = z.strictObject({
    * style (History & Economics, and every version stored before it).
    */
   burnInCaptions: z.boolean().optional(),
+  /**
+   * The one caption look (CAPS-1, SW-041): font, size, outline, shadow, colours, lines and the fixed caption band,
+   * read by the renderer (a film's and the sample's captions) and by the episode's burn over its whole cut. Absent:
+   * the guide's caption preset draws a film's captions, and an episode burns none (as before).
+   */
+  captionLook: CaptionLook.optional(),
   /** How the story's scenes are staged (SW-031). Absent: as before. */
   staging: ChannelStaging.optional(),
 });
@@ -691,6 +698,12 @@ export const ChannelProfile = z.strictObject(PROFILE_SHAPE).superRefine((p, ctx)
   for (const [needed, path, what] of needsPresenter) if (needed && !p.identity.presenter) ctx.addIssue({ code: 'custom', message: `${what} needs identity.presenter`, path });
   // The narrator is the presenter drawn over the story scenes, never cast into them: only a presenter-only stage has one.
   if (p.visual.narrator && p.visual.presence !== 'presenter-only') ctx.addIssue({ code: 'custom', message: `the narrator on screen needs visual.presence "presenter-only" (not "${p.visual.presence}")`, path: ['visual', 'narrator'] });
+  // The caption band keeps clear of the narrator's corner at his largest (SW-041), in the brand's colours.
+  const look = p.visual.captionLook;
+  if (look) {
+    for (const message of captionLookIssues(look, { narrator: p.visual.narrator })) ctx.addIssue({ code: 'custom', message, path: ['visual', 'captionLook', 'band'] });
+    if (p.brand.colors.length) for (const [k, hex] of Object.entries(look.colours)) if (!p.brand.colors.some((c) => sameHex(c.hex, hex))) ctx.addIssue({ code: 'custom', message: `visual.captionLook.colours.${k} ${hex} is not one of the brand colours`, path: ['visual', 'captionLook', 'colours', k] });
+  }
   for (const l of PRESENTER_THUMBNAIL_LAYOUTS) if (t.layouts.includes(l) && t.mascot === 'none') ctx.addIssue({ code: 'custom', message: `the ${l} layout needs thumbnail.mascot other than "none"`, path: ['thumbnail', 'mascot'] });
 
   const colors = p.brand.colors;

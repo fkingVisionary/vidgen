@@ -35,6 +35,7 @@ import {
 } from '@docengine/render';
 import { z } from 'zod';
 import { CutAssemblyRecord, manifestAssets, segmentNarrationWords } from './assemble.ts';
+import { burnKeyOf } from './caption-burn.ts';
 import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
 import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, ledgerSpendUsd } from './spend.ts';
 import { removeDir } from './tools.ts';
@@ -574,9 +575,10 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     return { cutId: cut.id, reportId: own.id, reused: 'own', hasBlockingErrors: own.hasBlockingErrors, overallScore: own.overallScore };
   }
 
-  // An earlier cut with the same manifest lends its report (one whose review answered).
+  // An earlier cut with the same manifest, its captions burned the same (SW-041), lends its report (one whose review answered).
   if (!own) {
-    const donors = await ctx.db.episodeCut.findMany({ where: { episodeId: cut.episodeId, manifestHash: cut.manifestHash, id: { not: cut.id } }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+    const burned = burnKeyOf(cut.manifest);
+    const donors = (await ctx.db.episodeCut.findMany({ where: { episodeId: cut.episodeId, manifestHash: cut.manifestHash, id: { not: cut.id } }, orderBy: { version: 'desc' }, select: { id: true, version: true, manifest: true } })).filter((d) => burnKeyOf(d.manifest) === burned);
     const lent = donors.length ? await ctx.db.qaReport.findMany({ where: { episodeCutId: { in: donors.map((d) => d.id) }, qaVersion: EPISODE_QA_VERSION }, orderBy: { createdAt: 'desc' } }) : [];
     const donor = lent.find((r) => reviewDone(r.findings));
     if (donor) {
