@@ -3255,6 +3255,22 @@ from `sayWhatGuide()`). Both use the cartoon look's approved anchor files.
   bench locally (BENCH_PROFILE, BENCH_FRESH=1, BENCH_MAX_COST_USD checked
   like the route's cap; MOCK unless BENCH_REAL=1).
 
+### Model trial
+
+`runModelTrial` (`modules/animation/src/bench/models.ts`, MODEL-1) draws
+the same Say What? story 1 people, poses and sets
+(`SAY_WHAT_MODEL_TRIAL`, 10 pictures) with each candidate drawing model
+(`MODEL_TRIAL_MODELS`, priced in `RUNWARE_MODELS`), one lane per model side
+by side. Each picture is made by `CastLibrary.trial`: the library's own
+prompt, references and drawing check, drawn once, stored nowhere in the
+library; a pose uses the same model's base drawing. Spend is tagged
+`modelTrial` and capped (default and most US$5). Routes:
+`POST /api/animation/model-trial`, `GET …` (runs, models, the model in
+use), `GET …/:runId` (cells with URLs), `GET …/:runId/files/*` (only the
+files a cell lists), `POST …/:runId/cancel`; records are storage objects
+under `bench/models`. The page is `/channels/say-what/models`. Choosing a
+model is the owner's; MODEL-2 then sets it on the guide.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |
