@@ -1,4 +1,5 @@
 import { type BeatFunction, type MusicCue, type MusicTone, type MusicToneProfile, type ScenePurpose } from '@docengine/core';
+import type { MusicLevels } from '@docengine/render';
 import { trackEligible } from '../channel/guide.ts';
 
 /**
@@ -209,6 +210,16 @@ function sectionSpans(scenes: readonly CueScene[], purposes: readonly ScenePurpo
   return spans;
 }
 
+/**
+ * The mixer's music levels for a guide's music (MUSIC-2): its two figures, and whether they are what is heard. A guide
+ * with the mixer's own figures (20 and 8, every guide before MUSIC-2) and not as heard mixes exactly as before.
+ */
+export const musicLevelsOf = (p: Pick<MusicToneProfile, 'underSpeechDbBelowVoice' | 'betweenSpeechDbBelowVoice' | 'levelsAsHeard'>): MusicLevels => ({
+  speechDb: p.underSpeechDbBelowVoice,
+  gapDb: p.betweenSpeechDbBelowVoice,
+  heard: p.levelsAsHeard === true,
+});
+
 export function planMusicCues(args: { scenes: readonly CueScene[]; words: readonly CueWord[]; profile: MusicToneProfile; tracks: readonly CueTrack[]; options?: CuePlanOptions }): CuePlan {
   const { profile } = args;
   const maxCoverage = args.options?.maxCoverage ?? 0.6;
@@ -272,7 +283,8 @@ export function planMusicCues(args: { scenes: readonly CueScene[]; words: readon
   }
 
   // 3. Tracks and fades.
-  const eligible = args.tracks.filter((t) => trackEligible({ enabled: t.enabled ?? true, claimStatus: t.claimStatus ?? 'NONE', tones: t.tones }, profile)).sort((a, b) => a.id.localeCompare(b.id));
+  // A track with no length can carry no cue (held per section, picking one would hand its span on unchanged, forever).
+  const eligible = args.tracks.filter((t) => t.durationMs > 0 && trackEligible({ enabled: t.enabled ?? true, claimStatus: t.claimStatus ?? 'NONE', tones: t.tones }, profile)).sort((a, b) => a.id.localeCompare(b.id));
   const used = new Map<string, number>();
   const cues: MusicCue[] = [];
   // Held per section, a span the first track does not fill is taken over by the next one at the cut the first reaches.
@@ -311,7 +323,7 @@ export function planMusicCues(args: { scenes: readonly CueScene[]; words: readon
       const runsOut = span.startMs + (track.durationMs - offsetMs);
       const cut = scenes.slice(span.first, span.last + 1).map((s) => s.endMs).filter((e) => e <= runsOut && e > span.startMs).pop();
       endMs = cut ?? runsOut;
-      if (hold && span.endMs - endMs >= MIN_TAKEOVER_MS) {
+      if (hold && endMs > span.startMs && span.endMs - endMs >= MIN_TAKEOVER_MS) {
         // The rest of the section: the next track takes over from that cut (the scene it starts in, to the span's end).
         const next = scenes.findIndex((x, k) => k >= span.first && k <= span.last && x.endMs > endMs);
         if (next >= 0) queue.splice(q + 1, 0, { ...span, first: next, startMs: endMs });

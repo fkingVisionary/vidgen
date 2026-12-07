@@ -284,7 +284,12 @@ export interface EffectLevelInput {
   speech: readonly Span[];
   gaps: readonly Span[];
   /** The music bus's block energies (before the duck) and its cues, when there is music. As heard, the beds stay under it after the duck (spot effects, unducked, are set against the voice). */
-  music?: { energies: Float64Array; cues: readonly { startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }[] };
+  music?: {
+    energies: Float64Array;
+    cues: readonly { startMs: number; endMs: number; fadeInMs: number; fadeOutMs: number }[];
+    /** false: the music plays without the voice's duck (MUSIC-2, its levels as heard), so its energies are what is heard. */
+    ducked?: boolean;
+  };
   /**
    * As heard (SOUND-3): the voice duck's power factor per 100 ms block on the timeline (1: nothing taken off), which
    * multiplies the beds' and the music bus's energies before they are measured; spot effects are planned unducked.
@@ -351,7 +356,8 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
     const ratios = effectRatios(o.voice, prefixSums(bus), o.voiceLufs, o.speech, o.gaps, { startMs: 0, endMs: o.durationMs });
     // Under the music: the effects the duck takes down with it. As heard that is the beds against the ducked music; a
     // spot effect plays unducked, set against the voice, and stands over the ducked music under the words by design.
-    const under = o.music ? belowMusic(prefixSums(ducked(o.music.energies)), prefixSums(sumEnergies(states.filter((s) => !s.base.unducked).map((s) => s.energies), blocks)), windows) : { db: null, short: [] };
+    const heardMusic = o.music ? (o.music.ducked === false ? o.music.energies : ducked(o.music.energies)) : null;
+    const under = o.music && heardMusic ? belowMusic(prefixSums(heardMusic), prefixSums(sumEnergies(states.filter((s) => !s.base.unducked).map((s) => s.energies), blocks)), windows) : { db: null, short: [] };
     return { ratios, under };
   };
   let bus = measureBus();

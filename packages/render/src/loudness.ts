@@ -258,13 +258,14 @@ export interface CueGains {
 const clampGain = (g: number, max: number) => Math.min(max, Math.max(MUSIC_GAIN_LIMITS.min, g));
 
 /**
- * Gains that put a cue on its role's targets, from its ratios measured at
+ * Gains that put a cue on its role's targets (MUSIC_ROLE_TARGETS, or the
+ * `targets` of another rule: musicRoleTargets), from its ratios measured at
  * 0 dB (raw): a ratio grows by exactly the gain taken off. The gap level is
  * never below the speech level (music does not get louder under speech), and
  * neither exceeds maxGainDb.
  */
-export const cueGains = (raw: CueRatios, role: MusicRole, maxGainDb: number = MUSIC_GAIN_LIMITS.max): CueGains => {
-  const t = MUSIC_ROLE_TARGETS[role];
+export const cueGains = (raw: CueRatios, role: MusicRole, maxGainDb: number = MUSIC_GAIN_LIMITS.max, targets: LevelFigures = MUSIC_ROLE_TARGETS[role]): CueGains => {
+  const t = targets;
   const max = Math.min(maxGainDb, MUSIC_GAIN_LIMITS.max);
   const speech = raw.speechRatioDb === null ? null : clampGain(raw.speechRatioDb - t.speechDb, max);
   const gap = raw.gapRatioDb === null ? null : clampGain(raw.gapRatioDb - t.gapDb, max);
@@ -279,6 +280,19 @@ export interface LevelFigures {
   speechDb: number;
   gapDb: number;
 }
+
+/**
+ * The role targets under another rule (a channel guide's two figures, MUSIC-2): each moves by as much as the rule
+ * moves from MUSIC_LEVEL_RULE, so each role keeps its margin inside it. Under MUSIC_LEVEL_RULE: MUSIC_ROLE_TARGETS.
+ */
+export const musicRoleTargets = (rule: LevelFigures = MUSIC_LEVEL_RULE): Record<MusicRole, LevelFigures> => {
+  const speech = rule.speechDb - MUSIC_LEVEL_RULE.speechDb;
+  const gap = rule.gapDb - MUSIC_LEVEL_RULE.gapDb;
+  return {
+    bed: { speechDb: MUSIC_ROLE_TARGETS.bed.speechDb + speech, gapDb: MUSIC_ROLE_TARGETS.bed.gapDb + gap },
+    feature: { speechDb: MUSIC_ROLE_TARGETS.feature.speechDb + speech, gapDb: MUSIC_ROLE_TARGETS.feature.gapDb + gap },
+  };
+};
 
 /** Whether measured ratios keep the rule (a missing ratio has nothing to break). */
 export const ratiosPass = (r: CueRatios, rule: LevelFigures = MUSIC_LEVEL_RULE) =>

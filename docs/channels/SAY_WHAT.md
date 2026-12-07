@@ -167,9 +167,11 @@ didn't really have adequate sound effects or music either".
   section** of it, changing only where the section does; where a track runs
   out before its section ends, the next one takes over at a cut. Story 1's
   second render changed track 33 times in eight minutes.
-- Levels, measured against the narration: the music **15 dB** below the
-  voice while he talks and **8 dB** below it in his pauses, then ducked
-  under the voice.
+- Levels, as heard (measured against the narration, with no duck under his
+  words): the music never closer than **18 dB** below the voice while he
+  talks and **8 dB** below it in his pauses. A section's bed is heard about
+  22 dB under him while he talks and 14 dB in his pauses; the spot effects
+  (20 dB) stand just over it and the ambience (26 dB) sits under it.
 - Credit: each track's attribution goes in the video's description. Before
   anything is published, the credit also names the track's licence (CC BY,
   with its link) and says the track was edited for the video (KI-621).

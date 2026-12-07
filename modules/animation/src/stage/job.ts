@@ -34,7 +34,7 @@ import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
-import { planMusicCues } from '../music/cues.ts';
+import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
@@ -498,6 +498,8 @@ class RenderRun {
         tracks: tracks.map((t) => ({ id: t.id, tones: t.tones, energy: t.energy, durationMs: t.durationMs, enabled: t.enabled, claimStatus: t.claimStatus })),
       });
       const used = tracks.filter((t) => cuePlan.cues.some((c) => c.trackId === t.id));
+      // The guide's music levels (MUSIC-2: as heard where it says so; a guide before it mixes as it did).
+      const musicLevels = musicLevelsOf(inputs.guide.content.musicTone);
       const narrationOnly = cuePlan.cues.length === 0;
       const mixedKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-mix`, ext: 'm4a' });
       const mixed = join(dir, 'mix.m4a');
@@ -535,7 +537,7 @@ class RenderRun {
             cues.push({ file, startMs: c.startMs, endMs: c.endMs, offsetMs: c.offsetMs, fadeInMs: c.fadeInMs, fadeOutMs: c.fadeOutMs, role: c.role, id: c.trackId });
           }
           if (!sfx || !soundPlan) {
-            const r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, signal: ctx.signal });
+            const r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, musicLevels, signal: ctx.signal });
             await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
             return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb } };
           }
@@ -547,12 +549,12 @@ class RenderRun {
           let r: MixAudioResult;
           let mixedWithout: string | null = null;
           try {
-            r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects, signal: ctx.signal });
+            r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects, musicLevels, signal: ctx.signal });
           } catch (err) {
             if (ctx.signal.aborted || !sounds.cues.length) throw err;
             mixedWithout = `the mix with them failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 300)}`;
             await ctx.progress(`Sound effects left out: ${mixedWithout}`, { step: 'mix' });
-            r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects: { cues: [], rule: sfx }, signal: ctx.signal });
+            r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects: { cues: [], rule: sfx }, musicLevels, signal: ctx.signal });
           }
           await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
           const inMix = mixedWithout ? [] : sounds.placed;

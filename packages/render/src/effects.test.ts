@@ -173,6 +173,20 @@ describe('as heard (SOUND-3): spot effects without the duck, the beds with it, e
     expect(bedGains({ speechRatioDb: 14, gapRatioDb: 0 }, RULE, true)).toEqual({ speechGainDb: -16, gapGainDb: -18 });
   });
 
+  it('music as heard (MUSIC-2, not ducked): the beds stay under it as it plays, not under a ducked copy of it', async () => {
+    const inSpeech = (b: number) => speech.some((s) => b * 100 >= s.startMs && b * 100 < s.endMs);
+    // Music 22 under the voice where he talks and 14 in his pauses, as heard: the bed (30 and 18) stays on its figures.
+    const energies = new Float64Array(BLOCKS).map((_, b) => db(VOICE_LUFS - (inSpeech(b) ? 22 : 14) + 0.691));
+    const cues = [{ startMs: 0, endMs: DURATION, fadeInMs: 1000, fadeOutMs: 1000 }];
+    const asHeard = await levelEffects({ ...base, cues: [bed()], music: { energies, cues, ducked: false }, meter: scripted({ bed: -20 }), heard });
+    expect(asHeard.report.effects[0]).toMatchObject({ speechRatioDb: 30, gapRatioDb: 18, ok: true });
+    expect(asHeard.report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    expect(asHeard.report.ok).toBe(true);
+    // The same music ducked (14 dB off where he talks): the bed is held under the ducked music, far below its figure.
+    const underDucked = await levelEffects({ ...base, cues: [bed()], music: { energies, cues }, meter: scripted({ bed: -20 }), heard });
+    expect(underDucked.report.effects[0]!.speechRatioDb!).toBeGreaterThan(35);
+  });
+
   it('a spot louder than its band as heard fails; under the music only the beds are held (the music ducked with them)', async () => {
     // A spot stuck 16 under the voice: the duck under speech does not take it down (it is not on the duck), so it fails.
     const stuck = await levelEffects({ ...base, cues: [spot()], meter: scripted({ door: -36 }, { ignoreGain: 'door' }), heard });
@@ -224,6 +238,24 @@ describe('effects in the mix graph', () => {
     const args = renderMixArgs({ narration: 'n.wav', cues: [music], offsetsSec: [0], effects: [fx(), knock], durationSec: 20, gainDb: 1, truePeak: -1, out: 'o.m4a' });
     // A bed loops; a spot effect plays once.
     expect(args.slice(4, 16)).toEqual(['-i', 'n.wav', '-stream_loop', '-1', '-i', 'track.mp3', '-stream_loop', '-1', '-i', 'bed.wav', '-i', 'door.wav']);
+  });
+
+  it('music as heard (MUSIC-2): its bus mixed in without the duck; the effects keep theirs', () => {
+    const plain = mixGraph(20, [music], [0], [], false).split(';');
+    expect(plain[0]).toMatch(/asetpts=N\/SR\/TB\[v\]$/);
+    expect(plain.slice(2)).toEqual(['[v][c0]amix=inputs=2:normalize=0:duration=first[mix]']);
+    const both = mixGraph(20, [music], [0], [knock], false).split(';');
+    expect(both[0]).toMatch(/asplit=2\[v\]\[sx\]$/);
+    expect(both.slice(3)).toEqual(['[e0][sx]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[xd]', '[v][c0][xd]amix=inputs=3:normalize=0:duration=first[mix]']);
+    const dry = { ...knock, unducked: true as const };
+    const heard = mixGraph(20, [music], [0], [fx(), dry], false).split(';');
+    expect(heard[0]).toMatch(/asplit=2\[v\]\[sx\]$/);
+    expect(heard.slice(4)).toEqual(['[e0][sx]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[xd]', '[v][c0][xd][e1]amix=inputs=4:normalize=0:duration=first[mix]']);
+    // Ducked is the default, the graph as before; the mix arguments carry the choice through.
+    expect(mixGraph(20, [music], [0], [knock])).toBe(mixGraph(20, [music], [0], [knock], true));
+    const args = renderMixArgs({ narration: 'n.wav', cues: [music], offsetsSec: [0], durationSec: 20, gainDb: 1, truePeak: -1, out: 'o.m4a', musicDucked: false });
+    expect(args[args.indexOf('-filter_complex') + 1]).not.toContain('sidechaincompress');
+    expect(renderMixArgs({ narration: 'n.wav', cues: [music], offsetsSec: [0], durationSec: 20, gainDb: 1, truePeak: -1, out: 'o.m4a' })[args.indexOf('-filter_complex') + 1]).toContain('[c0][sc]sidechaincompress');
   });
 
   it('as heard: the beds on the ducked bus, the spot effects mixed in without the duck', () => {

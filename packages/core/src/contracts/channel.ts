@@ -119,6 +119,12 @@ export const MusicToneProfile = z
      * track follows only where the first runs out); false: a cue per run of scenes that want the same tone (MUSIC-2).
      */
     holdPerSection: z.boolean().default(false),
+    /**
+     * True (MUSIC-2): the two figures are what is heard. The music plays without the voice's duck, and its envelope
+     * alone lowers it under the words. False (as before): the figures are set before a duck that takes the music
+     * down further wherever the narrator talks (about 10 dB more for a narrator).
+     */
+    levelsAsHeard: z.boolean().default(false),
   })
   .refine((p) => !p.allowedTones.some((t) => p.bannedTones.includes(t)), { message: 'a tone is both allowed and banned', path: ['bannedTones'] })
   .refine((p) => p.betweenSpeechDbBelowVoice <= p.underSpeechDbBelowVoice, { message: 'between narration music may not be quieter than under speech', path: ['betweenSpeechDbBelowVoice'] });

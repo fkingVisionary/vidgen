@@ -8,6 +8,8 @@ import {
   energyToLufs,
   gapsFromWords,
   MUSIC_LEVEL_RULE,
+  MUSIC_ROLE_TARGETS,
+  musicRoleTargets,
   parseSilences,
   prefixSums,
   ratiosPass,
@@ -164,6 +166,18 @@ describe('windows and ratios', () => {
     // Applying the gains to the raw ratios lands on the targets, which keep the rule.
     const g = cueGains(raw, 'feature');
     expect(ratiosPass({ speechRatioDb: raw.speechRatioDb - g.speechGainDb, gapRatioDb: raw.gapRatioDb - g.gapGainDb })).toBe(true);
+  });
+
+  it("moves the role targets with another rule (a guide's figures, MUSIC-2), each keeping its margin inside it", () => {
+    expect(musicRoleTargets()).toEqual(MUSIC_ROLE_TARGETS);
+    expect(musicRoleTargets({ speechDb: 18, gapDb: 8 })).toEqual({ bed: { speechDb: 22, gapDb: 14 }, feature: { speechDb: 19, gapDb: 9 } });
+    // The bed 2 dB louder under speech than under the mixer's own rule; its gap level as it was.
+    const raw = { speechRatioDb: 10, gapRatioDb: 5 };
+    expect(cueGains(raw, 'bed', undefined, musicRoleTargets({ speechDb: 18, gapDb: 8 }).bed)).toEqual({ speechGainDb: -12, gapGainDb: -9 });
+    expect(cueGains(raw, 'bed', undefined, musicRoleTargets().bed)).toEqual(cueGains(raw, 'bed'));
+    // A rule of 18 passes what the mixer's own 20 does not.
+    expect(ratiosPass({ speechRatioDb: 19, gapRatioDb: 9 }, { speechDb: 18, gapDb: 8 })).toBe(true);
+    expect(ratiosPass({ speechRatioDb: 19, gapRatioDb: 9 })).toBe(false);
   });
 
   it('lowers a cue that still breaks the rule by the shortfall plus a margin', () => {

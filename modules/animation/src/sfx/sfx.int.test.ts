@@ -300,9 +300,10 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     }
     expect(levels.bus.ok).toBe(true);
     expect(levels.bus.speechRatioDb!).toBeGreaterThanOrEqual(16 - 2);
-    // The music bed plays here under the title only, where no effect plays (the section's first words are kept clear):
-    // never above it holds where they meet (the mixer's own tests put them together).
+    // The music plays under the whole story, its levels as heard with no duck on it (MUSIC-2): the effects measured
+    // against it as it is heard, never above it where they meet.
     expect(on.report.music.narrationOnly).toBe(false);
+    expect(on.report.levels).toMatchObject({ ok: true, heard: true, rule: { speechDb: 18, gapDb: 8 } });
     if (levels.bus.belowMusicDb !== null) expect(levels.bus.belowMusicDb).toBeGreaterThanOrEqual(0);
 
     // The checks: 'sfx-levels' passes and counts; 'sfx' says what is in the mix; the music still keeps its rule.

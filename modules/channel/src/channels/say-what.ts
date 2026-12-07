@@ -669,16 +669,20 @@ export const SAY_WHAT_MUSIC_DECISION = { decision: 'SW-045', date: '2026-12-07' 
  * Say What?'s music (SW-045, MUSIC-2; the owner's words of 2026-12-07: "the lud and schlatt music is all copyright
  * free ... the video didn't really have adequate sound effects or music either"): the whole of Lud and Schlatt's
  * Musical Emporium, its originals with its classical pieces, under the whole story (wall to wall), one track held
- * through each section of it, a bed 15 dB under the voice while he talks (20 dB before: story 1's beds sat 21 to
- * 24 dB under it once ducked, too quiet to hear on a phone) and 8 dB under it in his pauses.
+ * through each section of it, its levels as heard: never closer than 18 dB under the voice while he talks and 8 dB
+ * in his pauses, so a section's bed is heard about 22 dB under him while he talks and 14 dB in his pauses. Before,
+ * the bed was set 24 dB under the voice and the voice's duck then took it roughly 10 dB further down wherever he
+ * talked: too quiet to hear on a phone. The spot effects (20 dB under the voice) stand just over the bed and the
+ * ambience (26 dB) sits under it.
  */
 export const SAY_WHAT_MUSIC = Object.freeze({
   allowedTones: Object.freeze([...SAY_WHAT_TONES]),
   bannedTones: Object.freeze([] as MusicTone[]),
-  underSpeechDbBelowVoice: 15,
+  underSpeechDbBelowVoice: 18,
   betweenSpeechDbBelowVoice: 8,
   wallToWall: true,
   holdPerSection: true,
+  levelsAsHeard: true,
 });
 
 /** A fresh copy of SAY_WHAT_MUSIC, for a guide's content. */

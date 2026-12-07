@@ -8,7 +8,7 @@ import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { buildAssetKey } from '@docengine/providers';
 import { mixAudio, type MusicCue as MixCue } from '@docengine/render';
 import { getEffectiveGuide } from '../channel/service.ts';
-import { planMusicCues, type CueScene } from '../music/cues.ts';
+import { musicLevelsOf, planMusicCues, type CueScene } from '../music/cues.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { effectCues } from '../sfx/checks.ts';
 import { mixEffectsOf } from '../sfx/flair.ts';
@@ -124,7 +124,7 @@ export async function runSoundPreview(ctx: StageContext, cfg: SoundPreviewRunCon
 
     await ctx.progress(`Mixing: narration, ${effects.cues.length} sound(s)${music.length ? ` and ${music.length} music cue(s)` : ', no music (the channel has no eligible track)'}`, { step: 'mix' });
     const out = join(dir, 'sound-preview.m4a');
-    const r = await mixAudio({ narration, cues: music, words: sound.words, out, durationMs: sound.durationMs, effects: mixEffectsOf(effects.cues, sfx), signal });
+    const r = await mixAudio({ narration, cues: music, words: sound.words, out, durationMs: sound.durationMs, musicLevels: musicLevelsOf(guide.content.musicTone), effects: mixEffectsOf(effects.cues, sfx), signal });
     const bytes = await readFile(out);
     const assetId = randomUUID();
     const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'RENDER', assetId, ext: 'm4a' });

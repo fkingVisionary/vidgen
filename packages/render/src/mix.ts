@@ -9,7 +9,9 @@ import {
   cueGains,
   cueRatios,
   gapsFromWords,
+  type LevelFigures,
   MUSIC_LEVEL_RULE,
+  musicRoleTargets,
   type MusicRole,
   parseSilences,
   prefixSums,
@@ -92,6 +94,23 @@ export interface MusicCue {
   id?: string;
 }
 
+/**
+ * A channel's music levels (MUSIC-2): its guide's two figures, and whether they are what is heard. Absent: the
+ * mixer's own rule (MUSIC_LEVEL_RULE), set before the duck, as before.
+ */
+export interface MusicLevels {
+  /** dB below the voice under speech: the rule every cue and the bus keep (MUSIC_LEVEL_RULE's is 20). */
+  speechDb: number;
+  /** dB below the voice's level in the gaps (MUSIC_LEVEL_RULE's is 8). */
+  gapDb: number;
+  /**
+   * As heard: the music plays without the voice's duck, its envelope alone lowering it under the words, so what is
+   * set and checked is what is heard. Off: the figures are set before the duck, which takes the music down further
+   * wherever he talks (a narrator's speech: about 10 dB more).
+   */
+  heard: boolean;
+}
+
 /** A cue with its levels and the gaps its envelope rises in (what the filter graph needs). */
 export interface PlannedCue extends MusicCue, CueGains {
   /** Speech gaps on the output timeline that overlap the cue. */
@@ -127,6 +146,8 @@ export interface MusicLevelReport {
   bus: CueRatios & { ok: boolean };
   /** Every cue and the bus keep the rule. */
   ok: boolean;
+  /** As heard (MUSIC-2): the music played without the voice's duck, so its figures are what is heard. */
+  heard?: true;
 }
 
 /** The sound effects of a mix and the figures they keep (a channel's `sfx` setting). */
@@ -154,6 +175,8 @@ export interface MixAudioOptions {
   durationMs?: number;
   /** Sound effects (absent: the mix is exactly as without them). */
   effects?: MixEffects;
+  /** The channel's music levels (MUSIC-2; absent: MUSIC_LEVEL_RULE, set before the duck, as before). */
+  musicLevels?: MusicLevels;
   signal?: AbortSignal;
 }
 
@@ -291,7 +314,7 @@ const someBus = (effects: readonly PlannedEffect[], keep: (e: PlannedEffect) => 
  * The graph when some effects play without the duck (SOUND-3, as heard): the beds on the ducked bus [x] as before,
  * the spot effects on their own bus [y] mixed in as they are.
  */
-const heardGraph = (durationSec: number, cues: readonly PlannedCue[], offsetsSec: readonly number[], effects: readonly PlannedEffect[]) => {
+const heardGraph = (durationSec: number, cues: readonly PlannedCue[], offsetsSec: readonly number[], effects: readonly PlannedEffect[], musicDucked: boolean) => {
   const d = num(durationSec);
   const first = cues.length + 1;
   const ducked = someBus(effects, (e) => !e.unducked, first, durationSec, 'x');
@@ -299,15 +322,17 @@ const heardGraph = (durationSec: number, cues: readonly PlannedCue[], offsetsSec
   const chains = cues.map((c, i) => cueChain(i + 1, c, offsetsSec[i] ?? sec(c.offsetMs), 0, durationSec, `c${i}`));
   const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
   const busLabel = cues.length > 1 ? 'm' : 'c0';
-  const keys = [...(cues.length ? ['sc'] : []), ...(ducked ? ['sx'] : [])];
-  const mixed = ['v', ...(cues.length ? ['md'] : []), ...(ducked ? ['xd'] : []), dry.label];
+  // As heard (MUSIC-2), the music bus is mixed in as it is: its envelope already lowers it under the words.
+  const duckMusic = cues.length > 0 && musicDucked;
+  const keys = [...(duckMusic ? ['sc'] : []), ...(ducked ? ['sx'] : [])];
+  const mixed = ['v', ...(cues.length ? [duckMusic ? 'md' : busLabel] : []), ...(ducked ? ['xd'] : []), dry.label];
   return [
     keys.length ? `${voiceChain(d)},asplit=${keys.length + 1}[v]${keys.map((k) => `[${k}]`).join('')}` : `${voiceChain(d)}[v]`,
     ...chains,
     ...bus,
     ...(ducked ? ducked.parts : []),
     ...dry.parts,
-    ...(cues.length ? [`[${busLabel}][sc]${DUCK}[md]`] : []),
+    ...(duckMusic ? [`[${busLabel}][sc]${DUCK}[md]`] : []),
     ...(ducked ? [`[${ducked.label}][sx]${DUCK}[xd]`] : []),
     `${mixed.map((l) => `[${l}]`).join('')}amix=inputs=${mixed.length}:normalize=0:duration=first[mix]`,
   ].join(';');
@@ -317,22 +342,23 @@ const heardGraph = (durationSec: number, cues: readonly PlannedCue[], offsetsSec
  * The filter graph up to [mix]: narration (input 0) fitted to the duration,
  * plus each cue (input i + 1, offsets in seconds already wrapped to the
  * track), summed, sidechain-ducked under the voice and mixed in; then the
- * sound effects (inputs after the cues), likewise on their own bus.
+ * sound effects (inputs after the cues), likewise on their own bus. Music as
+ * heard (`musicDucked` false, MUSIC-2): its bus is mixed in without the duck.
  */
-export const mixGraph = (durationSec: number, cues: readonly PlannedCue[] = [], offsetsSec: readonly number[] = [], effects: readonly PlannedEffect[] = []) => {
+export const mixGraph = (durationSec: number, cues: readonly PlannedCue[] = [], offsetsSec: readonly number[] = [], effects: readonly PlannedEffect[] = [], musicDucked = true) => {
   const d = num(durationSec);
   if (!cues.length && !effects.length) return `${voiceChain(d)}[mix]`;
-  if (effects.some((e) => e.unducked)) return heardGraph(durationSec, cues, offsetsSec, effects);
+  if (effects.some((e) => e.unducked)) return heardGraph(durationSec, cues, offsetsSec, effects, musicDucked);
   if (!effects.length) {
     const chains = cues.map((c, i) => cueChain(i + 1, c, offsetsSec[i] ?? sec(c.offsetMs), 0, durationSec, `c${i}`));
     const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
     const busLabel = cues.length > 1 ? 'm' : 'c0';
     return [
-      `${voiceChain(d)},asplit=2[v][sc]`,
+      musicDucked ? `${voiceChain(d)},asplit=2[v][sc]` : `${voiceChain(d)}[v]`,
       ...chains,
       ...bus,
-      `[${busLabel}][sc]${DUCK}[md]`,
-      `[v][md]amix=inputs=2:normalize=0:duration=first[mix]`,
+      ...(musicDucked ? [`[${busLabel}][sc]${DUCK}[md]`] : []),
+      `[v][${musicDucked ? 'md' : busLabel}]amix=inputs=2:normalize=0:duration=first[mix]`,
     ].join(';');
   }
   const fx = effectBus(effects, cues.length + 1, durationSec, 'x');
@@ -341,13 +367,13 @@ export const mixGraph = (durationSec: number, cues: readonly PlannedCue[] = [], 
   const bus = cues.length > 1 ? [`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest[m]`] : [];
   const busLabel = cues.length > 1 ? 'm' : 'c0';
   return [
-    `${voiceChain(d)},asplit=3[v][sc][sx]`,
+    musicDucked ? `${voiceChain(d)},asplit=3[v][sc][sx]` : `${voiceChain(d)},asplit=2[v][sx]`,
     ...chains,
     ...bus,
     ...fx.parts,
-    `[${busLabel}][sc]${DUCK}[md]`,
+    ...(musicDucked ? [`[${busLabel}][sc]${DUCK}[md]`] : []),
     `[${fx.label}][sx]${DUCK}[xd]`,
-    `[v][md][xd]amix=inputs=3:normalize=0:duration=first[mix]`,
+    `[v][${musicDucked ? 'md' : busLabel}][xd]amix=inputs=3:normalize=0:duration=first[mix]`,
   ].join(';');
 };
 
@@ -370,6 +396,8 @@ interface MixArgsBase {
   offsetsSec?: readonly number[];
   effects?: readonly PlannedEffect[];
   durationSec: number;
+  /** false: the music as heard, without the voice's duck (MUSIC-2). Default true. */
+  musicDucked?: boolean;
 }
 
 /** Pass 1: measure the mix. */
@@ -378,7 +406,7 @@ export const measureMixArgs = (o: MixArgsBase & { targetLufs: number; truePeak: 
   '-nostats',
   ...inputs(o.narration, o.cues ?? [], o.effects),
   '-filter_complex',
-  `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects)};[mix]${loudnormJson(o.targetLufs, o.truePeak)}[out]`,
+  `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects, o.musicDucked ?? true)};[mix]${loudnormJson(o.targetLufs, o.truePeak)}[out]`,
   '-map',
   '[out]',
   '-f',
@@ -402,7 +430,7 @@ export const renderMixArgs = (o: MixArgsBase & { gainDb: number; truePeak: numbe
     '-y',
     ...inputs(o.narration, o.cues ?? [], o.effects),
     '-filter_complex',
-    `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects)};[mix]${chain}[out]`,
+    `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects, o.musicDucked ?? true)};[mix]${chain}[out]`,
     '-map',
     '[out]',
     '-t',
@@ -655,10 +683,14 @@ export const planMusicLevels = async (o: {
   words?: readonly Span[];
   /** The narration already measured (the mixer measures it once for the music and the effects). */
   voice?: VoiceAnalysis;
+  /** The channel's music levels (absent: MUSIC_LEVEL_RULE). As heard, nothing ducks the music, so what is measured here is heard. */
+  levels?: MusicLevels;
   signal?: AbortSignal;
 }): Promise<{ planned: PlannedCue[]; offsetsSec: number[]; report: MusicLevelReport; energies: Float64Array }> => {
   const problems = cueProblems(o.cues, o.durationMs);
   if (problems.length) throw new Error(problems.join('; '));
+  const rule: LevelFigures = o.levels ? { speechDb: o.levels.speechDb, gapDb: o.levels.gapDb } : MUSIC_LEVEL_RULE;
+  const targets = musicRoleTargets(rule);
   const { gaps, speech, voice, voiceLufs } = o.voice ?? (await analyseVoice(o));
   const trackSec = new Map<string, number>();
   for (const c of o.cues) if (!trackSec.has(c.file)) trackSec.set(c.file, await mediaDuration(c.file, o.signal));
@@ -673,11 +705,11 @@ export const planMusicLevels = async (o: {
       return { energies, ratios: cueRatios(voice, prefixSums(energies), voiceLufs, speech, gaps, cue) };
     };
     // At 0 dB every ratio moves 1:1 with the gain, so one measurement sets both levels.
-    let gains = cueGains((await measure({ speechGainDb: 0, gapGainDb: 0 })).ratios, cue.role, cue.maxGainDb);
+    let gains = cueGains((await measure({ speechGainDb: 0, gapGainDb: 0 })).ratios, cue.role, cue.maxGainDb, targets[cue.role]);
     let m = await measure(gains);
     let passes = 1;
-    while (!ratiosPass(m.ratios) && passes < MAX_LEVEL_PASSES) {
-      gains = correctGains(gains, m.ratios);
+    while (!ratiosPass(m.ratios, rule) && passes < MAX_LEVEL_PASSES) {
+      gains = correctGains(gains, m.ratios, undefined, rule);
       m = await measure(gains);
       passes++;
     }
@@ -690,11 +722,11 @@ export const planMusicLevels = async (o: {
   const near = neighbourCues(o.cues);
   const busRatios = () => cueRatios(voice, prefixSums(busEnergies(states.map((s) => s.energies), blocks)), voiceLufs, speech, gaps, { startMs: 0, endMs: o.durationMs });
   let bus = busRatios();
-  for (let pass = 1; !ratiosPass(bus) && pass < MAX_LEVEL_PASSES; pass++) {
+  for (let pass = 1; !ratiosPass(bus, rule) && pass < MAX_LEVEL_PASSES; pass++) {
     const lower = near.some(Boolean) ? near : o.cues.map(() => true);
     for (const [i, st] of states.entries()) {
       if (!lower[i]) continue;
-      st.gains = correctGains(st.gains, bus);
+      st.gains = correctGains(st.gains, bus, undefined, rule);
       Object.assign(st, await st.measure(st.gains));
       st.passes++;
     }
@@ -712,21 +744,22 @@ export const planMusicLevels = async (o: {
     ...st.gains,
     speechRatioDb: round(st.ratios.speechRatioDb),
     gapRatioDb: round(st.ratios.gapRatioDb),
-    ok: ratiosPass(st.ratios),
+    ok: ratiosPass(st.ratios, rule),
     passes: st.passes,
   }));
-  const { speechDb, gapDb, gapMinMs, windowMs } = MUSIC_LEVEL_RULE;
+  const { gapMinMs, windowMs } = MUSIC_LEVEL_RULE;
   return {
     planned,
     offsetsSec,
     report: {
-      rule: { speechDb, gapDb, gapMinMs, windowMs },
+      rule: { speechDb: rule.speechDb, gapDb: rule.gapDb, gapMinMs, windowMs },
       speechSource: o.words ? 'words' : 'silencedetect',
       voiceLufs: voiceLufs === null ? null : +voiceLufs.toFixed(2),
       gaps,
       cues: reports,
-      bus: { speechRatioDb: round(bus.speechRatioDb), gapRatioDb: round(bus.gapRatioDb), ok: ratiosPass(bus) },
-      ok: reports.every((r) => r.ok) && ratiosPass(bus),
+      bus: { speechRatioDb: round(bus.speechRatioDb), gapRatioDb: round(bus.gapRatioDb), ok: ratiosPass(bus, rule) },
+      ok: reports.every((r) => r.ok) && ratiosPass(bus, rule),
+      ...(o.levels?.heard ? { heard: true as const } : {}),
     },
     energies,
   };
@@ -739,7 +772,8 @@ export const planEffectLevels = async (o: {
   durationMs: number;
   words?: readonly Span[];
   voice?: VoiceAnalysis;
-  music?: { planned: readonly PlannedCue[]; energies: Float64Array } | null;
+  /** The music's planned cues and bus energies; `ducked` false: it plays without the voice's duck (MUSIC-2). */
+  music?: { planned: readonly PlannedCue[]; energies: Float64Array; ducked?: boolean } | null;
   signal?: AbortSignal;
 }): Promise<{ planned: PlannedEffect[]; report: EffectLevelReport }> => {
   const v = o.voice ?? (await analyseVoice(o));
@@ -753,7 +787,7 @@ export const planEffectLevels = async (o: {
     voiceLufs: v.voiceLufs,
     speech: v.speech,
     gaps: v.gaps,
-    ...(o.music?.planned.length ? { music: { energies: o.music.energies, cues: o.music.planned } } : {}),
+    ...(o.music?.planned.length ? { music: { energies: o.music.energies, cues: o.music.planned, ...(o.music.ducked === false ? { ducked: false } : {}) } } : {}),
     meter: async (e) => onTimeline(await meter(effectPcmArgs(e), o.signal), e.startMs, o.durationMs),
   });
 };
@@ -768,9 +802,11 @@ export const mixAudio = async (opts: MixAudioOptions): Promise<MixAudioResult> =
   const fxCues = opts.effects?.cues ?? [];
   // With effects the narration is measured once for both; without, exactly as before.
   const voice = fxCues.length ? await analyseVoice({ narration: opts.narration, durationMs, words: opts.words, signal: opts.signal }) : undefined;
-  const levels = cues.length ? await planMusicLevels({ narration: opts.narration, cues, durationMs, words: opts.words, ...(voice ? { voice } : {}), signal: opts.signal }) : null;
-  const fx = fxCues.length && opts.effects ? await planEffectLevels({ narration: opts.narration, effects: opts.effects, durationMs, words: opts.words, voice, music: levels, signal: opts.signal }) : null;
-  const base = { narration: opts.narration, cues: levels?.planned ?? [], offsetsSec: levels?.offsetsSec ?? [], ...(fx ? { effects: fx.planned } : {}), durationSec };
+  // As heard (MUSIC-2), nothing ducks the music: its figures are set, checked and heard as they are.
+  const musicDucked = !opts.musicLevels?.heard;
+  const levels = cues.length ? await planMusicLevels({ narration: opts.narration, cues, durationMs, words: opts.words, ...(voice ? { voice } : {}), ...(opts.musicLevels ? { levels: opts.musicLevels } : {}), signal: opts.signal }) : null;
+  const fx = fxCues.length && opts.effects ? await planEffectLevels({ narration: opts.narration, effects: opts.effects, durationMs, words: opts.words, voice, music: levels ? { ...levels, ducked: musicDucked } : null, signal: opts.signal }) : null;
+  const base = { narration: opts.narration, cues: levels?.planned ?? [], offsetsSec: levels?.offsetsSec ?? [], ...(fx ? { effects: fx.planned } : {}), durationSec, musicDucked };
   const measured = parseLoudnorm((await run(ffmpegBin(), measureMixArgs({ ...base, targetLufs, truePeak }), opts.signal)).stderr);
   let gainDb = targetLufs - measured.integratedLufs;
   let loudness = measured;

@@ -1671,10 +1671,11 @@ the Spotify playlist or there YouTube channel as the video didn't really have ad
 either"). Built as MUSIC-2, with KI-617's fix for the sound effects.
 
 What story 1's second render (`0ab141bc`) had: only the Emporium's 14 classical pieces could play (the channel banned
-the novelty tone, and its 14 other tracks, the cosy album and the game music, carry it); the music changed track 33 times in 7 min 54 s, half the cues under
-seven seconds; a 60% cap on how much of the video has music dropped 15 more cues; the beds sat 21 to 24 dB under the
-voice once ducked; and 32 sound effects were never made, because the cast, the staging and the look review had spent
-the render's cap first.
+the novelty tone, and its 14 other tracks, the cosy album and the game music, carry it); the music changed track 33
+times in 7 min 54 s, half the cues under seven seconds; a 60% cap on how much of the video has music dropped 15 more
+cues; the beds were set 21 to 24 dB under the voice, and the voice's duck then took them roughly 10 dB further down
+wherever he talked (the guide's own figure never reached the mixer); and 32 sound effects were never made, because the
+cast, the staging and the look review had spent the render's cap first.
 
 - **The whole Emporium.** No tone is banned: the originals (tagged playful and novelty) play with the classical
   pieces, and a scene's tone picks among the tracks that carry it. The tracks are the 28 WAVs already imported from
@@ -1683,8 +1684,11 @@ the render's cap first.
   wall) and changes only where a section does; the tone most of a section's time wants picks its track. Where a track
   runs out before its section ends, the next one takes over at a cut. An episode's frame segments (no sections) keep
   their cues as they were.
-- **Louder under the talking.** The music 15 dB below the voice while he talks (20 dB before) and 8 dB below it in
-  his pauses, then ducked under the voice.
+- **Louder under the talking, as heard.** The music never closer than 18 dB below the voice while he talks and 8 dB
+  below it in his pauses, as heard: it plays without the voice's duck, its envelope alone lowering it under his
+  words, so a section's bed is heard about 22 dB under him while he talks and 14 dB in his pauses. Before, the mixer
+  set the bed 24 dB under him (the guide's 20 dB never reached it) and the duck took it roughly 10 dB further down.
+  The spot effects (20 dB under the voice) stand just over the bed; the ambience (26 dB) sits under it.
 - **The sound effects come first in the budget.** Each render holds back US$1 of its cost cap (or a tenth of it, if
   less) for its sound effects from the start; nothing else may spend it (KI-617). A story's sounds cost about US$0.25.
 - **Credit.** Each track's attribution goes in the video's description, as before. The Emporium's YouTube uploads

@@ -58,7 +58,7 @@ describe('channels and style guides', () => {
     expect(g.version).toBe(1);
     expect(g.content.visualStyle.promptFragment).toBe('simple 2D cartoon, giant round heads, stick-thin arms and legs, dot eyes, flat colours, no shading, wobbly black outline, comedic history web animation');
     expect(g.content.visualStyle.bannedLooks).toEqual(['photoreal', 'oil painting', '3D render']);
-    expect(g.content.musicTone).toEqual({ allowedTones: ['serious', 'curious', 'dramatic', 'tense', 'melancholy', 'wonder'], bannedTones: ['playful', 'novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false, holdPerSection: false });
+    expect(g.content.musicTone).toEqual({ allowedTones: ['serious', 'curious', 'dramatic', 'tense', 'melancholy', 'wonder'], bannedTones: ['playful', 'novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false, holdPerSection: false, levelsAsHeard: false });
     expect(g.content.rules.map((r) => [r.id, r.source])).toEqual(HISTORY_ECONOMICS_SEED_RULES.map((r) => [r.id, 'seed']));
   });
 

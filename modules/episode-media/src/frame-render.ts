@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CastLibrary, eligibleTracks, narrationLateMs, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
+import { CastLibrary, eligibleTracks, musicLevelsOf, narrationLateMs, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
 import { BrandRegistryError, brandRole, channelBrandAssets, presenterMascotAssets, type RegisteredBrandAsset } from '@docengine/channel';
 import {
   AnimationPublicFile,
@@ -32,7 +32,7 @@ import {
 import type { CastSet, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type FileStorageProvider } from '@docengine/providers';
-import { mixAudio, muxVideo, probeVideo, renderVideo, type EffectLevelRule, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
+import { mixAudio, muxVideo, probeVideo, renderVideo, type EffectLevelRule, type MixEffects, type MusicCue as MixCue, type MusicLevels, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { loadFrameById, type LoadedFrame } from '@docengine/script';
 import { z } from 'zod';
 import {
@@ -551,7 +551,7 @@ class FrameRenderRun {
           brandFetched = true;
         }
         try {
-          const done = await this.renderSegment(prepared, { pub, style: look.style, ...(captionLiftShare !== undefined ? { captionLift: captionLiftShare } : {}), assemblyId: assembly.id, stories, tracks, episodeId: episode.id });
+          const done = await this.renderSegment(prepared, { pub, style: look.style, ...(captionLiftShare !== undefined ? { captionLift: captionLiftShare } : {}), assemblyId: assembly.id, stories, tracks, episodeId: episode.id, musicLevels: musicLevelsOf(guide.content.musicTone) });
           if (!done) return this.summary(episode.id, true);
         } catch (err) {
           // A shutdown (a deploy) hands the job back without using an attempt: the segment in hand is abandoned, never FAILED (KI-23).
@@ -997,7 +997,7 @@ class FrameRenderRun {
   }
 
   /** Steps 3–5 for one segment; false when the order was superseded meanwhile (nothing written). */
-  private async renderSegment(p: Prepared, a: { pub: string; style: RenderStylePack; captionLift?: number; assemblyId: string; stories: StoryRender[]; tracks: Awaited<ReturnType<typeof eligibleTracks>>; episodeId: string }): Promise<boolean> {
+  private async renderSegment(p: Prepared, a: { pub: string; style: RenderStylePack; captionLift?: number; assemblyId: string; stories: StoryRender[]; tracks: Awaited<ReturnType<typeof eligibleTracks>>; episodeId: string; musicLevels: MusicLevels }): Promise<boolean> {
     const { ctx } = this;
     const key = p.segment.segmentKey;
     const lead = p.flash ? TITLE_FLASH_TIMING.leadMs : CONNECTIVE_TIMING.leadMs;
@@ -1120,7 +1120,7 @@ class FrameRenderRun {
     // A title flash's sounds: a whoosh or an impact on each word (or line), the theme's sting as the people run off.
     const sounds = flash ? await this.flashSounds(flash, key, a.episodeId) : null;
     const effects: MixEffects | null = sounds?.cues.length ? { cues: sounds.cues, rule: this.flashRule } : null;
-    const mix = await mixAudio({ narration, cues, words: built.words, out: mixed, durationMs: spec.durationMs, signal: ctx.signal, ...(effects ? { effects } : {}) });
+    const mix = await mixAudio({ narration, cues, words: built.words, out: mixed, durationMs: spec.durationMs, musicLevels: a.musicLevels, signal: ctx.signal, ...(effects ? { effects } : {}) });
     await muxVideo(silent, mixed, out, ctx.signal);
     const probe = await probeVideo(out, { width: spec.width, height: spec.height, durationMs: spec.durationMs }, ctx.signal);
     if (!probe.check?.ok) throw new Error(`${key}'s render is not what its spec asks for: ${probe.check?.problems.join('; ') ?? 'not checked'}`);

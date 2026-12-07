@@ -1724,7 +1724,7 @@ const holdsPerSection = (musicTone: unknown): boolean => (musicTone as { holdPer
 /**
  * The music's one guide version (SW-045, MUSIC-2): a channel the seed made, none of whose versions is the seed's
  * music version and whose newest does not hold a track per section, gets SAY_WHAT_MUSIC (the whole Emporium, its
- * originals included; under the whole story; one track held through each section; the bed 15 dB under the voice) as
+ * originals included; under the whole story; one track held through each section; its levels as heard) as
  * its music, once, as a new version on top of its newest, under the channel's lock; everything else of the newest is
  * kept. It runs last, so it is the newest version on the deploy that adds it. What is being made with the version
  * before it then moves to it, as MODERN-1 moved its work (projects and episodes not yet approved; each project's move
@@ -1756,7 +1756,7 @@ async function withMusic(db: Database, seeded: SayWhatSeedResult): Promise<SayWh
           if (content.musicTone.holdPerSection) return null;
           return {
             content: { ...content, musicTone: music },
-            note: `${SAY_WHAT_MUSIC_NOTE}: Lud and Schlatt's Musical Emporium in full, its originals with its classical pieces, under the whole story, one track held through each section of it and changing only where the section does, the bed ${music.underSpeechDbBelowVoice} dB under the voice while he talks and ${music.betweenSpeechDbBelowVoice} dB in his pauses (${MUSIC_DECIDED}); the earlier versions keep their music for whatever is pinned to them`,
+            note: `${SAY_WHAT_MUSIC_NOTE}: Lud and Schlatt's Musical Emporium in full, its originals with its classical pieces, under the whole story, one track held through each section of it and changing only where the section does, as heard, never closer than ${music.underSpeechDbBelowVoice} dB under the voice while he talks and ${music.betweenSpeechDbBelowVoice} dB in his pauses, with no duck under his words (${MUSIC_DECIDED}); the earlier versions keep their music for whatever is pinned to them`,
           };
         },
         SAY_WHAT_SEED_ACTOR,
@@ -1791,7 +1791,7 @@ async function withMusic(db: Database, seeded: SayWhatSeedResult): Promise<SayWh
   }
   const m = made.music;
   notes.push(
-    `Gave the channel its music as guide v${made.version} (${MUSIC_DECIDED}: Lud and Schlatt's Musical Emporium in full, under the whole story, one track held through each section, the bed ${m.underSpeechDbBelowVoice} dB under the voice); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its music`,
+    `Gave the channel its music as guide v${made.version} (${MUSIC_DECIDED}: Lud and Schlatt's Musical Emporium in full, under the whole story, one track held through each section, as heard, never closer than ${m.underSpeechDbBelowVoice} dB under the voice while he talks); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its music`,
   );
   return { ...seeded, music: { version: made.version, music: m, projects, episodes }, notes };
 }

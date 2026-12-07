@@ -87,6 +87,24 @@ describe('music cue levels', () => {
     expect(voice - stingInGap).toBeLessThan(MUSIC_LEVEL_RULE.gapDb + 6);
   });
 
+  it('as heard (MUSIC-2): the bed is heard on its figure under speech, with no duck on it; ducked, it sits far lower', { timeout: 180_000 }, async () => {
+    const out = join(dir, 'mix-heard.m4a');
+    const mix = await mixAudio({ narration: join(dir, 'narration.wav'), cues: [cues[0]!], words, out, durationMs: 12_000, musicLevels: { speechDb: 18, gapDb: 8, heard: true } });
+    expect(mix.music).toMatchObject({ ok: true, heard: true, rule: { speechDb: 18, gapDb: 8 } });
+    expect(mix.music!.cues[0]!.speechRatioDb!).toBeGreaterThanOrEqual(18);
+    // Measured on the encoded mix: the bed under speech near its target (22 under the voice), never closer than 18.
+    const heard = measureBand(out, 0.5, 3.5, 220) - measureBand(out, 0.5, 3.5, 1000);
+    expect(heard).toBeGreaterThanOrEqual(18 - 1);
+    expect(heard).toBeLessThanOrEqual(22 + 3);
+    // In the gap it rises to its gap figure, as before.
+    expect(measureBand(out, 0.5, 3.5, 220) - measureBand(out, 4.6, 6.9, 1000)).toBeGreaterThanOrEqual(8 - 1);
+    // The same bed under the mixer's own rule, set before the duck: the duck takes it much further down where he talks.
+    const ducked = join(dir, 'mix-ducked.m4a');
+    const before = await mixAudio({ narration: join(dir, 'narration.wav'), cues: [cues[0]!], words, out: ducked, durationMs: 12_000 });
+    expect(before.music!.heard).toBeUndefined();
+    expect(measureBand(ducked, 0.5, 3.5, 220) - measureBand(ducked, 0.5, 3.5, 1000)).toBeGreaterThan(heard + 4);
+  });
+
   it('finds the gaps by silence detection without word timings', { timeout: 120_000 }, async () => {
     const mix = await mixAudio({ narration: join(dir, 'narration.wav'), cues: [cues[0]!], out: join(dir, 'mix2.m4a'), durationMs: 12_000 });
     const music = mix.music!;

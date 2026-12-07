@@ -344,7 +344,7 @@ describe('the canonical Say What? profile against its bible', () => {
   });
 
   it("scores every story with the whole Emporium, under the whole story, one track held through each section (SW-045)", () => {
-    expect(SAY_WHAT_MUSIC).toEqual({ allowedTones: ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'], bannedTones: [], underSpeechDbBelowVoice: 15, betweenSpeechDbBelowVoice: 8, wallToWall: true, holdPerSection: true });
+    expect(SAY_WHAT_MUSIC).toEqual({ allowedTones: ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'], bannedTones: [], underSpeechDbBelowVoice: 18, betweenSpeechDbBelowVoice: 8, wallToWall: true, holdPerSection: true, levelsAsHeard: true });
     expect(MusicToneProfile.parse(sayWhatMusic())).toEqual(sayWhatMusic());
     expect(NewChannelGuideContent.parse(sayWhatGuide()).musicTone).toEqual(sayWhatMusic());
     // A copy: a guide built from it never shares the frozen constant.
@@ -355,12 +355,14 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(bible).toContain(`(${SAY_WHAT_MUSIC_DECISION.decision}, ${SAY_WHAT_MUSIC_DECISION.date})`);
     expect(bible).toContain('No tone is banned');
     expect(bible).toContain('**one track held through each section**');
-    expect(bible).toContain(`the music **${under} dB** below the voice while he talks and **${between} dB** below it in his pauses`);
+    expect(bible).toContain(`the music never closer than **${under} dB** below the voice while he talks and **${between} dB** below it in his pauses`);
+    expect(bible).toContain('Levels, as heard (measured against the narration, with no duck under his words)');
     // The decision quotes the owner and states the same numbers.
     const d = decision(SAY_WHAT_MUSIC_DECISION.decision).replace(/\s+/g, ' ');
     expect(d).toContain(`## ${SAY_WHAT_MUSIC_DECISION.decision}: Lud and Schlatt's music under the whole story, one track a section`);
     expect(d).toContain(`Date: ${SAY_WHAT_MUSIC_DECISION.date}. Decided by: the owner ("Also the lud and schlatt music is all copyright free`);
-    expect(d).toContain(`The music ${under} dB below the voice while he talks (20 dB before) and ${between} dB below it in his pauses`);
+    expect(d).toContain(`The music never closer than ${under} dB below the voice while he talks and ${between} dB below it in his pauses, as heard`);
+    expect(d).toContain("the guide's 20 dB never reached it");
     expect(d).toContain('holds back US$1 of its cost cap');
   });
 

@@ -1,6 +1,6 @@
 import { HISTORY_ECONOMICS_SEED_RULES, MusicCue, MusicToneProfile, historyEconomicsGuide, type MusicTone } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { planMusicCues, purposeFromBeat, resolvePurposes, sceneTones, type CueScene, type CueTrack, type CueWord } from './cues.ts';
+import { musicLevelsOf, planMusicCues, purposeFromBeat, resolvePurposes, sceneTones, type CueScene, type CueTrack, type CueWord } from './cues.ts';
 
 /**
  * The cue planner on synthetic videos of two genres — a history /
@@ -232,6 +232,12 @@ describe('held per section (MUSIC-2: Say What?\'s story beds)', () => {
   const STORY: CueScene[] = [...flips('a', 0, 10, ['explain', 'tension', 'explain', 'reveal']), ...flips('b', 60_000, 10, ['tension', 'turn', 'tension', 'explain']), ...flips('c', 120_000, 10, ['explain', 'emotional', 'explain', 'explain'])];
   const words = narration(0, 180_000);
 
+  it("gives the mixer the guide's levels: as heard where the guide says so; a guide before MUSIC-2 the mixer's own rule, ducked", () => {
+    expect(musicLevelsOf(history)).toEqual({ speechDb: 20, gapDb: 8, heard: false });
+    expect(musicLevelsOf(MusicToneProfile.parse({ allowedTones: ['serious'], bannedTones: [] }))).toEqual({ speechDb: 20, gapDb: 8, heard: false });
+    expect(musicLevelsOf({ ...beds, underSpeechDbBelowVoice: 18, levelsAsHeard: true })).toEqual({ speechDb: 18, gapDb: 8, heard: true });
+  });
+
   it('the setting defaults off: a guide stored before it keeps its cue per tone', () => {
     expect(MusicToneProfile.parse({ allowedTones: ['serious'], bannedTones: [] }).holdPerSection).toBe(false);
     expect(history.holdPerSection).toBe(false);
@@ -269,6 +275,15 @@ describe('held per section (MUSIC-2: Say What?\'s story beds)', () => {
     expect(plan.notes.some((n) => /runs out there and the next track takes over/.test(n))).toBe(true);
     const tail = planMusicCues({ scenes: [...flips('x', 0, 6, ['tension']), { id: 'end', startMs: 36_000, endMs: 39_000, purpose: 'tension', sectionKey: 'x' }], words: narration(0, 39_000), profile: beds, tracks: [track('only', ['tense'], 3, 37_000)] });
     expect(tail.cues.map((c) => [c.startMs, c.endMs])).toEqual([[0, 36_000]]);
+  });
+
+  it('a track with no length is never picked: the planner moves on instead of handing the section on to it forever', () => {
+    const scenes = flips('x', 0, 10, ['tension']);
+    const plan = planMusicCues({ scenes, words: narration(0, 60_000), profile: beds, tracks: [track('empty', ['tense'], 3, 0), track('real', ['tense'], 3, 180_000)] });
+    expect(plan.cues.map((c) => [c.trackId, c.startMs, c.endMs])).toEqual([['real', 0, 60_000]]);
+    const none = planMusicCues({ scenes, words: narration(0, 60_000), profile: beds, tracks: [track('empty', ['tense'], 3, 0)] });
+    expect(none.cues).toEqual([]);
+    expect(none.notes.some((n) => /left dry/.test(n))).toBe(true);
   });
 
   it('a scene without a section joins its neighbours: a leading title opens the first section, a later one stays in its section', () => {

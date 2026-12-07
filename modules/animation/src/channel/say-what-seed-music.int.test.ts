@@ -75,7 +75,7 @@ describe('seedSayWhat and the music (SW-045)', () => {
     // Moved: the open project and the episode in progress with its frame project.
     expect(r).toMatchObject({ created: false, modes: null, music: { version: v, music: sayWhatMusic(), projects: 2, episodes: 1 } });
     expect(r.notes).toEqual([
-      `Gave the channel its music as guide v${v} (the owner's words of 2026-12-07, SW-045: Lud and Schlatt's Musical Emporium in full, under the whole story, one track held through each section, the bed 15 dB under the voice); 2 project(s) and 1 episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its music`,
+      `Gave the channel its music as guide v${v} (the owner's words of 2026-12-07, SW-045: Lud and Schlatt's Musical Emporium in full, under the whole story, one track held through each section, as heard, never closer than 18 dB under the voice while he talks); 2 project(s) and 1 episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its music`,
     ]);
     const guides = await guidesOf(channelId);
     expect(guides.slice(0, was.length)).toEqual(was);
