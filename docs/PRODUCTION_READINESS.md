@@ -102,7 +102,11 @@ the first version.
   Judge only advised on waits for the owner to keep it or re-plan it. The
   frame's own lines (the presenter's) wait for the owner with a hold that
   says so and opens the frame's page: approve the lines, have them voiced,
-  approve the narration (L0-FRAME, KI-640).
+  approve the narration (L0-FRAME, KI-640). Each story's own steps wait for
+  the owner the same way: its lane says the step ("Waits for you: approve
+  its script"), Needs you lists it with a button that opens the page where
+  it is done, and the owner's time is never counted as a stall (L0-STORIES,
+  KI-656).
 - Music and sound (MUSIC-2, SW-045): Lud and Schlatt's Emporium in full
   (its originals now play), one track held through each section under
   the whole story; its levels set as heard, with no duck on it, never
