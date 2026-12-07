@@ -10,9 +10,9 @@ import {
   type SourceType,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { askInBatch, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError } from './failure.ts';
-import { ProviderError } from '@docengine/providers';
+import { ProviderError, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
 import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } from './domains.ts';
 import { buildDraft, normalizeDraft, type DossierDraft, type DraftSource, type EvidenceRecord } from './draft.ts';
@@ -840,6 +840,8 @@ class ResearchRun {
     const system = readSystemPrompt(this.ctx.project.topic, this.focusAreas, this.framing);
     const evidence = new Map<string, EvidenceRecord>();
     const toRead = retrieved.filter((r) => !r.duplicateOfId);
+    // SW-044: the sources not read yet go to the AI's batch service first, at its price; what it does not answer is read below as before.
+    const batched = await this.readInBatch(toRead, cacheKey, system);
 
     const results = await mapLimit(
       toRead,
@@ -851,27 +853,13 @@ class ResearchRun {
           output = ReadOutput.parse((cached.analysis as { output: unknown }).output);
           this.stats.readFromCache++;
         } else {
-          await this.checkpoint(); // the cost ceiling also applies within this, the most expensive phase
-          const excerpt = relevantExcerpt(r.text, this.keywords, this.cfg.maxDocumentChars);
-          const truncated = excerpt.truncated;
+          const answer = batched.get(r.documentId);
+          // The cost ceiling also applies within this, the most expensive phase; a batch answer is paid for already.
+          if (answer) this.ctx.signal.throwIfAborted();
+          else await this.checkpoint();
+          const { request, ledger, truncated } = this.readRequest(r, system);
           if (truncated) this.stats.truncatedDocuments++;
-          const res = await this.ctx.callProvider(
-            'ai',
-            'generateObject',
-            () =>
-              this.ctx.providers.ai.generateObject({
-                task: 'research.read',
-                schema: ReadOutput,
-                schemaName: 'SourceEvidence',
-                system,
-                cacheSystemPrompt: true,
-                messages: [{ role: 'user', content: readUserPrompt({ key: r.key, url: r.url, title: r.title, domain: r.domain, hint: r.hint, note: r.note, text: excerpt.text, truncated }) }],
-                effort: this.cfg.effort.read,
-                maxTokens: 24_000,
-                signal: this.ctx.signal,
-              }),
-            { request: { task: 'research.read', source: r.url, documentChars: r.text.length, sentChars: excerpt.text.length, truncated }, summarize: (x) => ({ evidence: x.object.evidence.length, relevance: x.object.assessment.relevance }) },
-          );
+          const res = answer ?? (await this.ctx.callProvider('ai', 'generateObject', () => this.ctx.providers.ai.generateObject(request), { request: ledger, summarize: readSummary }));
           this.noteModel(res.meta.model);
           output = cleanJson(res.object);
         }
@@ -1146,12 +1134,67 @@ class ResearchRun {
     );
   }
 
+  /** A source's reading request and its ledger summary: the same for a batch and a direct call (a resumed job finds its batch by the request). */
+  private readRequest(r: Retrieved, system: string): { request: ObjectGenerationRequest<ReadOutput>; ledger: Record<string, unknown>; truncated: boolean } {
+    const excerpt = relevantExcerpt(r.text, this.keywords, this.cfg.maxDocumentChars);
+    const truncated = excerpt.truncated;
+    return {
+      request: {
+        task: 'research.read',
+        schema: ReadOutput,
+        schemaName: 'SourceEvidence',
+        system,
+        cacheSystemPrompt: true,
+        messages: [{ role: 'user', content: readUserPrompt({ key: r.key, url: r.url, title: r.title, domain: r.domain, hint: r.hint, note: r.note, text: excerpt.text, truncated }) }],
+        effort: this.cfg.effort.read,
+        maxTokens: READ_MAX_TOKENS,
+        signal: this.ctx.signal,
+      },
+      ledger: { task: 'research.read', source: r.url, documentChars: r.text.length, sentChars: excerpt.text.length, truncated },
+      truncated,
+    };
+  }
+
+  /**
+   * The readings of the sources with none stored yet, asked as one batch when the AI has a batch service (SW-044),
+   * by document id. A batch cannot be stopped halfway as the reads one by one can, so it is sent only when all of
+   * it, at its most (every token allowed out) and at the batch price, fits under the run's cost ceiling.
+   */
+  private async readInBatch(toRead: Retrieved[], cacheKey: string, system: string): Promise<Map<string, ObjectGenerationResult<ReadOutput>>> {
+    const ai = this.ctx.providers.ai;
+    if (!ai.batch || toRead.length === 0) return new Map();
+    const stored = await this.ctx.db.sourceDocument.findMany({ where: { id: { in: toRead.map((r) => r.documentId) }, analysisVersion: cacheKey }, select: { id: true } });
+    const done = new Set(stored.map((d) => d.id));
+    const items = toRead
+      .filter((r) => !done.has(r.documentId))
+      .map((r) => {
+        const { request, ledger } = this.readRequest(r, system);
+        return { key: r.documentId, request, ledger, summarize: readSummary };
+      });
+    if (items.length === 0) return new Map();
+    const forecast = batchUsd(ai.info, this.cfg.priceModel, items.map((i) => i.request), ai.batch.priceFactor);
+    const spent = await this.spent();
+    if (forecast === null || spent + forecast > this.cfg.maxCostUsd) {
+      await this.ctx.progress(
+        `Reading ${items.length} sources one by one: as one batch they could cost up to ${forecast === null ? 'an unknown amount' : `US$${forecast.toFixed(2)}`}, more than is left under the US$${this.cfg.maxCostUsd} ceiling`,
+        { forecastUsd: forecast, spentUsd: spent, ceilingUsd: this.cfg.maxCostUsd },
+      );
+      return new Map();
+    }
+    return askInBatch(this.ctx, items);
+  }
+
+  /** What this run has recorded as spent (USD). */
+  private async spent(): Promise<number> {
+    const [row] = await this.ctx.db.$queryRaw<{ spent: string | null }[]>`
+      SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd))::text AS spent FROM provider_calls WHERE job_id = ${this.ctx.job.id}::uuid`;
+    return Number(row?.spent ?? 0);
+  }
+
   /** Cancellation and the per-run cost ceiling are checked between phases. */
   private async checkpoint() {
     this.ctx.signal.throwIfAborted();
-    const [row] = await this.ctx.db.$queryRaw<{ spent: string | null }[]>`
-      SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd))::text AS spent FROM provider_calls WHERE job_id = ${this.ctx.job.id}::uuid`;
-    const spent = Number(row?.spent ?? 0);
+    const spent = await this.spent();
     if (spent > this.cfg.maxCostUsd) {
       throw new CostCeilingError(spent, this.cfg.maxCostUsd);
     }
@@ -1160,6 +1203,27 @@ class ResearchRun {
   private noteModel(model: string | undefined) {
     if (model && !this.stats.models.includes(model)) this.stats.models.push(model);
   }
+}
+
+const READ_MAX_TOKENS = 24_000;
+
+const readSummary = (x: ObjectGenerationResult<ReadOutput>) => ({ evidence: x.object.evidence.length, relevance: x.object.assessment.relevance });
+
+/**
+ * The most these requests can cost through the batch service: each prompt in full (about four characters a token) and
+ * every token allowed out, at the price model's rates (else the dearest listed), times the batch's price factor.
+ * Null when the provider lists no token prices.
+ */
+function batchUsd(info: ProviderInfo, model: string | undefined, requests: readonly ObjectGenerationRequest<unknown>[], factor: number): number | null {
+  const own = info.rates.filter((r) => r.provider === info.name);
+  const rate = (unit: 'INPUT_TOKENS' | 'OUTPUT_TOKENS') =>
+    (model ? own.find((r) => r.model === model && r.unit === unit) : undefined) ?? own.filter((r) => r.unit === unit).sort((a, b) => b.usdPerUnit - a.usdPerUnit)[0];
+  const input = rate('INPUT_TOKENS');
+  const output = rate('OUTPUT_TOKENS');
+  if (!input || !output) return null;
+  const chars = (req: ObjectGenerationRequest<unknown>) => (req.system?.length ?? 0) + req.messages.reduce((n, m) => n + m.content.length, 0);
+  const usd = requests.reduce((sum, req) => sum + Math.ceil(chars(req) / 4) * input.usdPerUnit + (req.maxTokens ?? READ_MAX_TOKENS) * output.usdPerUnit, 0);
+  return Math.round(usd * factor * 1e6) / 1e6;
 }
 
 function formatCitation(a: ReadOutput['assessment'], url: string): string {

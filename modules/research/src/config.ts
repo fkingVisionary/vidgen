@@ -27,6 +27,8 @@ export interface ResearchConfig {
   maxOpenAccessLookups: number;
   /** Abort the run if its recorded provider cost exceeds this (USD, estimated). */
   maxCostUsd: number;
+  /** The model the reads are priced at when deciding whether a batch of them fits under the ceiling (AI_MODEL); unset: the dearest listed. */
+  priceModel?: string;
   effort: { plan: ReasoningEffort; triage: ReasoningEffort; read: ReasoningEffort; synthesize: ReasoningEffort; review: ReasoningEffort };
   gate: QualityThresholds;
 }

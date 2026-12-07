@@ -241,7 +241,7 @@ export function createContainer(
   // Real stages replace MOCK placeholders when the providers they need are real.
   const handlers = createMockStageHandlers();
   if (!providers.ai.info.mock && !providers.research.info.mock) {
-    handlers.RESEARCH = createResearchStage({ maxCostUsd: env.RESEARCH_MAX_COST_USD, maxSourcesToRetrieve: env.RESEARCH_MAX_SOURCES, ...overrides.researchConfig });
+    handlers.RESEARCH = createResearchStage({ maxCostUsd: env.RESEARCH_MAX_COST_USD, maxSourcesToRetrieve: env.RESEARCH_MAX_SOURCES, priceModel: env.AI_MODEL, ...overrides.researchConfig });
   }
   if (!providers.ai.info.mock) {
     const story: Partial<StoryConfig> = { maxCostUsd: { mining: env.STORY_MAX_COST_USD, architecture: env.STORY_MAX_COST_USD, angles: env.STORY_MAX_COST_USD }, ...overrides.storyConfig };
