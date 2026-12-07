@@ -584,11 +584,14 @@ export class CastLibrary {
    * decides what becomes an anchor. `nonce` varies the seed (a fresh candidate
    * is a new picture, not the same one again).
    *
-   * `styleOfAnchor` (MODERN-1, figures only): the figure is painted with the
-   * channel's own character anchor as its reference (the drawing style only:
-   * a different person, in the clothes described) and checked against it, so
-   * a modern figure keeps the channel's look. The guide's set anchor is never
-   * a candidate's reference (its place reads through).
+   * `styleOfAnchor` (MODERN-1): a candidate is painted in the channel's own
+   * style. A figure gets the character anchor as its reference (the drawing
+   * style only: a different person, in the clothes described). A place is
+   * painted as a story's set is: a style swatch of the set anchor (never the
+   * whole picture, whose place reads through) and the style-only wording,
+   * which says the place is empty. Without it, the place was asked for in the
+   * look's figure words and every modern place came back with a person in it.
+   * Either is checked against its anchor.
    */
   async paintAnchorCandidate(input: AnchorCandidateSpec, opts: { nonce?: string; styleOfAnchor?: boolean } = {}): Promise<AnchorCandidate> {
     const guide = await this.guide();
@@ -605,8 +608,11 @@ export class CastLibrary {
       return { role: 'character', bytes: r.bytes, mimeType: r.mimeType, width: r.width, height: r.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };
     }
     const spec = CastSetSpec.parse({ key: input.key, name: input.name, description: input.description });
-    const prompt = setPrompt(promptStyleOf(guide, false), spec.description);
-    const done = await this.generate({ kind: 'set', item: `anchor:set:${spec.key}`, prompt, size: CAST_SET_PAINT_SIZE, references: [], anchor: null, anchorIds: none, seedParts, description: spec.description, model: imageModelOf(guide) });
+    const own = opts.styleOfAnchor ? await loadAnchors(this.deps.db, this.deps.providers.storage, guide.content.visualStyle.anchors) : none;
+    const anchor = setAnchor(own);
+    const prompt = setPrompt(promptStyleOf(guide, !!anchor), spec.description);
+    const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
+    const done = await this.generate({ kind: 'set', item: `anchor:set:${spec.key}`, prompt, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: own, seedParts, description: spec.description, model: imageModelOf(guide) });
     const r = done.painted.result;
     return { role: 'set', bytes: await cropToFrame(r.bytes), mimeType: 'image/png', width: CAST_SET_SIZE.width, height: CAST_SET_SIZE.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };
   }

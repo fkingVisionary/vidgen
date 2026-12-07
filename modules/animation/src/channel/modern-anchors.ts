@@ -175,7 +175,7 @@ export async function drawModernCandidates(o: DrawModernOptions): Promise<Modern
     o.signal?.throwIfAborted();
     const { label, ...input } = spec;
     try {
-      const c = await lib.paintAnchorCandidate(input, { nonce: batch, styleOfAnchor: input.role === 'character' });
+      const c = await lib.paintAnchorCandidate(input, { nonce: batch, styleOfAnchor: true });
       if (c.status === 'REJECTED') {
         missed.push({ anchor: input.role, label, status: 'REJECTED', reasons: [...new Set(c.qa.attempts.flatMap((a) => a.reasons))].slice(0, 4) });
       } else {

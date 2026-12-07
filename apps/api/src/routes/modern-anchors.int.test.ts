@@ -67,6 +67,16 @@ describe('modern samples', () => {
       const served = await app.inject({ method: 'GET', url: x.url });
       expect(served.statusCode).toBe(200);
     }
+    // A place is asked for as a story's set is (KI-607): the place first, in the style-only words that say nobody is
+    // in it, never the look's figure words ("giant round heads"), which drew a person into every modern place.
+    for (const x of page.candidates.filter((c) => c.anchor === 'set')) {
+      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: x.assetId } });
+      const prompt = String((asset.metadata as { prompt?: unknown }).prompt);
+      expect(prompt).toMatch(/^background scene of ONE place: /);
+      expect(prompt).toContain('Nobody is in the place, not even small or far away');
+      expect(prompt).toContain('Drawn in the reference');
+      expect(prompt).not.toMatch(/round heads|stick-thin/i);
+    }
     // Nothing is chosen by a draw, and the guide is as it was.
     expect(page.chosen).toEqual({ character: null, set: null });
     expect(page.guideVersion).toBe(before.guideVersion);
