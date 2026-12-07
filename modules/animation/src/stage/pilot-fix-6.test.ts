@@ -7,6 +7,7 @@ import { stagingRules, visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
 import { derivedCastPlan } from './direction.ts';
 import { extraNeeds } from './estimate.ts';
+import { NARRATOR_LOOK_BLEED, NARRATOR_LOOK_LINE, NARRATOR_MARK_SUFFIX, NARRATOR_OWN_MARK, lookSystemPrompt, narratorLookLine } from './look.ts';
 import { spritesOf } from './motion.ts';
 import { showMapsPlain } from './never-blank.ts';
 import { CAST_KEYS_SHOWN, EXTRA_PEOPLE_MAX, EXTRA_PEOPLE_MIN, addsPeople, castKeysFor, checkNewCast, choreographed, extraPeopleOf, planScenes, type UnknownActor } from './plan.ts';
@@ -330,5 +331,32 @@ describe('the estimate counts the extra people the render may add', () => {
     expect(extraNeeds({ shots: many(400), guide: { content: sayWhat } }).filter((n) => n.kind === 'character')).toHaveLength(6);
     expect(extraNeeds({ shots: fx.shots, guide: { content: before } })).toEqual([]);
     expect(extraNeeds({ shots: fx.shots, guide: { content: history } })).toEqual([]);
+  });
+});
+
+describe("the narrator's own red question mark is his art, never floating words (the third render scored SH079 3 and SH081 4 for it)", () => {
+  const { narrator: _narrator, ...plain } = sayWhat.profile.visual;
+  const unnarrated = { ...sayWhat, profile: { ...sayWhat.profile, visual: plain } };
+
+  it("Say What?'s look judge is told so in his line, before the floating-words rule; his art and design are as they were", () => {
+    expect(NARRATOR_OWN_MARK).toContain('His red question mark (beside his antenna in his reading pose, and on his hoodie) is his own, part of his approved art');
+    expect(NARRATOR_OWN_MARK).toContain("never floating words (never a 'WORDS:' issue)");
+    expect(NARRATOR_OWN_MARK).toContain('never a reason to mark a scene down');
+    expect(NARRATOR_OWN_MARK).toContain('never ask to remove or move it');
+    const look = lookSystemPrompt(sayWhat, true);
+    const line = narratorLookLine(sayWhat.profile.visual.narrator!);
+    expect(line.endsWith(` ${NARRATOR_OWN_MARK}`)).toBe(true);
+    expect(look).toContain(`- ${line} ${NARRATOR_LOOK_BLEED}\n`);
+    expect(look.indexOf(NARRATOR_OWN_MARK)).toBeLessThan(look.indexOf('- FLOATING WORDS are a defect on this channel'));
+    // A narrator without a scale or a bleed (a guide before v6) is told the same in his fixed line.
+    expect(NARRATOR_LOOK_LINE.endsWith(` ${NARRATOR_OWN_MARK}`)).toBe(true);
+    expect(narratorLookLine({ height: 0.42 })).toBe(NARRATOR_LOOK_LINE);
+  });
+
+  it("a guide without a narrator, and History & Economics' judge, are asked what they always were; a render with him records its own version", () => {
+    expect(lookSystemPrompt(unnarrated, true)).not.toContain('question mark');
+    expect(lookSystemPrompt(history, true)).not.toContain('question mark');
+    expect(lookSystemPrompt(sayWhat, true).replace(` ${NARRATOR_OWN_MARK}`, '')).not.toContain('question mark');
+    expect(NARRATOR_MARK_SUFFIX).toBe('narrator-mark-1');
   });
 });

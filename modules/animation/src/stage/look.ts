@@ -209,9 +209,19 @@ export async function sampleFrames(video: string, scenes: readonly LookScene[], 
 export const CAST_DEFECTS_RULE =
   '- CAST DEFECTS (castDefects): a scene\'s line lists the cast pictures on screen ("pose <character>/<pose>", "character <key>", "prop <key>"). When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger, a doubled, merged or melted feature, a broken outline, letters inside the drawing), name it in that scene\'s castDefects: "item" copied exactly from the scene\'s list, "defect" in a few words. That picture is then drawn again for the next render. Never for a set, never for a staging fault (position, size, overlap, cut off by the frame, an object not in a hand, the wrong pose), which belongs in issues, and never for the channel\'s own way of drawing (what the STYLE ANCHOR also does). [] when you see none.';
 
+/**
+ * PILOT-FIX-6: the narrator's own red question mark. His reading pose has one beside his antenna (and his hoodie
+ * carries one), drawn in his approved vector art; story 1's third render had the look judge file it as floating words
+ * ("WORDS:") and score SH079 3 and SH081 4 for it. It ends every narrator line (narratorLookLine). A render whose guide
+ * has a narrator records NARRATOR_MARK_SUFFIX after the judge's version; every other judge's prompt and version are as
+ * they were.
+ */
+export const NARRATOR_OWN_MARK =
+  "His red question mark (beside his antenna in his reading pose, and on his hoodie) is his own, part of his approved art: it is never floating words (never a 'WORDS:' issue) and never a reason to mark a scene down; never ask to remove or move it.";
+export const NARRATOR_MARK_SUFFIX = 'narrator-mark-1';
+
 /** What the look judge is told of the narrator in his corner (where the channel's profile puts him on screen without a scale or a bleed: narratorLookLine). */
-export const NARRATOR_LOOK_LINE =
-  "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.";
+export const NARRATOR_LOOK_LINE = `A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'. ${NARRATOR_OWN_MARK}`;
 
 /** And of a narrator drawn larger and past the frame's edges (the profile's narrator.bleed, SW-031). */
 export const NARRATOR_LOOK_BLEED = "He is drawn larger and cut off by the frame's bottom and left edges on purpose, leaning in from the corner: never a cropping fault.";
@@ -220,13 +230,13 @@ export const NARRATOR_LOOK_BLEED = "He is drawn larger and cut off by the frame'
  * The look judge's line for the channel's narrator, read from his actual corner (KI-357): a narrator drawn at the
  * profile's scale or past the frame's edges (SW-031) is not called small, and his corner and where the story's people
  * stand clear of it (clearOfCornerX, as the choreographer is told) are named; one without either keeps
- * NARRATOR_LOOK_LINE, byte for byte.
+ * NARRATOR_LOOK_LINE, byte for byte. Either ends with his own question mark (NARRATOR_OWN_MARK, PILOT-FIX-6).
  */
 export function narratorLookLine(narrator: Pick<ChannelNarrator, 'height' | 'scale' | 'bleed'>): string {
   if (narrator.scale === undefined && !narrator.bleed) return NARRATOR_LOOK_LINE;
   const size = { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed };
   const corner = narratorZone(size).reserved;
-  return `A cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes, in the frame's left ${corner.x1.toFixed(2)} below y ${corner.y0.toFixed(2)}; the story's people, props and words stand right of x ${clearOfCornerX(size).toFixed(2)}. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.`;
+  return `A cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes, in the frame's left ${corner.x1.toFixed(2)} below y ${corner.y0.toFixed(2)}; the story's people, props and words stand right of x ${clearOfCornerX(size).toFixed(2)}. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'. ${NARRATOR_OWN_MARK}`;
 }
 
 /**
