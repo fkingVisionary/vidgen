@@ -1,7 +1,20 @@
-import { EPISODE_PROGRESS_WORDS as W, type EpisodeCost } from '@docengine/core';
+import { EPISODE_PROGRESS_WORDS as W, storyLaneOf, type EpisodeCost, type StoryFacts } from '@docengine/core';
 import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
-import { STORY_ESTIMATE_USD, STORY_STEP_ESTIMATES_USD, budgetViewOf, escalationOf, expectedBeforeStartUsd, expectedTotalUsdOf, heldOver, needsYouOf, orderWhy, standingEscalation } from './episode-views.ts';
+import {
+  STORY_ESTIMATE_USD,
+  STORY_STEP_ESTIMATES_USD,
+  budgetViewOf,
+  escalationOf,
+  expectedBeforeStartUsd,
+  expectedTotalUsdOf,
+  heldOver,
+  listedStep,
+  needsYouOf,
+  orderWhy,
+  ownerMovesStories,
+  standingEscalation,
+} from './episode-views.ts';
 
 /** V4's derivations in the read model that are not core's: needs you, the hold over a story, the order's why, the cost. */
 
@@ -125,6 +138,81 @@ describe('needsYouOf', () => {
   it('a pronunciation escalation with its names listed is said once; an ended episode asks nothing more', () => {
     expect(needsYouOf({ status: 'NARRATING', hold: null, finding: false, members: [member({ names: ['A'], escalation: { kind: 'pronunciation', message: 'm', at } })] }).map((n) => n.kind)).toEqual(['NAMES']);
     expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ names: ['A'] })] })).toEqual([]);
+  });
+});
+
+describe('KI-656: at L0 a story waiting for its owner’s step is said so, and Needs you lists it', () => {
+  const channel = (o: { status?: 'ACTIVE' | 'PAUSED' | 'ARCHIVED'; autonomyLevel?: 'L0' | 'L1' | 'L2' } = {}) => ({ status: 'ACTIVE' as const, autonomyLevel: 'L0' as const, ...o });
+  const member = (o: Partial<Parameters<typeof needsYouOf>[0]['members'][number]> = {}) => ({ n: 1, title: 'The Rat Bounty', projectId: 'p1', escalation: null, names: [], ...o });
+  /** A story's lane as the read model says it, at L0 (`owner`) or not. */
+  const lane = (o: Partial<StoryFacts>) => storyLaneOf({ n: 1, episodeStatus: 'SCRIPTING', status: 'SCRIPT_REVIEW', ...o });
+
+  it('nobody but the owner moves the stories while they are made: at L0, or with the Autopilot off, read as the channel note reads it', () => {
+    for (const status of ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING', 'PRODUCING'] as const) expect(ownerMovesStories(status, channel(), true), status).toBe(true);
+    expect(ownerMovesStories('NARRATING', channel({ autonomyLevel: 'L1' }), true)).toBe(false);
+    expect(ownerMovesStories('NARRATING', channel({ autonomyLevel: 'L2' }), true)).toBe(false);
+    expect(ownerMovesStories('NARRATING', channel({ autonomyLevel: 'L1' }), false)).toBe(true);
+    // A paused or archived channel holds the episode (its note says so); before and after the stories, nothing is theirs.
+    expect(ownerMovesStories('NARRATING', channel({ status: 'PAUSED' }), true)).toBe(false);
+    expect(ownerMovesStories('NARRATING', channel({ status: 'ARCHIVED' }), true)).toBe(false);
+    for (const status of ['PITCHING', 'PITCHED', 'ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'PUBLISHED', 'CANCELLED'] as const) expect(ownerMovesStories(status, channel(), true), status).toBe(false);
+    expect(ownerMovesStories('NARRATING', null, true)).toBe(false);
+  });
+
+  it('one item per story waiting for its owner, after the hold, the names and the escalations, in lane order, linked to the page and tab', () => {
+    const needs = needsYouOf({
+      status: 'PRODUCING',
+      hold: null,
+      finding: false,
+      members: [
+        member({ step: { kind: 'APPROVE', gate: 'SCRIPT' } }),
+        member({ n: 2, title: 'The Edict', projectId: 'p2', step: { kind: 'START', job: 'VOICE' } }),
+        member({ n: 3, title: 'The Clipping Years', projectId: 'p3', names: ['Wipperzeit'] }),
+        member({ n: 4, title: 'The Tulip Crash', projectId: 'p4', step: { kind: 'APPROVE', gate: 'VOICE' } }),
+        member({ n: 5, title: 'Stone Money', projectId: 'p5', step: { kind: 'START', job: 'ANIMATION_RENDER' } }),
+        member({ n: null, title: 'x', projectId: 'f', step: { kind: 'APPROVE', gate: 'SCRIPT' } }),
+      ],
+    });
+    expect(needs).toEqual([
+      { kind: 'NAMES', title: 'Check how 1 name is said in “The Clipping Years”', detail: 'Wipperzeit', story: 3, href: '/projects/p3/voice?tab=pronunciation', action: W.needs.namesAction, since: null },
+      { kind: 'STEP', title: '“The Rat Bounty”: approve its script', detail: null, story: 1, href: '/projects/p1/script', action: 'Open the script', since: null },
+      { kind: 'STEP', title: '“The Edict”: have it voiced', detail: null, story: 2, href: '/projects/p2/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
+      { kind: 'STEP', title: '“The Tulip Crash”: approve its narration', detail: null, story: 4, href: '/projects/p4/voice#narration-gate', action: 'Open the narration', since: null },
+      { kind: 'STEP', title: '“Stone Money”: start its animation', detail: null, story: 5, href: '/projects/p5/animation#render', action: 'Open the animation', since: null },
+    ]);
+    for (const n of needs) expect(`${n.title} ${n.action}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
+    // The hold comes first; an ended episode asks nothing more.
+    const held = needsYouOf({ status: 'PRODUCING', hold: { sentence: 'Keep it or re-plan it.', at: at.toISOString() }, finding: false, members: [member({ step: { kind: 'START', job: 'VISUAL_PLAN' } })] });
+    expect(held.map((n) => [n.kind, n.href])).toEqual([
+      ['HOLD', null],
+      ['STEP', '/projects/p1/storyboard#plan'],
+    ]);
+    expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ step: { kind: 'APPROVE', gate: 'SCRIPT' } })] })).toEqual([]);
+  });
+
+  it('the lane’s step is listed, except for a story the open hold is about, or the one a stop of "Make one story first" asks about', () => {
+    const waiting = { lane: lane({ owner: true }), held: false, projectId: 'p1' };
+    expect(waiting.lane).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its script' });
+    expect(listedStep(waiting, null)).toEqual({ kind: 'APPROVE', gate: 'SCRIPT' });
+    expect(listedStep(waiting, 'p2')).toEqual({ kind: 'APPROVE', gate: 'SCRIPT' });
+    expect(listedStep(waiting, 'p1')).toBeNull();
+    const held = { lane: lane({ owner: true, held: true }), held: true, projectId: 'p1' };
+    expect(held.lane).toMatchObject({ state: 'YOU', doing: W.held });
+    expect(listedStep(held, null)).toBeNull();
+    // Its names or its escalation ask for it in their own words; something of its own queued is not theirs yet.
+    expect(listedStep({ lane: lane({ owner: true, episodeStatus: 'NARRATING', status: 'SCRIPT_APPROVED', names: 1 }), held: false, projectId: 'p1' }, null)).toBeNull();
+    expect(listedStep({ lane: lane({ owner: true, escalation: { kind: 'judge-escalated' } }), held: false, projectId: 'p1' }, null)).toBeNull();
+    expect(listedStep({ lane: lane({ owner: true, queued: ['SCRIPT'] }), held: false, projectId: 'p1' }, null)).toBeNull();
+    // A planned wait of the episode is nobody's step.
+    expect(listedStep({ lane: lane({ owner: true, status: 'SCRIPT_APPROVED' }), held: false, projectId: 'p1' }, null)).toBeNull();
+  });
+
+  it('at L1 nothing changes: the Judge has the gate, the start is its turn, and nothing is listed', () => {
+    const l1 = { lane: lane({}), held: false, projectId: 'p1' };
+    expect(l1.lane).toMatchObject({ state: 'JUDGE', doing: 'The Judge is reading the script' });
+    expect(listedStep(l1, null)).toBeNull();
+    expect(listedStep({ lane: lane({ status: 'STORY_APPROVED' }), held: false, projectId: 'p1' }, null)).toBeNull();
+    expect(needsYouOf({ status: 'SCRIPTING', hold: null, finding: false, members: [member({ step: listedStep(l1, null) })] })).toEqual([]);
   });
 });
 

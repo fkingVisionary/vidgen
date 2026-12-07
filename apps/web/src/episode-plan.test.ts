@@ -1,5 +1,9 @@
-import type { EpisodeOpenHoldView, EpisodePickView } from '@docengine/core';
+import type { EpisodeNeedView, EpisodeOpenHoldView, EpisodePageView, EpisodePickView } from '@docengine/core';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
+import { NeedsYouStack } from './components/episode/EpisodeProgress.tsx';
 import {
   BUDGET_WORDS,
   budgetChangedWords,
@@ -400,5 +404,30 @@ describe('the card: a story’s cells and what waits for the owner', () => {
     const n = (kind: 'GATE_1' | 'HOLD' | 'NAMES' | 'STORY' | 'GATE_2', title: string, detail: string | null = null) => ({ kind, title, detail });
     expect(cardNeeds([n('GATE_2', 'Watch'), n('HOLD', 'The episode is on hold', 'Replace it or decide.'), n('NAMES', 'Check 2 names')])).toEqual({ lines: ['Replace it or decide.', 'Check 2 names'], more: 0 });
     expect(cardNeeds([n('NAMES', 'a'), n('NAMES', 'b'), n('STORY', 'c'), n('STORY', 'd'), n('STORY', 'e')])).toEqual({ lines: ['a', 'b', 'c'], more: 2 });
+  });
+  it('lists the stories waiting for their owner’s step at L0 by their titles (KI-656)', () => {
+    const step = (title: string) => ({ kind: 'STEP' as const, title, detail: null });
+    expect(cardNeeds([step('“The Edict”: approve its script'), step('“The Tulip Crash”: have it voiced')])).toEqual({ lines: ['“The Edict”: approve its script', '“The Tulip Crash”: have it voiced'], more: 0 });
+  });
+});
+
+describe('Needs you on the episode page (KI-656)', () => {
+  /** The stack as the server would draw it: no queries run, no effects. */
+  const stack = (needsYou: EpisodeNeedView[]) =>
+    renderToStaticMarkup(createElement(MemoryRouter, null, createElement(NeedsYouStack, { e: { id: 'e1', status: 'SCRIPTING', openHold: null, progress: { needsYou } } as unknown as EpisodePageView })));
+
+  it('a story’s step at L0 is a card with its title and one big link to the page and tab where it is done', () => {
+    const html = stack([
+      { kind: 'STEP', title: '“The Edict”: approve its script', detail: null, story: 1, href: '/projects/p1/script', action: 'Open the script', since: null },
+      { kind: 'STEP', title: '“The Tulip Crash”: have it voiced', detail: null, story: 2, href: '/projects/p2/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
+    ]);
+    expect(html).toContain('Needs you (2)');
+    expect(html.match(/data-need="STEP"/g)).toHaveLength(2);
+    expect(html).toContain('“The Edict”: approve its script');
+    const links = [...html.matchAll(/<a ([^>]*)>([^<]+)<\/a>/g)].map((m) => [/href="([^"]+)"/.exec(m[1]!)?.[1], m[2], /class="[^"]*\bmin-h-11\b/.test(m[1]!)]);
+    expect(links).toEqual([
+      ['/projects/p1/script', 'Open the script', true],
+      ['/projects/p2/voice?tab=generate&amp;scope=full', 'Open the narration', true],
+    ]);
   });
 });

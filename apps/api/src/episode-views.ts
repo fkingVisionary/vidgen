@@ -34,6 +34,9 @@ import {
   sectionsOf,
   storiesLineOf,
   storyLaneOf,
+  storyOwnerWords,
+  storyStepAction,
+  storyStepHref,
   type CandidateView,
   type CommissionBand,
   type CommissioningDecisionView,
@@ -68,6 +71,7 @@ import {
   type RuntimeCheckFact,
   type StoryLane,
   type StoryLaneStep,
+  type StoryOwnerStep,
   STORY_LANE_STEPS,
 } from '@docengine/core';
 import { INTERRUPTED_NOTE } from '@docengine/animation';
@@ -200,6 +204,16 @@ export function channelNoteOf(status: EpisodeStatus, channel: ChannelFacts | nul
   if (!autopilot) return { kind: 'AUTOPILOT_OFF', sentence: AUTONOMY_WORDS.off.running, href, link: w.link.AUTOPILOT_OFF };
   if (effectiveLevel(channel.autonomyLevel) === 'L0') return { kind: 'L0', sentence: `${AUTONOMY_WORDS.l0.running.replace('{name}', channel.name)} ${AUTONOMY_WORDS.raise}`, href, link: w.link.L0 };
   return null;
+}
+
+/**
+ * KI-656: whether nobody but the owner moves the episode's stories on now, read as the channel note reads it (KI-365):
+ * the channel active, the episode making its stories, and the channel at L0 or the Autopilot off. Its stories' gates and
+ * the steps only the owner starts are then theirs (storyOwnerStepOf), said on their lanes and in Needs you. A paused or
+ * archived channel holds the episode instead (its note says so), and at L1 the Autopilot moves them.
+ */
+export function ownerMovesStories(status: EpisodeStatus, channel: Pick<ChannelFacts, 'status' | 'autonomyLevel'> | null, autopilot: boolean): boolean {
+  return !!channel && channel.status === 'ACTIVE' && STORY_STATUSES.includes(status) && (!autopilot || effectiveLevel(channel.autonomyLevel) === 'L0');
 }
 
 /**
@@ -976,6 +990,11 @@ export interface MemberNeedFacts {
   projectId: string;
   escalation: { kind: EscalationKind; message: string; at: Date } | null;
   names: readonly string[];
+  /**
+   * KI-656: the story's step nobody but its owner takes now (L0, or the Autopilot off), as its lane says it (absent or
+   * null: none, or one the open hold, or a stop of "Make one story first", already asks for).
+   */
+  step?: StoryOwnerStep | null;
 }
 
 const quoted = (title: string) => `“${title}”`;
@@ -991,7 +1010,8 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 /**
  * What waits for the owner on this episode (§4.2 "Needs you"): the episode's own gate or hold first (answered on this
  * page; an L0 frame hold, L0-FRAME, on the frame's own page, which its link opens), then the names to check (on each
- * member's voice page) and each member's escalation (on its project).
+ * member's voice page), each member's escalation (on its project), and at L0 each story's step only its owner takes
+ * (KI-656: "“<title>”: approve its script", in lane order, linked to the page and tab where it is done).
  */
 export function needsYouOf(f: {
   status: EpisodeStatus;
@@ -1038,7 +1058,21 @@ export function needsYouOf(f: {
       since: m.escalation.at.toISOString(),
     });
   }
+  // KI-656: at L0 a story waiting for its owner's step was listed nowhere (its lane said the Judge had it).
+  for (const m of f.members) {
+    if (m.n === null || !m.step) continue;
+    out.push({ kind: 'STEP', title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`, detail: null, story: m.n, href: storyStepHref(m.step, m.projectId), action: storyStepAction(m.step), since: null });
+  }
   return out;
+}
+
+/**
+ * KI-656: the step a story's lane asks of its owner (L0), as Needs you lists it: none while the open hold is about the
+ * story (heldOver; its lane says the hold), nor for the story a stop of "Make one story first" asks about (`stopped`:
+ * read its script, watch it), whose own card asks for it then.
+ */
+export function listedStep(x: { lane: Pick<StoryLane, 'you'>; held: boolean; projectId: string | null }, stopped: string | null): StoryOwnerStep | null {
+  return x.lane.you && !x.held && x.projectId !== null && x.projectId !== stopped ? x.lane.you : null;
 }
 
 /** One lane with the facts it was said from. */
@@ -1063,6 +1097,10 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
   const storyIds = (l.stories.get(e.id) ?? []).map((s) => s.projectId);
   const rendering = (id: string) => (l.jobTypes.get(id)?.running.includes('ANIMATION_RENDER') ?? false) || l.renders.get(id)?.latest?.status === 'RUNNING';
   const esc = e.holdReason ? l.escalation.get(e.frameProjectId)?.data : undefined;
+  // KI-656: nobody but the owner moves the stories on (L0, or the Autopilot off): each lane says the step that is theirs.
+  // The story made one story first goes ahead of the episode's waits until "Make the rest", as its Autopilot reads it.
+  const owner = ownerMovesStories(e.status, l.channels.get(e.channelId) ?? null, l.autopilot);
+  const ahead = e.oneStoryFirst && !e.restStartedAt ? e.firstStoryProjectId : null;
   return journey.lanes.map((jl) => {
     const projectId = jl.projectId;
     const c = (projectId ? candidates.find((x) => x.projectId === projectId) : candidates.find((x) => x.projectId === null && x.title === jl.title && (x.status === 'RESEARCHING' || x.status === 'ACCEPTED'))) ?? null;
@@ -1092,6 +1130,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       names: names.length,
       held,
       empty: c === null && projectId === null,
+      ...(owner ? { owner, ahead: projectId !== null && projectId === ahead } : {}),
     });
     return { n: jl.n, title: jl.title, era: jl.era, projectId, candidate: c, member, segment, lane, escalation, names, held };
   });
@@ -1134,6 +1173,8 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   const activity = activityOf(e, l, hold);
   const titles = storyTitles(e, l);
   const channel = l.channels.get(e.channelId) ?? null;
+  // KI-656: the story a stop of "Make one story first" asks about (read its script, watch it), while one is open.
+  const stopped = hold && isOpen(e.status) && stopOfHold(e.holdReason) ? (firstStoryState(e, l.candidates.get(e.id) ?? [])?.projectId ?? null) : null;
   const needsYou = needsYouOf({
     status: e.status,
     hold,
@@ -1141,7 +1182,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     finding: !!activity.finding,
     titles,
     members: [
-      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names }] : [])),
+      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names, step: listedStep(x, stopped) }] : [])),
       ...(frame ? [{ n: null, title: EPISODE_PROGRESS_WORDS.frame.title, projectId: e.frameProjectId, escalation: frame.escalation, names: frame.names }] : []),
     ],
   });
