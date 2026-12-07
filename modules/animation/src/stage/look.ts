@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, RenderStageParams, honestyLabelsOf, narratorZone, type ChannelNarrator, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
-import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { shotLight } from './rules.ts';
 import { needOfPath, type ShotInput } from './types.ts';
@@ -58,6 +58,15 @@ export const SCALE_LOOK_LINE =
  */
 export const STAGED_MAP_TRANSLATION =
   'a map shot as its people in front of a painted cartoon map of the area with no names, pins or arrows on it (the narration names the places: never ask for a label, a pin or a route line), ';
+
+/**
+ * PILOT-FIX-6 (KI-646): how the judge of a channel that stages its charts and timelines (stagesCharts) is told such a
+ * shot is translated: a scene in a place of the story with its people acting out what it says, never a chart with a
+ * heading, figures and dates, so neither its people nor its missing chart are marked down. A render under such a guide
+ * records STAGED_CHARTS_SUFFIX (stage/plan.ts) in its version.
+ */
+export const STAGED_CHART_TRANSLATION =
+  'a chart, a diagram or a timeline shot as a scene in a place of the story, its people acting out what it shows (more and less, up and down, before and after) with no chart, bars, figures or dates on the picture (the narration says the figures and the dates: never ask for a chart, a label or a number), ';
 
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
@@ -255,10 +264,10 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // The channel's staging rules (SW-031): an empty scene and floating words are defects (none: the rubric as it was).
   const staging = stagingRules(guide.profile);
   const translates = staging?.people && !guideInEveryScene(v)
-    ? `an "empty" or "no people" shot told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, a clerk at a ledger for a record), ${stagesMaps(guide) ? STAGED_MAP_TRANSLATION : ''}a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} for a real person who cannot be shown, to film a page, hands or a texture, or to show a sourced painting.`
+    ? `an "empty" or "no people" shot told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, a clerk at a ledger for a record), ${stagesMaps(guide) ? STAGED_MAP_TRANSLATION : ''}${stagesCharts(guide) ? STAGED_CHART_TRANSLATION : ''}a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} for a real person who cannot be shown, to film a page, hands or a texture, or to show a sourced painting.`
     : guideInEveryScene(v)
     ? 'the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.'
-    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, ${cartoonWithoutGuide(v) ? 'one object shown large on a sunburst insert card with its name instead of a close-up (the card is this channel\'s device: never a missing set, and its object is not floating), ' : ''}${stagesMaps(guide) ? STAGED_MAP_TRANSLATION : ''}a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
+    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, ${cartoonWithoutGuide(v) ? 'one object shown large on a sunburst insert card with its name instead of a close-up (the card is this channel\'s device: never a missing set, and its object is not floating), ' : ''}${stagesMaps(guide) ? STAGED_MAP_TRANSLATION : ''}${stagesCharts(guide) ? STAGED_CHART_TRANSLATION : ''}a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
   const sets = flat
     ? 'The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.'
     : dramaticLight(v)

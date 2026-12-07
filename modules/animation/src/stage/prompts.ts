@@ -1,9 +1,9 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
 import { clearOfCornerX } from './narrator.ts';
-import { placesOf, routeOf, stagedMap, wordsOver } from './plan.ts';
+import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
-import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
 import { soundSection } from '../sfx/prompt.ts';
 
 /**
@@ -194,6 +194,14 @@ export const MAP_STAGING_RULE =
   '- A MAP SHOT (marked MAP) IS A SCENE: stage it in its map set (a painted cartoon map of the area seen from above, with nothing written on it) with the shot\'s people in front of it, pointing out the places in the order the narration names them (a pointing pose, a look, a camera pan or punch-in from one place to the next). Never pins, arrows, route lines or labels: the narration names the places.';
 
 /**
+ * PILOT-FIX-6 (KI-646), a channel that stages its charts and timelines (stagesCharts): a chart, an infographic, a
+ * diagram or a timeline shot is a scene in its set with its people acting out what it says, never the chart or
+ * timeline template's heading, labels, figures and dates. A render under such a guide records STAGED_CHARTS_SUFFIX.
+ */
+export const CHART_STAGING_RULE =
+  "- A CHART OR TIMELINE SHOT (marked CHART or TIMELINE) IS A SCENE: stage it in its set with the shot's people acting out what it shows, in the order the narration says it: more and less (a tall pile beside a short one, one person weighed down and another empty-handed), up and down (a proud stretch, then a slump), before and after (the same people as things change), a cause and its effect. Never bars, axes, a board, a screen, figures, dates or labels: the narration says the figures and the dates.";
+
+/**
  * The system prompt of a channel with staging rules (SW-031): the same stage, with people in every shot, no words on
  * the picture where pops are off (the answer has no pops field) and props on the floor or a table where the channel
  * grounds them. A channel without staging rules never reaches here: its prompt is choreographySystemPrompt's own.
@@ -228,7 +236,8 @@ ${gravity}${s.grounded ? `
 - A TRANSITION SHOT IS A TURN IN THE STORY, NEVER A CARD: stage it in the set of the shot before it, with the people of that scene doing the turn (a freeze mid-step, a double take, walking backwards for a rewind, a glance at the clock), and let the camera carry it (a quick pan, a punch-in, a slow push).` : ''}
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.${cartoonWithoutGuide(v) ? `
 ${LARGE_STAGING_RULE}` : ''}${stagesMaps(guide) ? `
-${MAP_STAGING_RULE}` : ''}
+${MAP_STAGING_RULE}` : ''}${stagesCharts(guide) ? `
+${CHART_STAGING_RULE}` : ''}
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
@@ -299,12 +308,13 @@ export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects
   const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail) : null)).filter((x): x is string => x !== null);
   const document = routeOf(shot.treatment) === 'document';
   return [
-    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}${shot.cards === false && shot.treatment === 'TRANSITION' ? ' (a turn in the story: staged in the current scene with its people, never a card)' : ''}${stagedMap(shot) ? ' (a MAP: a scene in its painted map set, its people pointing out the places)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
+    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}${shot.cards === false && shot.treatment === 'TRANSITION' ? ' (a turn in the story: staged in the current scene with its people, never a card)' : ''}${stagedMap(shot) ? ' (a MAP: a scene in its painted map set, its people pointing out the places)' : ''}${stagedChart(shot) ? ` (a ${chartMarkOf(shot)}: a scene in its set, its people acting out what it shows)` : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
     line('  what is seen', spec.description),
     line('  purpose', spec.purpose),
     line('  composition', spec.composition),
     line('  environment', spec.environment.description),
     stagedMap(shot) ? `  places (in the order named; the narration names them, nothing is written): ${placesOf(shot).join(', ') || 'as the narration names them'}` : null,
+    stagedChart(shot) ? `  what it shows (the narration says it, nothing is written): ${[shot.spec.dataSpec?.title, ...chartItemsOf(shot)].filter(Boolean).join('; ') || 'as the narration says it'}` : null,
     line('  mood', spec.mood),
     line('  lighting', spec.lighting),
     spec.objects.length ? `  objects: ${spec.objects.map((o) => o.name).join(', ')}` : null,

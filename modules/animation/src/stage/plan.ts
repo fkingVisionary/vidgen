@@ -73,6 +73,8 @@ export type SceneRoute = 'stage' | 'document' | 'map' | 'chart' | 'timeline' | '
 
 const STAGE_TREATMENTS = new Set<VisualTreatment>(['CINEMATIC_RECONSTRUCTION', 'GENERATED_STILL', 'ENVIRONMENT', 'CHARACTER_VISUAL', 'PRODUCT_OBJECT', 'PORTRAIT', 'ABSTRACT_METAPHOR']);
 const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARCHIVAL_IMAGE', 'ARCHIVAL_VIDEO', 'NEWS_FOOTAGE', 'SCREEN_CAPTURE']);
+/** The treatments drawn by the chart and timeline templates (staged instead where the channel stages them, PILOT-FIX-6). */
+const CHART_TREATMENTS = new Set<VisualTreatment>(['DATA_VISUALIZATION', 'INFOGRAPHIC', 'DIAGRAM', 'TIMELINE']);
 
 /**
  * How a treatment is rendered. Revision 2: a text card (motion) only for a
@@ -80,12 +82,16 @@ const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARC
  * opens its section; anywhere else that shot is staged visually (a set,
  * a camera move, props and pops such as "THE LEGEND SAYS…"). A map is the
  * map template, except where the channel stages its maps (`maps` false,
- * PILOT-FIX-5a): there it is a stage scene in a painted map set.
+ * PILOT-FIX-5a): there it is a stage scene in a painted map set. A chart, an
+ * infographic or a diagram is the chart template and a timeline the timeline
+ * template, except where the channel stages them (`charts` false,
+ * PILOT-FIX-6, KI-646): there each is a stage scene like any other.
  */
-export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true, maps = true): SceneRoute {
+export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true, maps = true, charts = true): SceneRoute {
   if (treatment === null || STAGE_TREATMENTS.has(treatment)) return 'stage';
   if (DOCUMENT_TREATMENTS.has(treatment)) return 'document';
   if (treatment === 'MAP_ANIMATION') return maps ? 'map' : 'stage';
+  if (CHART_TREATMENTS.has(treatment) && !charts) return 'stage';
   if (treatment === 'TIMELINE') return 'timeline';
   if (treatment === 'DATA_VISUALIZATION' || treatment === 'INFOGRAPHIC' || treatment === 'DIAGRAM') return 'chart';
   // A channel that draws no words on the picture gets no text card at all (PILOT-FIX-4): story 1's second render
@@ -95,10 +101,44 @@ export function routeOf(treatment: VisualTreatment | null, opener = false, cards
   return opener ? 'motion' : 'stage';
 }
 
-export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards' | 'maps'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true, s.maps ?? true);
+export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards' | 'maps' | 'charts'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true, s.maps ?? true, s.charts ?? true);
 
 /** A map shot staged as a scene in its painted map set (the channel stages its maps: stagesMaps, PILOT-FIX-5a). */
 export const stagedMap = (s: Pick<ShotInput, 'treatment' | 'maps'>): boolean => s.treatment === 'MAP_ANIMATION' && s.maps === false;
+
+/**
+ * A chart, infographic, diagram or timeline shot staged as a scene like any other: in a set of the plan, its people
+ * acting out what it says, with no chart and no words (the channel stages them: stagesCharts, PILOT-FIX-6, KI-646).
+ */
+export const stagedChart = (s: Pick<ShotInput, 'treatment' | 'charts'>): boolean => s.charts === false && isChartTreatment(s.treatment);
+
+/** A treatment the chart and timeline templates draw: a chart, an infographic, a diagram or a timeline. */
+export const isChartTreatment = (t: VisualTreatment | null): boolean => t !== null && CHART_TREATMENTS.has(t);
+
+/** How the briefs mark a staged chart shot: a timeline as a TIMELINE, a chart, an infographic or a diagram as a CHART. */
+export const chartMarkOf = (s: Pick<ShotInput, 'treatment'>): 'TIMELINE' | 'CHART' => (s.treatment === 'TIMELINE' ? 'TIMELINE' : 'CHART');
+
+/**
+ * Added to the render's checkpoint version where the channel stages its charts and timelines (PILOT-FIX-6): those
+ * shots are choreographed, cast and judged as scenes, so saved answers from before are not reused. Every other
+ * channel's version is as it was.
+ */
+export const STAGED_CHARTS_SUFFIX = 'charts-1';
+
+/**
+ * What a staged chart or timeline shows, as its brief says it (the narration says it, nothing is written): each item's
+ * label with its figure, a timeline's by its date in the order given; at most eight.
+ */
+export const chartItemsOf = (shot: Pick<ShotInput, 'spec' | 'treatment'>): string[] =>
+  (shot.spec.dataSpec?.items ?? []).slice(0, 8).map((i) => (shot.treatment === 'TIMELINE' && i.date ? `${i.date}: ${i.label}` : [i.label, i.figure, i.date].filter(Boolean).join(', ')));
+
+/**
+ * A set that shows a chart rather than a place (PILOT-FIX-6): its key or name says chart, graph, graphic, diagram,
+ * infographic, timeline or dashboard. A staged chart is played in a place of the story, never in such a set (it would
+ * be painted with bars, axes and lettering), and a chart waiting for a place is never put in one (checkCastPlan).
+ */
+export const CHART_SET = /\b(charts?|graphs?|graphics?|diagrams?|infographics?|timelines?|dashboards?)\b/i;
+export const isChartSet = (x: { key: string; name: string }): boolean => CHART_SET.test(`${x.key.replace(/-/g, ' ')} ${x.name}`);
 
 /**
  * Added to the render's checkpoint version where the channel stages its maps: those shots are choreographed, cast and

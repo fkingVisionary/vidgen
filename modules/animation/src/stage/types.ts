@@ -50,6 +50,13 @@ export interface ShotInput {
    * so the shot is a stage scene in a painted map set with its people; absent: true.
    */
   maps?: boolean;
+  /**
+   * Whether a chart, infographic, diagram or timeline shot may be the chart or timeline template (a heading, labels,
+   * figures, dates and a source note on the picture): false where the channel stages them (stagesCharts: the cut-out
+   * cartoon without a guide that draws no words, PILOT-FIX-6, KI-646), so the shot is a stage scene in a set of the
+   * plan with its people acting out what it says; absent: true.
+   */
+  charts?: boolean;
 }
 
 export interface SubjectInput {

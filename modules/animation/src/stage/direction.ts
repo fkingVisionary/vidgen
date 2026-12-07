@@ -1,8 +1,8 @@
 import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, choreographed, coherentGroups, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedMap, wordsOver } from './plan.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -53,6 +53,15 @@ export const LARGE_OBJECTS_RULE =
  */
 export const MAP_SET_RULE =
   "- A MAP SHOT (marked MAP) IS A SCENE LIKE ANY OTHER: give it a MAP SET listing that shot, named for the area it shows (\"Map of the river from the mill to the town\"). Its description paints that area seen from high above, looking straight down, as a flat-colour picture-book landscape, the lie of the land in plain words (fields, hills, a river or a coastline, winding roads, tiny houses and trees). The description never says \"map\" and never names a place or asks for a pin, an arrow, a route line or any writing: the picture would letter them. The shot's people stand in front of it and point out the places. Shots that show the same area share one map set. Never a schematic, a chart or a page.";
+
+/**
+ * The art director's rule for chart, infographic, diagram and timeline shots where the channel stages them
+ * (stagesCharts, PILOT-FIX-6, KI-646): the chart and timeline templates drew a heading, labels, figures and dates on a
+ * channel that draws no words, with nobody in the shot. Such a shot is a scene in a place of the story (checkCastPlan
+ * moves it out of a set that is a chart). A render under such a guide records STAGED_CHARTS_SUFFIX.
+ */
+export const CHART_SET_RULE =
+  '- A CHART OR TIMELINE SHOT (marked CHART or TIMELINE) IS A SCENE LIKE ANY OTHER: list it in the set of a place of the story (the place of the shots around it, unless the narration moves on), never in a set of its own that is a chart, a graph, a diagram, a board, a screen or a page. Cast the people who act out what it says and the props they act it out with (a tall pile of coins beside a short one, a stack of crates that grows): never bars, axes, figures, dates or any writing.';
 
 /**
  * The group rule of a channel whose anchors are style only (LABEL-1, Say What?): the owner's second sample drew one
@@ -163,8 +172,9 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     : '';
   // A vehicle at its real size (PILOT-FIX-5a): story 1's third render drew its cars as toys at the people's feet.
   const large = cartoonWithoutGuide(v) ? `\n${LARGE_OBJECTS_RULE}` : '';
-  // A map shot is a scene in a painted map set where the channel stages its maps (PILOT-FIX-5a).
-  const maps = stagesMaps(guide) ? `\n${MAP_SET_RULE}` : '';
+  // A map shot is a scene in a painted map set where the channel stages its maps (PILOT-FIX-5a), and a chart or a
+  // timeline a scene in a place of the story where it stages those (PILOT-FIX-6).
+  const maps = `${stagesMaps(guide) ? `\n${MAP_SET_RULE}` : ''}${stagesCharts(guide) ? `\n${CHART_SET_RULE}` : ''}`;
   return `You are the art director of ${withArticle(v.descriptor)}. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
 
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -225,7 +235,7 @@ export function artDirectionPrompt(a: { title: string; period: string; shots: re
     `SHOTS TO STAGE (${staged.length})`,
     ...staged.map((s) => {
       const heard = wordsOver(a.words, s).map((w) => w.text).join(' ');
-      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${stagedMap(s) ? ` | MAP of ${placesOf(s).join(', ') || 'the area it names'}: a scene in its map set` : ''}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : a.people ? ' | subjects: none (cast the people it is told through)' : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? (a.people ? ' | ABSENCE: told through the people around it' : ' | NO PEOPLE') : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
+      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${stagedMap(s) ? ` | MAP of ${placesOf(s).join(', ') || 'the area it names'}: a scene in its map set` : ''}${stagedChart(s) ? ` | ${chartMarkOf(s)} of ${s.spec.dataSpec?.title ?? 'what the narration says'}: a scene in a place of the story, its people acting it out` : ''}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : a.people ? ' | subjects: none (cast the people it is told through)' : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? (a.people ? ' | ABSENCE: told through the people around it' : ' | NO PEOPLE') : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
     }),
     '',
     indexBrief(a.cast),
@@ -361,14 +371,37 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   // A staged shot no set serves gets the derived set of its environment; when that is not a place (a sourced
   // painting, a page scan) it stays where the shot before it was (the merchants were moved out of the tavern).
   let previous: (typeof sets)[number] | undefined;
+  // A staged chart or timeline no place serves (PILOT-FIX-6) is played where the story is: in the place the shots
+  // before it were staged in (planned or derived), or, before any place, in the next place of the story. Its own
+  // environment is the chart's backdrop, not a place.
+  let place: (typeof sets)[number] | undefined;
+  const waiting: ShotInput[] = [];
+  const isPlace = (set: (typeof sets)[number]) => !isMapSet(set) && !isChartSet(set) && !ABSTRACT_SET.test(`${set.key} ${set.name}`);
+  const toPlace = (shot: ShotInput, set: (typeof sets)[number]) => {
+    set.shots.push(shot.key);
+    notes.push(`${shot.key} is a ${chartMarkOf(shot).toLowerCase()}: staged in set "${set.key}", a place of the story`);
+  };
+  // The story reaches a place: the charts waiting for one are played there.
+  const reached = (set: (typeof sets)[number]) => {
+    for (const shot of waiting.splice(0)) toPlace(shot, set);
+    return set;
+  };
   for (const shot of ctx.shots.filter(choreographed)) {
     // A staged map (PILOT-FIX-5a) is played in a painted map set, never in the place of the shots around it.
     const map = stagedMap(shot);
+    // A staged chart or timeline (PILOT-FIX-6) is played in a place of the story, never in a set that is a chart.
+    const chart = stagedChart(shot);
     let own = sets.find((x) => x.shots.includes(shot.key));
     if (own && map && !isMapSet(own)) {
       own.shots = own.shots.filter((k) => k !== shot.key);
       notes.push(`${shot.key} is a map: staged in its painted map set, not in set "${own.key}"`);
       // A set planned for the map alone is not painted at all.
+      if (!own.shots.length) sets.splice(sets.indexOf(own), 1);
+      own = undefined;
+    }
+    if (own && chart && isChartSet(own)) {
+      own.shots = own.shots.filter((k) => k !== shot.key);
+      notes.push(`${shot.key} is a ${chartMarkOf(shot).toLowerCase()}: staged in a place of the story, not in set "${own.key}" (a set that is a chart is painted with its lettering)`);
       if (!own.shots.length) sets.splice(sets.indexOf(own), 1);
       own = undefined;
     }
@@ -385,6 +418,13 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     }
     if (own) {
       if (!map) previous = own;
+      if (!map && isPlace(own)) place = reached(own);
+      continue;
+    }
+    // A staged chart no set serves: the place the story is in, or the next one it reaches.
+    if (chart) {
+      if (place) toPlace(shot, place);
+      else waiting.push(shot);
       continue;
     }
     const need = setNeedOf(shot, null, v);
@@ -392,6 +432,15 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       previous.shots.push(shot.key);
       continue;
     }
+    const same = sets.find((x) => x.key === need.key);
+    if (same) same.shots.push(shot.key);
+    else sets.push({ key: need.key, name: need.spec.name, description: need.spec.description, reuse: ctx.cast.sets.some((y) => y.key === need.key), shots: [shot.key] });
+    const set = same ?? sets.at(-1)!;
+    if (!map && isPlace(set)) place = reached(set);
+  }
+  // A chart in a render with no place at all gets the set of its own environment, as any shot would.
+  for (const shot of waiting) {
+    const need = setNeedOf(shot, null, v);
     const same = sets.find((x) => x.key === need.key);
     if (same) same.shots.push(shot.key);
     else sets.push({ key: need.key, name: need.spec.name, description: need.spec.description, reuse: ctx.cast.sets.some((y) => y.key === need.key), shots: [shot.key] });

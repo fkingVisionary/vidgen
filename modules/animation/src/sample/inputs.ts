@@ -3,10 +3,11 @@ import type { BenchFixture, FixtureLine } from '../bench/fixtures.ts';
 import type { EffectiveGuide } from '../channel/service.ts';
 import type { RenderInputs } from '../stage/inputs.ts';
 import type { NarrationCharacters } from '../stage/narrator.ts';
+import { isChartTreatment } from '../stage/plan.ts';
 import { tileShots } from '../stage/spec.ts';
 import type { CastIndex, ShotInput, StageWord } from '../stage/types.ts';
 import { sameWord, writtenOf } from '../stage/written.ts';
-import { stagesMaps } from '../visual-policy.ts';
+import { stagesCharts, stagesMaps } from '../visual-policy.ts';
 import type { SampleLine } from './narration.ts';
 
 /**
@@ -66,9 +67,13 @@ export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly S
   // map shot is a scene in its painted map set where the channel stages its maps (PILOT-FIX-5a; a fixture without one
   // has nothing to flag).
   const staged = tiled.shots.some((s) => s.treatment === 'MAP_ANIMATION') && stagesMaps(a.guide.content);
+  // A chart, a diagram or a timeline is a scene with its people where the channel stages them (PILOT-FIX-6; a fixture
+  // without one has nothing to flag).
+  const charted = tiled.shots.some((s) => isChartTreatment(s.treatment)) && stagesCharts(a.guide.content);
   tiled.shots.forEach((s, i) => {
     s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey;
     if (staged) s.maps = false;
+    if (charted) s.charts = false;
   });
   return {
     guide: a.guide,

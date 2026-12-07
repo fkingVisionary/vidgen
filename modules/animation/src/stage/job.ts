@@ -36,7 +36,7 @@ import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
-import { anchorIsStyleOnly, cartoonWithoutGuide, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, cartoonWithoutGuide, stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
 import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
@@ -72,7 +72,7 @@ import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, 
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
-import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_MAPS_SUFFIX, addsPeople, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedMap, type PlannedScene } from './plan.ts';
+import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -333,9 +333,12 @@ class RenderRun {
     const scaled = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile));
     // A channel that stages its maps saves which map shots it showed as the plain map (never blank), after the review.
     const maps = stagesMaps(inputs.guide.content);
-    // The look judge is told the narrator's own question mark is his art (PILOT-FIX-6): a render with him on screen
-    // judges with that line; its saved looks before it are not carried on. Every other render's version is what it was.
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}`);
+    // Where the channel stages its charts and timelines (PILOT-FIX-6, KI-646) they are choreographed, cast and judged as
+    // scenes: their saved progress is their own. The look judge is told the narrator's own question mark is his art
+    // (PILOT-FIX-6): a render with him on screen judges with that line; its saved looks before it are not carried on.
+    // Every other render's version is what it was.
+    const charts = stagesCharts(inputs.guide.content);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -1912,10 +1915,21 @@ function noteAspect(aspects: Map<string, number>, path: string, asset: { width: 
   else aspects.delete(path);
 }
 
-/** A shot's brief for the look judge: what it shows and must show (a staged map: that it is played in its painted map set, PILOT-FIX-5a). */
+/**
+ * A shot's brief for the look judge: what it shows and must show (a staged map: that it is played in its painted map
+ * set, PILOT-FIX-5a; a staged chart or timeline: that its people act it out in a place of the story, PILOT-FIX-6).
+ */
 export function briefOf(shot: ShotInput | undefined): string {
   if (!shot) return 'the title card';
-  return [shot.spec.description, shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null, shot.spec.uncertaintyDevice !== 'NONE' ? `device: ${shot.spec.uncertaintyDevice}` : null, stagedMap(shot) ? 'a map shot: staged in a painted cartoon map set with no words on it, the places told by the narration and shown by the people' : null].filter(Boolean).join(' | ');
+  return [
+    shot.spec.description,
+    shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null,
+    shot.spec.uncertaintyDevice !== 'NONE' ? `device: ${shot.spec.uncertaintyDevice}` : null,
+    stagedMap(shot) ? 'a map shot: staged in a painted cartoon map set with no words on it, the places told by the narration and shown by the people' : null,
+    stagedChart(shot) ? `a ${chartMarkOf(shot).toLowerCase()} shot: staged as a scene in a place of the story, its people acting out what it shows, with no chart and no words on it (the narration says the figures and the dates)` : null,
+  ]
+    .filter(Boolean)
+    .join(' | ');
 }
 
 function planReport(plan: CastPlan, notes: readonly string[]): CastPlanReport {

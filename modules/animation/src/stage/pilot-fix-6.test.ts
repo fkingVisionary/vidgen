@@ -1,20 +1,23 @@
 import { sayWhatGuide } from '@docengine/channel';
-import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide } from '@docengine/core';
+import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, type ShotSpec, type VisualTreatment } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { beforeTheScenes } from '../../../../test/fixtures/say-what-profile.ts';
-import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
-import { stagingRules, visualPolicy } from '../visual-policy.ts';
+import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
+import type { EffectiveGuide } from '../channel/service.ts';
+import { nominalLines, sampleRenderInputs } from '../sample/inputs.ts';
+import { stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
-import { derivedCastPlan } from './direction.ts';
+import { CHART_SET_RULE, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, derivedCastPlan, type ArtDirectionOutput } from './direction.ts';
 import { extraNeeds } from './estimate.ts';
-import { NARRATOR_LOOK_BLEED, NARRATOR_LOOK_LINE, NARRATOR_MARK_SUFFIX, NARRATOR_OWN_MARK, lookSystemPrompt, narratorLookLine } from './look.ts';
+import { briefOf } from './job.ts';
+import { NARRATOR_LOOK_BLEED, NARRATOR_LOOK_LINE, NARRATOR_MARK_SUFFIX, NARRATOR_OWN_MARK, STAGED_CHART_TRANSLATION, STAGED_MAP_TRANSLATION, lookSystemPrompt, narratorLookLine } from './look.ts';
 import { spritesOf } from './motion.ts';
 import { showMapsPlain } from './never-blank.ts';
-import { CAST_KEYS_SHOWN, EXTRA_PEOPLE_MAX, EXTRA_PEOPLE_MIN, addsPeople, castKeysFor, checkNewCast, choreographed, extraPeopleOf, planScenes, type UnknownActor } from './plan.ts';
-import { KNOWN_CAST_RULE, choreographyPrompt, choreographySystemPrompt, planBrief } from './prompts.ts';
+import { CAST_KEYS_SHOWN, EXTRA_PEOPLE_MAX, EXTRA_PEOPLE_MIN, STAGED_CHARTS_SUFFIX, addsPeople, castKeysFor, chartItemsOf, chartMarkOf, checkNewCast, choreographed, extraPeopleOf, isChartSet, isChartTreatment, planScenes, routeOf, routeOfShot, stagedChart, type UnknownActor } from './plan.ts';
+import { CHART_STAGING_RULE, KNOWN_CAST_RULE, MAP_STAGING_RULE, choreographyPrompt, choreographySystemPrompt, planBrief, shotBrief } from './prompts.ts';
 import type { ActorOutput, ChoreographyOutput } from './schemas.ts';
 import { castHelpOf, castReason, stagingChecks, stagingFixes, stagingProblems, unknownCastOf, withCastFixes, type CheckedScene } from './staging.ts';
-import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput } from './types.ts';
+import { spritePath, type CastIndex, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
 
 /**
  * Story 1's third render (PILOT-FIX-6). Its 45-second courtroom (SH090 to SH097) was staged with judges, a clerk and
@@ -358,5 +361,215 @@ describe("the narrator's own red question mark is his art, never floating words 
     expect(lookSystemPrompt(history, true)).not.toContain('question mark');
     expect(lookSystemPrompt(sayWhat, true).replace(` ${NARRATOR_OWN_MARK}`, '')).not.toContain('question mark');
     expect(NARRATOR_MARK_SUFFIX).toBe('narrator-mark-1');
+  });
+});
+
+/**
+ * KI-646: the chart and timeline templates draw a heading, labels, figures, dates and a source note, with nobody in the
+ * shot. On Say What?, which draws no words on the picture and shows people in every shot, a chart, an infographic, a
+ * diagram or a timeline shot is staged like any other: in a place of the story, its people acting out what it shows.
+ */
+describe('KI-646: a chart, a diagram or a timeline on a channel that draws no words is a scene with its people', () => {
+  const sw = visualPolicy(sayWhat.profile);
+  const CHART = {
+    chartType: 'BAR_CHART',
+    title: 'Dancers in the square',
+    items: [
+      { label: 'Mid-July', figure: '34 dancers', date: null, place: null, claimKey: 'C1' },
+      { label: 'End of August', figure: '400 dancers', date: null, place: null, claimKey: 'C2' },
+    ],
+  } as unknown as ShotSpec['dataSpec'];
+  const TIMELINE = {
+    chartType: 'TIMELINE',
+    title: 'The summer of the dancing',
+    items: [
+      { label: 'The seamstress starts to dance', figure: null, date: '14 July 1518', place: null, claimKey: 'C1' },
+      { label: 'The dancers are taken to the shrine', figure: null, date: 'September 1518', place: null, claimKey: 'C2' },
+    ],
+  } as unknown as ShotSpec['dataSpec'];
+  const as = (s: ShotInput, treatment: VisualTreatment, dataSpec: ShotSpec['dataSpec'], charts?: boolean): ShotInput => ({ ...s, treatment, spec: { ...s.spec, dataSpec }, ...(charts === undefined ? {} : { charts }) });
+  // As loadRenderInputs flags Say What?'s shots (stagesCharts); History & Economics' are never flagged.
+  const shots = fx.shots.map((s, i) => (i === 1 ? as(s, 'DATA_VISUALIZATION', CHART, false) : i === 4 ? as(s, 'TIMELINE', TIMELINE, false) : s));
+  const chartShot = shots[1]!;
+  const timelineShot = shots[4]!;
+  const h = HISTORY_ECONOMICS_FIXTURE;
+  const hShots = h.shots.map((s, i) => (i === 1 ? as(s, 'DATA_VISUALIZATION', CHART) : i === 2 ? as(s, 'TIMELINE', TIMELINE) : s));
+  const ad = (sets: ArtDirectionOutput['sets'], over: readonly ShotInput[] = shots): CastPlan => checkCastPlan({ period: 'Strasbourg, 1518', characters: [], props: [], sets, notes: [] }, { shots: over, subjects: fx.subjects, cast: empty, visual: sw, people: true });
+
+  it('Say What? stages its charts, infographics, diagrams and timelines; History & Economics and Say What? before its scenes keep their templates', () => {
+    expect(stagesCharts(sayWhat)).toBe(true);
+    expect(stagesCharts(history)).toBe(false);
+    expect(stagesCharts(before)).toBe(false);
+    // The same channels as its maps (PILOT-FIX-5a).
+    for (const guide of [sayWhat, history, before]) expect(stagesCharts(guide)).toBe(stagesMaps(guide));
+    for (const t of ['DATA_VISUALIZATION', 'INFOGRAPHIC', 'DIAGRAM', 'TIMELINE'] as const) {
+      expect(isChartTreatment(t), t).toBe(true);
+      expect(routeOf(t, false, false, false, false), t).toBe('stage');
+      expect(routeOf(t, true, false, false, false), t).toBe('stage');
+    }
+    // Everywhere else each is the template it was; every other treatment is routed as it was.
+    for (const t of ['DATA_VISUALIZATION', 'INFOGRAPHIC', 'DIAGRAM'] as const) {
+      expect(routeOf(t), t).toBe('chart');
+      expect(routeOf(t, false, false, false), t).toBe('chart');
+    }
+    expect(routeOf('TIMELINE')).toBe('timeline');
+    expect(routeOf('TIMELINE', false, false, false)).toBe('timeline');
+    expect(routeOf('MAP_ANIMATION', false, true, true, false)).toBe('map');
+    expect(routeOf('TRANSITION', false, true, true, false)).toBe('motion');
+    expect(routeOf('TEXT_ON_SCREEN', true, true, true, false)).toBe('motion');
+    expect(routeOf('ARCHIVAL_IMAGE', false, true, true, false)).toBe('document');
+    for (const t of ['MAP_ANIMATION', 'TRANSITION', 'DOCUMENT_ANIMATION', 'CINEMATIC_RECONSTRUCTION', null] as const) expect(isChartTreatment(t), String(t)).toBe(false);
+    for (const s of [chartShot, timelineShot]) {
+      expect(routeOfShot(s), s.key).toBe('stage');
+      expect(stagedChart(s), s.key).toBe(true);
+      expect(choreographed(s), s.key).toBe(true);
+    }
+    expect(routeOfShot(hShots[1]!)).toBe('chart');
+    expect(routeOfShot(hShots[2]!)).toBe('timeline');
+    for (const s of [hShots[1]!, hShots[2]!, ...shots.filter((x) => x !== chartShot && x !== timelineShot)]) expect(stagedChart(s), s.key).toBe(false);
+    expect(choreographed(hShots[1]!)).toBe(false);
+    expect(chartMarkOf(chartShot)).toBe('CHART');
+    expect(chartMarkOf(timelineShot)).toBe('TIMELINE');
+    expect(chartMarkOf(as(fx.shots[1]!, 'DIAGRAM', null, false))).toBe('CHART');
+  });
+
+  it("a sample's shots are flagged as a render's are: Say What?'s where it has a chart, History & Economics' never", () => {
+    const unflagged = { ...fx, shots: fx.shots.map((s, i) => (i === 1 ? as(s, 'INFOGRAPHIC', CHART) : s)) };
+    const guide = (content: ChannelStyleGuideContent) => ({ channelId: 'c', content }) as unknown as EffectiveGuide;
+    const flagged = sampleRenderInputs({ fixture: unflagged, lines: nominalLines(unflagged), guide: guide(sayWhat), cast: empty });
+    expect(flagged.shots.map((s) => s.charts)).toEqual(flagged.shots.map(() => false));
+    expect(flagged.shots.filter(stagedChart).map((s) => s.treatment)).toEqual(['INFOGRAPHIC']);
+    for (const content of [history, before]) expect(sampleRenderInputs({ fixture: unflagged, lines: nominalLines(unflagged), guide: guide(content), cast: empty }).shots.some((s) => 'charts' in s)).toBe(false);
+    // A fixture without a chart has nothing to flag.
+    expect(sampleRenderInputs({ fixture: fx, lines: nominalLines(fx), guide: guide(sayWhat), cast: empty }).shots.some((s) => 'charts' in s)).toBe(false);
+  });
+
+  it("Say What?'s chart plays in the place of the shots before it, with the story's people and no words; History & Economics' is the template it was", () => {
+    const plan = derivedCastPlan({ shots, subjects: fx.subjects, cast: empty, period: fx.period, visual: sw, people: true });
+    const square = plan.sets.find((x) => x.shots.includes(shots[0]!.key))!;
+    const study = plan.sets.find((x) => x.shots.includes(shots[3]!.key))!;
+    expect(plan.sets.find((x) => x.shots.includes(chartShot.key))).toBe(square);
+    expect(plan.sets.find((x) => x.shots.includes(timelineShot.key))).toBe(study);
+    expect(plan.notes).toContain(`${chartShot.key} is a chart: staged in set "${square.key}", a place of the story`);
+    expect(plan.notes).toContain(`${timelineShot.key} is a timeline: staged in set "${study.key}", a place of the story`);
+    // No set is painted from a chart's own backdrop.
+    expect(plan.sets.map((x) => x.shots)).toEqual([[shots[0]!.key, chartShot.key], [shots[2]!.key], [shots[3]!.key, timelineShot.key]]);
+    const planned = planScenes({ shots, subjects: fx.subjects, words: fx.words, guide: sayWhat, cast: empty, plan }, []);
+    for (const [shot, set] of [[chartShot, square], [timelineShot, study]] as const) {
+      const scene = planned.scenes.find((x) => x.shotKey === shot.key)!;
+      expect(scene.template, shot.key).toBe('stage');
+      const params = stage(scene.params);
+      expect(params.set.background, shot.key).toBe(spritePath.set(set.key));
+      expect(params.actors.length, shot.key).toBeGreaterThan(0);
+      expect(params.pops, shot.key).toEqual([]);
+      expect(params.shapes, shot.key).toEqual([]);
+    }
+    const hPlan = derivedCastPlan({ shots: hShots, subjects: h.subjects, cast: empty, period: h.period });
+    expect(hPlan.sets.some((x) => x.shots.includes(hShots[1]!.key) || x.shots.includes(hShots[2]!.key))).toBe(false);
+    expect(hPlan.notes.some((n) => / is a (chart|timeline):/.test(n))).toBe(false);
+    const hScenes = planScenes({ shots: hShots, subjects: h.subjects, words: h.words, guide: history, cast: empty, plan: hPlan }, []).scenes;
+    expect(hScenes.find((x) => x.shotKey === hShots[1]!.key)).toMatchObject({ template: 'chart', source: 'mapped' });
+    expect(hScenes.find((x) => x.shotKey === hShots[2]!.key)).toMatchObject({ template: 'timeline', source: 'mapped' });
+  });
+
+  it("the art director's chart in a set that is a chart is moved to the place of the story; one in a place stays; one before any place waits for the next", () => {
+    const moved = ad([
+      { key: 'set-the-square', name: 'The town square', description: 'a cobbled town square of half-timbered houses', reuse: false, shots: [shots[0]!.key] },
+      { key: 'set-bar-chart-of-the-dancers', name: 'Bar chart of the dancers', description: 'a big bar chart of coloured bars on a white wall', reuse: false, shots: [chartShot.key] },
+    ]);
+    expect(moved.sets.some((x) => x.key === 'set-bar-chart-of-the-dancers')).toBe(false);
+    expect(moved.sets.find((x) => x.key === 'set-the-square')!.shots).toEqual([shots[0]!.key, chartShot.key]);
+    expect(moved.notes).toContain(`${chartShot.key} is a chart: staged in a place of the story, not in set "set-bar-chart-of-the-dancers" (a set that is a chart is painted with its lettering)`);
+    expect(moved.notes).toContain(`${chartShot.key} is a chart: staged in set "set-the-square", a place of the story`);
+    // A set that is a chart and serves another shot too keeps that shot; only the chart leaves it.
+    const shared = ad([
+      { key: 'set-the-square', name: 'The town square', description: 'a cobbled town square of half-timbered houses', reuse: false, shots: [shots[0]!.key] },
+      { key: 'set-timeline-wall', name: 'Timeline wall', description: 'a long plain wall in a hall', reuse: false, shots: [chartShot.key, shots[2]!.key] },
+    ]);
+    expect(shared.sets.find((x) => x.key === 'set-timeline-wall')!.shots).toEqual([shots[2]!.key]);
+    expect(shared.sets.find((x) => x.key === 'set-the-square')!.shots).toEqual([shots[0]!.key, chartShot.key]);
+    // A chart the art director put in a place of the story stays there, with no note.
+    const kept = ad([{ key: 'set-the-market', name: 'The market corner', description: 'a market corner under a striped awning', reuse: false, shots: [chartShot.key] }]);
+    expect(kept.sets.find((x) => x.key === 'set-the-market')!.shots).toEqual([chartShot.key]);
+    expect(kept.notes.some((n) => n.startsWith(`${chartShot.key} is a chart`))).toBe(false);
+    // A timeline that opens the render waits for the first place the story reaches: the market of the next shot.
+    const first = fx.shots.map((s, i) => (i === 0 ? as(s, 'TIMELINE', TIMELINE, false) : s));
+    const waited = derivedCastPlan({ shots: first, subjects: fx.subjects, cast: empty, period: fx.period, visual: sw, people: true });
+    const market = waited.sets.find((x) => x.shots.includes(first[1]!.key))!;
+    expect(market.shots).toEqual([first[1]!.key, first[0]!.key]);
+    expect(waited.notes).toContain(`${first[0]!.key} is a timeline: staged in set "${market.key}", a place of the story`);
+    // A render with no place at all: the chart gets the set of its own environment, as any shot would.
+    const only = [as(fx.shots[0]!, 'DIAGRAM', CHART, false)];
+    const alone = derivedCastPlan({ shots: only, subjects: fx.subjects, cast: empty, period: fx.period, visual: sw, people: true });
+    expect(alone.sets.map((x) => x.shots)).toEqual([[only[0]!.key]]);
+  });
+
+  it('a set that is a chart is known by its key or its name; a place is not', () => {
+    for (const [key, name] of [
+      ['set-bar-chart-of-the-dancers', 'Bar chart of the dancers'],
+      ['set-wall', 'Timeline of the summer'],
+      ['set-price-graph', 'The rising prices'],
+      ['set-backdrop', 'An infographic backdrop'],
+      ['set-flow-diagram', 'How the money moved'],
+      ['set-data-dashboard', 'The numbers'],
+    ] as const)
+      expect(isChartSet({ key, name }), name).toBe(true);
+    for (const [key, name] of [
+      ['set-the-square', 'The town square'],
+      ['set-the-bank-vault', 'The bank vault'],
+      ['set-the-statistics-office', 'The statistics office'],
+      ['set-chartres-cathedral', 'Chartres cathedral'],
+    ] as const)
+      expect(isChartSet({ key, name }), name).toBe(false);
+  });
+
+  it("the art director, the choreographer and the judge are told it is a chart or a timeline acted out; History & Economics' prompts are as they were", () => {
+    const sys = artDirectionSystemPrompt(sayWhat, { character: true, set: true });
+    expect(sys).toContain(CHART_SET_RULE);
+    for (const guide of [history, before]) expect(artDirectionSystemPrompt(guide, { character: true, set: true })).not.toContain('A CHART OR TIMELINE SHOT');
+    const brief = artDirectionPrompt({ title: 'T', period: 'P', shots, words: fx.words, subjects: fx.subjects, cast: empty, people: true });
+    expect(brief).toContain(' | CHART of Dancers in the square: a scene in a place of the story, its people acting it out');
+    expect(brief).toContain(' | TIMELINE of The summer of the dancing: a scene in a place of the story, its people acting it out');
+    expect(artDirectionPrompt({ title: 'T', period: 'P', shots: [as(fx.shots[1]!, 'DIAGRAM', null, false)], words: fx.words, subjects: fx.subjects, cast: empty, people: true })).toContain(' | CHART of what the narration says: a scene in a place of the story');
+    expect(choreographySystemPrompt(sayWhat)).toContain(`${MAP_STAGING_RULE}\n${CHART_STAGING_RULE}\n`);
+    for (const guide of [history, before]) expect(choreographySystemPrompt(guide)).not.toContain('A CHART OR TIMELINE SHOT');
+    const subjects = new Map(fx.subjects.map((x) => [x.key, x]));
+    const chart = shotBrief(chartShot, fx.words, subjects, true);
+    expect(chart).toContain(', DATA_VISUALIZATION (a CHART: a scene in its set, its people acting out what it shows), class ');
+    expect(chart).toContain('\n  what it shows (the narration says it, nothing is written): Dancers in the square; Mid-July, 34 dancers; End of August, 400 dancers\n');
+    const timeline = shotBrief(timelineShot, fx.words, subjects, true);
+    expect(timeline).toContain(', TIMELINE (a TIMELINE: a scene in its set, its people acting out what it shows), class ');
+    expect(timeline).toContain('\n  what it shows (the narration says it, nothing is written): The summer of the dancing; 14 July 1518: The seamstress starts to dance; September 1518: The dancers are taken to the shrine\n');
+    expect(shotBrief(as(fx.shots[1]!, 'DIAGRAM', null, false), fx.words, subjects, true)).toContain('  what it shows (the narration says it, nothing is written): as the narration says it');
+    // The same shot unflagged (a channel that keeps its templates) is briefed as it was.
+    for (const s of [as(fx.shots[1]!, 'DATA_VISUALIZATION', CHART), as(fx.shots[4]!, 'TIMELINE', TIMELINE)]) {
+      const plain = shotBrief(s, fx.words, subjects, true);
+      expect(plain).not.toContain('a scene in its set');
+      expect(plain).not.toContain('what it shows');
+    }
+    const look = lookSystemPrompt(sayWhat, true);
+    expect(look).toContain(`${STAGED_MAP_TRANSLATION}${STAGED_CHART_TRANSLATION}`);
+    expect(STAGED_CHART_TRANSLATION).toContain('never ask for a chart, a label or a number');
+    for (const guide of [history, before]) {
+      expect(lookSystemPrompt(guide, true)).not.toContain(STAGED_CHART_TRANSLATION);
+      expect(lookSystemPrompt(guide, false)).not.toContain(STAGED_CHART_TRANSLATION);
+    }
+    expect(briefOf(chartShot)).toContain(' | a chart shot: staged as a scene in a place of the story, its people acting out what it shows, with no chart and no words on it (the narration says the figures and the dates)');
+    expect(briefOf(timelineShot)).toContain(' | a timeline shot: staged as a scene in a place of the story');
+    expect(briefOf(hShots[1]!)).not.toContain('a chart shot');
+    expect(briefOf(hShots[2]!)).not.toContain('a timeline shot');
+    // A render that stages them records its own version (job.ts); every other render's version is what it was.
+    expect(STAGED_CHARTS_SUFFIX).toBe('charts-1');
+  });
+
+  it("what a staged chart shows is its title and up to eight items, a timeline's by date, as the brief says it", () => {
+    expect(chartItemsOf(chartShot)).toEqual(['Mid-July, 34 dancers', 'End of August, 400 dancers']);
+    expect(chartItemsOf(timelineShot)).toEqual(['14 July 1518: The seamstress starts to dance', 'September 1518: The dancers are taken to the shrine']);
+    const many = { ...CHART!, items: Array.from({ length: 12 }, (_, i) => ({ label: `Week ${i + 1}`, figure: `${i * 10} dancers`, date: null, place: null, claimKey: 'C1' })) } as unknown as ShotSpec['dataSpec'];
+    expect(chartItemsOf(as(fx.shots[1]!, 'DATA_VISUALIZATION', many, false))).toHaveLength(8);
+    // A timeline item without a date is told by its label.
+    const undated = { ...TIMELINE!, items: [{ label: 'Then the dancing stops', figure: null, date: null, place: null, claimKey: 'C1' }] } as unknown as ShotSpec['dataSpec'];
+    expect(chartItemsOf(as(fx.shots[1]!, 'TIMELINE', undated, false))).toEqual(['Then the dancing stops']);
+    expect(chartItemsOf(as(fx.shots[1]!, 'INFOGRAPHIC', null, false))).toEqual([]);
   });
 });
