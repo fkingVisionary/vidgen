@@ -69,6 +69,7 @@ import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
+import { lostToCastNote, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { MAX_PROP_HEIGHT, choreographed, coherentGroups, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -349,12 +350,18 @@ class RenderRun {
       const problems = this.stagingProblems(built, inputs);
       if (problems.length) {
         const fixes = stagingFixes(problems);
-        await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${problems.map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems });
-        const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, castPlan, lib, cast, built, maxHold, 'precheck'));
-        if (restaged) {
-          built = restaged.built;
-          restagedBefore.push(...fixes.keys());
-        } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling or the call failed); the render goes on and its checks say so', { step: 'precheck' });
+        // A shot left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
+        const split = withoutLostToCast([...fixes.keys()].map((shotKey) => ({ shotKey })), built, cast.missing);
+        for (const l of split.lost) fixes.delete(l.item.shotKey);
+        if (split.lost.length) await ctx.progress(`Staging rules: ${lostToCastNote(split.lost)}`, { step: 'precheck', lost: split.lost.map((l) => ({ shotKey: l.item.shotKey, people: l.people })) });
+        if (fixes.size) {
+          await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${problems.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems });
+          const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, castPlan, lib, cast, built, maxHold, 'precheck'));
+          if (restaged) {
+            built = restaged.built;
+            restagedBefore.push(...fixes.keys());
+          } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling or the call failed); the render goes on and its checks say so', { step: 'precheck' });
+        }
       }
     }
 
@@ -421,10 +428,14 @@ class RenderRun {
         const onScreen = new Set(built.narrated ? built.narrated.plan.windows.flatMap((w) => w.scenes) : []);
         const away = narrator ? narratorIssueScenes(judged.scores).filter((id) => onScreen.has(id)) : [];
         for (const id of away) this.lookAway.add(id);
-        const failing = judged.scores
+        const under = judged.scores
           .filter((x) => !x.ok && x.shotKey && staged.some((sh) => sh.key === x.shotKey))
           .map((x) => (narrator ? { ...x, issues: storyIssues(x.issues) } : x))
           .filter((x) => !narrator || x.issues.length > 0 || !away.includes(x.id));
+        // A scene left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
+        const split = withoutLostToCast(under, built, cast.missing);
+        if (split.lost.length) look.notes.push(lostToCastNote(split.lost));
+        const failing = split.restage;
         if (failing.length || away.length) {
           const restaged = failing.length ? await this.timed('restage', () => this.restage(failing, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
           if (failing.length && !restaged && away.length) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);

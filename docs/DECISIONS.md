@@ -1640,6 +1640,30 @@ stories keep the old samples." Built as MODERN-1.
 - **Built** (MODERN-1, 2026-12-07). Pick a new pair at any time: it is
   another version, and the earlier versions are never edited.
 
+## SW-044: Work nobody waits on goes through the AI's batch service, at half the price
+
+Date: 2026-12-07. Decided by: the owner, after story 1 cost US$43.10 ("8 minutes for like 50$ is crazy … But I will
+not drop the quality of production or the video"). Measured first (`docs/design/COSTS.md` Part 4): about US$27 made
+the video and about US$16 paid for repeats. Put to them as: "Half-price AI for work nobody watches, about US$4 a
+story. The research reading and the staging can go through the AI provider's batch service. It uses the same AI and
+the same instructions, at half the price. The catch is time: each of those steps waits for an answer, usually under
+an hour and at worst a day. That suits overnight runs. Shall I build the half-price batch mode (slower steps, same
+quality)? Yes or No." The owner answered "Yes". Built as BATCH-1.
+
+- **What goes through the batch.** The research reads (`research.read`, about 21 a story) and the staging
+  (`animation.choreograph`: the first staging of each section, the re-stagings and their re-asks). Each is a single
+  request that no one is waiting on mid-step, and the batch takes the same model, the same prompt and the same
+  settings: the answer is the same kind of answer, at half the price of every token (cache reads and writes
+  included). Nothing on a story's critical chain of dependent calls (mining, architecture, script, storyboard), no
+  gate of the Judge and no vision check goes through it.
+- **A bounded wait.** A batch that has not answered within 60 minutes is cancelled and what it has not answered is
+  asked at the normal price, so a step is never held for a day (better than what the owner was told).
+- **Never paid twice.** A job that stops while a batch is out (a deploy restarts the worker) finds the same batch by
+  its id when it resumes and takes its answers; it never sends the requests again.
+- **The ledger** records each answer at the batch price, as the call it is (its task, its tokens), so the costs pages
+  read as before.
+- **An off switch.** `AI_BATCH=off` (a plain setting, no secret) sends everything at the normal price, as before.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

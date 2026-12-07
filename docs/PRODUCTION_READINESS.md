@@ -65,6 +65,12 @@ the first version.
   (KI-608 to KI-614). Still open: a defect only the look review sees is
   redrawn by the next render (KI-614), look-alike members (KI-619), and the
   pilot's spend: story 1 is at US$43.10 of the episode's US$88 (KI-620).
+- Story 1's US$43.10, measured (COST-2, `docs/design/COSTS.md` Part 4):
+  about US$27 made the video and about US$16 paid for repeats whose
+  causes are fixed. A shot with nobody left to stage is no longer
+  re-staged (KI-616). The owner chose batch mode for the research reads
+  and the staging (SW-044): half the price, a wait of at most an hour a
+  step; BATCH-1 is not built yet.
 - The pilot's opening (SW-033) is live since `5c99183`: a 3-5 s title
   flash that reads the title, then a 15-25 s intro that spoils no story
   (INTRO-1, TITLE-1), with the narrator's blink cuts (NARR-1) and more

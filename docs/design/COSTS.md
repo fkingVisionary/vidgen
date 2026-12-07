@@ -225,3 +225,42 @@ Caching changes the request's headers, never the prompt's words: every prompt sn
   single call and the repair do not (a cache write costs 1.25×). Test: `modules/storyboard/src/stage.int.test.ts`.
 
 Not built, because each needs the owner or a test: everything in Part 2 from 1 to 7 and 9 to 12.
+
+## Part 4: story 1 measured (COST-2, 2026-12-07)
+
+The first story of the pilot, measured from the ledger (`/api/projects/:id` → `costs`, the jobs' results and the
+render's report; no call was made). Its story: about 8 minutes, **107 shots** (Part 1 assumed 55).
+
+| Where | US$ | From |
+|---|---|---|
+| Research (21 sources read) | 5.25 | the research job (Tavily 0.26 of it) |
+| Mining and architecture | 4.10 | the story's two jobs (2.84, 1.26) |
+| Script | 1.89 | the script job |
+| Narration (and the pronunciation pass) | ≈ 0.60 | the voice job's estimate |
+| The storyboard that was used | 3.37 | its job's `planningSpendUsd` (a later run of 1.32 and a fix of 0.46 also succeeded) |
+| The render that was watched (`0ab141bc`) | 12.00 | the AI 9.18, pictures 0.83, sounds ≈ 1.99; its US$12 ceiling was reached |
+| **Made the video** | **≈ 27** | |
+| Repeats: six more storyboard runs (four failed: a cut-off answer, two answers that did not match the schema, a spend stop) and the first render (`e3234a14`, which stopped before rendering: 44 shots could not be shown) | **≈ 16** | the rest of the ledger's total |
+| **Story 1** | **43.10** | 2,039 provider calls, 14 failed |
+
+By provider: the AI US$38.61 (1,062 calls, 90%), voice and sounds US$2.58 (103), pictures US$1.66 (860, the only
+vendor-reported figure), search US$0.26 (14).
+
+Inside the watched render (its report): 107 shots were judged, **83 re-staged after the look review and 11 passed
+after**; 42 were empty, 38 of them re-staged and none recovered its person, because 35 cast items had failed the asset
+QA after their regenerations. Steps by time: cast 3,508 s, re-staging 2,782 s, look review 1,311 s, choreography
+1,150 s.
+
+What follows from it:
+
+- **Repeats are the largest cost** (≈ 37%). Every cause of story 1's repeats is fixed: the cut-off and schema
+  failures (PILOT-FIX-3: KI-594, KI-597), the spend stop (the storyboard's ceiling is now US$12), the render that could not show 44 shots (MODERN-1, SW-043), and story 1's render defects are
+  caught before the render (PILOT-FIX-4).
+- **A shot with nobody left to stage is not re-staged** (KI-616, built here): it saves the re-staging call, the second
+  render's share and the second look for each such shot; on story 1 that was 38 of the 83.
+- **Batch mode** (Part 2's lever 1) was put to the owner as "same AI, same instructions, half the price; each of those
+  steps waits for an answer, usually under an hour and at worst a day", and they chose it (SW-044): about US$4 a story
+  like this one.
+- **Not done**, because each could lower the video's quality: fewer sources, a cheaper model for writing or judging,
+  less thinking. A cheaper checker only where the judge exam shows the same verdicts.
+- Estimate for a clean story of this length after these: **about US$20–22**, to be measured on the next render.
