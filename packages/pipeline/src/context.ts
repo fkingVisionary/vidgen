@@ -52,10 +52,13 @@ export function priceCall(meta: CallMeta, rates: readonly Rate[]): {
   unpriced: CallMeta['usage'];
 } {
   const estimate = estimateCost(meta.provider, meta.model, meta.usage, rates);
-  const estimatedCostUsd = meta.usage.length > 0 ? roundUsd(estimate.costUsd) : null;
+  // An answer from the AI's batch service is billed at a share of the list price (half: SW-044).
+  const factor = meta.priceFactor ?? 1;
+  const estimatedCostUsd = meta.usage.length > 0 ? roundUsd(estimate.costUsd * factor) : null;
   const actualCostUsd = meta.actualCostUsd === undefined ? null : roundUsd(meta.actualCostUsd);
   let costBasis: CostBasis;
   let note = meta.costNote ?? null;
+  if (factor !== 1) note = `${note ? `${note}; ` : ''}at the batch price, ${factor} × the list price`;
   if (meta.mock) costBasis = 'MOCK';
   else if (actualCostUsd !== null) costBasis = 'VENDOR_REPORTED';
   else if (meta.usage.length === 0 || estimate.unpriced.length > 0) {

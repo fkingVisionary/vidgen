@@ -113,4 +113,23 @@ describe('the provider_calls ledger', () => {
   it('prices characters counted as sent as an ESTIMATE', () => {
     expect(priceCall({ provider: 'elevenlabs', model: 'eleven_v4', mock: false, usage: [{ unit: 'CHARACTERS', quantity: 1000 }], usageSource: 'COUNTED', attempts: 1 }, [{ provider: 'elevenlabs', model: 'eleven_v4', unit: 'CHARACTERS', usdPerUnit: 0.00008 }])).toMatchObject({ costBasis: 'ESTIMATED', estimatedCostUsd: 0.08 });
   });
+
+  it('prices a batch answer at its share of the list price and says so (SW-044)', () => {
+    const rates = [
+      { provider: 'llm', model: 'model-x', unit: 'INPUT_TOKENS' as const, usdPerUnit: 3e-6 },
+      { provider: 'llm', model: 'model-x', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: 15e-6 },
+    ];
+    const usage = [{ unit: 'INPUT_TOKENS' as const, quantity: 10_001 }, { unit: 'OUTPUT_TOKENS' as const, quantity: 2_000 }];
+    const meta = { provider: 'llm', model: 'model-x', mock: false, usage, costNote: 'Estimated from token usage × list price for model-x' };
+    // 10,001 × $3/MTok + 2,000 × $15/MTok = $0.060003, so $0.0300015 at half: rounded to the micro-dollar.
+    expect(priceCall(meta, rates)).toMatchObject({ costBasis: 'ESTIMATED', estimatedCostUsd: 0.060003, costNote: 'Estimated from token usage × list price for model-x' });
+    expect(priceCall({ ...meta, priceFactor: 0.5 }, rates)).toMatchObject({
+      costBasis: 'ESTIMATED',
+      estimatedCostUsd: 0.030002,
+      actualCostUsd: null,
+      costNote: 'Estimated from token usage × list price for model-x; at the batch price, 0.5 × the list price',
+    });
+    // Billed usage with no price stays UNPRICED, with both notes.
+    expect(priceCall({ ...meta, model: 'model-y', priceFactor: 0.5 }, rates)).toMatchObject({ costBasis: 'UNPRICED', costNote: expect.stringMatching(/batch price.*No price configured for/) });
+  });
 });
