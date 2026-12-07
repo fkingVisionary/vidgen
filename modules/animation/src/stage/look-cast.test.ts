@@ -103,6 +103,10 @@ describe('the judge is told which cast pictures are on screen', () => {
     expect(CAST_DEFECTS_RULE).toContain('When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger');
     expect(CAST_DEFECTS_RULE).toContain('"item" copied exactly from the scene\'s list');
     expect(CAST_DEFECTS_RULE).toContain('Never for a set, never for a staging fault');
+    // FIX-AT-SOURCE: a thing drawn into a person's picture is that picture's defect, checked and drawn again before the video.
+    expect(CAST_DEFECTS_RULE).toContain("Something beside a person that seems to be part of that person's own picture (an aircraft, a vehicle, another figure or a box drawn with them) is a defect of that person's picture too");
+    expect(CAST_DEFECTS_RULE).toContain('The picture is checked on its own and drawn again before the video is made');
+    expect(CAST_DEFECTS_RULE).not.toContain('for the next render');
     const schema = lookJudgeSchema(sayWhat);
     expect(schema.safeParse({ scenes: [{ id: 'SH001', ...scored, castDefects: [{ item: DANCER, defect: 'two pupils in one eye' }] }] }).success).toBe(true);
     // An answer without the key is still an answer (no defects seen): a judge that leaves it out does not lose its scores.
@@ -120,8 +124,14 @@ describe('a defect the judge names is mapped to a cast item on screen', () => {
   it("by the item's line exactly: the grey-bearded dancer's two pupils are the pose the-dancers-of-strasbourg-1/dancing", () => {
     const found = castDefectsOf(s, answer([{ item: DANCER, defect: 'two pupils in one eye' }]));
     expect(found).toEqual({ defects: [{ scene: 'SH001', kind: 'pose', key: 'the-dancers-of-strasbourg-1/dancing', defect: 'two pupils in one eye' }], notes: [] });
-    expect(castDefectNote(found.defects[0]!, true)).toBe('SH001: the judge saw a drawing defect in pose the-dancers-of-strasbourg-1/dancing (two pupils in one eye): marked, the next render that uses it draws it again, told so');
-    expect(castDefectNote(found.defects[0]!, false)).toBe('SH001: the judge saw a drawing defect in pose the-dancers-of-strasbourg-1/dancing (two pupils in one eye): not marked (it is not an approved library item)');
+    // FIX-AT-SOURCE: what became of it before the video (the render's fixDrawings), or a bench run's mark.
+    const note = (o: Parameters<typeof castDefectNote>[1]) => castDefectNote(found.defects[0]!, o);
+    const head = 'SH001: the judge saw a drawing defect in pose the-dancers-of-strasbourg-1/dancing (two pupils in one eye): ';
+    expect(note('redrawn')).toBe(`${head}drawn again before the video, told so`);
+    expect(note('notInDrawing')).toBe(`${head}the picture checked on its own does not have it (how the scene was staged): not drawn again`);
+    expect(note('leftOut')).toBe(`${head}no redraw passed: left out of this render`);
+    expect(note('notLibrary')).toBe(`${head}not drawn again (it is not an approved library item)`);
+    expect(note('marked')).toBe(`${head}marked, the next run that uses it draws it again, told so`);
   });
 
   it('by its key alone, in other letter case or in quotes, or inside a longer phrase; the same defect once', () => {

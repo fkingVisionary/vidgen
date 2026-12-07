@@ -179,6 +179,8 @@ export interface RenderStillsOptions {
   publicDir?: string;
   browserExecutable?: string;
   signal?: AbortSignal;
+  /** Each still at this multiple of the spec's size (default 1): below 1 the same picture, drawn smaller. */
+  scale?: number;
 }
 
 /**
@@ -227,6 +229,7 @@ export const renderStills = async (input: RenderSpec, opts: RenderStillsOptions)
         output,
         imageFormat: 'png',
         overwrite: true,
+        ...(opts.scale ? { scale: opts.scale } : {}),
         puppeteerInstance: browser,
         browserExecutable,
         chromiumOptions,

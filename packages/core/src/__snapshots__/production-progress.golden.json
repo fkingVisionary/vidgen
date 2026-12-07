@@ -403,7 +403,7 @@
       "name": "Odd History",
       "autonomyLevel": "L1"
     },
-    "percent": 84,
+    "percent": 88,
     "finished": false,
     "step": "RENDER",
     "phase": "PICTURE",
@@ -478,7 +478,7 @@
         "step": "RENDER",
         "phase": "PICTURE",
         "status": "ACTIVE",
-        "percent": 35
+        "percent": 58
       },
       {
         "step": "INDEPENDENT_QA",
@@ -524,7 +524,7 @@
       {
         "phase": "PICTURE",
         "status": "ACTIVE",
-        "percent": 76
+        "percent": 84
       },
       {
         "phase": "RELEASE",
@@ -560,9 +560,9 @@
       "statusSince": "2026-11-03T10:40:00.000Z",
       "slow": false,
       "left": {
-        "lowSec": 708,
-        "midSec": 1416,
-        "highSec": 2124,
+        "lowSec": 527,
+        "midSec": 1053,
+        "highSec": 1579,
         "basis": "SEEDED"
       },
       "publishesAt": null,

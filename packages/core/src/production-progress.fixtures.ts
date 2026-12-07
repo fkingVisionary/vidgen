@@ -229,9 +229,9 @@ scenarios['render running: staging the shots'] = {
 };
 scenarios['render running: 60% of the frames'] = {
   snapshot: approvedFilm({ render: render('RUNNING', { startedAt: ago(30) }), active: [renderJob('render', 0.6, 30, 'Rendering: 60% (2166/3384 frames)')] }),
-  expect: { step: 'RENDER', who: 'WORKER', health: 'OK', percent: 84 }, // 5,300 + 3,300 × (0.5 + 0.3 × 0.6) = 7,544 / 8,960
+  expect: { step: 'RENDER', who: 'WORKER', health: 'OK', percent: 88 }, // 5,300 + 3,300 × (0.5 + 0.05 + 0.4 × 0.6) = 7,907 / 8,960
 };
-scenarios['render running: the second pass'] = {
+scenarios['render running: the second pass of a render made before SW-049'] = {
   snapshot: approvedFilm({ render: render('RUNNING', { startedAt: ago(48) }), active: [renderJob('render.2', 0.5, 48, 'Rendering again: 50% (1692/3384 frames)')] }),
   expect: { step: 'RENDER', who: 'WORKER', health: 'OK', percent: 92 }, // 5,300 + 3,300 × 0.9 = 8,270 / 8,960
 };
@@ -623,16 +623,16 @@ export function happyPath(level: AutonomyLevel | null, fromIdea = false): { name
   running('choreograph.7', 'choreograph.7', null, 40);
   running('cast', 'cast', null, 44);
   running('review', 'review', null, 45);
-  running('render 0%', 'render', 0, 46);
-  running('render 50%', 'render', 0.5, 52);
-  running('render 100%', 'render', 1, 58);
-  running('look.1', 'look.1', null, 59);
-  running('restage', 'restage', null, 61);
-  running('restage.2', 'restage.2', null, 62);
-  running('render.2 0%', 'render.2', 0, 63);
-  running('render.2 100%', 'render.2', 1, 66);
-  running('look.2', 'look.2', null, 67);
-  running('mix', 'mix', null, 68);
+  // FIX-AT-SOURCE (SW-049): the look on stills and its fixes, then the one render of the video.
+  running('look.1', 'look.1', null, 46);
+  running('redraw.1', 'redraw.1', null, 47);
+  running('restage', 'restage', null, 48);
+  running('restage.2', 'restage.2', null, 49);
+  running('look.2', 'look.2', null, 50);
+  running('render 0%', 'render', 0, 51);
+  running('render 50%', 'render', 0.5, 57);
+  running('render 100%', 'render', 1, 63);
+  running('mix', 'mix', null, 64);
   const done = (o: Partial<SnapshotRender>) => render('SUCCEEDED', { finishedAt: ago(1), ...o });
   add('render done', back({ render: done({}) }));
   add('render judged', back({ render: done({ judgement: verdict('PASS', 0.5, level === 'L0' || level === null) }) }));

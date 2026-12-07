@@ -267,8 +267,8 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     expect(s.ai.lookPrompts.at(-1)).toContain("write that issue starting with 'NARRATOR:'");
     const choreographed = s.ai.animationCalls['animation.choreograph']!;
 
-    // 2. The look judge finds him in the way of a scene he is on screen in: rendered again with him stepped aside there
-    // (reason 'look'), and no choreography call for it.
+    // 2. The look judge finds him in the way of a scene he is on screen in: he steps aside there (reason 'look') before
+    // the video is rendered, once, and no choreography call for it (FIX-AT-SOURCE).
     const mark = spec.scenes.find((x) => x.id !== 'title' && narrator.windows.some((w) => w.fromMs <= x.startMs && w.toMs >= x.endMs));
     expect(mark).toBeDefined();
     s.ai.inTheWay = new Set([mark!.id]);
@@ -276,7 +276,7 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     expect(s.ai.animationCalls['animation.choreograph']).toBe(choreographed * 2);
     expect(second.report.look).toMatchObject({ ran: true, rounds: 2 });
     expect(second.report.look!.notes.join('; ')).toContain(`the narrator steps aside for ${mark!.id}: the look judge found him in the way`);
-    expect(Object.keys(second.report.stepsMs)).toEqual(expect.arrayContaining(['render.2']));
+    expect(Object.keys(second.report.stepsMs)).not.toContain('render.2');
     expect(Object.keys(second.report.stepsMs)).not.toContain('restage');
     const sp = second.report.presenter!;
     const scene = second.spec.scenes.find((x) => x.id === mark!.id)!;

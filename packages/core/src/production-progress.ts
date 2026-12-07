@@ -910,10 +910,11 @@ function renderFraction(job: SnapshotJob, nowMs: number, expectedSec: number): n
   const { generate, edit } = RENDER_SHARES;
   // No note yet: it has only just been claimed.
   if (step === null || step === 'direct' || step === 'inputs') return clamp(timed, 0, generate);
-  if (step === 'render') return edit + 0.3 * clamp(f ?? 0, 0, 1);
-  if (step === 'look.1' || step.startsWith('restage')) return clamp(timed, edit + 0.3, edit + 0.35);
+  // FIX-AT-SOURCE (SW-049): the look on stills, its redraws and re-staging come before the one render of the video.
+  if (step === 'look.1' || step === 'look.2' || step.startsWith('restage') || step.startsWith('redraw')) return clamp(timed, edit, edit + 0.05);
+  if (step === 'render') return edit + 0.05 + 0.4 * clamp(f ?? 0, 0, 1);
+  // A render made before it: its second pass.
   if (step === 'render.2') return edit + 0.35 + 0.1 * clamp(f ?? 0, 0, 1);
-  if (step === 'look.2') return edit + 0.45;
   if (step === 'mix' || step === 'mux' || step === 'probe' || step === 'store') return clamp(timed, edit + 0.45, 0.98);
   // choreograph.N, cast, review, and any step this table does not know: staging (the Edit entry).
   return clamp(timed, generate, edit);

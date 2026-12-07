@@ -300,7 +300,9 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(report.checks.find((c) => c.name === 'probe')).toMatchObject({ ok: true });
     expect(report.render?.frames).toBe(Math.round((report.durationMs / 1000) * 30));
     expect(report.costs).toMatchObject({ ceilingUsd: 2, imagesUsd: 0 });
-    expect(Object.keys(report.stepsMs)).toEqual(expect.arrayContaining(['direct', 'choreograph', 'cast', 'review', 'render', 'look', 'restage', 'render.2', 'mix', 'total']));
+    expect(Object.keys(report.stepsMs)).toEqual(expect.arrayContaining(['direct', 'choreograph', 'cast', 'review', 'render', 'look', 'restage', 'mix', 'total']));
+    // FIX-AT-SOURCE (SW-049): the video is rendered once, after the look and its fixes.
+    expect(Object.keys(report.stepsMs)).not.toContain('render.2');
 
     // The MP4 is a stored VIDEO_CLIP media asset; the spec is kept with the render.
     const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: view.assetId! } });

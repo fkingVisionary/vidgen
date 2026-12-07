@@ -65,7 +65,8 @@ import {
   type ReviewProp,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type DefectOutcome, type LookCastDefect, type LookScene } from './look.ts';
+import { stillFrames } from './stills.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
@@ -79,7 +80,7 @@ import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
-import { needOfPath, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
+import { needOfPath, spritePath, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
 import { runSoundPreview } from '../sample/sound-preview-run.ts';
@@ -338,7 +339,7 @@ class RenderRun {
     // (PILOT-FIX-6): a render with him on screen judges with that line; its saved looks before it are not carried on.
     // Every other render's version is what it was.
     const charts = stagesCharts(inputs.guide.content);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}`);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -493,21 +494,25 @@ class RenderRun {
         );
       }
 
-      // 8. The silent render (checkpointed in storage).
-      let silent = join(dir, 'silent.mp4');
-      let render = await this.renderSilent('render', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
-
-      // 9. The look judge on frames of the silent render; scenes under the bar re-staged once and rendered again.
+      // 8. The look judge on stills of every scene, drawn from the spec before any video (FIX-AT-SOURCE, SW-049): what it
+      // finds is fixed here, at the step that causes it. A drawing defect it sees in a person or a prop is checked and
+      // drawn again; a scene under the bar is re-staged once; the scenes changed are looked at once more. The video is
+      // then rendered once, and a finished render is never rendered again on its own.
       const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
       const look: LookReviewReport = { ran: false, threshold, rounds: 0, scenes: [], ok: true, notes: [] };
-      const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir, lib));
+      const judged = await this.timed('look', () => this.judge('look.1', built, pub, inputs, dir));
       if (judged) {
         look.ran = true;
         look.rounds = 1;
         look.scenes = judged.scores;
         look.notes.push(...judged.notes);
+        // The drawings first: a picture drawn again changes every scene that shows it, and what the re-staging works from.
+        const drawn = await this.timed('cast', () => this.fixDrawings('redraw.1', judged.defects, lib, cast, built));
+        look.notes.push(...drawn.notes);
+        const touched = scenesShowing(built.assembled.spec.scenes, drawn.paths);
+        if (drawn.paths.length) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
         // The narrator in the way of a scene he is on screen in (an issue starting "NARRATOR:"): code steps him aside for
-        // it (reason 'look') and the video is rendered again, with no choreography call; his issues are no re-staging fix.
+        // it (reason 'look'), with no choreography call; his issues are no re-staging fix.
         const onScreen = new Set(built.narrated ? built.narrated.plan.windows.flatMap((w) => w.scenes) : []);
         const away = narrator ? narratorIssueScenes(judged.scores).filter((id) => onScreen.has(id)) : [];
         for (const id of away) this.lookAway.add(id);
@@ -523,31 +528,41 @@ class RenderRun {
         // story 1's look judge saw only that "the judges are missing", and the re-staging, told only that, invented the
         // same keys again.
         const withCast = staging ? withCastFixes(failing, this.stagingProblems(built, inputs, cast.missing)) : failing;
-        if (failing.length || away.length) {
-          const restaged = failing.length ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
-          if (failing.length && !restaged && away.length) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
-          if (restaged || away.length) {
-            if (restaged) {
+        const restaged = failing.length ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
+        if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
+        if (restaged) built = restaged.built;
+        else if (away.length) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (not re-staged)`);
+        const redone = new Set([...(restaged ? failing.map((f) => f.id) : []), ...away, ...touched]);
+        if (redone.size) {
+          await fetchFiles();
+          const again = await this.timed('look', () => this.judge('look.2', built, pub, inputs, dir, redone));
+          look.rounds = 2;
+          if (again) {
+            look.notes.push(...again.notes);
+            // What the second look still sees drawn wrong is drawn again before the video too; nothing is looked at a third time.
+            const last = await this.timed('cast', () => this.fixDrawings('redraw.2', again.defects, lib, cast, built));
+            look.notes.push(...last.notes);
+            if (last.paths.length) {
+              const after = scenesShowing(built.assembled.spec.scenes, last.paths);
+              built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
               await fetchFiles();
-              built = restaged.built;
-            } else built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
-            if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (rendered again, not re-staged)`);
-            silent = join(dir, 'silent-2.mp4');
-            render = await this.renderSilent('render.2', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
-            const redone = new Set([...failing.map((f) => f.id), ...away]);
-            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, lib, redone));
-            look.rounds = 2;
-            if (again) look.notes.push(...again.notes);
-            look.scenes = look.scenes.map((x) => {
-              if (!redone.has(x.id)) return x;
-              const wasRestaged = !!restaged && failing.some((f) => f.id === x.id);
-              const next = again?.scores.find((y) => y.id === x.id);
-              return next ? { ...next, restaged: wasRestaged } : { ...x, restaged: wasRestaged, issues: [...x.issues, 'not judged again (the second look call could not be made)'] };
-            });
-          } else look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
+              if (after.length) look.notes.push(`${after.join(', ')}: drawn again after the second look, not looked at a third time`);
+            }
+          }
+          look.scenes = look.scenes.map((x) => {
+            if (!redone.has(x.id)) return x;
+            const wasRestaged = !!restaged && failing.some((f) => f.id === x.id);
+            const next = again?.scores.find((y) => y.id === x.id);
+            return next ? { ...next, restaged: wasRestaged } : { ...x, restaged: wasRestaged, issues: [...x.issues, 'not judged again (the second look call could not be made)'] };
+          });
         }
         look.ok = look.scenes.every((x) => x.ok);
       } else look.notes.push(ctx.providers.ai.info.mock ? 'not run: the AI provider is MOCK (no vision)' : 'not run: the look judge call could not be made (over the ceiling or it failed)');
+
+      // 9. The silent render, once (checkpointed in storage).
+      const silent = join(dir, 'silent.mp4');
+      const render = await this.renderSilent('render', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
       const { assembled, stills, reports, fallbacks } = built;
       const spec = assembled.spec;
       const specHash = specHashOf(spec);
@@ -1049,16 +1064,16 @@ class RenderRun {
   }
 
   /** A silent render of a spec, checkpointed in storage as `step`. */
-  private async renderSilent(step: 'render' | 'render.2', spec: RenderSpecOf, specHash: string, pub: string, silent: string) {
+  private async renderSilent(step: 'render', spec: RenderSpecOf, specHash: string, pub: string, silent: string) {
     const { ctx, cfg, input } = this;
-    const silentKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-silent${step === 'render' ? '' : '-2'}`, ext: 'mp4' });
+    const silentKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-silent`, ext: 'mp4' });
     this.silentKeys.push(silentKey);
     const RenderStep = z.object({ specHash: z.literal(specHash), storageKey: z.string(), frames: z.number(), framesPerSecond: z.number(), renderMs: z.number(), bundleMs: z.number() });
     let rendered = false;
     const render = await this.timed(step, () =>
       this.steps.step(step, RenderStep, async () => {
         rendered = true;
-        await ctx.progress(`Rendering ${spec.scenes.length} scenes, ${(spec.durationMs / 1000).toFixed(1)} s at ${spec.width}×${spec.height}${step === 'render' ? '' : ' (after the look review re-staged some)'}`, { step });
+        await ctx.progress(`Rendering ${spec.scenes.length} scenes, ${(spec.durationMs / 1000).toFixed(1)} s at ${spec.width}×${spec.height}`, { step });
         let reported = 0;
         // KI-514: the frames of the parts kept (an earlier attempt's, or unchanged after a re-stage) count as drawn.
         let keptFrames = 0;
@@ -1102,7 +1117,7 @@ class RenderRun {
    * What the chunked render keeps, said before it draws: after a restart, the scene it resumes at (the episode's
    * progress reads the event); after a look re-stage, the parts it keeps. Nothing for a video of one chunk.
    */
-  private async chunksPlanned(step: 'render' | 'render.2', e: ChunkedPlanEvent): Promise<void> {
+  private async chunksPlanned(step: 'render', e: ChunkedPlanEvent): Promise<void> {
     const { ctx, input } = this;
     if (e.chunks.length < 2) return;
     const kept = e.chunks.filter((c) => c.reused).length;
@@ -1407,9 +1422,9 @@ class RenderRun {
    * missing: its scenes drop it or use their simple staging. Returns the
    * public-dir paths it has, which storage objects to put there, and the QA.
    */
-  private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState): Promise<CastState> {
+  private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: ReadonlySet<string>): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set() };
     const needs = new Map<string, CastNeed>();
     for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
     // The shots each person is in, these scenes' added to those an earlier staging of the render planned (a re-staging
@@ -1487,7 +1502,8 @@ class RenderRun {
     }
     // People in every shot (SW-031): a character whose poses a scene shows is made even where no scene shows its base.
     const sought = stagingRules(this.guideContent?.profile)?.people ? withPoseBases(paths) : paths;
-    const wanted = [...sought].map((path) => ({ path, need: needOfPath(path) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path));
+    // `only`: the pictures fixDrawings took out to draw again, and nothing else these scenes still lack.
+    const wanted = [...sought].map((path) => ({ path, need: needOfPath(path) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path) && (!only || only.has(x.path)));
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
     wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || a.path.localeCompare(b.path));
     const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
@@ -1731,23 +1747,72 @@ class RenderRun {
    */
   private async recheckPeople(lib: CastLibrary, wanted: readonly { need: { kind: CastNeed['kind']; key: string } }[], state: CastState): Promise<void> {
     if (!this.guideContent || !checksFigures(this.guideContent, 'character')) return;
-    const bases = [...new Set(wanted.filter((w) => w.need.kind === 'character').map((w) => w.need.key))];
-    const poses = [...new Set(wanted.filter((w) => w.need.kind === 'pose').map((w) => w.need.key))];
+    // What this render checked already (here, or told what the look judge saw: fixDrawings) is not checked again.
+    const fresh = (kind: 'character' | 'pose') => [...new Set(wanted.filter((w) => w.need.kind === kind && !state.rechecked.has(`${kind}:${w.need.key}`)).map((w) => w.need.key))];
+    const bases = fresh('character');
+    const poses = fresh('pose');
     if (!bases.length && !poses.length) return;
-    const report = state.recheck ?? { version: RECHECK_VERSION, checked: 0, failed: [], unchecked: 0, costUsd: 0 };
-    const tally = (r: RecheckResult) => {
-      report.costUsd += r.costUsd;
-      for (const o of r.outcomes) {
-        if (o.status === 'passed' || o.status === 'failed') report.checked++;
-        if (o.status === 'unchecked') report.unchecked++;
-        if (o.status === 'failed') report.failed.push({ kind: o.kind, key: o.key, reasons: o.reasons.slice(0, 6) });
-      }
-    };
     const first = await lib.recheck(bases.map((key) => ({ kind: 'character' as const, key })));
-    tally(first);
+    tallyRecheck(state, first);
     const redrawnBases = new Set(first.outcomes.filter((o) => o.status === 'failed').map((o) => o.key));
-    tally(await lib.recheck(poses.filter((k) => !redrawnBases.has(k.split('/')[0]!)).map((key) => ({ kind: 'pose' as const, key }))));
-    state.recheck = report;
+    tallyRecheck(state, await lib.recheck(poses.filter((k) => !redrawnBases.has(k.split('/')[0]!)).map((key) => ({ kind: 'pose' as const, key }))));
+  }
+
+  /**
+   * FIX-AT-SOURCE (SW-049): the drawing defects the look judge saw on screen, drawn again in this render, before its
+   * video. A person's picture (a character or a pose) is first checked on its own, told what was seen
+   * (CastLibrary.recheck with claims): a defect the drawing does not have was how the scene was staged, and nothing is
+   * drawn; one it has (or one the check could not look at) is marked. A prop is marked as seen. Everything marked is
+   * then drawn again through the library: its pictures taken out of the render's files (a base takes its poses with
+   * it) and asked for again (ensureCast), so the files point at the new pictures. Returns the public-dir paths taken
+   * out (the scenes that show them are looked at again) and a note for each defect.
+   */
+  private async fixDrawings(step: 'redraw.1' | 'redraw.2', defects: readonly LookCastDefect[], lib: CastLibrary, cast: CastState, built: Built): Promise<{ paths: string[]; notes: string[] }> {
+    if (!defects.length) return { paths: [], notes: [] };
+    const Saved = z.object({ paths: z.array(z.string()), notes: z.array(z.string()) });
+    return this.steps.step(step, Saved, async () => {
+      const id = (d: { kind: string; key: string }) => `${d.kind}:${d.key}`;
+      const people = defects.filter((d): d is LookCastDefect & { kind: 'character' | 'pose' } => d.kind !== 'prop');
+      const claims = new Map<string, string[]>();
+      for (const d of people) claims.set(d.key, [...new Set([...(claims.get(d.key) ?? []), d.defect])]);
+      const items = [...new Map(people.map((d) => [id(d), { kind: d.kind, key: d.key }])).values()];
+      const checked = items.length ? await lib.recheck(items, { claims }) : { outcomes: [], costUsd: 0 };
+      tallyRecheck(cast, checked);
+      const outcome = new Map<string, DefectOutcome>();
+      const marked = new Set<string>();
+      for (const o of checked.outcomes) {
+        if (o.status === 'failed') marked.add(id(o));
+        else if (o.status === 'passed') outcome.set(id(o), 'notInDrawing');
+      }
+      // A prop, and a person the check could not look at (the ceiling, the provider, a channel without figure checks): marked as seen.
+      for (const d of defects) {
+        if (marked.has(id(d)) || outcome.has(id(d))) continue;
+        if (await lib.markDefect(d, defects.filter((x) => id(x) === id(d)).map((x) => x.defect))) marked.add(id(d));
+        else outcome.set(id(d), 'notLibrary');
+      }
+      const out = new Set<string>();
+      const before = new Map<string, string>();
+      for (const [path, key] of cast.files) {
+        const n = needOfPath(path);
+        if (!n || n.kind === 'set') continue;
+        const base = n.kind === 'pose' ? n.key.split('/')[0]! : null;
+        if (marked.has(id(n)) || (base !== null && marked.has(`character:${base}`))) {
+          out.add(path);
+          before.set(path, key);
+        }
+      }
+      for (const m of marked) if (m.startsWith('character:')) cast.characters.delete(m.slice('character:'.length));
+      for (const path of out) cast.files.delete(path);
+      if (out.size) await this.ensureCast(lib, built.planned, cast, out);
+      const pathOf = (d: LookCastDefect) => (d.kind === 'prop' ? spritePath.prop(d.key) : d.kind === 'character' ? spritePath.base(d.key) : spritePath.pose(...(d.key.split('/') as [string, string])));
+      for (const d of defects) {
+        if (outcome.has(id(d)) || !marked.has(id(d))) continue;
+        const path = pathOf(d);
+        const now = cast.files.get(path);
+        outcome.set(id(d), now && now !== before.get(path) ? 'redrawn' : d.kind === 'prop' && now ? 'keptProp' : 'leftOut');
+      }
+      return { paths: [...out], notes: defects.map((d) => castDefectNote(d, outcome.get(id(d)) ?? 'leftOut')) };
+    });
   }
 
   /** The files map pointed at the library's current (approved) assets. */
@@ -1791,26 +1856,28 @@ class RenderRun {
   // ── The look judge ───────────────────────────────────────────────────────
 
   /**
-   * Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge
-   * could not run. A drawing defect the judge sees in a cast picture on screen (never History & Economics' judge, which
-   * is asked what it always was) is marked on the library item: the next render that uses it draws it again.
+   * Scores of the stage and mapped scenes (only `only`, when given) from stills drawn from the spec before any video
+   * (stillFrames, FIX-AT-SOURCE); null when the judge could not run. A drawing defect the judge sees in a cast picture on
+   * screen (never History & Economics' judge, which is asked what it always was) is returned, for fixDrawings to check
+   * and draw again before the video is rendered.
    */
-  private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, lib: CastLibrary, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
+  private async judge(step: 'look.1' | 'look.2', built: Built, pub: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[]; defects: LookCastDefect[] } | null> {
     const { ctx, cfg } = this;
     const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
-    const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), ran: z.boolean() });
+    const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), defects: z.array(z.unknown()), ran: z.boolean() });
     const saved = await this.steps.step(step, Saved, async () => {
-      if (ctx.providers.ai.info.mock) return { scores: [], notes: [], ran: false };
+      if (ctx.providers.ai.info.mock) return { scores: [], notes: [], defects: [], ran: false };
       const shots = new Map(inputs.shots.map((x) => [x.key, x]));
       const scenes: LookScene[] = built.assembled.spec.scenes
         .filter((x) => x.id !== 'title' && (!only || only.has(x.id)))
         .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
-      if (!scenes.length) return { scores: [], notes: [], ran: false };
-      const frames = await sampleFrames(silent, scenes, join(dir, `frames-${step}`), ctx.signal);
+      if (!scenes.length) return { scores: [], notes: [], defects: [], ran: false };
+      const frames = await stillFrames(built.assembled.spec, scenes, join(dir, `frames-${step}`), { publicDir: pub, ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}), signal: ctx.signal });
       const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;
       const system = lookSystemPrompt(inputs.guide.content, !!anchor);
       const scores: LookSceneScore[] = [];
       const notes: string[] = [];
+      const defects: LookCastDefect[] = [];
       for (const batch of batches(scenes)) {
         const content = lookPrompt(batch);
         const images = lookImages(batch, frames, anchor);
@@ -1842,21 +1909,21 @@ class RenderRun {
             const score = scoreOf(sc, answer, threshold);
             if (score) scores.push(score);
             else notes.push(`${sc.id}: the judge gave no score`);
-            // A drawing defect of a cast picture is nothing a re-staging fixes: its item is marked for a redraw.
+            // A drawing defect of a cast picture is nothing a re-staging fixes: it is checked and drawn again (fixDrawings).
             const seen = castDefectsOf(sc, answer);
             notes.push(...seen.notes);
-            for (const d of seen.defects) notes.push(castDefectNote(d, await lib.markDefect(d, [d.defect])));
+            defects.push(...seen.defects);
           }
         } catch (err) {
           if (!(err instanceof ProviderError)) throw err;
           notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (${err.message})`);
         }
       }
-      return { scores, notes, ran: scores.length > 0 };
+      return { scores, notes, defects, ran: scores.length > 0 };
     });
     if (!saved.ran) return null;
     await ctx.progress(`Look review${step === 'look.2' ? ' (after re-staging)' : ''}: ${saved.scores.length} scene(s) scored`, { step, scores: saved.scores });
-    return { scores: saved.scores as LookSceneScore[], notes: saved.notes };
+    return { scores: saved.scores as LookSceneScore[], notes: saved.notes, defects: saved.defects as LookCastDefect[] };
   }
 
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
@@ -1949,6 +2016,35 @@ interface CastState {
   shots: Map<string, Set<string>>;
   /** FIX-AT-SOURCE (SW-049): the approved people checked again before use (recheckPeople); absent: none to check. */
   recheck?: NonNullable<AnimationRenderReport['castRecheck']>;
+  /** The people ("kind:key") this render checked again already: never checked twice in one render. */
+  rechecked: Set<string>;
+}
+
+/** A re-check's outcomes added to the render's tally (castRecheck), each item remembered as checked. */
+function tallyRecheck(state: CastState, r: RecheckResult): void {
+  if (!r.outcomes.length) return;
+  const report = (state.recheck ??= { version: RECHECK_VERSION, checked: 0, failed: [], unchecked: 0, costUsd: 0 });
+  report.costUsd = Math.round((report.costUsd + r.costUsd) * 1e6) / 1e6;
+  for (const o of r.outcomes) {
+    if (o.status === 'skipped') continue;
+    state.rechecked.add(`${o.kind}:${o.key}`);
+    if (o.status === 'passed' || o.status === 'failed') report.checked++;
+    if (o.status === 'unchecked') report.unchecked++;
+    if (o.status === 'failed') report.failed.push({ kind: o.kind, key: o.key, reasons: o.reasons.slice(0, 6) });
+  }
+}
+
+/** The scenes of a spec that show any of these public-dir pictures. */
+function scenesShowing(scenes: readonly { id: string; template: string; params: unknown }[], paths: readonly string[]): string[] {
+  if (!paths.length) return [];
+  const set = new Set(paths);
+  return scenes
+    .filter((x) => {
+      if (x.template !== 'stage') return false;
+      const parsed = RenderStageParams.safeParse(x.params);
+      return parsed.success && spritesOf(parsed.data).some((path) => set.has(path));
+    })
+    .map((x) => x.id);
 }
 
 /** A painted item's QA as the render report shows it: its reasons once each (the first `max`), and whether an attempt was painted without the style reference. */

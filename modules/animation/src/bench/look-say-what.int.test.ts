@@ -441,6 +441,13 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
  */
 class NarratorRunAI extends FakeStoryboardAI {
   animationCalls: { task: string; system: string }[] = [];
+  /** FIX-AT-SOURCE: the first look sees this drawing defect in the first scene's first cast picture (null: none). */
+  defect: string | null = null;
+  /** The cast pictures the look judge named a defect in ("pose bulb-trader/point"). */
+  named: string[] = [];
+  /** The re-check's user messages (each drawing's claims are in them). */
+  rechecks: string[] = [];
+  private looks = 0;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -461,7 +468,22 @@ class NarratorRunAI extends FakeStoryboardAI {
     if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] });
     if (req.task === 'animation.cast-review') return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: [], notes: [] });
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [] });
-    if (req.task === 'animation.look-judge') return answer({ scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
+    // The re-check of a person's picture on its own: what it was told it has, it has (and nothing else).
+    if (req.task === 'animation.cast-recheck') {
+      this.rechecks.push(user);
+      const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
+      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
+    }
+    if (req.task === 'animation.look-judge') {
+      const first = this.looks++ === 0 && this.defect;
+      return answer({
+        scenes: [...user.matchAll(/^- (SH\d+)[^\n]*/gm)].map((m, i) => {
+          const item = first && i === 0 ? /\b((?:pose|character) bulb-trader[^,;\s]*)/.exec(m[0])?.[1] : undefined;
+          if (item) this.named.push(item);
+          return { id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [], ...(item ? { castDefects: [{ item, defect: this.defect }] } : {}) };
+        }),
+      });
+    }
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     const out: ChoreographyOutput = {
       scenes: shots.map((shot) => {
@@ -494,77 +516,86 @@ function twoBeats(prompt: string) {
   return { beats: [{ ...a!, from: ids[0]!, to: firstEnd }, { ...a!, from: firstEnd, to: SCOPE_END, title: 'The rest (test)' }], subjects: [] };
 }
 
+/**
+ * A two-shot Say What? story (a 20-second opening audition, MOCK voice) through the render job on the channel's own
+ * guide, as the seed makes it: the render's report and spec, and what the seed made.
+ */
+async function sayWhatStory(ai: NarratorRunAI) {
+  ai.beats = twoBeats;
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
+  const catalog = acmeCatalog();
+  const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
+  const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
+  const runner = new JobRunner({
+    db,
+    queue: new PostgresJobQueue(db),
+    projects,
+    providers,
+    handlers: {
+      ...createMockStageHandlers(),
+      STORY_MINING: createStoryMiningStage(),
+      STORY_ARCHITECTURE: createStoryArchitectureStage(),
+      SCRIPT: createScriptStage(),
+      VOICE: createVoiceStage({ concurrency: 2 }),
+      STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
+      ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) }),
+    },
+    retryBaseDelayMs: 0,
+  });
+  const storyboards = new StoryboardService({ db, projects, catalog, realStage: true, planningCeilingUsd: 5, toJobView: (j) => j });
+  const animation = new AnimationService({ db, projects, providers, ceilingUsd: 3, realStage: true });
+
+  // Say What? as the seed makes it now: the narrator in its profile, nothing changed by the test.
+  const seeded = await seedSayWhat(db, providers.storage, { voice: VOICE });
+  if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+  const channelGuide = await getEffectiveGuide(db, seeded.channelId);
+  // Guide v6 (SW-031): living, the lively mouth, bigger and a bit off the screen; and his modes (SW-042).
+  expect(channelGuide.content.profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES });
+  const guidesBefore = await db.channelStyleGuide.count({ where: { channelId: seeded.channelId } });
+
+  // A two-shot storyboard of a 20-second opening audition (MOCK voice), then the project put in the channel (pinned to
+  // its newest guide version, the one the seed made).
+  const p = await projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
+  await db.project.update({ where: { id: p.id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
+  await seedFakeDossier(db, p.id);
+  await projects.enqueueJob(p.id, { type: 'STORY_MINING' }, 'editor');
+  await runner.drain();
+  const pack = await db.storyPack.findFirstOrThrow({ where: { projectId: p.id }, orderBy: { version: 'desc' } });
+  const six = ['The Semper Augustus price', 'The ruin that never happened', 'Proefman in court', 'The tavern colleges', 'Striped tulips', 'The courts step back'];
+  await db.storyCandidate.updateMany({ where: { packId: pack.id }, data: { selected: false } });
+  await db.storyCandidate.updateMany({ where: { packId: pack.id, title: { in: six } }, data: { selected: true } });
+  ai.architectOptions = { secondsPerSequence: 30, composite: { name: 'Pieter Graanhout' } };
+  await projects.enqueueJob(p.id, { type: 'STORY_ARCHITECTURE' }, 'editor');
+  await runner.drain();
+  await projects.recordApproval(p.id, { gate: 'STORY', decision: 'APPROVED' }, 'editor');
+  await projects.generateScript(p.id, {}, 'editor');
+  await runner.drain();
+  await projects.recordApproval(p.id, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
+  const { run: number } = await voice.createRun(p.id, { scope: { kind: 'AUDITION', seconds: 20 } }, 'editor');
+  await runner.drain();
+  const run = await db.voiceRun.findUniqueOrThrow({ where: { projectId_number: { projectId: p.id, number } } });
+  await storyboards.generate(p.id, { narration: { runId: run.id }, selectionRevision: 0, confirm: true }, 'editor');
+  await runner.drain();
+  const board = await db.storyboard.findFirstOrThrow({ where: { projectId: p.id }, orderBy: { version: 'desc' } });
+  await db.storyboard.update({ where: { id: board.id }, data: { status: 'APPROVED', decidedBy: 'editor', decidedAt: new Date() } });
+  await setProjectChannel(db, p.id, seeded.channelId);
+  expect(await resolveChannelConfig(db, p.id)).toMatchObject({ pinned: true, guide: { version: channelGuide.version }, profile: { visual: { narrator: SAY_WHAT_NARRATOR } } });
+
+  const { render, job } = await animation.render(p.id, { storyboardId: board.id, version: board.version, confirm: true, maxCostUsd: 2 }, 'editor');
+  await runner.drain();
+  const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+  expect(done.error).toBeNull();
+  expect(done.status).toBe('SUCCEEDED');
+  const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+  const spec = RenderSpec.parse(row.spec);
+  const report = AnimationRenderReport.parse((await animation.get(render.id)).report);
+  return { report, spec, seeded, channelGuide, guidesBefore };
+}
+
 describe("the narrator on: a Say What? story through the render job, on the channel's own guide (MOCK images, storage and voice, a mock look judge)", () => {
   it('draws him from the guide the seed made (no override): spec.narrator, report.presenter and the presenter check; the judge is told he is intended and finds nothing', { timeout: 900_000 }, async () => {
     const ai = new NarratorRunAI();
-    ai.beats = twoBeats;
-    const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
-    const catalog = acmeCatalog();
-    const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
-    const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
-    const runner = new JobRunner({
-      db,
-      queue: new PostgresJobQueue(db),
-      projects,
-      providers,
-      handlers: {
-        ...createMockStageHandlers(),
-        STORY_MINING: createStoryMiningStage(),
-        STORY_ARCHITECTURE: createStoryArchitectureStage(),
-        SCRIPT: createScriptStage(),
-        VOICE: createVoiceStage({ concurrency: 2 }),
-        STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
-        ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) }),
-      },
-      retryBaseDelayMs: 0,
-    });
-    const storyboards = new StoryboardService({ db, projects, catalog, realStage: true, planningCeilingUsd: 5, toJobView: (j) => j });
-    const animation = new AnimationService({ db, projects, providers, ceilingUsd: 3, realStage: true });
-
-    // Say What? as the seed makes it now: the narrator in its profile, nothing changed by the test.
-    const seeded = await seedSayWhat(db, providers.storage, { voice: VOICE });
-    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
-    const channelGuide = await getEffectiveGuide(db, seeded.channelId);
-    // Guide v6 (SW-031): living, the lively mouth, bigger and a bit off the screen; and his modes (SW-042).
-    expect(channelGuide.content.profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES });
-    const guidesBefore = await db.channelStyleGuide.count({ where: { channelId: seeded.channelId } });
-
-    // A two-shot storyboard of a 20-second opening audition (MOCK voice), then the project put in the channel (pinned to
-    // its newest guide version, the one the seed made).
-    const p = await projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
-    await db.project.update({ where: { id: p.id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
-    await seedFakeDossier(db, p.id);
-    await projects.enqueueJob(p.id, { type: 'STORY_MINING' }, 'editor');
-    await runner.drain();
-    const pack = await db.storyPack.findFirstOrThrow({ where: { projectId: p.id }, orderBy: { version: 'desc' } });
-    const six = ['The Semper Augustus price', 'The ruin that never happened', 'Proefman in court', 'The tavern colleges', 'Striped tulips', 'The courts step back'];
-    await db.storyCandidate.updateMany({ where: { packId: pack.id }, data: { selected: false } });
-    await db.storyCandidate.updateMany({ where: { packId: pack.id, title: { in: six } }, data: { selected: true } });
-    ai.architectOptions = { secondsPerSequence: 30, composite: { name: 'Pieter Graanhout' } };
-    await projects.enqueueJob(p.id, { type: 'STORY_ARCHITECTURE' }, 'editor');
-    await runner.drain();
-    await projects.recordApproval(p.id, { gate: 'STORY', decision: 'APPROVED' }, 'editor');
-    await projects.generateScript(p.id, {}, 'editor');
-    await runner.drain();
-    await projects.recordApproval(p.id, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
-    const { run: number } = await voice.createRun(p.id, { scope: { kind: 'AUDITION', seconds: 20 } }, 'editor');
-    await runner.drain();
-    const run = await db.voiceRun.findUniqueOrThrow({ where: { projectId_number: { projectId: p.id, number } } });
-    await storyboards.generate(p.id, { narration: { runId: run.id }, selectionRevision: 0, confirm: true }, 'editor');
-    await runner.drain();
-    const board = await db.storyboard.findFirstOrThrow({ where: { projectId: p.id }, orderBy: { version: 'desc' } });
-    await db.storyboard.update({ where: { id: board.id }, data: { status: 'APPROVED', decidedBy: 'editor', decidedAt: new Date() } });
-    await setProjectChannel(db, p.id, seeded.channelId);
-    expect(await resolveChannelConfig(db, p.id)).toMatchObject({ pinned: true, guide: { version: channelGuide.version }, profile: { visual: { narrator: SAY_WHAT_NARRATOR } } });
-
-    const { render, job } = await animation.render(p.id, { storyboardId: board.id, version: board.version, confirm: true, maxCostUsd: 2 }, 'editor');
-    await runner.drain();
-    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
-    expect(done.error).toBeNull();
-    expect(done.status).toBe('SUCCEEDED');
-    const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
-    const spec = RenderSpec.parse(row.spec);
-    const report = AnimationRenderReport.parse((await animation.get(render.id)).report);
+    const { report, spec, seeded, channelGuide, guidesBefore } = await sayWhatStory(ai);
 
     // spec.narrator: the profile's height, his whole vector set in the render's mascot folder, a mouth level a frame.
     const narrator = spec.narrator!;
@@ -613,5 +644,32 @@ describe("the narrator on: a Say What? story through the render job, on the chan
     expect(ai.animationCalls.filter((c) => c.task === 'animation.choreograph').every((c) => c.system.includes('right of x 0.33'))).toBe(true);
     // Nothing of the channel's guide was changed to get here.
     expect(await db.channelStyleGuide.count({ where: { channelId: seeded.channelId } })).toBe(guidesBefore);
+  });
+
+  it("FIX-AT-SOURCE (SW-049): a drawing defect the look judge sees on the stills is checked on the picture alone, drawn again before the video, its scenes looked at once more, and the video rendered once", { timeout: 900_000 }, async () => {
+    const ai = new NarratorRunAI();
+    ai.defect = 'a helicopter drawn beside him';
+    const { report, seeded } = await sayWhatStory(ai);
+    // The first look named a picture of the trader in the first scene; the re-check was told what was seen, and saw it.
+    expect(ai.named).toHaveLength(1);
+    const item = ai.named[0]!;
+    const [kind, key] = item.split(' ') as ['pose' | 'character', string];
+    expect(ai.rechecks).toHaveLength(1);
+    expect(ai.rechecks[0]).toContain(ai.defect);
+    expect(report.castRecheck).toMatchObject({ checked: 1, unchecked: 0, failed: [{ kind, key }] });
+    // Drawn again in this render, told so; every scene that showed it looked at again before the video.
+    const notes = report.look!.notes.join('\n');
+    expect(notes).toContain(`the judge saw a drawing defect in ${item} (${ai.defect}): drawn again before the video, told so`);
+    expect(report.newCast.filter((c) => c.kind === kind && c.key === key)).toHaveLength(2);
+    expect(report.look).toMatchObject({ ran: true, rounds: 2, ok: true });
+    expect(ai.animationCalls.filter((c) => c.task === 'animation.look-judge').length).toBeGreaterThanOrEqual(2);
+    // The video was rendered once, after the fixes.
+    expect(Object.keys(report.stepsMs)).toEqual(expect.arrayContaining(['look', 'render', 'mix']));
+    expect(Object.keys(report.stepsMs)).not.toContain('render.2');
+    // The library keeps the new picture, unmarked and checked under the current re-check.
+    const character = await db.castCharacter.findFirstOrThrow({ where: { channelId: seeded.channelId, key: key.split('/')[0]! } });
+    const row = kind === 'pose' ? await db.castPose.findFirstOrThrow({ where: { characterId: character.id, poseKey: key.split('/')[1]! } }) : character;
+    expect(row.status).toBe('APPROVED');
+    expect(row.qa).not.toHaveProperty('lookDefects');
   });
 });

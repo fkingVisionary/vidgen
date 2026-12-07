@@ -647,7 +647,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
             for (const d of seen.defects) {
               const marked = await lib.markDefect(d, [d.defect]);
               castDefects.push({ ...d, marked });
-              notes.push(castDefectNote(d, marked));
+              notes.push(castDefectNote(d, marked ? 'marked' : 'notLibrary'));
             }
           }
         } catch (err) {

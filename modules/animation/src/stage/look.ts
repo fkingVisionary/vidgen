@@ -22,13 +22,15 @@ import { needOfPath, type ShotInput } from './types.ts';
  * A drawing defect of a cast picture (two pupils in one eye) is nothing a
  * re-staging can fix. Every judge but History & Economics' (asked what it
  * always was) is told which cast pictures are on screen in each frame and
- * names such a defect by its cast item (castDefects); the item is marked in
- * the library and the next render that uses it draws it again (castDefectsOf,
- * CastLibrary.markDefect).
+ * names such a defect by its cast item (castDefects). FIX-AT-SOURCE (SW-049):
+ * the judge looks at stills drawn from the spec before any video (stills.ts),
+ * and the render checks a person's picture on its own, told what was seen,
+ * then draws what is wrong again before its video is rendered once
+ * (castDefectsOf; the job's fixDrawings; CastLibrary.recheck, markDefect).
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.6-2026-12-04';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.7-2026-12-07';
 
 /**
  * SW-039: the corner-label line of a channel whose honesty labels are spoken (visual.honestyLabels 'spoken'): only a
@@ -44,7 +46,7 @@ export const SPOKEN_LOOK_SUFFIX = 'spoken-1';
  * its helicopter as toys at the people's feet, and its judge, told only that objects have "plausible sizes next to a
  * person", never said so. Its issue starts with "SCALE:" (as "EMPTY:" and "WORDS:" do) and goes to the re-staging
  * with the others. The same render's helicopter was a library picture of a car: a vehicle drawn as another kind than
- * its cast item names is a drawing defect of that picture (castDefects), drawn again for the next render. A render
+ * its cast item names is a drawing defect of that picture (castDefects), drawn again before the video. A render
  * under such a guide records SCALE_PROMPT_SUFFIX (stage/scale.ts) in its version; every other judge's prompt is as it
  * was.
  */
@@ -216,7 +218,7 @@ export async function sampleFrames(video: string, scenes: readonly LookScene[], 
 
 /** What a judge that is asked for the cast's drawing defects is told (never History & Economics'). */
 export const CAST_DEFECTS_RULE =
-  '- CAST DEFECTS (castDefects): a scene\'s line lists the cast pictures on screen ("pose <character>/<pose>", "character <key>", "prop <key>"). When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger, a doubled, merged or melted feature, a broken outline, letters inside the drawing), name it in that scene\'s castDefects: "item" copied exactly from the scene\'s list, "defect" in a few words. That picture is then drawn again for the next render. Never for a set, never for a staging fault (position, size, overlap, cut off by the frame, an object not in a hand, the wrong pose), which belongs in issues, and never for the channel\'s own way of drawing (what the STYLE ANCHOR also does). [] when you see none.';
+  '- CAST DEFECTS (castDefects): a scene\'s line lists the cast pictures on screen ("pose <character>/<pose>", "character <key>", "prop <key>"). When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger, a doubled, merged or melted feature, a broken outline, letters inside the drawing), name it in that scene\'s castDefects: "item" copied exactly from the scene\'s list, "defect" in a few words. Something beside a person that seems to be part of that person\'s own picture (an aircraft, a vehicle, another figure or a box drawn with them) is a defect of that person\'s picture too. The picture is checked on its own and drawn again before the video is made, so name what you see. Never for a set, never for a staging fault (position, size, overlap, cut off by the frame, an object not in a hand, the wrong pose), which belongs in issues, and never for the channel\'s own way of drawing (what the STYLE ANCHOR also does). [] when you see none.';
 
 /**
  * PILOT-FIX-6: the narrator's own red question mark. His reading pose has one beside his antenna (and his hoodie
@@ -397,9 +399,19 @@ export function castDefectsOf(s: LookScene, answer: LookJudgeAnswer | undefined)
   return { defects, notes };
 }
 
+/** What became of a cast defect the judge saw, before the video was rendered (FIX-AT-SOURCE: the job's fixDrawings). */
+export const DEFECT_OUTCOMES = {
+  redrawn: 'drawn again before the video, told so',
+  notInDrawing: 'the picture checked on its own does not have it (how the scene was staged): not drawn again',
+  leftOut: 'no redraw passed: left out of this render',
+  keptProp: 'no redraw passed: the prop is used as it was',
+  notLibrary: 'not drawn again (it is not an approved library item)',
+  marked: 'marked, the next run that uses it draws it again, told so',
+} as const;
+export type DefectOutcome = keyof typeof DEFECT_OUTCOMES;
+
 /** What a run's notes say of a cast defect the judge saw. */
-export const castDefectNote = (d: LookCastDefect, marked: boolean): string =>
-  `${d.scene}: the judge saw a drawing defect in ${d.kind} ${d.key} (${d.defect}): ${marked ? 'marked, the next render that uses it draws it again, told so' : 'not marked (it is not an approved library item)'}`;
+export const castDefectNote = (d: LookCastDefect, outcome: DefectOutcome): string => `${d.scene}: the judge saw a drawing defect in ${d.kind} ${d.key} (${d.defect}): ${DEFECT_OUTCOMES[outcome]}`;
 
 /** A scene's score from the judge's answer (missing: null). */
 export function scoreOf(s: LookScene, answer: LookJudgeAnswer | undefined, threshold: number): LookSceneScore | null {

@@ -106,7 +106,7 @@ describe("the look judge's cast defects in the look bench", () => {
     // Mapped and marked; the run's record and its notes say so.
     expect(one.r.castDefects).toEqual([{ scene: 'SH001', kind: 'pose', key: DANCER, defect: DEFECT, marked: true }]);
     expect(one.scores.castDefects).toEqual(one.r.castDefects);
-    expect(one.r.notes).toContain(`SH001: the judge saw a drawing defect in pose ${DANCER} (${DEFECT}): marked, the next render that uses it draws it again, told so`);
+    expect(one.r.notes).toContain(`SH001: the judge saw a drawing defect in pose ${DANCER} (${DEFECT}): marked, the next run that uses it draws it again, told so`);
     // What could not be mapped is only a note, with the items it most likely belongs to.
     expect(one.r.notes).toContain('SH004: the judge saw a drawing defect ("an extra thumb") in "the old doctor", which is no cast picture on screen in this scene (one of: pose the-physician/holding-paper, pose the-physician/shrugging): nothing was marked');
     const pose = async () => db.castPose.findFirstOrThrow({ where: { poseKey: 'dancing', character: { key: 'the-dancers-of-strasbourg-1' } } });
