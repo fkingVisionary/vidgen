@@ -195,9 +195,21 @@ export interface CharacterLook {
   features?: string | null;
 }
 
-/** The look part of a character's prompt: one person, the costume, the distinguishing features. */
-function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>): string {
+/**
+ * How a person painted without the style anchor as its reference opens (PILOT-FIX-5b): the clothes first, as the
+ * clothes it wears and no others. On Say What?, whose modern figure anchor wears a light blue shirt and grey trousers,
+ * a prosecutor and the appeal court's people, asked for in plain suits, came back in that shirt and those trousers
+ * attempt after attempt, whatever the words said after the style: the image model drew the reference's clothes.
+ * Painted without it, the words are all it has, and the clothes come before anything else about the person.
+ */
+export const CLOTHES_FIRST = 'one single person dressed in exactly these clothes, in these colours, and no others';
+
+/** The look part of a character's prompt: one person, the costume, the distinguishing features (`clothesFirst`: the costume before the person). */
+function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>, clothesFirst = false): string {
   const body = c.basis === 'REAL_LABELLED' ? (flatLook(v) ? `a generic cartoon figure: ${clean(c.genericFigure!)}, not a likeness of any real person` : `a generic illustrated figure with ${GENERIC_FACE}: ${clean(c.genericFigure!)}, not a likeness of any real person`) : withoutLighting(c.description);
+  if (clothesFirst && c.costume?.trim()) {
+    return [`${CLOTHES_FIRST}: ${withoutLighting(c.costume)}`, `the person: ${body}`, c.features?.trim() ? `distinguishing features: ${withoutLighting(c.features)}` : null].filter(Boolean).join('; ');
+  }
   return [
     `one single person: ${body}`,
     c.costume?.trim() ? `wearing ${withoutLighting(c.costume)}` : null,
@@ -209,7 +221,11 @@ function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>)
 
 const SINGLE_AVOID = ['two people', 'several people', 'crowd', 'group', 'extra heads', 'merged figures', 'scattered eyes', 'floating eyes'];
 
-export function characterPrompt(style: ChannelStylePack | PromptStyle, c: CharacterLook): CastPrompt {
+/**
+ * A character's base drawing. `clothesFirst` (a person painted without the style anchor as its reference, PILOT-FIX-5b):
+ * its costume is said before anything else about it (CLOTHES_FIRST).
+ */
+export function characterPrompt(style: ChannelStylePack | PromptStyle, c: CharacterLook, o: { clothesFirst?: boolean } = {}): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   if (c.basis === 'REAL_LABELLED') {
     if (!c.genericFigure) throw new CastPromptError(`${c.name} is a real person: a generic figure to draw instead of a likeness is required`);
@@ -217,7 +233,7 @@ export function characterPrompt(style: ChannelStylePack | PromptStyle, c: Charac
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s), o.clothesFirst)}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stickFigures(s) ? STICK_AVOID : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }

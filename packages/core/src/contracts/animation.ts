@@ -96,8 +96,19 @@ export const CastPlanReport = z.object({
 });
 export type CastPlanReport = z.infer<typeof CastPlanReport>;
 
-/** A cast item's asset QA as the render report shows it. */
-export const CastQaReport = z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), status: z.enum(['APPROVED', 'REJECTED', 'UNCHECKED']), attempts: z.number().int().min(0), reasons: z.array(z.string()) });
+/**
+ * A cast item's asset QA as the render report shows it. `withoutStyleReference`: at least one of its attempts was
+ * painted without the style anchor as its reference (PILOT-FIX-5b); every attempt after the first such one is too, so
+ * an APPROVED item that has it keeps a picture painted that way. Absent: none was.
+ */
+export const CastQaReport = z.object({
+  kind: z.enum(ANIMATION_CAST_KINDS),
+  key: z.string(),
+  status: z.enum(['APPROVED', 'REJECTED', 'UNCHECKED']),
+  attempts: z.number().int().min(0),
+  reasons: z.array(z.string()),
+  withoutStyleReference: z.boolean().optional(),
+});
 export type CastQaReport = z.infer<typeof CastQaReport>;
 
 /** The contact-sheet review of the whole cast of a video. */

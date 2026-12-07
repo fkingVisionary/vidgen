@@ -69,7 +69,7 @@ import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
-import { lostToCastNote, withoutLostToCast } from './lost-cast.ts';
+import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { MAX_PROP_HEIGHT, choreographed, coherentGroups, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -1328,9 +1328,12 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map() };
     const needs = new Map<string, CastNeed>();
     for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
+    // The shots each person is in, these scenes' added to those an earlier staging of the render planned (a re-staging
+    // plans only the shots it stages again): a person in many gets one attempt more at the asset QA (PILOT-FIX-5b).
+    for (const [who, shots] of shotsOfPeople(scenes)) state.shots.set(who, new Set([...(state.shots.get(who) ?? []), ...shots]));
     const realImages = !ctx.providers.image.info.mock;
     const put = async (path: string, assetId: string) => {
       const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true, width: true, height: true } });
@@ -1351,7 +1354,7 @@ class RenderRun {
         try {
           const r = await fn();
           if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
-          if (r.qa) state.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))].slice(0, 8) });
+          if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
           if (r.item.status === 'REJECTED') {
             miss(kind, key, 'failed the asset QA after its regenerations');
             if (kind === 'set') state.rejectedSets.set(key, { attempts: r.qa?.attempts.length ?? 0, reasons: rejectionReasons(r.qa ?? (r.item as { qa?: unknown }).qa) });
@@ -1414,7 +1417,7 @@ class RenderRun {
       try {
         const r = await fn();
         if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
-        if (r.qa) state.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))].slice(0, 8) });
+        if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
         return r.item.status === 'APPROVED' ? r.item : row;
       } catch (err) {
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return row;
@@ -1435,7 +1438,7 @@ class RenderRun {
         const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const again = found && markedDefects(found.qa).length ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
         const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec)) : found;
-        const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec)) : null);
+        const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
         if (!row && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
         if (item) {
@@ -1540,14 +1543,14 @@ class RenderRun {
         const characterId = cast.characters.get(character);
         if (!characterId) return null;
         const r = await lib.ensurePose(characterId, pose, { force: true, notes: [issue] });
-        if (r.qa) cast.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))] });
+        if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
         return r.created && r.item.status === 'APPROVED';
       }
       const spec = cast.specs.get(`${kind}:${key}`) ?? (await this.specFromRow(lib, kind, key));
       if (!spec) return null;
       const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'set' ? await lib.ensureSet(spec.spec, { force: true, notes: [issue] }) : null;
       if (!r) return null;
-      if (r.qa) cast.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))] });
+      if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
       if (r.created && r.item.status === 'APPROVED') {
         if (kind === 'character') {
           // Its poses were retired with the old base: drawn again from the new one.
@@ -1778,6 +1781,14 @@ interface CastState {
   mockPictures: Set<string>;
   /** Public-dir path → the picture's width against its height (what the framing of the actors reckons a pose's width from). */
   aspects: Map<string, number>;
+  /** Character key → the shots that ask for it (its base or a pose), in every staging this render planned (shotsOfPeople). */
+  shots: Map<string, Set<string>>;
+}
+
+/** A painted item's QA as the render report shows it: its reasons once each (the first `max`), and whether an attempt was painted without the style reference. */
+function castQaOf(kind: CastQaReport['kind'], key: string, qa: CastQaRecord, max?: number): CastQaReport {
+  const reasons = [...new Set(qa.attempts.flatMap((a) => a.reasons))];
+  return { kind, key, status: qa.status, attempts: qa.attempts.length, reasons: max === undefined ? reasons : reasons.slice(0, max), ...(qa.attempts.some((a) => a.withoutStyleReference) ? { withoutStyleReference: true } : {}) };
 }
 
 /** Records a library picture's shape (its stored size: a sprite's is its figure's own box). */

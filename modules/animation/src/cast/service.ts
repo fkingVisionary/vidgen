@@ -1,5 +1,6 @@
 import {
   CAST_QA_MAX_REGENERATIONS,
+  CAST_QA_RECORD_MAX_ATTEMPTS,
   CAST_SET_PAINT_SIZE,
   CAST_SET_SIZE,
   CAST_SPRITE_SIZE,
@@ -23,7 +24,7 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { QA_PROMPT_VERSION, QA_TASK, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { OFF_BRIEF_PREFIX, QA_PROMPT_VERSION, QA_TASK, STYLE_MISMATCH_REASON, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -49,11 +50,22 @@ export const imageModelOf = (guide: Pick<EffectiveGuide, 'content'>): string | n
  * alone approve it; when a real vision call cannot be made the item is saved
  * DRAFT (usable in this render, never reused).
  *
+ * Where the anchors are style only (PILOT-FIX-5b), a person (a character or
+ * a pose) whose round failed because the QA found it not the brief's person
+ * gets one attempt painted without the anchor as its reference (its look in
+ * words, judged by the same QA beside the anchor), and a character in many
+ * shots one attempt more (furtherAttempt); never the redraw of an approved
+ * one, which keeps its picture when the redraw fails. Such an attempt is never
+ * kept unjudged, and its drawing style must pass. A person rejected before, in
+ * the same words, is painted on from its stored attempts when they allow one.
+ *
  * An item that exists but is not APPROVED (made before Revision 2, retired,
  * a draft) is regenerated in place (same row, same key; its old assets stay
  * for the renders that used them); a regenerated character's poses are
  * retired with it. A REJECTED item is tried again only under a newer guide
- * version (new anchors or rules), or when forced (the contact-sheet review).
+ * version (new anchors or rules), asked for in other words, when forced (the
+ * contact-sheet review), or (a person, above) when its stored attempts allow
+ * one more (see shouldPaint).
  *
  * An APPROVED character, pose or prop the look judge saw a drawing defect in
  * on screen (markDefect: two pupils in one eye) is drawn again by the next
@@ -102,6 +114,57 @@ export interface EnsureOptions {
   force?: boolean;
   /** Notes the regeneration must fix (added to the prompt, recorded on the QA). */
   notes?: string[];
+  /**
+   * A character: how many shots of the render it is in (its base drawing, which each of its poses is drawn from,
+   * carries all of them). Where the anchors are style only, one in MANY_SHOTS or more gets an attempt more (furtherAttempt).
+   */
+  shots?: number;
+}
+
+/** A character in this many shots or more gets one attempt more where the anchors are style only: losing it empties every one of them. */
+export const MANY_SHOTS = 5;
+
+/** How an attempt beyond a QA round is painted: without the style anchor as its reference, or with it. */
+export type FurtherAttempt = 'without the style reference' | 'with the style reference';
+/** The ledger's word for an attempt painted without the style anchor as its reference (its request's `path`). */
+export const WITHOUT_STYLE_REFERENCE: FurtherAttempt = 'without the style reference';
+const WITH_STYLE_REFERENCE: FurtherAttempt = 'with the style reference';
+
+/**
+ * The attempt a person (a character or a pose) is painted with after its QA round failed, or null: none
+ * (PILOT-FIX-5b). Only where the channel's anchors are style only and it has a figure anchor: the caller asks for
+ * nothing else. On Say What? people were lost to the asset QA because the image model drew the style anchor's clothes
+ * (its modern figure's light blue shirt and grey trousers) instead of the brief's, in every attempt of the round, each
+ * told why the one before failed.
+ *
+ * - A round in which the QA found the picture not the brief's person ("not the brief: …") is followed by one attempt
+ *   without the anchor as its reference: the look said in words (the style pack and the figure's build, a character's
+ *   clothes said first), judged by the same QA beside the anchor. Once for an item, never again for that reason.
+ * - A character in MANY_SHOTS or more shots then gets one attempt more, painted as its last was (without the anchor
+ *   once an attempt was, else with it, told why the last failed).
+ *
+ * Nothing further after a passed attempt, a round the budget cut short, or a full record: an item gets at most two
+ * attempts beyond its round, and its record never more than CAST_QA_RECORD_MAX_ATTEMPTS.
+ */
+export function furtherAttempt(attempts: readonly CastQaAttempt[], o: { kind: QaKind; shots?: number | undefined }): FurtherAttempt | null {
+  const last = attempts.at(-1);
+  if (!last || last.passed || (o.kind !== 'character' && o.kind !== 'pose')) return null;
+  const round = 1 + CAST_QA_MAX_REGENERATIONS;
+  if (attempts.length < round || attempts.length >= CAST_QA_RECORD_MAX_ATTEMPTS) return null;
+  const without = attempts.some((x) => x.withoutStyleReference);
+  if (!without && attempts.some((x) => x.reasons.some((r) => r.startsWith(OFF_BRIEF_PREFIX)))) return WITHOUT_STYLE_REFERENCE;
+  const many = o.kind === 'character' && (o.shots ?? 0) >= MANY_SHOTS;
+  if (attempts.length < round + (without ? 1 : 0) + (many ? 1 : 0)) return last.withoutStyleReference ? WITHOUT_STYLE_REFERENCE : WITH_STYLE_REFERENCE;
+  return null;
+}
+
+/** Why an attempt painted without the style reference failed when its QA could not be made (a real AI): it is never kept unjudged. */
+export const UNJUDGED_WITHOUT_REFERENCE = 'painted without the style reference, and the QA that compares it with the style anchor could not be made';
+
+/** Why an attempt beyond its round is made, as the ledger records it (its request's `beyondRound`). */
+function whyFurther(attempts: readonly CastQaAttempt[], path: FurtherAttempt, shots: number | undefined): string {
+  if (path === WITHOUT_STYLE_REFERENCE && !attempts.some((x) => x.withoutStyleReference)) return "the QA found the pictures painted with the style reference not the brief's person";
+  return `one attempt more for a person in ${shots ?? 0} shots`;
 }
 
 /** What a style-anchor candidate is painted from: a fictional figure, or an environment. */
@@ -254,14 +317,35 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castCharacter.findUnique({ where });
     const characterAsked = async () => characterPrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), spec).prompt;
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`, undefined, characterAsked))) return { item: existing, created: false };
+    // Where the anchors are style only, a person can be painted without the anchor as its reference (PILOT-FIX-5b).
+    const styleOnly = anchorIsStyleOnly(visualPolicy(guide.content.profile));
+    const further = styleOnly ? async (attempts: readonly CastQaAttempt[]) => !!spriteAnchor(await this.anchors(guide)) && furtherAttempt(attempts, { kind: 'character', shots: opts.shots }) !== null : undefined;
+    const paint = existing ? await this.shouldPaint(existing, guide, opts, `character ${spec.key}`, undefined, characterAsked, further) : true;
+    if (existing && !paint) return { item: existing, created: false };
     const marks = marksOf(existing);
     const notes = notesWith(opts.notes, marks);
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), notes);
     const description = `${spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description}; costume: ${spec.costume}; features: ${spec.features}`;
-    const done = await this.generate({ kind: 'character', item: `character:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['character', spec.key, guide.guideId], description, notes, model: imageModelOf(guide) });
+    // Without the anchor: the look in words (the style pack and the figure's build), the clothes said first, no reference.
+    // Not for the redraw of an approved person (a review's, a marked defect's): a failed redraw keeps it, nobody is lost.
+    const withoutReference = anchor && styleOnly && existing?.status !== 'APPROVED' ? { prompt: withNotes(characterPrompt(promptStyleOf(guide, false), spec, { clothesFirst: true }), notes), references: [] } : null;
+    const done = await this.generate({
+      kind: 'character',
+      item: `character:${spec.key}`,
+      prompt: p,
+      size: CAST_SPRITE_SIZE,
+      references: anchor ? [anchor.bytes] : [],
+      anchor,
+      anchorIds: anchors,
+      seedParts: ['character', spec.key, guide.guideId],
+      description,
+      notes,
+      model: imageModelOf(guide),
+      ...(withoutReference ? { further: { withoutReference, shots: opts.shots } } : {}),
+      ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
+    });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
     // of a marked defect, and its mark is cleared (one bounded round a mark).
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castCharacter.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
@@ -311,7 +395,11 @@ export class CastLibrary {
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
     const poseAsked = async () => posePrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), character, poseDescription(key, opts.description)).prompt;
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId, poseAsked))) return { item: existing, created: false };
+    // Where the anchors are style only, a pose can be painted from its base drawing alone, without the anchor (PILOT-FIX-5b).
+    const styleOnly = anchorIsStyleOnly(visualPolicy(guide.content.profile));
+    const further = styleOnly ? async (attempts: readonly CastQaAttempt[]) => !!spriteAnchor(await this.anchors(guide)) && furtherAttempt(attempts, { kind: 'pose' }) !== null : undefined;
+    const paint = existing ? await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId, poseAsked, further) : true;
+    if (existing && !paint) return { item: existing, created: false };
     // A marked pose of a character that can have no new poses stays as it is.
     if (existing?.status === 'APPROVED' && !opts.force && (character.status === 'RETIRED' || character.status === 'REJECTED')) return { item: existing, created: false };
     if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
@@ -323,6 +411,9 @@ export class CastLibrary {
     const notes = notesWith(opts.notes, marks);
     const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), notes);
     const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
+    // Without the anchor: the base drawing its only reference, the look in words (the style pack and the figure's build).
+    // Not for the redraw of an approved pose: a failed redraw keeps it, nothing is lost.
+    const withoutReference = anchor && styleOnly && existing?.status !== 'APPROVED' ? { prompt: withNotes(posePrompt(promptStyleOf(guide, false), character, description), notes), references: [base] } : null;
     const done = await this.generate({
       kind: 'pose',
       item: `pose:${character.key}/${key}`,
@@ -336,6 +427,8 @@ export class CastLibrary {
       description: `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
       notes,
       model: imageModelOf(guide),
+      ...(withoutReference ? { further: { withoutReference } } : {}),
+      ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
     });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
     // of a marked defect, and its mark is cleared (one bounded round a mark).
@@ -634,8 +727,14 @@ export class CastLibrary {
    * anything else (a draft, a retired one) always. The library is one row per
    * channel and key, shared by every version: an APPROVED item drawn under a
    * newer version is reused by a project pinned to an older one.
+   *
+   * A person rejected by the same version in the same words (`further`: where
+   * the anchors are style only) is painted on from its stored attempts when
+   * furtherAttempt allows them (PILOT-FIX-5b: a person rejected before the
+   * attempt without the style reference existed gets it once): `earlier` holds
+   * the stored attempts, and only the further ones are painted.
    */
-  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string; prompt?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string, askedNow?: () => Promise<string>): Promise<boolean> {
+  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string; prompt?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string, askedNow?: () => Promise<string>, further?: (attempts: readonly CastQaAttempt[]) => Promise<boolean>): Promise<boolean | { earlier: CastQaAttempt[] }> {
     if (opts.force) return true;
     if (row.status === 'APPROVED') return markedDefects(row.qa).length > 0;
     if (row.status === 'REJECTED') {
@@ -646,13 +745,23 @@ export class CastLibrary {
         // again: story 1's 35 people rejected for a name card or a crowd were never drawn again under that version.
         // The words as asked, without a call's own notes (". Fix: …"): notes alone never paint a rejected item again.
         if (made.version === guide.version && askedNow && row.prompt !== undefined && (await askedNow()) !== withoutNotes(row.prompt)) return true;
+        // In the same words, a person goes on from its stored round when that round allows an attempt more (bounded:
+        // each one is stored with it, and furtherAttempt allows none past its two).
+        if (made.version === guide.version && further) {
+          // Checked against the record's shape, and kept as stored (the parse would drop the channel's own QA answers).
+          const stored = CastQaRecord.safeParse(row.qa);
+          if (stored.success && (await further(stored.data.attempts))) return { earlier: [...(row.qa as CastQaRecord).attempts] };
+        }
         throw new CastRejectedError(what, rejectionReasons(row.qa));
       }
     }
     return true;
   }
 
-  /** Paints until an attempt passes the QA (new seed each time, at most 1 + CAST_QA_MAX_REGENERATIONS attempts). */
+  /**
+   * Paints until an attempt passes the QA (new seed each time, at most 1 + CAST_QA_MAX_REGENERATIONS attempts in a
+   * round); a person whose round failed goes on with the attempts furtherAttempt allows (`further`).
+   */
   private async generate(a: {
     kind: QaKind;
     item: string;
@@ -674,14 +783,27 @@ export class CastLibrary {
     draftOnBudget?: boolean;
     /** resumeSet only: called when a picture has been painted, with every attempt so far and that picture's (counted as failed until it is judged). */
     onPainted?: (attempts: readonly CastQaAttempt[]) => Promise<void>;
+    /**
+     * A person, where the channel's anchors are style only and it has a figure anchor (PILOT-FIX-5b): how it is painted
+     * without the anchor as its reference (its prompt, and its references: none for a character, its base drawing for
+     * a pose), and the shots a character is in. A round that fails goes on with what furtherAttempt allows.
+     */
+    further?: { withoutReference: { prompt: CastPrompt; references: ImageReference[] }; shots?: number | undefined };
+    /** With `earlier` (a person's stored round, shouldPaint): only the attempts furtherAttempt allows, never the round again. */
+    furtherOnly?: boolean;
   }): Promise<Passed> {
     const attempts: CastQaAttempt[] = [...(a.earlier ?? [])];
-    let last: { painted: Painted; key: KeyoutResult | null; seed: number } | null = null;
-    let unchecked = false;
-    let refused = false;
+    // Written by each attempt below (typed as declared: a closure assigns them).
+    let last = null as { painted: Painted; key: KeyoutResult | null; seed: number } | null;
+    let unchecked = false as boolean;
+    let refused = false as boolean;
+    let unjudged = false as boolean;
     const anchorIds = [a.anchorIds.character?.assetId, a.anchorIds.set?.assetId].filter((x): x is string => !!x);
-    for (let n = attempts.length; n <= CAST_QA_MAX_REGENERATIONS; n++) {
-      const seed = castSeed(this.channelId, ...a.seedParts, a.notes?.length ? `review:${a.notes.join('|')}` : '', n === 0 ? '' : `retry-${n}`);
+    const notesPart = a.notes?.length ? `review:${a.notes.join('|')}` : '';
+    // One attempt (`path`: an attempt beyond the round): painted, keyed and judged. False: the budget refused its picture.
+    const attempt = async (n: number, path: FurtherAttempt | null): Promise<boolean> => {
+      const without = path === WITHOUT_STYLE_REFERENCE;
+      const seed = path ? castSeed(this.channelId, ...a.seedParts, notesPart, `retry-${n}`, path) : castSeed(this.channelId, ...a.seedParts, notesPart, n === 0 ? '' : `retry-${n}`);
       const { image } = this.deps.providers;
       const price = image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}) });
       // Fail closed: a real call without a price would pass any ceiling unseen (MOCK pictures cost nothing).
@@ -689,13 +811,18 @@ export class CastLibrary {
       const usd = price.usd;
       if (this.deps.budget && !(await this.deps.budget('image', usd))) {
         refused = true;
-        if (last) break; // keep what was painted: judged below as it stands
+        if (last) return false; // keep what was painted: judged below as it stands
         throw new CastBudgetError(a.item);
       }
-      // A retry is told what was wrong with the attempt before it (a new seed alone repeats the same mistake).
+      // A retry is told what was wrong with the attempt before it (a new seed alone repeats the same mistake). The first
+      // picture without the anchor is not: what the anchor's pictures were rejected for names the anchor's clothes.
       const before = attempts.at(-1);
-      const prompt = before && before.reasons.length ? retryPrompt(a.prompt, before.reasons) : a.prompt;
-      const painted = await this.paint(prompt, seed, a.size, a.references, { item: a.item, attempt: n }, a.model ?? null);
+      const asked = without ? a.further!.withoutReference.prompt : a.prompt;
+      const told = before && before.reasons.length && (!without || before.withoutStyleReference) ? before.reasons : [];
+      const prompt = told.length ? retryPrompt(asked, told) : asked;
+      // Where a person can be painted without the anchor, the ledger says how each of its pictures and checks was made.
+      const ledger = a.further ? { path: path ?? WITH_STYLE_REFERENCE, ...(path ? { beyondRound: whyFurther(attempts, path, a.further.shots) } : {}) } : {};
+      const painted = await this.paint(prompt, seed, a.size, without ? a.further!.withoutReference.references : a.references, { item: a.item, attempt: n, ...ledger }, a.model ?? null);
       await a.onPainted?.([...attempts, { seed, passed: false, vision: null, keyout: null, reasons: [] }]);
       let key: KeyoutResult | null = null;
       let keyout: CastQaKeyout | null = null;
@@ -712,19 +839,39 @@ export class CastLibrary {
       const reasons = keyout && !keyout.ok ? [...keyout.problems] : [];
       let vision: QaVerdict | null = null;
       if (!reasons.length) {
-        const v = await this.vision(a, painted.result.bytes, key?.png ?? null);
-        if (v === 'unchecked') unchecked = true;
-        else {
+        const v = await this.vision({ ...a, ledger }, painted.result.bytes, key?.png ?? null);
+        // Painted without the anchor, a picture is never kept unjudged: only the QA compares it with the anchor (a MOCK
+        // AI judges nothing: the key-out alone approves it, as it does any picture).
+        if (v === 'unchecked') {
+          if (without && !this.deps.providers.ai.info.mock) {
+            reasons.push(UNJUDGED_WITHOUT_REFERENCE);
+            unjudged = true;
+          } else unchecked = true;
+        } else {
           vision = v;
           if (!visionPassed(v, a.kind)) reasons.push(...visionReasons(v, a.kind));
           // A set the QA did not say shows its own place (where the anchors are style only) was not checked for it.
           else if (placeUnanswered(v, a.kind, (await this.guide()).content)) unchecked = true;
+          // Its drawing style is the QA's to vouch for when no reference gave it: the one style answer that fails a picture.
+          if (without && v.matchesStyleAnchor === false) reasons.push(STYLE_MISMATCH_REASON);
         }
       }
       const passed = reasons.length === 0;
-      attempts.push({ seed, passed, vision, keyout, reasons });
-      if (passed) break;
+      attempts.push({ seed, passed, vision, keyout, reasons, ...(without ? { withoutStyleReference: true } : {}) });
+      return true;
+    };
+    for (let n = attempts.length; !a.furtherOnly && n <= CAST_QA_MAX_REGENERATIONS; n++) {
+      if (!(await attempt(n, null)) || attempts.at(-1)!.passed) break;
     }
+    // A person whose round failed: what furtherAttempt allows (none after the budget refused a picture, nor after a
+    // picture whose QA could not be made: the next one could not be judged either).
+    if (a.further && !refused) {
+      for (let path = furtherAttempt(attempts, { kind: a.kind, shots: a.further.shots }); path; path = furtherAttempt(attempts, { kind: a.kind, shots: a.further.shots })) {
+        if (!(await attempt(attempts.length, path)) || unjudged) break;
+      }
+    }
+    // Nothing painted (a stored round given nothing further: shouldPaint never asks for one): still rejected.
+    if (!last) throw new CastRejectedError(a.item.replace(':', ' '), [...new Set(attempts.flatMap((x) => x.reasons))]);
     const final = attempts.at(-1)!;
     // A failed last attempt rejects the item, unless the budget alone stopped the retries of a resumable set.
     const status: Passed['status'] = final.passed ? (unchecked && !this.deps.providers.ai.info.mock ? 'DRAFT' : 'APPROVED') : refused && a.draftOnBudget ? 'DRAFT' : 'REJECTED';
@@ -739,7 +886,7 @@ export class CastLibrary {
   }
 
   /** The vision check of one attempt, or 'unchecked' when none can be made (a MOCK AI, over the ceiling, a refused or failed call). */
-  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null; identity?: Uint8Array }, original: Uint8Array, sprite: Uint8Array | null): Promise<QaVerdict | 'unchecked'> {
+  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null; identity?: Uint8Array; ledger?: Record<string, unknown> }, original: Uint8Array, sprite: Uint8Array | null): Promise<QaVerdict | 'unchecked'> {
     const { providers } = this.deps;
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
@@ -773,7 +920,7 @@ export class CastLibrary {
             ...(this.deps.qaModel ? { model: this.deps.qaModel } : {}),
             ...(this.deps.signal ? { signal: this.deps.signal } : {}),
           }),
-        { request: { task: QA_TASK, kind: a.kind, images: images.length, promptVersion: QA_PROMPT_VERSION }, summarize: (x) => x.object },
+        { request: { task: QA_TASK, kind: a.kind, images: images.length, promptVersion: QA_PROMPT_VERSION, ...a.ledger }, summarize: (x) => x.object },
       );
       return r.object;
     } catch (err) {
@@ -783,7 +930,7 @@ export class CastLibrary {
   }
 
   /** One picture through the image provider, on the channel's image model when its profile names one (else the provider's default). */
-  private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string; attempt: number }, model: string | null = null): Promise<Painted> {
+  private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string; attempt: number; path?: FurtherAttempt; beyondRound?: string }, model: string | null = null): Promise<Painted> {
     const image = this.deps.providers.image;
     let callId: string | null = null;
     const refs = references.slice(0, 4);
