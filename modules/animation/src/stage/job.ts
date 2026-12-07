@@ -1518,9 +1518,11 @@ class RenderRun {
     // library now, told the defect. A person's picture that failed a check is never used: when no redraw passes (the
     // library leaves it REJECTED) or none can be made (the ceiling, the provider), the person is missing from this
     // render. A prop (never re-checked: its marks are the look judge's) is used as it is when its redraw fails.
-    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>): Promise<T | null> => {
+    // An approved picture drawn with another image model than the channel's now is drawn again too (MODEL-2, SW-050):
+    // one whose redraw fails or cannot be made is used as it is (nobody is lost to a change of model).
+    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>, owed = false): Promise<T | null> => {
       const marks = markedDefects(row.qa);
-      if (!marks.length) return row;
+      if (!marks.length && !owed) return row;
       const person = kind === 'character' || kind === 'pose';
       const failed = `its picture failed a check (${marks.slice(0, 2).join('; ')})`;
       try {
@@ -1535,7 +1537,7 @@ class RenderRun {
         return r.item;
       } catch (err) {
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) {
-          if (!person) return row;
+          if (!person || !marks.length) return row;
           miss(kind, key, `${failed} and it could not be drawn again (${err.message.slice(0, 200)})`);
           return null;
         }
@@ -1545,7 +1547,9 @@ class RenderRun {
     for (const { path, need } of wanted) {
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
-        const row = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const found = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const again = found && (await lib.owesModel(found)) ? (requested?.kind === 'set' ? requested : await this.specFromRow(lib, 'set', need.key)) : null;
+        const row = found && again?.kind === 'set' ? await redrawn('set', need.key, found, () => lib.ensureSet(again.spec), true) : found;
         // Where the anchors are style only, a set an earlier render left rejected is painted again, told why (bounded); still
         // rejected, its shot fails (never blank). On any other channel ensureSetAgain is ensureSet: the scene borrows a set.
         const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
@@ -1555,8 +1559,9 @@ class RenderRun {
       } else if (need.kind === 'character') {
         const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const marked = !!found && markedDefects(found.qa).length > 0;
-        const again = marked ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
-        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : found;
+        const owed = !!found && !marked && (await lib.owesModel(found));
+        const again = marked || owed ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
+        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0 }), owed) : found;
         // A person whose picture failed a check and whose redraw did not pass is left out (redrawn said why): never painted twice.
         const item = row ?? (!marked && requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
         if (!row && !marked && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
@@ -1574,8 +1579,9 @@ class RenderRun {
         if (item) await put(path, item.spriteAssetId);
       } else {
         const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
-        const again = found && markedDefects(found.qa).length ? (requested?.kind === 'prop' ? requested : await this.specFromRow(lib, 'prop', need.key)) : null;
-        const row = found && again?.kind === 'prop' ? await redrawn('prop', need.key, found, () => lib.ensureProp(again.spec)) : found;
+        const owed = !!found && !markedDefects(found.qa).length && (await lib.owesModel(found));
+        const again = found && (markedDefects(found.qa).length || owed) ? (requested?.kind === 'prop' ? requested : await this.specFromRow(lib, 'prop', need.key)) : null;
+        const row = found && again?.kind === 'prop' ? await redrawn('prop', need.key, found, () => lib.ensureProp(again.spec), owed) : found;
         const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);

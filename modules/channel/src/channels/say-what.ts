@@ -475,6 +475,15 @@ export interface SayWhatIds {
 }
 
 /**
+ * The owner's decision on the drawing model and the look's pass mark (SW-050, MODEL-2; the owner's words of
+ * 2026-12-07: "I feel like we almost certainly go to a better model ... and yeah the judge gate absolutely needs to
+ * move up"): after the drawing model comparison (MODEL-1), where Seedream 5.5 passed all ten of story 1's pictures
+ * (the model in use six), Say What?'s people, poses, props and places are drawn with Seedream 5.5, and a rendered
+ * scene whose lowest look score is under 8 of 10 (6 before) is staged again.
+ */
+export const SAY_WHAT_MODEL_DECISION = { decision: 'SW-050', date: '2026-12-07', imageModel: 'bytedance:seedream@5.5', lookThreshold: 8 } as const;
+
+/**
  * The profile (NewChannelProfile's input: every creative field stated), with the stored brand assets and the visual
  * profile family once the seed has made them; without them, every asset id and the family are null (the template).
  */
@@ -602,7 +611,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       maxWords: 4,
       mascot: 'optional',
     },
-    production: { videoCapUsd: SAY_WHAT_VIDEO_CAP_USD, animationCapUsd: null, imageModel: null, lookThreshold: null, episodeCapUsd: SAY_WHAT_EPISODE_CAP_USD },
+    // The drawing model and the look's pass mark the owner decided (SW-050).
+    production: { videoCapUsd: SAY_WHAT_VIDEO_CAP_USD, animationCapUsd: null, imageModel: SAY_WHAT_MODEL_DECISION.imageModel, lookThreshold: SAY_WHAT_MODEL_DECISION.lookThreshold, episodeCapUsd: SAY_WHAT_EPISODE_CAP_USD },
     publishing: { categoryId: '27', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.', honestTitles: true },
     // Subtle sound effects in every story's mix (SW-030).
     sfx: sayWhatSfx(),
@@ -664,6 +674,7 @@ const SAY_WHAT_TONES: MusicTone[] = ['curious', 'wonder', 'dramatic', 'tense', '
 
 /** The owner's decision on the music (SW-045). */
 export const SAY_WHAT_MUSIC_DECISION = { decision: 'SW-045', date: '2026-12-07' } as const;
+
 
 /**
  * Say What?'s music (SW-045, MUSIC-2; the owner's words of 2026-12-07: "the lud and schlatt music is all copyright

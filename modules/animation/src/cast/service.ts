@@ -372,6 +372,8 @@ export function qaCallTokens(images: number, promptChars: number): { input: numb
 export class CastLibrary {
   private readonly call: CallProvider;
   private anchorsCache: { guideId: string; anchors: LoadedAnchors } | null = null;
+  /** Each guide version's image model, read once (null: it names none). */
+  private readonly guideModels = new Map<string, string | null>();
 
   private constructor(
     private readonly deps: CastLibraryDeps,
@@ -401,6 +403,56 @@ export class CastLibrary {
     return this.anchorsCache.anchors;
   }
 
+  /**
+   * The image model a library picture was drawn with (MODEL-2, SW-050): the one stored on its QA record, else its guide
+   * version's (a pose has none of its own), else the image provider's default: no Say What? version named a model
+   * before SW-050, so every picture drawn before it is the default's.
+   */
+  private async drawnWith(row: { qa?: unknown; styleGuideId?: string }): Promise<string> {
+    const stored = (row.qa as { model?: unknown } | null)?.model;
+    if (typeof stored === 'string' && stored) return stored;
+    const id = row.styleGuideId;
+    if (id && !this.guideModels.has(id)) {
+      const g = await this.deps.db.channelStyleGuide.findUnique({ where: { id }, select: { profile: true } });
+      const own = (g?.profile as { production?: { imageModel?: unknown } } | null)?.production?.imageModel;
+      this.guideModels.set(id, typeof own === 'string' && own ? own : null);
+    }
+    return (id ? this.guideModels.get(id) : null) ?? this.deps.providers.image.defaults.model;
+  }
+
+  /**
+   * Whether an approved picture is drawn again for the channel's image model (MODEL-2, SW-050): it was drawn with another
+   * model, and no redraw for this one has failed its QA (that one kept the approved picture, and is not tried again).
+   * MOCK pictures are placeholders, whatever model is named: never drawn again for one.
+   */
+  async owesModel(row: { status: string; qa?: unknown; styleGuideId?: string }): Promise<boolean> {
+    if (row.status !== 'APPROVED' || this.deps.providers.image.info.mock) return false;
+    const now = imageModelOf(await this.guide()) ?? this.deps.providers.image.defaults.model;
+    if ((row.qa as { modelRedraw?: { model?: unknown } } | null)?.modelRedraw?.model === now) return false;
+    return (await this.drawnWith(row)) !== now;
+  }
+
+  /**
+   * An approved picture's redraw for the channel's image model (MODEL-2, SW-050): painted and checked as any other. One
+   * the budget, the price or the provider refuses keeps the approved picture as it is (null: tried again next time);
+   * one that fails its QA keeps it too, marked so that it is not tried again for this model ('kept'). `existing` null:
+   * not a redraw for the model (painted as it always was).
+   */
+  private async forModel<T extends { id: string; qa: unknown }>(existing: T | null, keep: (id: string, qa: Prisma.InputJsonValue) => Promise<T>, paint: () => Promise<Passed>): Promise<{ done: Passed } | { kept: T; qa?: CastQaRecord }> {
+    if (!existing) return { done: await paint() };
+    let done: Passed;
+    try {
+      done = await paint();
+    } catch (err) {
+      if (err instanceof CastBudgetError || err instanceof CastUnpricedError || err instanceof ProviderError) return { kept: existing };
+      throw err;
+    }
+    if (done.status === 'APPROVED') return { done };
+    const model = imageModelOf(await this.guide()) ?? this.deps.providers.image.defaults.model;
+    const base = (existing.qa && typeof existing.qa === 'object' ? existing.qa : {}) as Record<string, unknown>;
+    return { kept: await keep(existing.id, json({ ...base, modelRedraw: { model, at: new Date().toISOString(), passed: false } })), qa: done.qa };
+  }
+
   // ── Characters and poses ───────────────────────────────────────────────────
 
   /** The character with this key: the APPROVED one, else painted (base sprite) with the anchor and checked. */
@@ -427,21 +479,27 @@ export class CastLibrary {
     // Not for the review's forced redraw of an approved person (a failed one keeps it, nobody is lost); the redraw of a
     // marked defect gets it, since a failed one leaves the person rejected (FIX-AT-SOURCE, SW-049).
     const withoutReference = anchor && styleOnly && (existing?.status !== 'APPROVED' || marks.length > 0) ? { prompt: withNotes(characterPrompt(promptStyleOf(guide, false), spec, { clothesFirst: true }), notes), references: [] } : null;
-    const done = await this.generate({
-      kind: 'character',
-      item: `character:${spec.key}`,
-      prompt: p,
-      size: CAST_SPRITE_SIZE,
-      references: anchor ? [anchor.bytes] : [],
-      anchor,
-      anchorIds: anchors,
-      seedParts: ['character', spec.key, guide.guideId],
-      description,
-      notes,
-      model: imageModelOf(guide),
-      ...(withoutReference ? { further: { withoutReference, shots: opts.shots } } : {}),
-      ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
-    });
+    // An approved picture painted again only because it was drawn with another image model (MODEL-2, SW-050).
+    const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
+    const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castCharacter.update({ where: { id }, data: { qa } }), () =>
+      this.generate({
+        kind: 'character',
+        item: `character:${spec.key}`,
+        prompt: p,
+        size: CAST_SPRITE_SIZE,
+        references: anchor ? [anchor.bytes] : [],
+        anchor,
+        anchorIds: anchors,
+        seedParts: ['character', spec.key, guide.guideId],
+        description,
+        notes,
+        model: imageModelOf(guide),
+        ...(withoutReference ? { further: { withoutReference, shots: opts.shots } } : {}),
+        ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
+      }),
+    );
+    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was. The redraw of a
     // marked defect (found in the drawing itself by the re-check, FIX-AT-SOURCE, SW-049) that fails is stored as it
     // came out, REJECTED: a picture that failed a check is never used again, so the person is left out of the render.
@@ -511,22 +569,28 @@ export class CastLibrary {
     // Without the anchor: the base drawing its only reference, the look in words (the style pack and the figure's build).
     // Not for the review's forced redraw of an approved pose (a failed one keeps it); a marked defect's redraw gets it.
     const withoutReference = anchor && styleOnly && (existing?.status !== 'APPROVED' || marks.length > 0) ? { prompt: withNotes(posePrompt(promptStyleOf(guide, false), character, description), notes), references: [base] } : null;
-    const done = await this.generate({
-      kind: 'pose',
-      item: `pose:${character.key}/${key}`,
-      prompt: p,
-      size: CAST_SPRITE_SIZE,
-      references: [base, ...(anchor ? [anchor.bytes] : [])],
-      anchor,
-      anchorIds: anchors,
-      seedParts: ['pose', character.key, key, character.id, guide.guideId],
-      identity: base,
-      description: poseBrief(character, description, styleOnly),
-      notes,
-      model: imageModelOf(guide),
-      ...(withoutReference ? { further: { withoutReference } } : {}),
-      ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
-    });
+    // An approved picture painted again only because it was drawn with another image model (MODEL-2, SW-050).
+    const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
+    const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castPose.update({ where: { id }, data: { qa } }), () =>
+      this.generate({
+        kind: 'pose',
+        item: `pose:${character.key}/${key}`,
+        prompt: p,
+        size: CAST_SPRITE_SIZE,
+        references: [base, ...(anchor ? [anchor.bytes] : [])],
+        anchor,
+        anchorIds: anchors,
+        seedParts: ['pose', character.key, key, character.id, guide.guideId],
+        identity: base,
+        description: poseBrief(character, description, styleOnly),
+        notes,
+        model: imageModelOf(guide),
+        ...(withoutReference ? { further: { withoutReference } } : {}),
+        ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
+      }),
+    );
+    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; the redraw of a
     // marked defect that fails is stored REJECTED (as a character's): the pose is never shown with its defect.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
@@ -571,7 +635,12 @@ export class CastLibrary {
     const marks = marksOf(existing);
     const notes = notesWith(opts.notes, marks);
     const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), spec.description), notes);
-    const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide) });
+    const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
+    const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castProp.update({ where: { id }, data: { qa } }), () =>
+      this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide) }),
+    );
+    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
     // of a marked defect, and its mark is cleared (one bounded round a mark).
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castProp.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
@@ -606,7 +675,12 @@ export class CastLibrary {
     // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
     // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
     const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) });
+    const forModelOnly = existing?.status === 'APPROVED' && !markedDefects(existing.qa).length && !opts.force;
+    const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castSet.update({ where: { id }, data: { qa } }), () =>
+      this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) }),
+    );
+    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     return this.saveSet(spec, guide, p, done, existing);
@@ -1000,7 +1074,8 @@ export class CastLibrary {
    */
   private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string; prompt?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string, askedNow?: () => Promise<string>, further?: (attempts: readonly CastQaAttempt[]) => Promise<boolean>): Promise<boolean | { earlier: CastQaAttempt[] }> {
     if (opts.force) return true;
-    if (row.status === 'APPROVED') return markedDefects(row.qa).length > 0;
+    // A marked defect, or a picture drawn with another image model than the channel's now (MODEL-2, SW-050).
+    if (row.status === 'APPROVED') return markedDefects(row.qa).length > 0 || (await this.owesModel(row));
     if (row.status === 'REJECTED') {
       const madeWith = row.styleGuideId ?? guideOf;
       const made = madeWith === undefined ? null : madeWith === guide.guideId ? { version: guide.version } : await this.deps.db.channelStyleGuide.findUnique({ where: { id: madeWith }, select: { version: true } });
@@ -1151,6 +1226,8 @@ export class CastLibrary {
       attempts,
       reviewNotes: a.notes ?? [],
       ...(checked ? { recheck: { version: RECHECK_VERSION, at, passed: true, reasons: [] } } : {}),
+      // The model it was drawn with: a later change of the channel's model draws it again (MODEL-2, SW-050).
+      model: a.model ?? this.deps.providers.image.defaults.model,
       checkedAt: at,
     };
     return { painted: last!.painted, key: last!.key, qa, status, seed: last!.seed };

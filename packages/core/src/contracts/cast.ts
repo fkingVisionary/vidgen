@@ -144,6 +144,13 @@ export const CastQaRecord = z.object({
   lookDefects: z.array(z.string()).max(8).optional(),
   /** The last re-check of the approved picture (CastQaRecheck); absent: never re-checked. */
   recheck: CastQaRecheck.optional(),
+  /** The image model the picture was drawn with (MODEL-2, SW-050); absent: drawn before it was stored (its guide version's). */
+  model: z.string().max(100).optional(),
+  /**
+   * An approved picture drawn again for the channel's new image model, whose redraw failed its QA: the approved picture
+   * was kept, and it is not drawn again for that model (MODEL-2, SW-050). Absent: never tried.
+   */
+  modelRedraw: z.object({ model: z.string().max(100), at: z.iso.datetime(), passed: z.boolean() }).optional(),
   checkedAt: z.iso.datetime(),
 });
 export type CastQaRecord = z.infer<typeof CastQaRecord>;

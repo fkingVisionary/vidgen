@@ -56,6 +56,8 @@ import { SAY_WHAT_CAPTIONS_DECISION, sayWhatCaptionLook } from '@docengine/chann
 import { ChannelProfile, type CaptionLook } from '@docengine/core';
 // The music's step (MUSIC-2, SW-045): its own imports, beside the other steps'.
 import { SAY_WHAT_MUSIC_DECISION, adoptLatestGuide, sayWhatMusic } from '@docengine/channel';
+// The drawing model's step (MODEL-2, SW-050).
+import { SAY_WHAT_MODEL_DECISION } from '@docengine/channel';
 import type { MusicToneProfile } from '@docengine/core';
 
 /**
@@ -256,6 +258,8 @@ export interface SayWhatSeeded {
   modes?: SayWhatModesChange | null;
   /** The guide version this run made to give the channel its music (SW-045, MUSIC-2), and the work it moved to it; null: none (done before, a person's own, or a channel a person made: see the step). Absent from a result made before it. */
   music?: SayWhatMusicChange | null;
+  /** The guide version this run made to give the channel its drawing model and look bar (SW-050, MODEL-2), and the work it moved to it; null: none (done before, a person's own model, or a channel a person made: see the step). Absent from a result made before it. */
+  drawingModel?: SayWhatModelChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
@@ -552,7 +556,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))))))))))));
+    if (found.kind === 'channel') return withDrawingModel(db, await withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))))))))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -565,7 +569,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))))))))))));
+    return withDrawingModel(db, await withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))))))))))));
   }
 }
 
@@ -1794,4 +1798,101 @@ async function withMusic(db: Database, seeded: SayWhatSeedResult): Promise<SayWh
     `Gave the channel its music as guide v${made.version} (${MUSIC_DECIDED}: Lud and Schlatt's Musical Emporium in full, under the whole story, one track held through each section, as heard, never closer than ${m.underSpeechDbBelowVoice} dB under the voice while he talks); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its music`,
   );
   return { ...seeded, music: { version: made.version, music: m, projects, episodes }, notes };
+}
+
+// ── The drawing model and the look's pass mark (SW-050, MODEL-2) ────────────
+
+/** What the note of the guide version that gave the channel its drawing model starts with: the step's once-only mark. */
+export const SAY_WHAT_MODEL_NOTE = `drawing model ${SAY_WHAT_MODEL_DECISION.decision}`;
+
+/** The one guide version the seed makes for the drawing model and the look's pass mark (SW-050), and the work in progress it moved to it. */
+export interface SayWhatModelChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The image model it names (SAY_WHAT_MODEL_DECISION.imageModel). */
+  imageModel: string;
+  /** Its look bar (a person's higher one is kept). */
+  lookThreshold: number;
+  /** Projects not yet approved moved to it from the version before (each move a project event). */
+  projects: number;
+  /** Episodes not yet approved moved to it from the version before. */
+  episodes: number;
+}
+
+const MODEL_DECIDED = `the owner's words of ${SAY_WHAT_MODEL_DECISION.date}, ${SAY_WHAT_MODEL_DECISION.decision}`;
+
+/**
+ * The drawing model's one guide version (SW-050, MODEL-2): a channel the seed made, none of whose versions is the
+ * seed's model version and whose newest names no image model of a person's, gets SAY_WHAT_MODEL_DECISION's image
+ * model and its look bar (a higher bar a person set is kept), once, as a new version on top of its newest, under the
+ * channel's lock; everything else of the newest is kept. It runs last, so it is the newest version on the deploy that
+ * adds it. What is being made with the version before it then moves to it, as the music's step moved its work: the
+ * pilot's stories are drawn with the new model. A channel the seed makes from now on has the model and the bar from
+ * its version 1 (SAY_WHAT_PROFILE) and gets no version here. The library's pictures are not touched here: an approved picture
+ * drawn with another model is drawn again the first time a render asks for it (CastLibrary.owesModel). A channel a
+ * person made, one that has had this version (a person may have changed the model since) and one whose newest names
+ * an image model (a person's choice) are left as they are. The earlier versions are never edited. Never a failure of
+ * the deploy: a move that fails is noted (the project's own "use the newest guide" moves it).
+ */
+async function withDrawingModel(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  const { imageModel, lookThreshold } = SAY_WHAT_MODEL_DECISION;
+  let made: { version: number; guideId: string; basedOnId: string | null; lookThreshold: number } | null = null;
+  try {
+    made = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, note: true } });
+      if (!versions.length) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      // Once: a channel that has had this version is left as it is (a person may have changed the model since).
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_MODEL_NOTE))) return null;
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) => {
+          const production = content.profile.production;
+          // An image model already named is a person's choice: left as it is.
+          if (production.imageModel !== null) return null;
+          const bar = production.lookThreshold !== null && production.lookThreshold > lookThreshold ? production.lookThreshold : lookThreshold;
+          return {
+            content: { ...content, profile: ChannelProfile.parse({ ...content.profile, production: { ...production, imageModel, lookThreshold: bar } }) },
+            note: `${SAY_WHAT_MODEL_NOTE}: people, poses, props and places drawn with Seedream 5.5 (${imageModel}), which passed all ten of story 1's pictures in the drawing model comparison, and a scene whose lowest look score is under ${bar} of 10 staged again (${MODEL_DECIDED}); a picture drawn with the earlier model is drawn again the first time a render asks for it; the earlier versions keep their model for whatever is pinned to them`,
+          };
+        },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      if (!guide) return null;
+      const row = await tx.channelStyleGuide.findUniqueOrThrow({ where: { id: guide.guideId }, select: { basedOnId: true } });
+      return { version: guide.version, guideId: guide.guideId, basedOnId: row.basedOnId, lookThreshold: guide.content.profile.production.lookThreshold ?? lookThreshold };
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The drawing model (${SAY_WHAT_MODEL_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (!made) return { ...seeded, drawingModel: null, notes };
+  // What is being made with the version before it moves to it (as the music's step moves its work).
+  let episodes = 0;
+  let projects = 0;
+  if (made.basedOnId) {
+    const from = made.basedOnId;
+    try {
+      episodes = (await db.episode.updateMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'] } }, data: { channelGuideId: made.guideId } })).count;
+    } catch (err) {
+      notes.push(`The episodes in progress could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const open = await db.project.findMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED'] }, archivedAt: null }, select: { id: true, slug: true } });
+    for (const p of open) {
+      try {
+        if ((await adoptLatestGuide(db, p.id, SAY_WHAT_SEED_ACTOR)).changed) projects++;
+      } catch (err) {
+        notes.push(`Project ${p.slug} could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  notes.push(
+    `Gave the channel its drawing model as guide v${made.version} (${MODEL_DECIDED}: Seedream 5.5, and the look's pass mark ${made.lookThreshold} of 10); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its model`,
+  );
+  return { ...seeded, drawingModel: { version: made.version, imageModel, lookThreshold: made.lookThreshold, projects, episodes }, notes };
 }
