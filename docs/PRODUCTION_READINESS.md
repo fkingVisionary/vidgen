@@ -100,8 +100,9 @@ the first version.
   research approval commissions a story; Stop 2 comes on story 1's finished
   render with the Judge's advice, and in production each story's render the
   Judge only advised on waits for the owner to keep it or re-plan it. The
-  frame's own lines still wait on the frame's page without a hold saying so
-  (KI-640, L0-FRAME, before the pilot reaches production).
+  frame's own lines (the presenter's) wait for the owner with a hold that
+  says so and opens the frame's page: approve the lines, have them voiced,
+  approve the narration (L0-FRAME, KI-640).
 - Music and sound (MUSIC-2, SW-045): Lud and Schlatt's Emporium in full
   (its originals now play), one track held through each section under
   the whole story; its levels set as heard, with no duck on it, never

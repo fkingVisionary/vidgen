@@ -1738,8 +1738,9 @@ Judge's decisions, so the pilot sat at COMMISSIONING from story 1's research on,
 
 Alternatives not taken: treating the Judge's advice as its decision at L0 (L0 is the owner's level: the advice is
 not a decision); asking the owner to tap "Make the rest" without showing a stop (they asked to watch story 1 first).
-Not yet: the frame's script and narration at L0 still wait for the owner on the frame's page without a hold saying
-so (KI-640, L0-FRAME).
+Since L0-FRAME (KI-640): at L0 the frame's script and its narration wait for the owner with a hold that says so
+(kind `frame`, no choice: approve the presenter's lines, have them voiced, approve the narration), linked to the
+frame's own page and cleared by the facts once the frame moves on.
 
 ## SW-047: The owner changes an episode's budget on its page
 
