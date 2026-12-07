@@ -34,6 +34,8 @@ export interface CallMeta {
   reportedUsage?: { name: string; quantity: number }[];
   /** HTTP attempts the call took, retries included. */
   attempts?: number;
+  /** The share of the list price the call is billed at, when it is not the whole (0.5: an answer from the AI's batch service). */
+  priceFactor?: number;
 }
 
 /**
@@ -46,6 +48,8 @@ export interface ProviderSettings {
     /** Default model for every task unless a request overrides it. */
     model: string;
     maxRetries?: number;
+    /** The batch service at half price (AI_BATCH, on unless `off`); false asks everything call by call. */
+    batch?: boolean;
   };
   tavily?: {
     apiKey?: string;

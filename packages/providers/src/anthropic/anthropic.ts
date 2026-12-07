@@ -2,6 +2,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { Rate, UsageItem } from '@docengine/core';
 import type {
+  AIBatchAnswer,
+  AIBatchExpectation,
+  AIBatchRequest,
+  AIBatchService,
   AIProvider,
   ChatMessage,
   ObjectGenerationRequest,
@@ -24,10 +28,17 @@ import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
  *   classifier declines, Anthropic re-runs the request on its recommended
  *   fallback model inside the same call. The served model is recorded and priced.
  * - The API reports tokens, not dollars, so cost is an ESTIMATE from the rate card below.
+ * - Batch service (SW-044): the same structured requests sent together through Message Batches, billed at half
+ *   the list price for every token type, not streamed and without the refusal fallback; each answer is validated
+ *   exactly as `generateObject` validates a direct reply.
  */
 
 const PRICING_SOURCE = 'Anthropic list prices per MTok (Claude API reference, cached 2026-09-25); cache write = 5-minute TTL';
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+const DEFAULT_MAX_TOKENS = 32_000;
+/** Message Batches bill every token type at half the list price. */
+const BATCH_PRICE_FACTOR = 0.5;
+const CUSTOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** USD per million tokens: [input, output, cache read, cache write (5 min)]. */
 const PRICES: Record<string, [number, number, number, number]> = {
@@ -48,6 +59,21 @@ export const ANTHROPIC_RATES: Rate[] = Object.entries(PRICES).flatMap(([model, [
   { provider: 'anthropic', model, unit: 'CACHE_WRITE_TOKENS' as const, usdPerUnit: cacheWrite / 1e6, source: PRICING_SOURCE },
 ]);
 
+/** The SDK's Message Batches calls this provider uses (`client.beta.messages.batches`). */
+export interface AnthropicBatchesLike {
+  create(
+    params: { requests: { custom_id: string; params: Record<string, unknown> }[] },
+    options?: { signal?: AbortSignal },
+  ): Promise<{ id: string }>;
+  retrieve(batchId: string, params?: undefined, options?: { signal?: AbortSignal }): Promise<{ id: string; processing_status: string }>;
+  cancel(batchId: string, params?: undefined, options?: { signal?: AbortSignal }): Promise<unknown>;
+  results(
+    batchId: string,
+    params?: undefined,
+    options?: { signal?: AbortSignal },
+  ): Promise<AsyncIterable<Anthropic.Beta.Messages.BetaMessageBatchIndividualResponse>>;
+}
+
 /** The subset of the SDK client this provider uses (lets tests inject a fake). */
 export interface AnthropicClientLike {
   beta: {
@@ -56,6 +82,8 @@ export interface AnthropicClientLike {
         params: Anthropic.Beta.Messages.MessageCreateParamsStreaming | Record<string, unknown>,
         options?: { signal?: AbortSignal },
       ): { finalMessage(): Promise<Anthropic.Beta.Messages.BetaMessage> };
+      /** Absent on a client without the batch service: the provider then has none. */
+      batches?: AnthropicBatchesLike;
     };
   };
 }
@@ -65,10 +93,16 @@ export interface AnthropicOptions {
   model: string;
   maxRetries?: number;
   client?: AnthropicClientLike;
+  /** false: no batch service (AI_BATCH=off), so every request is asked call by call at the normal price. */
+  batch?: boolean;
 }
+
+/** The Messages API parameters of one request, as a direct call and a batch request both send them. */
+type MessageParams = Record<string, unknown> & { max_tokens: number };
 
 export class AnthropicAIProvider implements AIProvider {
   readonly info: ProviderInfo = { kind: 'AI', name: 'anthropic', mock: false, rates: ANTHROPIC_RATES };
+  readonly batch?: AIBatchService;
   private readonly client: AnthropicClientLike;
 
   constructor(private readonly opts: AnthropicOptions) {
@@ -80,6 +114,14 @@ export class AnthropicAIProvider implements AIProvider {
         maxRetries: opts.maxRetries ?? 2, // SDK retries 408/409/429/5xx/connection errors with backoff
         timeout: 30 * 60_000, // long structured syntheses
       }) as unknown as AnthropicClientLike);
+    const batches = this.client.beta.messages.batches;
+    if (opts.batch !== false && batches) {
+      this.batch = new AnthropicBatchService(
+        batches,
+        (req, format) => this.params(req, format),
+        (msg) => this.meta(msg),
+      );
+    }
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
@@ -105,35 +147,14 @@ export class AnthropicAIProvider implements AIProvider {
     }
     const meta = this.meta(msg);
     if (!constrained) meta.costNote = `${meta.costNote}; JSON schema given as instructions (too complex for constrained decoding)`;
-    const text = constrained ? textOf(msg) : jsonPart(textOf(msg));
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new ProviderError('anthropic', `${req.task}: ${constrained ? 'structured output' : 'output'} was not valid JSON`, true, { meta });
-    }
-    let parsed = req.schema.safeParse(json);
-    if (!parsed.success) {
-      // Structured outputs do not enforce string maxLength, so a sentence over a field's limit would
-      // otherwise fail (and re-bill) the whole call (KI-597). Clip those strings and validate again.
-      const clipped = clipOverlongStrings(json, parsed.error.issues);
-      if (clipped.count > 0) {
-        const again = req.schema.safeParse(clipped.json);
-        if (again.success) meta.costNote = `${meta.costNote}; ${clipped.count} over-long text field(s) clipped to their limits`;
-        parsed = again;
-      }
-    }
-    if (!parsed.success) {
-      const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-      throw new ProviderError('anthropic', `${req.task}: output did not match ${req.schemaName} (${issues})`, true, { meta });
-    }
-    return { object: parsed.data, meta };
+    return { object: structuredObject(req, msg, meta, constrained), meta };
   }
 
-  private async run(req: TextGenerationRequest, format: Record<string, unknown> | undefined): Promise<Anthropic.Beta.Messages.BetaMessage> {
-    const params = {
+  /** The request's Messages API parameters, without the streaming-only refusal fallback (see `run`). */
+  private params(req: TextGenerationRequest, format: Record<string, unknown> | undefined): MessageParams {
+    return {
       model: req.model ?? this.opts.model,
-      max_tokens: req.maxTokens ?? 32_000,
+      max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
       ...(req.system
         ? {
             system: [
@@ -143,9 +164,11 @@ export class AnthropicAIProvider implements AIProvider {
         : {}),
       messages: req.messages.map(toMessageParam),
       output_config: { ...(req.effort ? { effort: req.effort } : {}), ...(format ? { format } : {}) },
-      betas: [FALLBACK_BETA],
-      fallbacks: 'default',
     };
+  }
+
+  private async run(req: TextGenerationRequest, format: Record<string, unknown> | undefined): Promise<Anthropic.Beta.Messages.BetaMessage> {
+    const params = { ...this.params(req, format), betas: [FALLBACK_BETA], fallbacks: 'default' };
 
     let msg: Anthropic.Beta.Messages.BetaMessage;
     try {
@@ -154,21 +177,9 @@ export class AnthropicAIProvider implements AIProvider {
       throw toProviderError(req.task, err);
     }
 
-    switch (msg.stop_reason) {
-      case 'end_turn':
-      case 'stop_sequence':
-        return msg;
-      case 'refusal': {
-        const details = (msg as { stop_details?: { category?: string | null; explanation?: string | null } | null }).stop_details;
-        throw new ProviderError('anthropic', `${req.task}: declined (refusal${details?.category ? `, ${details.category}` : ''})`, false, { meta: this.meta(msg) });
-      }
-      case 'max_tokens':
-        throw new ProviderError('anthropic', `${req.task}: output truncated at max_tokens=${params.max_tokens}`, false, { meta: this.meta(msg) });
-      case 'model_context_window_exceeded':
-        throw new ProviderError('anthropic', `${req.task}: input exceeds the model's context window`, false, { meta: this.meta(msg) });
-      default:
-        throw new ProviderError('anthropic', `${req.task}: unexpected stop_reason ${String(msg.stop_reason)}`, false, { meta: this.meta(msg) });
-    }
+    const stopped = stopFailure(req.task, msg, params.max_tokens, () => this.meta(msg));
+    if (stopped) throw stopped;
+    return msg;
   }
 
   private meta(msg: Anthropic.Beta.Messages.BetaMessage): CallMeta {
@@ -189,6 +200,152 @@ export class AnthropicAIProvider implements AIProvider {
       costNote: `Estimated from token usage × list price for ${msg.model}${fallback ? ` (served by refusal fallback; requested ${this.opts.model})` : ''}`,
     };
   }
+}
+
+/**
+ * Message Batches through the SDK. A request is sent with the parameters a direct call sends (so its custom id,
+ * a hash of the request, means the same thing in both), minus streaming and the refusal fallback.
+ */
+class AnthropicBatchService implements AIBatchService {
+  readonly priceFactor = BATCH_PRICE_FACTOR;
+
+  constructor(
+    private readonly batches: AnthropicBatchesLike,
+    private readonly paramsOf: (req: TextGenerationRequest, format: Record<string, unknown> | undefined) => MessageParams,
+    private readonly metaOf: (msg: Anthropic.Beta.Messages.BetaMessage) => CallMeta,
+  ) {}
+
+  async submit(requests: readonly AIBatchRequest[], signal?: AbortSignal): Promise<{ batchId: string }> {
+    if (requests.length === 0) throw new ProviderError('anthropic', 'batch: no requests to send', false);
+    const seen = new Set<string>();
+    for (const { customId } of requests) {
+      if (!CUSTOM_ID.test(customId)) throw new ProviderError('anthropic', `batch: custom id "${customId.slice(0, 80)}" is not 1-64 characters of A-Z, a-z, 0-9, _ and -`, false);
+      if (seen.has(customId)) throw new ProviderError('anthropic', `batch: custom id ${customId} is used twice`, false);
+      seen.add(customId);
+    }
+    const body = {
+      requests: requests.map(({ customId, request }) => ({
+        custom_id: customId,
+        params: this.paramsOf(request, { type: 'json_schema', schema: betaZodOutputFormat(request.schema).schema }),
+      })),
+    };
+    try {
+      const created = await this.batches.create(body, signal ? { signal } : undefined);
+      return { batchId: created.id };
+    } catch (err) {
+      throw toProviderError('batch', err);
+    }
+  }
+
+  async poll(batchId: string, signal?: AbortSignal): Promise<{ ended: boolean }> {
+    try {
+      const batch = await this.batches.retrieve(batchId, undefined, signal ? { signal } : undefined);
+      return { ended: batch.processing_status === 'ended' };
+    } catch (err) {
+      throw toProviderError('batch', err);
+    }
+  }
+
+  async cancel(batchId: string, signal?: AbortSignal): Promise<void> {
+    try {
+      await this.batches.cancel(batchId, undefined, signal ? { signal } : undefined);
+    } catch (err) {
+      throw toProviderError('batch', err);
+    }
+  }
+
+  async results(batchId: string, expected: ReadonlyMap<string, AIBatchExpectation>, signal?: AbortSignal): Promise<Map<string, AIBatchAnswer>> {
+    const answers = new Map<string, AIBatchAnswer>();
+    try {
+      // Results come back in any order; the custom id says whose each one is.
+      for await (const line of await this.batches.results(batchId, undefined, signal ? { signal } : undefined)) {
+        const req = expected.get(line.custom_id);
+        if (req) answers.set(line.custom_id, this.answer(req, line.result));
+      }
+    } catch (err) {
+      throw toProviderError('batch', err);
+    }
+    return answers;
+  }
+
+  private answer(req: AIBatchExpectation, result: Anthropic.Beta.Messages.BetaMessageBatchResult): AIBatchAnswer {
+    switch (result.type) {
+      case 'succeeded': {
+        const msg = result.message;
+        const meta: CallMeta = { ...this.metaOf(msg), priceFactor: this.priceFactor };
+        const stopped = stopFailure(req.task, msg, req.maxTokens ?? DEFAULT_MAX_TOKENS, () => meta);
+        if (stopped) return { answered: false, reason: stopped.message, meta };
+        try {
+          return { answered: true, object: structuredObject(req, msg, meta, true), meta };
+        } catch (err) {
+          return { answered: false, reason: err instanceof Error ? err.message : String(err), meta };
+        }
+      }
+      case 'errored': {
+        const error = (result.error as { error?: { type?: string; message?: string } } | undefined)?.error;
+        return { answered: false, reason: `[anthropic] ${req.task}: errored in the batch (${error?.type ?? 'error'}: ${error?.message ?? 'no message'})` };
+      }
+      case 'canceled':
+        return { answered: false, reason: `[anthropic] ${req.task}: cancelled in the batch before it was answered` };
+      case 'expired':
+        return { answered: false, reason: `[anthropic] ${req.task}: expired in the batch before it was answered` };
+      default:
+        return { answered: false, reason: `[anthropic] ${req.task}: unknown batch result ${String((result as { type?: unknown }).type)}` };
+    }
+  }
+}
+
+/**
+ * Why a reply cannot be used, when it stopped anywhere but at the end of its turn (null when it can be used). Direct
+ * calls throw it; the batch service reports the request as not answered with it.
+ */
+function stopFailure(task: string, msg: Anthropic.Beta.Messages.BetaMessage, maxTokens: number, meta: () => CallMeta): ProviderError | null {
+  switch (msg.stop_reason) {
+    case 'end_turn':
+    case 'stop_sequence':
+      return null;
+    case 'refusal': {
+      const details = (msg as { stop_details?: { category?: string | null; explanation?: string | null } | null }).stop_details;
+      return new ProviderError('anthropic', `${task}: declined (refusal${details?.category ? `, ${details.category}` : ''})`, false, { meta: meta() });
+    }
+    case 'max_tokens':
+      return new ProviderError('anthropic', `${task}: output truncated at max_tokens=${maxTokens}`, false, { meta: meta() });
+    case 'model_context_window_exceeded':
+      return new ProviderError('anthropic', `${task}: input exceeds the model's context window`, false, { meta: meta() });
+    default:
+      return new ProviderError('anthropic', `${task}: unexpected stop_reason ${String(msg.stop_reason)}`, false, { meta: meta() });
+  }
+}
+
+/**
+ * The object in a structured reply, validated against the request's schema; a ProviderError carrying the billed
+ * `meta` otherwise. Shared by `generateObject` and the batch service, so a batch answer passes exactly when the same
+ * reply to a direct call would.
+ */
+function structuredObject<T>(req: AIBatchExpectation<T>, msg: Anthropic.Beta.Messages.BetaMessage, meta: CallMeta, constrained: boolean): T {
+  const text = constrained ? textOf(msg) : jsonPart(textOf(msg));
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ProviderError('anthropic', `${req.task}: ${constrained ? 'structured output' : 'output'} was not valid JSON`, true, { meta });
+  }
+  let parsed = req.schema.safeParse(json);
+  if (!parsed.success) {
+    // Structured outputs do not enforce string maxLength, so a sentence over a field's limit would
+    // otherwise fail (and re-bill) the whole call (KI-597). Clip those strings and validate again.
+    const clipped = clipOverlongStrings(json, parsed.error.issues);
+    if (clipped.count > 0) {
+      const again = req.schema.safeParse(clipped.json);
+      if (again.success) meta.costNote = `${meta.costNote}; ${clipped.count} over-long text field(s) clipped to their limits`;
+      parsed = again;
+    }
+  }
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+    throw new ProviderError('anthropic', `${req.task}: output did not match ${req.schemaName} (${issues})`, true, { meta });
+  }
+  return parsed.data;
 }
 
 /** A chat message as the Messages API takes it: plain text, or (with images) image blocks, each after its label, then the text. */
