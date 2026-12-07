@@ -85,8 +85,14 @@ the first version.
   drawn as the wrong kind redrawn before the render, Say What?'s maps
   painted scenes with its people and no words (the plain map if one
   cannot be shown), and a person in the anchor's clothes painted once
-  without the anchor. Seen only on story 1's fourth render; what the
-  fixes leave is KI-642 to KI-650.
+  without the anchor. PILOT-FIX-6 answers two things they left (KI-649,
+  KI-646): a person the choreographer names under a key nobody has (the
+  courtroom's judges and clerk) goes back to it with the keys it may use,
+  instead of being dropped, and a render may add up to six extra people
+  by its length; Say What?'s charts and timelines are staged with its
+  people and no words. Seen only on story 1's fourth render; what the
+  fixes leave is KI-642 to KI-645, KI-647, KI-648, KI-650 and KI-663 to
+  KI-669.
 - **Blocker: the voice account.** ElevenLabs is on its Free plan (10,000
   credits a month), used up: no narration for stories 2 to 4 and no sound
   effects until the owner upgrades it, and Free-plan audio is for

@@ -1778,6 +1778,9 @@ anchor's clothes, so they were rejected and the court had one figure. On Say Wha
   scale, and the cast review checks each prop is the thing its name says.
 - A person the asset QA finds in the anchor's clothes instead of the brief's gets one picture painted without the
   anchor as its reference, its clothes said first, and judged beside the anchor as before.
+- Since PILOT-FIX-6 (KI-646): a chart, an infographic, a diagram or a timeline is drawn the way a map is, as a scene
+  in a place of the story with its people acting out what it shows (more and less, before and after), with no chart
+  and no words; the narration says the figures and the dates. It is never set in a set painted as a chart.
 
 Every other channel is as it was. The owner can ask for labelled maps back; that is a change to this decision.
 
