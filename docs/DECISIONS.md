@@ -1741,6 +1741,10 @@ not a decision); asking the owner to tap "Make the rest" without showing a stop 
 Since L0-FRAME (KI-640): at L0 the frame's script and its narration wait for the owner with a hold that says so
 (kind `frame`, no choice: approve the presenter's lines, have them voiced, approve the narration), linked to the
 frame's own page and cleared by the facts once the frame moves on.
+Since L0-STORIES (KI-656): at L0 each story's own step (a gate the owner approves, a step only they start) is said on
+its lane ("Waits for you: approve its script") and listed in Needs you with a link to the page where it is done, with
+no hold: the stories' steps are many and each is the owner's to take when they choose, so the stall watch leaves that
+wait to them instead of holding the episode.
 
 ## SW-047: The owner changes an episode's budget on its page
 
