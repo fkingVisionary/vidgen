@@ -136,7 +136,7 @@ describe('POST and GET /api/ops/render-probe', () => {
     expect(done).toMatchObject({
       status: 'DONE',
       seconds: 30,
-      summary: 'a 5-minute story renders in about 10 min; the 3-story pilot with its frame in about 39 min',
+      summary: 'a 5-minute story renders in about 10 min; the 3-story pilot with its frame in about 38 min',
       machine: { cpuCount: 8 },
       bundle: { seconds: 30, reused: false },
       notes: [],

@@ -83,7 +83,7 @@ describe('ORDERING', () => {
     expect(ai.judgePrompts.EPISODE).toHaveLength(1);
     // The digest states the one subject as a fact no order avoids, and the runtime as computed.
     expect(ai.judgePrompts.EPISODE![0]).toMatch(/no order the opener and closer rules allow keeps them apart/);
-    expect(ai.judgePrompts.EPISODE![0]).toMatch(/Runtime \(computed by code; a fact\): estimated 1152\.5 s/);
+    expect(ai.judgePrompts.EPISODE![0]).toMatch(/Runtime \(computed by code; a fact\): estimated 1101\.5 s/);
 
     // Its order (K2, K1, K3) puts the two ABSURD money stories side by side (+5): refused; code's order with it as the
     // tiebreak is v1 again, the order the Judge just sent back. No v2 is written; the owner is asked at once.
@@ -138,7 +138,7 @@ describe('ORDERING', () => {
     const storiesOf = (v: number) => segments.filter((s) => s.orderVersion === v && s.role === 'STORY').map((s) => keyOf.get(s.candidateId!));
     expect(storiesOf(1)).toEqual(['K1', 'K2', 'K3']);
     expect(storiesOf(2)).toEqual(['K3', 'K2', 'K1']);
-    expect((await events(ep.frameProjectId, EPISODE_ORDER_PROPOSED)).at(-1)!.message).toMatch(/^Running order v2 written \(S1 K3, S2 K2, S3 K1; estimated 1152\.5 s, penalty 6\), v1 superseded: the Judge sent running order v1 back: Close on the edict \(test\)\. \(its order did not keep the rules: .*code's order with it as the tiebreak\)$/);
+    expect((await events(ep.frameProjectId, EPISODE_ORDER_PROPOSED)).at(-1)!.message).toMatch(/^Running order v2 written \(S1 K3, S2 K2, S3 K1; estimated 1101\.5 s, penalty 6\), v1 superseded: the Judge sent running order v1 back: Close on the edict \(test\)\. \(its order did not keep the rules: .*code's order with it as the tiebreak\)$/);
     expect((await events(ep.frameProjectId, EPISODE_ORDER_PROPOSED)).map((e) => (e.data as { orderVersion: number }).orderVersion)).toEqual([1, 2]);
     const sentBack = (await events(ep.frameProjectId, EPISODE_ORDER_SENT_BACK)).map((e) => e.data as { by: string; judgedOrder: string[] });
     expect(sentBack.map((x) => x.by)).toEqual(['judge']);
@@ -241,12 +241,12 @@ describe('ORDERING', () => {
     const ai = new FakeStudioAI();
     const d = director(ai);
     const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
-    // 3 × 270 s + 162.5 s = 972.5 s: inside 15–21.5 min and inside its standby band (to 997.5 s).
+    // 3 × 270 s + 111.5 s (the pilot's frame with SW-033's opening) = 921.5 s: inside 15–21.5 min and inside its standby band.
     const stories = await scriptedEpisode(db, d, ep, { sec: { K1: 270, K2: 270, K3: 270 } });
     expect(Object.keys(stories)).toEqual(['K1', 'K2', 'K3']);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING' });
     const checks = (await events(ep.frameProjectId, EPISODE_RUNTIME_CHECKED)).map((e) => e.data as { action: string; standby: string | null; totalSec: number });
-    expect(checks).toEqual([expect.objectContaining({ action: 'STANDBY', standby: 'budget', totalSec: 972.5 })]);
+    expect(checks).toEqual([expect.objectContaining({ action: 'STANDBY', standby: 'budget', totalSec: 921.5 })]);
     expect(await db.episodeCandidate.count({ where: { episodeId: ep.episodeId, status: 'STANDBY' } })).toBe(0);
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toEqual([]);
   });
