@@ -1,7 +1,8 @@
+import { statusIndex } from '@docengine/core';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import { budgetCheck, renderMaxCostUsd, stepEstimateUsd } from '../../budget.ts';
 import { episodeBudget } from '../budget.ts';
-import { DIRECTOR_ACTOR, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot } from '../director-ctx.ts';
+import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type MemberSnap } from '../director-ctx.ts';
 import { renderRoom } from '../fix-routes.ts';
 import { EPISODE_RENDER_ACCEPTED, cannotStartHold, resumedFor } from './common.ts';
 import { scriptsMissingHold } from './runtime-actions.ts';
@@ -28,6 +29,12 @@ import { scriptsMissingHold } from './runtime-actions.ts';
  * "Stop the episode" is the episode's cancel. The stops are answered through EpisodeService.resume (captured as
  * FIRST_STORY_SCRIPT and FIRST_STORY_WATCH decisions); a CHANGE's words are kept as an episode note the other stories'
  * briefs carry.
+ *
+ * At L0 (L0-EP, KI-615) the owner makes story 1 step by step on its own pages, and the Judge decides nothing: it only
+ * advises on a finished render (AUTOPILOT_ACTION ADVISED). So Stop 1 is passed by the facts once story 1 is past its
+ * approved script (its owner had it voiced on its page: FIRST_PASSED records it as "Looks good" would), and Stop 2 comes
+ * on its newest finished render with the Judge's advice in its sentence: "Make the rest" keeps that render as story 1
+ * (PRODUCING marks its segment from the answer, segmentMarks).
  */
 
 export const FIRST_SCRIPT = 'first-script';
@@ -50,8 +57,11 @@ export interface FirstStoryLoad {
   projectId: string;
   /** Its approved script, and the Judge's SCRIPT pass on it (judgementId null: a person approved it). */
   script: { id: string; version: number; judgementId: string | null } | null;
-  /** Its newest render the Judge passed (or the owner kept) that its Autopilot gave the episode. */
-  render: { id: string; storyboardId: string; storyboardVersion: number; judgementId: string } | null;
+  /**
+   * Its newest render the Judge passed (or the owner kept) that its Autopilot gave the episode; or, where nobody but
+   * the owner decides it (L0-EP: the Judge only advised on it), that render with the Judge's advice (`advice`).
+   */
+  render: { id: string; storyboardId: string; storyboardVersion: number; judgementId: string; advice?: { verdict: string; summary: string } } | null;
   /** When its script was last asked to be revised (null: never). */
   revisedAt: Date | null;
   /** When it was last asked to be rendered (its newest render; null: never). */
@@ -59,6 +69,7 @@ export interface FirstStoryLoad {
 }
 
 export type FirstStoryAction =
+  | { kind: 'FIRST_PASSED'; projectId: string; candidateKey: string; scriptVersion: number }
   | { kind: 'FIRST_REVISE'; projectId: string; candidateKey: string; baseVersion: number; words: string }
   | { kind: 'FIRST_RENDER_AGAIN'; projectId: string; candidateKey: string; storyboardId: string; storyboardVersion: number; words: string };
 
@@ -80,10 +91,13 @@ export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, li
   const done = await db.animationRender.findFirst({
     where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, storyboardId: true, storyboard: { select: { version: true } } },
+    select: { id: true, storyboardId: true, voiceAssemblyId: true, storyboard: { select: { version: true } } },
   });
+  // Its render is of its current narration (the approved, complete one of its approved script), as PRODUCING marks it:
+  // a render of a narration made again since (L0-EP: its owner had it voiced again) is not the one to watch.
+  const narration = script ? await db.voiceAssembly.findFirst({ where: { scriptId: script.id, status: 'APPROVED', complete: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true } }) : null;
   let render: FirstStoryLoad['render'] = null;
-  if (done) {
+  if (done && narration && done.voiceAssemblyId === narration.id) {
     // As PRODUCING marks a segment (segmentMarks): the Judge's ANIMATION pass the Autopilot gave the episode, or a render
     // the owner kept as it is (EPISODE_RENDER_ACCEPTED).
     const kept = await db.projectEvent.findMany({ where: { projectId: snap.episode.frameProjectId, type: EPISODE_RENDER_ACCEPTED }, select: { data: true } });
@@ -95,8 +109,34 @@ export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, li
     const given = new Set([...passes.map((p) => (p.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string'), ...accepted]);
     const j = judgements.find((x) => given.has(x.id));
     if (j) render = { id: done.id, storyboardId: done.storyboardId, storyboardVersion: done.storyboard.version, judgementId: j.id };
+    else {
+      // L0-EP: nobody decided it (the Judge only advised on it, AUTOPILOT_ACTION ADVISED): the owner does, at Stop 2.
+      const advice = await renderAdvice(ctx, projectId, done.id);
+      if (advice) render = { id: done.id, storyboardId: done.storyboardId, storyboardVersion: done.storyboard.version, judgementId: advice.judgementId, advice: { verdict: advice.verdict, summary: advice.summary } };
+    }
   }
   return { projectId, script: script ? { id: script.id, version: script.version, judgementId: pass?.id ?? null } : null, render, revisedAt: revised?.createdAt ?? null, renderedAt: newest?.createdAt ?? null };
+}
+
+/**
+ * The Judge's advice on a finished render that nobody decided (L0-EP): the newest AUTOPILOT_ACTION ADVISED at the
+ * ANIMATION gate on the project whose judgement is about this render (null: none). Recorded only where the Judge does
+ * not decide (the channel at L0, or the autopilot off), so the render is its owner's to keep.
+ */
+export async function renderAdvice(ctx: Pick<DirectorCtx, 'db'>, projectId: string, renderId: string): Promise<{ eventId: string; judgementId: string; verdict: string; summary: string } | null> {
+  const advised = await ctx.db.projectEvent.findMany({
+    where: { projectId, type: EVENT.AUTOPILOT_ACTION, AND: [{ data: { path: ['action'], equals: 'ADVISED' } }, { data: { path: ['gate'], equals: 'ANIMATION' } }] },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, data: true },
+    take: 20,
+  });
+  for (const ev of advised) {
+    const judgementId = (ev.data as { judgementId?: unknown } | null)?.judgementId;
+    if (typeof judgementId !== 'string') continue;
+    const j = await ctx.db.judgement.findFirst({ where: { id: judgementId, projectId, gate: 'ANIMATION', artifactId: renderId }, select: { id: true, verdict: true, summary: true } });
+    if (j) return { eventId: ev.id, judgementId: j.id, verdict: j.verdict, summary: j.summary };
+  }
+  return null;
 }
 
 const quotedTitle = (c: CandidateSnap) => `${c.key} "${c.title.length > 60 ? `${c.title.slice(0, 59)}…` : c.title}"`;
@@ -105,6 +145,79 @@ const quotedTitle = (c: CandidateSnap) => `${c.key} "${c.title.length > 60 ? `${
 export const firstScriptKey = (projectId: string, passId: string) => `${FIRST_SCRIPT}:${projectId}:${passId}`;
 /** Stop 2's key: story 1 and the pass on the render watched. */
 export const firstWatchKey = (projectId: string, judgementId: string) => `${FIRST_WATCH}:${projectId}:${judgementId}`;
+
+/** Story 1 and the pass (or, approved by a person, the script) a Stop 1 key is about (null: another key). */
+export function firstScriptOfKey(key: string): { projectId: string; passId: string } | null {
+  if (!key.startsWith(`${FIRST_SCRIPT}:`)) return null;
+  const [projectId, passId] = key.slice(FIRST_SCRIPT.length + 1).split(':');
+  return projectId && passId ? { projectId, passId } : null;
+}
+
+/**
+ * Why story 1 is no longer at the script Stop 1 asks the owner to read, as a clause (null: it still is). L0-EP: its
+ * owner had it voiced on its own page (FIRST_PASSED then records it as "Looks good" would), or it is being written
+ * again (the stop comes back on its new script). Its jobs alone do not move it: a step started from its page leaves
+ * SCRIPT_APPROVED in the same transaction (ProjectService.voiceJob), and nothing else runs on it there.
+ */
+export function firstScriptMovedOn(m: Pick<MemberSnap, 'status' | 'archived'>): string | null {
+  if (m.archived) return 'it is out of the episode';
+  if (m.status === 'FAILED') return 'a step on it failed';
+  if (m.status === 'SCRIPT_APPROVED') return null;
+  return statusIndex(m.status) > statusIndex('SCRIPT_APPROVED') ? `its owner had it voiced on its page (${m.status})` : `it is back at ${m.status}`;
+}
+
+/**
+ * Stop 1, when the facts answered it since (null: they have not): story 1 left its approved script (firstScriptMovedOn).
+ * The Director clears it itself (DirectorCtx.clearAnsweredHold); "Looks good" is then recorded from the facts
+ * (FIRST_PASSED), or the stop comes back on its new script. Never "Make the rest".
+ */
+export function firstScriptAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+  const { holdReason, heldAt } = snap.episode;
+  if (!holdReason || !heldAt) return null;
+  const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  const of = escalation ? firstScriptOfKey(escalation.key) : null;
+  if (!escalation || !of) return null;
+  const m = snap.members.find((x) => x.projectId === of.projectId);
+  const moved = m ? firstScriptMovedOn(m) : 'it is out of the episode';
+  return moved ? { escalationId: escalation.id, heldAt, why: `story 1 moved on since its script was approved (${moved})` } : null;
+}
+
+/** Story 1 and the judgement of the render a Stop 2 key is about (null: another key). */
+export function firstWatchOfKey(key: string): { projectId: string; judgementId: string } | null {
+  if (!key.startsWith(`${FIRST_WATCH}:`)) return null;
+  const [projectId, judgementId] = key.slice(FIRST_WATCH.length + 1).split(':');
+  return projectId && judgementId ? { projectId, judgementId } : null;
+}
+
+/**
+ * Why story 1 is no longer the finished story Stop 2 shows, as a clause (null: it still is). L0-EP: its owner makes it
+ * again on its own pages (voiced again, storyboarded or rendered again: a job runs on it, it is back before its
+ * narration, a step failed, or a newer render of it was finished and advised on), and the stop waits for the new render.
+ */
+export function firstMovedOn(m: Pick<MemberSnap, 'status' | 'archived' | 'activeJobs' | 'advised'>, judgementId: string): string | null {
+  if (m.archived) return 'it is out of the episode';
+  if (m.activeJobs.length) return `${m.activeJobs.join(', ')} running on it`;
+  if (m.status === 'FAILED') return 'a step on it failed';
+  if (statusIndex(m.status) < statusIndex('VOICE_COMPLETE')) return `it is back at ${m.status}`;
+  if (m.advised?.judgementId && m.advised.judgementId !== judgementId) return 'a newer render of it was finished';
+  return null;
+}
+
+/**
+ * Stop 2, when the facts answered it since (null: they have not): story 1 moved on (firstMovedOn), so the render it
+ * shows is not the one to watch any more. The Director clears it itself (DirectorCtx.clearAnsweredHold), and the stop
+ * comes back on the new render. Never "Make the rest": only the owner's answer lets the others start.
+ */
+export function firstWatchAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+  const { holdReason, heldAt } = snap.episode;
+  if (!holdReason || !heldAt) return null;
+  const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  const of = escalation ? firstWatchOfKey(escalation.key) : null;
+  if (!escalation || !of) return null;
+  const m = snap.members.find((x) => x.projectId === of.projectId);
+  const moved = m ? firstMovedOn(m, of.judgementId) : 'it is out of the episode';
+  return moved ? { escalationId: escalation.id, heldAt, why: `story 1 moved on since it was finished (${moved}): it is watched again once its new render is finished` } : null;
+}
 
 /**
  * SCRIPTING while the option waits (null: it does not): story 1 is written, read by the owner (Stop 1), made, and
@@ -117,7 +230,12 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
   if (!c || !m || !x || x.projectId !== m.projectId) return { kind: 'wait', why: 'the first story is being written; the others wait until the owner has watched it' };
   const story = quotedTitle(c);
   if (snap.episode.firstStoryProjectId !== m.projectId) {
-    if (m.status !== 'SCRIPT_APPROVED' || !m.script || !x.script) return { kind: 'wait', why: `story 1 ${story} is being written: the owner reads its script once the Judge passes it` };
+    // L0-EP: its owner had it voiced on its page (past its approved script, as at L0, where they make every step): the
+    // stop to read the script is passed, and recorded as "Looks good" records it.
+    if (x.script && m.script && m.status !== 'FAILED' && statusIndex(m.status) > statusIndex('SCRIPT_APPROVED')) {
+      return { kind: 'act', action: { kind: 'FIRST_PASSED', projectId: m.projectId, candidateKey: c.key, scriptVersion: x.script.version }, why: `story 1 ${story} was voiced on its own page after its script v${x.script.version} was approved: the stop to read the script is passed` };
+    }
+    if (m.status !== 'SCRIPT_APPROVED' || !m.script || !x.script) return { kind: 'wait', why: `story 1 ${story} is being written: the owner reads its script once it is approved` };
     const key = firstScriptKey(m.projectId, x.script.judgementId ?? x.script.id);
     const change = resumedFor(snap, key, 'CHANGE');
     if (change) {
@@ -131,7 +249,8 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
         kind: 'first-script',
         code: 'first-script',
         key,
-        message: `Story ${story}'s script v${x.script.version} passed the Judge: read it before anything is voiced (the other stories wait, nothing spent on them)`,
+        // judgementId null: a person approved it (L0-EP: at L0 the Judge decides nothing on it).
+        message: `Story ${story}'s script v${x.script.version} ${x.script.judgementId ? 'passed the Judge' : 'is approved'}: read it before anything is voiced (the other stories wait, nothing spent on them)`,
         choices: [
           { action: 'CONTINUE', label: 'Looks good: voice it, storyboard it and render it' },
           { action: 'CHANGE', label: 'Change this: revise the script as I say' },
@@ -140,9 +259,11 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
       },
     };
   }
-  if (!x.render) return { kind: 'wait', why: `story 1 ${story} is being voiced, storyboarded and rendered: the owner watches it once the Judge passes its render` };
+  if (!x.render) return { kind: 'wait', why: `story 1 ${story} is being voiced, storyboarded and rendered: the owner watches it once its render is finished (and passed, where the Judge decides it)` };
   const key = firstWatchKey(m.projectId, x.render.judgementId);
   const change = resumedFor(snap, key, 'CHANGE');
+  const moved = change ? null : firstMovedOn(m, x.render.judgementId);
+  if (moved) return { kind: 'wait', why: `story 1 ${story} is being made again (${moved}): the owner watches it once its new render is finished` };
   if (change) {
     if (x.renderedAt && x.renderedAt.getTime() > change.createdAt.getTime()) return { kind: 'wait', why: `story 1 ${story} is being rendered again with the owner's fixes` };
     return {
@@ -151,13 +272,16 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
       why: `the owner asked for a fix to story 1 ${story}`,
     };
   }
+  const advice = x.render.advice;
   return {
     kind: 'hold',
     hold: {
       kind: 'first-watch',
       code: 'first-watch',
       key,
-      message: `Story ${story} is finished and passed the Judge: watch it before the other stories are made`,
+      message: advice
+        ? `Story ${story} is finished: watch it before the other stories are made. "Make the rest" keeps this render as story 1. The Judge only advised on it (${advice.verdict}): ${advice.summary}`.slice(0, 1900)
+        : `Story ${story} is finished and passed the Judge: watch it before the other stories are made`,
       choices: [
         { action: 'CONTINUE', label: 'Make the rest: start the other stories' },
         { action: 'CHANGE', label: 'Fix this: render it again as I say' },
@@ -251,6 +375,24 @@ async function renderAgainNow(
   );
 }
 
+/**
+ * FIRST_PASSED (L0-EP): story 1 was voiced on its own page, past its approved script: the stop to read it is passed,
+ * recorded as "Looks good" records it (first_story_project_id), under the episode's lock and only while the option
+ * waits with no story passed yet and nothing held.
+ */
+async function applyPassed(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<FirstStoryAction, { kind: 'FIRST_PASSED' }>): Promise<Applied> {
+  const done = await ctx.db.$transaction(async (tx) => {
+    const e = await lockEpisode(tx, snap.episode.id);
+    if (!e || e.status !== 'SCRIPTING' || e.holdReason !== null || !e.oneStoryFirst || e.restStartedAt || e.firstStoryProjectId) return false;
+    await tx.episode.update({ where: { id: e.id }, data: { firstStoryProjectId: a.projectId } });
+    return true;
+  });
+  if (!done) return { wait: 'the episode changed meanwhile' };
+  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, scriptVersion: a.scriptVersion }, 'story 1 was voiced on its own page: the stop to read its script is passed');
+  return 'did';
+}
+
 export async function applyFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, action: FirstStoryAction): Promise<Applied> {
+  if (action.kind === 'FIRST_PASSED') return applyPassed(ctx, snap, action);
   return action.kind === 'FIRST_REVISE' ? applyRevise(ctx, snap, action) : applyRenderAgain(ctx, snap, action);
 }

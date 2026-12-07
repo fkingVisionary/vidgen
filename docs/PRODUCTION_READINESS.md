@@ -86,8 +86,15 @@ the first version.
   non-commercial use with attribution, so story 1's narration is made
   again on a paid plan before Gate 2 (KI-633).
 - **The pilot's budget.** US$52.89 of US$88 spent with three stories to
-  make: about US$130 to US$140 expected for four (US$115 for three), and
-  no way yet to raise an episode's cap (KI-637, BUDGET-1 in progress).
+  make: about US$130 to US$140 expected for four (US$115 for three); the
+  owner sets the cap with "Change budget" on the episode page (BUDGET-1,
+  SW-047).
+- **At L0 the episode follows the owner** (L0-EP, SW-046): a person's
+  research approval commissions a story; Stop 2 comes on story 1's finished
+  render with the Judge's advice, and in production each story's render the
+  Judge only advised on waits for the owner to keep it or re-plan it. The
+  frame's own lines still wait on the frame's page without a hold saying so
+  (KI-640, L0-FRAME, before the pilot reaches production).
 - Music and sound (MUSIC-2, SW-045): Lud and Schlatt's Emporium in full
   (its originals now play), one track held through each section under
   the whole story; its levels set as heard, with no duck on it, never

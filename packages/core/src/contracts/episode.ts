@@ -116,6 +116,8 @@ export const DECISION_KEYS = {
   strike: (episodeId: string, candidateKey: string) => `strike:${episodeId}:${candidateKey}`,
   /** RESEARCH / any outcome: the COMMISSION judgement. */
   commission: (judgementId: string) => `commission:${judgementId}`,
+  /** RESEARCH / ACCEPTED: a person approved the story's research while no COMMISSION judgement decided it (L0-EP: the channel at L0). */
+  researchApproved: (approvalId: string) => `research-approved:${approvalId}`,
   /** RESEARCH / REJECTED: a failed RESEARCH job with a research quality failure. */
   researchFailed: (jobId: string) => `research-failed:${jobId}`,
   /** STORY or SCRIPT / REJECTED: an approved architecture or script below the format's runtime floor. */

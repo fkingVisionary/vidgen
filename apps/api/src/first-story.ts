@@ -267,7 +267,8 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
         if (video.mock) mock = true;
         if (stop === 'WATCH' && play.captions) startCaptionPreview(db, providers, play.renderId);
         if (stop === 'WATCH') {
-          const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: play.renderId, advisory: false }, orderBy: { createdAt: 'desc' }, select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
+          // The Judge's decision on the render, or (L0-EP: at L0 it does not decide) its advice on it.
+          const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: play.renderId }, orderBy: [{ advisory: 'asc' }, { createdAt: 'desc' }], select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });
           judge = j ? judgeView(j) : null;
         }
       }

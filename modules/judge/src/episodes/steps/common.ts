@@ -279,7 +279,8 @@ export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' |
     return { escalationId: escalation.id, heldAt, why: `the frame moved on since its Autopilot escalated it (it is ${f.status}${f.activeJobs.length ? `, ${f.activeJobs.join(', ')} running` : ''})` };
   }
   const m = snap.members.find((x) => x.projectId === projectId);
-  if (m && !m.archived && m.escalated?.eventId === eventId && !m.activeJobs.length) return null;
+  // The escalation, or (L0-EP) the Judge's advice on its render the hold is about (PRODUCING's render hold), still stands.
+  if (m && !m.archived && (m.escalated?.eventId === eventId || m.advised?.eventId === eventId) && !m.activeJobs.length) return null;
   const who = m ? (m.candidateKey ?? `"${m.title}"`) : 'the story';
   return { escalationId: escalation.id, heldAt, why: m?.archived ? `${who} is out of the episode` : `${who} moved on since its Autopilot escalated it (it is ${m?.status ?? 'gone'}${m?.activeJobs.length ? `, ${m.activeJobs.join(', ')} running` : ''})` };
 }

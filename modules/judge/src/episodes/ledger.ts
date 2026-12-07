@@ -128,6 +128,33 @@ export function ownerAcceptedRow(snap: EpisodeSnapshot, candidate: CandidateSnap
   };
 }
 
+/**
+ * The `research-approved:` row of a story no COMMISSION judgement decided whose research a person approved on its
+ * project (L0-EP: at L0 the Judge does not judge the commission, and the owner approves every step): ACCEPTED, decided
+ * by that person, with no scores (nobody scored it).
+ */
+export function personAcceptedRow(snap: EpisodeSnapshot, candidate: CandidateSnap | null, member: Pick<MemberSnap, 'projectId' | 'lastResearchJob'>, a: NonNullable<MemberSnap['researchApprovedBy']>): LedgerRow {
+  return {
+    decisionKey: DECISION_KEYS.researchApproved(a.approvalId),
+    ...base(snap, candidate, 'unknown-story'),
+    projectId: member.projectId,
+    storyVersion: null,
+    stage: 'RESEARCH',
+    outcome: 'ACCEPTED',
+    scores: json({}),
+    score: null,
+    band: null,
+    hardFailures: json([]),
+    reason: cut(`No Judge decided the commission: ${a.by} approved the research on the story's project, which commissioned the story`),
+    evidence: json({ claimKeys: [], sourceIds: [] }),
+    resolvable: true,
+    guideVersion: snap.episode.guideVersion,
+    judgementId: null,
+    jobId: member.lastResearchJob?.id ?? null,
+    decidedBy: a.by,
+  };
+}
+
 /** The research quality failure of a story whose research FAILED (null: none, or a failure of another kind). */
 export function researchFailureOf(member: Pick<MemberSnap, 'status' | 'failedFromStatus' | 'lastResearchJob'>): { jobId: string; kind: ResearchFailureKind; message: string } | null {
   const job = member.lastResearchJob;
@@ -244,6 +271,14 @@ export function reconcileMember(snap: EpisodeSnapshot, member: MemberSnap): Memb
       score = { commissionScore: u.record ? (u.record.mean ?? u.record.score) : null, band: u.record?.band ?? null };
       why = `the commission was escalated, and ${u.approvedBy} approved the research`;
     }
+  } else if (!member.commissions.length && member.researchApprovedBy && candidate?.status === 'RESEARCHING') {
+    // L0-EP: no Judge decided the commission (at L0 it does not judge it), and a person approved the research on the
+    // story's project: they commissioned the story.
+    const row = personAcceptedRow(snap, candidate, member, member.researchApprovedBy);
+    if (!written.has(row.decisionKey)) rows.push(row);
+    to = 'ACCEPTED';
+    score = { commissionScore: null, band: null };
+    why = `no Judge decided the commission, and ${member.researchApprovedBy.by} approved the research`;
   } else {
     const newest = member.commissions.filter((c) => !c.record.rerun && c.record.outcome !== null).at(-1);
     if (newest && candidate?.status === 'RESEARCHING') {

@@ -1711,6 +1711,50 @@ cast, the staging and the look review had spent the render's cap first.
   in progress on v14 (projects and episodes not yet approved, as MODERN-1 did) to it: story 1's re-render has it.
   Earlier versions keep their music for whatever is pinned to them.
 
+## SW-046: At L0 the episode follows the owner's own decisions on its stories
+
+Date: 2026-12-07. Status: decided by the technical lead (no approval boundary: how the Director reads facts the owner
+already made), on the owner's stated plan for the pilot: make story 1 on its pages, watch it at Stop 2, then tap
+"Make the rest". Built as L0-EP (KI-615, KI-639).
+
+At Autopilot level L0 the Judge decides nothing on an episode's stories: the owner approves each step on the story's
+own pages, and the Autopilot only asks the Judge for its advice on a finished render. The Director read only the
+Judge's decisions, so the pilot sat at COMMISSIONING from story 1's research on, and Stop 2 could never come. Now:
+
+- **A person's approval of a story's research is its commission.** With no COMMISSION judgement on the story, the
+  newest RESEARCH approval by a person (never the Autopilot's) accepts it; the ledger row
+  `research-approved:<approvalId>` records it as decided by that person, with no score.
+- **Stop 1 is passed by the facts.** Story 1 voiced on its own page (past its approved script) is recorded as "Looks
+  good" would record it. Its message says the script "is approved" when no Judge passed it, and a Stop 1 left open
+  while the owner voices or rewrites story 1 on its page clears itself.
+- **Stop 2 comes on the render with the Judge's advice.** Story 1's newest finished render of its current narration,
+  with the advice in the stop's sentence ("The Judge only advised on it (VERDICT): …"). "Make the rest" keeps that
+  render as story 1. While story 1 is made again on its pages (a job on it, back before its narration, a newer render
+  advised on), the stop clears itself and comes back on the new render; never "Make the rest" by itself.
+- **In PRODUCING, an advised render waits for its owner.** A story's finished render the Judge only advised on holds
+  the episode (kind config, code render-escalated): "Keep it" (ACCEPT, as for a render the Judge would not pass) or
+  "Go on: I re-planned it" (CONTINUE: the next finished render is asked about again). The page says whether the Judge
+  would pass it or found problems.
+
+Alternatives not taken: treating the Judge's advice as its decision at L0 (L0 is the owner's level: the advice is
+not a decision); asking the owner to tap "Make the rest" without showing a stop (they asked to watch story 1 first).
+Not yet: the frame's script and narration at L0 still wait for the owner on the frame's page without a hold saying
+so (KI-640, L0-FRAME).
+
+## SW-047: The owner changes an episode's budget on its page
+
+Date: 2026-12-07. Status: decided by the technical lead; every change is the owner's own (built as BUDGET-1, KI-637).
+
+The budget holds told the owner to raise the episode's cap, but nothing could. "Change budget" in the episode page's
+cost card (`POST /api/episodes/:id/cap`) sets it in US dollars to the cent, between US$1 and US$1000: raised, or
+lowered as far as what the episode has committed (spent, plus the most its unfinished parts may still spend), and no
+lower. It can change until the episode is over (turned down, published, rejected at the final check, or stopped): at
+Gate 2 and once approved it still can, since a cut sent back may need more. Each change is an `EPISODE_CAP_CHANGED`
+event on the frame project (from what, to what, who, why, and the spend and commitment then), under the same locks
+the Director takes for every commitment. Nothing in the system raises a budget by itself, and a change answers no
+hold: the owner still taps the budget hold's own "Go on". Not captured as a learning-loop decision (its kinds have
+no budget kind; adding one is a migration).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

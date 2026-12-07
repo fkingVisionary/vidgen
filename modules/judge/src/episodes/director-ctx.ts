@@ -42,6 +42,12 @@ import { recordEpisodeStatus } from './status-events.ts';
 /** Who the Director's writes are recorded as. */
 export const DIRECTOR_ACTOR = 'director';
 
+/** The code of a member's standing render advice (MemberSnap.advised, L0-EP): the Judge only advised on its render. */
+export const JUDGE_ADVISED = 'judge-advised';
+
+/** Who the Autopilot's own approvals are recorded as (autopilot.ts AUTOPILOT_ACTOR): never a person deciding a story. */
+const AUTOPILOT_APPROVER = 'autopilot';
+
 type Db = Database | Tx;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const ACTIVE: JobStatus[] = ['QUEUED', 'RUNNING'];
@@ -119,6 +125,18 @@ export interface MemberSnap {
   script: { version: number; estimatedSec: number | null } | null;
   /** Its Autopilot's escalation that still stands (null or absent: none; see AutopilotEscalationSnap). */
   escalated?: AutopilotEscalationSnap | null;
+  /**
+   * The Judge's advice on its finished render that stands (L0-EP): the newest AUTOPILOT_ACTION since the project came to
+   * its status is ADVISED at the ANIMATION gate (the channel is at L0, or the autopilot is off), so the Judge only
+   * advised and nobody but its owner decides the render (null or absent: none). The code is `judge-advised`.
+   */
+  advised?: AutopilotEscalationSnap | null;
+  /**
+   * A person's approval of its research while no COMMISSION judgement decided it (L0-EP: at L0 the Judge does not judge
+   * the commission, and the owner approves the research on the story's project): the person commissioned the story
+   * (null or absent: none, or a decisive judgement exists).
+   */
+  researchApprovedBy?: { approvalId: string; by: string; at: Date } | null;
 }
 
 /**
@@ -281,7 +299,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     const record = commissionRecordOf(r.data);
     if (typeof id === 'string' && record && !records.has(id)) records.set(id, record);
   }
-  const approvals = ids.length ? await db.approval.findMany({ where: { projectId: { in: ids }, gate: 'RESEARCH', decision: 'APPROVED' }, select: { projectId: true, createdAt: true, decidedBy: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
+  const approvals = ids.length ? await db.approval.findMany({ where: { projectId: { in: ids }, gate: 'RESEARCH', decision: 'APPROVED' }, select: { id: true, projectId: true, createdAt: true, decidedBy: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
   const architectures = ids.length ? await db.storyArchitecture.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
   const scripts = ids.length ? await db.script.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
   const newest = <T extends { projectId: string; version: number }>(rows: T[], projectId: string) => rows.filter((r) => r.projectId === projectId).sort((a, b) => b.version - a.version)[0] ?? null;
@@ -303,16 +321,40 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     const approval = approvals.find((a) => a.projectId === projectId && a.createdAt >= newest.createdAt);
     return { judgementId: newest.id, createdAt: newest.createdAt, dossierVersion: newest.artifactVersion, record, approvedBy: approval?.decidedBy ?? null };
   };
-  /** A project's Autopilot escalation that still stands (AutopilotEscalationSnap; null: none). */
-  const standing = async (projectId: string, since: Date): Promise<AutopilotEscalationSnap | null> => {
+  /**
+   * A project's Autopilot escalation that still stands (AutopilotEscalationSnap; null: none), and the Judge's advice on
+   * its finished render that stands (L0-EP: ADVISED at ANIMATION, with its judgement; null: none): the newest
+   * AUTOPILOT_ACTION since the project came to its status says which, if either.
+   */
+  const standing = async (projectId: string, since: Date): Promise<{ escalated: AutopilotEscalationSnap | null; advised: AutopilotEscalationSnap | null }> => {
     const ev = await db.projectEvent.findFirst({ where: { projectId, type: EVENT.AUTOPILOT_ACTION, createdAt: { gte: since } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, message: true, data: true, createdAt: true } });
     const d = ev?.data as { action?: unknown; code?: unknown; gate?: unknown; judgementId?: unknown } | null | undefined;
-    if (!ev || d?.action !== 'ESCALATED') return null;
-    return { eventId: ev.id, code: typeof d.code === 'string' && d.code ? d.code : 'judge-escalated', gate: typeof d.gate === 'string' ? (d.gate as JudgeGate) : null, message: ev.message, createdAt: ev.createdAt, judgementId: typeof d.judgementId === 'string' ? d.judgementId : null };
+    if (ev && d?.action === 'ESCALATED') {
+      return { escalated: { eventId: ev.id, code: typeof d.code === 'string' && d.code ? d.code : 'judge-escalated', gate: typeof d.gate === 'string' ? (d.gate as JudgeGate) : null, message: ev.message, createdAt: ev.createdAt, judgementId: typeof d.judgementId === 'string' ? d.judgementId : null }, advised: null };
+    }
+    if (ev && d?.action === 'ADVISED' && d.gate === 'ANIMATION' && typeof d.judgementId === 'string') {
+      return { escalated: null, advised: { eventId: ev.id, code: JUDGE_ADVISED, gate: 'ANIMATION', message: ev.message, createdAt: ev.createdAt, judgementId: d.judgementId } };
+    }
+    return { escalated: null, advised: null };
   };
   const escalatedOf = new Map<string, AutopilotEscalationSnap | null>();
-  for (const p of projects) if (!p.archivedAt) escalatedOf.set(p.id, await standing(p.id, p.statusChangedAt));
-  const frameEscalated = frame && !frame.archivedAt ? await standing(e.frameProjectId, frame.statusChangedAt) : null;
+  const advisedOf = new Map<string, AutopilotEscalationSnap | null>();
+  for (const p of projects) {
+    if (p.archivedAt) continue;
+    const s = await standing(p.id, p.statusChangedAt);
+    escalatedOf.set(p.id, s.escalated);
+    advisedOf.set(p.id, s.advised);
+  }
+  const frameEscalated = frame && !frame.archivedAt ? (await standing(e.frameProjectId, frame.statusChangedAt)).escalated : null;
+  /**
+   * A person's approval of a story's research while no COMMISSION judgement decided it (L0-EP): the newest one not the
+   * Autopilot's own, when the story has no decisive COMMISSION judgement at all (null: it has one, or none was given).
+   */
+  const researchApprovedByOf = (projectId: string): MemberSnap['researchApprovedBy'] => {
+    if (judgements.some((j) => j.projectId === projectId)) return null;
+    const a = approvals.filter((x) => x.projectId === projectId && !!x.decidedBy && x.decidedBy !== AUTOPILOT_APPROVER).at(-1);
+    return a?.decidedBy ? { approvalId: a.id, by: a.decidedBy, at: a.createdAt } : null;
+  };
   const named = await readNamed(db, e.frameProjectId);
   const names = (await pendingPronunciations(db, episodeId)).map((n) => ({ projectId: n.projectId, role: n.role, title: n.projectTitle, term: n.term, reason: n.reason }));
   let budget: BudgetSnap;
@@ -392,6 +434,8 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         architecture: arch ? { version: arch.version, estimatedSec: arch.estimatedDurationSec } : null,
         script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec } : null,
         escalated: escalatedOf.get(p.id) ?? null,
+        advised: advisedOf.get(p.id) ?? null,
+        researchApprovedBy: researchApprovedByOf(p.id),
       };
     }),
     pitchJobs: frameJobs

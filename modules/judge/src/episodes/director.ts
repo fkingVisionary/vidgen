@@ -6,6 +6,7 @@ import { EpisodeBudgetUnreadableError } from './budget.ts';
 import { DirectorCtx, type Applied, type Decision, type DirectorDeps, type EpisodeSnapshot, type HoldSpec } from './director-ctx.ts';
 import { pendingGuardRows, writeLedger } from './ledger.ts';
 import { answeredByFacts } from './steps/commissioning.ts';
+import { firstScriptAnswered, firstWatchAnswered } from './steps/first-story.ts';
 import { DIRECTOR_STUCK_AFTER, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
 
@@ -287,7 +288,7 @@ export class EpisodeDirector {
       }
       if (snap.episode.holdReason !== null) {
         // A hold the facts answered since (a person decided the story on its project) is cleared, and the look goes on.
-        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap);
+        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap) ?? firstWatchAnswered(snap) ?? firstScriptAnswered(snap);
         if (answered && actions < budget && (await ctx.clearAnsweredHold(answered))) {
           actions++;
           // What waited on the hold (a narration for its names) is looked at again by its Autopilot.

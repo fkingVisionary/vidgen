@@ -20,11 +20,13 @@ const SCRIPTED = 'SCRIPT_APPROVED';
 
 export type ScriptingAction = ReconcileAction | FirstStoryAction;
 
-/** A story with its approved script: at SCRIPT_APPROVED, or (the story an episode made first) anywhere past it. */
-function scripted(snap: EpisodeSnapshot, m: MemberSnap): boolean {
+/**
+ * A story with its approved script: at SCRIPT_APPROVED, or anywhere past it: the story an episode made first, and
+ * (L0-EP) a story its owner had voiced on its own page before the episode narrates (at L0 they make every step).
+ */
+function scripted(_snap: EpisodeSnapshot, m: MemberSnap): boolean {
   if (!m.script) return false;
-  if (snap.episode.oneStoryFirst && m.projectId === snap.episode.firstStoryProjectId) return m.status !== 'FAILED' && statusIndex(m.status) >= statusIndex(SCRIPTED);
-  return m.status === SCRIPTED;
+  return m.status !== 'FAILED' && statusIndex(m.status) >= statusIndex(SCRIPTED);
 }
 
 export function decideScripting(snap: EpisodeSnapshot, first: FirstStoryLoad | null = null): Decision<ScriptingAction> {

@@ -162,6 +162,10 @@ export const OWNER_HOLD_WORDS = {
   /** A story's render the Judge would not pass after it was rendered again (render-escalated, KI-360): what is still wrong, in the Judge's plain words. */
   renderHeld: '{Story} still breaks a rule of the channel’s look after it was rendered again: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
   renderHeldShort: '{Story} still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  /** L0-EP: a story's render the Judge only advised on (the channel at L0): its owner keeps it, or re-plans it. */
+  renderAdvised: '{Story} is rendered, and {judge}. Watch it, then keep it as the story in the episode, or re-plan it on its storyboard page and render it again.',
+  judgeLikedIt: 'the Judge would pass it',
+  judgeFoundProblems: 'the Judge found problems with it (its notes are on the story’s Animation page)',
   /** A story over its share of the episode's budget (story-over-share, PILOT-DRY): the step it cannot start. */
   overShare: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget, or replace it.',
   overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
@@ -374,7 +378,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // "…to you: <what is wrong>. The render re-staged …": the Judge's own words for the rule and the shot.
       const s = story ?? 'A story';
       const what = /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw)?.[1]?.trim();
-      sentence = what ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) }) : fill(W.renderHeldShort, { Story: upper(s) });
+      // L0-EP: "… The Judge only advised on it (VERDICT): …": a render nobody but its owner decides.
+      const advised = /The Judge only advised on it \(([A-Z_]+)\)/.exec(raw)?.[1];
+      sentence = advised
+        ? fill(W.renderAdvised, { Story: upper(s), judge: advised === 'PASS' ? W.judgeLikedIt : W.judgeFoundProblems })
+        : what
+          ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) })
+          : fill(W.renderHeldShort, { Story: upper(s) });
       choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? choice(c, C.replanned, null) : generic(c)));
       break;
     }

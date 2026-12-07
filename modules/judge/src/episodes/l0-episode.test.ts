@@ -1,0 +1,204 @@
+import { DECISION_KEYS, ownerHold } from '@docengine/core';
+import { describe, expect, it } from 'vitest';
+import { memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
+import { JUDGE_ADVISED, type AutopilotEscalationSnap, type EpisodeSnapshot, type EscalationSnap, type MemberSnap, type ResumeSnap } from './director-ctx.ts';
+import { reconcileMember } from './ledger.ts';
+import type { ProductionView } from './production-facts.ts';
+import { decideCommissioning } from './steps/commissioning.ts';
+import { MEMBER_ESCALATED, memberEscalationAnswered } from './steps/common.ts';
+import { decideFirstStory, firstMovedOn, firstScriptAnswered, firstScriptKey, firstWatchAnswered, firstWatchKey, type FirstStoryLoad } from './steps/first-story.ts';
+import { advisedRenderHold, decideProducing, type AdvisedRender, type ProducingExtra } from './steps/producing.ts';
+import { decideScripting } from './steps/scripting.ts';
+
+/**
+ * L0-EP (KI-615): at L0 the Judge decides nothing on an episode's stories (the Autopilot only advises on a finished
+ * render) and the owner makes every step on the stories' own pages. The Director follows the owner's own decisions: a
+ * person's approval of a story's research commissions it, story 1 voiced on its page passes the stop to read its
+ * script, Stop 2 comes on its finished render with the Judge's advice, and a story's render the Judge only advised on
+ * waits in PRODUCING for its owner to keep it.
+ */
+
+const P1 = '00000000-0000-7000-8000-0000000000a1';
+const SCRIPT = '00000000-0000-7000-8000-0000000000b1';
+const RENDER = '00000000-0000-7000-8000-0000000000d1';
+const ADVICE = '00000000-0000-7000-8000-0000000000e1';
+const NEWER = '00000000-0000-7000-8000-0000000000e2';
+const EVENT_ID = '00000000-0000-7000-8000-0000000000f1';
+const at = (iso: string) => new Date(iso);
+
+const advice = (judgementId = ADVICE, eventId = EVENT_ID): AutopilotEscalationSnap => ({ eventId, code: JUDGE_ADVISED, gate: 'ANIMATION', message: 'Judge on the render: ESCALATE (test)', createdAt: at('2026-12-07T12:10:53.000Z'), judgementId });
+
+describe('COMMISSIONING at L0: a person approving the research commissions the story', () => {
+  /** An episode made one story first, at COMMISSIONING with K1 commissioned and researched, no COMMISSION judgement. */
+  function commissioning(m: Partial<MemberSnap> = {}): EpisodeSnapshot {
+    const base = snapshotOf({ episode: { status: 'COMMISSIONING', storiesTarget: 3, pitchedStories: 3, oneStoryFirst: true, firstCommissions: 1 } });
+    const candidates = base.candidates.map((c, i) => (i === 0 ? { ...c, status: 'RESEARCHING' as const, projectId: P1 } : c));
+    const members = [memberSnap(1, { projectId: P1, candidateId: candidates[0]!.id, status: 'VOICE_COMPLETE', activeJobs: [], lastResearchJob: { id: 'job-research', status: 'SUCCEEDED', error: null, completedAt: at('2026-12-06T09:30:00.000Z') }, commissions: [], undecidedCommission: null, ...m })];
+    return { ...base, candidates, members };
+  }
+  const approved = { approvalId: 'approval-1', by: 'admin', at: at('2026-12-06T09:38:57.000Z') };
+
+  it('waits for the commission while nobody decided it (as before)', () => {
+    expect(decideCommissioning(commissioning())).toEqual({ kind: 'wait', why: '1 story is still in research' });
+  });
+
+  it('accepts the story once a person approved its research, decided by that person, and the episode is SCRIPTING', () => {
+    const s = commissioning({ researchApprovedBy: approved });
+    const r = reconcileMember(s, s.members[0]!);
+    expect(r).toMatchObject({ projectId: P1, candidate: { from: 'RESEARCHING', to: 'ACCEPTED', commissionScore: null, band: null }, archive: false });
+    expect(r!.rows).toHaveLength(1);
+    expect(r!.rows[0]).toMatchObject({ decisionKey: DECISION_KEYS.researchApproved('approval-1'), stage: 'RESEARCH', outcome: 'ACCEPTED', decidedBy: 'admin', judgementId: null, jobId: 'job-research', resolvable: true });
+    expect(decideCommissioning(s)).toMatchObject({ kind: 'act', action: { kind: 'RECONCILE' } });
+    // Written: nothing more to reconcile, and the story made first is in.
+    const after = { ...s, candidates: s.candidates.map((c, i) => (i === 0 ? { ...c, status: 'ACCEPTED' as const } : c)), ledgerKeys: [DECISION_KEYS.researchApproved('approval-1')] };
+    expect(reconcileMember(after, after.members[0]!)).toBeNull();
+    expect(decideCommissioning(after)).toMatchObject({ kind: 'status', to: 'SCRIPTING' });
+  });
+
+  it('never moves a story that is not in research, nor one a Judge decided', () => {
+    const s = commissioning({ researchApprovedBy: approved });
+    const reserve = { ...s, candidates: s.candidates.map((c, i) => (i === 0 ? { ...c, status: 'RESERVE' as const } : c)) };
+    expect(reconcileMember(reserve, reserve.members[0]!)?.candidate ?? null).toBeNull();
+  });
+});
+
+/** The hold kind of a key the tests hold on: the stops' own, else a config hold. */
+const kindOf = (key: string): EscalationSnap['kind'] => (key.startsWith('first-script:') ? 'first-script' : key.startsWith('first-watch:') ? 'first-watch' : 'config');
+
+/** An episode made one story first, at SCRIPTING with story 1 (K1) accepted and at `status`. */
+function oneFirst(o: { status?: MemberSnap['status']; go?: boolean; resumes?: ResumeSnap[]; member?: Partial<MemberSnap>; held?: { key: string; at: Date } } = {}): EpisodeSnapshot {
+  const base = snapshotOf({ episode: { status: 'SCRIPTING', storiesTarget: 3, pitchedStories: 3, oneStoryFirst: true, firstStoryProjectId: o.go ? P1 : null, restStartedAt: null, firstCommissions: 1 } });
+  const candidates = base.candidates.map((c, i) => (i === 0 ? { ...c, status: 'ACCEPTED' as const, projectId: P1 } : c));
+  const members = [memberSnap(1, { projectId: P1, status: o.status ?? 'SCRIPT_APPROVED', activeJobs: [], lastResearchJob: null, architecture: { version: 1, estimatedSec: 300 }, script: { version: 1, estimatedSec: 300 }, ...o.member })];
+  const held = o.held ? { holdReason: 'first-watch: Story K1 is finished', heldAt: o.held.at } : {};
+  return { ...base, episode: { ...base.episode, ...held }, candidates, members, resumes: o.resumes ?? [], escalations: o.held ? [{ id: 'esc-1', key: o.held.key, kind: kindOf(o.held.key), code: o.held.key.split(':')[0]!, createdAt: o.held.at }] : base.escalations };
+}
+const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 2, judgementId: null }, render: null, revisedAt: null, renderedAt: null, ...o });
+const advisedRender = { id: RENDER, storyboardId: 'sb', storyboardVersion: 3, judgementId: ADVICE, advice: { verdict: 'ESCALATE', summary: 'Two props float in the bank scenes.' } };
+
+describe('SCRIPTING at L0: story 1 made on its own pages', () => {
+  it('passes the stop to read the script once story 1 was voiced on its page, recorded as "Looks good" records it', () => {
+    const d = decideScripting(oneFirst({ status: 'VOICE_COMPLETE' }), load());
+    expect(d).toEqual({ kind: 'act', action: { kind: 'FIRST_PASSED', projectId: P1, candidateKey: 'K1', scriptVersion: 2 }, why: expect.stringMatching(/voiced on its own page after its script v2 was approved/) });
+    // At its approved script the stop still holds; a failed story waits.
+    expect(decideScripting(oneFirst({ status: 'SCRIPT_APPROVED' }), load())).toMatchObject({ kind: 'hold', hold: { kind: 'first-script' } });
+    expect(decideScripting(oneFirst({ status: 'FAILED' }), load())).toMatchObject({ kind: 'wait' });
+  });
+
+  it('stops for the owner to read a script a person approved (no Judge pass), saying so; and clears the stop once story 1 left it', () => {
+    const d = decideScripting(oneFirst({ status: 'SCRIPT_APPROVED' }), load());
+    const key = firstScriptKey(P1, SCRIPT);
+    expect(d).toMatchObject({ kind: 'hold', hold: { kind: 'first-script', key, message: expect.stringMatching(/script v2 is approved: read it before anything is voiced/) } });
+    // With the Judge's pass: as before.
+    expect(decideScripting(oneFirst({ status: 'SCRIPT_APPROVED' }), load({ script: { id: SCRIPT, version: 2, judgementId: 'pass-1' } }))).toMatchObject({ hold: { key: firstScriptKey(P1, 'pass-1'), message: expect.stringMatching(/script v2 passed the Judge/) } });
+    const heldAt = at('2026-12-07T09:00:00.000Z');
+    const held = (status: MemberSnap['status'], k = key) => firstScriptAnswered(oneFirst({ status, held: { key: k, at: heldAt } }));
+    expect(held('SCRIPT_APPROVED')).toBeNull();
+    // Voiced on its page (the voice step leaves SCRIPT_APPROVED as it starts): cleared, and FIRST_PASSED records it next.
+    expect(held('VOICE_GENERATING')).toEqual({ escalationId: 'esc-1', heldAt, why: 'story 1 moved on since its script was approved (its owner had it voiced on its page (VOICE_GENERATING))' });
+    expect(held('SCRIPT_REVIEW')).toMatchObject({ why: expect.stringMatching(/it is back at SCRIPT_REVIEW/) });
+    expect(held('FAILED')).toMatchObject({ why: expect.stringMatching(/a step on it failed/) });
+    // Never another hold: the refusal of a change (its own kind), nor Stop 2.
+    expect(held('VOICE_GENERATING', `first-script-refused:${P1}:1`)).toBeNull();
+    expect(held('VOICE_GENERATING', firstWatchKey(P1, ADVICE))).toBeNull();
+  });
+
+  it('holds Stop 2 on the render the Judge only advised on, with its advice, keyed by the advice', () => {
+    const d = decideFirstStory(oneFirst({ go: true, status: 'VOICE_COMPLETE' }), oneFirst().candidates.filter((c) => c.projectId === P1), load({ render: advisedRender }));
+    expect(d).toMatchObject({ kind: 'hold', hold: { kind: 'first-watch', code: 'first-watch', key: firstWatchKey(P1, ADVICE) } });
+    const hold = (d as { hold: { message: string; choices: { action: string }[] } }).hold;
+    expect(hold.message).toMatch(/"Make the rest" keeps this render as story 1\. The Judge only advised on it \(ESCALATE\): Two props float in the bank scenes\./);
+    expect(hold.choices.map((c) => c.action)).toEqual(['CONTINUE', 'CHANGE']);
+    // The owner's words for it: the first story is finished.
+    expect(ownerHold({ kind: 'first-watch', code: 'first-watch', message: hold.message, choices: hold.choices as never, titles: {} }).sentence).toMatch(/Watch .+ the first story, finished/);
+  });
+
+  it('waits, and asks nothing, while story 1 is made again on its pages', () => {
+    const live = oneFirst().candidates.filter((c) => c.projectId === P1);
+    const again = (member: Partial<MemberSnap>, status: MemberSnap['status'] = 'VOICE_COMPLETE') => decideFirstStory(oneFirst({ go: true, status, member }), live, load({ render: advisedRender }));
+    expect(again({ activeJobs: ['VOICE'] })).toMatchObject({ kind: 'wait', why: expect.stringMatching(/being made again \(VOICE running on it\)/) });
+    expect(again({}, 'VOICE_REVIEW')).toMatchObject({ kind: 'wait', why: expect.stringMatching(/back at VOICE_REVIEW/) });
+    expect(again({ advised: advice(NEWER) })).toMatchObject({ kind: 'wait', why: expect.stringMatching(/a newer render of it was finished/) });
+    expect(again({ advised: advice(ADVICE) })).toMatchObject({ kind: 'hold' });
+  });
+
+  it('clears a Stop 2 whose story moved on, never one that stands', () => {
+    const key = firstWatchKey(P1, ADVICE);
+    const heldAt = at('2026-12-07T12:20:00.000Z');
+    expect(firstWatchAnswered(oneFirst({ go: true, status: 'VOICE_COMPLETE', held: { key, at: heldAt } }))).toBeNull();
+    const moved = firstWatchAnswered(oneFirst({ go: true, status: 'VOICE_COMPLETE', member: { activeJobs: ['ANIMATION_RENDER'] }, held: { key, at: heldAt } }));
+    expect(moved).toEqual({ escalationId: 'esc-1', heldAt, why: expect.stringMatching(/story 1 moved on since it was finished \(ANIMATION_RENDER running on it\)/) });
+    // Another hold is never cleared by it.
+    expect(firstWatchAnswered(oneFirst({ go: true, status: 'VOICE_COMPLETE', member: { activeJobs: ['ANIMATION_RENDER'] }, held: { key: 'budget:x', at: heldAt } }))).toBeNull();
+    expect(firstMovedOn({ status: 'STORYBOARD_APPROVED', archived: false, activeJobs: [], advised: null }, ADVICE)).toBeNull();
+  });
+
+  it('counts a story voiced before the episode narrates as scripted', () => {
+    const released = oneFirst({ go: true, status: 'STORYBOARD_APPROVED' });
+    const all = { ...released, episode: { ...released.episode, restStartedAt: at('2026-12-07T13:00:00.000Z'), firstCommissions: 3 } };
+    all.candidates = all.candidates.map((c, i) => (i === 1 || i === 2 ? { ...c, status: 'ACCEPTED' as const, projectId: `proj-${i + 1}` } : c));
+    all.members = [...all.members, memberSnap(2, { status: 'VOICE_COMPLETE', activeJobs: [], lastResearchJob: null, script: { version: 1, estimatedSec: 300 } }), memberSnap(3, { status: 'SCRIPT_APPROVED', activeJobs: [], lastResearchJob: null, script: { version: 1, estimatedSec: 300 } })];
+    expect(decideScripting(all, null)).toMatchObject({ kind: 'status', to: 'ORDERING' });
+  });
+});
+
+describe('PRODUCING at L0: a render the Judge only advised on waits for its owner', () => {
+  const owed: AdvisedRender = { projectId: P1, candidateKey: 'K1', title: 'The Robbers (test)', segmentKey: 'S1', renderId: RENDER, eventId: EVENT_ID, judgementId: ADVICE, verdict: 'ESCALATE', summary: 'Two props float in the bank scenes.' };
+
+  /** An episode producing order v1 of one story (K1), its frame written and being narrated. */
+  function producing(): { snap: EpisodeSnapshot; x: ProducingExtra } {
+    const base = snapshotOf({ episode: { status: 'PRODUCING', storiesTarget: 1, pitchedStories: 1, orderVersion: 1 } });
+    const candidates = base.candidates.map((c, i) => (i === 0 ? { ...c, status: 'ACCEPTED' as const, projectId: P1 } : c));
+    const members = [memberSnap(1, { projectId: P1, status: 'VOICE_COMPLETE', activeJobs: [], lastResearchJob: null, script: { version: 1, estimatedSec: 300 }, advised: advice() })];
+    const snap: EpisodeSnapshot = { ...base, candidates, members, frame: { ...base.frame, status: 'SCRIPT_APPROVED' } };
+    const view: ProductionView = {
+      level: 'L0',
+      segments: [{ id: 'seg-1', orderVersion: 1, position: 1, role: 'STORY', segmentKey: 'S1', candidateId: candidates[0]!.id, storyProjectId: P1, status: 'PLANNED', assetId: null, animationRenderId: null, inputHash: null, durationMs: null, narrationOffsetMs: null }],
+      checks: [],
+      sentBacks: [],
+      stories: new Map(),
+    };
+    const x: ProducingExtra = {
+      view,
+      marks: [],
+      advised: [owed],
+      catalogue: [],
+      frame: { failedFromStatus: null, jobs: [], script: { id: 'frame-script', version: 1, meta: {} as never }, voice: null, stale: [], checkedStale: [], spentUsd: 0, scriptEstimateUsd: 0.5, storyMarkedAt: new Map(), capUsd: 6, capProblem: null },
+    };
+    return { snap, x };
+  }
+
+  it('holds the episode for the owner to keep the render (ACCEPT) or re-plan it, keyed as an escalation', () => {
+    const { snap, x } = producing();
+    const d = decideProducing(snap, x);
+    expect(d).toEqual({ kind: 'hold', hold: advisedRenderHold(owed) });
+    const hold = advisedRenderHold(owed);
+    expect(hold).toMatchObject({ kind: 'config', code: 'render-escalated', key: `${MEMBER_ESCALATED}${P1}:${EVENT_ID}` });
+    expect(hold.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CONTINUE']);
+    // Without it, the episode waits for the stories' renders, as before.
+    expect(decideProducing(snap, { ...x, advised: [] })).toMatchObject({ kind: 'wait', why: expect.stringMatching(/0 of 1 stories are rendered/) });
+  });
+
+  it('says it to the owner plainly: rendered, what the Judge thought, keep it or re-plan it', () => {
+    const hold = advisedRenderHold(owed);
+    const said = ownerHold({ kind: hold.kind, code: hold.code, message: hold.message, choices: hold.choices as never, titles: { K1: 'The Robbers (test)' } });
+    expect(said.sentence).toMatch(/is rendered, and the Judge found problems with it .+ keep it as the story in the episode, or re-plan it/);
+    const passed = advisedRenderHold({ ...owed, verdict: 'PASS' });
+    expect(ownerHold({ kind: passed.kind, code: passed.code, message: passed.message, choices: passed.choices as never, titles: {} }).sentence).toMatch(/the Judge would pass it/);
+    expect(said.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CONTINUE']);
+  });
+
+  it('keeps the hold standing while the advice stands, and clears it once the story moved on', () => {
+    const { snap } = producing();
+    const heldAt = at('2026-12-07T14:00:00.000Z');
+    const held = (m: Partial<MemberSnap>): EpisodeSnapshot => ({
+      ...snap,
+      episode: { ...snap.episode, holdReason: 'config: rendered', heldAt },
+      members: snap.members.map((x) => ({ ...x, ...m })),
+      escalations: [{ id: 'esc-2', key: `${MEMBER_ESCALATED}${P1}:${EVENT_ID}`, kind: 'config', code: 'render-escalated', createdAt: heldAt }],
+    });
+    expect(memberEscalationAnswered(held({}))).toBeNull();
+    expect(memberEscalationAnswered(held({ advised: null }))).toMatchObject({ escalationId: 'esc-2', why: expect.stringMatching(/moved on/) });
+    expect(memberEscalationAnswered(held({ activeJobs: ['ANIMATION_RENDER'] }))).toMatchObject({ escalationId: 'esc-2' });
+  });
+});
