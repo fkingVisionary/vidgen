@@ -70,11 +70,24 @@ the first version.
   causes are fixed. A shot with nobody left to stage is no longer
   re-staged (KI-616). The owner chose batch mode for the research reads
   and the staging (SW-044): half the price, a wait of at most an hour a
-  step. BATCH-1 builds it (2026-12-07, not yet deployed): the reads and
+  step. BATCH-1 is LIVE (`86f71cd`, 2026-12-07 12:14 UTC): the reads and
   the stagings go to the AI's batch service, what it has not answered in
   60 minutes is asked at the normal price, and a job that restarts takes
   its batch's answers. `AI_BATCH=off` turns it off. Not yet measured on a
   real batch: how long the batches take, and the saving (KI-624).
+- Story 1's third render (`78caa7b7`, US$9.41): no extra limbs, no text
+  cards, half the empty shots, music under the whole story; still 71 of
+  107 shots under the look bar, toy-sized cars the look review does not
+  see (KI-636), off-brand map shots (KI-635), and an empty courtroom
+  because five people wore the style anchor's clothes (KI-634).
+- **Blocker: the voice account.** ElevenLabs is on its Free plan (10,000
+  credits a month), used up: no narration for stories 2 to 4 and no sound
+  effects until the owner upgrades it, and Free-plan audio is for
+  non-commercial use with attribution, so story 1's narration is made
+  again on a paid plan before Gate 2 (KI-633).
+- **The pilot's budget.** US$52.89 of US$88 spent with three stories to
+  make: about US$130 to US$140 expected for four (US$115 for three), and
+  no way yet to raise an episode's cap (KI-637, BUDGET-1 in progress).
 - Music and sound (MUSIC-2, SW-045): Lud and Schlatt's Emporium in full
   (its originals now play), one track held through each section under
   the whole story; its levels set as heard, with no duck on it, never

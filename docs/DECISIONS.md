@@ -1663,7 +1663,7 @@ quality)? Yes or No." The owner answered "Yes". Built as BATCH-1.
 - **The ledger** records each answer at the batch price, as the call it is (its task, its tokens), so the costs pages
   read as before.
 - **An off switch.** `AI_BATCH=off` (a plain setting, no secret) sends everything at the normal price, as before.
-- **Built** (BATCH-1, 2026-12-07, not yet deployed). A research run sends the sources it has not read yet as one
+- **Built** (BATCH-1, 2026-12-07; LIVE at `86f71cd`, 12:14 UTC). A research run sends the sources it has not read yet as one
   batch. A render sends the first staging of its sections as one batch, and each re-staging (the staging rules'
   precheck, the look review's) as another. A batch request is the direct call's request, not streamed and without the
   refusal fallback. Its answer is checked as a direct call's is: one that was cut off, declined, errored, cancelled or
