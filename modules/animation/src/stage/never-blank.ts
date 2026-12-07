@@ -1,7 +1,7 @@
 import { RenderStageParams } from '@docengine/core';
 import type { BuiltScenes } from './build.ts';
 import { bareScenes, spritesOf } from './motion.ts';
-import { placesOf, planScenes, stagedMap, type PlannedScene } from './plan.ts';
+import { placesOf, planScenes, stagedMap, type PlannedScene, type PlannedScenes } from './plan.ts';
 import { isInsertCard } from './rules.ts';
 import type { ChoreographyOutput } from './schemas.ts';
 import { needOfPath, type PlanContext, type ShotInput } from './types.ts';
@@ -176,12 +176,12 @@ export const plainMapsProgress = (shown: readonly PlainMap[]): string =>
 export async function showUnshowableMapsPlain(a: {
   ctx: PlanContext;
   outputs: readonly (ChoreographyOutput | null)[];
-  planned: { scenes: PlannedScene[]; notes: string[] };
+  planned: PlannedScenes;
   unshowable: UnshowableShot[];
   decide: (now: PlainMap[]) => Promise<readonly PlainMap[]>;
   /** Never blank of re-planned scenes, built with the shots as they now are. */
   recheck: (scenes: readonly PlannedScene[], shots: readonly ShotInput[]) => UnshowableShot[];
-}): Promise<{ shots: readonly ShotInput[]; planned: { scenes: PlannedScene[]; notes: string[] }; unshowable: UnshowableShot[]; shown: PlainMap[] }> {
+}): Promise<{ shots: readonly ShotInput[]; planned: PlannedScenes; unshowable: UnshowableShot[]; shown: PlainMap[] }> {
   const now = plainMapsOf(a.unshowable, a.ctx.shots);
   const plain = plainMapsDecided(await a.decide(now), now);
   if (!plain.length) return { shots: a.ctx.shots, planned: a.planned, unshowable: a.unshowable, shown: [] };
@@ -194,7 +194,7 @@ export async function showUnshowableMapsPlain(a: {
  * choreography answers, every other scene as it was planned. `shown`: the maps that are now the map template (each
  * scene notes why); a shot the template cannot draw is staged as before, and is still unshowable.
  */
-export function showMapsPlain(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[], plain: readonly PlainMap[]): { shots: ShotInput[]; planned: { scenes: PlannedScene[]; notes: string[] }; shown: PlainMap[] } {
+export function showMapsPlain(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[], plain: readonly PlainMap[]): { shots: ShotInput[]; planned: PlannedScenes; shown: PlainMap[] } {
   const shots = ctx.shots.map((s) => (plain.some((p) => p.shotKey === s.key) ? { ...s, maps: true } : s));
   const again = planScenes({ ...ctx, shots }, outputs);
   const shown = plain.filter((p) => again.scenes.some((x) => x.shotKey === p.shotKey && x.template === 'map'));
@@ -202,5 +202,6 @@ export function showMapsPlain(ctx: PlanContext, outputs: readonly (ChoreographyO
     const p = shown.find((m) => m.shotKey === x.shotKey);
     return p ? { ...x, notes: [...x.notes, plainMapNote(p)] } : x;
   });
-  return { shots, planned: { scenes, notes: again.notes }, shown };
+  // The people the answers added (PILOT-FIX-6) are the same ones, added again from the same answers: kept with the plan.
+  return { shots, planned: { scenes, notes: again.notes, ...(again.extras ? { extras: again.extras } : {}) }, shown };
 }

@@ -8,7 +8,7 @@ import { onScreenTextOf, stagingRules } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
 import { derivedCastPlan } from './direction.ts';
 import { spritesOf, withPoseBases } from './motion.ts';
-import { EXTRA_PEOPLE, checkNewCast, planScenes } from './plan.ts';
+import { checkNewCast, choreographed, extraPeopleOf, planScenes } from './plan.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, groundedSurfaces, peopleShare, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type CheckedScene } from './staging.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
@@ -49,7 +49,8 @@ describe('the channel gate (visual.staging)', () => {
     expect(onScreenTextOf({ ...sayWhat, pacing: { ...sayWhat.pacing, onScreenText: 'words' } })).toBe('none');
     expect(onScreenTextOf(before)).toBe('words');
     expect(onScreenTextOf(history)).toBe(history.pacing.onScreenText);
-    expect(STAGING_CHECKS).toEqual(['people', 'no-pops', 'props-grounded']);
+    // The cast check (PILOT-FIX-6, KI-649) comes last: a report written before it never names it.
+    expect(STAGING_CHECKS).toEqual(['people', 'no-pops', 'props-grounded', 'cast']);
   });
 
   it("the choreographer's answer has no pops field when the channel turns them off; otherwise its schema is the guide's own", () => {
@@ -90,7 +91,8 @@ describe('the channel gate (visual.staging)', () => {
     const out = { characters: [person('onlooker'), person('clerk'), person('third'), person('crowd', { name: 'A crowd of townsfolk', description: 'a crowd of townsfolk' }), person('named', { basis: 'REAL_LABELLED' })], poses: [], props: [], sets: [] } as ChoreographyOutput['newCast'];
     const notes: string[] = [];
     const req = checkNewCast(out, { subjects: f.subjects, cast: empty, plan, guide: sayWhat }, notes);
-    expect(EXTRA_PEOPLE).toBe(2);
+    // A sample's few shots: the least a render may add (PILOT-FIX-6 scales it with the render's length).
+    expect(extraPeopleOf(f.shots.filter(choreographed).length)).toBe(2);
     expect(req.characters.has('onlooker')).toBe(true);
     expect(req.characters.has('clerk')).toBe(true);
     for (const k of ['third', 'crowd', 'named']) expect(req.characters.has(k), k).toBe(false);
@@ -225,6 +227,7 @@ describe('what a failing shot is sent back with, and what the render says', () =
       ['people', false],
       ['no-pops', false],
       ['props-grounded', true],
+      ['cast', true],
     ]);
     expect(checks[0]!.detail).toBe('2 shot(s) still break it after the re-staging: SH002 (nobody is on screen of its 4.0 s); SH003 (nobody is on screen of its 4.0 s)');
     expect(checks[2]!.detail).toBe('every prop rests on the floor or a table, or is held (SH002, SH003 re-staged before the render)');
@@ -232,10 +235,12 @@ describe('what a failing shot is sent back with, and what the render says', () =
       [true, 'every staged shot shows people for most of it'],
       [true, 'no words floating on the picture'],
       [true, 'every prop rests on the floor or a table, or is held'],
+      [true, 'every actor is a character of the cast (none dropped as unknown cast)'],
     ]);
     // No rules (History & Economics, the guides before): no lines at all, the checks list is what it was.
     expect(stagingChecks(null, problems, [])).toEqual([]);
-    expect(stagingChecks({ people: true, pops: true, grounded: false }, [], []).map((c) => c.name)).toEqual(['people']);
+    // The cast check is every staging channel's: an answer's keys are checked wherever there are staging rules.
+    expect(stagingChecks({ people: true, pops: true, grounded: false }, [], []).map((c) => c.name)).toEqual(['people', 'cast']);
   });
 });
 

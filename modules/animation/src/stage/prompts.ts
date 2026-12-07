@@ -2,7 +2,7 @@ import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGui
 import { clearOfCornerX } from './narrator.ts';
 import { placesOf, routeOf, stagedMap, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
-import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
+import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
 import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
 import { soundSection } from '../sfx/prompt.ts';
 
@@ -19,9 +19,26 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.7-2026-12-0
 /**
  * Added to the render's checkpoint version when the channel has staging rules (SW-031): its prompts, its answer
  * schema (no pops field when pops are off) and its checks before the render differ, so saved answers without them
- * are not reused. A channel without staging rules keeps CHOREOGRAPHY_PROMPT_VERSION's prompts byte for byte.
+ * are not reused. A channel without staging rules keeps CHOREOGRAPHY_PROMPT_VERSION's prompts byte for byte. 3
+ * (PILOT-FIX-6, KI-649): the choreographer is told that an actor's character is a key of the cast list or a newCast
+ * character of the same answer (any other key is dropped with its person), a re-staging is told the people the render
+ * added and how many more it may add, and the checks before the render include the cast check.
  */
-export const STAGING_PROMPT_VERSION = 'staging-2';
+export const STAGING_PROMPT_VERSION = 'staging-3';
+
+/**
+ * PILOT-FIX-6 (KI-649), a channel with staging rules: story 1's third render wrote its judges, its clerk and its
+ * prosecutor under keys nobody had ("court-judge"), and code dropped them from all eight courtroom shots.
+ */
+export const KNOWN_CAST_RULE =
+  "- AN ACTOR'S CHARACTER IS A KEY FROM THE CAST LIST, or a newCast character asked for in the same answer (the same key in both). Any other key is dropped by code and the shot loses that person: a judge, a clerk or a prosecutor written under a key nobody has is never drawn.";
+
+/** The people a render added before a re-staging (PILOT-FIX-6), and how many more it may add. */
+export interface BriefExtras {
+  added: readonly CastPlanCharacter[];
+  left: number;
+  limit: number;
+}
 
 /**
  * How the stage translates film language, taught by examples: the cut-out
@@ -218,6 +235,7 @@ ${MAP_STAGING_RULE}` : ''}
 
 THE CAST
 - The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing; core poses: ${CAST_POSE_KEYS.join(', ')}.
+${KNOWN_CAST_RULE}
 - In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. ${s.pops ? 'Words on screen are pops (or the captions), added in the edit.' : 'The only words on screen are the captions.'}
 
@@ -236,14 +254,21 @@ ${soundSection(guide)}Return one scene per shot given (shotKey as given), and th
 
 const line = (label: string, value: string | null | undefined) => (value?.trim() ? `${label}: ${value.trim()}` : null);
 
-/** The art director's cast as the brief lists it (the choreographer stages with it only). */
-export function planBrief(plan: CastPlan, cast: CastIndex): string {
+/**
+ * The art director's cast as the brief lists it (the choreographer stages with it only). A re-staging where the
+ * choreographer may add people (`extras`, PILOT-FIX-6) also lists the people the render added before it, by key, and
+ * how many more it may add: without them a re-staging could only ask again for a clerk it already had, under a new
+ * key, counted again.
+ */
+export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras | null = null): string {
   const poses = (key: string) => cast.characters.find((c) => c.key === key)?.poses ?? [];
   return [
     `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
+    ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? '; LARGE: it stands on the floor behind or beside the people, never held' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, 160)} (shots ${x.shots.join(', ')})`),
+    ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
   ].join('\n');
 }
 
@@ -304,6 +329,8 @@ export function choreographyPrompt(a: {
   plan?: CastPlan | null;
   /** The look review's fixes per shot (a re-staging call). */
   fixes?: ReadonlyMap<string, readonly string[]>;
+  /** A re-staging where the choreographer may add people: the people the render added before it (PILOT-FIX-6). */
+  extras?: BriefExtras | null;
 }): string {
   const subjects = new Map(a.subjects.map((s) => [s.key, s]));
   const fixes = [...(a.fixes ?? new Map<string, readonly string[]>()).entries()].filter(([, f]) => f.length);
@@ -313,7 +340,7 @@ export function choreographyPrompt(a: {
     `SECTION ${a.section}: ${a.shots.length} shot(s) to stage.`,
     `PACING: no shot longer than ${(a.guide.pacing.maxShotMs / 1000).toFixed(0)} s; about ${a.guide.pacing.cutsPerSentence} camera beat(s) per sentence${a.guide.pacing.jokesPerMinute !== null ? `; about ${a.guide.pacing.jokesPerMinute} comic beats a minute` : ''}; nothing still for more than ${(a.guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s.`,
     '',
-    a.plan ? planBrief(a.plan, a.cast) : `${castBrief(a.cast)}\n(no cast plan: new characters may be requested, one person each with a costume and features)`,
+    a.plan ? planBrief(a.plan, a.cast, a.extras ?? null) : `${castBrief(a.cast)}\n(no cast plan: new characters may be requested, one person each with a costume and features)`,
     '',
     ...a.shots.map((s) => shotBrief(s, a.words, subjects, stagingRules(a.guide.profile)?.people ?? false)),
   ].join('\n');

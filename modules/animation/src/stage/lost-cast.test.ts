@@ -76,6 +76,16 @@ describe('KI-616: a shot whose people could not be drawn is not re-staged', () =
     expect(lostToCast(planned, final, missingRows)).toBeNull();
   });
 
+  it('a shot whose answer gave a person a key nobody has (KI-649) is re-staged even when its people could not be drawn', () => {
+    const b = build(lostHas);
+    const { planned, final } = byId(b, target.id);
+    const strangers: PlannedScene = { ...planned!, unknownCast: [{ actor: 'judge1', character: 'court-judge' }] };
+    // Staged again, that person is given a key of the cast the render can draw, or one generic person is added for them.
+    expect(lostToCast(strangers, final, missingRows)).toBeNull();
+    const split = withoutLostToCast([{ shotKey: target.shotKey! }], { planned: b.planned.map((x) => (x.id === target.id ? strangers : x)), final: b.final }, missingRows);
+    expect(split.restage.map((x) => x.shotKey)).toEqual([target.shotKey]);
+  });
+
   it('a shot that never asked for anyone is re-staged as before', () => {
     const b = build(lostHas);
     const nobody: PlannedScene = { ...target, params: { ...stage(target.params), actors: [] }, fallback: null };

@@ -227,7 +227,14 @@ are reused; new props and sets, each set with the shots it serves). Code checks 
 split, real people REAL_LABELLED generic figures, fiction FICTION, text refused, reuse only of APPROVED keys, look-alike
 characters given a variation, every staged subject and shot covered) or derives it (`derivedCastPlan`) when the call
 cannot be made. The choreographer stages **only** the planned cast (it may add poses; other new characters, props and
-sets are refused). Code enforces the staging rules on any choreography and on the simple staging: one floor line
+sets are refused). Where every shot shows people (Say What?, SW-031) it may also add one generic person a shot needs
+(a clerk, an onlooker): at most `extraPeopleOf(choreographed shots)` in a render (one per 25 shots, 2 to 6), counted
+once across its sections' calls and its re-stagings, a person added earlier reused by key; the estimate counts the
+most a render may add, each a picture, a pose and their QA (PILOT-FIX-6). An actor
+whose character is neither a key of the cast nor a newCast character of the same answer is dropped by code; on a
+channel with staging rules that is the shot's `cast` staging problem (KI-649): the shot is re-staged with the keys it
+may use and the extra people left, and the render's `cast` check counts the actors dropped. Code enforces the staging
+rules on any choreography and on the simple staging: one floor line
 (y 0.95), characters 0.45–0.65 of frame height within ±10 % of each other unless `sizeGag`, max 4 actors, boxes
 overlapping ≤ 15 % (spread otherwise), inside the frame, flipped to face the group's centre. **Motion cards only for
 chapter openers** (a TRANSITION, or a text/motion treatment that opens its section); every other text, legend and

@@ -15,10 +15,12 @@ import { needOfPath } from './types.ts';
  * person it asked for is one the render could not have (failed the asset QA, over the ceiling, the provider failed:
  * whatever kept it out of the library, it is in the render's missing cast). Returns the people's keys (character keys,
  * a pose by its character), or null when staging it again can help (it has someone, it never asked for anyone, or a
- * person it asked for is not missing).
+ * person it asked for is not missing). A scene whose answer gave a person a character nobody has (KI-649) can: staged
+ * again, that person is given a key of the cast the render can draw, or one generic person is added for them.
  */
 export function lostToCast(planned: PlannedScene | undefined, final: SpecScene | undefined, missing: readonly { kind: string; key: string }[]): string[] | null {
   if (!planned || !final || planned.template !== 'stage' || final.template !== 'stage') return null;
+  if (planned.unknownCast?.length) return null;
   const built = RenderStageParams.safeParse(final.params);
   if (!built.success || built.data.actors.length) return null;
   const own = RenderStageParams.safeParse(planned.params);

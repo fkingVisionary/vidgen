@@ -1,12 +1,12 @@
 import { ANIMATION_STAGING_CHECKS, type AnimationCheck, type AnimationStagingCheck, type ChannelStyleGuideContent, type RenderStageParams, type StageActor } from '@docengine/core';
 import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
-import { stagingRules, type StagingRules } from '../visual-policy.ts';
-import { choreographed } from './plan.ts';
+import { stagingRules, visualPolicy, type StagingRules } from '../visual-policy.ts';
+import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { LargeProps } from './scale.ts';
 import { propIssues, type SetSurfaces, type Surface } from './surfaces.ts';
-import type { ShotInput } from './types.ts';
+import type { CastPlan, ExtraPeople, ShotInput } from './types.ts';
 
 /**
  * The channel's staging rules (SW-031; the owner on the first sample: "mostly
@@ -22,6 +22,14 @@ import type { ShotInput } from './types.ts';
  * - props-grounded: a prop rests on the floor, the ground or a table top (the
  *   surfaces a set's picture is read for, without sills, ledges, shelves and
  *   anything high on a wall), or is held (a pose), or sits in a thought bubble.
+ * - cast (PILOT-FIX-6, KI-649): no actor of the shot's answer was dropped
+ *   because its character is neither in the cast library nor a checked
+ *   request. Story 1's third render staged its 45-second courtroom with
+ *   judges, a clerk and a prosecutor under keys nobody had ("court-judge"):
+ *   code dropped them, so a shot noted it and moved on, the look judge saw
+ *   "the judges are missing", and the re-staging, told only that, invented
+ *   the same keys again. The reason names the keys, the cast keys the shot may
+ *   use, and the extra people the render may still add.
  *
  * The checks run on the scenes as built, before the render: a shot that fails
  * one goes back to the choreographer once with the reasons (the re-staging
@@ -85,6 +93,64 @@ export interface StagingProblem {
   sceneId: string;
   shotKey: string;
   reason: string;
+  /** The cast check (KI-649): the actors its answer lost, each with the key it was given (what the checks count). */
+  dropped?: readonly UnknownActor[];
+}
+
+/**
+ * What the cast check tells the choreographer instead of a key nobody has (KI-649): the cast keys a shot may give its
+ * actors (castKeysFor) and, where the choreographer may add people (SW-031), how many the render may add and how many
+ * of them are left (null: nobody may be added).
+ */
+export interface CastHelp {
+  keys: (shotKey: string) => readonly string[];
+  extras: { limit: number; left: number } | null;
+}
+
+/**
+ * Why a shot breaks the cast check (KI-649), the fix it is sent back with: which actors were dropped and the keys they
+ * were given, the cast keys the shot may use instead and (where the choreographer may add people) that it may ask
+ * newCast for one generic person the shot needs, with how many of the render's extra people are left. What an actor's
+ * character may be is the system prompt's (KNOWN_CAST_RULE), not repeated here: the reason stays short enough to
+ * reach a later render whole when the Judge sends it back (its fixes are cut at 500 characters). What is wrong comes
+ * before the last ": " (the Judge's card names it), the fix after it.
+ */
+export function castReason(dropped: readonly UnknownActor[], keys: readonly string[], extras: CastHelp['extras']): string {
+  const given = [...new Set(dropped.map((d) => d.character))].map((k) => `"${k}"`).join(', ');
+  const who = dropped.map((d) => `"${d.actor}"`).join(', ');
+  const ask = extras && extras.left > 0 ? `ask newCast.characters for one generic person the shot needs, under the key its actor uses (subjectKey null, basis GENERIC; ${extras.left} of the render's ${extras.limit} extra people left)` : null;
+  const use = keys.length ? `give each of them a key of the cast this shot may use (${keys.join(', ')})${ask ? `, or ${ask}` : extras ? ` (none of the render's ${extras.limit} extra people is left to ask for)` : ''}` : (ask ?? 'stage the shot with the cast it has');
+  return `${dropped.length} actor(s) dropped (${who}): no character ${given} in the cast: ${use}`;
+}
+
+/** Scene id → the actors its answer lost for a character nobody has (the planned scenes' unknownCast, KI-649). */
+export function unknownCastOf(planned: readonly Pick<PlannedScene, 'id' | 'unknownCast'>[]): Map<string, readonly UnknownActor[]> {
+  return new Map(planned.filter((x) => x.unknownCast?.length).map((x) => [x.id, x.unknownCast!] as const));
+}
+
+/**
+ * What the cast check offers a render's shots instead of a key nobody has (KI-649): the cast keys each may use
+ * (castKeysFor, never a person the render could not draw: `missing`) and, where the choreographer may add people
+ * (SW-031), how many of the render's extra people are left (every one it added so far counts, whichever staging
+ * added it).
+ */
+export function castHelpOf(a: { shots: readonly ShotInput[]; plan: CastPlan | null; extras: ExtraPeople; missing: readonly { kind: string; key: string }[]; guide: PlanGuide }): CastHelp {
+  const gone = new Set(a.missing.filter((m) => m.kind === 'character').map((m) => m.key));
+  const v = visualPolicy(a.guide.profile);
+  return {
+    keys: (shotKey) => castKeysFor(a.shots.find((s) => s.key === shotKey), a.plan, a.extras.added, gone, v),
+    extras: addsPeople(a.guide) ? { limit: a.extras.limit, left: Math.max(0, a.extras.limit - a.extras.added.length) } : null,
+  };
+}
+
+/**
+ * The look round's re-staging items with the cast check's reasons for their shots added (KI-649): story 1's look judge
+ * saw only that "the judges are missing", and the re-staging, told only that, invented the same keys again. A shot the
+ * look passed is not re-staged for it here (the precheck re-staged it already; what is left fails the render's checks).
+ */
+export function withCastFixes<T extends { shotKey?: string | null; issues: readonly string[] }>(failing: readonly T[], problems: readonly StagingProblem[]): T[] {
+  const fixes = stagingFixes(problems.filter((p) => p.check === 'cast'));
+  return failing.map((f) => (f.shotKey && fixes.has(f.shotKey) ? { ...f, issues: [...f.issues, ...fixes.get(f.shotKey)!] } : f));
 }
 
 /** A scene as the checks read it: its shot, its length and its stage params (another template is not checked). */
@@ -121,8 +187,9 @@ const WORDS_IN = (text: string) => /[\p{L}\p{N}]/u.test(text);
 /**
  * The staging rules on a render's scenes as built (before anything is rendered), per shot. `answered` is each shot's
  * scene as the choreographer answered it (a pop there is a fault of the answer even though code drops it); `caught`
- * is what the prop precheck had to take out because it could not be grounded. Only shots the choreographer stages
- * are checked (a map, a chart or a sourced picture is not a scene with people).
+ * is what the prop precheck had to take out because it could not be grounded; `unknown` is, by scene id, the actors
+ * its answer lost for a character nobody has (the planned scene's unknownCast: a fault of the answer as its pops are).
+ * Only shots the choreographer stages are checked (a map, a chart or a sourced picture is not a scene with people).
  */
 export function stagingProblems(a: {
   rules: StagingRules;
@@ -134,6 +201,10 @@ export function stagingProblems(a: {
   surfaces?: ReadonlyMap<string, SetSurfaces | null>;
   /** The large objects (PILOT-FIX-5a): grounded only with every key on the floor (never on a table, carried or flying). */
   large?: LargeProps;
+  /** Scene id → the actors its answer dropped for want of a character (PILOT-FIX-6, KI-649). */
+  unknown?: ReadonlyMap<string, readonly UnknownActor[]>;
+  /** What the cast check's reason offers instead (absent: no keys named, nobody may be added). */
+  cast?: CastHelp;
 }): StagingProblem[] {
   const out: StagingProblem[] = [];
   const staged = new Set(a.shots.filter(choreographed).map((s) => s.key));
@@ -169,6 +240,8 @@ export function stagingProblems(a: {
         out.push({ ...base, check: 'props-grounded', reason: `${[...floating.map((i) => `prop ${i.prop}: ${i.why}`), ...left].join('; ')}: a prop rests on the floor or a table top (placement "rests"), or is held by a character (a pose), never on a wall, a window sill or a shelf, never in the air` });
       }
     }
+    const dropped = a.unknown?.get(scene.id) ?? [];
+    if (dropped.length) out.push({ ...base, check: 'cast', reason: castReason(dropped, a.cast?.keys(scene.shotKey) ?? [], a.cast?.extras ?? null), dropped });
   }
   return out;
 }
@@ -180,18 +253,27 @@ export function stagingFixes(problems: readonly StagingProblem[]): Map<string, s
   return fixes;
 }
 
-/** The render's checks for the channel's rules (none without them): each counted in checksPassed. */
-export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[]): AnimationCheck[] {
+/**
+ * The render's checks for the channel's rules (none without them): each counted in checksPassed. The cast check is
+ * every such channel's (an answer's keys are checked wherever there are staging rules) and says how many actors were
+ * dropped as unknown cast: still, after the re-staging, or (`first`: the problems of the scenes as first built) on the
+ * first staging, before the re-staging gave them a key of the cast.
+ */
+export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[], first: readonly StagingProblem[] = []): AnimationCheck[] {
   if (!rules) return [];
-  const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : [])];
+  const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast'];
   const again = restaged.length ? ` (${restaged.join(', ')} re-staged before the render)` : '';
+  const actors = (ps: readonly StagingProblem[]) => ps.reduce((n, p) => n + (p.dropped?.length ?? 1), 0);
+  const before = first.filter((p) => p.check === 'cast');
   const ok: Record<StagingCheckName, string> = {
     people: `every staged shot shows people for most of it${again}`,
     'no-pops': `no words floating on the picture${again}`,
     'props-grounded': `every prop rests on the floor or a table, or is held${again}`,
+    cast: before.length ? `every actor is a character of the cast (the first staging dropped ${actors(before)} actor(s) as unknown cast in ${before.map((p) => p.shotKey).join(', ')}; staged again with the cast's keys)` : `every actor is a character of the cast (none dropped as unknown cast)${again}`,
   };
   return wanted.map((name) => {
     const failing = problems.filter((p) => p.check === name);
-    return { name, ok: failing.length === 0, detail: failing.length ? `${failing.length} shot(s) still break it after the re-staging: ${failing.map((p) => `${p.shotKey} (${p.reason.split(':')[0]})`).join('; ')}` : ok[name] };
+    const count = name === 'cast' ? `${actors(failing)} actor(s) dropped as unknown cast; ` : '';
+    return { name, ok: failing.length === 0, detail: failing.length ? `${count}${failing.length} shot(s) still break it after the re-staging: ${failing.map((p) => `${p.shotKey} (${p.reason.split(':')[0]})`).join('; ')}` : ok[name] };
   });
 }

@@ -72,14 +72,14 @@ import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, 
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
-import { MAX_PROP_HEIGHT, STAGED_MAPS_SUFFIX, choreographed, coherentGroups, planScenes, stagedMap, type PlannedScene } from './plan.ts';
+import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_MAPS_SUFFIX, addsPeople, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedMap, type PlannedScene } from './plan.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
-import { popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type StagingProblem } from './staging.ts';
+import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
-import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
+import { needOfPath, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
 import { runSoundPreview } from '../sample/sound-preview-run.ts';
@@ -311,6 +311,9 @@ class RenderRun {
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
     let staged = inputs.shots.filter(choreographed);
     const parts = callGroups(staged);
+    // The people the choreographer may add in this render (SW-031), by its length (PILOT-FIX-6, KI-649): fixed here, so
+    // a map shot later shown as its plain map does not change it.
+    this.extraLimit = extraPeopleOf(staged.length);
     // The channel's staging rules (SW-031): people in every shot, no floating words, props grounded; checked before the
     // render, a shot that breaks one re-staged once (the 'precheck' calls). Every other render is what it was.
     const staging = stagingRules(inputs.guide.content.profile);
@@ -344,6 +347,7 @@ class RenderRun {
     const castPlan = await this.timed('direct', () => this.direct(inputs, title, period));
     // Its vehicles and other large objects (PILOT-FIX-5a) stand on the floor at their real size, behind the people.
     this.largeProps = largeSprites(castPlan);
+    this.castPlan = castPlan;
 
     // 2. Choreography: one call per section, with the planned cast only.
     const outputs = await this.timed('choreograph', async () => {
@@ -362,8 +366,11 @@ class RenderRun {
     });
 
     // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
-    const planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan };
+    // Every section's answer is planned at once: one person asked for by two sections is added once, and the render's
+    // extra people are counted across them (PILOT-FIX-6).
+    const planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
     let plan = planScenes(planCtx, outputs);
+    this.extras = plan.extras ?? [];
     const lib = await this.library(period, inputs.guide);
     const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes));
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
@@ -397,6 +404,7 @@ class RenderRun {
         staged = inputs.shots.filter(choreographed);
       }
       plan = r.planned;
+      this.extras = plan.extras ?? [];
       unshowable = r.unshowable;
       if (r.shown.length) {
         plainNotes.push(...r.shown.map((p) => `${p.shotKey}: ${plainMapNote(p)}`));
@@ -413,8 +421,11 @@ class RenderRun {
     // one is sent back to the choreographer once with the reasons (the re-staging call, in runs, under the ceiling), and
     // what still breaks one after it fails the render's checks.
     const restagedBefore: string[] = [];
+    // What the scenes as first built break: the cast check says how many actors the first staging dropped (KI-649).
+    let firstProblems: StagingProblem[] = [];
     if (staging) {
-      const problems = this.stagingProblems(built, inputs);
+      const problems = this.stagingProblems(built, inputs, cast.missing);
+      firstProblems = problems;
       if (problems.length) {
         const fixes = stagingFixes(problems);
         // A shot left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
@@ -503,8 +514,12 @@ class RenderRun {
         const split = withoutLostToCast(under, built, cast.missing);
         if (split.lost.length) look.notes.push(lostToCastNote(split.lost));
         const failing = split.restage;
+        // A shot whose answer lost a person to a key nobody has (KI-649) is re-staged with the cast check's reason too:
+        // story 1's look judge saw only that "the judges are missing", and the re-staging, told only that, invented the
+        // same keys again.
+        const withCast = staging ? withCastFixes(failing, this.stagingProblems(built, inputs, cast.missing)) : failing;
         if (failing.length || away.length) {
-          const restaged = failing.length ? await this.timed('restage', () => this.restage(failing, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
+          const restaged = failing.length ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
           if (failing.length && !restaged && away.length) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
           if (restaged || away.length) {
             if (restaged) {
@@ -642,7 +657,7 @@ class RenderRun {
       const lookFailing = look.scenes.filter((x) => !x.ok);
       const bare = bareScenes(spec.scenes);
       // What still breaks one of the channel's staging rules after the re-staging (none without them): its checks, and the report's staging for the Judge.
-      const stagingLeft = staging ? this.stagingProblems(built, inputs) : [];
+      const stagingLeft = staging ? this.stagingProblems(built, inputs, cast.missing) : [];
       const checks: AnimationCheck[] = [
         { name: 'probe', ok: probe.check?.ok ?? false, detail: probe.check?.ok ? `${probe.width}×${probe.height}, SAR ${probe.sar}, ${probe.durationSec.toFixed(2)} s, ${probe.videoCodec}/${probe.audioCodec}` : (probe.check?.problems.join('; ') ?? 'not checked') },
         { name: 'music-levels', ok: narrationOnly || levels?.ok === true, detail: narrationOnly ? 'narration only: no eligible track for the channel (flagged)' : levels?.ok ? 'every cue and the bus keep the level rule' : 'a cue or the bus breaks the level rule (see the levels report)' },
@@ -661,7 +676,7 @@ class RenderRun {
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
-        ...stagingChecks(staging, stagingLeft, restagedBefore),
+        ...stagingChecks(staging, stagingLeft, restagedBefore, firstProblems),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -776,6 +791,15 @@ class RenderRun {
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
   /** The cast plan's vehicles and other large objects, by sprite (PILOT-FIX-5a: the cut-out cartoon without a guide; empty elsewhere). */
   private largeProps: ReadonlySet<string> = new Set();
+  /** The art director's cast plan (the cast check names the keys a shot may use from it). */
+  private castPlan: CastPlan | null = null;
+  /**
+   * Where the choreographer may add people (SW-031): the most this render may add (extraPeopleOf its choreographed
+   * shots, PILOT-FIX-6) and the people it has added so far, whichever staging added them. A section's call, the
+   * precheck's re-staging and the look's each see the people added before them, by key, and never count one twice.
+   */
+  private extraLimit = EXTRA_PEOPLE_MIN;
+  private extras: CastPlanCharacter[] = [];
   /** Background path → where objects can rest in it (null: unknown, props rest on the floor). */
   private readonly surfaces = new Map<string, SetSurfaces | null>();
   /** Background path → the light its sprites are graded with (null: none). */
@@ -1156,7 +1180,10 @@ class RenderRun {
   private choreographyCall(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string) {
     const { ctx, cfg } = this;
     const system = choreographySystemPrompt(inputs.guide.content);
-    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}) });
+    // A re-staging is told the people the render added before it (PILOT-FIX-6): in the cast list by key, and how many
+    // more it may add. A section's first call is asked as it was (the sections are asked together, as one batch).
+    const extras = step && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - this.extras.length), limit: this.extraLimit } : null;
+    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}) });
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const sound = sfxOf(inputs.guide.content.profile) !== null;
     // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
@@ -1271,11 +1298,16 @@ class RenderRun {
   /** Each answered scene by shot (the newest answer wins), for the staging checks. */
   private readonly answered = new Map<string, { pops?: readonly { text: string }[] }>();
 
-  /** The channel's staging rules (SW-031) on a build's scenes: what breaks one, per shot (none without the rules). */
-  private stagingProblems(built: Pick<Built, 'final' | 'caught'>, inputs: RenderInputs): StagingProblem[] {
+  /**
+   * The channel's staging rules (SW-031) on a build's scenes: what breaks one, per shot (none without the rules). The
+   * cast check (KI-649) reads the actors each planned scene's answer lost for a key nobody has, and names the keys a shot
+   * may use instead (never a person the render could not draw: `missing`) and the extra people the render has left.
+   */
+  private stagingProblems(built: Pick<Built, 'final' | 'caught' | 'planned'>, inputs: RenderInputs, missing: CastState['missing']): StagingProblem[] {
     const rules = stagingRules(inputs.guide.content.profile);
     if (!rules) return [];
-    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}) });
+    const cast = castHelpOf({ shots: inputs.shots, plan: this.castPlan, extras: { limit: this.extraLimit, added: this.extras }, missing, guide: inputs.guide.content });
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast });
   }
 
   /**
@@ -1796,7 +1828,10 @@ class RenderRun {
       if (output) outputs.push(output);
     }
     if (!outputs.length) return null;
-    const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan }, outputs);
+    // The people the render added before (PILOT-FIX-6) are known by key and never counted again; whoever this round
+    // adds is counted against what is left.
+    const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan, extras: { limit: this.extraLimit, added: this.extras } }, outputs);
+    this.extras = replan.extras ?? this.extras;
     await this.ensureCast(lib, replan.scenes, cast);
     await this.readSurfaces(lib, cast);
     let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
