@@ -554,6 +554,11 @@ export interface DirectorDeps {
   fixes?: { projects: Pick<ProjectService, 'rewind' | 'reviseScript'>; animation: Pick<AnimationService, 'estimate' | 'render'>; renderCeilingUsd: number };
   /** STUDIO_MAX_VIDEO_COST_USD: the platform's per-video ceiling the Judge's call is given with the frame's cap (default 15). */
   videoCeilingUsd?: number;
+  /**
+   * AUTOPILOT_ENABLED (unset: on). Off, nothing moves a story on but its owner, whatever the channel's level: the stall
+   * watch leaves a story waiting for its owner's step to them, as at L0 (KI-656, waiting.ts).
+   */
+  autopilotEnabled?: boolean;
 }
 
 /** What ensureJob did: found a live job of the type and key, queued one, or was refused (why, in a sentence). */

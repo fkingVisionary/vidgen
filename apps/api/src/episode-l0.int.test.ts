@@ -99,7 +99,7 @@ class RoutingAI implements AIProvider {
   }
 }
 
-async function start() {
+async function start(extra: Record<string, string> = {}) {
   const env = parseEnv({
     DATABASE_URL: process.env.TEST_DATABASE_URL!,
     NODE_ENV: 'test',
@@ -109,6 +109,7 @@ async function start() {
     EPISODES_ENABLED: 'true',
     QA_MODEL: 'qa-mock',
     TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    ...extra,
   });
   const studio = new FakeStudioAI();
   const pitch = new FakePitchAI();
@@ -444,5 +445,99 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     ]);
     expect(await frameHolds(frame)).toEqual(['frame-script', 'frame-voice', 'frame-voice-review']);
     expect((await frameHoldsCleared(frame)).map((c) => c.split(':')[0])).toEqual(['frame-script (director)', 'frame-voice (director)', 'frame-voice-review (director)']);
+  });
+});
+
+describe("KI-656: at L0 a story waiting for its owner's step says so on its lane, and Needs you lists it", () => {
+  it('lists each in lane order, linked to the page of its step; not one whose job is queued; at L1 none; with the Autopilot off, as at L0', async () => {
+    const s = await start();
+    const slug = 'say-what-l0-steps';
+    const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L0' } });
+    const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
+    const look = async () => {
+      const r = await s.director.advance(ep.id, 'test');
+      await quiet(s.c);
+      return r;
+    };
+    s.pitch.queue(pilotPitch());
+    await s.director.advance(ep.id, 'test');
+    await s.c.runner.drain();
+    await quiet(s.c);
+    await s.call('POST', `/api/episodes/${ep.id}/decision`, { decision: 'APPROVE', oneStoryFirst: false });
+    await quiet(s.c);
+    await look();
+    const byKey = await storiesOf(db, ep.id);
+    expect(Object.keys(byKey).sort()).toEqual(['K1', 'K2', 'K3']);
+    const [p1, p2, p3] = [byKey.K1!, byKey.K2!, byKey.K3!];
+    const page = (run: Run = s) => run.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    const lane = (v: EpisodePageView, p: string) => v.progress.stories.find((x) => x.projectId === p)!;
+    const steps = (v: EpisodePageView) => v.progress.needsYou.filter((n) => n.kind === 'STEP').map((n) => [n.story, n.title, n.href, n.action]);
+
+    // In research (the Director started it): nothing waits for the owner.
+    let v = await page();
+    expect(steps(v)).toEqual([]);
+    expect(v.progress.stories.filter((x) => x.state === 'YOU')).toEqual([]);
+
+    // K1 and K2 researched, K3 still in research: their research waits for the owner's approval (at L0 nobody else
+    // approves it, and the Judge does not have it). Their lanes say so; Needs you lists them in lane order, each linked
+    // to its research page.
+    for (const p of [p1, p2]) {
+      await researched(db, p);
+      await s.c.autopilot.advance(p, 'RESEARCH succeeded');
+    }
+    expect(await look()).toMatchObject({ status: 'COMMISSIONING' });
+    v = await page();
+    const [l1, l2] = [lane(v, p1), lane(v, p2)];
+    expect(l1).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its research', needsYou: 'Waits for you: approve its research' });
+    expect(l2).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its research' });
+    expect(lane(v, p3).state).not.toBe('YOU');
+    expect(l1.n).toBeLessThan(l2.n);
+    expect(steps(v)).toEqual([
+      [l1.n, `“${l1.title}”: approve its research`, `/projects/${p1}/research`, 'Open the research'],
+      [l2.n, `“${l2.title}”: approve its research`, `/projects/${p2}/research`, 'Open the research'],
+    ]);
+    expect(v.progress.now).toEqual({ tone: 'YOU', sentence: `Needs you: “${l1.title}”: approve its research`, more: '1 thing below needs you.' });
+
+    // The owner approves K1's research on its page: the Director commissions it, and its next step is theirs to start
+    // on its story page.
+    await researchApproved(s, p1);
+    await look();
+    expect(await db.episodeCandidate.findFirstOrThrow({ where: { episodeId: ep.id, projectId: p1 } })).toMatchObject({ status: 'ACCEPTED' });
+    v = await page();
+    expect(lane(v, p1)).toMatchObject({ state: 'YOU', doing: 'Waits for you: start finding its story' });
+    expect(steps(v)).toEqual([
+      [l1.n, `“${l1.title}”: start finding its story`, `/projects/${p1}/story`, 'Open the story'],
+      [l2.n, `“${l2.title}”: approve its research`, `/projects/${p2}/research`, 'Open the research'],
+    ]);
+
+    // They start it there (its job queued): not theirs again until it is done.
+    const k1 = await db.project.findUniqueOrThrow({ where: { id: p1 } });
+    await db.job.create({ data: { projectId: p1, type: 'STORY_MINING', status: 'QUEUED', phaseSeq: k1.phaseSeq } });
+    v = await page();
+    expect(lane(v, p1).state).not.toBe('YOU');
+    expect(steps(v).map((x) => x[2])).toEqual([`/projects/${p2}/research`]);
+
+    // Its story found, planned and approved and its script written on its pages: the script waits for their approval.
+    await db.job.updateMany({ where: { projectId: p1, type: 'STORY_MINING' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.project.update({ where: { id: p1 }, data: { status: 'SCRIPT_REVIEW', statusChangedAt: new Date() } });
+    v = await page();
+    expect(lane(v, p1)).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its script' });
+    const atL0 = steps(v);
+    expect(atL0).toEqual([
+      [l1.n, `“${l1.title}”: approve its script`, `/projects/${p1}/script`, 'Open the script'],
+      [l2.n, `“${l2.title}”: approve its research`, `/projects/${p2}/research`, 'Open the research'],
+    ]);
+
+    // At L1 the Autopilot moves the stories on, and the Judge reads their research and script first: as before.
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+    v = await page();
+    expect(steps(v)).toEqual([]);
+    expect(v.progress.stories.filter((x) => x.state === 'YOU' || x.doing.startsWith('Waits for you'))).toEqual([]);
+    expect([lane(v, p1).state, lane(v, p2).state]).toEqual(['JUDGE', 'JUDGE']);
+
+    // The Autopilot off: nobody but the owner moves them on, whatever the channel's level, as at L0.
+    const off = await start({ AUTOPILOT_ENABLED: 'false' });
+    expect(steps(await page(off))).toEqual(atL0);
   });
 });

@@ -1,7 +1,8 @@
-import type { EpisodeSegmentRole, EpisodeSegmentStatus, EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
+import type { ApprovalGate, EpisodeSegmentRole, EpisodeSegmentStatus, EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EscalationKind } from './production-progress.ts';
-import type { FrameHoldStep } from './episode-hold.ts';
+import { frameHoldHref, type FrameHoldStep } from './episode-hold.ts';
 import { storiesWords, type JourneyTone } from './journey.ts';
+import { getAvailableActions } from './pipeline.ts';
 
 /**
  * The episode as a progress view (V4; docs/design/studio-audits/episodes-dashboard.md §4): what the episode is doing
@@ -70,6 +71,24 @@ export const EPISODE_PROGRESS_WORDS = {
   done: 'Done: it is in the episode',
   names: { one: 'Waits for you: how 1 name is said', many: 'Waits for you: how {n} names are said' },
   held: 'Waits for you: the episode is on hold over it',
+  /**
+   * KI-656: a story's step nobody but its owner takes (the channel at L0, or the Autopilot off), said as what they do: a
+   * gate they approve, or a step they start, each on the story's own page. Its lane says "Waits for you: approve its
+   * script" (it said the Judge had it, and the Judge decides nothing at L0); Needs you says "“<title>”: approve its
+   * script", with a link to the page and tab where it is done.
+   */
+  you: {
+    lane: 'Waits for you: {what}',
+    approve: { RESEARCH: 'approve its research', STORY: 'approve its story', SCRIPT: 'approve its script', VOICE: 'approve its narration', STORYBOARD: 'approve its storyboard' } satisfies Record<StoryOwnerGate, string>,
+    start: {
+      STORY_MINING: 'start finding its story',
+      STORY_ARCHITECTURE: 'plan its story',
+      SCRIPT: 'start its script',
+      VOICE: 'have it voiced',
+      VISUAL_PLAN: 'plan its storyboard',
+      ANIMATION_RENDER: 'start its animation',
+    } satisfies Record<StoryOwnerJob, string>,
+  },
   notYet: 'Not started',
   /** A story or the presenter's lane of an episode that ended before it was through (stopped by the owner, KI-367). */
   stoppedWith: 'Stopped with the episode',
@@ -140,6 +159,8 @@ export const EPISODE_PROGRESS_WORDS = {
     frameAction: "Open the presenter's parts",
     /** L0-FRAME (KI-640): a frame hold's link to the frame's page where its step is done. */
     frameStep: { SCRIPT: 'Read and approve the lines', VOICE: 'Have the lines voiced', VOICE_REVIEW: 'Listen and approve' } satisfies Record<FrameHoldStep, string>,
+    /** KI-656: a story's step at L0 (`you`): the link to the story's page where it is done. */
+    stepAction: { research: 'Open the research', story: 'Open the story', script: 'Open the script', voice: 'Open the narration', storyboard: 'Open the storyboard', animation: 'Open the animation' } satisfies Record<StoryStepPage, string>,
     answerAction: 'Answer below',
     watchAction: 'Watch below',
   },
@@ -261,6 +282,17 @@ export interface StoryFacts {
   held?: boolean;
   /** A slot no story fills yet. */
   empty?: boolean;
+  /**
+   * KI-656: nobody but the owner moves the story on (the channel at L0, or the Autopilot off, read as the channel note
+   * reads it): its gates and the steps only they start are theirs (storyOwnerStepOf). Absent or false: the Autopilot
+   * moves it, and the lane is said as before.
+   */
+  owner?: boolean;
+  /**
+   * KI-656: the story "Make one story first" makes ahead of the others once its owner passed its script (the episode's
+   * first story): with `owner`, no wait of the episode's holds it (the running order, the running time check).
+   */
+  ahead?: boolean;
 }
 
 /** A lane as the progress view says it. */
@@ -274,14 +306,86 @@ export interface StoryLane {
   doing: string;
   done: number;
   total: number;
+  /** KI-656: the step its owner takes now, when that is what its lane says (state YOU); absent otherwise. */
+  you?: StoryOwnerStep;
+}
+
+// ── KI-656: a story's steps nobody but its owner takes ───────────────────────
+
+/** The gates of a story its owner decides, and the jobs they start, where nobody else moves it on (KI-656). */
+export type StoryOwnerGate = 'RESEARCH' | 'STORY' | 'SCRIPT' | 'VOICE' | 'STORYBOARD';
+export type StoryOwnerJob = 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER';
+/** A story's step its owner takes: a gate they approve, or a job they start (KI-656). */
+export type StoryOwnerStep = { kind: 'APPROVE'; gate: StoryOwnerGate } | { kind: 'START'; job: StoryOwnerJob };
+
+/** The story's page where its owner takes a step: its path under the project ("/projects/<id>/script"). */
+type StoryStepPage = 'research' | 'story' | 'script' | 'voice' | 'storyboard' | 'animation';
+const STEP_PAGE = {
+  APPROVE: { RESEARCH: 'research', STORY: 'story', SCRIPT: 'script', VOICE: 'voice', STORYBOARD: 'storyboard' },
+  START: { STORY_MINING: 'story', STORY_ARCHITECTURE: 'story', SCRIPT: 'script', VOICE: 'voice', VISUAL_PLAN: 'storyboard', ANIMATION_RENDER: 'animation' },
+} as const satisfies { APPROVE: Record<StoryOwnerGate, StoryStepPage>; START: Record<StoryOwnerJob, StoryStepPage> };
+const pageOf = (step: StoryOwnerStep): StoryStepPage => (step.kind === 'APPROVE' ? STEP_PAGE.APPROVE[step.gate] : STEP_PAGE.START[step.job]);
+const ownerGate = (gate: ApprovalGate): gate is StoryOwnerGate => Object.hasOwn(STEP_PAGE.APPROVE, gate);
+const ownerJob = (job: JobType): job is StoryOwnerJob => Object.hasOwn(STEP_PAGE.START, job);
+
+/**
+ * KI-656: the step that moves a story on from `status` when nobody but its owner does (the channel at L0, or the
+ * Autopilot off), as the pipeline's own table says it (getAvailableActions), not said again here. A status at a gate
+ * waits for the owner's approval; an approval starts no job by itself (ProjectService.recordApproval only moves the
+ * status, and its gate hooks only check), so a status whose jobs are not running waits for the owner to start them: the
+ * next phase's from a milestone (`startsPhase`), or its own again after a rejection sent it back. Two are not the
+ * owner's: the research, which the episode's Director starts; and from an approved storyboard, the story's next job is
+ * its animation render (an artifact's side job, ARTIFACT_SIDE_JOBS), never the film's visual generation the table
+ * starts there. Null: nothing of the owner's moves it on from there, or it is past its steps.
+ */
+export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
+  if (status === 'STORYBOARD_APPROVED') return { kind: 'START', job: 'ANIMATION_RENDER' };
+  if (status === 'FAILED' || LANE_STEP_OF_STATUS[status] === 'RENDER') return null;
+  const a = getAvailableActions(status);
+  if (a.gate) return ownerGate(a.gate.gate) ? { kind: 'APPROVE', gate: a.gate.gate } : null;
+  const job = a.runnableJobs.find(ownerJob);
+  return job ? { kind: 'START', job } : null;
+}
+
+/** The owner's step in their words: "approve its script", "have it voiced" (KI-656). */
+export function storyOwnerWords(step: StoryOwnerStep): string {
+  return step.kind === 'APPROVE' ? EPISODE_PROGRESS_WORDS.you.approve[step.gate] : EPISODE_PROGRESS_WORDS.you.start[step.job];
+}
+
+/**
+ * Where the owner takes a story's step (KI-656), as the frame's steps are linked (frameHoldHref: the same targets for
+ * the script and the narration): the research page; the story page (its mining, its plan, its approval); the script
+ * page; the voice page on Generate with the whole script chosen (an audition is not the narration), or at the
+ * narration's approval (`narration-gate`); the storyboard page at its plan or at its decision; the Animation page at its
+ * render form. The anchors are the web's own (apps/web next-step.ts ANCHORS).
+ */
+export function storyStepHref(step: StoryOwnerStep, projectId: string): string {
+  const base = `/projects/${projectId}`;
+  if (step.kind === 'APPROVE') {
+    if (step.gate === 'SCRIPT') return frameHoldHref('SCRIPT', projectId);
+    if (step.gate === 'VOICE') return frameHoldHref('VOICE_REVIEW', projectId);
+    if (step.gate === 'STORYBOARD') return `${base}/storyboard#decision`;
+    return `${base}/${pageOf(step)}`;
+  }
+  if (step.job === 'SCRIPT') return frameHoldHref('SCRIPT', projectId);
+  if (step.job === 'VOICE') return frameHoldHref('VOICE', projectId);
+  if (step.job === 'VISUAL_PLAN') return `${base}/storyboard#plan`;
+  if (step.job === 'ANIMATION_RENDER') return `${base}/animation#render`;
+  return `${base}/${pageOf(step)}`;
+}
+
+/** The link's words for a story's step: the page it opens ("Open the script"; KI-656). */
+export function storyStepAction(step: StoryOwnerStep): string {
+  return EPISODE_PROGRESS_WORDS.needs.stepAction[pageOf(step)];
 }
 
 /**
  * A story's seven steps from its facts (§4.2): the steps before the one it stands at are done, the ones after not
  * started, and the one it stands at says what is happening to it: worked on (a job of the step runs), checked (at its
  * gate), a planned wait (scripted, it waits for the running order; voiced, for the running time check; one story is
- * animated at a time), the owner's (an escalation, names to check, the episode's hold over it), failed, or done (its
- * animation passed the Judge and is the story's part of the running order).
+ * animated at a time), the owner's (an escalation, names to check, the episode's hold over it; KI-656: where nobody but
+ * the owner moves it on, a gate or a step only they start, with nothing of its own running or queued), failed, or done
+ * (its animation passed the Judge and is the story's part of the running order).
  */
 export function storyLaneOf(f: StoryFacts): StoryLane {
   const running = new Set(f.running ?? []);
@@ -297,6 +401,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   if (f.empty) return { steps: STORY_LANE_STEPS.map((step) => ({ step, label: w.steps[step], state: 'TODO' })), at: 'RESEARCH', state: 'TODO', doing: w.notYet, done: 0, total: STORY_LANE_STEPS.length };
   let state: LaneStepState = 'DONE';
   let doing: string = w.done;
+  let you: StoryOwnerStep | null = null;
   if (at !== null) {
     const stepRuns = STEP_JOBS[at].some((t) => running.has(t));
     const stepQueued = STEP_JOBS[at].some((t) => queued.has(t));
@@ -305,6 +410,12 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
     const anyQueued = queued.size > 0;
     const retried = failed && (anyRuns || anyQueued);
     const render = f.render ?? null;
+    // KI-656: where nobody but the owner moves the story on, its gate or a step only they start is theirs once nothing
+    // of its own runs or is queued, said as what they do. The episode's planned waits stay (the running order, the
+    // running time check, one animation at a time), except for the story made ahead of the others.
+    const ahead = !!f.owner && !!f.ahead;
+    const planned = !ahead && ((eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus)) || (eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus)));
+    const mine = f.owner && !failed && !anyRuns && !anyQueued && !planned ? storyOwnerStepOf(eff) : null;
     if (ENDED.has(f.episodeStatus) && !anyRuns) {
       // The episode was stopped: nothing more is done to the story (a job still running finishes, and says so above).
       [state, doing] = ['TODO', w.stoppedWith];
@@ -328,17 +439,21 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
       else if (f.otherRendering) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
       else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : w.wait.QUEUED];
+      else if (mine) [state, doing, you] = ['YOU', fill(w.you.lane, { what: storyOwnerWords(mine) }), mine];
       else [state, doing] = ['WAIT', w.wait.TURN];
     } else if (stepRuns || runningStep) {
       // A job of the step runs, or one of another (more research sent back from the check, a script tightened).
       const s = stepRuns ? at : runningStep!;
       state = 'WORKING';
       doing = s === 'STORY' && running.has('STORY_MINING') ? w.mining : w.working[s];
+    } else if (mine) {
+      [state, doing, you] = ['YOU', fill(w.you.lane, { what: storyOwnerWords(mine) }), mine];
     } else if (GATES.has(eff)) {
-      [state, doing] = ['JUDGE', w.judge[at]];
-    } else if (at === 'NARRATION' && eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus)) {
+      // KI-656: where nobody but the owner decides the gate, a job queued on it waits to start: the Judge never has it.
+      [state, doing] = f.owner ? ['WAIT', w.wait.QUEUED] : ['JUDGE', w.judge[at]];
+    } else if (at === 'NARRATION' && eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus) && !ahead) {
       [state, doing] = ['WAIT', w.wait.ORDER];
-    } else if (at === 'STORYBOARD' && eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus)) {
+    } else if (at === 'STORYBOARD' && eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus) && !ahead) {
       [state, doing] = ['WAIT', w.wait.RUNTIME];
     } else if (stepQueued || anyQueued) {
       [state, doing] = ['WAIT', w.wait.QUEUED];
@@ -348,7 +463,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   }
   const atIndex = at === null ? STORY_LANE_STEPS.length : STORY_LANE_STEPS.indexOf(at);
   const steps: LaneStepView[] = STORY_LANE_STEPS.map((step, i) => ({ step, label: w.steps[step], state: i < atIndex ? 'DONE' : i === atIndex ? state : 'TODO' }));
-  return { steps, at, state, doing, done: Math.min(atIndex, STORY_LANE_STEPS.length), total: STORY_LANE_STEPS.length };
+  return { steps, at, state, doing, done: Math.min(atIndex, STORY_LANE_STEPS.length), total: STORY_LANE_STEPS.length, ...(you ? { you } : {}) };
 }
 
 /**
@@ -568,7 +683,8 @@ function workNowOf(f: NowFacts): EpisodeNowView {
 
 /** What waits for the owner on this episode (§4.2 "Needs you"), each answered where its link (or this page) says. */
 export interface EpisodeNeedView {
-  kind: 'GATE_1' | 'HOLD' | 'NAMES' | 'STORY' | 'FRAME' | 'GATE_2';
+  /** STEP (KI-656): a story's step nobody but its owner takes (L0), done on the story's own page its link opens. */
+  kind: 'GATE_1' | 'HOLD' | 'NAMES' | 'STORY' | 'FRAME' | 'STEP' | 'GATE_2';
   title: string;
   /** A second line (the names, the Autopilot's own sentence), or null. */
   detail: string | null;

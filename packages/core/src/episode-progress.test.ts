@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { frameHoldHref } from './episode-hold.ts';
 import {
   EPISODE_PROGRESS_WORDS as W,
   clock,
@@ -9,6 +10,10 @@ import {
   sectionsOf,
   storiesLineOf,
   storyLaneOf,
+  storyOwnerStepOf,
+  storyOwnerWords,
+  storyStepAction,
+  storyStepHref,
   type NowFacts,
   type StoryFacts,
 } from './episode-progress.ts';
@@ -106,6 +111,143 @@ describe('storyLaneOf: a story through its seven steps', () => {
   it('never says a status name', () => {
     const all = ['IDEA', 'RESEARCHING', 'RESEARCH_REVIEW', 'STORY_MINING', 'SCRIPT_DRAFT', 'VOICE_GENERATING', 'VISUAL_PLANNING', 'STORYBOARD_APPROVED'] as const;
     for (const status of all) expect(storyLaneOf(story({ status })).doing).not.toMatch(/[A-Z]{2,}_?/);
+  });
+});
+
+describe('storyOwnerStepOf: the step only the owner takes, read from the pipeline (KI-656)', () => {
+  it('a gate is theirs to approve; a step nobody else starts is theirs to start', () => {
+    expect(storyOwnerStepOf('RESEARCH_REVIEW')).toEqual({ kind: 'APPROVE', gate: 'RESEARCH' });
+    expect(storyOwnerStepOf('STORY_REVIEW')).toEqual({ kind: 'APPROVE', gate: 'STORY' });
+    expect(storyOwnerStepOf('SCRIPT_REVIEW')).toEqual({ kind: 'APPROVE', gate: 'SCRIPT' });
+    expect(storyOwnerStepOf('VOICE_REVIEW')).toEqual({ kind: 'APPROVE', gate: 'VOICE' });
+    expect(storyOwnerStepOf('STORYBOARD_REVIEW')).toEqual({ kind: 'APPROVE', gate: 'STORYBOARD' });
+    // From a milestone, the next phase's job (an approval starts none by itself).
+    expect(storyOwnerStepOf('RESEARCH_COMPLETE')).toEqual({ kind: 'START', job: 'STORY_MINING' });
+    expect(storyOwnerStepOf('STORY_SELECTION')).toEqual({ kind: 'START', job: 'STORY_ARCHITECTURE' });
+    expect(storyOwnerStepOf('STORY_APPROVED')).toEqual({ kind: 'START', job: 'SCRIPT' });
+    expect(storyOwnerStepOf('SCRIPT_APPROVED')).toEqual({ kind: 'START', job: 'VOICE' });
+    expect(storyOwnerStepOf('VOICE_COMPLETE')).toEqual({ kind: 'START', job: 'VISUAL_PLAN' });
+    // A story's pictures are its animation render, never the film's visual generation the table starts there.
+    expect(storyOwnerStepOf('STORYBOARD_APPROVED')).toEqual({ kind: 'START', job: 'ANIMATION_RENDER' });
+    // Sent back by a rejection, its own job again.
+    expect(storyOwnerStepOf('SCRIPT_DRAFT')).toEqual({ kind: 'START', job: 'SCRIPT' });
+    expect(storyOwnerStepOf('VOICE_GENERATING')).toEqual({ kind: 'START', job: 'VOICE' });
+    expect(storyOwnerStepOf('VISUAL_PLANNING')).toEqual({ kind: 'START', job: 'VISUAL_PLAN' });
+  });
+
+  it('the research is the Director’s, and nothing past the story’s steps (or failed) is the owner’s step', () => {
+    for (const status of ['IDEA', 'RESEARCHING', 'FAILED', 'VISUAL_GENERATING', 'VISUAL_REVIEW', 'EDITING', 'RENDERING', 'QA', 'APPROVED', 'PUBLISHED'] as const) expect(storyOwnerStepOf(status), status).toBeNull();
+  });
+
+  it('is linked to the page and the part of it where it is done, as the presenter’s steps are (frameHoldHref)', () => {
+    const at = (status: Parameters<typeof storyOwnerStepOf>[0]) => {
+      const step = storyOwnerStepOf(status)!;
+      return [storyStepHref(step, 'p1'), storyStepAction(step), storyOwnerWords(step)];
+    };
+    expect(at('RESEARCH_REVIEW')).toEqual(['/projects/p1/research', 'Open the research', 'approve its research']);
+    expect(at('RESEARCH_COMPLETE')).toEqual(['/projects/p1/story', 'Open the story', 'start finding its story']);
+    expect(at('STORY_SELECTION')).toEqual(['/projects/p1/story', 'Open the story', 'plan its story']);
+    expect(at('STORY_REVIEW')).toEqual(['/projects/p1/story', 'Open the story', 'approve its story']);
+    expect(at('STORY_APPROVED')).toEqual([frameHoldHref('SCRIPT', 'p1'), 'Open the script', 'start its script']);
+    expect(at('SCRIPT_REVIEW')).toEqual(['/projects/p1/script', 'Open the script', 'approve its script']);
+    expect(at('SCRIPT_APPROVED')).toEqual([frameHoldHref('VOICE', 'p1'), 'Open the narration', 'have it voiced']);
+    expect(at('SCRIPT_APPROVED')[0]).toBe('/projects/p1/voice?tab=generate&scope=full');
+    expect(at('VOICE_REVIEW')).toEqual([frameHoldHref('VOICE_REVIEW', 'p1'), 'Open the narration', 'approve its narration']);
+    expect(at('VOICE_REVIEW')[0]).toBe('/projects/p1/voice#narration-gate');
+    expect(at('VOICE_COMPLETE')).toEqual(['/projects/p1/storyboard#plan', 'Open the storyboard', 'plan its storyboard']);
+    expect(at('STORYBOARD_REVIEW')).toEqual(['/projects/p1/storyboard#decision', 'Open the storyboard', 'approve its storyboard']);
+    expect(at('STORYBOARD_APPROVED')).toEqual(['/projects/p1/animation#render', 'Open the animation', 'start its animation']);
+  });
+});
+
+describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it waits for them', () => {
+  const l0 = (o: Partial<StoryFacts> = {}) => story({ owner: true, ...o });
+
+  it('at each gate: approve it, never "the Judge has it"', () => {
+    expect(storyLaneOf(l0({ status: 'RESEARCH_REVIEW' }))).toMatchObject({ at: 'COMMISSION', state: 'YOU', doing: 'Waits for you: approve its research', done: 1, you: { kind: 'APPROVE', gate: 'RESEARCH' } });
+    expect(storyLaneOf(l0({ status: 'STORY_REVIEW', episodeStatus: 'SCRIPTING' }))).toMatchObject({ at: 'STORY', state: 'YOU', doing: 'Waits for you: approve its story' });
+    expect(storyLaneOf(l0({ status: 'SCRIPT_REVIEW', episodeStatus: 'SCRIPTING' }))).toMatchObject({ at: 'SCRIPT', state: 'YOU', doing: 'Waits for you: approve its script', done: 3 });
+    expect(storyLaneOf(l0({ status: 'VOICE_REVIEW', episodeStatus: 'NARRATING' }))).toMatchObject({ at: 'NARRATION', state: 'YOU', doing: 'Waits for you: approve its narration' });
+    expect(storyLaneOf(l0({ status: 'STORYBOARD_REVIEW', episodeStatus: 'PRODUCING' }))).toMatchObject({ at: 'STORYBOARD', state: 'YOU', doing: 'Waits for you: approve its storyboard' });
+    const lane = storyLaneOf(l0({ status: 'SCRIPT_REVIEW', episodeStatus: 'SCRIPTING' }));
+    expect(lane.steps.map((s) => s.state)).toEqual(['DONE', 'DONE', 'DONE', 'YOU', 'TODO', 'TODO', 'TODO']);
+  });
+
+  it('where only they start its next step: start it', () => {
+    expect(storyLaneOf(l0({ status: 'RESEARCH_COMPLETE' }))).toMatchObject({ at: 'STORY', state: 'YOU', doing: 'Waits for you: start finding its story', you: { kind: 'START', job: 'STORY_MINING' } });
+    expect(storyLaneOf(l0({ status: 'STORY_SELECTION', episodeStatus: 'SCRIPTING' }))).toMatchObject({ at: 'STORY', state: 'YOU', doing: 'Waits for you: plan its story' });
+    expect(storyLaneOf(l0({ status: 'STORY_APPROVED', episodeStatus: 'SCRIPTING' }))).toMatchObject({ at: 'SCRIPT', state: 'YOU', doing: 'Waits for you: start its script' });
+    expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING' }))).toMatchObject({ at: 'NARRATION', state: 'YOU', doing: 'Waits for you: have it voiced' });
+    expect(storyLaneOf(l0({ status: 'VOICE_COMPLETE', episodeStatus: 'PRODUCING' }))).toMatchObject({ at: 'STORYBOARD', state: 'YOU', doing: 'Waits for you: plan its storyboard' });
+    expect(storyLaneOf(l0({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING' }))).toMatchObject({ at: 'RENDER', state: 'YOU', doing: 'Waits for you: start its animation', done: 6 });
+    // Sent back from a gate: its own step again.
+    expect(storyLaneOf(l0({ status: 'SCRIPT_DRAFT', episodeStatus: 'SCRIPTING' }))).toMatchObject({ at: 'SCRIPT', state: 'YOU', doing: 'Waits for you: start its script' });
+    expect(storyLaneOf(l0({ status: 'VISUAL_PLANNING', episodeStatus: 'PRODUCING' }))).toMatchObject({ at: 'STORYBOARD', state: 'YOU', doing: 'Waits for you: plan its storyboard' });
+  });
+
+  it('what is running or queued on it is said as before; at a gate a queued job waits to start, never with the Judge', () => {
+    expect(storyLaneOf(l0({ status: 'STORY_APPROVED', episodeStatus: 'SCRIPTING', running: ['SCRIPT'] }))).toMatchObject({ state: 'WORKING', doing: 'Writing the script' });
+    expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING', queued: ['VOICE'] }))).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
+    expect(storyLaneOf(l0({ status: 'VOICE_REVIEW', episodeStatus: 'NARRATING', queued: ['STORYBOARD_PREVIEW'] }))).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
+    expect(storyLaneOf(l0({ status: 'RESEARCH_REVIEW', running: ['RESEARCH'] }))).toMatchObject({ state: 'WORKING', doing: 'Researching' });
+    for (const f of [l0({ status: 'SCRIPT_REVIEW', queued: ['SCRIPT'] }), l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING', running: ['VOICE'] })]) expect(storyLaneOf(f).you).toBeUndefined();
+  });
+
+  it('the episode’s planned waits and the Director’s own steps stay as they are', () => {
+    expect(storyLaneOf(l0({ status: 'IDEA' }))).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
+    expect(storyLaneOf(l0({ status: 'RESEARCHING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
+    expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.ORDER });
+    expect(storyLaneOf(l0({ status: 'VOICE_COMPLETE', episodeStatus: 'NARRATING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.RUNTIME });
+    const base = l0({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING' });
+    expect(storyLaneOf({ ...base, otherRendering: true })).toMatchObject({ state: 'WAIT', doing: W.wait.ONE_RENDER });
+    expect(storyLaneOf({ ...base, render: { status: 'QUEUED', passed: false } })).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
+    expect(storyLaneOf({ ...base, render: { status: 'RUNNING', passed: false } })).toMatchObject({ state: 'WORKING', doing: 'Animating' });
+    // A finished render: the Judge advises on it, then the episode's hold asks the owner to keep it.
+    expect(storyLaneOf({ ...base, render: { status: 'SUCCEEDED', passed: false } })).toMatchObject({ state: 'JUDGE', doing: 'The Judge is watching the animation' });
+    expect(storyLaneOf({ ...base, render: { status: 'FAILED', passed: false } })).toMatchObject({ state: 'FAILED', doing: W.failed.RENDER });
+    expect(storyLaneOf({ ...base, segment: { status: 'RENDERED' } })).toMatchObject({ at: null, state: 'DONE' });
+  });
+
+  it('the story made one story first goes ahead of the episode’s waits once its script is passed', () => {
+    expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'SCRIPTING', ahead: true }))).toMatchObject({ state: 'YOU', doing: 'Waits for you: have it voiced' });
+    expect(storyLaneOf(l0({ status: 'VOICE_COMPLETE', episodeStatus: 'SCRIPTING', ahead: true }))).toMatchObject({ state: 'YOU', doing: 'Waits for you: plan its storyboard' });
+    expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'SCRIPTING', ahead: true, queued: ['VOICE'] }))).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
+  });
+
+  it('its escalation, the hold over it and its names come first', () => {
+    expect(storyLaneOf(l0({ status: 'RESEARCH_REVIEW', escalation: { kind: 'judge-escalated' } }))).toMatchObject({ state: 'YOU', doing: 'The Judge wants you to look at it' });
+    const held = storyLaneOf(l0({ status: 'SCRIPT_REVIEW', episodeStatus: 'SCRIPTING', held: true }));
+    expect(held).toMatchObject({ state: 'YOU', doing: W.held });
+    expect(held.you).toBeUndefined();
+    expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING', names: 2 }))).toMatchObject({ state: 'YOU', doing: 'Waits for you: how 2 names are said' });
+    expect(storyLaneOf(l0({ status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'FAILED' });
+    expect(storyLaneOf(l0({ status: 'SCRIPT_REVIEW', episodeStatus: 'CANCELLED' }))).toMatchObject({ state: 'TODO', doing: W.stoppedWith });
+  });
+
+  it('at L1 nothing changes: the same lane with or without the owner’s facts off, the Judge at its gates, its turn at a start', () => {
+    const statuses = ['IDEA', 'RESEARCHING', 'RESEARCH_REVIEW', 'RESEARCH_COMPLETE', 'STORY_MINING', 'STORY_SELECTION', 'STORY_ARCHITECTING', 'STORY_REVIEW', 'STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW', 'VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'] as const;
+    for (const episodeStatus of ['COMMISSIONING', 'SCRIPTING', 'NARRATING', 'PRODUCING'] as const) {
+      for (const status of statuses) {
+        const l1 = storyLaneOf(story({ status, episodeStatus }));
+        expect(storyLaneOf(story({ status, episodeStatus, owner: false, ahead: true })), `${episodeStatus} ${status}`).toEqual(l1);
+        expect(l1.state, `${episodeStatus} ${status}`).not.toBe('YOU');
+        expect(l1).not.toHaveProperty('you');
+      }
+    }
+    expect(storyLaneOf(story({ status: 'SCRIPT_REVIEW', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'JUDGE', doing: 'The Judge is reading the script' });
+    expect(storyLaneOf(story({ status: 'STORY_APPROVED', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
+    expect(storyLaneOf(story({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
+    expect(storyLaneOf(story({ status: 'SCRIPT_APPROVED', episodeStatus: 'SCRIPTING', ahead: true }))).toMatchObject({ state: 'WAIT', doing: W.wait.ORDER });
+  });
+
+  it('says it plainly: no status name, code or key', () => {
+    const statuses = ['RESEARCH_REVIEW', 'RESEARCH_COMPLETE', 'STORY_SELECTION', 'STORY_REVIEW', 'STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW', 'VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'] as const;
+    for (const status of statuses) {
+      const lane = storyLaneOf(l0({ status, episodeStatus: 'PRODUCING' }));
+      expect(lane.state, status).toBe('YOU');
+      expect(lane.doing, status).toMatch(/^Waits for you: [a-z][a-z ]+$/);
+      expect(storyStepAction(lane.you!)).toMatch(/^Open the [a-z]+$/);
+    }
   });
 });
 

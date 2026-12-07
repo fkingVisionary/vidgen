@@ -807,6 +807,9 @@ describe('Waits kept for the dashboard, and a stall held (the A5b2 review)', () 
     const ai = new FakeStudioAI();
     const { d } = director(ai);
     const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    // The channel at L1: the Autopilot moves the stories on (and stops the frame at its gate). KI-656: at L0 the
+    // stories at their storyboards wait for their owner, and the watch leaves that wait to them (below).
+    await db.channel.update({ where: { id: ep.channelId }, data: { autonomyLevel: 'L1' } });
     await producing(d, ep, await voiceProfile(db));
     const writing = "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is being written";
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: writing });
@@ -838,6 +841,41 @@ describe('Waits kept for the dashboard, and a stall held (the A5b2 review)', () 
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: gate });
     expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 1, idle: true });
+  });
+
+  it("KI-656: at L0 the same wait, while the stories wait for their owner's step, is theirs: kept once, never counted, never held", async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    // The channel at L0 (as created): nothing moves the stories on but their owner.
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const stories = await producing(d, ep, await voiceProfile(db));
+    const keys = Object.keys(stories);
+    expect(keys).toHaveLength(3);
+    const kept = async () => (await events(ep.frameProjectId, EPISODE_DIRECTOR_WAITING)).map((e) => ({ message: e.message, ...(e.data as { why: string; looks: number; idle: boolean; owner?: string[] }) }));
+    await db.job.updateMany({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.project.update({ where: { id: ep.frameProjectId }, data: { status: 'SCRIPT_REVIEW' } });
+    const gate = "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is with the Judge (its SCRIPT gate) or being revised";
+    // Narrated, each story waits for its owner to plan its storyboard: no look is counted, however many there are.
+    for (let i = 0; i < STALL_LOOKS + 1; i++) expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: gate });
+    const once = (await kept()).filter((k) => k.why === gate);
+    expect(once).toEqual([expect.objectContaining({ looks: 0, idle: false, owner: keys })]);
+    expect(once[0]!.message).toBe(`PRODUCING: ${gate} (the owner's step on ${keys.join(', ')})`);
+    // Hours on: still theirs, and the episode is not held.
+    const last = (await events(ep.frameProjectId, EPISODE_DIRECTOR_WAITING)).at(-1)!;
+    await db.projectEvent.update({ where: { id: last.id }, data: { data: { ...(last.data as Record<string, unknown>), since: new Date(Date.now() - 5 * 60 * 60_000).toISOString() } } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: gate });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    expect((await events(ep.frameProjectId, EPISODE_ESCALATED)).filter((e) => (e.data as { code?: string }).code === 'stalled')).toEqual([]);
+
+    // Each story's storyboard planned and in review: still the owner's (approve it). Once nothing waits for them, the
+    // watch counts again.
+    for (const p of Object.values(stories)) await db.project.update({ where: { id: p }, data: { status: 'STORYBOARD_REVIEW' } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', waiting: gate });
+    expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 0, idle: false, owner: keys });
+    await db.channel.update({ where: { id: ep.channelId }, data: { autonomyLevel: 'L1' } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', waiting: gate });
+    expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 1, idle: true });
+    expect((await kept()).at(-1)!.owner).toBeUndefined();
   });
 });
 
