@@ -1,9 +1,9 @@
-import { ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
-import { ALL_MOCK, ANTHROPIC_RATES, createProviders } from '@docengine/providers';
+import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
+import { ALL_MOCK, ANTHROPIC_RATES, createProviders, runwarePriceUsd } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
-import { aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
+import { SET_REFERENCES, SPRITE_REFERENCES, aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
 import { SOUND_RESERVE_USD, heldForSounds, narrationArgs, soundReserveUsd, withinCeiling } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
@@ -701,6 +701,19 @@ describe("the channel's image model and the render's ceiling", () => {
     expect(direct.aiUsd! - batched.aiUsd!).toBeCloseTo(call, 5);
     expect({ ...batched, aiUsd: 0, totalUsd: 0 }).toEqual({ ...direct, aiUsd: 0, totalUsd: 0 });
     expect(estimateRender(inputs, withBatch(1), 'Test')).toEqual(direct);
+  });
+
+  it('prices each expected picture with the references it is painted with (KI-679)', () => {
+    const asked: { width: number; height: number; model?: string; references?: number }[] = [];
+    const counting = { ...pricedImage, estimateCostUsd: (r: { width: number; height: number; model?: string; references?: number }) => (asked.push(r), { usd: 0.01 + 0.005 * (r.references ?? 0), source: 'test price' }) };
+    const e = estimateRender(inputsFor(withModel(null), cast), providersWith(counting as typeof pricedImage), 'Test');
+    expect(asked).toEqual([
+      { ...CAST_SPRITE_SIZE, references: SPRITE_REFERENCES },
+      { ...CAST_SET_PAINT_SIZE, references: SET_REFERENCES },
+    ]);
+    expect(e.imageUsdEach).toBeCloseTo(0.01 + 0.005 * SPRITE_REFERENCES, 6);
+    // Seedream 5.5 charges for each reference; its person costs more than its size price alone.
+    expect(runwarePriceUsd('bytedance:seedream@5.5', CAST_SPRITE_SIZE.width, CAST_SPRITE_SIZE.height, SPRITE_REFERENCES)).toBeGreaterThan(runwarePriceUsd('bytedance:seedream@5.5', CAST_SPRITE_SIZE.width, CAST_SPRITE_SIZE.height)!);
   });
 
   it("refuses to estimate a render whose channel's image model has no price, even with every picture in the library", () => {

@@ -128,6 +128,11 @@ export function unpricedImageModel(guide: Pick<RenderInputs['guide'], 'content'>
   return `The render cannot be priced: ${whose} has no price with the ${image.info.name} image provider${priced.length ? ` (priced: ${priced.join(', ')})` : ''}, and a render whose picture spend cannot be bounded is not started`;
 }
 
+/** The most references a person's picture is painted with: a pose's base drawing and the style anchor (`CastLibrary`). */
+export const SPRITE_REFERENCES = 2;
+/** The most references a place's picture is painted with: its style anchor or the place it is drawn from. */
+export const SET_REFERENCES = 1;
+
 /**
  * Revision 2 adds, all priced the same way: the art director's call, one
  * vision QA call per expected new picture (regenerations are paid from the
@@ -174,9 +179,11 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
   // Priced at the channel's image model when its profile names one (else the provider's default). A model without a
   // price leaves the render unpriced whatever the expected image count: the choreographer may still ask for pictures,
   // and a picture without a price could not be kept under the ceiling.
+  // Each priced with the most references its picture is painted with (KI-679): a model that charges for them (Seedream)
+  // costs more than its size price alone.
   const model = imageModelOf(inputs.guide);
-  const sprite = providers.image.estimateCostUsd({ ...CAST_SPRITE_SIZE, ...(model ? { model } : {}) }).usd;
-  const set = providers.image.estimateCostUsd({ ...CAST_SET_PAINT_SIZE, ...(model ? { model } : {}) }).usd;
+  const sprite = providers.image.estimateCostUsd({ ...CAST_SPRITE_SIZE, ...(model ? { model } : {}), references: SPRITE_REFERENCES }).usd;
+  const set = providers.image.estimateCostUsd({ ...CAST_SET_PAINT_SIZE, ...(model ? { model } : {}), references: SET_REFERENCES }).usd;
   const imagesUsd = sprite === null || set === null ? null : roundUsd(sprite * sprites + set * sets);
   // A channel with sound effects: their most, in the total (every other channel's estimate is what it was).
   const sfxUsd = sound ? sfxUpperUsd(inputs, providers.voice) : 0;
