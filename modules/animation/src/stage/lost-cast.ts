@@ -58,3 +58,22 @@ export function lostToCastNote(lost: readonly { item: { id?: string; shotKey?: s
   const people = [...new Set(lost.flatMap((l) => l.people))].join(', ');
   return `${lost.length} shot(s) not re-staged (${shots}): every person they need could not be drawn in this render (${people}), so staging them again cannot bring anyone back; the next render paints those people again`;
 }
+
+/**
+ * The shots each person is in, by character key (PILOT-FIX-5b): a shot asks for a person by its base drawing or by
+ * any of its poses, in its own staging or in its simple one. When a person is lost to the asset QA, every one of those
+ * shots loses it: the cast library gives a person in many of them one attempt more (MANY_SHOTS).
+ */
+export function shotsOfPeople(scenes: readonly Pick<PlannedScene, 'id' | 'shotKey' | 'needs' | 'fallback'>[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const scene of scenes) {
+    for (const need of [...scene.needs, ...(scene.fallback?.needs ?? [])]) {
+      const who = need.kind === 'character' ? need.key : need.kind === 'pose' ? need.character : null;
+      if (!who) continue;
+      const shots = out.get(who) ?? new Set<string>();
+      shots.add(scene.shotKey ?? scene.id);
+      out.set(who, shots);
+    }
+  }
+  return out;
+}

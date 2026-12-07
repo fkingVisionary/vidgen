@@ -292,6 +292,8 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
 export const DEFECT_PREFIX = 'drawing defect: ';
 /** How a contradiction of the brief reads among an attempt's reasons (the next attempt is told it). */
 export const OFF_BRIEF_PREFIX = 'not the brief: ';
+/** How a picture not in the style anchor's drawing style reads (advisory, except for a picture painted without the anchor as its reference). */
+export const STYLE_MISMATCH_REASON = 'does not match the style anchor';
 
 /** The failed checks of a verdict, in words. */
 export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[] {
@@ -300,7 +302,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
     ['singleFigure', 'not a single figure'],
     ['fullBody', 'not full body'],
     ['plainWhiteBackground', 'not on a plain white background'],
-    ['matchesStyleAnchor', 'does not match the style anchor'],
+    ['matchesStyleAnchor', STYLE_MISMATCH_REASON],
     ['periodAppropriate', 'not period-appropriate'],
     ['noText', 'has text in it'],
     ['keyoutClean', 'the key-out is not clean'],

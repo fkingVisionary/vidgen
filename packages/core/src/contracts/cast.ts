@@ -102,15 +102,23 @@ export const CastQaAttempt = z.object({
   keyout: CastQaKeyout.nullable(),
   /** Why it failed, in words. */
   reasons: z.array(z.string()),
+  /**
+   * Painted without the style anchor as its reference (PILOT-FIX-5b: a person whose pictures took the anchor's clothes
+   * instead of the brief's), its look said in words; judged by the same QA, beside the anchor. Absent: with it.
+   */
+  withoutStyleReference: z.boolean().optional(),
 });
 export type CastQaAttempt = z.infer<typeof CastQaAttempt>;
+
+/** The most attempts a cast row's QA record holds. */
+export const CAST_QA_RECORD_MAX_ATTEMPTS = 6;
 
 /** What a cast row records about its QA. */
 export const CastQaRecord = z.object({
   status: z.enum(['APPROVED', 'REJECTED', 'UNCHECKED']),
   /** The anchor asset ids it was generated and judged with. */
   anchors: z.array(z.string()),
-  attempts: z.array(CastQaAttempt).max(6),
+  attempts: z.array(CastQaAttempt).max(CAST_QA_RECORD_MAX_ATTEMPTS),
   /** The contact-sheet review's notes it was regenerated with, if any. */
   reviewNotes: z.array(z.string()).max(8).default([]),
   /**
