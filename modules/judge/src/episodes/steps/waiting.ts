@@ -92,8 +92,9 @@ export type NewestRender = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
  * its own queued or running, outside the episode's planned waits (an approved script before the running order, a
  * narration before the running time check, unless it is the story made one story first). `renders`: the newest render
  * of each story at an approved storyboard, while that render's storyboard is still approved (currentRendersOf, KI-659;
- * none: it waits to be rendered; finished, the Judge's advice and then the episode's hold ask for it; failed, its lane
- * says so).
+ * none: it waits to be rendered; finished, the Judge's advice and then the episode's hold ask for it). KI-658: a story
+ * whose own step failed (a job of its phase, or its render) waits for its owner to try it again, as Needs you lists it;
+ * a story whose research failed is the episode's (its Director replaces it), never its owner's.
  */
 export function ownerWaitsOf(snap: Pick<EpisodeSnapshot, 'episode' | 'members' | 'candidates'>, renders: ReadonlyMap<string, NewestRender> = new Map()): string[] {
   const e = snap.episode;

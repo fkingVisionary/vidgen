@@ -2,7 +2,7 @@ import type { ApprovalGate, EpisodeSegmentRole, EpisodeSegmentStatus, EpisodeSta
 import type { EscalationKind } from './production-progress.ts';
 import { frameHoldHref, type FrameHoldStep } from './episode-hold.ts';
 import { storiesWords, type JourneyTone } from './journey.ts';
-import { getAvailableActions } from './pipeline.ts';
+import { getAvailableActions, STATUS_DEFINITIONS } from './pipeline.ts';
 
 /**
  * The episode as a progress view (V4; docs/design/studio-audits/episodes-dashboard.md §4): what the episode is doing
@@ -87,6 +87,20 @@ export const EPISODE_PROGRESS_WORDS = {
       VOICE: 'have it voiced',
       VISUAL_PLAN: 'plan its storyboard',
       ANIMATION_RENDER: 'start its animation',
+    } satisfies Record<StoryOwnerJob, string>,
+    /**
+     * KI-658: a step of theirs that failed (the story failed in it, or its animation render did), which they try again
+     * on the same page. Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its narration
+     * again", beside the step's sentence ("Recording the narration of “<title>” stopped with an error.").
+     */
+    failed: 'Failed: {what}',
+    retry: {
+      STORY_MINING: 'try finding its story again',
+      STORY_ARCHITECTURE: 'try shaping its story again',
+      SCRIPT: 'try writing its script again',
+      VOICE: 'try its narration again',
+      VISUAL_PLAN: 'try planning its storyboard again',
+      ANIMATION_RENDER: 'try its animation again',
     } satisfies Record<StoryOwnerJob, string>,
   },
   notYet: 'Not started',
@@ -306,7 +320,10 @@ export interface StoryLane {
   doing: string;
   done: number;
   total: number;
-  /** KI-656: the step its owner takes now, when that is what its lane says (state YOU); absent otherwise. */
+  /**
+   * KI-656: the step its owner takes now, when that is what its lane says (state YOU); KI-658: or the step of theirs
+   * that failed, to try again (state FAILED). Absent otherwise.
+   */
   you?: StoryOwnerStep;
 }
 
@@ -315,8 +332,11 @@ export interface StoryLane {
 /** The gates of a story its owner decides, and the jobs they start, where nobody else moves it on (KI-656). */
 export type StoryOwnerGate = 'RESEARCH' | 'STORY' | 'SCRIPT' | 'VOICE' | 'STORYBOARD';
 export type StoryOwnerJob = 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER';
-/** A story's step its owner takes: a gate they approve, or a job they start (KI-656). */
-export type StoryOwnerStep = { kind: 'APPROVE'; gate: StoryOwnerGate } | { kind: 'START'; job: StoryOwnerJob };
+/**
+ * A story's step its owner takes: a gate they approve, or a job they start (KI-656); or a job of theirs that failed,
+ * which they start again where they started it (KI-658).
+ */
+export type StoryOwnerStep = { kind: 'APPROVE'; gate: StoryOwnerGate } | { kind: 'START'; job: StoryOwnerJob } | { kind: 'RETRY'; job: StoryOwnerJob };
 
 /** The story's page where its owner takes a step: its path under the project ("/projects/<id>/script"). */
 type StoryStepPage = 'research' | 'story' | 'script' | 'voice' | 'storyboard' | 'animation';
@@ -347,9 +367,22 @@ export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
   return job ? { kind: 'START', job } : null;
 }
 
-/** The owner's step in their words: "approve its script", "have it voiced" (KI-656). */
+/** The owner's step in their words: "approve its script", "have it voiced" (KI-656), "try its narration again" (KI-658). */
 export function storyOwnerWords(step: StoryOwnerStep): string {
-  return step.kind === 'APPROVE' ? EPISODE_PROGRESS_WORDS.you.approve[step.gate] : EPISODE_PROGRESS_WORDS.you.start[step.job];
+  const you = EPISODE_PROGRESS_WORDS.you;
+  return step.kind === 'APPROVE' ? you.approve[step.gate] : step.kind === 'RETRY' ? you.retry[step.job] : you.start[step.job];
+}
+
+/**
+ * KI-658: the step a story that failed in `failedFrom` waits for, where nobody but its owner moves it on: the job of
+ * the phase it failed in, when that is a job only they start, started again where they started it (the story's and the
+ * script's Retry, the storyboard plan's Retry, the narration generated again: each page offers it on a failed job).
+ * Null: a failure that is not theirs to retry (the research, whose story the episode's Director replaces) or none.
+ */
+export function storyRetryOf(failedFrom: ProjectStatus | null): StoryOwnerStep | null {
+  if (!failedFrom || failedFrom === 'FAILED') return null;
+  const job = STATUS_DEFINITIONS[failedFrom].jobs.find(ownerJob);
+  return job ? { kind: 'RETRY', job } : null;
 }
 
 /**
@@ -357,7 +390,8 @@ export function storyOwnerWords(step: StoryOwnerStep): string {
  * the script and the narration): the research page; the story page (its mining, its plan, its approval); the script
  * page; the voice page on Generate with the whole script chosen (an audition is not the narration), or at the
  * narration's approval (`narration-gate`); the storyboard page at its plan or at its decision; the Animation page at its
- * render form. The anchors are the web's own (apps/web next-step.ts ANCHORS).
+ * render form. The anchors are the web's own (apps/web next-step.ts ANCHORS). A failed step is tried again where it
+ * was started (KI-658): the same page and tab.
  */
 export function storyStepHref(step: StoryOwnerStep, projectId: string): string {
   const base = `/projects/${projectId}`;
@@ -384,8 +418,8 @@ export function storyStepAction(step: StoryOwnerStep): string {
  * started, and the one it stands at says what is happening to it: worked on (a job of the step runs), checked (at its
  * gate), a planned wait (scripted, it waits for the running order; voiced, for the running time check; one story is
  * animated at a time), the owner's (an escalation, names to check, the episode's hold over it; KI-656: where nobody but
- * the owner moves it on, a gate or a step only they start, with nothing of its own running or queued), failed, or done
- * (its animation passed the Judge and is the story's part of the running order).
+ * the owner moves it on, a gate or a step only they start, with nothing of its own running or queued), failed (KI-658:
+ * there, theirs to try again), or done (its animation passed the Judge and is the story's part of the running order).
  */
 export function storyLaneOf(f: StoryFacts): StoryLane {
   const running = new Set(f.running ?? []);
@@ -432,13 +466,21 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       state = 'YOU';
       doing = f.names === 1 ? w.names.one : fill(w.names.many, { n: f.names! });
     } else if (failed && !retried) {
+      // KI-658: where nobody but the owner moves the story on, a step of theirs that failed is theirs to try again.
+      const again = f.owner ? storyRetryOf(eff) : null;
       state = 'FAILED';
-      doing = at === 'RESEARCH' ? w.failed.RESEARCH : w.failed.other;
+      if (again) [doing, you] = [fill(w.you.failed, { what: storyOwnerWords(again) }), again];
+      else doing = at === 'RESEARCH' ? w.failed.RESEARCH : w.failed.other;
     } else if (retried) {
       [state, doing] = anyRuns ? ['WORKING', w.wait.RETRY] : ['WAIT', w.wait.QUEUED];
     } else if (at === 'RENDER') {
-      if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') [state, doing] = ['FAILED', w.failed.RENDER];
-      else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', render?.resumed ? fill(w.resumed, render.resumed) : w.working.RENDER];
+      if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') {
+        // KI-658: at L0 its owner starts it again on the Animation page, once nothing of its own runs or is queued.
+        const again: StoryOwnerStep | null = f.owner && !anyRuns && !anyQueued ? { kind: 'RETRY', job: 'ANIMATION_RENDER' } : null;
+        state = 'FAILED';
+        if (again) [doing, you] = [fill(w.you.failed, { what: storyOwnerWords(again) }), again];
+        else doing = w.failed.RENDER;
+      } else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', render?.resumed ? fill(w.resumed, render.resumed) : w.working.RENDER];
       else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
       else if (f.otherRendering) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
       else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : w.wait.QUEUED];

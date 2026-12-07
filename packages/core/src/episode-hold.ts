@@ -1,4 +1,5 @@
 import { holdKindOf, holdSentenceOf, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction } from './contracts/episode.ts';
+import type { JobType } from './enums.ts';
 
 /**
  * An episode's hold in the owner's words (V3, and V5 after it): the one place that turns a hold the Director set (its
@@ -555,6 +556,16 @@ export const triedAgain = (message: string): boolean => !/ failed(?: in [A-Za-z_
 export function failedStepSentence(message: string, story: string | null, frame?: boolean): string {
   const step = failedStepOf(message, story, frame) ?? OWNER_HOLD_WORDS.steps.some;
   return fill(triedAgain(message) ? OWNER_HOLD_WORDS.stepFailed : OWNER_HOLD_WORDS.stepFailedOnce, { Step: upper(step) });
+}
+
+/**
+ * KI-658: a story's own step that failed, named by its job as an escalation names it (KI-369), the error never said:
+ * "Recording the narration of “<title>” stopped with an error." `story`: its title as the owner reads it.
+ */
+export function storyStepFailedSentence(job: JobType, story: string): string {
+  const S = OWNER_HOLD_WORDS.steps;
+  const words = S.byJob[job];
+  return fill(OWNER_HOLD_WORDS.stepFailedOnce, { Step: upper(words ? fill(words, { story }) : S.some) });
 }
 
 /** The episode's own step a job-failed hold is about, from the Director's words (null: not one it names). */

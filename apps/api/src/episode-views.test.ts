@@ -190,6 +190,30 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
     expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ step: { kind: 'APPROVE', gate: 'SCRIPT' } })] })).toEqual([]);
   });
 
+  it('KI-658: a story whose step failed is listed to try it again, the step named and never its error', () => {
+    const needs = needsYouOf({
+      status: 'NARRATING',
+      hold: null,
+      finding: false,
+      members: [member({ step: { kind: 'RETRY', job: 'VOICE' } }), member({ n: 2, title: 'Stone Money', projectId: 'p2', step: { kind: 'RETRY', job: 'ANIMATION_RENDER' } })],
+    });
+    expect(needs).toEqual([
+      { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: 'Recording the narration of “The Rat Bounty” stopped with an error.', story: 1, href: '/projects/p1/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
+      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: 'Rendering “Stone Money” stopped with an error.', story: 2, href: '/projects/p2/animation#render', action: 'Open the animation', since: null },
+    ]);
+    for (const n of needs) expect(`${n.title} ${n.detail} ${n.action}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
+    // Read from its lane at L0, as the episode's page lists it; above L0 its Autopilot escalates it instead.
+    const failed = { lane: lane({ owner: true, status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT' }), held: false, projectId: 'p1' };
+    expect(failed.lane).toMatchObject({ state: 'FAILED', doing: 'Failed: try writing its script again' });
+    expect(listedStep(failed, null)).toEqual({ kind: 'RETRY', job: 'SCRIPT' });
+    expect(listedStep({ lane: lane({ status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT' }), held: false, projectId: 'p1' }, null)).toBeNull();
+    // An escalation says the failure in its own words (and is listed as one), and the hold over it asks for it: not twice.
+    expect(listedStep({ lane: lane({ owner: true, status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', escalation: { kind: 'job-failed' } }), held: false, projectId: 'p1' }, null)).toBeNull();
+    expect(listedStep({ lane: lane({ owner: true, status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', held: true }), held: true, projectId: 'p1' }, null)).toBeNull();
+    // A failed research is the episode's: its Director replaces the story.
+    expect(listedStep({ lane: lane({ owner: true, episodeStatus: 'COMMISSIONING', status: 'FAILED', failedFromStatus: 'RESEARCHING' }), held: false, projectId: 'p1' }, null)).toBeNull();
+  });
+
   it('the lane’s step is listed, except for a story the open hold is about, or the one a stop of "Make one story first" asks about', () => {
     const waiting = { lane: lane({ owner: true }), held: false, projectId: 'p1' };
     expect(waiting.lane).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its script' });

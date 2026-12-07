@@ -591,3 +591,51 @@ describe('KI-659: once a new storyboard is approved, the render of the one it re
     expect(steps(v)).toEqual([]);
   });
 });
+
+describe('KI-658: at L0 a story whose step failed waits for its owner to try it again, and Needs you lists it', () => {
+  it('its lane says what to try again, Needs you links to where it is tried again until it is; a failed animation the same', async () => {
+    const s = await start();
+    const slug = 'say-what-l0-failed-step';
+    const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L0' } });
+    const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
+    s.pitch.queue(pilotPitch());
+    await s.director.advance(ep.id, 'test');
+    await s.c.runner.drain();
+    await quiet(s.c);
+    await s.call('POST', `/api/episodes/${ep.id}/decision`, { decision: 'APPROVE', oneStoryFirst: false });
+    await quiet(s.c);
+    await s.director.advance(ep.id, 'test');
+    await quiet(s.c);
+    const p1 = (await storiesOf(db, ep.id)).K1!;
+    const page = () => s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    const lane = (v: EpisodePageView) => v.progress.stories.find((x) => x.projectId === p1)!;
+    const steps = (v: EpisodePageView) => v.progress.needsYou.filter((n) => n.kind === 'STEP' && n.story === lane(v).n).map((n) => [n.title, n.detail, n.href, n.action]);
+
+    // Its narration failed (the voice job used up its tries): the runner leaves the story FAILED from VOICE_GENERATING.
+    // Nothing escalates it at L0 (its Autopilot does not act there), so before KI-658 nothing listed it.
+    await researched(db, p1);
+    await scriptApproved(db, p1);
+    await db.project.update({ where: { id: p1 }, data: { status: 'FAILED', failedFromStatus: 'VOICE_GENERATING', statusChangedAt: new Date() } });
+    let v = await page();
+    const title = lane(v).title;
+    expect(lane(v)).toMatchObject({ state: 'FAILED', doing: 'Failed: try its narration again' });
+    expect(steps(v)).toEqual([[`“${title}”: try its narration again`, `Recording the narration of “${title}” stopped with an error.`, `/projects/${p1}/voice?tab=generate&scope=full`, 'Open the narration']]);
+
+    // Tried again (its voice job queued): nothing waits for its owner.
+    const retry = await db.job.create({ data: { projectId: p1, type: 'VOICE', status: 'QUEUED', phaseSeq: 9 } });
+    v = await page();
+    expect(lane(v)).toMatchObject({ state: 'WAIT', doing: EPISODE_PROGRESS_WORDS.wait.QUEUED });
+    expect(steps(v)).toEqual([]);
+    await db.job.update({ where: { id: retry.id }, data: { status: 'SUCCEEDED' } });
+
+    // Narrated, planned and rendered; its render failed: its owner starts it again on the Animation page, the error unsaid.
+    await narrated(db, p1, 300_000, await voiceProfile(db));
+    const render = await rendered(db, p1);
+    await db.animationRender.update({ where: { id: render.renderId }, data: { status: 'FAILED', error: 'ffmpeg exited with code 1 (test)' } });
+    v = await page();
+    expect(lane(v)).toMatchObject({ state: 'FAILED', doing: 'Failed: try its animation again' });
+    expect(steps(v)).toEqual([[`“${title}”: try its animation again`, `Rendering “${title}” stopped with an error.`, `/projects/${p1}/animation#render`, 'Open the animation']]);
+    for (const n of v.progress.needsYou) expect(`${n.title} ${n.detail ?? ''}`).not.toMatch(/ffmpeg|FAILED|VOICE_GENERATING|ANIMATION_RENDER/);
+  });
+});

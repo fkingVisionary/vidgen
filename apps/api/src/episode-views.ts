@@ -36,6 +36,7 @@ import {
   storyLaneOf,
   storyOwnerWords,
   storyStepAction,
+  storyStepFailedSentence,
   storyStepHref,
   type CandidateView,
   type CommissionBand,
@@ -1017,7 +1018,8 @@ const firstSentence = (message: string, titles: StoryTitles) => {
  * What waits for the owner on this episode (§4.2 "Needs you"): the episode's own gate or hold first (answered on this
  * page; an L0 frame hold, L0-FRAME, on the frame's own page, which its link opens), then the names to check (on each
  * member's voice page), each member's escalation (on its project), and at L0 each story's step only its owner takes
- * (KI-656: "“<title>”: approve its script", in lane order, linked to the page and tab where it is done).
+ * (KI-656: "“<title>”: approve its script", in lane order, linked to the page and tab where it is done; KI-658: a step
+ * of theirs that failed, "“<title>”: try its narration again", linked to where it is tried again).
  */
 export function needsYouOf(f: {
   status: EpisodeStatus;
@@ -1064,10 +1066,12 @@ export function needsYouOf(f: {
       since: m.escalation.at.toISOString(),
     });
   }
-  // KI-656: at L0 a story waiting for its owner's step was listed nowhere (its lane said the Judge had it).
+  // KI-656: at L0 a story waiting for its owner's step was listed nowhere (its lane said the Judge had it). KI-658: nor
+  // was one whose step failed: it is theirs to try again, the step that stopped named (its error never shown, KI-369).
   for (const m of f.members) {
     if (m.n === null || !m.step) continue;
-    out.push({ kind: 'STEP', title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`, detail: null, story: m.n, href: storyStepHref(m.step, m.projectId), action: storyStepAction(m.step), since: null });
+    const detail = m.step.kind === 'RETRY' ? storyStepFailedSentence(m.step.job, quoted(m.title)) : null;
+    out.push({ kind: 'STEP', title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`, detail, story: m.n, href: storyStepHref(m.step, m.projectId), action: storyStepAction(m.step), since: null });
   }
   return out;
 }

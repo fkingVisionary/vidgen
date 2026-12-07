@@ -94,9 +94,9 @@ describe("KI-656: a story waiting for its owner's step is theirs, never a stall"
       ],
       { standby: ['K8'] },
     );
-    // Its narration to approve, its narration to start; not one being voiced, one waiting for the running time check,
-    // a failed one, an archived one, one its Autopilot acts on, or one on standby.
-    expect(ownerWaitsOf(narrating)).toEqual(['K1', 'K2']);
+    // Its narration to approve, its narration to start, a failed narration to try again (KI-658); not one being voiced,
+    // one waiting for the running time check, an archived one, one its Autopilot acts on, or one on standby.
+    expect(ownerWaitsOf(narrating)).toEqual(['K1', 'K2', 'K5']);
     // The episode's planned waits stay: an approved script waits for the running order, unless it is the story made
     // ahead of the others (one story first), until "Make the rest".
     const ordering = (o: { first?: string; rest?: boolean }) => episodeAt('ORDERING', [story('K1', 'SCRIPT_APPROVED'), story('K2', 'SCRIPT_REVIEW')], o);
@@ -109,9 +109,9 @@ describe("KI-656: a story waiting for its owner's step is theirs, never a stall"
     const producing = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'STORYBOARD_REVIEW', { segmentStatus: 'PLANNED' })]);
     // No render yet: its animation to start; its storyboard to approve.
     expect(ownerWaitsOf(producing)).toEqual(['K1', 'K2']);
-    // Rendered: the Judge has it, then the episode's hold asks the owner. Failed: its lane says so.
+    // Rendered: the Judge has it, then the episode's hold asks the owner. Failed: theirs to start again (KI-658).
     expect(ownerWaitsOf(producing, new Map([['p-K1', 'SUCCEEDED']]))).toEqual(['K2']);
-    expect(ownerWaitsOf(producing, new Map([['p-K1', 'FAILED']]))).toEqual(['K2']);
+    expect(ownerWaitsOf(producing, new Map([['p-K1', 'FAILED']]))).toEqual(['K1', 'K2']);
     // Another story animated now: it waits its turn.
     const two = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' })]);
     expect(ownerWaitsOf(two, new Map([['p-K2', 'RUNNING']]))).toEqual([]);
@@ -160,8 +160,10 @@ describe("KI-656: a story waiting for its owner's step is theirs, never a stall"
     expect(await loadOwnerWaits(ctxOf(L0, { renders: [old] }), s)).toEqual(['K1']);
     // Before KI-659 the old render counted: the Judge seemed to have it, and the wait was counted towards a stall.
     expect(ownerWaitsOf(s, new Map([['p-K1', 'SUCCEEDED']]))).toEqual([]);
-    // The new render queued, running or finished is the story's own again; so is one that failed (its lane says so).
-    for (const status of ['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']) expect(await loadOwnerWaits(ctxOf(L0, { renders: [{ projectId: 'p-K1', status }, old] }), s)).toEqual([]);
+    // The new render queued, running or finished is the story's own again; one that failed is its owner's to start
+    // again (KI-658).
+    for (const status of ['QUEUED', 'RUNNING', 'SUCCEEDED']) expect(await loadOwnerWaits(ctxOf(L0, { renders: [{ projectId: 'p-K1', status }, old] }), s)).toEqual([]);
+    expect(await loadOwnerWaits(ctxOf(L0, { renders: [{ projectId: 'p-K1', status: 'FAILED' }, old] }), s)).toEqual(['K1']);
     // In production, with a story still being planned beside it.
     const p = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'VISUAL_PLANNING', { segmentStatus: 'PLANNED' })]);
     expect(await loadOwnerWaits(ctxOf(L0, { renders: [old] }), p)).toEqual(['K1', 'K2']);

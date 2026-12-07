@@ -12,10 +12,12 @@ import {
   storyLaneOf,
   storyOwnerStepOf,
   storyOwnerWords,
+  storyRetryOf,
   storyStepAction,
   storyStepHref,
   type NowFacts,
   type StoryFacts,
+  type StoryOwnerStep,
 } from './episode-progress.ts';
 
 const story = (o: Partial<StoryFacts> = {}): StoryFacts => ({ n: 1, episodeStatus: 'COMMISSIONING', status: 'RESEARCHING', ...o });
@@ -217,7 +219,8 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf({ ...base, render: { status: 'RUNNING', passed: false } })).toMatchObject({ state: 'WORKING', doing: 'Animating' });
     // A finished render: the Judge advises on it, then the episode's hold asks the owner to keep it.
     expect(storyLaneOf({ ...base, render: { status: 'SUCCEEDED', passed: false } })).toMatchObject({ state: 'JUDGE', doing: 'The Judge is watching the animation' });
-    expect(storyLaneOf({ ...base, render: { status: 'FAILED', passed: false } })).toMatchObject({ state: 'FAILED', doing: W.failed.RENDER });
+    // KI-658: a failed render is theirs to start again.
+    expect(storyLaneOf({ ...base, render: { status: 'FAILED', passed: false } })).toMatchObject({ state: 'FAILED', doing: 'Failed: try its animation again', you: { kind: 'RETRY', job: 'ANIMATION_RENDER' } });
     expect(storyLaneOf({ ...base, segment: { status: 'RENDERED' } })).toMatchObject({ at: null, state: 'DONE' });
   });
 
@@ -233,7 +236,7 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(held).toMatchObject({ state: 'YOU', doing: W.held });
     expect(held.you).toBeUndefined();
     expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING', names: 2 }))).toMatchObject({ state: 'YOU', doing: 'Waits for you: how 2 names are said' });
-    expect(storyLaneOf(l0({ status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'FAILED' });
+    expect(storyLaneOf(l0({ status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'FAILED', you: { kind: 'RETRY', job: 'SCRIPT' } });
     expect(storyLaneOf(l0({ status: 'SCRIPT_REVIEW', episodeStatus: 'CANCELLED' }))).toMatchObject({ state: 'TODO', doing: W.stoppedWith });
   });
 
@@ -251,6 +254,48 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf(story({ status: 'STORY_APPROVED', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
     expect(storyLaneOf(story({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
     expect(storyLaneOf(story({ status: 'SCRIPT_APPROVED', episodeStatus: 'SCRIPTING', ahead: true }))).toMatchObject({ state: 'WAIT', doing: W.wait.ORDER });
+  });
+
+  it('KI-658: a step of theirs that failed is theirs to try again, where it was started; the research stays the Director’s', () => {
+    const failed = (failedFromStatus: StoryFacts['failedFromStatus'], o: Partial<StoryFacts> = {}) => storyLaneOf(l0({ status: 'FAILED', failedFromStatus, episodeStatus: 'NARRATING', ...o }));
+    expect(failed('VOICE_GENERATING')).toMatchObject({ at: 'NARRATION', state: 'FAILED', doing: 'Failed: try its narration again', you: { kind: 'RETRY', job: 'VOICE' } });
+    expect(failed('STORY_MINING')).toMatchObject({ at: 'STORY', state: 'FAILED', doing: 'Failed: try finding its story again', you: { kind: 'RETRY', job: 'STORY_MINING' } });
+    expect(failed('STORY_ARCHITECTING')).toMatchObject({ at: 'STORY', state: 'FAILED', you: { kind: 'RETRY', job: 'STORY_ARCHITECTURE' } });
+    expect(failed('SCRIPT_DRAFT')).toMatchObject({ at: 'SCRIPT', state: 'FAILED', doing: 'Failed: try writing its script again', you: { kind: 'RETRY', job: 'SCRIPT' } });
+    expect(failed('VISUAL_PLANNING', { episodeStatus: 'PRODUCING' })).toMatchObject({ at: 'STORYBOARD', state: 'FAILED', doing: 'Failed: try planning its storyboard again', you: { kind: 'RETRY', job: 'VISUAL_PLAN' } });
+    // The research is the episode's: its Director replaces the story.
+    const research = failed('RESEARCHING', { episodeStatus: 'COMMISSIONING' });
+    expect(research).toMatchObject({ at: 'RESEARCH', state: 'FAILED', doing: W.failed.RESEARCH });
+    expect(research.you).toBeUndefined();
+    // Tried again (queued or running): nothing waits for them.
+    expect(failed('VOICE_GENERATING', { queued: ['VOICE'] })).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
+    expect(failed('VOICE_GENERATING', { running: ['VOICE'] })).toMatchObject({ state: 'WORKING', doing: W.wait.RETRY });
+    for (const o of [{ queued: ['VOICE'] }, { running: ['VOICE'] }] as const) expect(failed('VOICE_GENERATING', o).you).toBeUndefined();
+    // Its escalation and the hold over it come first, as for every step of theirs.
+    expect(failed('VOICE_GENERATING', { escalation: { kind: 'job-failed' } }).you).toBeUndefined();
+    expect(failed('VOICE_GENERATING', { held: true }).you).toBeUndefined();
+    // Above L0 nothing changes: its Autopilot escalates it.
+    const l1 = storyLaneOf(story({ status: 'FAILED', failedFromStatus: 'VOICE_GENERATING', episodeStatus: 'NARRATING' }));
+    expect(l1).toMatchObject({ state: 'FAILED', doing: W.failed.other });
+    expect(l1.you).toBeUndefined();
+    // A failed animation: started again on the Animation page, once nothing of its own runs or is queued.
+    const render = l0({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING', render: { status: 'FAILED', passed: false } });
+    expect(storyLaneOf(render)).toMatchObject({ at: 'RENDER', state: 'FAILED', doing: 'Failed: try its animation again', you: { kind: 'RETRY', job: 'ANIMATION_RENDER' } });
+    expect(storyLaneOf({ ...render, queued: ['ANIMATION_RENDER'] }).you).toBeUndefined();
+    expect(storyLaneOf({ ...render, running: ['ANIMATION_RENDER'] }).you).toBeUndefined();
+    expect(storyLaneOf({ ...render, owner: false })).toMatchObject({ state: 'FAILED', doing: W.failed.RENDER });
+    expect(storyLaneOf({ ...render, owner: false }).you).toBeUndefined();
+    // Linked to where it is tried again, said in their words.
+    const said = (step: StoryOwnerStep) => [storyStepHref(step, 'p1'), storyStepAction(step), storyOwnerWords(step)];
+    expect(said(storyRetryOf('VOICE_GENERATING')!)).toEqual(['/projects/p1/voice?tab=generate&scope=full', 'Open the narration', 'try its narration again']);
+    expect(said(storyRetryOf('SCRIPT_DRAFT')!)).toEqual([frameHoldHref('SCRIPT', 'p1'), 'Open the script', 'try writing its script again']);
+    expect(said(storyRetryOf('VISUAL_PLANNING')!)).toEqual(['/projects/p1/storyboard#plan', 'Open the storyboard', 'try planning its storyboard again']);
+    expect(said(storyRetryOf('STORY_MINING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try finding its story again']);
+    expect(said(storyRetryOf('STORY_ARCHITECTING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try shaping its story again']);
+    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1/animation#render', 'Open the animation', 'try its animation again']);
+    for (const s of [null, 'FAILED', 'RESEARCHING', 'SCRIPT_REVIEW', 'VOICE_COMPLETE', 'STORYBOARD_APPROVED'] as const) expect(storyRetryOf(s), String(s)).toBeNull();
+    // Said plainly: no status name, code or key.
+    for (const from of ['STORY_MINING', 'STORY_ARCHITECTING', 'SCRIPT_DRAFT', 'VOICE_GENERATING', 'VISUAL_PLANNING'] as const) expect(failed(from).doing, from).toMatch(/^Failed: try [a-z][a-z ]+ again$/);
   });
 
   it('says it plainly: no status name, code or key', () => {
