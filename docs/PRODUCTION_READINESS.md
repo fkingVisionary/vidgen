@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-07 02:00 (UTC): PILOT-FIX-3's render part is LIVE at `32c4a55`; MODERN-1 (modern anchors, SW-043) is built and ships while no render runs; story 1's first render failed (KI-437, KI-600 to KI-603) and waits on the owner's pick. Before it, 2026-12-06 23:45 (UTC): PILOT-FIX-3's storyboard part is LIVE at `8254ef1`; its render part (KI-597 to KI-599) is on staging until story 1's render ends. Before it, 2026-12-06 (UTC): ERA-1, COSTUME-2, RESUME-1, LEARN-0, LABEL-1, PILOT-SAFE-1, PILOT-FIX-1, CAPS-1, COST-1 and NARR-2 are LIVE since the deploy of staging `02a6cef`, with `ANIMATION_MAX_COST_USD` at 12. Before it, 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-07 14:45 (UTC): PILOT-FIX-5 is LIVE at `70c4a7f` (SW-048: vehicles at their real size and checked for scale, Say What?'s maps painted with its people, a person in the style anchor's clothes painted again without the anchor; KI-634 to KI-636), after BATCH-1 (`86f71cd`) and L0-EP with BUDGET-1 (`3cdbc59`) earlier the same day. Before it, 2026-12-07 02:00 (UTC): PILOT-FIX-3's render part is LIVE at `32c4a55`; MODERN-1 (modern anchors, SW-043) is built and ships while no render runs; story 1's first render failed (KI-437, KI-600 to KI-603) and waits on the owner's pick. Before it, 2026-12-06 23:45 (UTC): PILOT-FIX-3's storyboard part is LIVE at `8254ef1`; its render part (KI-597 to KI-599) is on staging until story 1's render ends. Before it, 2026-12-06 (UTC): ERA-1, COSTUME-2, RESUME-1, LEARN-0, LABEL-1, PILOT-SAFE-1, PILOT-FIX-1, CAPS-1, COST-1 and NARR-2 are LIVE since the deploy of staging `02a6cef`, with `ANIMATION_MAX_COST_USD` at 12. Before it, 2026-12-05 23:40 (UTC): NARR-1, SOUND-2, TITLE-1, INTRO-1, SOUND-3 and THUMB-1 are LIVE since `5c99183` (guide v7, v8, v9); ERA-1 is on staging. Before it, PILOT-FIX-2 (live since `14ed9c4`). The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -80,6 +80,13 @@ the first version.
   107 shots under the look bar, toy-sized cars the look review does not
   see (KI-636), off-brand map shots (KI-635), and an empty courtroom
   because five people wore the style anchor's clothes (KI-634).
+  PILOT-FIX-5 answers those three (LIVE at `70c4a7f`, SW-048): vehicles
+  sized by what they are and checked for scale by the look judge, a prop
+  drawn as the wrong kind redrawn before the render, Say What?'s maps
+  painted scenes with its people and no words (the plain map if one
+  cannot be shown), and a person in the anchor's clothes painted once
+  without the anchor. Seen only on story 1's fourth render; what the
+  fixes leave is KI-642 to KI-650.
 - **Blocker: the voice account.** ElevenLabs is on its Free plan (10,000
   credits a month), used up: no narration for stories 2 to 4 and no sound
   effects until the owner upgrades it, and Free-plan audio is for

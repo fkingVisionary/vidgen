@@ -1,6 +1,6 @@
 # Known issues
 
-Last updated: 2026-12-07, PILOT-FIX-5 (story 1's third render: KI-634, KI-635 and KI-636 fixed; KI-642 to KI-650 open, what the fixes leave). Before that: L0-EP and BUDGET-1 (the episode follows the owner's own decisions at L0, and the owner changes an episode's budget: KI-615, KI-637, KI-639 and KI-641 fixed, KI-640 open); the lines below are the earlier ones.
+Last updated: 2026-12-07, PILOT-FIX-5, LIVE at `70c4a7f` (story 1's third render: KI-634, KI-635 and KI-636 fixed; KI-642 to KI-650 open, what the fixes leave). Before that: L0-EP and BUDGET-1 (the episode follows the owner's own decisions at L0, and the owner changes an episode's budget: KI-615, KI-637, KI-639 and KI-641 fixed, KI-640 open); the lines below are the earlier ones.
 Last updated: 2026-12-07, BATCH-1 (the AI's batch service for the research reads and the staging, SW-044: KI-506 fixed, KI-624 to KI-630 open); the lines below are the earlier ones.
 Last updated: 2026-12-07, MUSIC-2 (Lud and Schlatt's music under the whole story, SW-045: KI-438, KI-617 and KI-623 fixed, KI-621 and KI-622 open, KI-81 narrowed); the lines below are the earlier ones.
 Last updated: 2026-12-07, COST-2 (story 1's measured costs; KI-616 fixed, KI-620 measured); the lines below are the earlier ones.
