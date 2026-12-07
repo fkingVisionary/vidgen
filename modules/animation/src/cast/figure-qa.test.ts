@@ -2,8 +2,8 @@ import { sayWhatGuide } from '@docengine/channel';
 import { CARTOON_STYLE_PACK, ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide } from '@docengine/core';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { HELD_IN_HAND, STICK_BUILD, characterPrompt, posePrompt } from './prompts.ts';
-import { CastQaVision, DEFECT_PREFIX, FACE_CLOSE_UP, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
+import { ALONE_AND_BLANK, HELD_IN_HAND, STICK_BUILD, characterPrompt, posePrompt } from './prompts.ts';
+import { CastQaVision, DEFECT_PREFIX, extraParts, FACE_CLOSE_UP, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
 import { promptStyleOf } from './service.ts';
 
 /**
@@ -42,7 +42,7 @@ describe("the stick-figure look's prompts say how a body is built", () => {
     expect(p.prompt).toContain(`same colours, same proportions (${STICK_BUILD}), in exactly the same cartoon drawing style`);
     expect(HELD_IN_HAND).toContain('anything the person holds is gripped in the hand with the fingers closed around it');
     expect(HELD_IN_HAND).toContain('no object floats in the air beside the figure');
-    expect(p.prompt).toContain(`, now holding a small sheet of paper up in both hands (${HELD_IN_HAND}), one single person, full body`);
+    expect(p.prompt).toContain(`, now holding a small sheet of paper up in both hands (${HELD_IN_HAND}), one single person (${ALONE_AND_BLANK}), full body`);
     expect(p.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['thick arms', 'floating object', 'object hanging in the air']));
   });
 
@@ -52,6 +52,7 @@ describe("the stick-figure look's prompts say how a body is built", () => {
       const p = posePrompt(s, dancer, 'holding a small sheet of paper up in both hands');
       for (const x of [c, p]) {
         expect(x.prompt).not.toContain('thin as sticks');
+        expect(x.prompt).not.toContain(ALONE_AND_BLANK);
         expect(x.prompt).not.toContain('gripped in the hand');
         expect(x.negativePrompt).not.toContain('thick arms');
         expect(x.negativePrompt).not.toContain('floating object');
@@ -62,7 +63,7 @@ describe("the stick-figure look's prompts say how a body is built", () => {
 
 describe('the asset QA of a figure where the anchors are style only', () => {
   it('asks for the build against the anchor and for every drawing defect, as required keys', () => {
-    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.7-2026-12-07');
+    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.8-2026-12-07');
     expect(qaSystemPrompt(sayWhat.content)).toContain('Answer true or false for EVERY set, never null: an ITEM that describes a plain or abstract backdrop');
     const qa = qaSystemPrompt(sayWhat.content);
     expect(qa).toContain("- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs");
@@ -87,12 +88,13 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     const schema = qaVisionSchema(sayWhat.content);
     // (Say What? has a presenter and its anchors are style only: its answer also carries those two checks.)
     const asked = { ...fine, resemblesPresenter: false, rightPlace: null };
-    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], offBrief: [] }).success).toBe(true);
-    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], offBrief: [] }).success).toBe(true);
-    // All three are required: an answer without any of them is no answer.
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [] }).success).toBe(true);
+    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, offBrief: [] }).success).toBe(true);
+    // All four are required (the parts counted too): an answer without any of them is no answer.
     expect(schema.safeParse({ ...asked, matchesProportions: true, offBrief: [] }).success).toBe(false);
-    expect(schema.safeParse({ ...asked, drawingDefects: [], offBrief: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...asked, drawingDefects: [], parts: null, offBrief: [] }).success).toBe(false);
     expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], offBrief: [] }).success).toBe(false);
   });
 
   it('a drawing defect rejects a character or a pose, with a reason the next attempt is told', () => {
@@ -114,7 +116,7 @@ describe('the asset QA of a figure where the anchors are style only', () => {
   it("a body built unlike the anchor's rejects a character or a pose; no answer (no anchor shown) does not", () => {
     for (const kind of ['character', 'pose'] as const) {
       expect(visionPassed({ ...fine, matchesProportions: false, drawingDefects: [] }, kind)).toBe(false);
-      expect(visionReasons({ ...fine, matchesProportions: false, drawingDefects: [], issues: ['the arms are as thick as the body'] }, kind)).toEqual([PROPORTIONS_REASON, 'the arms are as thick as the body']);
+      expect(visionReasons({ ...fine, matchesProportions: false, drawingDefects: [], parts: null, issues: ['the arms are as thick as the body'] }, kind)).toEqual([PROPORTIONS_REASON, 'the arms are as thick as the body']);
       expect(visionPassed({ ...fine, matchesProportions: null, drawingDefects: [] }, kind)).toBe(true);
     }
     expect(PROPORTIONS_REASON).toBe("the body is not built like the style reference's figure: draw the same size of head against the body and arms and legs as thin as the reference's");
@@ -138,7 +140,7 @@ describe('the asset QA of a figure where the anchors are style only', () => {
   });
 
   it("a figure that is not the brief's person is rejected, with a reason the next attempt is told; a prop or a set never is", () => {
-    const listener = { ...fine, matchesProportions: true, drawingDefects: [], offBrief: ['a grey skirt and a mustard laced bodice where the brief says a brown woollen jerkin and grey woollen hose', 'a thick moustache on a figure dressed as a woman'] };
+    const listener = { ...fine, matchesProportions: true, drawingDefects: [], parts: null, offBrief: ['a grey skirt and a mustard laced bodice where the brief says a brown woollen jerkin and grey woollen hose', 'a thick moustache on a figure dressed as a woman'] };
     for (const kind of ['character', 'pose'] as const) {
       expect(visionPassed(listener, kind)).toBe(false);
       expect(visionReasons(listener, kind)).toEqual(['not the brief: a grey skirt and a mustard laced bodice where the brief says a brown woollen jerkin and grey woollen hose', 'not the brief: a thick moustache on a figure dressed as a woman']);
@@ -227,5 +229,27 @@ describe('the face close-up', () => {
     expect(count((r, g, b) => r > 180 && g < 80 && b < 80)).toBeGreaterThan(0.3 * info.width * info.height);
     const blank = new Uint8Array(await sharp({ create: { width: 40, height: 40, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer());
     expect(await faceCloseUp(blank)).toBeNull();
+  });
+});
+
+describe('the QA counts a figure\'s parts (PILOT-FIX-4: extra limbs and eyes got past the open list of defects)', () => {
+  const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, issues: [], matchesProportions: true, drawingDefects: [], offBrief: [] };
+  const one = { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 };
+  it('more than one head, or more than two arms, hands, legs or eyes, fails a character or a pose and says what', () => {
+    for (const kind of ['character', 'pose'] as const) {
+      expect(visionPassed({ ...fine, parts: one }, kind)).toBe(true);
+      expect(visionPassed({ ...fine, parts: { ...one, arms: 1, eyes: 0 } }, kind)).toBe(true);
+      expect(visionPassed({ ...fine, parts: { ...one, arms: 3 } }, kind)).toBe(false);
+      expect(visionReasons({ ...fine, parts: { ...one, arms: 3, eyes: 3 } }, kind)).toEqual(['drawing defect: 3 arms (one person has two arms)', 'drawing defect: 3 eyes (one person has two eyes)']);
+      expect(visionReasons({ ...fine, parts: { ...one, heads: 2 } }, kind)).toEqual(['drawing defect: 2 heads (one person has one head)']);
+    }
+  });
+  it("is a required answer on Say What?, absent from History & Economics' check", () => {
+    const answer = { ...fine, resemblesPresenter: false, rightPlace: null };
+    expect(qaVisionSchema(sayWhat.content).safeParse(answer).success).toBe(false);
+    expect(qaVisionSchema(sayWhat.content).safeParse({ ...answer, parts: one }).success).toBe(true);
+    expect(qaSystemPrompt(sayWhat.content)).toContain('- parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure');
+    expect(qaSystemPrompt(history.content)).not.toContain('COUNT what you see');
+    expect(extraParts(null)).toEqual([]);
   });
 });

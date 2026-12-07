@@ -79,17 +79,20 @@ const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARC
  * opens its section; anywhere else that shot is staged visually (a set,
  * a camera move, props and pops such as "THE LEGEND SAYS…").
  */
-export function routeOf(treatment: VisualTreatment | null, opener = false): SceneRoute {
+export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true): SceneRoute {
   if (treatment === null || STAGE_TREATMENTS.has(treatment)) return 'stage';
   if (DOCUMENT_TREATMENTS.has(treatment)) return 'document';
   if (treatment === 'MAP_ANIMATION') return 'map';
   if (treatment === 'TIMELINE') return 'timeline';
   if (treatment === 'DATA_VISUALIZATION' || treatment === 'INFOGRAPHIC' || treatment === 'DIAGRAM') return 'chart';
+  // A channel that draws no words on the picture gets no text card at all (PILOT-FIX-4): story 1's second render
+  // showed "RECORD SCRATCH" and "LET'S REWIND" on black, a transition's beat title read as a chapter card.
+  if (!cards) return 'stage';
   if (treatment === 'TRANSITION') return 'motion';
   return opener ? 'motion' : 'stage';
 }
 
-export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener'>) => routeOf(s.treatment, s.opener ?? false);
+export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true);
 
 /** Shots the choreographer stages (cartoon scenes and documents without a sourced image). */
 export const choreographed = (s: ShotInput) => {
@@ -101,8 +104,42 @@ export const ILLUSTRATION_LABEL = 'Illustration';
 export const DOCUMENT_PROP = { key: 'illustrated-document', name: 'Illustrated document', description: 'an aged blank sheet of paper with curled corners and a red wax seal, completely blank, no writing, no letters, no marks' };
 const DEFAULT_SET_COLOUR = '#f2d9a6';
 const POP_COLOUR = '#ffd447';
-/** Words in a cast description that would put text into a sprite. */
-const TEXT_WORDS = /\b(text|texts|writing|written|words?|letters?|lettering|inscri\w*|label(?:led|ed)?|captions?|signs? (?:saying|reading)|reads?|says|titled|headline|logo|numbers?|digits?)\b|["“”]/i;
+/**
+ * Words in a cast description that would put text into a sprite. PILOT-FIX-4: story 1's second render lost 35
+ * characters to the cast QA's "has text in it" for things this missed: a name card reading 'The review', a tray card
+ * reading Air Force, newspapers with headlines, a radio marked SR, a clock face's numerals, a time card showing 04:43.
+ */
+const TEXT_WORDS =
+  /\b(text|texts|writing|written|words?|letters?|lettering|inscri\w*|label(?:led|ed|s)?|captions?|signs? (?:saying|reading)|reads?|reading|says|saying|titled|headlines?|logos?|numbers?|numerals?|digits?|name ?(?:cards?|tags?|plates?)|(?:press|id|identity|place|tray|time|score) ?cards?|badges?|newspapers?|papers? (?:reading|saying|with)|clock ?faces?|placards?|banners?|posters?|stickers?|marked|stamped|printed|emblazoned)\b|["“”]|(?:^|\s)'[^']+'|\b\d{1,2}:\d{2}\b/i;
+
+/**
+ * A cast description without its clauses that would put text into the sprite (PILOT-FIX-4): the clause goes, the
+ * person stays. A character refused for "a name card reading 'The review'" left every shot it was in empty.
+ */
+export function withoutTextClauses(text: string): string {
+  return text
+    .split(';')
+    .map((part) =>
+      part
+        .split(',')
+        .filter((x) => !TEXT_WORDS.test(x))
+        .join(',')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join('; ');
+}
+
+/**
+ * A new character's words without their text clauses (PILOT-FIX-4); what was taken out, for the notes. A field that
+ * is nothing but text ("a painter of signs with lettering") stays as it is, so the character is refused as before.
+ */
+export function plainCharacter<T extends { description: string; costume: string; features: string; genericFigure?: string | null }>(c: T): { character: T; stripped: boolean } {
+  const plain = (s: string) => withoutTextClauses(s) || s.trim();
+  const character = { ...c, description: plain(c.description), costume: plain(c.costume), features: plain(c.features), ...(c.genericFigure ? { genericFigure: plain(c.genericFigure) } : {}) };
+  const stripped = character.description !== c.description.trim() || character.costume !== c.costume.trim() || character.features !== c.features.trim() || (character.genericFigure ?? null) !== (c.genericFigure?.trim() ?? null);
+  return { character, stripped };
+}
 
 export interface PlannedScene {
   id: string;
@@ -584,8 +621,11 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     // asked for, one generic person each, at most EXTRA_PEOPLE in a render, drawn as the cast library draws any character.
     const extras = stagingRules(ctx.guide?.profile)?.people && !guideInEveryScene(v);
     let added = 0;
-    for (const c of out.characters) {
-      if (planned('characters', c.key)) continue;
+    for (const asked of out.characters) {
+      if (planned('characters', asked.key)) continue;
+      const plain = plainCharacter(asked);
+      const c = plain.character;
+      if (plain.stripped) notes.push(`new character "${c.key}": what would put text into the picture was taken out of its description`);
       if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && added < EXTRA_PEOPLE) {
         const problem = isPresenter(v, c.key, c.name) ? PRESENTER_NEVER_PAINTED : characterProblem(c, undefined);
         if (problem) refuse(`character "${c.key}"`, problem);
@@ -601,8 +641,11 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     for (const x of out.props) if (!planned('props', x.key)) refuse(`prop "${x.key}"`, "not in the art director's cast plan");
     for (const x of out.sets) if (!planned('sets', x.key)) refuse(`set "${x.key}"`, "not in the art director's cast plan");
   } else {
-    for (const c of out.characters) {
-      if (ctx.cast.characters.some((x) => x.key === c.key)) continue;
+    for (const asked of out.characters) {
+      if (ctx.cast.characters.some((x) => x.key === asked.key)) continue;
+      const plain = plainCharacter(asked);
+      const c = plain.character;
+      if (plain.stripped) notes.push(`new character "${c.key}": what would put text into the picture was taken out of its description`);
       const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
       const members: CastPlanCharacter[] = isGroup(c)
         ? splitGroup({ key: c.key, name: c.name, description: c.description, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis }, 3, v.periodCostume, coherentGroups(v))

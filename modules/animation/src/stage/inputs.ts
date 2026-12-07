@@ -5,7 +5,7 @@ import { createVisualCatalog } from '@docengine/providers';
 import { InputError, loadStoryboard, versionFacts, type LoadedStoryboard } from '@docengine/storyboard';
 import { spineCharacters } from '@docengine/voice';
 import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
-import { visualPolicy } from '../visual-policy.ts';
+import { onScreenTextOf, visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
 import type { NarrationCharacters } from './narrator.ts';
@@ -142,8 +142,13 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
   }
   if (!shots.length) throw new ConflictError(`Storyboard v${storyboard.row.version} has no shot timed on the narration`);
   const tiled = tileShots(shots);
-  // A text/motion treatment may be a chapter card only when it opens its section (Revision 2).
-  tiled.shots.forEach((s, i) => (s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey));
+  // A text/motion treatment may be a chapter card only when it opens its section (Revision 2), and never on a channel
+  // that draws no words on the picture (PILOT-FIX-4).
+  const cards = onScreenTextOf(guide.content) !== 'none';
+  tiled.shots.forEach((s, i) => {
+    s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey;
+    if (!cards) s.cards = false;
+  });
   return {
     storyboard,
     guide,

@@ -46,7 +46,7 @@ describe("a group's members stay the group where the anchors are style only (LAB
       expect(m.description).toMatch(/^one single listener, a man, in his (twenties|thirties|forties|sixties), /);
       // Inside the group's description: who they are, as the storyboard says (never as a crowd: the cast library
       // refuses a character described as one, so "townsfolk of a later year…" stays the group's).
-      expect(m.description).toContain(', one of the listeners at the market; curious, wide-eyed');
+      expect(m.description).toContain(', a listener at the market; curious, wide-eyed');
       expect(CastCharacterSpec.safeParse({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, costume: m.costume, features: m.features }).success).toBe(true);
       expect(`${m.description} ${m.features}`).not.toMatch(WOMANLY);
       expect(m.features).not.toContain('no beard or moustache');

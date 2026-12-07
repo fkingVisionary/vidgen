@@ -42,7 +42,7 @@ import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolic
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.7-2026-12-07';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.8-2026-12-07';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -106,7 +106,7 @@ export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
 /** A verdict as judged: resemblesPresenter only on a channel with a presenter; rightPlace, matchesProportions and drawingDefects only where the anchors are style only. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[] };
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null };
 
 /** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
 const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
@@ -117,7 +117,24 @@ const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
  * at odds with the clothes), each in a few words ([] when clean, and for other kinds). All are required keys: an
  * answer without them is no answer.
  */
-const FIGURE_CHECKS = { matchesProportions: z.boolean().nullable(), drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8), offBrief: z.array(z.string().trim().min(1).max(200)).max(6) };
+const PART = z.number().int().min(0).max(20);
+
+/**
+ * What the QA counts of a figure, as it sees them (PILOT-FIX-4): story 1's second render showed extra limbs and odd
+ * eyes the open list of defects let through. More than one head, or more than two arms, hands, legs or eyes, fails
+ * the picture whatever else the answer says; fewer is a part the pose hides.
+ */
+export const FigureParts = z.object({ heads: PART, arms: PART, hands: PART, legs: PART, eyes: PART });
+export type FigureParts = z.infer<typeof FigureParts>;
+
+/** The parts a figure has too many of, in words ("3 arms"); none when it was not counted. */
+export function extraParts(p: FigureParts | null | undefined): string[] {
+  if (!p) return [];
+  const most = { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 } as const;
+  return (Object.keys(most) as (keyof typeof most)[]).filter((k) => p[k] > most[k]).map((k) => `${p[k]} ${k} (one person has ${most[k] === 1 ? 'one head' : `two ${k}`})`);
+}
+
+const FIGURE_CHECKS = { matchesProportions: z.boolean().nullable(), drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8), offBrief: z.array(z.string().trim().min(1).max(200)).max(6), parts: FigureParts.nullable() };
 
 /** A figure: the kinds whose build and drawing defects are checked. */
 const isFigure = (kind: QaKind): boolean => kind === 'character' || kind === 'pose';
@@ -158,6 +175,7 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   const figureChecks = anchorIsStyleOnly(v)
     ? `\n- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs, the same simple hands and feet. Judge the build only, never the person (another face, hair and costume are expected). false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor's are thin, a small head where the anchor's is large, a tall realistic body where the anchor's is small, a heavy detailed face where the anchor's is a few lines. null when no STYLE ANCHOR is shown.
 - drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.
+- parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). One person has one head and at most two of each of the others: more fails the picture, whatever else you answer.
 - offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes, each in a few words ("a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"); [] when it is. Check two things. THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet, a basket or an apron the brief never mentions is not its costume. THE FACE AND THE CLOTHES agree with each other and with the brief (a man, a woman, as the brief says or its clothes show): a beard or a moustache on a figure dressed as a woman, or a woman's dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it. Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries. Any entry fails the picture, which is then drawn again and told what you wrote.`
     : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
@@ -266,7 +284,7 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
   if (kind === 'pose' && v.sameCharacter === false) return false;
   // A figure built unlike the anchor's, or with a drawing defect (where the anchors are style only: else the keys are absent).
   // A figure that is not the brief's person (clothes not the brief's, a face at odds with them): another person on screen.
-  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length || !!v.offBrief?.length)) return false;
+  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length || !!v.offBrief?.length || extraParts(v.parts).length > 0)) return false;
   return v.singleFigure && v.noText && v.fullBody;
 }
 
@@ -292,6 +310,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   if (kind === 'pose' && v.sameCharacter === false) out.push('not the same person as the base drawing');
   if (isFigure(kind) && v.matchesProportions === false) out.push(PROPORTIONS_REASON);
   if (isFigure(kind)) for (const d of v.drawingDefects ?? []) out.push(`${DEFECT_PREFIX}${d}`);
+  if (isFigure(kind)) for (const d of extraParts(v.parts)) out.push(`${DEFECT_PREFIX}${d}`);
   if (isFigure(kind)) for (const d of v.offBrief ?? []) out.push(`${OFF_BRIEF_PREFIX}${d}`);
   if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");

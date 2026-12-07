@@ -21,7 +21,7 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.7-2026-12-0
  * schema (no pops field when pops are off) and its checks before the render differ, so saved answers without them
  * are not reused. A channel without staging rules keeps CHOREOGRAPHY_PROMPT_VERSION's prompts byte for byte.
  */
-export const STAGING_PROMPT_VERSION = 'staging-1';
+export const STAGING_PROMPT_VERSION = 'staging-2';
 
 /**
  * How the stage translates film language, taught by examples: the cut-out
@@ -190,8 +190,11 @@ ${sceneParts(v, s)}
 - THIS IS ${flatLook(v) ? 'A CARTOON' : 'AN ILLUSTRATED STAGE'}, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: ${translation(v, s)}
 ${onStage(v, guide.profile.visual.narrator ?? null, s)}${liveliness(v, s)}
 ${words} Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
-${gravity}
+${gravity}${s.grounded ? `
+- NOTHING TRAVELS THROUGH THE AIR: a car, a cart, a box or a bag on the move goes along the floor or the ground (a straight path at floor level, its bottom on the floor line y ${FLOOR_Y}: code sets it on the floor), or is carried in a pose; only a thrown or tossed object arcs (give it an arc). Code leaves out a prop that would cross the frame in mid-air.` : ''}
 - A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand"). Never put a prop next to a hand to fake holding it.
+- COUNT AS THE NARRATION DOES: show as many of an object as the words say (two boxes are two, never four), and an object a person holds in their pose is never also a prop in that shot.${s.grounded ? ' An object set down stays where it was put: in the next shots in the same set it rests at the same x until someone picks it up (code keeps a resting prop at its spot from shot to shot in one place).' : ''}${mode === 'none' ? `
+- A TRANSITION SHOT IS A TURN IN THE STORY, NEVER A CARD: stage it in the set of the shot before it, with the people of that scene doing the turn (a freeze mid-step, a double take, walking backwards for a rewind, a glance at the clock), and let the camera carry it (a quick pan, a punch-in, a slow push).` : ''}
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
@@ -255,7 +258,7 @@ export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects
   const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail) : null)).filter((x): x is string => x !== null);
   const document = routeOf(shot.treatment) === 'document';
   return [
-    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
+    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}${shot.cards === false && shot.treatment === 'TRANSITION' ? ' (a turn in the story: staged in the current scene with its people, never a card)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
     line('  what is seen', spec.description),
     line('  purpose', spec.purpose),
     line('  composition', spec.composition),

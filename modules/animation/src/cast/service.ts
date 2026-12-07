@@ -253,7 +253,8 @@ export class CastLibrary {
     if (isPresenter(visualPolicy(guide.content.profile), spec.key, spec.name)) throw new CastPresenterError(`character ${spec.key}`);
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castCharacter.findUnique({ where });
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`))) return { item: existing, created: false };
+    const characterAsked = async () => characterPrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), spec).prompt;
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`, undefined, characterAsked))) return { item: existing, created: false };
     const marks = marksOf(existing);
     const notes = notesWith(opts.notes, marks);
     const anchors = await this.anchors(guide);
@@ -309,7 +310,8 @@ export class CastLibrary {
     if (isPresenter(visualPolicy(guide.content.profile), character.key, character.name)) throw new CastPresenterError(`pose ${character.key}/${key}`);
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId))) return { item: existing, created: false };
+    const poseAsked = async () => posePrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), character, poseDescription(key, opts.description)).prompt;
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId, poseAsked))) return { item: existing, created: false };
     // A marked pose of a character that can have no new poses stays as it is.
     if (existing?.status === 'APPROVED' && !opts.force && (character.status === 'RETIRED' || character.status === 'REJECTED')) return { item: existing, created: false };
     if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
@@ -371,7 +373,8 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castProp.findUnique({ where });
     const guide = await this.guide();
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`))) return { item: existing, created: false };
+    const propAsked = async () => propPrompt(promptStyleOf(guide, !!(await this.anchors(guide)).set), spec.description).prompt;
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`, undefined, propAsked))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
@@ -405,7 +408,8 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castSet.findUnique({ where });
     const guide = await this.guide();
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`))) return { item: existing, created: false };
+    const setAsked = async () => setPrompt(promptStyleOf(guide, !!setAnchor(await this.anchors(guide))), spec.description).prompt;
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
     const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
@@ -623,19 +627,25 @@ export class CastLibrary {
    * Whether an existing row is painted (again): never an APPROVED one unless
    * forced, or marked with a drawing defect the look judge saw on screen
    * (markDefect); a REJECTED one only by a guide version newer than the one it was
-   * made with (else CastRejectedError: a project pinned to an older version
-   * never repaints, and so never overwrites, what a newer version rejected);
+   * made with, or by the same version when it is now asked for in other words
+   * (`askedNow`, its prompt as it would be painted, differs from the one stored, a call's notes aside;
+   * PILOT-FIX-4), else CastRejectedError: a project pinned to an older version
+   * never repaints, and so never overwrites, what a newer version rejected;
    * anything else (a draft, a retired one) always. The library is one row per
    * channel and key, shared by every version: an APPROVED item drawn under a
    * newer version is reused by a project pinned to an older one.
    */
-  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string): Promise<boolean> {
+  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string; prompt?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string, askedNow?: () => Promise<string>): Promise<boolean> {
     if (opts.force) return true;
     if (row.status === 'APPROVED') return markedDefects(row.qa).length > 0;
     if (row.status === 'REJECTED') {
       const madeWith = row.styleGuideId ?? guideOf;
       const made = madeWith === undefined ? null : madeWith === guide.guideId ? { version: guide.version } : await this.deps.db.channelStyleGuide.findUnique({ where: { id: madeWith }, select: { version: true } });
       if (made && made.version >= guide.version) {
+        // The same version asking for it in other words now (PILOT-FIX-4: a fix to how a person is asked for) paints it
+        // again: story 1's 35 people rejected for a name card or a crowd were never drawn again under that version.
+        // The words as asked, without a call's own notes (". Fix: …"): notes alone never paint a rejected item again.
+        if (made.version === guide.version && askedNow && row.prompt !== undefined && (await askedNow()) !== withoutNotes(row.prompt)) return true;
         throw new CastRejectedError(what, rejectionReasons(row.qa));
       }
     }
@@ -838,6 +848,9 @@ function withNotes(p: CastPrompt, notes?: string[]): CastPrompt {
   const n = (notes ?? []).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean);
   return n.length ? { ...p, prompt: `${p.prompt}. Fix: ${n.join('; ')}` } : p;
 }
+
+/** A stored prompt without the notes withNotes added to it (". Fix: …"). */
+const withoutNotes = (prompt: string): string => prompt.replace(/\. Fix: [\s\S]*$/, '');
 
 /** The QA call's estimated USD at the QA model's rates (the provider's dearest when that model is not listed); null: unpriced. */
 export function qaUsd(info: ProviderSet['ai']['info'], model: string | undefined, tokens: { input: number; output: number }): number | null {

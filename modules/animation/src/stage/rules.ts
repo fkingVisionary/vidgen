@@ -211,7 +211,14 @@ const VARIATIONS = [
   { build: 'stooped and elderly', mark: 'white whiskers and small spectacles' },
 ];
 /** Words that would put text into a sprite (plan.ts's TEXT_WORDS, which characterProblem refuses), kept out of a member's description. */
-const SPRITE_TEXT = /\b(text|texts|writing|written|words?|letters?|lettering|inscri\w*|label(?:led|ed)?|captions?|signs? (?:saying|reading)|reads?|says|titled|headline|logo|numbers?|digits?)\b|["“”]/i;
+const SPRITE_TEXT =
+  /\b(text|texts|writing|written|words?|letters?|lettering|inscri\w*|label(?:led|ed|s)?|captions?|signs? (?:saying|reading)|reads?|reading|says|saying|titled|headlines?|logos?|numbers?|numerals?|digits?|name ?(?:cards?|tags?|plates?)|(?:press|id|identity|place|tray|time|score) ?cards?|badges?|newspapers?|papers? (?:reading|saying|with)|clock ?faces?|placards?|banners?|posters?|stickers?|marked|stamped|printed|emblazoned)\b|["“”]|(?:^|\s)'[^']+'|\b\d{1,2}:\d{2}\b/i;
+/**
+ * Words that put more than one person into a member's picture (PILOT-FIX-4): story 1's second render drew "one of the
+ * bomb technicians" as three technicians, a police officer with three more in the car, an onlooker beside two judges.
+ */
+const SEVERAL =
+  /\b(?:two|three|four|five|six|several|many|both|pairs?|trios?|teams?|crews|officers|men|women|people|persons|staff|colleagues|others|members|guards|pilots|technicians|judges|reporters|journalists|workers|soldiers|onlookers|crowds?|groups?|together|each other|one another|alongside|beside (?:him|her|them)|with (?:his|her|their) (?:colleagues|partners?|team|crew))\b|\b\d+\b/i;
 
 /** A member's sex as the group's words or clothes give it (LABEL-1). */
 export type MemberSex = 'man' | 'woman';
@@ -260,10 +267,16 @@ function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' |
   // The group's own words, as a member's: what it says of who they are, never another costume. A clause that names
   // the group as a group ("townsfolk of a later year…") or would put text into the sprite is left out: the cast
   // library refuses a character described as a crowd, and one with words on it (CastCharacterSpec, characterProblem).
-  const fits = (x: string) => !!x && !groupWords('', x).length && !SPRITE_TEXT.test(x);
+  const fits = (x: string) => !!x && !groupWords('', x).length && !SPRITE_TEXT.test(x) && !SEVERAL.test(x);
   const group = (c.description ?? '').split(';').map((x) => x.trim()).filter(fits).join('; ');
-  const named = c.name.trim().replace(/^The\b/, 'the');
-  const of_ = fits(named) ? named : null;
+  // Who they are, as ONE of them (PILOT-FIX-4): "one of the bomb technicians" drew three technicians; "a bomb
+  // technician" draws one. A name with no plural person in it (a force, a court, a company) is where they are from.
+  const of_ = memberOf(c.name, one);
+  // The group's clothes and marks, as one person's: a clause that counts or names several people goes.
+  const single = (x: string | null | undefined) => {
+    const kept = (x ?? '').split(';').map((y) => y.split(',').filter((z) => !SEVERAL.test(z) && !SPRITE_TEXT.test(z)).join(',').trim()).filter(Boolean).join('; ');
+    return kept || (x ?? '');
+  };
   const facial = /\b(?:beards?|bearded|moustaches?|mustaches?|whiskers|stubble|sideburns)\b/i;
   return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {
     const who = of(i);
@@ -276,9 +289,9 @@ function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' |
       subjectKey: c.subjectKey,
       basis: c.basis === 'REAL_LABELLED' ? 'GENERIC' : c.basis,
       reuse: false,
-      description: `one single ${one}, a ${who}${period ? ' of the period' : ''}, ${look.age}, ${look.build}${of_ ? `, one of ${of_}` : ''}${group ? `; ${group}` : ''}`.slice(0, 800),
-      costume: c.costume,
-      features: [look.mark, shade ? `the same clothes in ${shade}` : null, who === 'woman' ? 'no beard or moustache' : null, ...(c.features ?? '').split(';').map((x) => x.trim()).filter((x) => x && !facial.test(x))].filter(Boolean).join('; ').slice(0, 300),
+      description: `one single ${one}, a ${who}${period ? ' of the period' : ''}, ${look.age}, ${look.build}${of_ ? `, ${of_}` : ''}${group ? `; ${group}` : ''}`.slice(0, 800),
+      costume: single(c.costume),
+      features: [look.mark, shade ? `the same clothes in ${shade}` : null, who === 'woman' ? 'no beard or moustache' : null, ...single(c.features).split(';').map((x) => x.trim()).filter((x) => x && !facial.test(x))].filter(Boolean).join('; ').slice(0, 300),
       role: c.role.slice(0, 200),
       genericFigure: null,
       group: c.key,
@@ -286,7 +299,25 @@ function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' |
   });
 }
 
-const SINGULAR: Record<string, string> = { men: 'man', women: 'woman', people: 'person', persons: 'person', craftsmen: 'craftsman', townsfolk: 'townsperson', villagers: 'villager', families: 'family member', everyone: 'person' };
+const SINGULAR: Record<string, string> = { men: 'man', women: 'woman', people: 'person', persons: 'person', craftsmen: 'craftsman', townsfolk: 'townsperson', villagers: 'villager', families: 'family member', everyone: 'person', police: 'police officer', staff: 'staff member', crew: 'crew member', crews: 'crew member' };
+
+/**
+ * A member's place in the group, said of one person (PILOT-FIX-4): the group's name with its plural person made
+ * singular ("The bomb technicians" → "a bomb technician", "the listeners at the market" → "a listener at the
+ * market"), else where they are from ("from the Swedish Air Force"); null where the name would put text or a crowd in.
+ */
+export function memberOf(name: string, one: string): string | null {
+  const named = name.trim().replace(/^The\b/, 'the');
+  if (!named || SPRITE_TEXT.test(named) || groupWords('', named).length) return null;
+  const plural = Object.entries(SINGULAR).find(([, v]) => v === one)?.[0] ?? `${one}s`;
+  const at = new RegExp(`\\b${plural.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').exec(named);
+  // A capitalised word is a name (Roslagens Helikopterflyg), never a plural to make singular.
+  if (one !== 'onlooker' && at && at[0][0] === at[0][0]!.toLowerCase()) {
+    const phrase = `${named.slice(0, at.index)}${one}${named.slice(at.index + at[0].length)}`.replace(/^the\s+/i, '').trim();
+    return `${/^[aeiou]/i.test(phrase) ? 'an' : 'a'} ${phrase}`;
+  }
+  return SEVERAL.test(named) ? null : `from ${named}`;
+}
 
 /** The singular person of a group's name ("The florists of the tavern colleges" → "florist"), or "onlooker". */
 export function singularOf(name: string): string {

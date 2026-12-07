@@ -42,6 +42,8 @@ export interface ShotInput {
   sourcedImage: string | null;
   /** Revision 2: the first shot of its section (a text/motion treatment may be a chapter card only here). */
   opener?: boolean;
+  /** Whether the shot may be a text card at all: false where the channel draws no words on the picture (PILOT-FIX-4); absent: true. */
+  cards?: boolean;
 }
 
 export interface SubjectInput {

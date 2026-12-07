@@ -2,7 +2,7 @@ import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { castKeyOf, characterProblem, choreographed, coherentGroups, planCharactersOf, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
+import { castKeyOf, characterProblem, choreographed, coherentGroups, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
 
@@ -28,7 +28,11 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.3-2026-12-07';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.4-2026-12-07';
+
+/** What a figure wears and holds on a channel whose groups stay coherent (Say What?, PILOT-FIX-4). */
+export const BLANK_THINGS_RULE =
+  "- NOTHING ON A PERSON CARRIES WORDS: no name card, badge, press card, sign, placard, newspaper, report cover, screen, clock face or watch face with letters or numbers, no logo, no printed word. Who someone is shows in their clothes, their pose and the props they hold, all plain; a REAL person's name label is drawn by the renderer, never on the figure. Never write a label's or card's words in a costume or a feature.";
 
 /**
  * The group rule of a channel whose anchors are style only (LABEL-1, Say What?): the owner's second sample drew one
@@ -130,6 +134,9 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
   // A group's members stay inside its description (LABEL-1): where the anchors are style only, the members of a group
   // differ in face, build, age, hair and shade, never clothes, and each is a man or a woman with a face to match.
   const members = coherentGroups(v) ? `\n${GROUP_MEMBERS_RULE}` : '';
+  // Nothing on a figure carries words (PILOT-FIX-4): story 1's second render lost 35 people to the cast QA for name
+  // cards, newspapers, a radio marked SR and a clock's numerals that their costumes and features asked for.
+  const blank = coherentGroups(v) ? `\n${BLANK_THINGS_RULE}` : '';
   // The cut-out cartoon without a guide stages its comparisons and lone objects with devices the cast must hold.
   const devices = cartoonWithoutGuide(v)
     ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (${people ? "held up or stared at by the shot's people, or resting on the floor or a table in front of them" : 'it is shown large on an insert card, or resting on a table or the floor of its set'}), with its real sizeVsPerson.`
@@ -141,7 +148,7 @@ ${anchored.character ? `The first image is the channel's approved CHARACTER STYL
 ${anchored.set ? 'The SET STYLE ANCHOR image shows how a set is drawn.' : ''}
 
 RULES
-- ONE PERSON PER CHARACTER. Never a group, crowd, couple, ${examples ? '"the florists"' : '"the workers"'}, "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).${members}
+- ONE PERSON PER CHARACTER. Never a group, crowd, couple, ${examples ? '"the florists"' : '"the workers"'}, "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).${members}${blank}
 - ${costume} and DISTINGUISHING FEATURES (build, age, beard or hair, one signature colour or object) so no two characters can be confused. Never a bare, unclothed figure.
 - ${drawn}
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic ${v.periodCostume ? 'period ' : ''}figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
@@ -244,7 +251,11 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const approved = c.reuse ? ctx.cast.characters.find((x) => x.key === c.key) : undefined;
     if (c.reuse && !approved) notes.push(`character "${c.key}" was marked reuse but is not an APPROVED library item: drawn new`);
     const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
-    const base: CastPlanCharacter = { key: approved ? c.key : keyOf(c.key, c.name), name: c.name, subjectKey: subject ? c.subjectKey : null, basis: c.basis, reuse: !!approved, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null };
+    // A clause that would put text into the sprite goes, never the person (PILOT-FIX-4): an approved item is as it is.
+    const plain = approved ? { character: c, stripped: false } : plainCharacter(c);
+    if (plain.stripped) notes.push(`character "${c.key}": what would put text into the picture was taken out of its description`);
+    const w = plain.character;
+    const base: CastPlanCharacter = { key: approved ? c.key : keyOf(c.key, c.name), name: c.name, subjectKey: subject ? c.subjectKey : null, basis: c.basis, reuse: !!approved, description: w.description, costume: w.costume, features: w.features, role: c.role, genericFigure: w.genericFigure, group: null };
     if (approved) {
       taken.add(c.key);
       characters.push(base);

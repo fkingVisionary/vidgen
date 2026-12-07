@@ -102,7 +102,7 @@ export function restingPlace(x: number, height: number, s: SetSurfaces | null): 
  * a moving prop that stops inside the frame lands on one. Resting props go
  * behind the actors (they stand in front of the furniture). Returns what moved.
  */
-export function settleProps(p: RenderStageParams, s: SetSurfaces | null): { params: RenderStageParams; notes: string[] } {
+export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false): { params: RenderStageParams; notes: string[] } {
   // An insert card has no floor and no furniture: its object is shown in the middle of the card.
   if (isInsertCard(p)) return { params: p, notes: [] };
   const notes: string[] = [];
@@ -116,13 +116,93 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null): { para
       return { ...prop, keys: [{ atMs: keys[0]!.atMs, x: spot.x, y: spot.y, rotation: 0 }], arc: 0, zIndex: Math.min(prop.zIndex, 9) };
     }
     const last = keys[keys.length - 1]!;
-    if (!inFrame(last.x, last.y)) return prop;
+    const lands = inFrame(last.x, last.y);
+    // A straight path travels on something (PILOT-FIX-4): its keys near the floor or a table top are set on it.
+    let along = false;
+    if (travel && travels(prop)) {
+      for (let i = 0; i < keys.length - (lands ? 1 : 0); i++) {
+        const k = keys[i]!;
+        if (k.y < 0) continue;
+        const line = nearestLine(k.x, k.y, prop.height, s);
+        if (line !== null && Math.min(Math.abs(line - k.y), Math.abs(line + prop.height / 2 - k.y)) <= ON_LINE && Math.abs(line - k.y) > 0.001) {
+          keys[i] = { ...k, y: line };
+          along = true;
+        }
+      }
+      if (along) notes.push(`prop ${prop.id} moves along the floor or a table top`);
+    }
+    if (!lands) return along ? { ...prop, keys } : prop;
     const spot = restingPlace(last.x, prop.height, s);
     keys[keys.length - 1] = { ...last, x: spot.x, y: spot.y, rotation: Math.round((last.rotation ?? 0) / 180) * 180 };
     notes.push(`prop ${prop.id} lands on ${spot.on}`);
     return { ...prop, keys, landing: prop.landing ?? 'bounce' };
   });
   return { params: { ...p, props }, notes };
+}
+
+/** How near a key of a straight path may be to the floor or a table top to be set on it (a share of the frame). */
+const ON_LINE = 0.1;
+
+/**
+ * A moving prop on a straight path (no arc, nothing it rides on): it travels on something, a car driven or a box slid,
+ * never through the air (PILOT-FIX-4: story 1's second render drove a car across the sky over a hangar, and carried
+ * boxes beside a man's hand). A thrown or tossed object has an arc.
+ */
+const travels = (prop: StageProp) => (prop.placement ?? 'rests') === 'moves' && !(prop.arc > 0) && prop.attachTo === undefined;
+
+/** The centre y of a prop resting on each line under x (the floor, the top of each surface over x). */
+function linesAt(x: number, height: number, s: SetSurfaces | null): number[] {
+  const floor = s?.floorY ?? FLOOR_Y;
+  const tops = (s?.surfaces ?? []).filter((u) => x >= u.x0 - 0.02 && x <= u.x1 + 0.02).map((u) => u.y);
+  return [floor, ...tops].map((y) => round3(y - height / 2));
+}
+
+/**
+ * The resting line under x nearest to y, as the centre y a prop resting on it has; y may be given as the prop's centre
+ * or as the line itself (where its bottom is, as an actor's feet are).
+ */
+function nearestLine(x: number, y: number, height: number, s: SetSurfaces | null): number | null {
+  const off = (c: number) => Math.min(Math.abs(c - y), Math.abs(c + height / 2 - y));
+  return linesAt(x, height, s).sort((a, b) => off(a) - off(b))[0] ?? null;
+}
+
+/** Where each object came to rest in a place: sprite → the x of each copy, in the order of the scene's props. */
+export type Placed = Map<string, number[]>;
+
+/**
+ * A prop set down stays where it was put (PILOT-FIX-4): in a later shot in the same place, a resting prop of a sprite
+ * that came to rest there before is given that spot again (copy by copy, in order), so a box put down at the hangar door
+ * does not jump about from shot to shot. A prop on the move is left as staged; where it stops is remembered.
+ */
+export function keepInPlace(p: RenderStageParams, before: Placed | undefined): { params: RenderStageParams; notes: string[] } {
+  if (!before?.size || isInsertCard(p)) return { params: p, notes: [] };
+  const seen = new Map<string, number>();
+  const notes: string[] = [];
+  const props = p.props.map((prop) => {
+    if ((prop.placement ?? 'rests') !== 'rests' || prop.attachTo !== undefined) return prop;
+    const n = seen.get(prop.sprite) ?? 0;
+    seen.set(prop.sprite, n + 1);
+    const x = before.get(prop.sprite)?.[n];
+    if (x === undefined || prop.keys.every((k) => Math.abs(k.x - x) <= 0.01)) return prop;
+    notes.push(`prop ${prop.id} kept where it was put in this place before`);
+    return { ...prop, keys: prop.keys.map((k) => ({ ...k, x })) };
+  });
+  return notes.length ? { params: { ...p, props }, notes } : { params: p, notes };
+}
+
+/** The spots a scene's objects came to rest on (a resting prop, or a moving one that stops inside the frame), merged over `before`. */
+export function placedAfter(p: RenderStageParams, before: Placed | undefined): Placed {
+  const out: Placed = new Map(before ?? []);
+  if (isInsertCard(p)) return out;
+  const here = new Map<string, number[]>();
+  for (const prop of p.props) {
+    if (prop.attachTo !== undefined) continue;
+    const last = prop.keys[prop.keys.length - 1]!;
+    if ((prop.placement ?? 'rests') === 'moves' && !inFrame(last.x, last.y)) continue;
+    here.set(prop.sprite, [...(here.get(prop.sprite) ?? []), last.x]);
+  }
+  for (const [sprite, xs] of here) out.set(sprite, xs);
+  return out;
 }
 
 /** A prop that would not look placed in its scene, and why. */
@@ -145,7 +225,7 @@ const REST_TOLERANCE = 0.012;
  * shown large in the middle of the card, which is the other allowed way to
  * show a lone object.
  */
-export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number): PropIssue[] {
+export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false): PropIssue[] {
   if (isInsertCard(p)) return [];
   const floor = s?.floorY ?? FLOOR_Y;
   const issues: PropIssue[] = [];
@@ -154,6 +234,16 @@ export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeigh
       issues.push({ prop: prop.id, kind: 'too-large', why: `it is ${round3(prop.height)} of the frame tall (a prop in a place is at most ${maxHeight}; a standing person is about 0.55)` });
     }
     const last = prop.keys[prop.keys.length - 1]!;
+    // A straight path (travel: the channel grounds its props) is on a floor or a table top all the way, the key it
+    // lands on aside; a key above the frame is where a drop starts.
+    if (travel && travels(prop)) {
+      const way = inFrame(last.x, last.y) ? prop.keys.slice(0, -1) : prop.keys;
+      const air = way.find((k) => k.y >= 0 && !linesAt(k.x, prop.height, s).some((y) => Math.abs(y - k.y) <= REST_TOLERANCE));
+      if (air) {
+        issues.push({ prop: prop.id, kind: 'floats', why: `it would travel through the air: on its way it is at x ${round3(air.x)}, y ${round3(air.y)}, on no floor or table top (a car, a cart, a box or a bag moves along the floor, or is carried in a pose; only a thrown object arcs)` });
+        continue;
+      }
+    }
     if (!inFrame(last.x, last.y) || prop.attachTo) continue;
     if (p.shapes.some((sh) => sh.kind === 'bubble' && Math.abs(last.x - sh.x) <= sh.w / 2 && Math.abs(last.y - sh.y) <= sh.h / 2)) continue;
     const bottom = last.y + prop.height / 2;
@@ -171,17 +261,17 @@ export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeigh
  * settled again; a prop that still floats is taken out of the scene (the
  * place without the object is a picture; the object pasted over it is not).
  */
-export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
-  const caught = propIssues(p, s, maxHeight);
+export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
+  const caught = propIssues(p, s, maxHeight, travel);
   if (!caught.length) return { params: p, notes: [], caught };
   const notes: string[] = [];
   let params = p;
   if (maxHeight !== undefined && caught.some((i) => i.kind === 'too-large')) {
     const large = new Set(caught.filter((i) => i.kind === 'too-large').map((i) => i.prop));
-    params = settleProps({ ...p, props: p.props.map((x) => (large.has(x.id) ? { ...x, height: maxHeight } : x)) }, s).params;
+    params = settleProps({ ...p, props: p.props.map((x) => (large.has(x.id) ? { ...x, height: maxHeight } : x)) }, s, travel).params;
     for (const i of caught.filter((x) => x.kind === 'too-large')) notes.push(`prop ${i.prop} made smaller and set down: ${i.why}`);
   }
-  const left = propIssues(params, s, maxHeight);
+  const left = propIssues(params, s, maxHeight, travel);
   if (left.length) {
     const out = new Set(left.map((i) => i.prop));
     params = { ...params, props: params.props.filter((x) => !out.has(x.id)) };

@@ -54,6 +54,17 @@ the first version.
   the owner picks on the channel page; KI-600 and KI-601 are narrowed in
   the same build. The re-render is the measure: about US$8 and 2 hours,
   under `ANIMATION_MAX_COST_USD` 12.
+- Story 1's second render (2026-12-07, 02:53 to 05:50 UTC, its US$12 cap
+  reached) failed its checks: a look score of about 4.1 of 10, 35 people
+  rejected for lettering or for being drawn as a crowd, text cards on black,
+  a car crossing the sky, boxes beside a hand, objects jumping between shots,
+  and extra limbs the picture check let through. PILOT-FIX-4 catches these
+  before the render: props on a straight path travel on the floor or are
+  left out, objects keep their places, the picture check counts the body's
+  parts, people carry no words, and transitions are staged in the scene
+  (KI-608 to KI-614). Still open: a defect only the look review sees is
+  redrawn by the next render (KI-614), look-alike members (KI-619), and the
+  pilot's spend: story 1 is at US$43.10 of the episode's US$88 (KI-620).
 - The pilot's opening (SW-033) is live since `5c99183`: a 3-5 s title
   flash that reads the title, then a 15-25 s intro that spoils no story
   (INTRO-1, TITLE-1), with the narrator's blink cuts (NARR-1) and more

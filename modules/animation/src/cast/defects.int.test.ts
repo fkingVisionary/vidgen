@@ -37,7 +37,7 @@ class ScriptedVision implements AIProvider {
     const images = req.messages[0]?.images ?? [];
     this.seen.push({ system: req.system ?? '', user: String(req.messages[0]?.content ?? ''), labels: images.map((i) => i.label ?? ''), images: images.map((i) => i.data as Uint8Array) });
     const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
-    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], offBrief: [], issues: [] };
+    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], issues: [] };
     return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 6000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }
 }
@@ -159,6 +159,31 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(other.item.status).toBe('REJECTED');
     expect(other.qa!.attempts.map((a) => a.reasons)).toEqual([['drawing defect: a third arm at the left shoulder'], ['drawing defect: a third arm at the left shoulder'], ['drawing defect: a third arm at the left shoulder']]);
     expect(requests).toHaveLength(6);
+  });
+
+  it('Say What?: a rejected character is painted again under the same guide only when it is now asked for in other words (PILOT-FIX-4)', async () => {
+    const ai = new ScriptedVision([{ noText: false, issues: ["a name card reading 'Air Force'"] }]);
+    const { set, requests } = providers(ai);
+    const seeded = await seedSayWhat(db, set.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    const cast = await CastLibrary.forChannel({ db, providers: set, period: 'Stockholm, 2009' }, SAY_WHAT_CHANNEL.slug);
+
+    const first = await cast.ensureCharacter(DANCER);
+    expect(first.item.status).toBe('REJECTED');
+    expect(requests).toHaveLength(3);
+    // Asked for in the same words, or with a call's own notes only: refused, nothing painted.
+    await expect(cast.ensureCharacter(DANCER)).rejects.toMatchObject({ name: 'CastRejectedError' });
+    await expect(cast.ensureCharacter(DANCER, { notes: ['give him a plain apron'] })).rejects.toMatchObject({ name: 'CastRejectedError' });
+    expect(requests).toHaveLength(3);
+
+    // Painted before a fix to how a person is asked for (its stored prompt is the older wording): painted again, in place.
+    await db.castCharacter.update({ where: { id: first.item.id }, data: { prompt: 'an older way of asking for this person' } });
+    ai.verdicts = [{}];
+    const again = await cast.ensureCharacter(DANCER);
+    expect(again).toMatchObject({ created: true, item: { id: first.item.id, status: 'APPROVED' } });
+    expect(requests).toHaveLength(4);
+    expect(requests[3]!.prompt).toContain('everything they wear or hold is plain and blank, with no letters, numbers, words or logos on it');
+    expect(again.item.prompt).not.toBe('an older way of asking for this person');
   });
 
   it('Say What?: an approved picture the look judge marked is drawn again by the next call that asks for it, told the defect, in one bounded round', async () => {

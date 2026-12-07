@@ -857,7 +857,7 @@ class RenderRun {
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
     // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops.
     const surfaces = surfacesFor(this.surfaces, stagingRules(inputs.guide.content.profile));
-    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}) });
+    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}) });
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({

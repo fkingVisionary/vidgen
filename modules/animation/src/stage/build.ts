@@ -4,7 +4,7 @@ import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAs
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import type { SpecScene } from './spec.ts';
-import { groundProps, settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
 
 /**
  * The planned scenes as they are rendered, once the cast is known: the one
@@ -64,6 +64,11 @@ export function buildScenes(a: {
   motion: StageMotion;
   /** The tallest a prop in a place may be (a share of the frame); absent: sizes are not checked. */
   maxPropHeight?: number;
+  /**
+   * The channel grounds its props (SW-031): a prop on a straight path travels on the floor or a table top, never through
+   * the air, and a prop set down keeps its spot in the next shots in the same place (PILOT-FIX-4). Absent: as before.
+   */
+  grounded?: boolean;
   /** A sprite's width against its height by its path (absent or null: the standing figure's nominal shape). */
   spriteAspect?: SpriteAspect;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
@@ -77,6 +82,8 @@ export function buildScenes(a: {
   const dressed = withSets(a.planned, has, a.anchorPath);
   const corner = a.narrator ? narratorZone(a.narrator, a.narrator.aspect).reserved : null;
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;
+  // Background path → where its objects came to rest so far (grounded only).
+  const placed = new Map<string, Placed>();
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
@@ -92,13 +99,17 @@ export function buildScenes(a: {
     };
     // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
     const light = a.ambient.get(f.params.set.background ?? '') ?? null;
-    const lit = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
+    const graded = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
+    // An object set down in this place before is where it was put (grounded).
+    const kept = a.grounded ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(graded.params.set.background ?? ''))) : { params: graded.params, notes: [] };
+    if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);
+    const lit = { params: kept.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
-    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null));
+    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null, a.grounded));
     // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
     // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
     const where = a.surfaces.get(lit.params.set.background ?? '') ?? null;
-    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight));
+    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded));
     if (grounded.notes.length && grounded.params !== settled.params) {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
@@ -109,6 +120,7 @@ export function buildScenes(a: {
     const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === grounded.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
+    if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
     if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });

@@ -160,7 +160,7 @@ export function stagingProblems(a: {
     }
     if (a.rules.grounded) {
       const where = a.surfaces?.get(p.set.background ?? '') ?? null;
-      const floating = propIssues(p, where).filter((i) => i.kind === 'floats');
+      const floating = propIssues(p, where, undefined, true).filter((i) => i.kind === 'floats');
       const left = (a.caught ?? []).filter((c) => c.id === scene.id).flatMap((c) => c.notes.filter((n) => /left out/.test(n)));
       if (floating.length || left.length) {
         out.push({ ...base, check: 'props-grounded', reason: `${[...floating.map((i) => `prop ${i.prop}: ${i.why}`), ...left].join('; ')}: a prop rests on the floor or a table top (placement "rests"), or is held by a character (a pose), never on a wall, a window sill or a shelf, never in the air` });

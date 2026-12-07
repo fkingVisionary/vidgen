@@ -113,6 +113,17 @@ const SECOND_IS_STYLE_ONLY = 'the second reference image shows ONLY the drawing 
  */
 export const EMPTY_OF_PEOPLE_AND_WORDS = 'Nobody is in the place, not even small or far away; every sign, board, screen, page and label in it is blank, with no letters';
 
+/**
+ * A person's last words on a channel whose anchors are style only (PILOT-FIX-4): the image model at guidance 1 is sent
+ * no negative prompt, and story 1's second render lost 35 people to the cast QA: "has text in it" (a name card reading
+ * Air Force, newspapers, a radio marked SR, a clock's numerals) and "not a single figure" (a group's member drawn with
+ * two more of the group, an officer with three more in the car). The prompt itself says the person is alone and what
+ * they wear or hold is blank.
+ */
+export const ALONE_AND_BLANK = 'Only this one person is in the picture, with nobody beside, behind or inside anything; everything they wear or hold is plain and blank, with no letters, numbers, words or logos on it';
+/** The channels whose people are drawn with ALONE_AND_BLANK: anchors that are style only (Say What?). */
+const aloneAndBlank = (s: PromptStyle): boolean => anchorIsStyleOnly(policyOf(s));
+
 const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
@@ -206,7 +217,7 @@ export function characterPrompt(style: ChannelStylePack | PromptStyle, c: Charac
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. ${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stickFigures(s) ? STICK_AVOID : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -229,7 +240,7 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const stick = stickFigures(s);
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person${aloneAndBlank(s) ? ` (${ALONE_AND_BLANK})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stick ? [...STICK_AVOID, 'floating object', 'object hanging in the air'] : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
