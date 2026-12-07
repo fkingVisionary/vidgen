@@ -533,8 +533,9 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
     expect(LOOK_PROMPT_VERSION).toBe('animation-look-judge-1.6-2026-12-04');
     const p = lookSystemPrompt(narrated, true);
     expect(p).toContain(`- ${NARRATOR_LOOK_LINE}`);
+    // His own red question mark is his art, never floating words (PILOT-FIX-6).
     expect(NARRATOR_LOOK_LINE).toBe(
-      "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.",
+      "A small cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'. His red question mark (beside his antenna in his reading pose, and on his hoodie) is his own, part of his approved art: it is never floating words (never a 'WORDS:' issue) and never a reason to mark a scene down; never ask to remove or move it.",
     );
     // Without a narrator the prompt is what it was, word for word.
     expect(lookSystemPrompt(sayWhat, true)).toBe(p.replace(`- ${NARRATOR_LOOK_LINE}\n`, ''));
@@ -560,7 +561,7 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
     // His line reads his actual corner (KI-357): the framed corner and x 0.33, as the choreographer is told; never "small".
     const line = narratorLookLine(framed.profile.visual.narrator);
     expect(line).toBe(
-      "A cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes, in the frame's left 0.24 below y 0.45; the story's people, props and words stand right of x 0.33. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.",
+      "A cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes, in the frame's left 0.24 below y 0.45; the story's people, props and words stand right of x 0.33. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'. His red question mark (beside his antenna in his reading pose, and on his hoodie) is his own, part of his approved art: it is never floating words (never a 'WORDS:' issue) and never a reason to mark a scene down; never ask to remove or move it.",
     );
     expect(look).toContain(`- ${line} ${NARRATOR_LOOK_BLEED}\n`);
     expect(look).not.toContain(NARRATOR_LOOK_LINE);

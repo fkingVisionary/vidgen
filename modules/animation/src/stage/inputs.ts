@@ -5,7 +5,7 @@ import { createVisualCatalog } from '@docengine/providers';
 import { InputError, loadStoryboard, versionFacts, type LoadedStoryboard } from '@docengine/storyboard';
 import { spineCharacters } from '@docengine/voice';
 import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
-import { onScreenTextOf, stagesMaps, visualPolicy } from '../visual-policy.ts';
+import { onScreenTextOf, stagesCharts, stagesMaps, visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
 import type { NarrationCharacters } from './narrator.ts';
@@ -147,10 +147,14 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
   const cards = onScreenTextOf(guide.content) !== 'none';
   // A map is a scene in its painted map set where the channel stages its maps (PILOT-FIX-5a), never the schematic template.
   const maps = !stagesMaps(guide.content);
+  // A chart, a diagram or a timeline is a scene with its people where the channel stages them (PILOT-FIX-6, KI-646),
+  // never the chart or timeline template (words on the picture).
+  const charts = !stagesCharts(guide.content);
   tiled.shots.forEach((s, i) => {
     s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey;
     if (!cards) s.cards = false;
     if (!maps) s.maps = false;
+    if (!charts) s.charts = false;
   });
   return {
     storyboard,

@@ -280,20 +280,26 @@ describe("the render's information checks and staging rules as the Judge reads t
   const PEOPLE = "nobody is on screen of its 3.5 s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through a clerk or a reader)";
   const POPS = 'floating text on the picture ("15 A DAY?", "?"): the channel draws no words, no "?" and no "!" on the picture; tell it with what the people do';
   const PROPS = 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82): a prop rests on the floor or a table top (placement "rests"), or is held by a character (a pose), never on a wall, a window sill or a shelf, never in the air';
-  const REASONS = { people: PEOPLE, 'no-pops': POPS, 'props-grounded': PROPS } as const;
-  const WHAT = { people: 'nobody is on screen of its 3.5 s', 'no-pops': 'floating text on the picture ("15 A DAY?", "?")', 'props-grounded': 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82)' } as const;
-  const RULE = { people: "The people rule (the story's people on screen for most of every shot)", 'no-pops': 'The no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'The grounded-props rule (a prop rests on the floor or a table, or is held)' } as const;
+  // PILOT-FIX-6 (KI-649): story 1's third render dropped its courtroom's clerk and judges, written under keys nobody had.
+  const CAST =
+    '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast: give each of them a key of the cast this shot may use (the-robbers-1, newspaper-reader), or ask newCast.characters for one generic person the shot needs, under the key its actor uses (subjectKey null, basis GENERIC; 1 of the render\'s 5 extra people left)';
+  const REASONS = { people: PEOPLE, 'no-pops': POPS, 'props-grounded': PROPS, cast: CAST } as const;
+  const WHAT = { people: 'nobody is on screen of its 3.5 s', 'no-pops': 'floating text on the picture ("15 A DAY?", "?")', 'props-grounded': 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82)', cast: '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast' } as const;
+  const RULE = { people: "The people rule (the story's people on screen for most of every shot)", 'no-pops': 'The no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'The grounded-props rule (a prop rests on the floor or a table, or is held)', cast: 'The known-cast rule (every person a shot stages is a character of the cast, never one dropped for a key nobody has)' } as const;
+  const SHORT = { people: 'people', 'no-pops': 'no-floating-words', 'props-grounded': 'grounded-props', cast: 'known-cast' } as const;
+  /** The render's check detail for a rule one shot still breaks (the cast check counts the actors first). */
+  const failed = (name: keyof typeof REASONS) => `${name === 'cast' ? '3 actor(s) dropped as unknown cast; ' : ''}1 shot(s) still break it after the re-staging: SH002 (${REASONS[name].split(':')[0]})`;
   const sound = [
     { name: 'sfx-levels', ok: true, detail: '3 effect(s) keep the rule' },
     { name: 'sfx', ok: false, detail: '1 ambience bed(s) and 2 spot effect(s) in the mix (3 generated, 0 reused); 1 could not be had (refused): the story renders without them' },
     { name: 'music', ok: false, detail: 'no music: narration only' },
   ];
-  const storyReport = (check: 'people' | 'no-pops' | 'props-grounded' | null, extra: { name: string; ok: boolean; detail: string }[] = []) => ({
+  const storyReport = (check: keyof typeof REASONS | null, extra: { name: string; ok: boolean; detail: string }[] = []) => ({
     checks: [
       { name: 'probe', ok: true, detail: '1920×1080' },
       ...sound,
       ...extra,
-      ...(['people', 'no-pops', 'props-grounded'] as const).map((name) => ({ name, ok: name !== check, detail: name === check ? `1 shot(s) still break it after the re-staging: SH002 (${REASONS[name].split(':')[0]})` : 'kept (SH002 re-staged before the render)' })),
+      ...(['people', 'no-pops', 'props-grounded', 'cast'] as const).map((name) => ({ name, ok: name !== check, detail: name === check ? failed(name) : 'kept (SH002 re-staged before the render)' })),
     ],
     missingCast: [],
     look: { threshold: 6, scenes: [] },
@@ -323,16 +329,16 @@ describe("the render's information checks and staging rules as the Judge reads t
     expect(SEND_BACK_LIMITS.ANIMATION).toBe(1);
   });
 
-  for (const check of ['people', 'no-pops', 'props-grounded'] as const) {
+  for (const check of ['people', 'no-pops', 'props-grounded', 'cast'] as const) {
     it(`a shot still breaking '${check}' after the render's re-staging: rendered again once with the reason, then held for the owner, never a loop`, () => {
       const first = renderFactsOf(storyReport(check), spec);
-      expect(first.failedChecks).toEqual([{ name: check, detail: expect.stringMatching(/^1 shot\(s\) still break it after the re-staging: SH002/) }]);
+      expect(first.failedChecks).toEqual([{ name: check, detail: failed(check) }]);
       expect(first.staging).toEqual([{ check, shotKey: 'SH002', reason: REASONS[check] }]);
       // Render 1: sent back, the shot's own reason in the render's words, for that shot.
       const sent = renderPrecheck({ ...first, renderNumber: 1 });
       expect(sent).toEqual({
         verdict: 'SEND_BACK',
-        summary: `The render is not ready for you: SH002 breaking the ${check === 'people' ? 'people' : check === 'no-pops' ? 'no-floating-words' : 'grounded-props'} rule`,
+        summary: `The render is not ready for you: SH002 breaking the ${SHORT[check]} rule`,
         fixes: [{ instruction: `${check.toUpperCase()}: ${REASONS[check]} (still broken after the render's own re-staging)`.slice(0, 500), target: 'SH002' }],
         risks: [],
       });

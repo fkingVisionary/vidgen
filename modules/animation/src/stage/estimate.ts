@@ -4,7 +4,7 @@ import { checksFigures } from '../cast/qa.ts';
 import { imageModelOf, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
 import { LOOK_BATCH_SCENES } from './look.ts';
-import { choreographed, simpleStaging } from './plan.ts';
+import { addsPeople, choreographed, extraPeopleOf, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
@@ -18,7 +18,9 @@ import type { CastNeed } from './types.ts';
  * size as input tokens, the output budget as output tokens, at the AI
  * provider's dearest listed model) + the library images it is expected to
  * generate (the simple staging's missing items, plus one pose per new
- * character: the choreographer usually asks for one) × the image price.
+ * character: the choreographer usually asks for one, and where every shot
+ * shows people the most people the choreographer may add: extraNeeds) × the
+ * image price.
  */
 
 /** The output tokens one choreographer call is budgeted (and estimated) at. */
@@ -93,6 +95,23 @@ export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 
 }
 
 /**
+ * The people the choreographer may add where every shot shows people (SW-031), as the estimate counts them
+ * (PILOT-FIX-6, KI-649): the render's most (extraPeopleOf its choreographed shots, up to six on a long story), each a
+ * new generic person and one pose, as any new character is counted, with their asset QA. A render that adds fewer
+ * spends less. None where nobody may be added: every other channel's estimate is what it was.
+ */
+export function extraNeeds(inputs: Pick<RenderInputs, 'shots'> & { guide?: Pick<RenderInputs['guide'], 'content'> }): CastNeed[] {
+  if (!inputs.guide || !addsPeople(inputs.guide.content)) return [];
+  return Array.from({ length: extraPeopleOf(inputs.shots.filter(choreographed).length) }, (_, i): CastNeed[] => {
+    const key = `extra-person-${i + 1}`;
+    return [
+      { kind: 'character', key, spec: { key, name: `Extra person ${i + 1}`, description: 'a generic person a shot needs', role: 'an onlooker', basis: 'GENERIC', costume: 'plain clothes', features: 'a plain face' } },
+      { kind: 'pose', key: `${key}/talk`, character: key, pose: 'talk', description: null },
+    ];
+  }).flat();
+}
+
+/**
  * Why the image model a guide version's cast is drawn with cannot be priced
  * by the image provider (null: it can; a MOCK provider prices everything at
  * $0). The channel's model (its profile's production.imageModel), else the
@@ -134,7 +153,8 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }
-  const needs = expectedNeeds(inputs);
+  // The people the choreographer may add (PILOT-FIX-6) are pictures like the others: their images and QA are counted.
+  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs)];
   const period = title;
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), opts.model));

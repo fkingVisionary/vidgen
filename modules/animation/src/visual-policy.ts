@@ -168,3 +168,14 @@ export const onScreenTextOf = (guide: { pacing: { onScreenText: 'none' | 'marks'
  */
 export const stagesMaps = (guide: { pacing: { onScreenText: 'none' | 'marks' | 'words' }; profile: Pick<ChannelProfile, 'visual'> }): boolean =>
   cartoonWithoutGuide(guide.profile.visual) && onScreenTextOf(guide) === 'none';
+
+/**
+ * Whether the channel stages its chart, infographic, diagram and timeline shots (PILOT-FIX-6, KI-646): the cut-out
+ * cartoon without a guide that draws no words on the picture (Say What?, SW-031), as for its maps (stagesMaps). The
+ * chart and timeline templates draw a heading, axis labels, figures, dates and a source note: words on a channel that
+ * draws none, with nobody in the shot. There such a shot is a stage scene like any other, in a set of the plan, its
+ * people acting out what the chart or the timeline says (more and less, before and after), the narration saying the
+ * figures and the dates. Every other channel keeps its chart and timeline templates exactly as they were.
+ */
+export const stagesCharts = (guide: { pacing: { onScreenText: 'none' | 'marks' | 'words' }; profile: Pick<ChannelProfile, 'visual'> }): boolean =>
+  cartoonWithoutGuide(guide.profile.visual) && onScreenTextOf(guide) === 'none';

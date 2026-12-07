@@ -73,6 +73,8 @@ export type SceneRoute = 'stage' | 'document' | 'map' | 'chart' | 'timeline' | '
 
 const STAGE_TREATMENTS = new Set<VisualTreatment>(['CINEMATIC_RECONSTRUCTION', 'GENERATED_STILL', 'ENVIRONMENT', 'CHARACTER_VISUAL', 'PRODUCT_OBJECT', 'PORTRAIT', 'ABSTRACT_METAPHOR']);
 const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARCHIVAL_IMAGE', 'ARCHIVAL_VIDEO', 'NEWS_FOOTAGE', 'SCREEN_CAPTURE']);
+/** The treatments drawn by the chart and timeline templates (staged instead where the channel stages them, PILOT-FIX-6). */
+const CHART_TREATMENTS = new Set<VisualTreatment>(['DATA_VISUALIZATION', 'INFOGRAPHIC', 'DIAGRAM', 'TIMELINE']);
 
 /**
  * How a treatment is rendered. Revision 2: a text card (motion) only for a
@@ -80,12 +82,16 @@ const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARC
  * opens its section; anywhere else that shot is staged visually (a set,
  * a camera move, props and pops such as "THE LEGEND SAYS…"). A map is the
  * map template, except where the channel stages its maps (`maps` false,
- * PILOT-FIX-5a): there it is a stage scene in a painted map set.
+ * PILOT-FIX-5a): there it is a stage scene in a painted map set. A chart, an
+ * infographic or a diagram is the chart template and a timeline the timeline
+ * template, except where the channel stages them (`charts` false,
+ * PILOT-FIX-6, KI-646): there each is a stage scene like any other.
  */
-export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true, maps = true): SceneRoute {
+export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true, maps = true, charts = true): SceneRoute {
   if (treatment === null || STAGE_TREATMENTS.has(treatment)) return 'stage';
   if (DOCUMENT_TREATMENTS.has(treatment)) return 'document';
   if (treatment === 'MAP_ANIMATION') return maps ? 'map' : 'stage';
+  if (CHART_TREATMENTS.has(treatment) && !charts) return 'stage';
   if (treatment === 'TIMELINE') return 'timeline';
   if (treatment === 'DATA_VISUALIZATION' || treatment === 'INFOGRAPHIC' || treatment === 'DIAGRAM') return 'chart';
   // A channel that draws no words on the picture gets no text card at all (PILOT-FIX-4): story 1's second render
@@ -95,10 +101,44 @@ export function routeOf(treatment: VisualTreatment | null, opener = false, cards
   return opener ? 'motion' : 'stage';
 }
 
-export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards' | 'maps'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true, s.maps ?? true);
+export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards' | 'maps' | 'charts'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true, s.maps ?? true, s.charts ?? true);
 
 /** A map shot staged as a scene in its painted map set (the channel stages its maps: stagesMaps, PILOT-FIX-5a). */
 export const stagedMap = (s: Pick<ShotInput, 'treatment' | 'maps'>): boolean => s.treatment === 'MAP_ANIMATION' && s.maps === false;
+
+/**
+ * A chart, infographic, diagram or timeline shot staged as a scene like any other: in a set of the plan, its people
+ * acting out what it says, with no chart and no words (the channel stages them: stagesCharts, PILOT-FIX-6, KI-646).
+ */
+export const stagedChart = (s: Pick<ShotInput, 'treatment' | 'charts'>): boolean => s.charts === false && isChartTreatment(s.treatment);
+
+/** A treatment the chart and timeline templates draw: a chart, an infographic, a diagram or a timeline. */
+export const isChartTreatment = (t: VisualTreatment | null): boolean => t !== null && CHART_TREATMENTS.has(t);
+
+/** How the briefs mark a staged chart shot: a timeline as a TIMELINE, a chart, an infographic or a diagram as a CHART. */
+export const chartMarkOf = (s: Pick<ShotInput, 'treatment'>): 'TIMELINE' | 'CHART' => (s.treatment === 'TIMELINE' ? 'TIMELINE' : 'CHART');
+
+/**
+ * Added to the render's checkpoint version where the channel stages its charts and timelines (PILOT-FIX-6): those
+ * shots are choreographed, cast and judged as scenes, so saved answers from before are not reused. Every other
+ * channel's version is as it was.
+ */
+export const STAGED_CHARTS_SUFFIX = 'charts-1';
+
+/**
+ * What a staged chart or timeline shows, as its brief says it (the narration says it, nothing is written): each item's
+ * label with its figure, a timeline's by its date in the order given; at most eight.
+ */
+export const chartItemsOf = (shot: Pick<ShotInput, 'spec' | 'treatment'>): string[] =>
+  (shot.spec.dataSpec?.items ?? []).slice(0, 8).map((i) => (shot.treatment === 'TIMELINE' && i.date ? `${i.date}: ${i.label}` : [i.label, i.figure, i.date].filter(Boolean).join(', ')));
+
+/**
+ * A set that shows a chart rather than a place (PILOT-FIX-6): its key or name says chart, graph, graphic, diagram,
+ * infographic, timeline or dashboard. A staged chart is played in a place of the story, never in such a set (it would
+ * be painted with bars, axes and lettering), and a chart waiting for a place is never put in one (checkCastPlan).
+ */
+export const CHART_SET = /\b(charts?|graphs?|graphics?|diagrams?|infographics?|timelines?|dashboards?)\b/i;
+export const isChartSet = (x: { key: string; name: string }): boolean => CHART_SET.test(`${x.key.replace(/-/g, ' ')} ${x.name}`);
 
 /**
  * Added to the render's checkpoint version where the channel stages its maps: those shots are choreographed, cast and
@@ -210,6 +250,20 @@ export interface PlannedScene {
   /** A stage scene from the choreography keeps its simple staging, used when its own sprites cannot all be had. */
   fallback: { params: RenderStageParams; needs: CastNeed[] } | null;
   fallbackReasons: string[];
+  /**
+   * PILOT-FIX-6 (KI-649), a channel with staging rules only: the actors of the shot's answer that were dropped because
+   * their character is neither in the library nor a checked request (story 1's third render dropped its judges, its
+   * clerk and its prosecutor, written under keys nobody had, from all eight courtroom shots). The shot lost those
+   * people: the cast check sends it back to the choreographer with the keys it may use. Absent: none was dropped, or
+   * the channel has no staging rules (its plans are as they were).
+   */
+  unknownCast?: UnknownActor[];
+}
+
+/** An actor of an answer whose character no one has (KI-649): its id in the answer and the key it was given. */
+export interface UnknownActor {
+  actor: string;
+  character: string;
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -650,7 +704,21 @@ export interface RequestedCast {
   sets: Map<string, Extract<CastNeed, { kind: 'set' }>>;
   /** A group key → the single characters it was split into (one person per character). */
   groups: Map<string, string[]>;
+  /**
+   * The render's extra people (SW-031, PILOT-FIX-6): those an earlier staging of the render added, then those added
+   * here, in that order (each is also in `characters`). Empty where nobody may be added.
+   */
+  extras: CastPlanCharacter[];
 }
+
+/**
+ * Whether the choreographer may add people to the art director's plan: where every shot shows people (SW-031) and no
+ * guide stands in every scene. Everywhere else it stages the planned cast only.
+ */
+export const addsPeople = (guide: PlanGuide | null | undefined): boolean => !!stagingRules(guide?.profile)?.people && !guideInEveryScene(planPolicy({ guide }));
+
+/** The most people one render may add: its own limit when a staging of it said so, else read from its shots. */
+const extraLimitOf = (ctx: { shots?: PlanContext['shots']; extras?: PlanContext['extras'] }): number => ctx.extras?.limit ?? extraPeopleOf((ctx.shots ?? []).filter(choreographed).length);
 
 /**
  * The new cast items a scene may use, checked; refused ones are noted (their
@@ -660,8 +728,8 @@ export interface RequestedCast {
  * plan, the choreography's requests are checked as they come; a group is
  * split into single people either way.
  */
-export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'> & { guide?: PlanGuide | null }, notes: string[]): RequestedCast {
-  const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map(), groups: new Map() };
+export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'> & { guide?: PlanGuide | null; shots?: PlanContext['shots']; extras?: PlanContext['extras'] }, notes: string[]): RequestedCast {
+  const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map(), groups: new Map(), extras: [] };
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const refuse = (what: string, why: string) => notes.push(`new ${what} refused: ${why}`);
   const v = planPolicy(ctx);
@@ -678,25 +746,38 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description } });
     const planned = (kind: 'characters' | 'props' | 'sets', key: string) => ctx.plan![kind].some((x) => x.key === key) || ctx.cast[kind].some((x) => x.key === key) || (kind === 'characters' && req.groups.has(key));
     // People in every shot (SW-031): a person a shot needs and the plan lacks (a teller, an onlooker, a clerk) may be
-    // asked for, one generic person each, at most EXTRA_PEOPLE in a render, drawn as the cast library draws any character.
-    const extras = stagingRules(ctx.guide?.profile)?.people && !guideInEveryScene(v);
-    let added = 0;
-    for (const asked of out.characters) {
-      if (planned('characters', asked.key)) continue;
-      const plain = plainCharacter(asked);
+    // asked for, one generic person each, drawn as the cast library draws any character; at most the render's limit
+    // (extraPeopleOf its choreographed shots). PILOT-FIX-6 (KI-649): the count is the render's, whatever call asked. A
+    // person an earlier staging of the render added (another section's call, a re-staging) is known by its key here
+    // and never counted again; one asked for twice (two sections' calls answered alike) is added once.
+    const extras = addsPeople(ctx.guide);
+    const limit = extraLimitOf(ctx);
+    if (extras) {
+      for (const c of ctx.extras?.added ?? []) {
+        if (planned('characters', c.key) || req.characters.has(c.key)) continue;
+        req.characters.set(c.key, needOfPlanCharacter(c));
+        req.extras.push(c);
+      }
+    }
+    const asked = new Set<string>();
+    for (const one of out.characters) {
+      if (planned('characters', one.key) || (extras && (req.characters.has(one.key) || asked.has(one.key)))) continue;
+      asked.add(one.key);
+      const plain = plainCharacter(one);
       const c = plain.character;
       if (plain.stripped) notes.push(`new character "${c.key}": what would put text into the picture was taken out of its description`);
-      if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && added < EXTRA_PEOPLE) {
+      if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && req.extras.length < limit) {
         const problem = isPresenter(v, c.key, c.name) ? PRESENTER_NEVER_PAINTED : characterProblem(c, undefined);
         if (problem) refuse(`character "${c.key}"`, problem);
         else {
-          req.characters.set(c.key, needOfPlanCharacter({ key: c.key, name: c.name, subjectKey: null, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: null, group: null }));
-          added++;
+          const person: CastPlanCharacter = { key: c.key, name: c.name, subjectKey: null, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: null, group: null };
+          req.characters.set(c.key, needOfPlanCharacter(person));
+          req.extras.push(person);
           notes.push(`new character "${c.key}" added to the plan: a person the shot needs (people in every shot)`);
         }
         continue;
       }
-      refuse(`character "${c.key}"`, extras ? `not in the art director's cast plan (only ${EXTRA_PEOPLE} generic person(s) for no subject may be added: subjectKey null, basis GENERIC, one person)` : "not in the art director's cast plan (the choreographer stages the planned cast only)");
+      refuse(`character "${c.key}"`, extras ? `not in the art director's cast plan (only ${limit} generic person(s) for no subject may be added in this render: subjectKey null, basis GENERIC, one person)` : "not in the art director's cast plan (the choreographer stages the planned cast only)");
     }
     for (const x of out.props) if (!planned('props', x.key)) refuse(`prop "${x.key}"`, "not in the art director's cast plan");
     for (const x of out.sets) if (!planned('sets', x.key)) refuse(`set "${x.key}"`, "not in the art director's cast plan");
@@ -768,8 +849,39 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
 
 export { PRESENTER_NEVER_PAINTED };
 
-/** The most people the choreographer may add to the art director's plan in one render where every shot shows people (SW-031): each is a paid picture. */
-export const EXTRA_PEOPLE = 2;
+/**
+ * How many people the choreographer may add to the art director's plan in one render where every shot shows people
+ * (SW-031): each is a paid picture (a generic person cost about US$0.002 in story 1's third render, and its asset QA).
+ * PILOT-FIX-6 (KI-649): one for every SHOTS_PER_EXTRA_PERSON choreographed shots, at least EXTRA_PEOPLE_MIN and at
+ * most EXTRA_PEOPLE_MAX. A flat two served a sample of a minute; story 1 (107 shots, 7:54) had used both before its
+ * courtroom, and the choreographer wrote the judges, the clerk and the prosecutor under keys nobody had (all dropped).
+ */
+export const EXTRA_PEOPLE_MIN = 2;
+export const EXTRA_PEOPLE_MAX = 6;
+export const SHOTS_PER_EXTRA_PERSON = 25;
+
+/** The most people one render may add, by its choreographed shots: ceil(shots / 25), at least 2 and at most 6. */
+export const extraPeopleOf = (choreographedShots: number): number => clamp(Math.ceil(choreographedShots / SHOTS_PER_EXTRA_PERSON), EXTRA_PEOPLE_MIN, EXTRA_PEOPLE_MAX);
+
+/**
+ * At most this many cast keys are named in a cast check's reason: the brief lists the whole cast, and the reason stays
+ * whole within the 500 characters a fix the Judge sends back to a later render keeps.
+ */
+export const CAST_KEYS_SHOWN = 6;
+
+/**
+ * The cast keys a shot may give its actors, for the cast check's reason (PILOT-FIX-6, KI-649): the plan's people who
+ * play the shot's own subjects first, then its people for no subject and the render's extra people (the onlookers,
+ * tellers and clerks a shot may use). Never the presenter, never another subject's person (a robber does not sit as a
+ * judge), never one the render could not draw (`missing`: story 1's own court people had failed the asset QA, so
+ * naming them would only send the shot back to nobody); at most CAST_KEYS_SHOWN.
+ */
+export function castKeysFor(shot: Pick<ShotInput, 'subjects'> | undefined, plan: CastPlan | null | undefined, extras: readonly CastPlanCharacter[], missing: ReadonlySet<string>, v: Pick<VisualPolicy, 'presenter'>): string[] {
+  const own = new Set((shot?.subjects ?? []).map((x) => x.subjectKey));
+  const people = [...(plan?.characters ?? []), ...extras].filter((c) => !missing.has(c.key) && !isPresenter(v, c.key, c.name));
+  const ranked = [...people.filter((c) => c.subjectKey !== null && own.has(c.subjectKey)), ...people.filter((c) => c.subjectKey === null)];
+  return [...new Set(ranked.map((c) => c.key))].slice(0, CAST_KEYS_SHOWN);
+}
 
 /** The library index a story scene's prompts and checks see: never the channel's presenter (it has its own segments). */
 export function storyCast(cast: CastIndex, v: Pick<VisualPolicy, 'presenter'>): CastIndex {
@@ -801,9 +913,11 @@ export function stageFromChoreography(
   shot: ShotInput,
   ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan']; guide?: PlanGuide | null },
   requested: RequestedCast,
-): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[] } | { ok: false; reasons: string[]; notes: string[] } {
+): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[]; unknown: UnknownActor[] } | { ok: false; reasons: string[]; notes: string[]; unknown: UnknownActor[] } {
   const notes: string[] = [];
   const needs = new Map<string, CastNeed>();
+  // The actors dropped because their character is neither in the library nor a checked request (KI-649).
+  const unknown: UnknownActor[] = [];
   const v = planPolicy(ctx);
   const everyScene = guideInEveryScene(v);
   const clock = new WordClock(ctx.words, shot);
@@ -854,6 +968,7 @@ export function stageFromChoreography(
     const req = requested.characters.get(a.character);
     if (!known && !req) {
       notes.push(`actor "${a.id}": no character "${a.character}" in the library or the checked requests; dropped`);
+      unknown.push({ actor: a.id, character: a.character });
       continue;
     }
     const name = known?.name ?? req!.spec.name;
@@ -1092,13 +1207,13 @@ export function stageFromChoreography(
     ...(label ? { label, ...(cartoonWithoutGuide(v) ? { labelStyle: 'tag' as const } : {}) } : {}),
   };
   const parsed = RenderStageParams.safeParse(params);
-  if (!parsed.success) return { ok: false, reasons: parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
+  if (!parsed.success) return { ok: false, reasons: parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes, unknown };
   const issues = stageIssues(parsed.data, sceneMs);
-  if (issues.length) return { ok: false, reasons: issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
+  if (issues.length) return { ok: false, reasons: issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes, unknown };
   // The guide code stood in does not count: a choreography that staged nothing falls back to the simple staging.
   const meaningful = parsed.data.actors.filter((x) => x.id !== 'guide').length + parsed.data.props.length + parsed.data.shapes.length;
-  if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes };
-  return { ok: true, params: parsed.data, needs: [...needs.values()], notes };
+  if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes, unknown };
+  return { ok: true, params: parsed.data, needs: [...needs.values()], notes, unknown };
 }
 
 /**
@@ -1270,10 +1385,21 @@ export function mappedScene(shot: ShotInput, words: readonly StageWord[], route:
 // ── Every shot ───────────────────────────────────────────────────────────────
 
 /**
+ * A render's scenes as planned. Where the choreographer may add people (SW-031), `extras` is every person the render
+ * has added by then (ctx.extras' and these answers', PILOT-FIX-6): the next staging of the same render is given them,
+ * so a re-plan carries them on; absent where none was.
+ */
+export interface PlannedScenes {
+  scenes: PlannedScene[];
+  notes: string[];
+  extras?: CastPlanCharacter[];
+}
+
+/**
  * The scenes of the render, one per shot, from the choreography outputs
  * (several calls' worth; null where a section's call could not be made).
  */
-export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[]): { scenes: PlannedScene[]; notes: string[] } {
+export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[]): PlannedScenes {
   const notes: string[] = [];
   const merged: ChoreographyOutput = { scenes: [], newCast: { characters: [], poses: [], props: [], sets: [] } };
   for (const o of outputs) {
@@ -1286,6 +1412,9 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
   }
   const requested = checkNewCast(merged.newCast, ctx, notes);
   const lively = cartoonWithoutGuide(planPolicy(ctx));
+  // The actors an answer dropped for want of a character (KI-649) are kept with the scene where the channel checks its
+  // staging (the cast check); every other channel's planned scenes are as they were.
+  const checked = stagingRules(ctx.guide?.profile) !== null;
   const scenes: PlannedScene[] = [];
   for (const shot of ctx.shots) {
     const route = routeOfShot(shot);
@@ -1310,12 +1439,15 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
       continue;
     }
     const r = stageFromChoreography(choreo, shot, ctx, requested);
+    // An answer's actors dropped for want of a character are its fault whichever staging is shown (as its pops are):
+    // the shot lost those people, and its scene says who and under what key.
+    const unknown = checked && r.unknown.length ? { unknownCast: r.unknown } : {};
     // An insert card keeps no simple staging behind it: that one is only used for a scene that lost an actor, and the
     // card has none (its set and dropped object would be bought and never shown).
-    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [] });
+    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [], ...unknown });
     else {
       const own = alone();
-      scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: r.notes, needs: own.needs, fallback: null, fallbackReasons: r.reasons });
+      scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: r.notes, needs: own.needs, fallback: null, fallbackReasons: r.reasons, ...unknown });
     }
   }
   // The words the stage may draw: none at all where the channel turns pops off (SW-031), whatever an answer holds.
@@ -1327,6 +1459,7 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
       return { ...x, params: own.params, notes: own.dropped ? [...x.notes, own.dropped] : x.notes, fallback: x.fallback ? { ...x.fallback, params: withOnScreenText(x.fallback.params, mode).params } : null };
     }),
     notes,
+    ...(requested.extras.length ? { extras: requested.extras } : {}),
   };
 }
 
