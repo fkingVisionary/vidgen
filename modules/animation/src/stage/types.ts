@@ -44,6 +44,12 @@ export interface ShotInput {
   opener?: boolean;
   /** Whether the shot may be a text card at all: false where the channel draws no words on the picture (PILOT-FIX-4); absent: true. */
   cards?: boolean;
+  /**
+   * Whether a map shot may be the schematic map template (place names, a heading and a note on a white grid): false
+   * where the channel stages its maps (stagesMaps: the cut-out cartoon without a guide that draws no words, PILOT-FIX-5a),
+   * so the shot is a stage scene in a painted map set with its people; absent: true.
+   */
+  maps?: boolean;
 }
 
 export interface SubjectInput {
@@ -84,8 +90,12 @@ export interface CastPlan {
   source: 'ai' | 'derived';
   period: string;
   characters: CastPlanCharacter[];
-  /** sizeVsPerson: the object's height as a share of a standing person's (a pipe 0.12, a jug 0.2, a chest 0.35). */
-  props: { key: string; name: string; description: string; reuse: boolean; sizeVsPerson: number }[];
+  /**
+   * sizeVsPerson: the object's height as a share of a standing person's (a pipe 0.12, a jug 0.2, a chest 0.35). large: a
+   * vehicle or another large object (PILOT-FIX-5a, the cut-out cartoon without a guide): its size is its kind's (a car
+   * 0.8, a bus 1.6), under its own cap, and it stands on the floor behind the people; absent: a hand-held object.
+   */
+  props: { key: string; name: string; description: string; reuse: boolean; sizeVsPerson: number; large?: boolean }[];
   /** Each set with the shots staged in it. */
   sets: { key: string; name: string; description: string; reuse: boolean; shots: string[] }[];
   notes: string[];

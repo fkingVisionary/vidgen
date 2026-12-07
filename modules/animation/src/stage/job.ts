@@ -36,7 +36,7 @@ import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
-import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, cartoonWithoutGuide, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
 import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
@@ -62,16 +62,18 @@ import {
   contactSheet,
   derivedCastPlan,
   periodOf,
+  type ReviewProp,
   type SheetItem,
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, SPOKEN_LOOK_SUFFIX, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
-import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
+import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
-import { MAX_PROP_HEIGHT, choreographed, coherentGroups, planScenes, type PlannedScene } from './plan.ts';
+import { MAX_PROP_HEIGHT, STAGED_MAPS_SUFFIX, choreographed, coherentGroups, planScenes, stagedMap, type PlannedScene } from './plan.ts';
+import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -162,6 +164,8 @@ export { narrationArgs } from './audio.ts';
 const Called = z.object({ output: ChoreographyOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
 /** A channel with sound effects saves each scene's sound with it (SW-030). */
 const CalledWithSound = z.object({ output: ChoreographyWithSoundOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
+/** The map shots a render showed as the plain map (PILOT-FIX-5a), saved as the 'maps' step: a resumed render shows the same. */
+const PlainMapsStep = z.object({ plain: z.array(z.object({ shotKey: z.string(), why: z.string() })) });
 const sha = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
 /** Where the narrator's vector set sits in a render's public directory (spec.narrator.files name it there). */
@@ -294,7 +298,9 @@ class RenderRun {
       .then((r) => (r.deleted ? ctx.logger.info({ deleted: r.deleted, renders: r.renders }, 'old render chunks deleted') : undefined))
       .catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'old render chunks could not be swept'));
     const source = await this.timed('inputs', () => this.source());
-    const { inputs } = source;
+    // The inputs, the staged shots and the plan change once at most after the cast: where a staged map is shown as its
+    // plain map (PILOT-FIX-5a), everything after never blank sees that shot as the map template.
+    let { inputs } = source;
     this.guideContent = inputs.guide.content;
     // Sound effects (SW-030): only a channel whose profile turns them on; every other render is what it was.
     const sfx = sfxOf(inputs.guide.content.profile);
@@ -303,7 +309,7 @@ class RenderRun {
     // The channel's narrator on screen (SW-024): his approved vector set is checked before anything is paid for.
     const narrator = narratorOf(inputs.guide.content.profile);
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
-    const staged = inputs.shots.filter(choreographed);
+    let staged = inputs.shots.filter(choreographed);
     const parts = callGroups(staged);
     // The channel's staging rules (SW-031): people in every shot, no floating words, props grounded; checked before the
     // render, a shot that breaks one re-staged once (the 'precheck' calls). Every other render is what it was.
@@ -318,7 +324,13 @@ class RenderRun {
     // A story of the channel's modern band is drawn with its modern figure and place, once it has them (MODERN-1, SW-043);
     // such a render's saved progress is its own (a render before them, with the period anchors, is not carried on).
     const picked = storyAnchors(inputs.guide.content, period);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}`);
+    // The cut-out cartoon without a guide sizes its vehicles and large objects and has the look judge check scale
+    // (PILOT-FIX-5a); where it also draws no words, its map shots are scenes in a painted map set. Their saved progress
+    // is their own; every other render's version is what it was.
+    const scaled = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile));
+    // A channel that stages its maps saves which map shots it showed as the plain map (never blank), after the review.
+    const maps = stagesMaps(inputs.guide.content);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -330,6 +342,8 @@ class RenderRun {
 
     // 1. The art director: the cast plan of this video (one AI call, checkpointed), or code's derivation.
     const castPlan = await this.timed('direct', () => this.direct(inputs, title, period));
+    // Its vehicles and other large objects (PILOT-FIX-5a) stand on the floor at their real size, behind the people.
+    this.largeProps = largeSprites(castPlan);
 
     // 2. Choreography: one call per section, with the planned cast only.
     const outputs = await this.timed('choreograph', async () => {
@@ -349,7 +363,7 @@ class RenderRun {
 
     // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
     const planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan };
-    const plan = planScenes(planCtx, outputs);
+    let plan = planScenes(planCtx, outputs);
     const lib = await this.library(period, inputs.guide);
     const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes));
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
@@ -363,7 +377,32 @@ class RenderRun {
     // Checked on a first build, before the sets' surfaces are read: what a shot is shown in does not depend on where
     // its objects rest, and a render that stops pays for no surfaces call.
     const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
-    const unshowable = this.unshowable(this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects), cast);
+    let unshowable = this.unshowable(this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects), cast);
+    // A painted map set never stops the render (PILOT-FIX-5a): where the channel stages its maps, a map shot whose map
+    // set cannot be shown (its painting failed the asset QA, …) is shown as its plain map, the map template, re-planned
+    // from the same answers; then never blank is asked again. Which shots are shown plain is saved (the 'maps' step), so
+    // a resumed render shows the same ones whatever its cast has by then. Any other unshowable shot still stops it.
+    const plainNotes: string[] = [];
+    if (maps) {
+      const r = await showUnshowableMapsPlain({
+        ctx: planCtx,
+        outputs,
+        planned: plan,
+        unshowable,
+        decide: async (now) => (await this.steps.step('maps', PlainMapsStep, async () => ({ plain: now }))).plain,
+        recheck: (scenes, shots) => this.unshowable(this.build(scenes, cast.available, maxHold, { ...inputs, shots: [...shots] }, cast.aspects), cast),
+      });
+      if (r.shots !== inputs.shots) {
+        inputs = { ...inputs, shots: [...r.shots] };
+        staged = inputs.shots.filter(choreographed);
+      }
+      plan = r.planned;
+      unshowable = r.unshowable;
+      if (r.shown.length) {
+        plainNotes.push(...r.shown.map((p) => `${p.shotKey}: ${plainMapNote(p)}`));
+        await ctx.progress(plainMapsProgress(r.shown), { step: 'maps', plain: r.shown });
+      }
+    }
     if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
     // Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
@@ -679,7 +718,7 @@ class RenderRun {
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
-        castPlan: planReport(castPlan, anchorNotes),
+        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes]),
         chapters: chaptersOf(inputs.shots, reports, inputs.words.map((w) => ({ text: w.text, startMs: w.startMs + assembled.offsetMs }))),
         castQa: cast.qa,
         castReview,
@@ -735,6 +774,8 @@ class RenderRun {
   }
 
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
+  /** The cast plan's vehicles and other large objects, by sprite (PILOT-FIX-5a: the cut-out cartoon without a guide; empty elsewhere). */
+  private largeProps: ReadonlySet<string> = new Set();
   /** Background path → where objects can rest in it (null: unknown, props rest on the floor). */
   private readonly surfaces = new Map<string, SetSurfaces | null>();
   /** Background path → the light its sprites are graded with (null: none). */
@@ -891,8 +932,9 @@ class RenderRun {
     const look = renderLookOf(inputs.guide.content);
     const motion = look.style.motion ?? 'cartoon';
     // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
-    // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were).
-    const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {};
+    // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were):
+    // a hand-held object under the hand-held cap, a vehicle or another large object under its own, on the floor (PILOT-FIX-5a).
+    const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {};
     // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
     const narrator = narratorOf(inputs.guide.content.profile);
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
@@ -935,6 +977,7 @@ class RenderRun {
           maxHold,
           motion,
           surfaces,
+          ...(this.largeProps.size ? { large: this.largeProps } : {}),
           captionLook: look.captionLook ?? null,
           ...(spriteAspect ? { aspect: spriteAspect } : {}),
         })
@@ -1232,7 +1275,7 @@ class RenderRun {
   private stagingProblems(built: Pick<Built, 'final' | 'caught'>, inputs: RenderInputs): StagingProblem[] {
     const rules = stagingRules(inputs.guide.content.profile);
     if (!rules) return [];
-    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules) });
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}) });
   }
 
   /**
@@ -1475,23 +1518,43 @@ class RenderRun {
     const Saved = z.object({ report: z.unknown() });
     const saved = await this.steps.step('review', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { report: empty('not run: the AI provider is MOCK (no vision)') };
-      // The items the video shows (sets and sprites), one tile each.
+      // The items the video shows (sets and sprites), one tile each. On the cut-out cartoon without a guide its props are
+      // on a PROPS SHEET of their own, each checked against its name (PILOT-FIX-5a): on the one sheet of at most 30 tiles
+      // they came after every set and character, and none was ever seen.
+      const propsApart = cartoonWithoutGuide(visualPolicy(this.guideContent!.profile));
       const items: (SheetItem & { path: string })[] = [];
+      const props: (SheetItem & { path: string })[] = [];
       for (const [path, key] of cast.files) {
         const need = needOfPath(path);
-        if (!need || items.length >= 30) continue;
-        items.push({ kind: need.kind, key: need.key, path, bytes: await ctx.providers.storage.get(key) });
+        const list = propsApart && need?.kind === 'prop' ? props : items;
+        if (!need || list.length >= 30) continue;
+        list.push({ kind: need.kind, key: need.key, path, bytes: await ctx.providers.storage.get(key) });
       }
-      if (!items.length) return { report: empty('nothing to review: the video uses no cast pictures') };
-      const sheet = await contactSheet(items);
+      if (!items.length && !props.length) return { report: empty('nothing to review: the video uses no cast pictures') };
+      const named: ReviewProp[] = [];
+      for (const p of props) {
+        const spec = cast.specs.get(`prop:${p.key}`) ?? (await this.specFromRow(lib, 'prop', p.key));
+        const s = spec?.kind === 'prop' ? spec.spec : null;
+        named.push({ key: p.key, name: s?.name ?? p.key, description: s?.description ?? '', drawnAs: s ? drawnAsOf(s.name, s.description) : null });
+      }
+      const sheet = items.length ? await contactSheet(items) : null;
+      const propsSheet = props.length ? await contactSheet(props, items.length + 1) : null;
       const anchor = this.anchors.character;
       const system = castReviewSystemPrompt(this.guideContent!);
-      const content = castReviewPrompt({ period, items, anchored: !!anchor });
-      if (!(await this.fitsVision(anchor ? 2 : 1, system.length + content.length + 4000))) return { report: empty("not run: the review call would pass the render's ceiling") };
-      const sheetAsset = randomUUID();
-      const sheetKey = buildAssetKey({ projectId: ctx.project.id, kind: 'IMAGE', assetId: sheetAsset, ext: 'png' });
-      await ctx.providers.storage.put(sheetKey, sheet, { contentType: 'image/png', metadata: { render: this.input.renderId, role: 'cast-contact-sheet' } });
-      await ctx.db.mediaAsset.create({ data: { id: sheetAsset, projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, kind: 'IMAGE', storageKey: sheetKey, mimeType: 'image/png', sizeBytes: BigInt(sheet.byteLength), checksumSha256: createHash('sha256').update(sheet).digest('hex'), provider: 'contact-sheet', isMock: false, metadata: { renderId: this.input.renderId, role: 'cast-contact-sheet', items: items.map((i) => `${i.kind}:${i.key}`) } as Prisma.InputJsonValue } });
+      const content = castReviewPrompt({ period, items, anchored: !!anchor, ...(named.length ? { props: named } : {}) });
+      if (!(await this.fitsVision((anchor ? 1 : 0) + (sheet ? 1 : 0) + (propsSheet ? 1 : 0), system.length + content.length + 4000))) return { report: empty("not run: the review call would pass the render's ceiling") };
+      const keep = async (png: Uint8Array, role: string, of: readonly SheetItem[]): Promise<string> => {
+        const id = randomUUID();
+        const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'IMAGE', assetId: id, ext: 'png' });
+        await ctx.providers.storage.put(storageKey, png, { contentType: 'image/png', metadata: { render: this.input.renderId, role } });
+        await ctx.db.mediaAsset.create({ data: { id, projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(png.byteLength), checksumSha256: createHash('sha256').update(png).digest('hex'), provider: 'contact-sheet', isMock: false, metadata: { renderId: this.input.renderId, role, items: of.map((i) => `${i.kind}:${i.key}`) } as Prisma.InputJsonValue } });
+        return id;
+      };
+      const contactAsset = sheet ? await keep(sheet, 'cast-contact-sheet', items) : null;
+      const propsAsset = propsSheet ? await keep(propsSheet, 'cast-props-sheet', props) : null;
+      // The report's sheet is the contact sheet (the props sheet where there is none); a props sheet beside it is named in its notes.
+      const sheetAsset = contactAsset ?? propsAsset;
+      const sheetNotes = contactAsset && propsAsset ? [`the props were reviewed against their names on a sheet of their own (media asset ${propsAsset})`] : [];
       let out: CastReviewOutput;
       try {
         const r = await ctx.callProvider(
@@ -1503,28 +1566,40 @@ class RenderRun {
               schema: CastReviewOutput,
               schemaName: 'CastReview',
               system,
-              messages: [{ role: 'user', content, images: [...(anchor ? [{ mimeType: 'image/png' as const, data: anchor.bytes, label: 'STYLE ANCHOR' }] : []), { mimeType: 'image/png' as const, data: sheet, label: 'CONTACT SHEET' }] }],
+              messages: [
+                {
+                  role: 'user',
+                  content,
+                  images: [
+                    ...(anchor ? [{ mimeType: 'image/png' as const, data: anchor.bytes, label: 'STYLE ANCHOR' }] : []),
+                    ...(sheet ? [{ mimeType: 'image/png' as const, data: sheet, label: 'CONTACT SHEET' }] : []),
+                    ...(propsSheet ? [{ mimeType: 'image/png' as const, data: propsSheet, label: 'PROPS SHEET' }] : []),
+                  ],
+                },
+              ],
               effort: 'low',
               maxTokens: 6000,
               ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: CAST_REVIEW_TASK, items: items.length }, summarize: (x) => x.object },
+          { request: { task: CAST_REVIEW_TASK, items: items.length + props.length }, summarize: (x) => x.object },
         );
         out = r.object;
       } catch (err) {
         if (err instanceof ProviderError) return { report: { ...empty(`the review call failed (${err.message})`), sheetAssetId: sheetAsset } };
         throw err;
       }
-      // Flagged items redrawn once with the review's note (then re-checked by the asset QA).
+      // Flagged items redrawn once with the review's note (then re-checked by the asset QA). The props sheet's numbers go
+      // on from the contact sheet's last.
+      const sheeted = [...items, ...props];
       const flagged: CastReviewReport['flagged'] = [];
       for (const f of out.flagged) {
-        const it = items[f.item - 1];
+        const it = sheeted[f.item - 1];
         if (!it || flagged.some((x) => x.key === it.key && x.kind === it.kind)) continue;
         const fixed = await this.redraw(lib, cast, it.kind, it.key, f.issue);
         flagged.push({ kind: it.kind, key: it.key, issue: f.issue, regenerated: fixed !== null, fixed: fixed === true });
       }
-      const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: out.notes };
+      const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: [...out.notes, ...sheetNotes] };
       return { report };
     });
     void scenes;
@@ -1548,7 +1623,10 @@ class RenderRun {
       }
       const spec = cast.specs.get(`${kind}:${key}`) ?? (await this.specFromRow(lib, kind, key));
       if (!spec) return null;
-      const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'set' ? await lib.ensureSet(spec.spec, { force: true, notes: [issue] }) : null;
+      // A large prop on the cut-out cartoon without a guide is also told what it is (PILOT-FIX-5a): its picture is painted
+      // from its description alone, which may name only a make or a model (a "Bell 206 JetRanger" came out a car).
+      const told = spec.kind === 'prop' && cartoonWithoutGuide(visualPolicy(this.guideContent!.profile)) ? largePropNote(spec.spec.name, spec.spec.description) : null;
+      const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: told ? [issue, told] : [issue] }) : spec.kind === 'set' ? await lib.ensureSet(spec.spec, { force: true, notes: [issue] }) : null;
       if (!r) return null;
       if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
       if (r.created && r.item.status === 'APPROVED') {
@@ -1797,10 +1875,10 @@ function noteAspect(aspects: Map<string, number>, path: string, asset: { width: 
   else aspects.delete(path);
 }
 
-/** A shot's brief for the look judge: what it shows and must show. */
-function briefOf(shot: ShotInput | undefined): string {
+/** A shot's brief for the look judge: what it shows and must show (a staged map: that it is played in its painted map set, PILOT-FIX-5a). */
+export function briefOf(shot: ShotInput | undefined): string {
   if (!shot) return 'the title card';
-  return [shot.spec.description, shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null, shot.spec.uncertaintyDevice !== 'NONE' ? `device: ${shot.spec.uncertaintyDevice}` : null].filter(Boolean).join(' | ');
+  return [shot.spec.description, shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null, shot.spec.uncertaintyDevice !== 'NONE' ? `device: ${shot.spec.uncertaintyDevice}` : null, stagedMap(shot) ? 'a map shot: staged in a painted cartoon map set with no words on it, the places told by the narration and shown by the people' : null].filter(Boolean).join(' | ');
 }
 
 function planReport(plan: CastPlan, notes: readonly string[]): CastPlanReport {

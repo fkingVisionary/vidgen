@@ -5,7 +5,7 @@ import { createVisualCatalog } from '@docengine/providers';
 import { InputError, loadStoryboard, versionFacts, type LoadedStoryboard } from '@docengine/storyboard';
 import { spineCharacters } from '@docengine/voice';
 import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
-import { onScreenTextOf, visualPolicy } from '../visual-policy.ts';
+import { onScreenTextOf, stagesMaps, visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
 import type { NarrationCharacters } from './narrator.ts';
@@ -145,9 +145,12 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
   // A text/motion treatment may be a chapter card only when it opens its section (Revision 2), and never on a channel
   // that draws no words on the picture (PILOT-FIX-4).
   const cards = onScreenTextOf(guide.content) !== 'none';
+  // A map is a scene in its painted map set where the channel stages its maps (PILOT-FIX-5a), never the schematic template.
+  const maps = !stagesMaps(guide.content);
   tiled.shots.forEach((s, i) => {
     s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey;
     if (!cards) s.cards = false;
+    if (!maps) s.maps = false;
   });
   return {
     storyboard,

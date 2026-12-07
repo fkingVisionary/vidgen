@@ -4,6 +4,7 @@ import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAs
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import type { SpecScene } from './spec.ts';
+import type { LargeProps } from './scale.ts';
 import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
 
 /**
@@ -25,6 +26,9 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  *   hang in mid-air is left out, and with `maxPropHeight` a prop larger than
  *   that is brought down to it and set down. What it caught is in `caught`
  *   and in the scene's notes.
+ * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
+ *   the floor all the way, behind the actors, under its own cap instead of the
+ *   hand-held one; the narrator's corner moves it along the floor.
  *
  * Each step must leave a valid scene; one that would not is skipped for that
  * scene and noted (a camera key rounded 0.0001 past the set once failed a
@@ -64,6 +68,8 @@ export function buildScenes(a: {
   motion: StageMotion;
   /** The tallest a prop in a place may be (a share of the frame); absent: sizes are not checked. */
   maxPropHeight?: number;
+  /** The large objects (their sprites) and their own cap (PILOT-FIX-5a); absent: every prop is held to `maxPropHeight`. */
+  large?: LargeProps;
   /**
    * The channel grounds its props (SW-031): a prop on a straight path travels on the floor or a table top, never through
    * the air, and a prop set down keeps its spot in the next shots in the same place (PILOT-FIX-4). Absent: as before.
@@ -105,11 +111,11 @@ export function buildScenes(a: {
     if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);
     const lit = { params: kept.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
-    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null, a.grounded));
+    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null, a.grounded, a.large));
     // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
     // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
     const where = a.surfaces.get(lit.params.set.background ?? '') ?? null;
-    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded));
+    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded, a.large));
     if (grounded.notes.length && grounded.params !== settled.params) {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
@@ -121,7 +127,7 @@ export function buildScenes(a: {
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
-    if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) }));
+    if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
     return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
@@ -133,8 +139,8 @@ export function buildScenes(a: {
  * A built stage scene with the narrator's corner clear. Clearing can ease a camera punch-in away; when that leaves the
  * scene still for longer than `maxHold`, motion is added again and the corner cleared once more (kept only if clear).
  */
-function clearedFor(params: RenderStageParams, sceneMs: number, corner: ReturnType<typeof narratorZone>['reserved'], o: { maxHold: number; motion: StageMotion; where: Parameters<typeof clearNarratorZone>[3]['surfaces']; aspect?: SpriteAspect }): ClearedCorner {
-  const opts = { fps: RENDER_LIMITS.fps, surfaces: o.where ?? null, ...(o.aspect ? { aspect: o.aspect } : {}) };
+function clearedFor(params: RenderStageParams, sceneMs: number, corner: ReturnType<typeof narratorZone>['reserved'], o: { maxHold: number; motion: StageMotion; where: Parameters<typeof clearNarratorZone>[3]['surfaces']; aspect?: SpriteAspect; large?: ReadonlySet<string> }): ClearedCorner {
+  const opts = { fps: RENDER_LIMITS.fps, surfaces: o.where ?? null, ...(o.aspect ? { aspect: o.aspect } : {}), ...(o.large ? { large: o.large } : {}) };
   const c = clearNarratorZone(params, sceneMs, corner, opts);
   if (!c.cleared || !c.changed || longestStillMs(c.params, sceneMs, o.motion) <= o.maxHold) return c;
   const moved = ensureMotion(c.params, sceneMs, o.maxHold, o.motion);

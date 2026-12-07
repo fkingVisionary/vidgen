@@ -4,6 +4,7 @@ import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { stagingRules, type StagingRules } from '../visual-policy.ts';
 import { choreographed } from './plan.ts';
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
+import type { LargeProps } from './scale.ts';
 import { propIssues, type SetSurfaces, type Surface } from './surfaces.ts';
 import type { ShotInput } from './types.ts';
 
@@ -131,6 +132,8 @@ export function stagingProblems(a: {
   caught?: readonly { id: string; shotKey: string | null; notes: readonly string[] }[];
   /** Background path → its surfaces as the props are grounded on them. */
   surfaces?: ReadonlyMap<string, SetSurfaces | null>;
+  /** The large objects (PILOT-FIX-5a): grounded only with every key on the floor (never on a table, carried or flying). */
+  large?: LargeProps;
 }): StagingProblem[] {
   const out: StagingProblem[] = [];
   const staged = new Set(a.shots.filter(choreographed).map((s) => s.key));
@@ -160,7 +163,7 @@ export function stagingProblems(a: {
     }
     if (a.rules.grounded) {
       const where = a.surfaces?.get(p.set.background ?? '') ?? null;
-      const floating = propIssues(p, where, undefined, true).filter((i) => i.kind === 'floats');
+      const floating = propIssues(p, where, undefined, true, a.large).filter((i) => i.kind === 'floats');
       const left = (a.caught ?? []).filter((c) => c.id === scene.id).flatMap((c) => c.notes.filter((n) => /left out/.test(n)));
       if (floating.length || left.length) {
         out.push({ ...base, check: 'props-grounded', reason: `${[...floating.map((i) => `prop ${i.prop}: ${i.why}`), ...left].join('; ')}: a prop rests on the floor or a table top (placement "rests"), or is held by a character (a pose), never on a wall, a window sill or a shelf, never in the air` });

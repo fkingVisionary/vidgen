@@ -301,11 +301,16 @@ function clearActors(actors: readonly StageActor[], corner: NarratorBox, aspect?
   return { actors: out, moved, fits };
 }
 
-/** A free prop's resting places clear of the corner (its last key, and any key it holds for longer than a crossing); a throw in flight may pass it. */
-function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: SetSurfaces | null | undefined, aspect?: SpriteAspect): { props: StageProp[]; moved: number } {
+/**
+ * A free prop's resting places clear of the corner (its last key, and any key it holds for longer than a crossing); a
+ * throw in flight may pass it. A large object (its sprite in `large`, PILOT-FIX-5a) moves along the floor, never onto
+ * a table.
+ */
+function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: SetSurfaces | null | undefined, aspect?: SpriteAspect, large?: ReadonlySet<string>): { props: StageProp[]; moved: number } {
   let moved = 0;
   const out = props.map((prop) => {
     if (prop.attachTo !== undefined) return prop;
+    const floorOnly = !!large?.has(prop.sprite);
     let changed = false;
     const keys = prop.keys.map((k, i) => {
       const next = prop.keys[i + 1];
@@ -316,10 +321,10 @@ function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: 
       const hw = propHalfWidth(prop, aspect) * (k.scale ?? 1);
       const x = round3(corner.x1 + hw + EPS);
       changed = true;
-      // On a surface of the set there, else on the floor (a prop never hangs in the air).
-      const spot = restingPlace(x, prop.height, surfaces ?? null);
-      const sitsClear = !meets(propBox(prop, spot, aspect), corner) && Math.abs(spot.y - k.y) > 0.01;
-      const y = sitsClear ? spot.y : k.y >= corner.y0 ? round3((surfaces?.floorY ?? FLOOR_Y) - prop.height / 2) : k.y;
+      // On a surface of the set there, else on the floor (a prop never hangs in the air; a large object stays on the floor).
+      const spot = restingPlace(x, prop.height, surfaces ?? null, floorOnly);
+      const sitsClear = !floorOnly && !meets(propBox(prop, spot, aspect), corner) && Math.abs(spot.y - k.y) > 0.01;
+      const y = sitsClear ? spot.y : floorOnly || k.y >= corner.y0 ? round3((surfaces?.floorY ?? FLOOR_Y) - prop.height / 2) : k.y;
       return { ...k, x: sitsClear ? spot.x : x, y };
     });
     if (!changed) return prop;
@@ -382,13 +387,13 @@ function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corne
  * meets it (a staging that does not fit right of the corner, an object that cannot move) is not cleared: he steps
  * aside for it, and it keeps its own staging.
  */
-export function clearNarratorZone(input: RenderStageParams, sceneMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null }): ClearedCorner {
+export function clearNarratorZone(input: RenderStageParams, sceneMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string> }): ClearedCorner {
   const { fps, aspect } = opts;
   if (!cornerFrames(input, sceneMs, corner, fps, 'clear', aspect).length) return { params: input, cleared: true, changed: false, notes: [] };
   const notes: string[] = [];
   const cast = clearActors(input.actors, corner, aspect);
   if (!cast.fits) return { params: input, cleared: false, changed: false, notes: [`its ${input.actors.length} actor(s) do not fit right of the narrator's corner`] };
-  const props = clearProps(input.props, corner, opts.surfaces, aspect);
+  const props = clearProps(input.props, corner, opts.surfaces, aspect, opts.large);
   const pops = clearPops(input.pops, corner);
   let params: RenderStageParams = { ...input, actors: cast.actors, props: props.props, pops: pops.pops };
   // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors.
@@ -928,7 +933,7 @@ export interface PresenterRoom {
  * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left) so
  * no face, pop or label is in the room while he stands there, his corner still clear while it eases. Null: neither.
  */
-export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; room?: ModeRoom }): PresenterRoom | null {
+export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom }): PresenterRoom | null {
   const fps = opts.fps;
   const zone = PRESENTER_ROOM;
   if ((opts.room ?? 'staging') === 'staging') {
@@ -1563,6 +1568,8 @@ export interface NarrateInput {
   aspect?: SpriteAspect;
   /** The sets' surfaces by background, as buildScenes has them (a presenter beat's staging puts a moved prop on one, SW-042); absent: the floor. */
   surfaces?: ReadonlyMap<string, SetSurfaces | null>;
+  /** The sprites of the large objects (PILOT-FIX-5a), as buildScenes has them: a presenter beat's staging moves one along the floor. */
+  large?: ReadonlySet<string>;
   /** The guide's caption look (visual.captionLook, SW-041): his modes keep clear of its block whether the captions are on this spec or burned over the episode's cut. */
   captionLook?: CaptionLook | null;
 }
@@ -1654,7 +1661,7 @@ export function narrate(a: NarrateInput): Narrated {
         room: (i, fromMs, toMs) => {
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
-          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: a.surfaces?.get(p.data.set.background ?? '') ?? null, room: M.presenter.room }) : null;
+          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: a.surfaces?.get(p.data.set.background ?? '') ?? null, ...(a.large ? { large: a.large } : {}), room: M.presenter.room }) : null;
         },
       })
     : null;

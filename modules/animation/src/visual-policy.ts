@@ -157,3 +157,14 @@ export function stagingRules(profile: Pick<ChannelProfile, 'visual'> | null | un
 /** The words the stage may draw: the guide's pacing, or none at all where the channel turns pops off (SW-031). */
 export const onScreenTextOf = (guide: { pacing: { onScreenText: 'none' | 'marks' | 'words' }; profile: Pick<ChannelProfile, 'visual'> }): 'none' | 'marks' | 'words' =>
   stagingRules(guide.profile)?.pops === false ? 'none' : guide.pacing.onScreenText;
+
+/**
+ * Whether the channel stages its map shots (PILOT-FIX-5a): the cut-out cartoon without a guide that draws no words on
+ * the picture (Say What?). Story 1's third render drew its two map shots with the schematic map template: a white grid
+ * with a heading, named pins and a note, words on the picture and nobody in it, which the look judge marked down as
+ * empty and wordy. There a map shot is a stage scene in a painted cartoon map set (the area seen from above, in the
+ * channel's style, with no names on it) with the shot's people, the narrator in his corner as in any story scene.
+ * Every other channel keeps its map template (History & Economics draws no words either, and its maps are as they were).
+ */
+export const stagesMaps = (guide: { pacing: { onScreenText: 'none' | 'marks' | 'words' }; profile: Pick<ChannelProfile, 'visual'> }): boolean =>
+  cartoonWithoutGuide(guide.profile.visual) && onScreenTextOf(guide) === 'none';
