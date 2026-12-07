@@ -367,10 +367,13 @@ export {
   type NamedStatus,
 } from './episodes/named.ts';
 export {
+  CAP_UNREADABLE,
   EPISODE_EVENTS,
   EpisodeService,
   PITCH_HOLD_PREFIX,
   SET_EPISODE_BUDGET,
+  capChangeRefusal,
+  capRefusal,
   frameSlug,
   replacedAtStage,
   stopRefusal,

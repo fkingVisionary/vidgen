@@ -1,4 +1,4 @@
-import { EpisodeCancelInput, FirstStoryTermSampleInput, type EpisodeDecisionInput, type EpisodeFirstStoryView, type EpisodePageView, type EpisodePitchInput, type EpisodeReadinessView, type EpisodeResumeInput, type EpisodeSummaryView, type TopicIdeasFreshView } from '@docengine/core';
+import { EpisodeCancelInput, FirstStoryTermSampleInput, type EpisodeCapChange, type EpisodeCapInput, type EpisodeDecisionInput, type EpisodeFirstStoryView, type EpisodePageView, type EpisodePitchInput, type EpisodeReadinessView, type EpisodeResumeInput, type EpisodeSummaryView, type TopicIdeasFreshView } from '@docengine/core';
 import { TopicIdeasService, type EpisodeCancellation, type EpisodeResumption, type EpisodeService, type PitchedEpisode, type ThemeDecision } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -25,7 +25,8 @@ function episodeId(params: unknown): string {
 
 /**
  * Anthology episodes from the dashboard (V3, SW-028: one start-to-finish path). The owner starts one from the New
- * video sheet (readiness, then the pitch), picks its stories (Gate 1: the decision), and answers its holds (resume).
+ * video sheet (readiness, then the pitch), picks its stories (Gate 1: the decision), answers its holds (resume), and
+ * changes its budget (cap).
  * Every route is behind EPISODES_ENABLED: off, each answers a plain 404. Each POST nudges the Director; nothing here
  * spends money (the Director's pitch job does). Refusals are the episode service's own 409s, in its words.
  */
@@ -157,5 +158,21 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
     const stopped = await episodes.cancel(id, actor, input.reason ?? null);
     req.log.info({ actor, episodeId: id, from: stopped.from, cancelledJobs: stopped.cancelledJobs, runningJobs: stopped.runningJobs }, 'episode stopped from the dashboard');
     return stopped;
+  });
+
+  /**
+   * The owner changes the episode's budget ({ capUsd, reason? }, BUDGET-1): raised, or lowered as far as what it has
+   * committed. A 409 in plain words below that, or once the episode is over. A budget hold is still answered through
+   * resume ("Go on: I have raised its budget"): this answers none.
+   */
+  app.post('/api/episodes/:id/cap', async (req, reply): Promise<EpisodeCapChange | undefined> => {
+    const episodes = service(reply);
+    if (!episodes) return;
+    const id = episodeId(req.params);
+    const actor = actorOf(req);
+    const changed = await episodes.setCap(id, (req.body ?? {}) as EpisodeCapInput, actor);
+    req.log.info({ actor, episodeId: id, fromUsd: changed.fromUsd, toUsd: changed.toUsd, committedUsd: changed.committedUsd }, 'episode budget changed from the dashboard');
+    // The service nudges the Director once the change is committed (onDecided).
+    return changed;
   });
 }

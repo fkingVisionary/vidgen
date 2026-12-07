@@ -13,12 +13,19 @@ import { JourneyRail, MockLabel } from '../components/progress.tsx';
 import { ConfirmSheet } from '../components/lifecycle.tsx';
 import { PendingWhy, WhyChips, rememberWhy, sendWhyTags } from '../components/WhyRow.tsx';
 import {
+  BUDGET_WORDS,
   JUST_ASKED_MS,
   MORE_DEFAULT,
   MORE_MAX,
   MORE_MIN,
   SHEET_WORDS,
   barWords,
+  budgetChangedWords,
+  budgetHoldHint,
+  budgetInput,
+  budgetLowestWords,
+  budgetRefusal,
+  canChangeBudget,
   canSuggestMore,
   choiceCost,
   choicesFor,
@@ -532,8 +539,9 @@ const DOT: Record<JourneyTone, string> = {
 /**
  * Once started (V4, design §4.1): the now sentence; what needs the owner (the hold's choices answer it here); the
  * steps; a lane per story with its seven steps, its picture, length and spend, and its animation once it exists; the
- * presenter's parts; the running order; the running time against the window; the cost against the cap; the finished
- * video. A section shows only once the Director has recorded what it says (the server's `shows`).
+ * presenter's parts; the running order; the running time against the window; the cost against the cap, with Change
+ * budget while the budget can still be changed (BUDGET-1); the finished video. A section shows only once the Director
+ * has recorded what it says (the server's `shows`).
  */
 function Following({ e, notice }: { e: EpisodePageView; notice: string | null }) {
   const p = e.progress;
@@ -559,7 +567,11 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
       {p.shows.frame && p.frame && <FrameLane frame={p.frame} />}
       {p.shows.order && p.order && <RunningOrder order={p.order} />}
       {p.shows.runtime && p.runtime && <RuntimeWindow runtime={p.runtime} />}
-      {p.shows.cost && <CostAgainstCap budget={p.budget} stories={p.stories} />}
+      {p.shows.cost && (
+        <CostAgainstCap budget={p.budget} stories={p.stories}>
+          {canChangeBudget(e.status) && <ChangeBudget e={e} />}
+        </CostAgainstCap>
+      )}
       {p.shows.cuts && <Cuts cuts={e.cuts} />}
       {p.now.tone === 'ENDED' && (
         <Link to={`/new?channel=${encodeURIComponent(e.channel.slug)}&from=${e.id}`} className={bigButton}>
@@ -604,5 +616,116 @@ function StopEpisode({ e }: { e: EpisodePageView }) {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * "Change budget" (BUDGET-1), in the cost card while the episode's budget can still be changed: the new budget in US
+ * dollars, and Save. A refusal is said in the server's words (below what is set aside, or once the episode is over);
+ * a change says the new figures. It answers no hold: a budget hold is still answered by its own "Go on", and the line
+ * says so while one is open.
+ */
+function ChangeBudget({ e }: { e: EpisodePageView }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [changed, setChanged] = useState<string | null>(null);
+  const once = useOnce();
+  const budget = e.progress.budget;
+  const typed = budgetInput(text, budget.capUsd);
+  const lowest = budgetLowestWords(budget.committedUsd);
+  const save = useMutation({
+    mutationFn: (capUsd: number) => episodesApi.setCap(e.id, { capUsd }),
+    onSuccess: async (c) => {
+      setChanged(budgetChangedWords(c));
+      setOpen(false);
+      setText('');
+      await Promise.all([qc.invalidateQueries({ queryKey: ['episode', e.id] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
+    },
+    onSettled: once.release,
+  });
+  const close = () => {
+    setOpen(false);
+    setText('');
+    save.reset();
+  };
+  if (!open) {
+    const goOn = changed !== null && budgetHoldHint(e) !== null;
+    return (
+      <div className="mt-3 space-y-1 border-t border-stone-100 pt-2" data-change-budget>
+        {changed && (
+          <p role="status" className="text-sm break-words text-emerald-800 tabular-nums" data-budget-changed>
+            {changed}
+            {goOn && <span className="block font-semibold text-amber-950">{BUDGET_WORDS.thenGoOn}</span>}
+          </p>
+        )}
+        <button
+          type="button"
+          className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50"
+          onClick={() => {
+            setChanged(null);
+            setOpen(true);
+          }}
+          data-change-budget-open
+        >
+          {BUDGET_WORDS.open}
+        </button>
+      </div>
+    );
+  }
+  const help = typed.problem ?? lowest;
+  return (
+    <form
+      className="mt-3 space-y-2 border-t border-stone-100 pt-3"
+      onSubmit={(ev) => {
+        ev.preventDefault();
+        const capUsd = typed.capUsd;
+        if (capUsd !== null) once.run(() => save.mutate(capUsd));
+      }}
+      data-change-budget-form
+    >
+      <label htmlFor={`budget-${e.id}`} className="block text-sm font-semibold text-stone-900">
+        {BUDGET_WORDS.label}
+      </label>
+      <div className="flex gap-2">
+        <div className="relative min-w-0 flex-1">
+          <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-base text-stone-500" aria-hidden="true">
+            US$
+          </span>
+          <input
+            id={`budget-${e.id}`}
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            className="w-full min-w-0 rounded-lg border border-stone-300 py-2.5 pr-3 pl-12 text-base tabular-nums"
+            value={text}
+            placeholder={budget.capUsd.toFixed(2)}
+            aria-invalid={typed.problem !== null}
+            aria-describedby={help ? `budget-help-${e.id}` : undefined}
+            onChange={(ev) => {
+              setText(ev.target.value);
+              if (save.isError) save.reset();
+            }}
+            data-budget-input
+          />
+        </div>
+        <button type="submit" className="min-h-11 shrink-0 rounded-lg bg-stone-900 px-4 text-sm font-semibold text-white disabled:opacity-50" disabled={typed.capUsd === null || save.isPending} data-budget-save>
+          {save.isPending ? BUDGET_WORDS.saving : BUDGET_WORDS.save}
+        </button>
+      </div>
+      {help && (
+        <p id={`budget-help-${e.id}`} className={`text-sm break-words ${typed.problem ? 'text-red-700' : 'text-stone-600'}`} data-budget-help>
+          {help}
+        </p>
+      )}
+      {save.isError && (
+        <p role="alert" className="text-sm break-words text-red-700" data-budget-refused>
+          {budgetRefusal(save.error)}
+        </p>
+      )}
+      <button type="button" className="min-h-11 px-1 text-sm text-stone-700 underline" onClick={close}>
+        {BUDGET_WORDS.cancel}
+      </button>
+    </form>
   );
 }

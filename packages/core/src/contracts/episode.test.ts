@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
-import { JOB_TYPES } from '../enums.ts';
+import { EPISODE_STATUSES, JOB_TYPES } from '../enums.ts';
 import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, NewChannelProfile, formatOf } from './channel-profile.ts';
 import {
   CommissionOutput,
   DECISION_KEYS,
+  EPISODE_CAP_BOUNDS,
+  EPISODE_CAP_LOCKED,
   EPISODE_JOB_TYPES,
   EPISODE_LOOPS,
+  EpisodeCapChangedData,
+  EpisodeCapInput,
   EpisodeDecisionInput,
   EpisodeFinalDecisionInput,
   EpisodePitchInput,
@@ -26,6 +30,7 @@ import {
   ownerNoteLine,
   ownerNotesOf,
   initialCandidateBounds,
+  lowestCapUsd,
   pitchOutputFor,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
@@ -528,5 +533,53 @@ describe('"Make one story first" (PILOT-SAFE-1, SW-040)', () => {
     expect(ownerNoteLine('  Slower at the start. ')).toBe('The owner said, about story 1: Slower at the start.');
     expect(ownerNotesOf({ ownerNotes: [ownerNoteLine('One'), '  ', 3, ownerNoteLine('Two')] })).toEqual(['The owner said, about story 1: One', 'The owner said, about story 1: Two']);
     for (const none of [null, undefined, 'x', {}, { ownerNotes: 'One' }]) expect(ownerNotesOf(none)).toEqual([]);
+  });
+});
+
+describe("changing an episode's budget (BUDGET-1)", () => {
+  it('takes a budget in dollars and cents, within the bounds a pitch has, with a few words of why if the owner likes', () => {
+    expect(EpisodeCapInput.parse({ capUsd: 140 })).toEqual({ capUsd: 140 });
+    expect(EpisodeCapInput.parse({ capUsd: 115.1, reason: '  Three stories to go.  ' })).toEqual({ capUsd: 115.1, reason: 'Three stories to go.' });
+    // A double's rounding is no third decimal: the budget is kept to the cent.
+    expect(EpisodeCapInput.parse({ capUsd: 100.1 + 0.2 }).capUsd).toBe(100.3);
+    expect(EpisodeCapInput.parse({ capUsd: 0.1 * 3 + 99.7 }).capUsd).toBe(100);
+    expect(EpisodeCapInput.parse({ capUsd: EPISODE_CAP_BOUNDS.min }).capUsd).toBe(1);
+    expect(EpisodeCapInput.parse({ capUsd: EPISODE_CAP_BOUNDS.max }).capUsd).toBe(1000);
+    const issues = (v: unknown) => EpisodeCapInput.safeParse(v).error?.issues.map((i) => i.message);
+    expect(issues({ capUsd: 140.555 })).toEqual(['a budget is in dollars and cents: at most two decimals']);
+    expect(issues({ capUsd: 0.99 })).toEqual(['a budget is at least US$1']);
+    expect(issues({ capUsd: 1000.01 })).toEqual(['a budget is at most US$1000']);
+    expect(issues({})).toEqual(['say the new budget in US dollars (capUsd)']);
+    expect(issues({ capUsd: '140' })).toEqual(['say the new budget in US dollars (capUsd)']);
+    expect(issues({ capUsd: 140, reason: 'x'.repeat(301) })).toEqual(['a reason is at most 300 characters']);
+    for (const bad of [{ capUsd: Number.NaN }, { capUsd: Number.POSITIVE_INFINITY }, { capUsd: 140, reason: null }, { capUsd: 140, by: 'owner' }, null, 140]) {
+      expect(EpisodeCapInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    // The pitch's own budget is held to the same bounds.
+    expect(EpisodePitchInput.safeParse({ capUsd: EPISODE_CAP_BOUNDS.max }).success).toBe(true);
+    expect(EpisodePitchInput.safeParse({ capUsd: EPISODE_CAP_BOUNDS.max + 1 }).success).toBe(false);
+  });
+
+  it('says the lowest budget to the cent above what is committed, so the lowest said is one that can be set', () => {
+    expect(lowestCapUsd(58.51)).toBe(58.51);
+    expect(lowestCapUsd(58.5)).toBe(58.5);
+    expect(lowestCapUsd(58.510001)).toBe(58.52);
+    expect(lowestCapUsd(0)).toBe(0);
+    expect(EpisodeCapInput.parse({ capUsd: lowestCapUsd(58.123456) }).capUsd).toBe(58.13);
+  });
+
+  it('is changed until the episode is over: at Gate 2 and once approved, a fix may still need it raised', () => {
+    expect(EPISODE_STATUSES.filter((s) => EPISODE_CAP_LOCKED.includes(s))).toEqual(['DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED']);
+  });
+
+  it('records the change as an event: from what, to what, who, why, and what was spent and committed then', () => {
+    const data = { episodeId: EPISODE_ID, fromUsd: 88, toUsd: 140, actor: 'owner', reason: null, spentUsd: 52.89, committedUsd: 58.51 };
+    expect(EpisodeCapChangedData.parse(data)).toEqual(data);
+    expect(EpisodeCapChangedData.parse({ ...data, reason: 'Four stories need more.' }).reason).toBe('Four stories need more.');
+    // What a later version adds is kept when it is read back.
+    expect(EpisodeCapChangedData.parse({ ...data, later: 1 })).toMatchObject({ later: 1 });
+    for (const bad of [{ ...data, toUsd: 0 }, { ...data, toUsd: 1001 }, { ...data, actor: '' }, { ...data, episodeId: 'K1' }, { ...data, reason: undefined }, { ...data, committedUsd: -1 }, { ...data, fromUsd: undefined }]) {
+      expect(EpisodeCapChangedData.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 });
