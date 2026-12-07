@@ -510,7 +510,11 @@ class RenderRun {
         const drawn = await this.timed('cast', () => this.fixDrawings('redraw.1', judged.defects, lib, cast, built));
         look.notes.push(...drawn.notes);
         const touched = scenesShowing(built.assembled.spec.scenes, drawn.paths);
-        if (drawn.paths.length) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        if (drawn.paths.length) {
+          built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+          // The new pictures on disk, whatever is looked at again: the video draws from them.
+          await fetchFiles();
+        }
         // The narrator in the way of a scene he is on screen in (an issue starting "NARRATOR:"): code steps him aside for
         // it (reason 'look'), with no choreography call; his issues are no re-staging fix.
         const onScreen = new Set(built.narrated ? built.narrated.plan.windows.flatMap((w) => w.scenes) : []);
