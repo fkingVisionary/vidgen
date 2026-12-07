@@ -1,4 +1,20 @@
-import { EpisodePitchInput, type EpisodeCountOption, type EpisodeNeedView, type EpisodePageView, type EpisodePickView, type EpisodeStoryLineView, type EpisodeTopicIdeasView, type LaneStepState, type MinuteRange } from '@docengine/core';
+import {
+  EPISODE_CAP_BOUNDS,
+  EPISODE_CAP_LOCKED,
+  EpisodePitchInput,
+  lowestCapUsd,
+  usdToMicros,
+  type EpisodeCapChange,
+  type EpisodeCountOption,
+  type EpisodeNeedView,
+  type EpisodePageView,
+  type EpisodePickView,
+  type EpisodeStatus,
+  type EpisodeStoryLineView,
+  type EpisodeTopicIdeasView,
+  type LaneStepState,
+  type MinuteRange,
+} from '@docengine/core';
 import { withLocal } from './format.ts';
 import type { ConfirmWords } from './lifecycle-plan.ts';
 
@@ -354,6 +370,72 @@ export function stopWords(e: { storiesTarget: number; spentUsd: number }): Confi
     why: 'optional',
   };
 }
+
+// ── Changing the budget (BUDGET-1) ───────────────────────────────────────────
+
+/** The "Change budget" control's words, in the cost card (BUDGET-1). */
+export const BUDGET_WORDS = {
+  open: 'Change budget',
+  label: 'New budget, in US dollars',
+  save: 'Save',
+  saving: 'Saving…',
+  cancel: 'Cancel',
+  /** Under the field: as low as it may go, as the page last read it (the server has the last word). */
+  lowest: 'It can be as low as {amount}: what it has set aside already.',
+  /** On a budget hold, under its sentence: where the budget is changed, then the hold's own choice. */
+  holdHint: 'Raise the budget below, then tap “Go on”.',
+  /** Once changed, while the budget hold is still open: changing the budget answers no hold. */
+  thenGoOn: 'Now tap “Go on” on the hold above.',
+  notANumber: 'Type the budget in US dollars, like 140 or 140.50.',
+  cents: 'A budget is in dollars and cents: at most two decimals.',
+  tooLow: 'A budget is at least {amount}.',
+  tooHigh: 'A budget is at most {amount}.',
+  same: 'That is its budget now.',
+  raised: 'Budget raised from {from} to {to}',
+  lowered: 'Budget lowered from {from} to {to}',
+} as const;
+
+/** Whether the episode's budget can still be changed: not once it is over (EPISODE_CAP_LOCKED, as the server holds it). */
+export const canChangeBudget = (status: EpisodeStatus) => !EPISODE_CAP_LOCKED.includes(status);
+
+/**
+ * The budget as typed ("140", "140.50", "$140", "US$1,000"), in US dollars, or why it is not one: nothing typed is
+ * neither (Save waits for a budget). Whether it covers what the episode has set aside is the server's to say, in its
+ * words: the page's figures may be a few seconds old.
+ */
+export function budgetInput(text: string, currentUsd: number): { capUsd: number | null; problem: string | null } {
+  const t = text.trim().replace(/^(?:us)?\$\s*/i, '');
+  if (!t) return { capUsd: null, problem: null };
+  if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?$/.test(t)) return { capUsd: null, problem: BUDGET_WORDS.notANumber };
+  const [whole = '', cents = ''] = t.replace(/,/g, '').split('.');
+  if (cents.length > 2) return { capUsd: null, problem: BUDGET_WORDS.cents };
+  const capUsd = Number(`${whole}.${cents || '0'}`);
+  if (capUsd < EPISODE_CAP_BOUNDS.min) return { capUsd: null, problem: BUDGET_WORDS.tooLow.replace('{amount}', dollars(EPISODE_CAP_BOUNDS.min)) };
+  if (capUsd > EPISODE_CAP_BOUNDS.max) return { capUsd: null, problem: BUDGET_WORDS.tooHigh.replace('{amount}', dollars(EPISODE_CAP_BOUNDS.max)) };
+  if (usdToMicros(capUsd) === usdToMicros(currentUsd)) return { capUsd: null, problem: BUDGET_WORDS.same };
+  return { capUsd, problem: null };
+}
+
+/** "It can be as low as $58.51: what it has set aside already" (null: what it has set aside cannot be read now). */
+export const budgetLowestWords = (committedUsd: number | null): string | null => (committedUsd === null ? null : BUDGET_WORDS.lowest.replace('{amount}', dollars(lowestCapUsd(committedUsd))));
+
+/** What a change did, from the server's answer: "Budget raised from $88 to $140 · $58.51 set aside (each part's limit) · $81.49 left under the cap". */
+export function budgetChangedWords(c: Pick<EpisodeCapChange, 'fromUsd' | 'toUsd' | 'committedUsd' | 'headroomUsd'>): string {
+  const how = usdToMicros(c.toUsd) > usdToMicros(c.fromUsd) ? BUDGET_WORDS.raised : BUDGET_WORDS.lowered;
+  return [
+    how.replace('{from}', dollars(c.fromUsd)).replace('{to}', withLocal(dollars(c.toUsd), c.toUsd)),
+    `${dollars(c.committedUsd)} ${PROGRESS_PAGE_WORDS.committed}`,
+    PROGRESS_PAGE_WORDS.headroom.replace('{amount}', dollars(c.headroomUsd)),
+  ].join(' · ');
+}
+
+/** A refused change in the owner's words: a 400's first issue (the server's words for the budget), else the refusal as it came (a 409's plain words). */
+export function budgetRefusal(err: { status?: number; message: string; body?: unknown }): string {
+  return (err.status === 400 ? validationField(err.body)?.message : null) ?? plainRefusal(err.message);
+}
+
+/** On a budget hold (its "Go on: I have raised its budget"), the line that points to Change budget below; null on any other hold, or once the budget cannot be changed. */
+export const budgetHoldHint = (e: Pick<EpisodePageView, 'status' | 'openHold'>): string | null => (e.openHold?.code === 'budget' && canChangeBudget(e.status) ? BUDGET_WORDS.holdHint : null);
 
 /** The count's option (its window and cap), or null. */
 export const countOption = (counts: readonly EpisodeCountOption[], stories: number) => counts.find((c) => c.stories === stories) ?? null;

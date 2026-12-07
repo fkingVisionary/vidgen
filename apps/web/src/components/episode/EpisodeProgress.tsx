@@ -1,9 +1,9 @@
 import { EPISODE_PROGRESS_WORDS, clock, type EpisodeChannelNoteView, type EpisodeCutView, type EpisodeNeedView, type EpisodeNowView, type EpisodePageView, type EpisodeProgressView, type EpisodeStoryProgressView, type JourneyTone, type LaneStepState } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { episodeMediaApi } from '../../api.ts';
-import { PROGRESS_PAGE_WORDS as P, captionsVtt, expectedWords, orderWidths, runtimeScale } from '../../episode-plan.ts';
+import { PROGRESS_PAGE_WORDS as P, budgetHoldHint, captionsVtt, expectedWords, orderWidths, runtimeScale } from '../../episode-plan.ts';
 import { usd } from '../../making-plan.ts';
 import { VideoPlayer, type VideoCaptions } from '../player.tsx';
 import { AboutLocal } from '../progress.tsx';
@@ -110,10 +110,14 @@ function NeedCard({ n }: { n: EpisodeNeedView }) {
   );
 }
 
-/** Needs you: the hold (its choices answer it here), then every other card, each with its own link. */
+/**
+ * Needs you: the hold (its choices answer it here), then every other card, each with its own link. A budget hold points
+ * to Change budget in the cost card (BUDGET-1): the budget is raised there, and the hold answered here.
+ */
 export function NeedsYouStack({ e }: { e: EpisodePageView }) {
   const needs = e.progress.needsYou;
   if (!needs.length) return null;
+  const budgetHint = budgetHoldHint(e);
   return (
     <section className="space-y-2" aria-label={P.needsYou} data-needs-you={needs.length}>
       <h2 className="text-base font-semibold text-amber-950">
@@ -130,7 +134,18 @@ export function NeedsYouStack({ e }: { e: EpisodePageView }) {
               </a>
             </div>
           ) : e.openHold.choices.length > 0 ? (
-            <OpenHoldCard key={`hold-${i}`} episodeId={e.id} hold={e.openHold} />
+            <OpenHoldCard
+              key={`hold-${i}`}
+              episodeId={e.id}
+              hold={e.openHold}
+              note={
+                budgetHint && (
+                  <a href="#episode-budget" className="inline-flex min-h-11 items-center text-sm font-semibold break-words text-amber-950 underline" data-hold-budget>
+                    {budgetHint}
+                  </a>
+                )
+              }
+            />
           ) : (
             <div key={`hold-${i}`} className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm break-words text-amber-950" data-need="HOLD">
               <p className="font-semibold">{n.title}</p>
@@ -422,14 +437,18 @@ export function RuntimeWindow({ runtime }: { runtime: NonNullable<EpisodeProgres
   );
 }
 
-/** The cost against the cap: spent, committed beyond it, the cap; the owner's currency beside it; each member against its own cap. */
-export function CostAgainstCap({ budget, stories }: { budget: EpisodeProgressView['budget']; stories: EpisodeProgressView['stories'] }) {
+/**
+ * The cost against the cap: spent, committed beyond it, the cap; the owner's currency beside it; the page's control
+ * under them (`children`: Change budget, BUDGET-1); each member against its own cap. A budget hold links here
+ * (#episode-budget).
+ */
+export function CostAgainstCap({ budget, stories, children }: { budget: EpisodeProgressView['budget']; stories: EpisodeProgressView['stories']; children?: ReactNode }) {
   const cap = budget.capUsd || 1;
   const spent = Math.min(100, (budget.spentUsd / cap) * 100);
   const committed = budget.committedUsd !== null ? Math.min(100, (budget.committedUsd / cap) * 100) : spent;
   const titleOf = new Map(stories.map((s) => [s.n, s.title]));
   return (
-    <section className={card} aria-label={P.cost} data-cost>
+    <section className={card} aria-label={P.cost} data-cost id="episode-budget">
       <div className="flex items-baseline justify-between gap-3">
         <h2 className={heading}>{P.cost}</h2>
         <span className="text-sm tabular-nums">
@@ -457,6 +476,7 @@ export function CostAgainstCap({ budget, stories }: { budget: EpisodeProgressVie
           .join(' · ')}
       </p>
       {budget.unreadable && <p className="mt-1 text-xs break-words text-amber-900">{budget.unreadable}</p>}
+      {children}
       {budget.members.length > 0 && (
         <ul className="mt-3 space-y-2 border-t border-stone-100 pt-2" aria-label="Each part's cost">
           {budget.members.map((m, i) => (

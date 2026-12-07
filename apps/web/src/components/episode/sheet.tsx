@@ -162,9 +162,10 @@ export function Details({ text }: { text: string | null }) {
  * A hold the owner answers: its sentence in the owner's words (one story's, or the hold's), the raw reason folded
  * under "Details", and its choices as buttons, each saying what it does to which story and, for a paid one, what it may
  * spend; a paid one asks once more before it is sent. One answer at a time (a second tap sends nothing), and the
- * card stays answered until the page has read the episode again. A refused answer is said under them.
+ * card stays answered until the page has read the episode again. A refused answer is said under them. A `note` is a
+ * line under the sentence that the page adds (a budget hold's pointer to Change budget).
  */
-export function HoldCard({ episodeId, sentence, choices, details, title }: { episodeId: string; sentence: string; choices: readonly OwnerHoldChoice[]; details?: string | null; title?: string }) {
+export function HoldCard({ episodeId, sentence, choices, details, title, note }: { episodeId: string; sentence: string; choices: readonly OwnerHoldChoice[]; details?: string | null; title?: string; note?: ReactNode }) {
   const qc = useQueryClient();
   const sending = useRef(false);
   const [asking, setAsking] = useState<OwnerHoldChoice | null>(null);
@@ -193,6 +194,7 @@ export function HoldCard({ episodeId, sentence, choices, details, title }: { epi
       <p className="text-sm leading-snug break-words text-stone-900" data-hold-sentence>
         {sentence}
       </p>
+      {note && <div data-hold-note>{note}</div>}
       <Details text={details ?? null} />
       {choices.length > 0 && !asking && (
         <div className="flex flex-col gap-2">
@@ -236,9 +238,9 @@ export function HoldCard({ episodeId, sentence, choices, details, title }: { epi
   );
 }
 
-/** The open hold's own card (a hold not about one named story): its sentence, its details and its choices. */
-export function OpenHoldCard({ episodeId, hold }: { episodeId: string; hold: EpisodeOpenHoldView }) {
-  return <HoldCard episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" />;
+/** The open hold's own card (a hold not about one named story): its sentence, the page's note, its details and its choices. */
+export function OpenHoldCard({ episodeId, hold, note }: { episodeId: string; hold: EpisodeOpenHoldView; note?: ReactNode }) {
+  return <HoldCard episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" note={note} />;
 }
 
 /** Work in progress the owner waits for, with nothing to answer: a spinner and its sentence ("Looking again for …"). */

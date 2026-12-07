@@ -3,10 +3,14 @@ import {
   DECISION_KEYS,
   DECISION_SOURCES,
   EPISODE_CANCELLED,
+  EPISODE_CAP_CHANGED,
+  EPISODE_CAP_LOCKED,
   EPISODE_ESCALATED,
   EPISODE_NOT_STOPPABLE,
   EPISODE_RESUMED,
   EpisodeCancelledData,
+  EpisodeCapChangedData,
+  EpisodeCapInput,
   EpisodeDecisionInput,
   EpisodeEscalatedData,
   EpisodeFinalDecisionInput,
@@ -17,15 +21,18 @@ import {
   formatOf,
   formatStoryCount,
   holdKindOf,
+  lowestCapUsd,
   PILOT_MIN_STORIES,
   productionMinutes,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
   statusIndex,
+  usdToMicros,
   type ChannelFormat,
   type CommissioningStage,
   type DecisionRef,
   type EpisodeApproveInput,
+  type EpisodeCapChange,
   type EpisodeCandidateStatus,
   type EpisodeHoldKind,
   type EpisodeResumeAction,
@@ -39,7 +46,7 @@ import { ConflictError, EVENT, NotFoundError, captureFact, decisionRefOf, primar
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
 import { sameTitle, spokenTitleConflict, spokenTitleOf } from '../packaging.ts';
 import type { Publisher } from '../publisher.ts';
-import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, EpisodeBudgetUnreadableError, commitmentUsd, episodeBudget, grantCommitment, reopenStory, type EpisodeBudget } from './budget.ts';
 import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData, NEW_CUT_FRAME_USD } from './fix-routes.ts';
 import { loadGuardSnapshot, themeGuard, themeWhy } from './guard.ts';
 import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, unanswered, writeNamed, type NamedStory } from './named.ts';
@@ -119,6 +126,44 @@ export function stopRefusal(status: EpisodeStatus): string | null {
     default:
       return 'This episode is over (its theme was turned down): there is nothing left to stop';
   }
+}
+
+/**
+ * Why an episode's budget can no longer be changed, in the owner's words (null: it can be): once it is over
+ * (EPISODE_CAP_LOCKED). At Gate 2, and once approved, it still can: the cut can still be sent back there, and its fix
+ * may need more.
+ */
+export function capRefusal(status: EpisodeStatus): string | null {
+  if (!EPISODE_CAP_LOCKED.includes(status)) return null;
+  switch (status) {
+    case 'PUBLISHED':
+      return 'This episode is published: its budget can no longer be changed';
+    case 'CANCELLED':
+      return 'This episode was stopped: its budget can no longer be changed';
+    case 'REJECTED':
+      return 'This episode was rejected at the final check: its budget can no longer be changed';
+    default:
+      return 'This episode is over (its theme was turned down): its budget can no longer be changed';
+  }
+}
+
+/** The owner's words when the episode's budget cannot be read (a budget grant on its frame that does not read). */
+export const CAP_UNREADABLE = "This episode's budget could not be read, so it cannot be changed until that is fixed";
+
+const usDollars = (usd: number) => `US$${usd.toFixed(2)}`;
+
+/**
+ * Why a new budget does not fit the episode's budget as it stands, in the owner's words (null: it fits): it is the
+ * budget the episode has already, or less than it has committed (budget.ts: what it spent, plus the most its open parts
+ * may still spend), which is as low as a budget can go.
+ */
+export function capChangeRefusal(toUsd: number, budget: Pick<EpisodeBudget, 'episodeCapUsd' | 'spentUsd' | 'committedUsd'>): string | null {
+  const to = usdToMicros(toUsd);
+  if (to === usdToMicros(budget.episodeCapUsd)) return `This episode's budget is ${usDollars(budget.episodeCapUsd)} already: nothing was changed`;
+  if (to < usdToMicros(budget.committedUsd)) {
+    return `${usDollars(toUsd)} is less than this episode has set aside already (${usDollars(budget.spentUsd)} spent, and the most its unfinished parts may still spend): the lowest its budget can be is ${usDollars(lowestCapUsd(budget.committedUsd))}`;
+  }
+  return null;
 }
 
 /** What came of stopping an episode (EpisodeService.cancel). */
@@ -1101,6 +1146,57 @@ export class EpisodeService {
       return { episodeId, status: 'CANCELLED' as const, from: episode.status, cancelledJobs: cancelled.length, runningJobs, holdClosed, spentUsd, ownerDecision: primaryDecision(captured) };
     });
     this.logger.info({ episodeId, actor, from: result.from, cancelledJobs: result.cancelledJobs, runningJobs: result.runningJobs, holdClosed: result.holdClosed }, 'the owner stopped the episode');
+    this.nudge(episodeId);
+    return result;
+  }
+
+  /**
+   * The owner changes the episode's budget (BUDGET-1): episodes.episode_cap_usd, set when it was pitched, raised, or
+   * lowered as far as what it has committed (budget.ts episodeBudget: spent, plus the most its open members may still
+   * spend) and no lower. One transaction under the frame project's lock, then the episode's, the locks the Director
+   * takes for every commitment, so none is made between the check and the write: the cap is written, and
+   * EPISODE_CAP_CHANGED on the frame project records from what, to what, who and why. Then the Director is nudged
+   * (onDecided), so a commitment it waits on is looked at again. A hold is never answered here: the owner still answers
+   * the budget hold ("Go on: I have raised its budget"). Refused (409, plain words): an episode that is over
+   * (capRefusal), a budget below what is committed or the one it has already (capChangeRefusal), and a budget that
+   * cannot be read (CAP_UNREADABLE). Not an owner decision of the learning loop: its kinds have none for a budget.
+   */
+  async setCap(episodeId: string, raw: EpisodeCapInput, actor: string): Promise<EpisodeCapChange> {
+    const input = EpisodeCapInput.parse(raw);
+    const { db } = this.deps;
+    const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
+    if (!found) throw new NotFoundError('Episode', episodeId);
+    const reason = input.reason?.trim() || null;
+    const budgetOf = (tx: Prisma.TransactionClient) =>
+      episodeBudget(tx, episodeId).catch((err: unknown) => {
+        throw err instanceof EpisodeBudgetUnreadableError ? new ConflictError(CAP_UNREADABLE) : err;
+      });
+    const result = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
+      const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, select: { status: true, frameProjectId: true } });
+      const locked = capRefusal(episode.status);
+      if (locked) throw new ConflictError(locked);
+      const before = await budgetOf(tx);
+      const refused = capChangeRefusal(input.capUsd, before);
+      if (refused) throw new ConflictError(refused);
+      await tx.episode.update({ where: { id: episodeId }, data: { episodeCapUsd: input.capUsd } });
+      const data = EpisodeCapChangedData.parse({ episodeId, fromUsd: before.episodeCapUsd, toUsd: input.capUsd, actor, reason, spentUsd: before.spentUsd, committedUsd: before.committedUsd });
+      const raised = usdToMicros(data.toUsd) > usdToMicros(data.fromUsd);
+      const event = await tx.projectEvent.create({
+        select: { id: true, createdAt: true },
+        data: {
+          projectId: episode.frameProjectId,
+          type: EPISODE_CAP_CHANGED,
+          message: `${actor} ${raised ? 'raised' : 'lowered'} the episode's budget from ${usDollars(data.fromUsd)} to ${usDollars(data.toUsd)} (${usDollars(data.spentUsd)} spent, ${usDollars(data.committedUsd)} committed)${reason ? `: ${reason}` : ''}`.slice(0, 2000),
+          data: json(data),
+        },
+      });
+      // The figures under the new budget, as the budget reads them (its headroom is the new cap less what is committed).
+      const after = await budgetOf(tx);
+      return { episodeId, fromUsd: data.fromUsd, toUsd: after.episodeCapUsd, spentUsd: after.spentUsd, committedUsd: after.committedUsd, headroomUsd: after.headroomUsd, reason, changedBy: actor, changedAt: event.createdAt.toISOString(), eventId: event.id } satisfies EpisodeCapChange;
+    });
+    this.logger.info({ episodeId, actor, fromUsd: result.fromUsd, toUsd: result.toUsd, committedUsd: result.committedUsd }, "the owner changed the episode's budget");
     this.nudge(episodeId);
     return result;
   }

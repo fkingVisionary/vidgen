@@ -88,8 +88,9 @@ describe('commissioning the first stories', () => {
     expect(held!.choices.map((c) => c.action)).toEqual(['CONTINUE']);
     expect((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).holdReason).toMatch(/^budget: The episode's budget does not cover K3 "The Mouse Utopia": /);
 
-    // The owner raises the cap and goes on: the third story is commissioned.
-    await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 60 } });
+    // The owner raises the cap (BUDGET-1), which answers no hold, and goes on: the third story is commissioned.
+    expect(await ep.episodes.setCap(ep.episodeId, { capUsd: 60 }, 'owner')).toMatchObject({ fromUsd: 48, toUsd: 60, committedUsd: 38, headroomUsd: 22 });
+    expect(await holdOf(ep.episodeId)).toMatch(/^budget: /);
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ actions: 1 });
     expect(await candidates(ep.episodeId)).toMatchObject({ K3: 'RESEARCHING' });

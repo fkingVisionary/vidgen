@@ -1,6 +1,13 @@
-import type { EpisodePickView } from '@docengine/core';
+import type { EpisodeOpenHoldView, EpisodePickView } from '@docengine/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BUDGET_WORDS,
+  budgetChangedWords,
+  budgetHoldHint,
+  budgetInput,
+  budgetLowestWords,
+  budgetRefusal,
+  canChangeBudget,
   JUST_ASKED_MS,
   PROGRESS_FAST_MS,
   PROGRESS_FINDING_MS,
@@ -162,6 +169,66 @@ describe('stopping an episode (KI-367)', () => {
       'This cannot be undone. To make it after all, start a new video.',
     ]);
     expect(w.willNot).toEqual(['Nothing is published.', 'Your channel and its other videos are not touched.']);
+  });
+});
+
+describe('changing the budget (BUDGET-1)', () => {
+  it('reads the budget as typed, in US dollars, and says what is wrong with it before it is sent', () => {
+    for (const [typed, usd] of [
+      ['140', 140],
+      ['140.5', 140.5],
+      ['140.50', 140.5],
+      ['140.', 140],
+      [' $115 ', 115],
+      ['US$ 1,000', 1000],
+      ['us$999.99', 999.99],
+      ['1,000.00', 1000],
+      ['88.01', 88.01],
+    ] as const) {
+      expect(budgetInput(typed, 88), typed).toEqual({ capUsd: usd, problem: null });
+    }
+    // Nothing typed yet: no budget, and nothing wrong (Save waits).
+    expect(budgetInput('  ', 88)).toEqual({ capUsd: null, problem: null });
+    expect(budgetInput('$ ', 88)).toEqual({ capUsd: null, problem: null });
+    for (const typed of ['abc', '140,50', '1,00', '-5', '1e3', '14 0', '.5', '$$140']) expect(budgetInput(typed, 88), typed).toEqual({ capUsd: null, problem: 'Type the budget in US dollars, like 140 or 140.50.' });
+    expect(budgetInput('140.555', 88)).toEqual({ capUsd: null, problem: 'A budget is in dollars and cents: at most two decimals.' });
+    expect(budgetInput('0.99', 88)).toEqual({ capUsd: null, problem: 'A budget is at least $1.' });
+    expect(budgetInput('1,000.01', 88)).toEqual({ capUsd: null, problem: 'A budget is at most $1000.' });
+    expect(budgetInput('88.00', 88)).toEqual({ capUsd: null, problem: 'That is its budget now.' });
+    // Below what it has set aside is the server's to refuse, in its words (the page's figures may be a few seconds old).
+    expect(budgetInput('10', 88)).toEqual({ capUsd: 10, problem: null });
+  });
+
+  it('says the lowest it can be, to the cent above what it has set aside', () => {
+    expect(budgetLowestWords(58.51)).toBe('It can be as low as $58.51: what it has set aside already.');
+    expect(budgetLowestWords(58.510001)).toBe('It can be as low as $58.52: what it has set aside already.');
+    expect(budgetLowestWords(60)).toBe('It can be as low as $60: what it has set aside already.');
+    expect(budgetLowestWords(null)).toBeNull();
+  });
+
+  it('says the new figures once changed, from the server’s answer, and a refusal in the server’s words', () => {
+    expect(budgetChangedWords({ fromUsd: 88, toUsd: 140, committedUsd: 58.51, headroomUsd: 81.49 })).toBe("Budget raised from $88 to $140 · $58.51 set aside (each part's limit) · $81.49 left under the cap");
+    expect(budgetChangedWords({ fromUsd: 140, toUsd: 115, committedUsd: 58.510001, headroomUsd: 56.489999 })).toBe("Budget lowered from $140 to $115 · $58.51 set aside (each part's limit) · $56.49 left under the cap");
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    expect(budgetChangedWords({ fromUsd: 88, toUsd: 140, committedUsd: 58.51, headroomUsd: 81.49 })).toMatch(/^Budget raised from \$88 to \$140 \(about A\$\d+\) · /);
+    const below = 'US$50.00 is less than this episode has set aside already (US$52.89 spent, and the most its unfinished parts may still spend): the lowest its budget can be is US$58.51';
+    expect(budgetRefusal({ status: 409, message: below })).toBe(below);
+    expect(budgetRefusal({ status: 409, message: 'This episode was stopped: its budget can no longer be changed' })).toBe('This episode was stopped: its budget can no longer be changed');
+    expect(budgetRefusal({ status: 400, message: 'Invalid request', body: { issues: [{ path: 'capUsd', message: 'a budget is at most US$1000' }] } })).toBe('A budget is at most US$1000.');
+    expect(budgetRefusal({ status: 400, message: 'Invalid request', body: null })).toBe('Invalid request');
+    expect(budgetRefusal(new Error('Failed to fetch'))).toBe('Failed to fetch');
+  });
+
+  it('points a budget hold to Change budget, and no other hold; never once the episode is over', () => {
+    const hold = (code: string | null): EpisodeOpenHoldView => ({ kind: 'budget', code, sentence: 'There is not enough left in this episode’s budget to start the next story.', details: null, message: null, choices: [], at: null, atGate1: false });
+    expect(budgetHoldHint({ status: 'PRODUCING', openHold: hold('budget') })).toBe(BUDGET_WORDS.holdHint);
+    expect(BUDGET_WORDS.holdHint).toBe('Raise the budget below, then tap “Go on”.');
+    expect(budgetHoldHint({ status: 'AWAITING_APPROVAL', openHold: hold('budget') })).toBe(BUDGET_WORDS.holdHint);
+    expect(budgetHoldHint({ status: 'PRODUCING', openHold: hold('story-over-share') })).toBeNull();
+    expect(budgetHoldHint({ status: 'PRODUCING', openHold: null })).toBeNull();
+    expect(budgetHoldHint({ status: 'CANCELLED', openHold: hold('budget') })).toBeNull();
+    expect(['COMMISSIONING', 'PRODUCING', 'AWAITING_APPROVAL', 'APPROVED'].every((s) => canChangeBudget(s as 'PRODUCING'))).toBe(true);
+    expect(['DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED'].some((s) => canChangeBudget(s as 'PRODUCING'))).toBe(false);
   });
 });
 

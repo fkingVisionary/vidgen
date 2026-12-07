@@ -12,6 +12,7 @@ import {
   type EpisodeStatus,
   type JobType,
 } from '../enums.ts';
+import { usdToMicros } from '../cost.ts';
 import { ChannelFormat, CommissioningProfile, type FormatKey, type MinuteRange } from './channel-profile.ts';
 import { JudgeScore, type Rubric } from './judge.ts';
 import { IdeaRisk, type IdeaBand, type VideoPackageView } from './studio.ts';
@@ -309,6 +310,79 @@ export const EpisodeCancelledData = z.looseObject({
 });
 export type EpisodeCancelledData = z.infer<typeof EpisodeCancelledData>;
 
+// ── Changing an episode's budget (BUDGET-1) ──────────────────────────────────
+
+/** The least and the most an episode's budget (its cap, US$) can be: set at the pitch (EpisodePitchInput.capUsd) or later. */
+export const EPISODE_CAP_BOUNDS = { min: 1, max: 1000 } as const;
+
+/**
+ * Where an episode's budget can no longer be changed: it is over (its theme turned down, published, rejected at the
+ * final check, or stopped), the statuses the Director stops at for good. At Gate 2, and once approved, it still can:
+ * the owner may still send the cut back there, and its fix may need the budget raised.
+ */
+export const EPISODE_CAP_LOCKED: readonly EpisodeStatus[] = ['DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED'];
+
+/**
+ * The lowest budget an episode with `committedUsd` committed can take (US$): that amount, rounded up to the cent, so
+ * the budget the owner is told is the lowest is always one they can set.
+ */
+export const lowestCapUsd = (committedUsd: number): number => Math.ceil(usdToMicros(committedUsd) / 10_000) / 100;
+
+/** A whole number of cents (with room for a double's rounding: 115.1 is 11509.999999999998 cents). */
+const toTheCent = (usd: number) => Math.abs(usd * 100 - Math.round(usd * 100)) < 1e-6;
+
+/**
+ * POST /api/episodes/:id/cap: the owner sets the episode's budget (episodes.episode_cap_usd), in US dollars to the cent,
+ * within EPISODE_CAP_BOUNDS, with a few words of why if they like. The service refuses (409) a budget below what the
+ * episode has committed already, the budget it has, and any change once it is over (EPISODE_CAP_LOCKED).
+ */
+export const EpisodeCapInput = z.strictObject({
+  capUsd: z
+    .number({ error: 'say the new budget in US dollars (capUsd)' })
+    .min(EPISODE_CAP_BOUNDS.min, `a budget is at least US$${EPISODE_CAP_BOUNDS.min}`)
+    .max(EPISODE_CAP_BOUNDS.max, `a budget is at most US$${EPISODE_CAP_BOUNDS.max}`)
+    .refine(toTheCent, 'a budget is in dollars and cents: at most two decimals')
+    .overwrite((usd) => Math.round(usd * 100) / 100),
+  reason: z.string().trim().max(300, 'a reason is at most 300 characters').optional(),
+});
+export type EpisodeCapInput = z.infer<typeof EpisodeCapInput>;
+
+/** The ProjectEvent of a change to the episode's budget (on the frame project), append-only like every event. */
+export const EPISODE_CAP_CHANGED = 'EPISODE_CAP_CHANGED';
+
+/**
+ * An EPISODE_CAP_CHANGED event's data: the budget before and after (US$), who changed it, their words (null: none),
+ * and what the episode had spent and committed when it was changed. Parsed before the event is written.
+ */
+export const EpisodeCapChangedData = z.looseObject({
+  episodeId: z.uuid(),
+  fromUsd: z.number().nonnegative(),
+  toUsd: z.number().min(EPISODE_CAP_BOUNDS.min).max(EPISODE_CAP_BOUNDS.max),
+  actor: z.string().min(1),
+  reason: z.string().nullable(),
+  spentUsd: z.number().nonnegative(),
+  committedUsd: z.number().nonnegative(),
+});
+export type EpisodeCapChangedData = z.infer<typeof EpisodeCapChangedData>;
+
+/** What came of a change to the episode's budget (EpisodeService.setCap): the budget before and after, and the figures under it now (US$). */
+export interface EpisodeCapChange {
+  episodeId: string;
+  fromUsd: number;
+  toUsd: number;
+  /** What the episode has spent. */
+  spentUsd: number;
+  /** Spent, plus the most its open parts may still spend (the budget's committed cost): the least the budget can be. */
+  committedUsd: number;
+  /** The new budget less what is committed. */
+  headroomUsd: number;
+  reason: string | null;
+  changedBy: string;
+  changedAt: string;
+  /** The EPISODE_CAP_CHANGED event. */
+  eventId: string;
+}
+
 /** The ProjectEvent the Director writes when it checks whether the frame script is stale against the running order (A5b2). */
 export const FRAME_STALENESS_CHECKED = 'FRAME_STALENESS_CHECKED';
 
@@ -450,7 +524,7 @@ export const EpisodePitchInput = z.strictObject({
     .min(PILOT_MIN_STORIES, `an episode tells at least ${PILOT_MIN_STORIES} stories`)
     .max(12, 'an episode tells at most 12 stories')
     .optional(),
-  capUsd: z.number().min(1).max(1000).optional(),
+  capUsd: z.number().min(EPISODE_CAP_BOUNDS.min).max(EPISODE_CAP_BOUNDS.max).optional(),
   brief: PitchBrief.optional(),
   topic: PitchTopic.optional(),
   named: z
