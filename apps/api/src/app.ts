@@ -15,6 +15,7 @@ import { channelRoutes } from './routes/channels.ts';
 import { episodeSuggestRoutes } from './routes/episode-suggest.ts';
 import { benchRoutes } from './routes/bench.ts';
 import { brandRoutes } from './routes/brand.ts';
+import { modernAnchorRoutes } from './routes/modern-anchors.ts';
 import { episodeRoutes } from './routes/episodes.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
@@ -103,6 +104,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await episodeSuggestRoutes(app, c);
   await benchRoutes(app, c);
   await brandRoutes(app, c);
+  await modernAnchorRoutes(app, c);
   await (await import('./routes/sample.ts')).sampleRoutes(app, c);
   await judgeRoutes(app, c);
   await productionRoutes(app, c);

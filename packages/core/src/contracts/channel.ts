@@ -56,8 +56,42 @@ export const ChannelStylePack = z.object({
   bannedLooks: z.array(Text(80)).max(20),
   /** Approved reference images (a guide version stored before Revision 2 reads as none). */
   anchors: ChannelStyleAnchors.default(NO_STYLE_ANCHORS),
+  /**
+   * The approved reference images of a story in the modern band (MODERN-1, SW-043): a figure in modern dress and a
+   * modern place in the same look, so a story from the last decades is not drawn against a period figure and room.
+   * None (the default, and every version stored before): the anchors above serve every story.
+   */
+  modernAnchors: ChannelStyleAnchors.default(NO_STYLE_ANCHORS),
 });
 export type ChannelStylePack = z.infer<typeof ChannelStylePack>;
+
+/** The modern band's length when the channel has no era setting (EraPolicy.recentYears' default). */
+export const DEFAULT_RECENT_YEARS = 50;
+
+/** The latest year (1000-2999, never one BC) a story's time and place names ("Stockholm, September 2009" → 2009; null: none). */
+export function storyYear(period: string | null | undefined): number | null {
+  const years = [...(period ?? '').matchAll(/(?<!\d)([12]\d{3})(?!\d)(?!\s*(?:BCE?\b|B\.C\.))/gi)].map((m) => Number(m[1]));
+  return years.length ? Math.max(...years) : null;
+}
+
+/** A time named in words that is today's ("the present day", "contemporary London", "the 21st century"). */
+const NOW_WORDS = /\b(?:present[- ]day|today|nowadays|contemporary|21st[- ]century|twenty-first[- ]century)\b/i;
+
+/** Whether a story is in the modern band: its year within the channel's last `recentYears`, or, with no year named, a time named as today's. */
+export function storyIsModern(period: string | null | undefined, recentYears: number = DEFAULT_RECENT_YEARS, now: number = new Date().getUTCFullYear()): boolean {
+  const year = storyYear(period);
+  return year === null ? NOW_WORDS.test(period ?? '') : year >= now - recentYears;
+}
+
+/**
+ * The style anchors a story is drawn with: the modern ones for a story in the modern band when the channel has a
+ * modern figure approved (its modern place, else its modern figure, for sets), else the channel's anchors.
+ */
+export function anchorsFor(style: Pick<ChannelStylePack, 'anchors' | 'modernAnchors'>, period: string | null | undefined, recentYears: number = DEFAULT_RECENT_YEARS, now?: number): { anchors: ChannelStyleAnchors; modern: boolean } {
+  const modern = style.modernAnchors;
+  if (modern.character && storyIsModern(period, recentYears, now)) return { anchors: modern, modern: true };
+  return { anchors: style.anchors, modern: false };
+}
 
 export const ChannelCaptionStyle = z.object({
   preset: z.enum(['subtitle', 'shorts']),
@@ -141,6 +175,7 @@ export const CARTOON_STYLE_PACK: ChannelStylePack = {
   promptFragment: 'simple 2D cartoon, giant round heads, stick-thin arms and legs, dot eyes, flat colours, no shading, wobbly black outline, comedic history web animation',
   bannedLooks: ['photoreal', 'oil painting', '3D render'],
   anchors: NO_STYLE_ANCHORS,
+  modernAnchors: NO_STYLE_ANCHORS,
 };
 
 const HISTORY_TONES: MusicTone[] = ['serious', 'curious', 'dramatic', 'tense', 'melancholy', 'wonder'];
@@ -196,6 +231,10 @@ export const SetStyleAnchorsInput = z
   .strict()
   .refine((v) => v.character !== undefined || v.set !== undefined, 'name an anchor to set');
 export type SetStyleAnchorsInput = z.infer<typeof SetStyleAnchorsInput>;
+
+/** PUT /api/channels/:ref/modern-anchors: the modern figure and place the owner picked from the candidates (MODERN-1). */
+export const SetModernAnchorsInput = z.object({ character: z.uuid(), set: z.uuid() }).strict();
+export type SetModernAnchorsInput = z.infer<typeof SetModernAnchorsInput>;
 
 export const AddGuideRuleInput = z.object({
   area: z.enum(GUIDE_RULE_AREAS),

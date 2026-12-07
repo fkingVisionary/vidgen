@@ -31,7 +31,7 @@ import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort }
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
-import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
+import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
@@ -288,11 +288,15 @@ class RenderRun {
     const era = !!inputs.guide.content.profile.editorial.commissioning.era;
     // A guide whose honesty labels are spoken (SW-039): no legend or fiction tag, and the look judge is told so; every other render's version is what it was.
     const spoken = honestyLabelsOf(inputs.guide.content.profile) === 'spoken';
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}`);
-    if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
     const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
-    this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, inputs.guide.content.visualStyle.anchors);
+    // A story of the channel's modern band is drawn with its modern figure and place, once it has them (MODERN-1, SW-043);
+    // such a render's saved progress is its own (a render before them, with the period anchors, is not carried on).
+    const picked = storyAnchors(inputs.guide.content, period);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}`);
+    if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
+    this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
+    if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
     const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
     await ctx.progress(
       `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}`,

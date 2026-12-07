@@ -1,4 +1,4 @@
-import { ChannelConfigError, pinProjectGuide, resolveChannelConfig, type PinOptions } from '@docengine/channel';
+import { ChannelConfigError, adoptLatestGuide, pinProjectGuide, resolveChannelConfig, type PinOptions } from '@docengine/channel';
 import {
   AddGuideRuleInput,
   AddReviewNoteInput,
@@ -12,6 +12,7 @@ import {
   periodCostumeFor,
   rangeWords,
   SetChannelProfileInput,
+  SetModernAnchorsInput,
   SetStyleAnchorsInput,
   channelRefusal,
   statusIndex,
@@ -250,7 +251,7 @@ export async function setGuideContent(db: Db, channelRef: string, content: Chann
   const v = ChannelStyleGuideContent.parse(content);
   const channel = await findChannel(db, channelRef);
   await checkVisualFamily(db, v.profile.visual.visualProfileFamilyId);
-  return inTx(db, (tx) => nextVersion(tx, channel.id, (current) => ({ content: ChannelStyleGuideContent.parse({ ...v, visualStyle: { ...v.visualStyle, anchors: current.visualStyle.anchors } }), note }), actor));
+  return inTx(db, (tx) => nextVersion(tx, channel.id, (current) => ({ content: ChannelStyleGuideContent.parse({ ...v, visualStyle: { ...v.visualStyle, anchors: current.visualStyle.anchors, modernAnchors: current.visualStyle.modernAnchors } }), note }), actor));
 }
 
 /**
@@ -287,6 +288,36 @@ export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyl
   );
 }
 
+export interface ModernAnchorsSet {
+  guide: EffectiveGuide;
+  /** The projects and episodes in progress moved from the version before to this one. */
+  projects: number;
+  episodes: number;
+}
+
+/**
+ * The channel's modern anchors (MODERN-1, SW-043): the modern figure and place the owner picked, as a new guide
+ * version that differs from the newest only in them. What is being made with the version before (projects not yet
+ * approved, episodes not yet approved, and so every member of such an episode) moves to it, so a modern story drawn
+ * from now on uses them and the cast items an earlier render rejected are drawn again; nothing else in their guide
+ * changes. Each project's move is a project event naming the actor.
+ */
+export async function setModernAnchors(db: Database, channelRef: string, input: SetModernAnchorsInput, actor: string): Promise<ModernAnchorsSet> {
+  const v = SetModernAnchorsInput.parse(input);
+  const channel = await findChannel(db, channelRef);
+  await checkStyleAnchors(db, channel, v);
+  const guide = await inTx(db, (tx) =>
+    nextVersion(tx, channel.id, (content) => ({ content: ChannelStyleGuideContent.parse({ ...content, visualStyle: { ...content.visualStyle, modernAnchors: { character: v.character, set: v.set } } }), note: `modern anchors set (figure ${v.character}, place ${v.set}): the stories of the last decades are drawn with them (MODERN-1)` }), actor),
+  );
+  const row = await db.channelStyleGuide.findUniqueOrThrow({ where: { id: guide.guideId }, select: { basedOnId: true } });
+  if (!row.basedOnId) return { guide, projects: 0, episodes: 0 };
+  const episodes = await db.episode.updateMany({ where: { channelId: channel.id, channelGuideId: row.basedOnId, status: { notIn: ['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'] } }, data: { channelGuideId: guide.guideId } });
+  const projects = await db.project.findMany({ where: { channelId: channel.id, channelGuideId: row.basedOnId, status: { notIn: ['APPROVED', 'PUBLISHED'] }, archivedAt: null }, select: { id: true } });
+  let moved = 0;
+  for (const p of projects) if ((await adoptLatestGuide(db, p.id, actor)).changed) moved++;
+  return { guide, projects: moved, episodes: episodes.count };
+}
+
 /**
  * The channel's next guide version from a change to its newest one, decided
  * under the channel's lock (null: nothing to change, and no version is
@@ -306,6 +337,7 @@ export async function reviseGuide(db: Db, channelRef: string, change: (content: 
     const content = ChannelStyleGuideContent.parse(next.content);
     await checkVisualFamily(tx, content.profile.visual.visualProfileFamilyId);
     await checkStyleAnchors(tx, channel, content.visualStyle.anchors);
+    await checkStyleAnchors(tx, channel, content.visualStyle.modernAnchors);
     const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, current.version + 1, content, { note: next.note, basedOnId: current.id, createdBy: actor }) });
     return effective(channel, row);
   });

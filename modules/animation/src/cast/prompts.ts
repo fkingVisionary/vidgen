@@ -106,6 +106,13 @@ const DIFFERENT_PERSON = 'The reference image shows ONLY the drawing style (line
 /** What a set's reference is for, on a channel whose anchors are style only. */
 /** The same for a pose, whose first reference is the character itself and whose second is the style anchor. */
 const SECOND_IS_STYLE_ONLY = 'the second reference image shows ONLY the drawing style: it is another person, so copy nothing of its face, hair, hat, clothes or colours';
+/**
+ * A style-only set's last words (MODERN-1, KI-600): the image model at guidance 1 is sent no negative prompt, and on
+ * story 1 it drew crew beside helicopters and garbled letters on a pin board, so the prompt itself says what an empty
+ * place means.
+ */
+export const EMPTY_OF_PEOPLE_AND_WORDS = 'Nobody is in the place, not even small or far away; every sign, board, screen, page and label in it is blank, with no letters';
+
 const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
@@ -275,7 +282,7 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
   // picture (never its figure words, which draw people into a set).
   if (styleOnly(s)) {
     return {
-      prompt: `background scene of ONE place: ${place}. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. ${DIFFERENT_PLACE}. Drawn in the reference's ${flatLook(v) ? 'cartoon ' : ''}drawing style: ${objectStyle(s.pack.promptFragment, v)}, ${look}, no characters, no people, no text`,
+      prompt: `background scene of ONE place: ${place}. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. ${DIFFERENT_PLACE}. Drawn in the reference's ${flatLook(v) ? 'cartoon ' : ''}drawing style: ${objectStyle(s.pack.promptFragment, v)}, ${look}, no characters, no people, no text. ${EMPTY_OF_PEOPLE_AND_WORDS}`,
       negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', ...(dramatic ? [] : ['dark night scene'])]),
     };
   }

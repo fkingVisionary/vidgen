@@ -628,6 +628,7 @@ export const SAY_WHAT_STYLE_PACK: ChannelStylePack = {
   promptFragment: CARTOON_STYLE_PACK.promptFragment,
   bannedLooks: [...CARTOON_STYLE_PACK.bannedLooks, 'photorealistic background', 'photograph', 'cartoon character pasted on a photo'],
   anchors: { character: null, set: null },
+  modernAnchors: { character: null, set: null },
 };
 
 /**

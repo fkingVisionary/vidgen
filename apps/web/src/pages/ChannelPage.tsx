@@ -32,6 +32,7 @@ import {
   type UploadForm,
 } from '../animation-plan.ts';
 import { BrandSection, CostumesWaitingLine } from '../components/brand.tsx';
+import { ModernSamples } from '../components/modern-samples.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
 import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
@@ -99,6 +100,8 @@ export function ChannelPage() {
           <p className="min-w-0 flex-1 basis-48 text-sm text-stone-600">See and hear {name}'s look, narrator and sound on a short true story before you make a full video.</p>
         </div>
       )}
+      {/* MODERN-1: the person and place of today a story of the last decades is drawn with (amber while none is picked). */}
+      {!archived && <ModernSamples channelRef={ref} />}
       <BrandSection channelRef={ref} />
       {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
       {!archived && <ConnectionSection channelRef={ref} />}

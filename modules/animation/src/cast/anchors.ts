@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ChannelStyleAnchors } from '@docengine/core';
+import { anchorsFor, DEFAULT_RECENT_YEARS, type ChannelStyleAnchors, type ChannelStyleGuideContent } from '@docengine/core';
 import type { Database, MediaAsset, Tx } from '@docengine/database';
 import { sniffImage, type StorageProvider } from '@docengine/providers';
 import sharp from 'sharp';
@@ -52,6 +52,18 @@ export async function loadAnchors(db: Db, storage: StorageProvider, anchors: Cha
     }
   }
   return out;
+}
+
+/** Recorded in the saved progress of a render drawn with the modern anchors (MODERN-1). */
+export const MODERN_ANCHORS_SUFFIX = 'modern-1';
+
+/**
+ * The anchors a story is drawn with under a guide (MODERN-1, SW-043): the modern figure and place for a story whose
+ * time and place name a year in the channel's modern band (its era setting's recentYears, else 50), once the channel
+ * has them; the channel's anchors otherwise.
+ */
+export function storyAnchors(content: Pick<ChannelStyleGuideContent, 'visualStyle' | 'profile'>, period: string | null | undefined): { anchors: ChannelStyleAnchors; modern: boolean } {
+  return anchorsFor(content.visualStyle, period, content.profile.editorial.commissioning.era?.recentYears ?? DEFAULT_RECENT_YEARS);
 }
 
 /** The side of a style swatch, px. */

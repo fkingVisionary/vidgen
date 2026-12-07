@@ -19,7 +19,7 @@ export interface CallFailure {
 export interface BenchCap {
   /** The cast library's budget: may a call estimated at `usd` be made (null: no price, never)? */
   budget: NonNullable<CastLibraryDeps['budget']>;
-  /** Every paid call through the provider_calls ledger, tagged with the run's id (request.lookBench). */
+  /** Every paid call through the provider_calls ledger, tagged with the run's id (request.lookBench, or the tag given). */
   call: CallProvider;
   /** Holds `usd` back from every call until `release` (the look judge's estimate, so the cast cannot spend it). */
   holdBack(usd: number): void;
@@ -35,9 +35,10 @@ export interface BenchCap {
  * estimate is checked against what the run has spent and what is held back
  * (a call without a price is never made: it could not be kept under the
  * cap); after it, the ledger's recorded cost counts instead of the estimate
- * when it is higher. The cap must be a number above 0.
+ * when it is higher. The cap must be a number above 0. `tag` names the
+ * request field the run's id is recorded under (the look bench's lookBench).
  */
-export function benchCap(db: Database, providers: ProviderSet, max: number, runId: string | null): BenchCap {
+export function benchCap(db: Database, providers: ProviderSet, max: number, runId: string | null, tag = 'lookBench'): BenchCap {
   if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) throw new Error(`A look bench cap must be a number of dollars above 0 (got ${String(max)})`);
   let spent = 0;
   let held = 0;
@@ -54,7 +55,7 @@ export function benchCap(db: Database, providers: ProviderSet, max: number, runI
     reserved[slot] = usd;
     return true;
   };
-  const tagged = (request: unknown) => (runId === null ? request : { ...(request && typeof request === 'object' ? request : { request }), lookBench: runId });
+  const tagged = (request: unknown) => (runId === null ? request : { ...(request && typeof request === 'object' ? request : { request }), [tag]: runId });
   const call: CallProvider = async (slot, operation, fn, opts = {}) => {
     const kind = slot === 'image' || slot === 'ai' ? slot : null;
     const was = kind ? (reserved[kind] ?? 0) : 0;

@@ -27,7 +27,7 @@ const AT = '2026-12-01T00:00:00.000Z';
 const he = historyEconomicsGuide(AT);
 const illustrated: ChannelStyleGuideContent = {
   ...he,
-  visualStyle: { name: 'Say What? illustrated', promptFragment: 'premium illustrated documentary, graphic-novel style, bold controlled outlines, rich cel shading, cinematic colour', bannedLooks: ['photoreal', 'flat vector clipart', '3D render'], anchors: he.visualStyle.anchors },
+  visualStyle: { name: 'Say What? illustrated', promptFragment: 'premium illustrated documentary, graphic-novel style, bold controlled outlines, rich cel shading, cinematic colour', bannedLooks: ['photoreal', 'flat vector clipart', '3D render'], anchors: he.visualStyle.anchors, modernAnchors: he.visualStyle.modernAnchors },
   rules: [],
   profile: ChannelProfile.parse(DRAMATIC_LOOK_PROFILE_V1),
 };

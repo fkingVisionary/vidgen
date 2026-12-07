@@ -1590,6 +1590,56 @@ that's looking strong", and asked for no changes.
 - **Not in this build** (NARR-3): walking across the scene, handling a
   prop, a right-facing drawing, modes in portrait (KI-536).
 
+## SW-043: Stories of the last decades are drawn with a modern person and place
+
+Date: 2026-12-07. Decided by: the owner, after story 1's first full render
+failed (2026-12-07, KI-437): its 2009 offices and streets came out as
+candlelit rooms, because every picture of the cast is drawn with the
+channel's style anchors, a 17th-century Dutch merchant and a tavern. Asked
+how to go on, the owner chose "Draw modern samples (Recommended)", as put to
+them: "I add a way to draw a person in modern clothes and a modern room in
+the same Say What? style (costs pennies). You approve them with one tap on
+your phone. Then story 1 is made again: about US$8 and about 2 hours. Old
+stories keep the old samples." Built as MODERN-1.
+
+- **A second pair of anchors on the guide.** The style pack has
+  `modernAnchors` (a person and a place) beside its `anchors`; a guide
+  version stored before has none (`packages/core/src/contracts/channel.ts`).
+  The channel's own anchors are not changed: the merchant and the tavern
+  stay its look for every story before the modern band.
+- **Which stories are modern.** A story is modern when the latest year its
+  time and place names (`periodOf`: the subjects' era, else the topic) is
+  within the channel's last `era.recentYears` (50 by default: 1976 on in
+  2026), or, with no year, when it is named as today's ("present day",
+  "contemporary", "21st century"). A year BC is never modern. Such a story is
+  drawn with the modern pair once the channel has one (`anchorsFor`,
+  `storyAnchors`); every other story, and every story before a pair is
+  picked, with the channel's anchors. The render records the choice in its
+  saved progress (`+modern-1`), so a render made before the pick is not
+  carried on with the other pair.
+- **Samples, then the owner's pick.** The channel page's "Modern look"
+  block draws three people of today (painted with the channel's character
+  anchor as a style-only reference) and three places (a room, a living room,
+  a street, from the style pack's words alone: a reference made of the
+  tavern carries its place into the picture). Each goes through the cast's
+  QA and a cap of US$1 a draw (a draw costs cents); a picture that fails
+  every attempt is left out. The owner taps one person and one place and
+  "Use this person and place". New art that becomes an anchor is the
+  owner's to approve, so nothing is picked for them.
+- **The pick is a new guide version** that differs from the newest only in
+  the modern pair. What is being made with the version before it (projects
+  not yet approved, episodes not yet approved) moves to it, each project with
+  an event naming who picked; nothing else in their guide changes because
+  the new version is the old one plus the pair. A story pinned further back
+  keeps its version (and the channel's anchors) until it adopts the newest.
+  The cast items an earlier render rejected under the version before are
+  drawn again under the new one (the library repaints a rejected item only
+  for a newer version).
+- **Older stories keep the old samples**, as the owner was told: the pair is
+  used only for a modern story.
+- **Built** (MODERN-1, 2026-12-07). Pick a new pair at any time: it is
+  another version, and the earlier versions are never edited.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

@@ -15,6 +15,8 @@ export {
   checkProfileReferences,
   profileReferenceProblems,
   setChannelEra,
+  setModernAnchors,
+  type ModernAnchorsSet,
   setChannelProfile,
   setScriptStyle,
   addReviewNote,
@@ -42,6 +44,7 @@ export {
   type ChannelListFilter,
   type ChannelStatusSet,
 } from './channel/lifecycle.ts';
+export { MODERN_CANDIDATE_ROLE, MODERN_DRAW_MAX_COST_USD, MODERN_FIGURES, MODERN_PERIOD, MODERN_PLACES, drawModernCandidates, isModernCandidate, modernAnchorsView, pickModernAnchors, type DrawModernOptions, type ModernAnchorsPicked } from './channel/modern-anchors.ts';
 export { seedAnimationLibrary } from './channel/seed.ts';
 export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatSeeded, type SayWhatSeedResult, type SayWhatSkipped, type SeedSayWhatOptions } from './channel/say-what-seed.ts';
 export { CastPromptError, castSeed, characterPrompt, defaultLikenessRule, isCorePose, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt } from './cast/prompts.ts';

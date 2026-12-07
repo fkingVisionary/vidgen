@@ -62,7 +62,8 @@ describe("the stick-figure look's prompts say how a body is built", () => {
 
 describe('the asset QA of a figure where the anchors are style only', () => {
   it('asks for the build against the anchor and for every drawing defect, as required keys', () => {
-    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.6-2026-12-06');
+    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.7-2026-12-07');
+    expect(qaSystemPrompt(sayWhat.content)).toContain('Answer true or false for EVERY set, never null: an ITEM that describes a plain or abstract backdrop');
     const qa = qaSystemPrompt(sayWhat.content);
     expect(qa).toContain("- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs");
     expect(qa).toContain('false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor\'s are thin');

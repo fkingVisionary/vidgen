@@ -2901,6 +2901,21 @@ person's), and one a person made are left alone. Storage that cannot take
 the anchors, or an anchor file missing from the image, is noted and left
 for the next deploy.
 
+**Modern anchors (MODERN-1, SW-043, 2026-12-07).** The style pack holds a
+second pair, `modernAnchors` (a person and a place of today, none until the
+owner picks them). The render and the cast library draw a story with
+`storyAnchors(guide, period)`: the modern pair when the story's latest year
+(or its "present day" wording) is within the channel's era `recentYears`
+(else 50) and a modern person is set, the channel's anchors otherwise. The
+seed never sets the pair. The channel page's "Modern look" block
+(`apps/api/src/routes/modern-anchors.ts`: GET, POST `/draw`, PUT) draws
+candidates through the cast's own painting, ledger and QA under a US$1 cap
+(`drawModernCandidates`, `modules/animation/src/channel/modern-anchors.ts`),
+kept as the channel's library images with `metadata.role:
+'anchor-candidate'`; the owner's pick of one person and one place is a new
+guide version (`setModernAnchors`), and the projects and episodes in
+progress on the version before it move to it, each with a project event.
+
 **The brand asset registry.** A brand file is a library media asset of its
 channel (kind VECTOR or FONT; no schema of its own). Its `metadata` carries
 `registry: 'brand'`, its role, the brand set and version, the licence (with

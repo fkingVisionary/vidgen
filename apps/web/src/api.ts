@@ -485,6 +485,12 @@ export const api = {
   decideCostume: (ref: string, key: string, decision: 'approve' | 'remove') =>
     request<import('@docengine/core').ChannelBrandView>('POST', `/api/channels/${encodeURIComponent(ref)}/brand/costumes/${encodeURIComponent(key)}/${decision}`),
   approveAllCostumes: (ref: string) => request<import('@docengine/core').ChannelBrandView>('POST', `/api/channels/${encodeURIComponent(ref)}/brand/costumes/approve-all`),
+  // ── Modern samples (MODERN-1): a person and a place of today in the channel's style ──
+  modernAnchors: (ref: string) => request<import('@docengine/core').ModernAnchorsPage>('GET', `/api/channels/${encodeURIComponent(ref)}/modern-anchors`),
+  /** Draws a new set of samples in the background (a few cents). */
+  drawModernAnchors: (ref: string) => request<import('@docengine/core').ModernAnchorsPage>('POST', `/api/channels/${encodeURIComponent(ref)}/modern-anchors/draw`),
+  /** The owner's pick: one person and one place become the modern samples (a new guide version). */
+  pickModernAnchors: (ref: string, pick: { character: string; set: string }) => request<import('@docengine/core').ModernAnchorsPickedView>('PUT', `/api/channels/${encodeURIComponent(ref)}/modern-anchors`, pick),
   // ── Progress: where each video is, how far along, who has it, since when, at what cost ──
   /** The board: every film with its progress, in the board's order, with the counts (how many need you) and the same per channel. */
   productions: (q: { channel?: string; view?: ProductionsBoardView['view']; archived?: boolean; internal?: boolean; limit?: number } = {}) =>

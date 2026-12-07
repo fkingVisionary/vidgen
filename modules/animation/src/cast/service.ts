@@ -21,7 +21,7 @@ import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
-import { loadAnchors, setAnchor, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
+import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
 import { QA_PROMPT_VERSION, QA_TASK, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
@@ -236,10 +236,10 @@ export class CastLibrary {
     return this.deps.guide ?? getEffectiveGuide(this.deps.db, this.channelId);
   }
 
-  /** The guide's anchors with their bytes (read once per guide version). */
+  /** The guide's anchors for the library's period (storyAnchors: a modern story's modern ones) with their bytes (read once per guide version). */
   async anchors(guide?: EffectiveGuide): Promise<LoadedAnchors> {
     const g = guide ?? (await this.guide());
-    if (this.anchorsCache?.guideId !== g.guideId) this.anchorsCache = { guideId: g.guideId, anchors: await loadAnchors(this.deps.db, this.deps.providers.storage, g.content.visualStyle.anchors) };
+    if (this.anchorsCache?.guideId !== g.guideId) this.anchorsCache = { guideId: g.guideId, anchors: await loadAnchors(this.deps.db, this.deps.providers.storage, storyAnchors(g.content, this.deps.period).anchors) };
     return this.anchorsCache.anchors;
   }
 
@@ -583,22 +583,29 @@ export class CastLibrary {
    * CAST_QA_MAX_REGENERATIONS redraws), and nothing is saved: the caller
    * decides what becomes an anchor. `nonce` varies the seed (a fresh candidate
    * is a new picture, not the same one again).
+   *
+   * `styleOfAnchor` (MODERN-1, figures only): the figure is painted with the
+   * channel's own character anchor as its reference (the drawing style only:
+   * a different person, in the clothes described) and checked against it, so
+   * a modern figure keeps the channel's look. The guide's set anchor is never
+   * a candidate's reference (its place reads through).
    */
-  async paintAnchorCandidate(input: AnchorCandidateSpec, opts: { nonce?: string } = {}): Promise<AnchorCandidate> {
+  async paintAnchorCandidate(input: AnchorCandidateSpec, opts: { nonce?: string; styleOfAnchor?: boolean } = {}): Promise<AnchorCandidate> {
     const guide = await this.guide();
     const none: LoadedAnchors = { character: null, set: null, problems: [] };
-    const style = promptStyleOf(guide, false);
     const seedParts = ['anchor', input.role, input.key, guide.guideId, opts.nonce ?? ''];
     if (input.role === 'character') {
       const spec = CastCharacterSpec.parse({ key: input.key, name: input.name, description: input.description, role: 'style anchor candidate', basis: 'FICTION', costume: input.costume, features: input.features });
       if (isPresenter(visualPolicy(guide.content.profile), spec.key, spec.name)) throw new CastPresenterError(`anchor candidate ${spec.key}`);
-      const prompt = characterPrompt(style, spec);
-      const done = await this.generate({ kind: 'character', item: `anchor:character:${spec.key}`, prompt, size: CAST_SPRITE_SIZE, references: [], anchor: null, anchorIds: none, seedParts, description: `${spec.description}; costume: ${spec.costume}; features: ${spec.features}`, model: imageModelOf(guide) });
+      const own = opts.styleOfAnchor ? await loadAnchors(this.deps.db, this.deps.providers.storage, { character: guide.content.visualStyle.anchors.character, set: null }) : none;
+      const anchor = spriteAnchor(own);
+      const prompt = characterPrompt(promptStyleOf(guide, !!anchor), spec);
+      const done = await this.generate({ kind: 'character', item: `anchor:character:${spec.key}`, prompt, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: own, seedParts, description: `${spec.description}; costume: ${spec.costume}; features: ${spec.features}`, model: imageModelOf(guide) });
       const r = done.painted.result;
       return { role: 'character', bytes: r.bytes, mimeType: r.mimeType, width: r.width, height: r.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };
     }
     const spec = CastSetSpec.parse({ key: input.key, name: input.name, description: input.description });
-    const prompt = setPrompt(style, spec.description);
+    const prompt = setPrompt(promptStyleOf(guide, false), spec.description);
     const done = await this.generate({ kind: 'set', item: `anchor:set:${spec.key}`, prompt, size: CAST_SET_PAINT_SIZE, references: [], anchor: null, anchorIds: none, seedParts, description: spec.description, model: imageModelOf(guide) });
     const r = done.painted.result;
     return { role: 'set', bytes: await cropToFrame(r.bytes), mimeType: 'image/png', width: CAST_SET_SIZE.width, height: CAST_SET_SIZE.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };

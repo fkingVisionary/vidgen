@@ -42,7 +42,7 @@ import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolic
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.6-2026-12-06';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.7-2026-12-07';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -152,7 +152,7 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
     : '';
   // The anchors show how the channel draws, never what a picture shows: a set that repeats the anchor's place fails.
   const placeCheck = anchorIsStyleOnly(v)
-    ? `\n- rightPlace (SETS ONLY, else null): the CANDIDATE shows the place the ITEM describes, with its own architecture, furniture and layout. The STYLE ANCHOR is a DIFFERENT place, shown only for its drawing style: a candidate that repeats the anchor's room, buildings, furniture or composition instead of the place asked for (a "chapel" that is the anchor's room with an altar in it, a "study" walled with the anchor's house fronts) is false, and so is one that is not recognisably the place described.`
+    ? `\n- rightPlace (SETS ONLY, else null): the CANDIDATE shows the place the ITEM describes, with its own architecture, furniture and layout. The STYLE ANCHOR is a DIFFERENT place, shown only for its drawing style: a candidate that repeats the anchor's room, buildings, furniture or composition instead of the place asked for (a "chapel" that is the anchor's room with an altar in it, a "study" walled with the anchor's house fronts) is false, and so is one that is not recognisably the place described. Answer true or false for EVERY set, never null: an ITEM that describes a plain or abstract backdrop (a colour field, a split or blank stage, a simple surface with a few objects) is true when the CANDIDATE is that backdrop with nothing of the anchor's place, false when it shows the anchor's room or some other place.`
     : '';
   // Where the anchors are style only, a figure is also held to the anchor's build, and searched for drawing defects.
   const figureChecks = anchorIsStyleOnly(v)
