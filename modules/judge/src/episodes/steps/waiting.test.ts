@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Decision, DirectorCtx, EpisodeSnapshot, ResumeSnap } from '../director-ctx.ts';
-import { decideWatched, loadOwnerWaits, ownerWaitsOf, STALL_LOOKS, STALL_MIN_MS, waitFingerprint, type WaitingFact } from './waiting.ts';
+import { currentRendersOf, decideWatched, loadOwnerWaits, ownerWaitsOf, STALL_LOOKS, STALL_MIN_MS, waitFingerprint, type WaitingFact } from './waiting.ts';
 
 /** The fields of a snapshot the watch reads: an episode at ORDERING whose story K1 waits (KI-286's refused revision, say). */
 function snapAt(now: Date, o: { jobs?: string[]; status?: string; resumes?: ResumeSnap[] } = {}): EpisodeSnapshot {
@@ -70,11 +70,11 @@ function episodeAt(status: string, members: ReturnType<typeof story>[], o: { now
   } as unknown as EpisodeSnapshot;
 }
 
-/** A Director's context whose channel reads so (null: none), with these newest-first renders. */
-function ctxOf(channel: { status: string; autonomyLevel: string } | null, o: { renders?: { projectId: string; status: string }[]; autopilotEnabled?: boolean } = {}): DirectorCtx {
+/** A Director's context whose channel reads so (null: none), with these newest-first renders (of an approved storyboard unless they say). */
+function ctxOf(channel: { status: string; autonomyLevel: string } | null, o: { renders?: { projectId: string; status: string; storyboard?: { status: string } }[]; autopilotEnabled?: boolean } = {}): DirectorCtx {
   return {
     deps: { autopilotEnabled: o.autopilotEnabled },
-    db: { channel: { findUnique: async () => channel }, animationRender: { findMany: async () => o.renders ?? [] } },
+    db: { channel: { findUnique: async () => channel }, animationRender: { findMany: async () => (o.renders ?? []).map((r) => ({ storyboard: { status: 'APPROVED' }, ...r })) } },
   } as unknown as DirectorCtx;
 }
 
@@ -149,5 +149,30 @@ describe("KI-656: a story waiting for its owner's step is theirs, never a stall"
       { projectId: 'p-K1', status: 'FAILED' },
     ];
     expect(await loadOwnerWaits(ctxOf({ status: 'ACTIVE', autonomyLevel: 'L0' }, { renders }), s)).toEqual(['K2']);
+  });
+
+  it("KI-659: a render of a storyboard since replaced is not the story's: the story waits for its owner to start the new one", async () => {
+    const L0 = { status: 'ACTIVE', autonomyLevel: 'L0' };
+    // The pilot's story 1: made first, rendered, then voiced and planned again; the new storyboard approved (the one
+    // its render was made of superseded), nothing rendered of it yet.
+    const s = episodeAt('SCRIPTING', [story('K1', 'STORYBOARD_APPROVED')], { first: 'p-K1' });
+    const old = { projectId: 'p-K1', status: 'SUCCEEDED', storyboard: { status: 'SUPERSEDED' } };
+    expect(await loadOwnerWaits(ctxOf(L0, { renders: [old] }), s)).toEqual(['K1']);
+    // Before KI-659 the old render counted: the Judge seemed to have it, and the wait was counted towards a stall.
+    expect(ownerWaitsOf(s, new Map([['p-K1', 'SUCCEEDED']]))).toEqual([]);
+    // The new render queued, running or finished is the story's own again; so is one that failed (its lane says so).
+    for (const status of ['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']) expect(await loadOwnerWaits(ctxOf(L0, { renders: [{ projectId: 'p-K1', status }, old] }), s)).toEqual([]);
+    // In production, with a story still being planned beside it.
+    const p = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'VISUAL_PLANNING', { segmentStatus: 'PLANNED' })]);
+    expect(await loadOwnerWaits(ctxOf(L0, { renders: [old] }), p)).toEqual(['K1', 'K2']);
+    // Each story's newest render counts, while its storyboard is still approved.
+    expect(
+      currentRendersOf([
+        { projectId: 'a', status: 'SUCCEEDED', approved: false },
+        { projectId: 'a', status: 'FAILED', approved: true },
+        { projectId: 'b', status: 'RUNNING', approved: true },
+        { projectId: 'b', status: 'SUCCEEDED', approved: true },
+      ]),
+    ).toEqual(new Map([['b', 'RUNNING']]));
   });
 });

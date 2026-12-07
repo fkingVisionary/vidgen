@@ -872,6 +872,16 @@ describe('Waits kept for the dashboard, and a stall held (the A5b2 review)', () 
     for (const p of Object.values(stories)) await db.project.update({ where: { id: p }, data: { status: 'STORYBOARD_REVIEW' } });
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', waiting: gate });
     expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 0, idle: false, owner: keys });
+    // KI-659: one story rendered, then planned again and its new storyboard approved (the storyboard its render was made
+    // of superseded): that render is not its animation, so it waits for its owner to start the new one, never counted.
+    const again = Object.values(stories)[0]!;
+    await rendered(db, again);
+    await db.storyboard.updateMany({ where: { projectId: again, status: 'APPROVED' }, data: { status: 'SUPERSEDED' } });
+    const approvedScript = await db.script.findFirstOrThrow({ where: { projectId: again, status: 'APPROVED' }, orderBy: { version: 'desc' } });
+    await db.storyboard.create({ data: { projectId: again, scriptId: approvedScript.id, version: 2, status: 'APPROVED', scope: 'FULL' } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', waiting: gate });
+    expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 0, idle: false, owner: keys });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
     await db.channel.update({ where: { id: ep.channelId }, data: { autonomyLevel: 'L1' } });
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', waiting: gate });
     expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 1, idle: true });

@@ -430,6 +430,11 @@ interface RenderRow {
   interrupted: boolean;
   /** Where its running attempt resumed after a restart: the newest ANIMATION_RENDER_RESUMED since it started (KI-23). */
   resumed: unknown;
+  /**
+   * KI-659: it was made of a storyboard still approved. Approving a new storyboard supersedes the one before it, and a
+   * render of a replaced storyboard is not the story's animation (as the Director's segment marks read it).
+   */
+  current_board: boolean;
 }
 
 const ResumedAt = z.object({ scene: z.number().int().positive(), scenes: z.number().int().positive() });
@@ -568,7 +573,8 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
              (SELECT e.data FROM project_events e
                WHERE e.project_id = r.project_id AND e.type = ${EVENT.ANIMATION_RENDER_RESUMED} AND e.data ->> 'renderId' = r.id::text
                  AND e.created_at >= COALESCE(r.started_at, r.created_at)
-               ORDER BY e.created_at DESC LIMIT 1) AS resumed
+               ORDER BY e.created_at DESC LIMIT 1) AS resumed,
+             EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.status = 'APPROVED') AS current_board
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
@@ -1108,6 +1114,10 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const segment = storySegments.find((s) => (projectId !== null && s.storyProjectId === projectId) || (c !== null && s.candidateId === c.id)) ?? null;
     const jobs = projectId ? l.jobTypes.get(projectId) : undefined;
     const render = projectId ? l.renders.get(projectId)?.latest : null;
+    // KI-659: the lane reads the render of the story's current storyboard. Once a new storyboard is approved, the
+    // finished render of the one it replaced (the pilot's story 1, voiced and planned again) is not its animation: its
+    // lane asks for the new render ("start its animation"), not "The Judge is watching the animation".
+    const animation = render?.current_board ? render : null;
     const action = projectId ? l.actions.get(projectId) : undefined;
     const escalation = standingEscalation(escalationOf(action), {
       jobsActive: !!jobs && (jobs.running.length > 0 || jobs.queued.length > 0),
@@ -1123,7 +1133,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       failedFromStatus: member?.failedFromStatus ?? null,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
-      render: render ? { status: render.status, passed: passedRender(action), resumed: render.status === 'RUNNING' ? resumedOf(render.resumed) : null, interrupted: render.status === 'QUEUED' && render.interrupted } : null,
+      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted } : null,
       segment: segment ? { status: segment.status } : null,
       otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),
       escalation: escalation ? { kind: escalation.kind } : null,

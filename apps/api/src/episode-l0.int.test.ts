@@ -541,3 +541,53 @@ describe("KI-656: at L0 a story waiting for its owner's step says so on its lane
     expect(steps(await page(off))).toEqual(atL0);
   });
 });
+
+describe('KI-659: once a new storyboard is approved, the render of the one it replaced is not the story\'s animation', () => {
+  it('its lane asks its owner to start the new render and Needs you lists it, until the new render is queued', async () => {
+    const s = await start();
+    const slug = 'say-what-l0-new-board';
+    const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L0' } });
+    const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
+    s.pitch.queue(pilotPitch());
+    await s.director.advance(ep.id, 'test');
+    await s.c.runner.drain();
+    await quiet(s.c);
+    await s.call('POST', `/api/episodes/${ep.id}/decision`, { decision: 'APPROVE', oneStoryFirst: false });
+    await quiet(s.c);
+    await s.director.advance(ep.id, 'test');
+    await quiet(s.c);
+    const p1 = (await storiesOf(db, ep.id)).K1!;
+    const page = () => s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    const lane = (v: EpisodePageView) => v.progress.stories.find((x) => x.projectId === p1)!;
+    const steps = (v: EpisodePageView) => v.progress.needsYou.filter((n) => n.kind === 'STEP' && n.story === lane(v).n).map((n) => [n.title, n.href, n.action]);
+
+    // Story 1 made on its pages to a finished render (the Judge only advises at L0): the Judge has it, not the owner.
+    await researched(db, p1);
+    await scriptApproved(db, p1);
+    await narrated(db, p1, 300_000, await voiceProfile(db));
+    const first = await rendered(db, p1);
+    let v = await page();
+    expect(lane(v)).toMatchObject({ state: 'JUDGE', doing: EPISODE_PROGRESS_WORDS.judge.RENDER, needsYou: null });
+    expect(steps(v)).toEqual([]);
+
+    // Voiced and planned again, its new storyboard approved (the one the render was made of superseded): the render is
+    // not its animation any more. Its lane asks for the new render, and Needs you links to the Animation page.
+    const script = await db.script.findFirstOrThrow({ where: { projectId: p1, status: 'APPROVED' }, orderBy: { version: 'desc' } });
+    await db.storyboard.updateMany({ where: { projectId: p1, status: 'APPROVED' }, data: { status: 'SUPERSEDED' } });
+    const board = await db.storyboard.create({ data: { projectId: p1, scriptId: script.id, version: 2, status: 'APPROVED', scope: 'FULL' } });
+    await db.project.update({ where: { id: p1 }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date() } });
+    v = await page();
+    const title = lane(v).title;
+    expect(lane(v)).toMatchObject({ state: 'YOU', doing: 'Waits for you: start its animation', needsYou: 'Waits for you: start its animation' });
+    expect(steps(v)).toEqual([[`“${title}”: start its animation`, `/projects/${p1}/animation#render`, 'Open the animation']]);
+    // The card still offers the old render's video to watch: it is the newest finished one.
+    expect(lane(v).video?.url).toBe(`/api/media/${first.assetId}`);
+
+    // The new render queued: the owner's step is taken, the lane says it waits to start.
+    await db.animationRender.create({ data: { projectId: p1, storyboardId: board.id, storyboardVersion: 2, status: 'QUEUED', maxCostUsd: 12 } });
+    v = await page();
+    expect(lane(v)).toMatchObject({ state: 'WAIT', doing: EPISODE_PROGRESS_WORDS.wait.QUEUED });
+    expect(steps(v)).toEqual([]);
+  });
+});

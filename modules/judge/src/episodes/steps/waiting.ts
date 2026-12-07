@@ -91,8 +91,9 @@ export type NewestRender = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
  * the episode's page says it by, which lists it in Needs you): at a gate, or at a step only they start, with nothing of
  * its own queued or running, outside the episode's planned waits (an approved script before the running order, a
  * narration before the running time check, unless it is the story made one story first). `renders`: the newest render
- * of each story at an approved storyboard (none: it waits to be rendered; finished, the Judge's advice and then the
- * episode's hold ask for it; failed, its lane says so).
+ * of each story at an approved storyboard, while that render's storyboard is still approved (currentRendersOf, KI-659;
+ * none: it waits to be rendered; finished, the Judge's advice and then the episode's hold ask for it; failed, its lane
+ * says so).
  */
 export function ownerWaitsOf(snap: Pick<EpisodeSnapshot, 'episode' | 'members' | 'candidates'>, renders: ReadonlyMap<string, NewestRender> = new Map()): string[] {
   const e = snap.episode;
@@ -132,10 +133,30 @@ export async function loadOwnerWaits(ctx: DirectorCtx, snap: EpisodeSnapshot): P
   const channel = await ctx.db.channel.findUnique({ where: { id: snap.episode.channelId }, select: { status: true, autonomyLevel: true } });
   if (channel?.status !== 'ACTIVE' || (channel.autonomyLevel !== 'L0' && ctx.deps.autopilotEnabled !== false)) return [];
   const boards = snap.members.filter((m) => !m.archived && m.status === 'STORYBOARD_APPROVED').map((m) => m.projectId);
-  const rows = boards.length ? await ctx.db.animationRender.findMany({ where: { projectId: { in: boards } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { projectId: true, status: true } }) : [];
+  if (!boards.length) return ownerWaitsOf(snap);
+  const rows = await ctx.db.animationRender.findMany({
+    where: { projectId: { in: boards } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { projectId: true, status: true, storyboard: { select: { status: true } } },
+  });
+  return ownerWaitsOf(snap, currentRendersOf(rows.map((r) => ({ projectId: r.projectId, status: r.status, approved: r.storyboard.status === 'APPROVED' }))));
+}
+
+/**
+ * KI-659: each story's newest render as its lane reads it (episode-views): its newest render, while the storyboard it
+ * was made of is still approved; none once a new storyboard replaced that one (the pilot's story 1, voiced and planned
+ * again after its third render), so its lane asks its owner to start the new render and the stall watch keeps that
+ * wait as theirs. `rows`: newest first, each with whether its storyboard is still approved.
+ */
+export function currentRendersOf(rows: readonly { projectId: string; status: NewestRender; approved: boolean }[]): Map<string, NewestRender> {
+  const seen = new Set<string>();
   const renders = new Map<string, NewestRender>();
-  for (const r of rows) if (!renders.has(r.projectId)) renders.set(r.projectId, r.status);
-  return ownerWaitsOf(snap, renders);
+  for (const r of rows) {
+    if (seen.has(r.projectId)) continue;
+    seen.add(r.projectId);
+    if (r.approved) renders.set(r.projectId, r.status);
+  }
+  return renders;
 }
 
 /** The facts a wait is about, hashed: any change of them (or of the sentence) is progress. */
