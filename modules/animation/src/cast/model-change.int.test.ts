@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
+import { castIndex } from '../stage/inputs.ts';
+import { withoutOwed } from '../stage/owed.ts';
 import { CastLibrary } from './service.ts';
 
 /**
@@ -136,5 +138,43 @@ describe("a change of the channel's image model", () => {
     expect(await lib.owesModel(pieter.item)).toBe(false);
     expect((await lib.ensureCharacter(PIETER)).created).toBe(false);
     expect(requests).toHaveLength(0);
+  });
+
+  it("leaves out of the estimate's library what a render draws again for the model, so it is counted (KI-680)", async () => {
+    await seedAnimationLibrary(db);
+    const he = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    const withModel = (imageModel: string | null): EffectiveGuide => ({ ...he, content: { ...he.content, profile: ChannelProfile.parse({ ...he.content.profile, production: { ...he.content.profile.production, imageModel } }) } });
+    const { set } = providers(new Vision());
+    const library = (imageModel: string | null) => CastLibrary.forChannel({ db, providers: set, guide: withModel(imageModel) }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const before = await library(null);
+    const pieter = await before.ensureCharacter(PIETER);
+    await before.ensurePose(pieter.item.id, 'point');
+    const jan = await before.ensureCharacter(JAN);
+    await before.ensurePose(jan.item.id, 'point');
+    await before.ensureSet(TAVERN);
+    const index = await castIndex(db, he.channelId);
+    expect(index.characters.find((c) => c.key === 'jan')!.poses).toContain('point');
+    // Under the model they were drawn with, nothing owes it: the library is counted as it is.
+    expect(await withoutOwed(db, before, he.channelId, index)).toEqual({ cast: index, owed: 0 });
+
+    // The channel now names "new-model"; Jan alone is drawn again with it. His poses, drawn from his old picture, were
+    // retired with it (missing from the library: counted as new already). One drawn after it with the old model owes it.
+    const after = await library('new-model');
+    expect((await after.ensureCharacter(JAN)).created).toBe(true);
+    expect((await before.ensurePose(jan.item.id, 'shrug')).created).toBe(true);
+    const now = await castIndex(db, he.channelId);
+    expect(now.characters.find((c) => c.key === 'jan')!.poses).toEqual(['shrug']);
+    const { cast, owed } = await withoutOwed(db, after, he.channelId, now);
+    // Pieter (and every pose of his) and the tavern are missing, so counted as new; Jan stays, without the old-model pose.
+    const pieterPoses = now.characters.find((c) => c.key === 'pieter')!.poses;
+    expect(pieterPoses).toContain('point');
+    expect(cast.characters.map((c) => c.key)).toEqual(now.characters.map((c) => c.key).filter((k) => k !== 'pieter'));
+    expect(cast.characters.find((c) => c.key === 'jan')!.poses).toEqual([]);
+    expect(cast.sets.map((s) => s.key)).toEqual(now.sets.map((s) => s.key).filter((k) => k !== 'tavern'));
+    expect(owed).toBe(1 + pieterPoses.length + 1 + 1);
+    // A MOCK image provider owes nothing, whatever model is named.
+    const mock = providers(new Vision(), { mock: true });
+    const placeholder = await CastLibrary.forChannel({ db, providers: mock.set, guide: withModel('newer-model') }, HISTORY_ECONOMICS_CHANNEL.slug);
+    expect((await withoutOwed(db, placeholder, he.channelId, now)).owed).toBe(0);
   });
 });

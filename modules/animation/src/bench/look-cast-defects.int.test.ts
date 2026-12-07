@@ -25,7 +25,7 @@ const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync
 const DANCER = 'the-dancers-of-strasbourg-1/dancing';
 const DEFECT = 'two pupils in one eye';
 
-/** A vision model that passes every picture and scores every scene 7; the judge answers the cast defects it is scripted to see. */
+/** A vision model that passes every picture and scores every scene 8 (Say What?'s pass mark since SW-050); the judge answers the cast defects it is scripted to see. */
 class ScriptedVision implements AIProvider {
   readonly info: AIProvider['info'] = { kind: 'AI', name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS', usdPerUnit: 1e-7 }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS', usdPerUnit: 5e-7 }] };
   /** Scene id → what the judge says of its cast. */
@@ -41,7 +41,7 @@ class ScriptedVision implements AIProvider {
     if (req.task === 'animation.cast-qa') this.qaCalls++;
     const object =
       req.task === 'animation.look-judge'
-        ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, issues: [], ...(this.sees[m[1]!] ? { castDefects: this.sees[m[1]!] } : {}) })) }
+        ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [], ...(this.sees[m[1]!] ? { castDefects: this.sees[m[1]!] } : {}) })) }
         : req.task === 'animation.set-surfaces'
           ? { floorY: 0.9, surfaces: [] }
           : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] };
@@ -96,7 +96,7 @@ describe("the look judge's cast defects in the look bench", () => {
     const one = await bench(providers, { runId: 'defect-1' });
     expect(one.r.judged).toBe(true);
     // The scene is scored as the judge scored it: the defect is not a staging fault.
-    expect(one.r.scenes.find((s) => s.id === 'SH001')).toMatchObject({ score: 7, ok: true });
+    expect(one.r.scenes.find((s) => s.id === 'SH001')).toMatchObject({ score: 8, ok: true });
     // The judge was told what a cast defect is, and which cast pictures are on screen in each scene.
     expect(ai.judge.length).toBeGreaterThan(0);
     for (const call of ai.judge) expect(call.system).toContain(CAST_DEFECTS_RULE);

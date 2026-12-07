@@ -32,6 +32,7 @@ import {
   SAY_WHAT_HONESTY_LABELS,
   SAY_WHAT_LABELS_DECISION,
   SAY_WHAT_LOOK_DECISION,
+  SAY_WHAT_MODEL_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
   SAY_WHAT_MUSIC,
   SAY_WHAT_MUSIC_DECISION,
@@ -204,6 +205,15 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(doc('docs/design/ANTHOLOGY_EPISODES.md')).toContain(`\`production.videoCapUsd = ${SAY_WHAT_VIDEO_CAP_USD}\``);
     // About $66 for the three-story pilot: 110 × 3/5.
     expect(Math.round((SAY_WHAT_EPISODE_CAP_USD * 3) / 5)).toBe(66);
+  });
+
+  it("draws with the owner's image model and passes a scene's look at 8 of 10 (SW-050)", () => {
+    expect(SAY_WHAT_MODEL_DECISION).toEqual({ decision: 'SW-050', date: '2026-12-07', imageModel: 'bytedance:seedream@5.5', lookThreshold: 8 });
+    expect(profile.production).toMatchObject({ imageModel: SAY_WHAT_MODEL_DECISION.imageModel, lookThreshold: SAY_WHAT_MODEL_DECISION.lookThreshold });
+    const entry = decision(SAY_WHAT_MODEL_DECISION.decision);
+    expect(entry).toContain('## SW-050: Say What? is drawn with Seedream 5.5');
+    expect(entry).toContain(`Date: ${SAY_WHAT_MODEL_DECISION.date}`);
+    expect(entry).toContain(`\`${SAY_WHAT_MODEL_DECISION.imageModel}\``);
   });
 
   it('narrates only with the owner\'s chosen voice, through its own family (§6, SW-008, SW-011)', () => {

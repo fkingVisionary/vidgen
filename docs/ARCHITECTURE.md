@@ -3271,6 +3271,23 @@ files a cell lists), `POST …/:runId/cancel`; records are storage objects
 under `bench/models`. The page is `/channels/say-what/models`. Choosing a
 model is the owner's; MODEL-2 then sets it on the guide.
 
+### Drawing model change (MODEL-2)
+
+A channel's drawing model is its guide's `production.imageModel` (Say
+What?: `bytedance:seedream@5.5` and `lookThreshold` 8, SW-050, given to
+production's channel by the once-only seed step `withDrawingModel`). Each
+library picture's QA record names the model it was drawn with
+(`qa.model`; before MODEL-2, its guide version's model or the provider's
+default). `CastLibrary.owesModel` says an approved picture drawn with
+another model is drawn again the first time a render asks for it (the
+render's cast step and the `ensure*` calls); a redraw that fails its check
+keeps the approved picture and is marked (`qa.modelRedraw`) so it is not
+tried again for that model, and one the budget or the provider refuses
+is tried again next time. MOCK pictures never owe a model. The render
+estimate leaves what owes the model out of the library it prices
+(`withoutOwed`, `stage/owed.ts`), so each is counted as a new picture,
+and reports how many of the story's are redrawn (`modelRedraws`).
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |

@@ -3,9 +3,11 @@ import { AnimationRenderReport, AnimationRenderRequest, type AnimationEstimateVi
 import type { AnimationRender, Database, Job, Project } from '@docengine/database';
 import { ConflictError, NotFoundError, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
+import { CastLibrary } from '../cast/service.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { estimateRender, unpricedImageModel } from './estimate.ts';
 import { loadRenderInputs } from './inputs.ts';
+import { withoutOwed } from './owed.ts';
 
 /**
  * Animated renders for the API: the estimate shown before a render is
@@ -102,6 +104,7 @@ export class AnimationService {
       imageUsdEach: null,
       imagesUsd: null,
       totalUsd: null,
+      modelRedraws: 0,
       ceilingUsd,
       channel,
       eligibleTracks: 0,
@@ -114,10 +117,17 @@ export class AnimationService {
     const active = await this.running(project.id);
     if (active) blocked.push(`An animated render is already ${active.status.toLowerCase()} (job ${active.id})`);
     try {
-      const inputs = await loadRenderInputs(db, { projectId: project.id, storyboardId: row.id, version: row.version });
-      const e = estimateRender(inputs, providers, project.title, { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}) });
+      const loaded = await loadRenderInputs(db, { projectId: project.id, storyboardId: row.id, version: row.version });
+      // The approved pictures drawn with another image model are drawn again by the render: counted as new (KI-680).
+      const lib = await CastLibrary.forChannel({ db, providers, guide: loaded.guide }, loaded.guide.channelId);
+      const owed = await withoutOwed(db, lib, loaded.guide.channelId, loaded.cast);
+      const inputs = owed.owed ? { ...loaded, cast: owed.cast } : loaded;
+      const opts = { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}) };
+      const e = estimateRender(inputs, providers, project.title, opts);
+      // Of those, the ones this story would use (the library's other pictures are drawn again when a story asks for them).
+      const modelRedraws = owed.owed ? e.newImages - estimateRender(loaded, providers, project.title, opts).newImages : 0;
       const tracks = await eligibleTracks(db, inputs.guide);
-      Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, eligibleTracks: tracks.length });
+      Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, modelRedraws, eligibleTracks: tracks.length });
       const unpriced = unpricedImageModel(inputs.guide, providers.image);
       if (unpriced) blocked.push(unpriced);
       else if (e.totalUsd === null) blocked.push('The render cannot be priced (the AI or image provider has no price for it): a render whose spend cannot be bounded is not started');

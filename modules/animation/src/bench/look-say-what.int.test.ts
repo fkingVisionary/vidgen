@@ -31,7 +31,7 @@ import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, lookBe
  * people in every shot, a pose for what each does, no words on the picture),
  * MOCK images and storage and a scripted vision
  * model (every picture passes its QA, every set has a low step to rest things
- * on, the look judge scores every scene 7), a real Remotion render at 320×180
+ * on, the look judge scores every scene 8, Say What?'s pass mark since SW-050), a real Remotion render at 320×180
  * and real ffmpeg frame sampling. No paid call. The production say-what
  * channel is seeded first and must come out exactly as it went in.
  *
@@ -52,7 +52,7 @@ const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-hea
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
 
-/** A vision model that passes every picture (never the presenter) and scores every scene 7 (USD per input and output token). */
+/** A vision model that passes every picture (never the presenter) and scores every scene 8 (Say What?'s pass mark since SW-050) (USD per input and output token). */
 class ScriptedVision implements AIProvider {
   readonly info: AIProvider['info'];
   calls: { task: string; system: string; user: string; labels: string[] }[] = [];
@@ -67,7 +67,7 @@ class ScriptedVision implements AIProvider {
     this.calls.push({ task: req.task, system: req.system ?? '', user, labels: req.messages.flatMap((m) => (m.images ?? []).map((i) => i.label ?? '')) });
     const object =
       req.task === 'animation.look-judge'
-        ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, issues: [] })) }
+        ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) }
         : req.task === 'animation.set-surfaces'
           ? { floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] }
           : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] };

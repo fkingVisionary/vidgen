@@ -345,6 +345,11 @@ export interface AnimationEstimateView {
   imageUsdEach: number | null;
   imagesUsd: number | null;
   totalUsd: number | null;
+  /**
+   * Approved library pictures drawn with another image model than the channel's now, which the render draws again
+   * (MODEL-2, SW-050, KI-680): counted in newImages. Absent from an older server's estimate.
+   */
+  modelRedraws?: number;
   /** The server's ceiling per render (ANIMATION_MAX_COST_USD). */
   ceilingUsd: number;
   channel: { id: string; slug: string; name: string } | null;

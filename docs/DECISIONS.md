@@ -1825,6 +1825,40 @@ Alternatives not taken: keep re-rendering until the checks pass (the owner's "no
 from); judge only the finished video and fix by re-rendering (slower, and it redraws nothing); stop the render at the
 first drawing defect (one bad drawing would stop a whole story; it is drawn again instead, or left out).
 
+## SW-050: Say What? is drawn with Seedream 5.5, and a scene passes its look at 8 of 10
+
+Date: 2026-12-07. Status: decided by the owner ("I feel like we almost certainly go to a better model we are already
+spending 60 dollars or something so the extra few doesn't really matter for improvements and yeah the judge gate
+absolutely needs to move up"), after the drawing model comparison (MODEL-1), and confirmed on its price ("Okay that's
+not to bad"). Built as MODEL-2 (KI-679 to KI-683).
+
+The comparison drew the same ten of story 1's pictures (four of its people, a pose of each and two places) with four
+models, each with the library's own prompt, references and drawing check, for US$0.80 in all. The drawing check
+passed FLUX.2 [klein] 4B (the model in use) on 6 of 10, FLUX 3 Klein on 7, FLUX 3.1 on 8 and Seedream 5.5 on all 10.
+In the comparison a picture cost about 3.1 US cents with Seedream 5.5 (it charges US$0.008 for each reference; a pose
+sends two), 1.6 with FLUX 3.1, 0.8 with FLUX 3 Klein and 0.2 with the model before.
+
+- **Every picture of Say What? is drawn with Seedream 5.5** (`bytedance:seedream@5.5`, the channel profile's
+  `production.imageModel`): people, poses, props and places. The approved style anchors are not drawn again: they are
+  the owner's approved art, and the comparison drew with them as references.
+- **A rendered scene passes its look at 8 of 10** (`production.lookThreshold`; 6 before). A scene whose lowest look
+  score is under 8 is staged again once, as before (SW-049).
+- **Pictures drawn with the earlier model are drawn again the first time a render asks for them**, with their check;
+  each picture's QA record now names its model. One whose redraw fails its check keeps its approved picture and is not
+  tried again for this model (nobody is left out for a change of model); one the budget or the provider refuses is
+  tried again next time.
+- Production's channel gets it as one new guide version, and the work in progress (story 1, the episode) moves to it;
+  a channel the seed makes from now on has it from its version 1.
+
+Costs: about 3 cents a picture instead of 0.2. Story 1's next render draws its whole cast again (about 110 pictures and
+their checks, US$5 to US$8 more than its render 3); a later story draws only what it adds. The render's estimate
+counts the references each picture is painted with, and the pictures it would draw again. The render limit and the
+episode budget are the owner's to raise (asked separately).
+
+Alternatives not taken: FLUX 3.1 (8 of 10, about half Seedream's price); FLUX 3 Klein (7 of 10); keep the model and
+raise only the pass mark (more pictures rejected and redrawn with the same faults); draw the whole library again at
+once (pays for pictures no story asks for).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
