@@ -3123,6 +3123,32 @@ shared build's and applies to every channel.
   the approved picture stays and the mark is cleared. What cannot be mapped
   is never marked: it is a note on the run with the item it most likely
   belongs to.
+- **Faults are fixed where they are made; the video is rendered once**
+  (SW-049, FIX-AT-SOURCE). A person is painted alone (`personOnly`,
+  `ALONE_AND_BLANK`) and its QA (1.9) fails anything else drawn
+  (`otherThings`), counts hands arm by arm and adds a `BODY CLOSE-UP`.
+  Before a render uses them, approved people are checked again alone, four
+  to a sheet (`CastLibrary.recheck`, `RECHECK_VERSION`, task
+  `animation.cast-recheck`): a failure is drawn again on the spot, and a
+  person whose redraw fails is left out. The render job then judges
+  stills, not the video: `stillFrames` (`stage/stills.ts`) renders each
+  scene's two sample frames as pictures (`renderStills`, scaled to the
+  judge's width) for `look.1`. A cast defect named there goes to
+  `fixDrawings` (`redraw.1`): a person is re-checked with what was seen as
+  the claim (a drawing that has it is marked; one that does not was
+  staging, and stays), a prop is marked, and `ensureCast` redraws the
+  marked items and their poses before the scenes are built again. Failing
+  scenes are re-staged once (`restage`, in chunks); only the scenes that
+  changed (re-staged, narrator moved, or showing a redrawn drawing) are
+  looked at again (`look.2`, then `redraw.2`). Then the silent video is
+  rendered once (`render`) and mixed. A render begun before this does not
+  reuse its saved steps (the look's prompt version changed); the progress
+  bar still reads an older render's `render.2`. The Judge's pre-check of the finished
+  render holds it for the owner with what is left (`RENDER_LEFT_LEAD`); the
+  Autopilot never sends a render back (`SEND_BACK_LIMITS.ANIMATION` 0). At
+  the episode's final check, faults whose route renders a picture again
+  (`RENDERS_AGAIN`: a story's pictures or words, the frame's) go to Gate 2
+  with them; only the owner's rejection there routes them.
 
 ### Look bench
 

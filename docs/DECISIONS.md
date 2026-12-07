@@ -1784,6 +1784,47 @@ anchor's clothes, so they were rejected and the court had one figure. On Say Wha
 
 Every other channel is as it was. The owner can ask for labelled maps back; that is a change to this decision.
 
+## SW-049: Faults are fixed at the step that makes them; a video is rendered once
+
+Date: 2026-12-07. Status: decided by the owner ("I don't want the rendering machine to keep re-rendering until
+nothing fails instead of fixing the failures throughout the process"), after story 1's third render showed crew drawn
+with helicopters beside their heads, a person with a third arm and boxes seen through, in its first ten seconds.
+Built as FIX-AT-SOURCE A to C (KI-670 to KI-677).
+
+Each fault is caught and fixed where it is made, and the finished video is never sent round again on its own:
+
+- **A drawing is checked when it is drawn (A1).** A person is painted alone on white, their words keeping no
+  vehicle, aircraft or hangar they name ("standing by their grounded aircraft" draws the person, not the aircraft),
+  with two arms and two hands said in the brief. The asset QA (1.9) fails a drawing with anything beside the person,
+  counts hands arm by arm and looks at a body close-up. A retry is told what was wrong in general words, never the
+  stray thing by name (which an image model would draw).
+- **Drawings made before are checked once more before a render uses them (A2).** Each approved person a render will
+  show (base drawings first, then the poses of the bases that pass) is looked at alone, four to a sheet: heads, arms,
+  hands, legs and eyes counted, anything else listed. One that fails is drawn again on the spot, told why; one whose
+  redraw does not pass is left out of the render rather than shown wrong. A drawing passes once per version of that
+  check.
+- **Scenes are judged as still pictures before the video (B).** The look judge sees two stills of every scene,
+  rendered as pictures, before any video is made. A drawing defect it names in a scene (an extra arm, a thing beside
+  a person that seems part of their picture) is checked on the drawing alone: if the drawing has it, it is drawn again
+  then; if it does not, it was how the scene was staged, and nothing is redrawn. Scenes that still fail are re-staged
+  once (with the narrator moved out where he was in the way), and only the scenes that changed are looked at again.
+  Then the video is rendered once. Before, the whole render was made, judged, and made a second time.
+- **A finished video is never rendered again on its own (C).** What the render could not fix while it was made goes to
+  the owner, shot by shot, with what is left named ("Watch it, then keep the render as it is or re-plan the shot on its
+  storyboard page"); the Autopilot no longer sends a render back to be made again. The episode's final check works the
+  same way: faults whose fix would render a story or the presenter's parts again go to the owner at Gate 2 with them,
+  and only the owner's rejection there starts that render. A re-encode of the cut, or its titles and thumbnail made
+  again, is still done by itself (nothing is rendered again).
+
+Costs: the check of an old drawing is one vision call per four drawings, once; a redraw is one picture with its asset
+QA. The second whole render (and its look round on the full video) is gone, so a render costs about the same and takes
+less time. Each fault now waits for the owner instead of an automatic re-render, which at L0 is the owner's to decide
+anyway.
+
+Alternatives not taken: keep re-rendering until the checks pass (the owner's "no"; it also hides where a fault comes
+from); judge only the finished video and fix by re-rendering (slower, and it redraws nothing); stop the render at the
+first drawing defect (one bad drawing would stop a whole story; it is drawn again instead, or left out).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
