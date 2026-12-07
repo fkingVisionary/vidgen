@@ -2,9 +2,9 @@ import { sayWhatGuide } from '@docengine/channel';
 import { CARTOON_STYLE_PACK, ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide } from '@docengine/core';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { ALONE_AND_BLANK, HELD_IN_HAND, STICK_BUILD, characterPrompt, posePrompt } from './prompts.ts';
-import { CastQaVision, DEFECT_PREFIX, extraParts, FACE_CLOSE_UP, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
-import { promptStyleOf } from './service.ts';
+import { ALONE_AND_BLANK, HELD_IN_HAND, STICK_BUILD, characterPrompt, personOnly, posePrompt } from './prompts.ts';
+import { BODY_CLOSE_UP, CastQaVision, DEFECT_PREFIX, extraParts, FACE_CLOSE_UP, NOT_ALONE_PREFIX, NOT_ALONE_RETRY, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, bodyCloseUp, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, toldReasons, visionPassed, visionReasons } from './qa.ts';
+import { promptStyleOf, retryPrompt } from './service.ts';
 
 /**
  * A figure is drawn like the anchor's and without drawing defects
@@ -63,7 +63,7 @@ describe("the stick-figure look's prompts say how a body is built", () => {
 
 describe('the asset QA of a figure where the anchors are style only', () => {
   it('asks for the build against the anchor and for every drawing defect, as required keys', () => {
-    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.8-2026-12-07');
+    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.9-2026-12-07');
     expect(qaSystemPrompt(sayWhat.content)).toContain('Answer true or false for EVERY set, never null: an ITEM that describes a plain or abstract backdrop');
     const qa = qaSystemPrompt(sayWhat.content);
     expect(qa).toContain("- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs");
@@ -88,9 +88,10 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     const schema = qaVisionSchema(sayWhat.content);
     // (Say What? has a presenter and its anchors are style only: its answer also carries those two checks.)
     const asked = { ...fine, resemblesPresenter: false, rightPlace: null };
-    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [] }).success).toBe(true);
-    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, offBrief: [] }).success).toBe(true);
-    // All four are required (the parts counted too): an answer without any of them is no answer.
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [] }).success).toBe(true);
+    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, offBrief: [], otherThings: ['a small blue helicopter beside the head'] }).success).toBe(true);
+    // All five are required (the parts counted and the things besides the person too): an answer without any of them is no answer.
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [] }).success).toBe(false);
     expect(schema.safeParse({ ...asked, matchesProportions: true, offBrief: [] }).success).toBe(false);
     expect(schema.safeParse({ ...asked, drawingDefects: [], parts: null, offBrief: [] }).success).toBe(false);
     expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [] }).success).toBe(false);
@@ -156,7 +157,7 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     const plain = qaPrompt(base);
     const shown = qaPrompt({ ...base, closeUp: true }).split('\n');
     expect(plain).not.toContain('FACE CLOSE-UP');
-    expect(shown.at(-2)).toBe('The last image, FACE CLOSE-UP, is the top of the same figure enlarged on white: look there for the small defects of the face (pupils, eyes, mouth) that cannot be seen at the size of the whole figure.');
+    expect(shown.at(-2)).toBe('The FACE CLOSE-UP image is the top of the same figure enlarged on white: look there for the small defects of the face (pupils, eyes, mouth) that cannot be seen at the size of the whole figure.');
     expect(shown.filter((l) => !l.includes('FACE CLOSE-UP')).join('\n')).toBe(plain);
   });
 
@@ -233,7 +234,7 @@ describe('the face close-up', () => {
 });
 
 describe('the QA counts a figure\'s parts (PILOT-FIX-4: extra limbs and eyes got past the open list of defects)', () => {
-  const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, issues: [], matchesProportions: true, drawingDefects: [], offBrief: [] };
+  const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, issues: [], matchesProportions: true, drawingDefects: [], offBrief: [], otherThings: [] };
   const one = { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 };
   it('more than one head, or more than two arms, hands, legs or eyes, fails a character or a pose and says what', () => {
     for (const kind of ['character', 'pose'] as const) {
@@ -251,5 +252,113 @@ describe('the QA counts a figure\'s parts (PILOT-FIX-4: extra limbs and eyes got
     expect(qaSystemPrompt(sayWhat.content)).toContain('- parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure');
     expect(qaSystemPrompt(history.content)).not.toContain('COUNT what you see');
     expect(extraParts(null)).toEqual([]);
+  });
+});
+
+describe('a person is alone in the picture, and its hands are counted arm by arm (QA 1.9, FIX-AT-SOURCE, SW-049)', () => {
+  // Story 1's third render: the helicopter crew were described as "crew figures for Stockholm's two police helicopters,
+  // standing by their grounded aircraft", drawn with small helicopters beside their heads, and passed; poses drawn with
+  // folded arms and a third hand on the hip passed too.
+  const crew =
+    "one single crew, a man, in his thirties, medium height with broad shoulders, one of the police helicopter crews at Myttinge; Cut-out cartoon figures, giant round heads, dot eyes, stick-thin limbs; Generic crew figures for Stockholm's two police helicopters, standing by their grounded aircraft. No individual is identified.";
+  const verdict = { ...fine, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, offBrief: [] };
+
+  it('a thing drawn besides the person fails a character or a pose, and the retry is never told it by name', () => {
+    const v = { ...verdict, otherThings: ['a small blue helicopter beside the head', 'a building behind the legs'] };
+    for (const kind of ['character', 'pose'] as const) {
+      expect(visionPassed(v, kind)).toBe(false);
+      expect(visionReasons(v, kind)).toEqual([`${NOT_ALONE_PREFIX}a small blue helicopter beside the head`, `${NOT_ALONE_PREFIX}a building behind the legs`]);
+      expect(visionPassed({ ...v, otherThings: [] }, kind)).toBe(true);
+    }
+    for (const kind of ['prop', 'set'] as const) expect(visionPassed({ ...v, rightPlace: true }, kind)).toBe(true);
+    // The image model draws every thing it is told of: the retry says only that the person is drawn alone.
+    expect(toldReasons(visionReasons(v, 'pose'))).toEqual([NOT_ALONE_RETRY]);
+    expect(toldReasons(['drawing defect: a small blue helicopter floats beside the face', 'drawing defect: 3 hands (one person has two hands)'])).toEqual([NOT_ALONE_RETRY, 'drawing defect: 3 hands (one person has two hands)']);
+    const retry = retryPrompt({ prompt: 'a crew member', negativePrompt: '' }, visionReasons(v, 'character')).prompt;
+    expect(retry).toContain(NOT_ALONE_RETRY);
+    expect(retry).not.toMatch(/helicopter|building/);
+  });
+
+  it('asks for the things besides the person, and for the hands arm by arm with the body enlarged, on Say What? only', () => {
+    const qa = qaSystemPrompt(sayWhat.content);
+    for (const check of [
+      '- otherThings (CHARACTERS AND POSES ONLY, else []): everything drawn in the picture that is neither the person nor something they wear or hold',
+      'Look at every edge and corner and around the head: a small, faint or half-hidden thing counts.',
+      'whatever else the ITEM says about where they are, what they stand by or what their story is, the picture holds nothing but the person',
+      'Count the hands arm by arm: trace each arm from its shoulder to its end, where its hand is',
+      'so folded arms with a hand also on the hip are three hands',
+      'Use the BODY CLOSE-UP for the arms and hands.',
+    ]) {
+      expect(qa, check).toContain(check);
+    }
+    const history = qaSystemPrompt(historyEconomicsGuide('2026-12-01T00:00:00.000Z'));
+    expect(history).not.toContain('otherThings');
+    expect(history).not.toContain('BODY CLOSE-UP');
+    expect(qaVisionSchema(sayWhat.content).safeParse({ ...verdict }).success).toBe(false);
+    expect(qaVisionSchema(sayWhat.content).safeParse({ ...verdict, otherThings: [] }).success).toBe(true);
+    const base = { kind: 'pose' as const, description: 'a crew member; pose: waving', period: null, anchored: true };
+    expect(qaPrompt(base)).not.toContain('BODY CLOSE-UP');
+    expect(qaPrompt({ ...base, closeUp: true, bodyCloseUp: true })).toContain('The BODY CLOSE-UP image is the rest of the same figure enlarged on white (its arms, hands and legs): count the arms and hands there, one by one.');
+  });
+
+  it("a person's words keep no vehicle or place they would put into the picture; everything else of them stays", () => {
+    expect(personOnly(crew)).toBe('one single crew, a man, in his thirties, medium height with broad shoulders, one of the police crews at Myttinge; Cut-out cartoon figures, giant round heads, dot eyes, stick-thin limbs; Generic crew figures. No individual is identified');
+    expect(personOnly('A morning jogger on the forest track who notices the abandoned helicopter from a distance.')).toBe('A morning jogger on the forest track');
+    expect(personOnly("An anonymous staff member of a small flying operator's hangar, standing at the empty spot where a helicopter was kept.")).toBe('An anonymous staff member, standing at the empty spot');
+    expect(personOnly("A helicopter operator's hangar worker and flight instructor in plain overalls, a generic figure.")).toBe("An operator's worker and flight instructor in plain overalls, a generic figure");
+    expect(personOnly('a pilot in a flight suit beside his helicopter')).toBe('a pilot in a flight suit');
+    expect(personOnly('a dark blue flight suit with a helicopter patch, black boots')).toBe('a dark blue flight suit with a patch, black boots');
+    // A pose keeps what the person does, without what it is done to.
+    expect(personOnly('pointing at the helicopter')).toBe('pointing');
+    expect(personOnly('staring at the empty hangar floor')).toBe('staring at the empty floor');
+    // Nothing of a person is lost that names no vehicle: words that only look like one, a name, a chair they sit on.
+    for (const kept of ['a woman with jet-black hair', 'Vincent van Gogh style painter in a blue smock', 'sitting on a chair, head in hands', 'an office worker in a light blue shirt and grey trousers', 'wiry, a long face, a short black beard; a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip']) {
+      expect(personOnly(kept)).toBe(kept);
+    }
+    expect(personOnly('beside the helicopter')).toBe('');
+  });
+
+  it("the crew's prompts name no helicopter on Say What?; History & Economics' are asked as before", () => {
+    const spec = { name: 'Crew 1', description: crew, basis: 'GENERIC' as const, costume: 'a dark blue flight suit with a helicopter patch', features: 'a bushy brown moustache' };
+    for (const anchored of [true, false]) {
+      const c = characterPrompt(promptStyleOf(sayWhat, anchored), spec).prompt;
+      expect(c).not.toMatch(/helicopter|aircraft/i);
+      expect(c).toContain('one single person: one single crew, a man, in his thirties');
+      expect(c).toContain(ALONE_AND_BLANK);
+      const p = posePrompt(promptStyleOf(sayWhat, anchored), spec, 'pointing at the helicopter').prompt;
+      expect(p).not.toMatch(/helicopter|aircraft/i);
+      expect(p).toContain(', now pointing (');
+      // A pose that was nothing but where the person stands is drawn standing relaxed.
+      expect(posePrompt(promptStyleOf(sayWhat, anchored), spec, 'beside the helicopter').prompt).toContain(', now standing relaxed, arms at the sides, facing the viewer (');
+    }
+    expect(ALONE_AND_BLANK).toContain('alone on the plain white page with nothing around them');
+    expect(ALONE_AND_BLANK).toContain('they have exactly two arms and two hands');
+    const plain = { content: historyEconomicsGuide('2026-12-01T00:00:00.000Z') };
+    expect(characterPrompt(promptStyleOf(plain, true), spec).prompt).toContain("standing by their grounded aircraft");
+  });
+
+  it('the body close-up is the figure from a third of its height down, enlarged on white: the hands, never the face', async () => {
+    // A keyed sprite 300 × 600: a red head at the top, a black body, a green "third hand" at the hip, blue feet.
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="600">
+      <circle cx="150" cy="110" r="100" fill="#d02020"/>
+      <rect x="144" y="210" width="12" height="330" fill="#000000"/>
+      <rect x="160" y="330" width="30" height="30" fill="#00c000"/>
+      <rect x="110" y="540" width="80" height="60" fill="#2020d0"/>
+    </svg>`;
+    const close = (await bodyCloseUp(new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer())))!;
+    const { data, info } = await sharp(close).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const count = (test: (r: number, g: number, b: number) => boolean) => {
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) if (test(data[i]!, data[i + 1]!, data[i + 2]!)) n++;
+      return n;
+    };
+    expect(Math.max(info.width, info.height)).toBe(BODY_CLOSE_UP.side);
+    // The hand is enlarged (30 px across in the sprite): far more of it than at the size of the whole figure.
+    expect(count((r, g, b) => g > 150 && r < 80 && b < 80)).toBeGreaterThan(2000);
+    expect(count((r, g, b) => b > 150 && r < 90 && g < 90)).toBeGreaterThan(0);
+    // The head starts above a third of the figure's height: at most its lowest rim is in the crop.
+    expect(count((r, g, b) => r > 180 && g < 80 && b < 80)).toBeLessThan(0.05 * info.width * info.height);
+    const blank = new Uint8Array(await sharp({ create: { width: 40, height: 40, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer());
+    expect(await bodyCloseUp(blank)).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import type { ChatImage } from '@docengine/providers';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolicy, withArticle } from '../visual-policy.ts';
+import { namesSceneThing } from './prompts.ts';
 
 /**
  * Asset QA (Revision 2, Q3): every newly generated cast picture is checked
@@ -32,7 +33,10 @@ import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolic
  * drawing defect it can see (drawingDefects: two pupils in one eye, a third
  * arm, a melted outline, a held object hanging in the air; any one fails).
  * For those it is shown one more image, the face enlarged (faceCloseUp):
- * small features cannot be judged at sprite scale. Since LABEL-1 a figure there is also held to its brief
+ * small features cannot be judged at sprite scale. Since QA 1.9 (FIX-AT-SOURCE, SW-049) a figure there is also alone
+ * (otherThings: a helicopter beside the head, a building behind the legs; any one fails), its hands are counted arm by
+ * arm, and it is shown one image more, its arms, hands and legs enlarged (bodyCloseUp): story 1's third render showed
+ * crew drawn with helicopters around them and poses with a third hand that the QA of the time passed. Since LABEL-1 a figure there is also held to its brief
  * (offBrief): clothes that are not the brief's (a skirt and a bodice for "a jerkin and hose") and a face that
  * contradicts the clothes or the brief (a thick moustache on a figure dressed as a woman) are listed, and any entry
  * fails; a shade, a hat brim or a moustache's length stays a small detail. A failure is a rejection
@@ -42,7 +46,7 @@ import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolic
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.8-2026-12-07';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.9-2026-12-07';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -106,7 +110,7 @@ export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
 /** A verdict as judged: resemblesPresenter only on a channel with a presenter; rightPlace, matchesProportions and drawingDefects only where the anchors are style only. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null };
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null; otherThings?: string[] };
 
 /** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
 const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
@@ -134,7 +138,13 @@ export function extraParts(p: FigureParts | null | undefined): string[] {
   return (Object.keys(most) as (keyof typeof most)[]).filter((k) => p[k] > most[k]).map((k) => `${p[k]} ${k} (one person has ${most[k] === 1 ? 'one head' : `two ${k}`})`);
 }
 
-const FIGURE_CHECKS = { matchesProportions: z.boolean().nullable(), drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8), offBrief: z.array(z.string().trim().min(1).max(200)).max(6), parts: FigureParts.nullable() };
+const FIGURE_CHECKS = {
+  matchesProportions: z.boolean().nullable(),
+  drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8),
+  offBrief: z.array(z.string().trim().min(1).max(200)).max(6),
+  parts: FigureParts.nullable(),
+  otherThings: z.array(z.string().trim().min(1).max(200)).max(6),
+};
 
 /** A figure: the kinds whose build and drawing defects are checked. */
 const isFigure = (kind: QaKind): boolean => kind === 'character' || kind === 'pose';
@@ -175,7 +185,8 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   const figureChecks = anchorIsStyleOnly(v)
     ? `\n- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs, the same simple hands and feet. Judge the build only, never the person (another face, hair and costume are expected). false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor's are thin, a small head where the anchor's is large, a tall realistic body where the anchor's is small, a heavy detailed face where the anchor's is a few lines. null when no STYLE ANCHOR is shown.
 - drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.
-- parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). One person has one head and at most two of each of the others: more fails the picture, whatever else you answer.
+- parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). Count the hands arm by arm: trace each arm from its shoulder to its end, where its hand is; then look for any other hand anywhere (on a hip, at the side, behind the back, beside the head, resting on a folded arm): a hand that is not at the end of one of the two arms counts too, so folded arms with a hand also on the hip are three hands. Use the BODY CLOSE-UP for the arms and hands. One person has one head and at most two of each of the others: more fails the picture, whatever else you answer.
+- otherThings (CHARACTERS AND POSES ONLY, else []): everything drawn in the picture that is neither the person nor something they wear or hold, each in a few words with where it is ("a small blue helicopter beside the head", "a car cut off at the right edge", "a building behind the legs"); [] when the person stands alone on the white. Look at every edge and corner and around the head: a small, faint or half-hidden thing counts. Something the ITEM's pose names as what the person sits on, leans on or holds is not an entry; whatever else the ITEM says about where they are, what they stand by or what their story is, the picture holds nothing but the person. Any entry fails the picture, which is then drawn again.
 - offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes, each in a few words ("a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"); [] when it is. Check two things. THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet, a basket or an apron the brief never mentions is not its costume. THE FACE AND THE CLOTHES agree with each other and with the brief (a man, a woman, as the brief says or its clothes show): a beard or a moustache on a figure dressed as a woman, or a woman's dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it. Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries. Any entry fails the picture, which is then drawn again and told what you wrote.`
     : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
@@ -195,13 +206,14 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
-export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean }): string {
+export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean; bodyCloseUp?: boolean }): string {
   return [
     `ITEM: a ${a.kind} — ${a.description}`,
     ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
     a.anchored ? 'Images: STYLE ANCHOR (the approved style), then CANDIDATE (as generated), then KEYED SPRITE (cut out, on a checker of transparency shown as grey).' : 'Images: CANDIDATE (as generated), then KEYED SPRITE. No style anchor is set for this channel yet: judge the style against the channel look.',
-    ...(a.closeUp ? ['The last image, FACE CLOSE-UP, is the top of the same figure enlarged on white: look there for the small defects of the face (pupils, eyes, mouth) that cannot be seen at the size of the whole figure.'] : []),
+    ...(a.closeUp ? ['The FACE CLOSE-UP image is the top of the same figure enlarged on white: look there for the small defects of the face (pupils, eyes, mouth) that cannot be seen at the size of the whole figure.'] : []),
+    ...(a.bodyCloseUp ? ['The BODY CLOSE-UP image is the rest of the same figure enlarged on white (its arms, hands and legs): count the arms and hands there, one by one.'] : []),
     'Return the checks.',
   ].join('\n');
 }
@@ -249,6 +261,42 @@ export async function faceCloseUp(sprite: Uint8Array): Promise<Uint8Array | null
   return new Uint8Array(await sharp(cut).resize({ width: FACE_CLOSE_UP.side, height: FACE_CLOSE_UP.side, fit: 'inside', kernel: 'lanczos3' }).png().toBuffer());
 }
 
+/** The body close-up: the figure from this share of its height down, enlarged to 768 px on its long side. */
+export const BODY_CLOSE_UP = { from: 0.35, side: 768 } as const;
+
+/**
+ * The arms, hands and legs of a keyed sprite enlarged on white (QA 1.9): the figure from BODY_CLOSE_UP.from of its own
+ * height to its feet, as wide as its pixels reach there. On the giant-headed cartoon the body is the lower half of the
+ * figure, a few dozen pixels wide at the size of the whole figure, and a third hand on a hip went through every
+ * check. Null when the sprite is empty.
+ */
+export async function bodyCloseUp(sprite: Uint8Array): Promise<Uint8Array | null> {
+  const { data, info } = await sharp(sprite).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const opaque = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]! > 0;
+  const rowHas = (y: number) => {
+    for (let x = 0; x < info.width; x++) if (opaque(x, y)) return true;
+    return false;
+  };
+  let top = 0;
+  while (top < info.height && !rowHas(top)) top++;
+  if (top >= info.height) return null;
+  let bottom = info.height - 1;
+  while (bottom > top && !rowHas(bottom)) bottom--;
+  const from = top + Math.floor((bottom - top + 1) * BODY_CLOSE_UP.from);
+  let left = info.width;
+  let right = -1;
+  for (let y = from; y <= bottom; y++) {
+    for (let x = 0; x < info.width; x++) {
+      if (!opaque(x, y)) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+    }
+  }
+  if (right < left) return null;
+  const cut = await sharp(sprite).extract({ left, top: from, width: right - left + 1, height: bottom - from + 1 }).flatten({ background: '#ffffff' }).png().toBuffer();
+  return new Uint8Array(await sharp(cut).resize({ width: BODY_CLOSE_UP.side, height: BODY_CLOSE_UP.side, fit: 'inside', kernel: 'lanczos3' }).png().toBuffer());
+}
+
 /** An image shrunk for a vision call (cheap: ≤ 512 px on its long side). */
 export async function forVision(bytes: Uint8Array, side = 512): Promise<ChatImage['data']> {
   return new Uint8Array(await sharp(bytes).resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true }).png().toBuffer());
@@ -284,7 +332,8 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
   if (kind === 'pose' && v.sameCharacter === false) return false;
   // A figure built unlike the anchor's, or with a drawing defect (where the anchors are style only: else the keys are absent).
   // A figure that is not the brief's person (clothes not the brief's, a face at odds with them): another person on screen.
-  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length || !!v.offBrief?.length || extraParts(v.parts).length > 0)) return false;
+  // A figure that is not alone in its picture (QA 1.9): anything drawn besides the person and what they wear or hold.
+  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length || !!v.offBrief?.length || extraParts(v.parts).length > 0 || !!v.otherThings?.length)) return false;
   return v.singleFigure && v.noText && v.fullBody;
 }
 
@@ -292,6 +341,21 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
 export const DEFECT_PREFIX = 'drawing defect: ';
 /** How a contradiction of the brief reads among an attempt's reasons (the next attempt is told it). */
 export const OFF_BRIEF_PREFIX = 'not the brief: ';
+/** How a thing drawn besides the person reads among an attempt's reasons (QA 1.9). */
+export const NOT_ALONE_PREFIX = 'not alone in the picture: ';
+/**
+ * How a retry is told about those things: never by name (the image model draws every thing it is told of, so "a
+ * helicopter beside the head" would draw it again), only that the person is drawn alone.
+ */
+export const NOT_ALONE_RETRY = 'something besides the person was drawn in the picture: draw only the person, alone on plain white, with nothing beside, behind or around them';
+
+/**
+ * An attempt's reasons (or a redraw's notes) as the image model is told them: a thing drawn besides the person, and any
+ * reason that names a vehicle, an aircraft or a hangar ("a helicopter floats beside the face"), becomes NOT_ALONE_RETRY.
+ */
+export function toldReasons(reasons: readonly string[]): string[] {
+  return [...new Set(reasons.map((r) => (r.startsWith(NOT_ALONE_PREFIX) || namesSceneThing(r) ? NOT_ALONE_RETRY : r)))];
+}
 /** How a picture not in the style anchor's drawing style reads (advisory, except for a picture painted without the anchor as its reference). */
 export const STYLE_MISMATCH_REASON = 'does not match the style anchor';
 
@@ -314,6 +378,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   if (isFigure(kind)) for (const d of v.drawingDefects ?? []) out.push(`${DEFECT_PREFIX}${d}`);
   if (isFigure(kind)) for (const d of extraParts(v.parts)) out.push(`${DEFECT_PREFIX}${d}`);
   if (isFigure(kind)) for (const d of v.offBrief ?? []) out.push(`${OFF_BRIEF_PREFIX}${d}`);
+  if (isFigure(kind)) for (const d of v.otherThings ?? []) out.push(`${NOT_ALONE_PREFIX}${d}`);
   if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];

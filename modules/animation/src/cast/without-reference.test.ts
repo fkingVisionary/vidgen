@@ -49,7 +49,7 @@ class ScriptedVision implements AIProvider {
     const images = req.messages[0]?.images ?? [];
     this.seen.push({ user: String(req.messages[0]?.content ?? ''), labels: images.map((i) => i.label ?? '') });
     const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
-    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], issues: [] };
+    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] };
     return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 6000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }
 }
@@ -190,7 +190,7 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
 
     // The same QA, with the anchor shown.
     expect(t.ai.seen).toHaveLength(ROUND + 1);
-    expect(t.ai.seen[ROUND]!.labels).toEqual(['STYLE ANCHOR', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP']);
+    expect(t.ai.seen[ROUND]!.labels).toEqual(['STYLE ANCHOR', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP', 'BODY CLOSE-UP']);
     expect(t.ai.seen[ROUND]!.user).toBe(t.ai.seen[0]!.user);
 
     // The ledger says how each picture and check was made.
@@ -330,7 +330,7 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
     expect(painted[0]!.prompt).toContain('the second reference image shows ONLY the drawing style');
     expect(painted[ROUND]!.prompt).not.toContain('second reference image');
     expect(painted[ROUND]!.prompt.startsWith('the same character as the first reference image')).toBe(true);
-    expect(t.ai.seen.at(-1)!.labels).toEqual(['STYLE ANCHOR', 'BASE DRAWING', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP']);
+    expect(t.ai.seen.at(-1)!.labels).toEqual(['STYLE ANCHOR', 'BASE DRAWING', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP', 'BODY CLOSE-UP']);
   });
 });
 

@@ -23,8 +23,8 @@ import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
-import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { OFF_BRIEF_PREFIX, QA_PROMPT_VERSION, QA_TASK, STYLE_MISMATCH_REASON, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { OFF_BRIEF_PREFIX, QA_PROMPT_VERSION, QA_TASK, STYLE_MISMATCH_REASON, bodyCloseUp, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, toldReasons, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -225,8 +225,12 @@ const marksOf = (row: { status: string; qa: unknown } | null): string[] => (row?
 /** How a marked defect reads among the notes a redraw is told (and its QA record's reviewNotes keep). */
 export const SEEN_ON_SCREEN = 'a drawing defect seen on screen: ';
 
-/** The notes a redraw is told: the caller's, then the defects the look judge marked (at most eight in all, as a record holds). */
-const notesWith = (notes: string[] | undefined, marks: readonly string[]): string[] | undefined => (marks.length ? [...(notes ?? []), ...marks.map((m) => `${SEEN_ON_SCREEN}${m}`)].slice(0, 8) : notes);
+/**
+ * The notes a redraw is told: the caller's, then the defects marked on it (at most eight in all, as a record holds); a
+ * mark that names a thing drawn besides the person is told as NOT_ALONE_RETRY, never by name (toldReasons).
+ */
+const notesWith = (notes: string[] | undefined, marks: readonly string[]): string[] | undefined =>
+  marks.length ? [...new Set([...(notes ?? []), ...toldReasons(marks).map((m) => `${SEEN_ON_SCREEN}${m}`)])].slice(0, 8) : notes;
 
 /** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
 export class CastPresenterError extends Error {
@@ -327,7 +331,10 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), notes);
-    const description = `${spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description}; costume: ${spec.costume}; features: ${spec.features}`;
+    // The QA's brief is the person alone where people are drawn alone (personOnly): a brief that said "standing by their
+    // grounded aircraft" let a helicopter in the picture pass as the brief's.
+    const own = (text: string | null | undefined) => (styleOnly ? personOnly(text) : (text ?? ''));
+    const description = `${own(spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description) || 'one person'}; costume: ${own(spec.costume)}; features: ${own(spec.features)}`;
     // Without the anchor: the look in words (the style pack and the figure's build), the clothes said first, no reference.
     // Not for the redraw of an approved person (a review's, a marked defect's): a failed redraw keeps it, nobody is lost.
     const withoutReference = anchor && styleOnly && existing?.status !== 'APPROVED' ? { prompt: withNotes(characterPrompt(promptStyleOf(guide, false), spec, { clothesFirst: true }), notes), references: [] } : null;
@@ -424,7 +431,9 @@ export class CastLibrary {
       anchorIds: anchors,
       seedParts: ['pose', character.key, key, character.id, guide.guideId],
       identity: base,
-      description: `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
+      description: styleOnly
+        ? `${personOnly(character.genericFigure ?? character.description) || 'one person'}${personOnly(character.costume) ? `; costume: ${personOnly(character.costume)}` : ''}; pose: ${personOnly(description) || 'a new pose of the same person'}`
+        : `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
       notes,
       model: imageModelOf(guide),
       ...(withoutReference ? { further: { withoutReference } } : {}),
@@ -891,15 +900,18 @@ export class CastLibrary {
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
     const system = qaSystemPrompt(guide.content);
-    // A figure's face enlarged, where its drawing defects are checked: one more image in the same call.
-    const closeUp = sprite && checksFigures(guide.content, a.kind) ? await faceCloseUp(sprite) : null;
-    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ...(closeUp ? { closeUp: true } : {}) });
+    // A figure's face and its body enlarged, where its drawing defects are checked: two more images in the same call.
+    const figure = !!sprite && checksFigures(guide.content, a.kind);
+    const closeUp = figure ? await faceCloseUp(sprite) : null;
+    const body = figure ? await bodyCloseUp(sprite) : null;
+    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ...(closeUp ? { closeUp: true } : {}), ...(body ? { bodyCloseUp: true } : {}) });
     const images = [
       ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
       ...(a.identity ? [{ mimeType: 'image/png' as const, data: await forVision(a.identity), label: 'BASE DRAWING' }] : []),
       { mimeType: 'image/png' as const, data: await forVision(original), label: 'CANDIDATE' },
       ...(sprite ? [{ mimeType: 'image/png' as const, data: await onGrey(sprite), label: 'KEYED SPRITE' }] : []),
       ...(closeUp ? [{ mimeType: 'image/png' as const, data: closeUp, label: 'FACE CLOSE-UP' }] : []),
+      ...(body ? [{ mimeType: 'image/png' as const, data: body, label: 'BODY CLOSE-UP' }] : []),
     ];
     const tokens = qaCallTokens(images.length, system.length + content.length);
     if (this.deps.budget && !(await this.deps.budget('ai', qaUsd(providers.ai.info, this.deps.qaModel, tokens)))) return 'unchecked';
@@ -987,7 +999,7 @@ export class CastLibrary {
 /** A prompt with the review's notes to fix appended. */
 /** The prompt of a retry: the QA's reasons for rejecting the previous attempt, as things to avoid this time. */
 export function retryPrompt(p: CastPrompt, reasons: readonly string[]): CastPrompt {
-  const r = [...new Set(reasons.map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean))].slice(0, 6);
+  const r = [...new Set(toldReasons(reasons).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean))].slice(0, 6);
   return r.length ? { ...p, prompt: `${p.prompt}. The previous attempt was rejected because: ${r.join('; ')}. Avoid that this time` } : p;
 }
 

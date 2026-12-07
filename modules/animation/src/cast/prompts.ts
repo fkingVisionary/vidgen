@@ -120,9 +120,78 @@ export const EMPTY_OF_PEOPLE_AND_WORDS = 'Nobody is in the place, not even small
  * two more of the group, an officer with three more in the car). The prompt itself says the person is alone and what
  * they wear or hold is blank.
  */
-export const ALONE_AND_BLANK = 'Only this one person is in the picture, with nobody beside, behind or inside anything; everything they wear or hold is plain and blank, with no letters, numbers, words or logos on it';
+export const ALONE_AND_BLANK =
+  'Only this one person is in the picture, alone on the plain white page with nothing around them: nobody beside, behind or inside anything, no vehicle, building or scenery; they have exactly two arms and two hands; everything they wear or hold is plain and blank, with no letters, numbers, words or logos on it';
 /** The channels whose people are drawn with ALONE_AND_BLANK: anchors that are style only (Say What?). */
 const aloneAndBlank = (s: PromptStyle): boolean => anchorIsStyleOnly(policyOf(s));
+
+/**
+ * Vehicles and the places they stand in (FIX-AT-SOURCE, SW-049). The image model draws every thing a person's words
+ * name: story 1's crew, described as "crew figures for Stockholm's two police helicopters, standing by their grounded
+ * aircraft", came back with small helicopters beside their heads, and the asset QA of the time passed them. "van" is
+ * matched in lower case only (a capitalised Van is a name).
+ */
+const SCENE_WORD = '(?:helicopters?|choppers?|aircraft|aeroplanes?|airplanes?|planes?|jets?|airliners?|cars?|buses|bus|lorry|lorries|trucks?|taxis?|cabs?|tractors?|trams?|trains?|carriages?|wagons?|carts?|boats?|ships?|ferry|ferries|yachts?|bicycles?|bikes?|motorbikes?|motorcycles?|scooters?|vehicles?|hangars?|garages?|runways?|airports?|airfields?|helipads?|heliports?)';
+/** Every scene thing in a text ("Van" and "van Gogh" are names, never a vehicle). */
+const sceneThings = (text: string): RegExpExecArray[] =>
+  [...text.matchAll(new RegExp(`(?<![\\w-])(?:${SCENE_WORD}|vans?)(?![\\w-])`, 'gi'))].filter((m) => !/^vans?$/i.test(m[0]) || (/^vans?$/.test(m[0]) && !/^\s+\p{Lu}/u.test(text.slice(m.index + m[0].length))));
+/** Whether a text names a vehicle, an aircraft or a hangar (the words personOnly keeps out of a person's picture). */
+export const namesSceneThing = (text: string): boolean => sceneThings(text).length > 0;
+/** A scene thing that is the head of its phrase (not a word naming a job, as "helicopter" in "helicopter crews"). */
+const HEAD_FOLLOWERS = /^(?:\s*$|\s*[^\sa-z]|\s+(?:and|or|but|is|was|are|were|has|had|have|been|being|that|which|who|where|whose|from|by|in|on|at|to|with|for|of|after|before|near|beside|behind|under|into|onto|over|around|outside|inside|parked|grounded|kept|standing|waiting|nearby|itself|themselves)\b)/i;
+/**
+ * The phrase a scene thing ends: its preposition, with a verb that only places the person ("standing by", "kept at").
+ * A verb that is the pose itself stays ("pointing at the helicopter" is drawn "pointing").
+ */
+const PLACING =
+  /\b(?:(?:standing|waiting|parked|posing|posed|working|seen|shown|pictured|redirected|sent|kept)\s+)?(?:by|beside|next to|in front of|near|alongside|against|inside|aboard|behind|under|at|on|in|outside|among|beneath|before|for|from|after|toward|towards|into|onto|out of|off|over|around|with|of|to)\b/gi;
+const RELATIVE = /\b(?:who|which|that|where)\b/i;
+
+/** One clause of a person's words without the scene things it names (personOnly). */
+function personClause(clause: string): string {
+  let c = clause;
+  // A relative clause naming one ("who notices the abandoned helicopter from a distance") goes from its relative word.
+  const rel = RELATIVE.exec(c);
+  if (rel && sceneThings(c.slice(rel.index)).length) c = c.slice(0, rel.index);
+  // A phrase ending in one ("standing by their grounded aircraft", "for the two police helicopters") goes from its
+  // preposition, with the verb that places the person.
+  const head = sceneThings(c).find((m) => HEAD_FOLLOWERS.test(c.slice(m.index + m[0].length)));
+  if (head) {
+    const before = [...c.slice(0, head.index).matchAll(PLACING)].at(-1);
+    if (before) c = c.slice(0, before.index);
+  }
+  // One that names a job ("helicopter crews", "a bus driver", "a hangar worker") goes, the job stays.
+  for (const m of sceneThings(c).reverse()) {
+    const after = /^(?:'s|’s)?\s+(?=[a-z])/.exec(c.slice(m.index + m[0].length));
+    if (after) c = c.slice(0, m.index) + c.slice(m.index + m[0].length + after[0].length);
+  }
+  // A clause that still names one goes whole.
+  return sceneThings(c).length ? '' : c;
+}
+
+/**
+ * A person's words without the vehicles and places they would put into the picture (FIX-AT-SOURCE, SW-049): a person
+ * is drawn alone on white, and a shot's props and sets show the rest. Clause by clause: a relative clause or a phrase
+ * that ends in a vehicle, an aircraft or a hangar goes; a vehicle word naming a job ("helicopter crews") goes and the job
+ * stays; a clause still naming one goes. Empty when nothing of the person is left (the caller says "one single person"
+ * and the clothes). Only where the anchors are style only (Say What?): History & Economics' prompts are frozen.
+ */
+export function personOnly(text: string | null | undefined): string {
+  const parts = (text ?? '').split(/([,;.])/);
+  const out: { text: string; stop: string }[] = [];
+  const strength = (stop: string) => ['', ',', ';', '.'].indexOf(stop);
+  for (let i = 0; i < parts.length; i += 2) {
+    const stop = parts[i + 1] ?? '';
+    const kept = personClause(parts[i] ?? '')
+      .replace(/\s+/g, ' ')
+      .replace(/\b([Aa]) (?=[aeiouAEIOU])/g, '$1n ')
+      .trim();
+    if (kept) out.push({ text: kept, stop });
+    // A clause that went keeps the stronger of its stop and the one before it ("…figures. No individual…").
+    else if (out.length && strength(stop) > strength(out.at(-1)!.stop)) out.at(-1)!.stop = stop;
+  }
+  return clean(out.map((x) => `${x.text}${x.stop}`).join(' '));
+}
 
 const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
@@ -204,19 +273,22 @@ export interface CharacterLook {
  */
 export const CLOTHES_FIRST = 'one single person dressed in exactly these clothes, in these colours, and no others';
 
-/** The look part of a character's prompt: one person, the costume, the distinguishing features (`clothesFirst`: the costume before the person). */
-function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>, clothesFirst = false): string {
-  const body = c.basis === 'REAL_LABELLED' ? (flatLook(v) ? `a generic cartoon figure: ${clean(c.genericFigure!)}, not a likeness of any real person` : `a generic illustrated figure with ${GENERIC_FACE}: ${clean(c.genericFigure!)}, not a likeness of any real person`) : withoutLighting(c.description);
-  if (clothesFirst && c.costume?.trim()) {
-    return [`${CLOTHES_FIRST}: ${withoutLighting(c.costume)}`, `the person: ${body}`, c.features?.trim() ? `distinguishing features: ${withoutLighting(c.features)}` : null].filter(Boolean).join('; ');
+/**
+ * The look part of a character's prompt: one person, the costume, the distinguishing features (`clothesFirst`: the
+ * costume before the person). `alone` (ALONE_AND_BLANK's channels): each of them without the vehicles and places it
+ * names (personOnly).
+ */
+function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>, clothesFirst = false, alone = false): string {
+  const own = (text: string | null | undefined) => (alone ? personOnly(text) : (text ?? ''));
+  const generic = own(c.genericFigure);
+  const said = c.basis === 'REAL_LABELLED' ? null : withoutLighting(own(c.description));
+  const body = c.basis === 'REAL_LABELLED' ? (flatLook(v) ? `a generic cartoon figure${generic ? `: ${clean(generic)}` : ''}, not a likeness of any real person` : `a generic illustrated figure with ${GENERIC_FACE}: ${clean(c.genericFigure!)}, not a likeness of any real person`) : said;
+  const costume = own(c.costume).trim();
+  const features = own(c.features).trim();
+  if (clothesFirst && costume) {
+    return [`${CLOTHES_FIRST}: ${withoutLighting(costume)}`, body ? `the person: ${body}` : null, features ? `distinguishing features: ${withoutLighting(features)}` : null].filter(Boolean).join('; ');
   }
-  return [
-    `one single person: ${body}`,
-    c.costume?.trim() ? `wearing ${withoutLighting(c.costume)}` : null,
-    c.features?.trim() ? `distinguishing features: ${withoutLighting(c.features)}` : null,
-  ]
-    .filter(Boolean)
-    .join('; ');
+  return [body ? `one single person: ${body}` : 'one single person', costume ? `wearing ${withoutLighting(costume)}` : null, features ? `distinguishing features: ${withoutLighting(features)}` : null].filter(Boolean).join('; ');
 }
 
 const SINGLE_AVOID = ['two people', 'several people', 'crowd', 'group', 'extra heads', 'merged figures', 'scattered eyes', 'floating eyes'];
@@ -233,7 +305,7 @@ export function characterPrompt(style: ChannelStylePack | PromptStyle, c: Charac
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s), o.clothesFirst)}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s), o.clothesFirst, aloneAndBlank(s))}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stickFigures(s) ? STICK_AVOID : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -254,9 +326,17 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const face = c.basis === 'REAL_LABELLED' && !flatLook(policyOf(s)) ? `same face (${GENERIC_FACE})` : 'same face';
   const stick = stickFigures(s);
+  // Where people are drawn alone, the words keep no vehicle or place they name (personOnly): "pointing at the
+  // helicopter" is drawn "pointing", and the shot's props show the helicopter.
+  const alone = aloneAndBlank(s);
+  const own = (text: string | null | undefined) => (alone ? personOnly(text) : (text ?? '').trim());
+  const features = own(c.features);
+  const costume = own(c.costume);
+  // A pose that was nothing but where the person stands ("beside the helicopter") is drawn standing relaxed.
+  const doing = alone ? personOnly(description) || CAST_POSE_DESCRIPTIONS.neutral : description;
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person${aloneAndBlank(s) ? ` (${ALONE_AND_BLANK})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${features ? ` (${withoutLighting(features)})` : ''}, same clothes${costume ? ` (${withoutLighting(costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(doing)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stick ? [...STICK_AVOID, 'floating object', 'object hanging in the air'] : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
