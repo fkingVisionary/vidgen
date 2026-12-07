@@ -115,6 +115,24 @@ describe('anthology episodes', () => {
   });
 });
 
+describe('the AI batch service setting (SW-044)', () => {
+  it('is on unless AI_BATCH is off, and the Anthropic provider has the batch service only when it is on', () => {
+    expect(providerSettings(parseEnv(base)).anthropic).toMatchObject({ batch: true });
+    expect(providerSettings(parseEnv({ ...base, AI_BATCH: '' })).anthropic).toMatchObject({ batch: true });
+    expect(providerSettings(parseEnv({ ...base, AI_BATCH: 'on' })).anthropic).toMatchObject({ batch: true });
+    expect(providerSettings(parseEnv({ ...base, AI_BATCH: ' OFF ' })).anthropic).toMatchObject({ batch: false });
+    expect(() => parseEnv({ ...base, AI_BATCH: 'sometimes' })).toThrow(/AI_BATCH/);
+    const ai = (batch: string) => {
+      const env = parseEnv({ ...base, AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'test-key', AI_MODEL: 'house-model', AI_BATCH: batch });
+      return createProviders(providerSelection(env), { settings: providerSettings(env) }).ai;
+    };
+    expect(ai('on').batch?.priceFactor).toBe(0.5);
+    expect(ai('off').batch).toBeUndefined();
+    // The MOCK AI has none: everything is asked call by call.
+    expect(createProviders(providerSelection(parseEnv(base)), { settings: providerSettings(parseEnv(base)) }).ai.batch).toBeUndefined();
+  });
+});
+
 describe('image and music provider settings', () => {
   it('defaults to MOCK paintings, FLUX.2 [klein] 4B on Runware, and music generation off', () => {
     const env = parseEnv(base);

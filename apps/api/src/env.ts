@@ -78,6 +78,8 @@ export const EnvSchema = z
     // Anthropic (AI_PROVIDER=anthropic)
     ANTHROPIC_API_KEY: opt(z.string().optional()),
     AI_MODEL: opt(z.string().default('claude-opus-5-5')),
+    /** The research reads and the render's staging through the batch service at half price (SW-044); off asks them call by call. */
+    AI_BATCH: opt(z.string().trim().toLowerCase().pipe(z.enum(['on', 'off'])).default('on')),
     // Tavily (RESEARCH_PROVIDER=tavily)
     TAVILY_API_KEY: opt(z.string().optional()),
     TAVILY_ACCESS_MODE: opt(z.enum(['api-key', 'keyless']).default('api-key')),
@@ -322,7 +324,7 @@ export function loadEnv(): Env {
 /** Typed provider configuration (credentials stay server-side). */
 export function providerSettings(env: Env): ProviderSettings {
   return {
-    anthropic: { model: env.AI_MODEL, ...(env.ANTHROPIC_API_KEY ? { apiKey: env.ANTHROPIC_API_KEY } : {}) },
+    anthropic: { model: env.AI_MODEL, batch: env.AI_BATCH === 'on', ...(env.ANTHROPIC_API_KEY ? { apiKey: env.ANTHROPIC_API_KEY } : {}) },
     tavily: {
       keyless: env.TAVILY_ACCESS_MODE === 'keyless',
       usdPerCredit: env.TAVILY_USD_PER_CREDIT,
