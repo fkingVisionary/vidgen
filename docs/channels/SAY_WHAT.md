@@ -150,6 +150,32 @@ background addition that you wouldn't notice until it's not there".
   guide version, to a channel seeded before them: production's gets them as
   guide v5 on its next deploy; a project pinned to an earlier version renders
   without them until it is moved.
+- Each render holds back **US$1** of its cost cap (or a tenth of it, if
+  less) for its sound effects from the start, so the cast and the staging
+  cannot spend it first (KI-617).
+
+### Music
+
+Lud and Schlatt's Musical Emporium in full, under the whole story (SW-045,
+2026-12-07): "the lud and schlatt music is all copyright free ... the video
+didn't really have adequate sound effects or music either".
+
+- The whole library: the Emporium's originals (tagged playful and novelty)
+  with its classical pieces. No tone is banned; a scene's tone picks among
+  the tracks that carry it.
+- Under the whole story (wall to wall), **one track held through each
+  section** of it, changing only where the section does; where a track runs
+  out before its section ends, the next one takes over at a cut. Story 1's
+  second render changed track 33 times in eight minutes.
+- Levels, measured against the narration: the music **15 dB** below the
+  voice while he talks and **8 dB** below it in his pauses, then ducked
+  under the voice.
+- Credit: each track's attribution goes in the video's description. Before
+  anything is published, the credit also names the track's licence (CC BY,
+  with its link) and says the track was edited for the video (KI-621).
+- The numbers are the guide's `musicTone`. The seed gives them once, as a
+  new guide version, to a channel seeded before them, and moves the work in
+  progress to it: production's gets them as guide v15 on its next deploy.
 
 ## 7. Visual style profile — `say-what/cartoon`
 

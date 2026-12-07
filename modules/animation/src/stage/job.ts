@@ -197,6 +197,21 @@ export function wholeRenderProgress(keptFrames: number, p: { renderedFrames: num
 
 export const withinCeiling = (spentUsd: number, usd: number | null, maxUsd: number): boolean => usd !== null && spentUsd + usd <= maxUsd + 1e-9;
 
+/**
+ * What a render with sound effects holds back for them from its start (KI-617): the mix comes last, so a render whose
+ * cast, staging and look review had spent toward the ceiling first had nothing left for them (story 1's second render
+ * lost 32 sounds that way). US$1 or a tenth of the ceiling, whichever is less: a story's sounds cost about US$0.25
+ * (US$0.002 a second), so it covers them several times over. Every other call is checked against the ceiling less
+ * what is still held; a sound effect may spend it.
+ */
+export const SOUND_RESERVE_USD = 1;
+
+/** What a render holds back for its sound effects (0 for a channel without them). */
+export const soundReserveUsd = (maxCostUsd: number, sounds: boolean): number => (sounds ? Math.round(Math.min(SOUND_RESERVE_USD, maxCostUsd / 10) * 1e6) / 1e6 : 0);
+
+/** What is still held back for the sound effects once `spentOnSoundsUsd` has gone on them. */
+export const heldForSounds = (reserveUsd: number, spentOnSoundsUsd: number): number => Math.max(0, reserveUsd - spentOnSoundsUsd);
+
 class RenderRun {
   private steps!: StepCheckpoint<string>;
   /** This attempt (recorded on the chunks it renders: a chunk of another run was rendered before a restart). */
@@ -205,6 +220,8 @@ class RenderRun {
   private resumeSaid = false;
   private readonly stepsMs: Record<string, number> = {};
   private input!: RenderJobInput;
+  /** What this render holds back for its sound effects (KI-617; 0 without them), set once its guide is read. */
+  private soundReserve = 0;
 
   constructor(
     private readonly ctx: StageContext,
@@ -257,11 +274,16 @@ class RenderRun {
     return { total: sum(() => true), ai: sum((r) => r.kind === 'AI'), image: sum((r) => r.kind === 'IMAGE'), sfx: sum((r) => r.kind === 'VOICE' && r.operation === SOUND_EFFECT_OPERATION) };
   }
 
-  /** Whether a paid call estimated at `usd` still fits under the ceiling (a call without a price never does). */
-  private async fits(usd: number | null): Promise<boolean> {
+  /**
+   * Whether a paid call estimated at `usd` still fits under the ceiling (a call without a price never does). A sound
+   * effect may spend what is held back for the sounds (KI-617); every other call fits under the ceiling less what is
+   * still held.
+   */
+  private async fits(usd: number | null, use: 'sound' | 'other' = 'other'): Promise<boolean> {
     this.ctx.signal.throwIfAborted();
-    const { total } = await this.spent();
-    return withinCeiling(total, usd, this.input.maxCostUsd);
+    const { total, sfx } = await this.spent();
+    const held = use === 'sound' ? 0 : heldForSounds(this.soundReserve, sfx);
+    return withinCeiling(total + held, usd, this.input.maxCostUsd);
   }
 
   private async work(): Promise<Record<string, unknown>> {
@@ -276,6 +298,8 @@ class RenderRun {
     this.guideContent = inputs.guide.content;
     // Sound effects (SW-030): only a channel whose profile turns them on; every other render is what it was.
     const sfx = sfxOf(inputs.guide.content.profile);
+    // Their share of the ceiling is held back from here on (KI-617): the mix comes last.
+    this.soundReserve = soundReserveUsd(input.maxCostUsd, sfx !== null);
     // The channel's narrator on screen (SW-024): his approved vector set is checked before anything is paid for.
     const narrator = narratorOf(inputs.guide.content.profile);
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
@@ -300,7 +324,7 @@ class RenderRun {
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
     const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
     await ctx.progress(
-      `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}`,
+      `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}${this.soundReserve ? ` (US$${this.soundReserve} of it held for the sound effects)` : ''}`,
       { renderId: input.renderId, shots: inputs.shots.length, staged: staged.length, sections: parts.length, guideVersion: inputs.guide.version },
     );
 
@@ -1203,7 +1227,7 @@ class RenderRun {
         storage: ctx.providers.storage,
         voice: ctx.providers.voice,
         call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
-        fits: (usd) => this.fits(usd),
+        fits: (usd) => this.fits(usd, 'sound'),
         signal: ctx.signal,
       },
       plan.sounds,

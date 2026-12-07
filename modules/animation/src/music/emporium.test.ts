@@ -72,24 +72,29 @@ describe('the Emporium for the upload (SOUND-2)', () => {
     });
   });
 
-  it("Say What?'s tone profile allows the 14 classical recordings today, and none of the cosy album or game tracks", () => {
+  it("Say What?'s tone profile allows the whole Emporium since SW-045: the 14 classical recordings and the 14 cosy album and game tracks", () => {
     const profile = sayWhatGuide().musicTone;
     const eligible = EMPORIUM_TRACKS.filter((t) => trackEligible({ enabled: true, claimStatus: 'NONE', tones: t.tones }, profile)).map((t) => t.key);
-    expect(eligible).toEqual([
-      'sugar-plum-fairy',
-      'bach-prelude-in-c',
-      'the-swan',
-      'moonlight-sonata-1',
-      'clair-de-lune',
-      'toccata-and-fugue',
-      'also-sprach-zarathustra',
-      'bach-cello-suite-1',
-      'flower-duet',
-      'ride-of-the-valkyries',
-      'romeo-and-juliet',
-      'vivaldi-winter',
-      'blue-danube',
-      'russian-dance',
-    ]);
+    expect(eligible).toEqual(EMPORIUM_TRACKS.map((t) => t.key));
+    expect(eligible).toHaveLength(28);
+    // Before SW-045 'novelty' was banned, so only the classical pieces could play; these are the ones that now can too.
+    expect(EMPORIUM_TRACKS.filter((t) => !t.album.startsWith('classical')).map((t) => t.key).sort()).toEqual(
+      [
+        'grand-opening',
+        '10am',
+        'tax-office-day',
+        'dentists-office',
+        '2pm',
+        'financial-obligations',
+        'sunset-pier',
+        'tax-office-night',
+        '10pm',
+        'schlatts-basement',
+        'ludwigs-lullaby',
+        '2am',
+        'we-shop-song',
+        'the-25th-hour',
+      ].sort(),
+    );
   });
 });

@@ -1664,6 +1664,36 @@ quality)? Yes or No." The owner answered "Yes". Built as BATCH-1.
   read as before.
 - **An off switch.** `AI_BATCH=off` (a plain setting, no secret) sends everything at the normal price, as before.
 
+## SW-045: Lud and Schlatt's music under the whole story, one track a section
+
+Date: 2026-12-07. Decided by: the owner ("Also the lud and schlatt music is all copyright free and is available on
+the Spotify playlist or there YouTube channel as the video didn't really have adequate sound effects or music
+either"). Built as MUSIC-2, with KI-617's fix for the sound effects.
+
+What story 1's second render (`0ab141bc`) had: only the Emporium's 14 classical pieces could play (the channel banned
+the novelty tone, and its 14 other tracks, the cosy album and the game music, carry it); the music changed track 33 times in 7 min 54 s, half the cues under
+seven seconds; a 60% cap on how much of the video has music dropped 15 more cues; the beds sat 21 to 24 dB under the
+voice once ducked; and 32 sound effects were never made, because the cast, the staging and the look review had spent
+the render's cap first.
+
+- **The whole Emporium.** No tone is banned: the originals (tagged playful and novelty) play with the classical
+  pieces, and a scene's tone picks among the tracks that carry it. The tracks are the 28 WAVs already imported from
+  the Emporium's downloads page (the Spotify and YouTube copies cannot be downloaded under their terms).
+- **Under the whole story, one track held through each section.** The music runs under the whole story (wall to
+  wall) and changes only where a section does; the tone most of a section's time wants picks its track. Where a track
+  runs out before its section ends, the next one takes over at a cut. An episode's frame segments (no sections) keep
+  their cues as they were.
+- **Louder under the talking.** The music 15 dB below the voice while he talks (20 dB before) and 8 dB below it in
+  his pauses, then ducked under the voice.
+- **The sound effects come first in the budget.** Each render holds back US$1 of its cost cap (or a tenth of it, if
+  less) for its sound effects from the start; nothing else may spend it (KI-617). A story's sounds cost about US$0.25.
+- **Credit.** Each track's attribution goes in the video's description, as before. The Emporium's YouTube uploads
+  mark the music CC BY, which also asks for the licence's link and a note that the track was edited: the credit
+  is completed before anything is published (KI-621).
+- **On production.** The seed gives the channel this music once, as guide v15 on the next deploy, and moves the work
+  in progress on v14 (projects and episodes not yet approved, as MODERN-1 did) to it: story 1's re-render has it.
+  Earlier versions keep their music for whatever is pinned to them.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

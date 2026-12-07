@@ -71,6 +71,11 @@ the first version.
   re-staged (KI-616). The owner chose batch mode for the research reads
   and the staging (SW-044): half the price, a wait of at most an hour a
   step; BATCH-1 is not built yet.
+- Music and sound (MUSIC-2, SW-045): Lud and Schlatt's Emporium in full
+  (its originals now play), one track held through each section under
+  the whole story, 15 dB under the voice; a render holds back US$1 of its
+  cap for its sound effects (KI-617). Before anything is published, the
+  music credit needs its CC BY link and an edit note (KI-621).
 - The pilot's opening (SW-033) is live since `5c99183`: a 3-5 s title
   flash that reads the title, then a 15-25 s intro that spoils no story
   (INTRO-1, TITLE-1), with the narrator's blink cuts (NARR-1) and more

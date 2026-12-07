@@ -219,3 +219,80 @@ describe('the seeded history guide', () => {
     expect(g.visualStyle.bannedLooks).toEqual(['photoreal', 'oil painting', '3D render']);
   });
 });
+
+describe('held per section (MUSIC-2: Say What?\'s story beds)', () => {
+  /**
+   * Story 1's render: 33 cues in 7 min 54 s, half under seven seconds, 15 more dropped by the 60% cap; only the
+   * classical pieces could play. Held per section, under the whole story, a section is one track.
+   */
+  const beds = MusicToneProfile.parse({ allowedTones: ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'], bannedTones: [], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: true, holdPerSection: true });
+  /** Three sections whose shots flip between tones every few seconds, as a story's beats do. */
+  const flips = (key: string, start: number, n: number, purposes: CueScene['purpose'][]): CueScene[] =>
+    Array.from({ length: n }, (_, i) => ({ id: `${key}${i}`, startMs: start + i * 6000, endMs: start + (i + 1) * 6000, purpose: purposes[i % purposes.length]!, sectionKey: key }));
+  const STORY: CueScene[] = [...flips('a', 0, 10, ['explain', 'tension', 'explain', 'reveal']), ...flips('b', 60_000, 10, ['tension', 'turn', 'tension', 'explain']), ...flips('c', 120_000, 10, ['explain', 'emotional', 'explain', 'explain'])];
+  const words = narration(0, 180_000);
+
+  it('the setting defaults off: a guide stored before it keeps its cue per tone', () => {
+    expect(MusicToneProfile.parse({ allowedTones: ['serious'], bannedTones: [] }).holdPerSection).toBe(false);
+    expect(history.holdPerSection).toBe(false);
+  });
+
+  it('one track a section, under the whole story, changing only where the section does', () => {
+    const plan = planMusicCues({ scenes: STORY, words, profile: beds, tracks: LIBRARY });
+    expect(plan.cues).toHaveLength(3);
+    expect(plan.cues.map((c) => [c.startMs, c.endMs])).toEqual([[0, 60_000], [60_000, 120_000], [120_000, 180_000]]);
+    expect(plan.coverage).toBe(1);
+    expect(new Set(plan.cues.map((c) => c.trackId)).size).toBe(3);
+    for (const c of plan.cues) MusicCue.parse(c);
+  });
+
+  it("the tone most of a section's time wants picks its track: the tense middle section gets a tense one", () => {
+    const plan = planMusicCues({ scenes: STORY, words, profile: beds, tracks: LIBRARY });
+    const tenseIds = LIBRARY.filter((t) => t.tones.includes('tense')).map((t) => t.id);
+    expect(tenseIds).toContain(plan.cues[1]!.trackId);
+    expect(plan.cues[1]!.tone).toBe('tense');
+  });
+
+  it("the Emporium's originals (playful and novelty) play once novelty is not banned", () => {
+    const calm = [...flips('a', 0, 10, ['explain']), ...flips('b', 60_000, 10, ['section-start', 'explain'])];
+    const plan = planMusicCues({ scenes: calm, words: narration(0, 120_000), profile: beds, tracks: LIBRARY });
+    expect(plan.cues.map((c) => c.trackId).every((id) => ['grand-opening', 'we-shop'].includes(id))).toBe(true);
+    // Banned, they never play.
+    const banned = planMusicCues({ scenes: calm, words: narration(0, 120_000), profile: { ...beds, bannedTones: ['novelty'] }, tracks: LIBRARY });
+    expect(banned.cues.some((c) => ['grand-opening', 'we-shop'].includes(c.trackId))).toBe(false);
+  });
+
+  it('where the held track runs out, the next one takes over at the cut it reaches; a short remainder stays dry', () => {
+    const short = [track('short-a', ['tense'], 3, 40_000), track('short-b', ['tense'], 3, 40_000)];
+    const plan = planMusicCues({ scenes: flips('x', 0, 10, ['tension']), words: narration(0, 60_000), profile: beds, tracks: short });
+    expect(plan.cues.map((c) => [c.trackId, c.startMs, c.endMs])).toEqual([['short-a', 0, 36_000], ['short-b', 36_000, 60_000]]);
+    expect(plan.notes.some((n) => /runs out there and the next track takes over/.test(n))).toBe(true);
+    const tail = planMusicCues({ scenes: [...flips('x', 0, 6, ['tension']), { id: 'end', startMs: 36_000, endMs: 39_000, purpose: 'tension', sectionKey: 'x' }], words: narration(0, 39_000), profile: beds, tracks: [track('only', ['tense'], 3, 37_000)] });
+    expect(tail.cues.map((c) => [c.startMs, c.endMs])).toEqual([[0, 36_000]]);
+  });
+
+  it('a scene without a section joins its neighbours: a leading title opens the first section, a later one stays in its section', () => {
+    const scenes: CueScene[] = [{ id: 't', startMs: 0, endMs: 4000, purpose: 'title' }, ...flips('a', 4000, 5, ['explain']), { id: 'loose', startMs: 34_000, endMs: 40_000, purpose: 'explain' }, ...flips('b', 40_000, 5, ['explain'])];
+    const plan = planMusicCues({ scenes, words: narration(0, 70_000), profile: beds, tracks: LIBRARY });
+    expect(plan.cues.map((c) => [c.startMs, c.endMs])).toEqual([[0, 40_000], [40_000, 70_000]]);
+  });
+
+  it('a section bed over narration is a bed (the opening section is not a feature for opening the story)', () => {
+    const plan = planMusicCues({ scenes: [{ ...STORY[0]!, purpose: 'cold-open' }, ...STORY.slice(1)], words, profile: beds, tracks: LIBRARY });
+    expect(plan.cues.every((c) => c.role === 'bed')).toBe(true);
+  });
+
+  it("scenes without any section (an episode's frame segment) are planned per scene as before: the sting keeps its own cue", () => {
+    const segment: CueScene[] = [
+      { id: 'intro', startMs: 0, endMs: 18_000, purpose: 'title' },
+      { id: 'sting', startMs: 18_000, endMs: 21_000, purpose: 'turn' },
+    ];
+    const options = { maxCoverage: 1, minCueMs: 1000 };
+    const held = planMusicCues({ scenes: segment, words: narration(0, 18_000), profile: beds, tracks: LIBRARY, options });
+    expect(held).toEqual(planMusicCues({ scenes: segment, words: narration(0, 18_000), profile: { ...beds, holdPerSection: false }, tracks: LIBRARY, options }));
+  });
+
+  it('the same scenes, words and tracks always give the same cues', () => {
+    expect(planMusicCues({ scenes: STORY, words, profile: beds, tracks: LIBRARY })).toEqual(planMusicCues({ scenes: [...STORY].reverse(), words, profile: beds, tracks: [...LIBRARY].reverse() }));
+  });
+});

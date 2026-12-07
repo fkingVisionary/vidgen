@@ -5,7 +5,7 @@ import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { aiCallUsd, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
 import type { RenderInputs } from './inputs.ts';
-import { narrationArgs, withinCeiling } from './job.ts';
+import { SOUND_RESERVE_USD, heldForSounds, narrationArgs, soundReserveUsd, withinCeiling } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
@@ -672,6 +672,21 @@ describe("the channel's image model and the render's ceiling", () => {
     expect(withinCeiling(1, 0, 5)).toBe(true);
     expect(withinCeiling(4.5, 0.5, 5)).toBe(true);
     expect(withinCeiling(4.5, 0.51, 5)).toBe(false);
+  });
+
+  it('holds the sound effects their share of the ceiling from the start (KI-617), and only on a channel that has them', () => {
+    // US$1 or a tenth of the ceiling, whichever is less; nothing without sound effects.
+    expect(soundReserveUsd(12, true)).toBe(SOUND_RESERVE_USD);
+    expect(soundReserveUsd(3, true)).toBe(0.3);
+    expect(soundReserveUsd(12, false)).toBe(0);
+    // What the sounds have spent comes off what is held, never below nothing.
+    expect(heldForSounds(1, 0)).toBe(1);
+    expect(heldForSounds(1, 0.25)).toBe(0.75);
+    expect(heldForSounds(1, 1.4)).toBe(0);
+    // Story 1's second render: US$11.30 spent on the cast, staging and looks; another re-stage at US$0.40 no longer
+    // fits (US$0.75 is still the sounds'), while the sounds themselves still do.
+    expect(withinCeiling(11.3 + heldForSounds(1, 0.25), 0.4, 12)).toBe(false);
+    expect(withinCeiling(11.3, 0.4, 12)).toBe(true);
   });
 
   it("refuses to estimate a render whose channel's image model has no price, even with every picture in the library", () => {

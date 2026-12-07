@@ -114,6 +114,11 @@ export const MusicToneProfile = z
     betweenSpeechDbBelowVoice: z.number().min(0).max(40).default(8),
     /** False: a score, placed where it earns its place; true: a bed may run under everything. */
     wallToWall: z.boolean().default(false),
+    /**
+     * True: one track is held through each section of the story and changes only where the section does (a second
+     * track follows only where the first runs out); false: a cue per run of scenes that want the same tone (MUSIC-2).
+     */
+    holdPerSection: z.boolean().default(false),
   })
   .refine((p) => !p.allowedTones.some((t) => p.bannedTones.includes(t)), { message: 'a tone is both allowed and banned', path: ['bannedTones'] })
   .refine((p) => p.betweenSpeechDbBelowVoice <= p.underSpeechDbBelowVoice, { message: 'between narration music may not be quieter than under speech', path: ['betweenSpeechDbBelowVoice'] });

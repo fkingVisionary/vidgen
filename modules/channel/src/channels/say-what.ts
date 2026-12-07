@@ -20,6 +20,7 @@ import {
   type HonestyLabels,
   type FormatPart,
   type MusicTone,
+  type MusicToneProfile,
   type PacingRules,
   type PerformanceStrategy,
 } from '@docengine/core';
@@ -654,15 +655,41 @@ export const SAY_WHAT_FIRST_LOOK = {
   onScreenText: 'none',
 } as const;
 
-/** A score that earns its place under curious, dramatic storytelling; never comic novelty (it would mock, §1). */
+/**
+ * The tones a story's scenes may ask the score for. Novelty is no longer banned (SW-045): the Emporium's originals
+ * (tagged playful and novelty) play under the playful moments; before it only the classical pieces could (§1: never
+ * to mock).
+ */
 const SAY_WHAT_TONES: MusicTone[] = ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'];
+
+/** The owner's decision on the music (SW-045). */
+export const SAY_WHAT_MUSIC_DECISION = { decision: 'SW-045', date: '2026-12-07' } as const;
+
+/**
+ * Say What?'s music (SW-045, MUSIC-2; the owner's words of 2026-12-07: "the lud and schlatt music is all copyright
+ * free ... the video didn't really have adequate sound effects or music either"): the whole of Lud and Schlatt's
+ * Musical Emporium, its originals with its classical pieces, under the whole story (wall to wall), one track held
+ * through each section of it, a bed 15 dB under the voice while he talks (20 dB before: story 1's beds sat 21 to
+ * 24 dB under it once ducked, too quiet to hear on a phone) and 8 dB under it in his pauses.
+ */
+export const SAY_WHAT_MUSIC = Object.freeze({
+  allowedTones: Object.freeze([...SAY_WHAT_TONES]),
+  bannedTones: Object.freeze([] as MusicTone[]),
+  underSpeechDbBelowVoice: 15,
+  betweenSpeechDbBelowVoice: 8,
+  wallToWall: true,
+  holdPerSection: true,
+});
+
+/** A fresh copy of SAY_WHAT_MUSIC, for a guide's content. */
+export const sayWhatMusic = (): MusicToneProfile => ({ ...SAY_WHAT_MUSIC, allowedTones: [...SAY_WHAT_MUSIC.allowedTones], bannedTones: [...SAY_WHAT_MUSIC.bannedTones] });
 
 /** The guide version the channel is created with (its version 1): the cartoon look, the curiosity documentary style and the profile. */
 export function sayWhatGuide(profile: ChannelProfileInput = SAY_WHAT_PROFILE): CreateChannelInput['guide'] {
   return {
     visualStyle: SAY_WHAT_STYLE_PACK,
     captionStyle: DEFAULT_CAPTION_STYLE,
-    musicTone: { allowedTones: SAY_WHAT_TONES, bannedTones: ['novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false },
+    musicTone: sayWhatMusic(),
     pacing: SAY_WHAT_PACING,
     scriptStyle: 'CURIOSITY_DOCUMENTARY',
     rules: [],

@@ -9,6 +9,7 @@ import {
   ChannelProfile,
   ChannelSfx,
   HISTORY_ECONOMICS_PROFILE,
+  MusicToneProfile,
   NewChannelGuideContent,
   NewChannelProfile,
   PRESENTER_HEAD_EXPRESSIONS,
@@ -32,6 +33,8 @@ import {
   SAY_WHAT_LABELS_DECISION,
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
+  SAY_WHAT_MUSIC,
+  SAY_WHAT_MUSIC_DECISION,
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_LIVING,
   SAY_WHAT_NARRATOR_DECISION,
@@ -49,6 +52,7 @@ import {
   SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
   sayWhatGuide,
+  sayWhatMusic,
   sayWhatProfile,
   withSayWhatOpening,
 } from './say-what.ts';
@@ -337,6 +341,27 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(d).toContain(`at most ${spot.maxPerMinute} a minute`);
     expect(d).toContain(`beds fade over ${fadeMs.min} to ${fadeMs.max} ms; nothing over the narrator's first ${sectionClearMs / 1000} s of a section`);
     expect(d).toContain(`more than ${toleranceDb} dB short of a target fails`);
+  });
+
+  it("scores every story with the whole Emporium, under the whole story, one track held through each section (SW-045)", () => {
+    expect(SAY_WHAT_MUSIC).toEqual({ allowedTones: ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'], bannedTones: [], underSpeechDbBelowVoice: 15, betweenSpeechDbBelowVoice: 8, wallToWall: true, holdPerSection: true });
+    expect(MusicToneProfile.parse(sayWhatMusic())).toEqual(sayWhatMusic());
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).musicTone).toEqual(sayWhatMusic());
+    // A copy: a guide built from it never shares the frozen constant.
+    expect(sayWhatMusic().allowedTones).not.toBe(SAY_WHAT_MUSIC.allowedTones);
+    // The bible states each number.
+    const { underSpeechDbBelowVoice: under, betweenSpeechDbBelowVoice: between } = SAY_WHAT_MUSIC;
+    const bible = section('### Music').replace(/\s+/g, ' ');
+    expect(bible).toContain(`(${SAY_WHAT_MUSIC_DECISION.decision}, ${SAY_WHAT_MUSIC_DECISION.date})`);
+    expect(bible).toContain('No tone is banned');
+    expect(bible).toContain('**one track held through each section**');
+    expect(bible).toContain(`the music **${under} dB** below the voice while he talks and **${between} dB** below it in his pauses`);
+    // The decision quotes the owner and states the same numbers.
+    const d = decision(SAY_WHAT_MUSIC_DECISION.decision).replace(/\s+/g, ' ');
+    expect(d).toContain(`## ${SAY_WHAT_MUSIC_DECISION.decision}: Lud and Schlatt's music under the whole story, one track a section`);
+    expect(d).toContain(`Date: ${SAY_WHAT_MUSIC_DECISION.date}. Decided by: the owner ("Also the lud and schlatt music is all copyright free`);
+    expect(d).toContain(`The music ${under} dB below the voice while he talks (20 dB before) and ${between} dB below it in his pauses`);
+    expect(d).toContain('holds back US$1 of its cost cap');
   });
 
   it('stages every story with people, no floating words and props on the floor or a table, the narrator alive in his corner (SW-031)', () => {

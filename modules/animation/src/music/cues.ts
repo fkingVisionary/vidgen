@@ -20,6 +20,13 @@ import { trackEligible } from '../channel/guide.ts';
  *   an unused eligible one fits; a reused track continues where it left off.
  * - Without wall-to-wall, music covers at most `maxCoverage` of the video:
  *   the least important cues are dropped first.
+ * - With `holdPerSection` (MUSIC-2: Say What?'s story beds), each section of
+ *   the story is one span: the tone most of its time wants picks one track,
+ *   held until the section ends; where that track runs out, the next track
+ *   takes over at the cut it reaches. Story 1's render switched track 33
+ *   times in eight minutes (half the cues under seven seconds): a cue per
+ *   tone change sounds like a radio being tuned. Scenes without sections
+ *   (an episode's frame segment) are planned per scene as before.
  */
 
 export interface CueScene {
@@ -158,6 +165,50 @@ interface Span {
   tones: MusicTone[];
 }
 
+/** Held per section, what is left of a section after its track runs out is taken over only from this long (shorter: it ends dry). */
+const MIN_TAKEOVER_MS = 4000;
+
+/**
+ * Held per section (MUSIC-2): one span per section of the story, from its first musical scene to its last. A scene
+ * without a section joins the one before it (the first: the one after it). The span's tones are its musical scenes'
+ * tones, the first of each weighed by the scene's time, best first, then every other tone they allow; its purpose is
+ * the most important of theirs.
+ */
+function sectionSpans(scenes: readonly CueScene[], purposes: readonly ScenePurpose[], tones: readonly MusicTone[][], musical: (i: number) => boolean, notes: string[]): Span[] {
+  const groups: number[][] = [];
+  let key: string | null | undefined;
+  for (let i = 0; i < scenes.length; i++) {
+    const k = scenes[i]!.sectionKey ?? null;
+    if (groups.length && (k === null || k === key)) groups[groups.length - 1]!.push(i);
+    else {
+      groups.push([i]);
+      key = k;
+    }
+    if (k !== null) key = k;
+  }
+  // A leading scene without a section (a title) belongs to the section after it.
+  if (groups.length > 1 && scenes[groups[0]![0]!]!.sectionKey == null && groups[0]!.every((i) => scenes[i]!.sectionKey == null)) {
+    const [lead] = groups.splice(0, 1);
+    groups[0]!.unshift(...lead!);
+  }
+  const spans: Span[] = [];
+  for (const group of groups) {
+    const inside = group.filter((i) => musical(i) && tones[i]!.length);
+    for (const i of group) if (musical(i) && !tones[i]!.length) notes.push(`scene ${scenes[i]!.id}: no tone the channel allows suits it; left dry`);
+    if (!inside.length) continue;
+    const weight = new Map<MusicTone, number>();
+    for (const i of inside) weight.set(tones[i]![0]!, (weight.get(tones[i]![0]!) ?? 0) + (scenes[i]!.endMs - scenes[i]!.startMs));
+    const ranked = [...weight].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    const rest = inside.flatMap((i) => tones[i]!).filter((t, k, all) => all.indexOf(t) === k && !ranked.includes(t));
+    const first = inside[0]!;
+    const last = inside[inside.length - 1]!;
+    let purpose = purposes[first]!;
+    for (const i of inside) if (PRIORITY[purposes[i]!] > PRIORITY[purpose]) purpose = purposes[i]!;
+    spans.push({ first, last, startMs: scenes[first]!.startMs, endMs: scenes[last]!.endMs, purpose, tones: [...ranked, ...rest] });
+  }
+  return spans;
+}
+
 export function planMusicCues(args: { scenes: readonly CueScene[]; words: readonly CueWord[]; profile: MusicToneProfile; tracks: readonly CueTrack[]; options?: CuePlanOptions }): CuePlan {
   const { profile } = args;
   const maxCoverage = args.options?.maxCoverage ?? 0.6;
@@ -172,11 +223,15 @@ export function planMusicCues(args: { scenes: readonly CueScene[]; words: readon
   const purposes = resolvePurposes(scenes);
   const tones = scenes.map((s, i) => sceneTones(purposes[i]!, s.mood, profile));
   const musical = (i: number) => profile.wallToWall || MUSICAL.has(purposes[i]!);
+  // Held per section only where the scenes have sections (a story); an episode's frame segment has none, and its
+  // sting and logo keep cues of their own.
+  const hold = profile.holdPerSection && scenes.some((s) => s.sectionKey != null);
 
   // 1. Spans of scenes that want music. A musical scene starts a cue; following scenes that want the same tone join
   //    it; any following scene joins while the cue is shorter than minCueMs, unless it is musical with another tone.
-  const spans: Span[] = [];
-  for (let i = 0; i < scenes.length; ) {
+  //    Held per section: one span a section, its musical scenes' tones weighed by their time.
+  const spans: Span[] = hold ? sectionSpans(scenes, purposes, tones, musical, notes) : [];
+  for (let i = hold ? scenes.length : 0; i < scenes.length; ) {
     if (!musical(i)) {
       i++;
       continue;
@@ -220,14 +275,20 @@ export function planMusicCues(args: { scenes: readonly CueScene[]; words: readon
   const eligible = args.tracks.filter((t) => trackEligible({ enabled: t.enabled ?? true, claimStatus: t.claimStatus ?? 'NONE', tones: t.tones }, profile)).sort((a, b) => a.id.localeCompare(b.id));
   const used = new Map<string, number>();
   const cues: MusicCue[] = [];
-  for (const span of spans) {
+  // Held per section, a span the first track does not fill is taken over by the next one at the cut the first reaches.
+  const queue = [...spans];
+  for (let q = 0; q < queue.length; q++) {
+    const span = queue[q]!;
     const lengthMs = span.endMs - span.startMs;
+    const previous = cues.at(-1)?.trackId ?? null;
     let chosen: { track: CueTrack; tone: MusicTone } | null = null;
     for (const tone of span.tones) {
       const candidates = eligible.filter((t) => t.tones.includes(tone));
       if (!candidates.length) continue;
       const energy = PURPOSE_ENERGY[span.purpose];
-      const score = (t: CueTrack) => [used.has(t.id) ? 1 : 0, t.durationMs - (used.get(t.id) ?? 0) >= lengthMs ? 0 : 1, Math.abs(t.energy - energy), t.tones.indexOf(tone)];
+      // Held per section, the track just heard is not picked again straight after (the change of section is heard).
+      const again = (t: CueTrack) => (hold && t.id === previous ? 1 : 0);
+      const score = (t: CueTrack) => [again(t), used.has(t.id) ? 1 : 0, t.durationMs - (used.get(t.id) ?? 0) >= lengthMs ? 0 : 1, Math.abs(t.energy - energy), t.tones.indexOf(tone)];
       const best = [...candidates].sort((a, b) => {
         const x = score(a);
         const y = score(b);
@@ -248,15 +309,21 @@ export function planMusicCues(args: { scenes: readonly CueScene[]; words: readon
     if (track.durationMs - offsetMs < lengthMs) {
       // The track runs out first: end on the last cut it reaches, else where it ends.
       const runsOut = span.startMs + (track.durationMs - offsetMs);
-      const cut = scenes.slice(span.first, span.last + 1).map((s) => s.endMs).filter((e) => e <= runsOut).pop();
+      const cut = scenes.slice(span.first, span.last + 1).map((s) => s.endMs).filter((e) => e <= runsOut && e > span.startMs).pop();
       endMs = cut ?? runsOut;
-      notes.push(`the ${span.purpose} cue at ${span.startMs} ms ends at ${endMs} ms: ${track.id} is shorter than the scenes it was meant for`);
+      if (hold && span.endMs - endMs >= MIN_TAKEOVER_MS) {
+        // The rest of the section: the next track takes over from that cut (the scene it starts in, to the span's end).
+        const next = scenes.findIndex((x, k) => k >= span.first && k <= span.last && x.endMs > endMs);
+        if (next >= 0) queue.splice(q + 1, 0, { ...span, first: next, startMs: endMs });
+        notes.push(`the ${span.purpose} cue at ${span.startMs} ms ends at ${endMs} ms: ${track.id} runs out there and the next track takes over`);
+      } else notes.push(`the ${span.purpose} cue at ${span.startMs} ms ends at ${endMs} ms: ${track.id} is shorter than the scenes it was meant for`);
     }
     const length = endMs - span.startMs;
     if (length <= 0) continue;
     used.set(track.id, offsetMs + length);
     const share = speechMs(words, span.startMs, endMs) / length;
-    const role = span.purpose === 'title' || span.purpose === 'cold-open' || share < featureShare ? 'feature' : 'bed';
+    // Held per section, a section's bed is a feature only where little is said over it (opening the story is not enough).
+    const role = (!hold && (span.purpose === 'title' || span.purpose === 'cold-open')) || share < featureShare ? 'feature' : 'bed';
     const cap = Math.floor(length / 3);
     cues.push({
       trackId: track.id,
