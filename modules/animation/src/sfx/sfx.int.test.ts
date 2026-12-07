@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
-import { ALL_MOCK, MockVoiceProvider, createProviders, encodeWav, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SoundEffectRequest, type SoundEffectResult } from '@docengine/providers';
+import { ALL_MOCK, MockVoiceProvider, createProviders, encodeWav, type NarrationRequest, type NarrationResult, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SoundEffectRequest, type SoundEffectResult } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -59,9 +59,27 @@ const quote = (heard: readonly { text: string }[], i: number) =>
     .map((h) => h.text)
     .join(' ') || 'the door';
 
-/** The MOCK voice with its sound effects priced: as far as the render can tell, a provider that charges for them. */
+/**
+ * The MOCK voice with its sound effects priced: as far as the render can tell, a provider that charges for them. Its
+ * narration sounds where its words are (a 220 Hz tone, pulsed like syllables): the music plays under the whole story
+ * (MUSIC-2) and is set against the voice under his words, which the MOCK's beep and silence would not give it.
+ */
 class PricedSoundVoice extends MockVoiceProvider {
   asked: SoundEffectRequest[] = [];
+  override async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
+    const r = await super.generateNarration(req);
+    if (!r.alignment?.length) return r;
+    const rate = 22_050;
+    const s = new Int16Array(Math.round((r.durationMs / 1000) * rate));
+    for (const w of r.alignment) {
+      const end = Math.min(s.length, Math.ceil((w.endMs / 1000) * rate));
+      for (let i = Math.floor((w.startMs / 1000) * rate); i < end; i++) {
+        const t = i / rate;
+        s[i] = Math.round(Math.sin(2 * Math.PI * 220 * t) * (Math.sin(2 * Math.PI * 3 * t) > 0 ? 1 : 0.3) * 9_000);
+      }
+    }
+    return { ...r, audio: encodeWav(s, rate) };
+  }
   override soundEffectUsd(seconds: number): number {
     return +(seconds * USD_PER_SECOND).toFixed(6);
   }

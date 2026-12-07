@@ -545,6 +545,16 @@ first shot dropped, over the section's first words), all together 20.3 dB;
 $0.134. The MOCK narration is a short beep per chunk and silence, so these
 are relative measures; a real narration's are measured the same way.
 
+MUSIC-2 (2026-12-07): the same render with guide v15's music, one bed under
+the whole 25.8 s, its levels as heard with no duck on it, and the test's
+narration sounding where its words are (a 220 Hz tone pulsed like syllables;
+the MOCK's beep and silence cannot carry music under its words): the music
+22.0 dB under the voice under speech and 14.5 dB between (the rule 18 and
+8, in one pass); the ambience 26.0 dB under the voice under speech (aim 26),
+4.0 dB under the music; the knock 20.0 dB (aim 20); `music-levels` and
+`sfx-levels` passed; the whole mix -14.0 LUFS integrated, true peak -8.1
+dBTP.
+
 ## Known issues
 
 KNOWN_ISSUES KI-320 to KI-329; SOUND-3: KI-420 to KI-425.
