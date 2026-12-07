@@ -318,6 +318,8 @@ export function createContainer(
       packager,
       fixes: { projects, animation, renderCeilingUsd: env.ANIMATION_MAX_COST_USD },
       videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD,
+      // KI-656: with the Autopilot off the owner moves every story on, so the stall watch leaves their waits to them.
+      autopilotEnabled: env.AUTOPILOT_ENABLED,
     });
   }
   const episodes = env.EPISODES_ENABLED

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { storyLaneOf } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler, HoldSpec } from '../director-ctx.ts';
 
@@ -20,6 +21,13 @@ import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler, HoldSpec
  * It is the one stall watch of the Director's steps: a cut's fix that production never takes up is held by it too
  * (PRODUCING's wait). AWAITING_APPROVAL, APPROVED and PUBLISHED are not watched: they wait for the owner at Gate 2 or
  * for the Publisher (an upload, a publish date days ahead), for as long as that takes.
+ *
+ * KI-656: nor is a wait for the owner's own step on a story. Where nobody but the owner moves the stories on (the
+ * channel at L0, or the Autopilot off), a story at a gate, or at a step only its owner starts, waits for them for as
+ * long as they take (hours, at L0): the stall hold blamed the system for it ("Nothing has moved on this episode …, and
+ * nothing is running"), every few minutes, with a "Go on" that moved nothing. While a story waits for its owner's step
+ * (ownerWaitsOf: as its lane on the episode's page says it, which lists it in Needs you), the wait is kept as one where
+ * something is in progress (the owner has it), and counts nothing.
  *
  * How the dashboard reads it: the newest EPISODE_DIRECTOR_WAITING event on the episode's frame project whose
  * `data.episodeId` is the episode. Its `data.why` is what the episode waits for while the episode is not held and its
@@ -47,6 +55,8 @@ export interface WaitingFact {
 export interface Watched<X> {
   inner: X;
   last: WaitingFact | null;
+  /** KI-656: the stories that wait for their owner's step now, by key (ownerWaitsOf; absent or empty: none). */
+  owner?: readonly string[];
 }
 
 /** Keep the wait sentence (and count the look). */
@@ -57,6 +67,8 @@ export interface WaitingStep {
   looks: number;
   idle: boolean;
   since: string;
+  /** KI-656: the stories that wait for their owner's step (absent: none): the wait is theirs, nothing is counted. */
+  owner?: readonly string[];
 }
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
@@ -67,6 +79,63 @@ export function inProgress(snap: Pick<EpisodeSnapshot, 'frame' | 'members'>): st
   if (!snap.frame.archived && snap.frame.activeJobs.length) return `the frame's ${snap.frame.activeJobs.join(', ')} job`;
   const m = snap.members.find((x) => !x.archived && (x.activeJobs.length || x.autopilotBusy));
   return m ? `${m.candidateKey ?? m.title}'s ${m.activeJobs.length ? `${m.activeJobs.join(', ')} job` : 'Autopilot'}` : null;
+}
+
+/** A story's newest animation render, as the lanes read it (its status; absent: none yet). */
+export type NewestRender = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+
+/**
+ * KI-656: the stories that wait for their owner's step, where nobody else moves them on (the caller reads that: the
+ * channel at L0, or the Autopilot off), by key: a live story in one of the episode's slots (accepted, or in research
+ * for one) that its Autopilot is not acting on, whose lane says its owner's step (storyLaneOf with `owner`, the one rule
+ * the episode's page says it by, which lists it in Needs you): at a gate, or at a step only they start, with nothing of
+ * its own queued or running, outside the episode's planned waits (an approved script before the running order, a
+ * narration before the running time check, unless it is the story made one story first). `renders`: the newest render
+ * of each story at an approved storyboard (none: it waits to be rendered; finished, the Judge's advice and then the
+ * episode's hold ask for it; failed, its lane says so).
+ */
+export function ownerWaitsOf(snap: Pick<EpisodeSnapshot, 'episode' | 'members' | 'candidates'>, renders: ReadonlyMap<string, NewestRender> = new Map()): string[] {
+  const e = snap.episode;
+  const ahead = e.oneStoryFirst && !e.restStartedAt ? (e.firstStoryProjectId ?? null) : null;
+  const slots = new Set(snap.candidates.filter((c) => c.status === 'ACCEPTED' || c.status === 'RESEARCHING').map((c) => c.id));
+  const live = snap.members.filter((m) => !m.archived);
+  // One render at a time: a story waits its turn while another is animated (as the page says it).
+  const rendering = new Set(live.filter((m) => m.activeJobs.includes('ANIMATION_RENDER') || renders.get(m.projectId) === 'RUNNING').map((m) => m.projectId));
+  return live
+    .filter((m) => !m.autopilotBusy && m.candidateId !== null && slots.has(m.candidateId))
+    .filter((m) => {
+      const render = renders.get(m.projectId);
+      const lane = storyLaneOf({
+        n: 0,
+        episodeStatus: e.status,
+        status: m.status,
+        failedFromStatus: m.failedFromStatus,
+        queued: m.activeJobs,
+        render: render ? { status: render, passed: false } : null,
+        segment: m.segmentStatus ? { status: m.segmentStatus } : null,
+        otherRendering: [...rendering].some((id) => id !== m.projectId),
+        owner: true,
+        ahead: m.projectId === ahead,
+      });
+      return lane.you !== undefined;
+    })
+    .map((m) => m.candidateKey ?? m.title);
+}
+
+/**
+ * KI-656: the stories that wait for their owner's step (ownerWaitsOf), read where nobody but the owner moves them on:
+ * the channel active at L0, as the Director's other L0 steps read its level (producing.ts, qa.ts), or the Autopilot off
+ * (DirectorDeps.autopilotEnabled). None at L1 and above, nor while the channel is paused or archived (nothing starts in
+ * it then, and the Director's own holds say so).
+ */
+export async function loadOwnerWaits(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<string[]> {
+  const channel = await ctx.db.channel.findUnique({ where: { id: snap.episode.channelId }, select: { status: true, autonomyLevel: true } });
+  if (channel?.status !== 'ACTIVE' || (channel.autonomyLevel !== 'L0' && ctx.deps.autopilotEnabled !== false)) return [];
+  const boards = snap.members.filter((m) => !m.archived && m.status === 'STORYBOARD_APPROVED').map((m) => m.projectId);
+  const rows = boards.length ? await ctx.db.animationRender.findMany({ where: { projectId: { in: boards } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { projectId: true, status: true } }) : [];
+  const renders = new Map<string, NewestRender>();
+  for (const r of rows) if (!renders.has(r.projectId)) renders.set(r.projectId, r.status);
+  return ownerWaitsOf(snap, renders);
 }
 
 /** The facts a wait is about, hashed: any change of them (or of the sentence) is progress. */
@@ -121,6 +190,13 @@ export function decideWatched<A, X>(decide: Handler<A, X>['decide'], snap: Episo
     if (same && !last!.idle) return d;
     return { kind: 'act', action: { kind: 'WAITING', why: d.why, fingerprint, looks: 0, idle: false, since: now.toISOString() }, why: d.why };
   }
+  // KI-656: a story waits for its owner's step (at L0, or with the Autopilot off): the owner has it, for as long as they
+  // take. Kept as in progress, never counted towards a stall.
+  const owner = x.owner ?? [];
+  if (owner.length) {
+    if (same && !last!.idle) return d;
+    return { kind: 'act', action: { kind: 'WAITING', why: d.why, fingerprint, looks: 0, idle: false, since: now.toISOString(), owner }, why: d.why };
+  }
   const counting = same && last!.idle;
   const looks = counting ? last!.looks + 1 : 1;
   const since = counting ? last!.since : now;
@@ -137,8 +213,8 @@ export async function applyWaiting(ctx: DirectorCtx, snap: EpisodeSnapshot, a: W
     data: {
       projectId: e.frameProjectId,
       type: EPISODE_DIRECTOR_WAITING,
-      message: `${e.status}: ${a.why}${a.idle ? ` (nothing in progress, look ${a.looks} of ${STALL_LOOKS})` : ''}`.slice(0, 2000),
-      data: json({ episodeId: e.id, status: e.status, orderVersion: e.orderVersion, why: a.why.slice(0, 1000), fingerprint: a.fingerprint, looks: a.looks, idle: a.idle, since: a.since, stallLooks: STALL_LOOKS, stallMinMs: STALL_MIN_MS }),
+      message: `${e.status}: ${a.why}${a.idle ? ` (nothing in progress, look ${a.looks} of ${STALL_LOOKS})` : a.owner?.length ? ` (the owner's step on ${a.owner.join(', ')})` : ''}`.slice(0, 2000),
+      data: json({ episodeId: e.id, status: e.status, orderVersion: e.orderVersion, why: a.why.slice(0, 1000), fingerprint: a.fingerprint, looks: a.looks, idle: a.idle, since: a.since, stallLooks: STALL_LOOKS, stallMinMs: STALL_MIN_MS, ...(a.owner?.length ? { owner: a.owner } : {}) }),
     },
   });
   return { wait: a.why };
@@ -160,7 +236,7 @@ export async function loadWaiting(ctx: DirectorCtx, snap: EpisodeSnapshot): Prom
  */
 export function watched<A extends object, X>(h: Handler<A, X>): Handler<A | WaitingStep, Watched<X>> {
   return {
-    load: async (ctx, snap) => ({ inner: (h.load ? await h.load(ctx, snap) : undefined) as X, last: await loadWaiting(ctx, snap) }),
+    load: async (ctx, snap) => ({ inner: (h.load ? await h.load(ctx, snap) : undefined) as X, last: await loadWaiting(ctx, snap), owner: await loadOwnerWaits(ctx, snap) }),
     decide: (snap, x) => decideWatched(h.decide, snap, x),
     apply: async (ctx, snap, action, x) => {
       const named = action as { kind?: unknown; type?: unknown };

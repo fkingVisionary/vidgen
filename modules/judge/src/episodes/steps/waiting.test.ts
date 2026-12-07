@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Decision, EpisodeSnapshot, ResumeSnap } from '../director-ctx.ts';
-import { decideWatched, STALL_LOOKS, STALL_MIN_MS, waitFingerprint, type WaitingFact } from './waiting.ts';
+import type { Decision, DirectorCtx, EpisodeSnapshot, ResumeSnap } from '../director-ctx.ts';
+import { decideWatched, loadOwnerWaits, ownerWaitsOf, STALL_LOOKS, STALL_MIN_MS, waitFingerprint, type WaitingFact } from './waiting.ts';
 
 /** The fields of a snapshot the watch reads: an episode at ORDERING whose story K1 waits (KI-286's refused revision, say). */
 function snapAt(now: Date, o: { jobs?: string[]; status?: string; resumes?: ResumeSnap[] } = {}): EpisodeSnapshot {
@@ -52,5 +52,102 @@ describe('a step\'s waits, kept and watched (stalls)', () => {
     expect(decideWatched(waits, moved, { inner: undefined, last: fact(before, { looks: STALL_LOOKS }) })).toMatchObject({ kind: 'act', action: { kind: 'WAITING', looks: 1, since: at(5).toISOString() } });
     const resumed = snapAt(at(6), { resumes: [{ id: 'r', action: 'CONTINUE', escalationKey: 'director-stalled:x', candidateKey: null, kind: 'job-failed', code: 'stalled', createdAt: at(5) } as ResumeSnap] });
     expect(decideWatched(waits, resumed, { inner: undefined, last: fact(resumed, { looks: STALL_LOOKS, at: at(4) }) })).toMatchObject({ kind: 'act', action: { kind: 'WAITING', looks: 1, since: at(6).toISOString() } });
+  });
+});
+
+/** A story of the episode, in one of its slots (accepted), with nothing of its own running and no Autopilot acting. */
+const story = (key: string, status: string, o: Record<string, unknown> = {}) => ({ projectId: `p-${key}`, candidateId: `c-${key}`, candidateKey: key, title: key, status, failedFromStatus: null, phaseSeq: 1, archived: false, activeJobs: [] as string[], autopilotBusy: false, segmentStatus: null as string | null, ...o });
+
+/** An episode at `status` with these stories (`standby`: keys whose candidate waits on standby; `first`: the story made one story first). */
+function episodeAt(status: string, members: ReturnType<typeof story>[], o: { now?: Date; standby?: string[]; first?: string; rest?: boolean } = {}): EpisodeSnapshot {
+  return {
+    now: o.now ?? at(0),
+    episode: { status, orderVersion: 1, channelId: 'ch', oneStoryFirst: o.first !== undefined, firstStoryProjectId: o.first ?? null, restStartedAt: o.rest ? at(0) : null },
+    frame: { status: 'IDEA', archived: false, activeJobs: [] },
+    members,
+    candidates: members.map((m) => ({ id: m.candidateId, key: m.candidateKey, status: o.standby?.includes(m.candidateKey) ? 'STANDBY' : 'ACCEPTED' })),
+    resumes: [],
+  } as unknown as EpisodeSnapshot;
+}
+
+/** A Director's context whose channel reads so (null: none), with these newest-first renders. */
+function ctxOf(channel: { status: string; autonomyLevel: string } | null, o: { renders?: { projectId: string; status: string }[]; autopilotEnabled?: boolean } = {}): DirectorCtx {
+  return {
+    deps: { autopilotEnabled: o.autopilotEnabled },
+    db: { channel: { findUnique: async () => channel }, animationRender: { findMany: async () => o.renders ?? [] } },
+  } as unknown as DirectorCtx;
+}
+
+describe("KI-656: a story waiting for its owner's step is theirs, never a stall", () => {
+  it("reads the stories whose lane says their owner's step, as the episode's page says it", () => {
+    const narrating = episodeAt(
+      'NARRATING',
+      [
+        story('K1', 'VOICE_REVIEW', { segmentStatus: 'PLANNED' }),
+        story('K2', 'SCRIPT_APPROVED', { segmentStatus: 'PLANNED' }),
+        story('K3', 'VOICE_GENERATING', { segmentStatus: 'PLANNED', activeJobs: ['VOICE'] }),
+        story('K4', 'VOICE_COMPLETE', { segmentStatus: 'PLANNED' }),
+        story('K5', 'FAILED', { failedFromStatus: 'VOICE_GENERATING', segmentStatus: 'PLANNED' }),
+        story('K6', 'VOICE_REVIEW', { segmentStatus: 'PLANNED', archived: true }),
+        story('K7', 'VOICE_REVIEW', { segmentStatus: 'PLANNED', autopilotBusy: true }),
+        story('K8', 'VOICE_REVIEW', { segmentStatus: 'PLANNED' }),
+      ],
+      { standby: ['K8'] },
+    );
+    // Its narration to approve, its narration to start; not one being voiced, one waiting for the running time check,
+    // a failed one, an archived one, one its Autopilot acts on, or one on standby.
+    expect(ownerWaitsOf(narrating)).toEqual(['K1', 'K2']);
+    // The episode's planned waits stay: an approved script waits for the running order, unless it is the story made
+    // ahead of the others (one story first), until "Make the rest".
+    const ordering = (o: { first?: string; rest?: boolean }) => episodeAt('ORDERING', [story('K1', 'SCRIPT_APPROVED'), story('K2', 'SCRIPT_REVIEW')], o);
+    expect(ownerWaitsOf(ordering({}))).toEqual(['K2']);
+    expect(ownerWaitsOf(ordering({ first: 'p-K1' }))).toEqual(['K1', 'K2']);
+    expect(ownerWaitsOf(ordering({ first: 'p-K1', rest: true }))).toEqual(['K2']);
+  });
+
+  it('reads a story at its approved storyboard by its newest render, one render at a time', () => {
+    const producing = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'STORYBOARD_REVIEW', { segmentStatus: 'PLANNED' })]);
+    // No render yet: its animation to start; its storyboard to approve.
+    expect(ownerWaitsOf(producing)).toEqual(['K1', 'K2']);
+    // Rendered: the Judge has it, then the episode's hold asks the owner. Failed: its lane says so.
+    expect(ownerWaitsOf(producing, new Map([['p-K1', 'SUCCEEDED']]))).toEqual(['K2']);
+    expect(ownerWaitsOf(producing, new Map([['p-K1', 'FAILED']]))).toEqual(['K2']);
+    // Another story animated now: it waits its turn.
+    const two = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' })]);
+    expect(ownerWaitsOf(two, new Map([['p-K2', 'RUNNING']]))).toEqual([]);
+  });
+
+  it('keeps the wait while a story waits for its owner, for hours, and never holds the episode as stalled', () => {
+    const s0 = episodeAt('NARRATING', [story('K1', 'VOICE_REVIEW', { segmentStatus: 'PLANNED' })]);
+    const owner = ownerWaitsOf(s0);
+    expect(decideWatched(waits, s0, { inner: undefined, last: null, owner })).toMatchObject({ kind: 'act', action: { kind: 'WAITING', why: WHY, looks: 0, idle: false, owner: ['K1'] } });
+    // Kept already, nothing changed: a plain wait.
+    expect(decideWatched(waits, s0, { inner: undefined, last: fact(s0, { status: 'NARRATING', looks: 0, idle: false }), owner })).toEqual({ kind: 'wait', why: WHY });
+    // Hours on, after a count that holds the episode where the Autopilot moves the stories (L1): no hold, no count.
+    const late = episodeAt('NARRATING', [story('K1', 'VOICE_REVIEW', { segmentStatus: 'PLANNED' })], { now: at(300) });
+    const counted = fact(late, { status: 'NARRATING', looks: STALL_LOOKS });
+    expect(decideWatched(waits, late, { inner: undefined, last: counted, owner })).toMatchObject({ kind: 'act', action: { kind: 'WAITING', looks: 0, idle: false, owner: ['K1'] } });
+    expect(decideWatched(waits, late, { inner: undefined, last: counted })).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'stalled' } });
+    expect(decideWatched(waits, late, { inner: undefined, last: counted, owner: [] })).toMatchObject({ kind: 'hold', hold: { code: 'stalled' } });
+    // Its step taken and nothing in progress: the count starts from one.
+    const taken = episodeAt('NARRATING', [story('K1', 'VOICE_COMPLETE', { segmentStatus: 'PLANNED' })], { now: at(301) });
+    expect(ownerWaitsOf(taken)).toEqual([]);
+    expect(decideWatched(waits, taken, { inner: undefined, last: fact(late, { status: 'NARRATING', looks: 0, idle: false }), owner: [] })).toMatchObject({ kind: 'act', action: { kind: 'WAITING', looks: 1, idle: true, since: at(301).toISOString() } });
+  });
+
+  it('reads them only where nobody but the owner moves the stories on: the channel active at L0, or the Autopilot off', async () => {
+    const s = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'VISUAL_PLANNING', { segmentStatus: 'PLANNED' })]);
+    expect(await loadOwnerWaits(ctxOf({ status: 'ACTIVE', autonomyLevel: 'L0' }), s)).toEqual(['K1', 'K2']);
+    expect(await loadOwnerWaits(ctxOf({ status: 'ACTIVE', autonomyLevel: 'L0' }, { autopilotEnabled: true }), s)).toEqual(['K1', 'K2']);
+    for (const level of ['L1', 'L2', 'L3']) expect(await loadOwnerWaits(ctxOf({ status: 'ACTIVE', autonomyLevel: level }), s)).toEqual([]);
+    expect(await loadOwnerWaits(ctxOf({ status: 'ACTIVE', autonomyLevel: 'L1' }, { autopilotEnabled: false }), s)).toEqual(['K1', 'K2']);
+    expect(await loadOwnerWaits(ctxOf({ status: 'PAUSED', autonomyLevel: 'L0' }), s)).toEqual([]);
+    expect(await loadOwnerWaits(ctxOf(null), s)).toEqual([]);
+    // The newest render counts (they come newest first).
+    const renders = [
+      { projectId: 'p-K1', status: 'SUCCEEDED' },
+      { projectId: 'p-K1', status: 'FAILED' },
+    ];
+    expect(await loadOwnerWaits(ctxOf({ status: 'ACTIVE', autonomyLevel: 'L0' }, { renders }), s)).toEqual(['K2']);
   });
 });
