@@ -297,6 +297,8 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'ACCEPT' });
     expect(await look()).toMatchObject({ outcome: 'HELD' });
     expect((await segments()).find((x) => x.storyProjectId === p2)).toMatchObject({ status: 'RENDERED', animationRenderId: r3.renderId });
+    const kept = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: 'EPISODE_RENDER_ACCEPTED' } });
+    expect(kept.message).toContain(`kept the render of "The Emperor Who Fixed Every Price" as it is (the Judge only advised on it: ${r3.verdict})`);
     // K3's render: the owner re-plans it on its storyboard page and renders it again; the new render waits for them too.
     const held3 = await lastEscalation(ep.frameProjectId);
     expect(held3).toMatchObject({ code: 'render-escalated', key: `member-escalated:${p3}:${r4.eventId}`, message: expect.stringContaining(`The Judge only advised on it (${r4.verdict}): ${r4.summary}`) });

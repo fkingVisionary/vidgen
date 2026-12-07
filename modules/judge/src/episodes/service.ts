@@ -929,17 +929,18 @@ export class EpisodeService {
   }
 
   /**
-   * ACCEPT (KI-360): the story's render the Judge would not pass is kept as it is, as the story's segment. The hold's
-   * key names the story and the Autopilot's escalation; the escalation names the judgement, and the judgement the
-   * render, which must have finished with its video. EPISODE_RENDER_ACCEPTED on the frame project is the durable fact
-   * PRODUCING marks the segment from (segmentMarks), as it does from the Autopilot's own pass.
+   * ACCEPT (KI-360): the story's render the Judge would not pass is kept as it is, as the story's segment; or, where the
+   * Judge only advised on it (L0-EP: the channel at L0), the render its owner keeps. The hold's key names the story and
+   * the Autopilot's escalation (or its advice); that event names the judgement, and the judgement the render, which
+   * must have finished with its video. EPISODE_RENDER_ACCEPTED on the frame project is the durable fact PRODUCING marks
+   * the segment from (segmentMarks), as it does from the Autopilot's own pass.
    */
   private async acceptRender(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<void> {
     const of = escalationOfKey(key);
-    if (!of) throw new ConflictError("ACCEPT keeps a story's render the Judge would not pass: this hold is about something else");
+    if (!of) throw new ConflictError("ACCEPT keeps a story's render as it is: this hold is about something else");
     const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { data: true } });
     const judgementId = (ev?.data as { judgementId?: unknown } | null | undefined)?.judgementId;
-    const judgement = typeof judgementId === 'string' ? await tx.judgement.findFirst({ where: { id: judgementId, projectId: of.projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true } }) : null;
+    const judgement = typeof judgementId === 'string' ? await tx.judgement.findFirst({ where: { id: judgementId, projectId: of.projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true, advisory: true, verdict: true } }) : null;
     if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: keep it from its Animation page');
     const render = await tx.animationRender.findFirst({ where: { id: judgement.artifactId, projectId: of.projectId }, select: { id: true, status: true, assetId: true, project: { select: { title: true } } } });
     if (!render || render.status !== 'SUCCEEDED' || !render.assetId) throw new ConflictError(`The render this hold is about ${render ? `is ${render.status.toLowerCase()}${render.assetId ? '' : ', without its video'}` : 'cannot be found'}: only a finished render is kept as it is`);
@@ -947,7 +948,8 @@ export class EpisodeService {
       data: {
         projectId: episode.frameProjectId,
         type: EPISODE_RENDER_ACCEPTED,
-        message: `${actor} kept the render of "${render.project.title}" as it is (the Judge would not pass it): it is the story's segment${note ? `: ${note}` : ''}`.slice(0, 2000),
+        // KI-641: a render the Judge only advised on (L0-EP) is said as such, with its verdict.
+        message: `${actor} kept the render of "${render.project.title}" as it is (${judgement.advisory ? `the Judge only advised on it: ${judgement.verdict}` : 'the Judge would not pass it'}): it is the story's segment${note ? `: ${note}` : ''}`.slice(0, 2000),
         data: { episodeId: episode.id, projectId: of.projectId, renderId: render.id, judgementId: judgement.id, by: actor },
       },
     });
