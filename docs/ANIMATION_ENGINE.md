@@ -38,7 +38,7 @@ already sit on the narration clock):
 | storyboard treatment | template |
 |---|---|
 | CINEMATIC_RECONSTRUCTION, GENERATED_STILL, ENVIRONMENT, CHARACTER_VISUAL, PRODUCT_OBJECT, PORTRAIT (generated, fictional only), ABSTRACT_METAPHOR | `painted` — one painting + depth map, depth-parallax camera move, effect layers |
-| MAP_ANIMATION | `map` — schematic locator map from place names in the shot (relative positions; never an invented coastline); pulse on the focus place |
+| MAP_ANIMATION | `map` — schematic locator map from place names in the shot (relative positions; never an invented coastline); pulse on the focus place. On Say What? (`stagesMaps`, SW-048) a `stage` scene in a painted map set with the shot's people, falling back to the `map` template for a shot whose map set cannot be shown (PILOT-FIX-5a) |
 | DOCUMENT_ANIMATION, ARCHIVAL_IMAGE, ARCHIVAL_VIDEO, NEWS_FOOTAGE | `document` — if a sourced file is attached: that file, zoom to the region; otherwise a **painted illustration clearly labelled "Illustration"** (never presented as a real archival record) |
 | DATA_VISUALIZATION, TIMELINE, INFOGRAPHIC, DIAGRAM | `chart` / `timeline` — drawn from the shot's data and claims; when there is no verified data, a labelled "illustrative shape, not data" |
 | MOTION_GRAPHIC, TEXT_ON_SCREEN, TRANSITION | `motion` — title cards, kinetic text, chapter openers |
@@ -312,10 +312,14 @@ buildings could be props. Now (`stage/surfaces.ts`):
 - a prop **rests** (code places it with its bottom on the surface under it, behind the actors) or **moves** (a throw
   or drop whose stop inside the frame lands on a surface; it may leave the frame): nothing floats;
 - a **held object is a pose** of the character drawn holding it, never a prop beside a hand;
-- prop **sizes** come from the art director as a share of a person's height (`sizeVsPerson`), not per-shot guesses;
+- prop **sizes** come from the art director as a share of a person's height (`sizeVsPerson`), not per-shot guesses; on
+  the cut-out cartoon without a guide (Say What?) a vehicle or big piece of furniture is sized by its kind against an
+  adult (`scale.ts`: a car 0.8, a bus 1.6, a helicopter 1.5), under its own cap, on the floor behind the people (SW-048);
 - **parts of a place** (windows, doors, walls, buildings…) are never props; existing ones are retired;
 - pops never repeat the labels code adds and stay inside the frame by their text width;
 - a set that is not a place (a sourced painting, a page scan) is never made: the shot stays in the place before it;
+- on Say What? the look judge also checks **scale** (vehicles, furniture, doors and buildings against adults: `SCALE:`
+  issues), and the cast review sees the props on a sheet of their own, each against its name (SW-048);
 - the look judge scores **physics** (floating objects, implausible sizes, loose building parts, cut-off or
   duplicated labels); one floating object fails the scene, the render's re-staging and the Judge's ANIMATION gate
   then act on it.

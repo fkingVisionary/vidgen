@@ -199,7 +199,8 @@ story from his corner of the frame (below).
   unless the story is set in that period.
 - Lively, never a stiff line-up and never an empty set: each person does one
   clear thing with an expression; thought bubbles holding a drawn thing, a
-  scale for a comparison, maps with labels, title cards. No words float on
+  scale for a comparison, a painted map of the area that the people point
+  at (no names on it, SW-048), title cards. No words float on
   the picture (no pops, no banners, no insert cards): the captions carry the
   narration (SW-031, below).
 - Not photoreal, not an oil painting, not a 3D render, not photorealistic AI

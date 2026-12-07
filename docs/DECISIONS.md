@@ -1755,6 +1755,27 @@ the Director takes for every commitment. Nothing in the system raises a budget b
 hold: the owner still taps the budget hold's own "Go on". Not captured as a learning-loop decision (its kinds have
 no budget kind; adding one is a migration).
 
+## SW-048: Say What?'s maps are painted scenes, and its things are drawn at their real size
+
+Date: 2026-12-07. Status: decided by the technical lead, following the owner's rule that Say What? draws no words on
+the picture (SW-031) and their notes on story 1's renders (built as PILOT-FIX-5a and PILOT-FIX-5b; KI-634 to KI-636).
+
+Story 1's third render drew its two map shots as the documentary's schematic (a white grid, a heading, named pins and
+a note), its getaway car and helicopter as toys at the people's feet, and five people of its courtroom in the style
+anchor's clothes, so they were rejected and the court had one figure. On Say What?:
+
+- A map shot is a scene like any other: a painted map set (the country seen from high above, in the channel's flat
+  colours, painted without place names, which an image model would letter) with the shot's people pointing out the
+  places the narration names. The channel bible's "maps with labels" gives way to SW-031. A map set that cannot be
+  shown makes that shot the plain map template, as before, rather than stop the render.
+- A vehicle or a big piece of furniture is drawn at its real height against an adult (a car chest to shoulder high, a
+  bus or lorry 1.6 times a person, a helicopter 1.5), standing on the floor behind the people; the look judge checks
+  scale, and the cast review checks each prop is the thing its name says.
+- A person the asset QA finds in the anchor's clothes instead of the brief's gets one picture painted without the
+  anchor as its reference, its clothes said first, and judged beside the anchor as before.
+
+Every other channel is as it was. The owner can ask for labelled maps back; that is a change to this decision.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
