@@ -144,12 +144,13 @@ describe('the ANIMATION review of a render that carries the narrator', () => {
     expect(r.artifact.facts.render?.narrator?.measured?.coverage).toBe(0.75);
   });
 
-  it('below the floor because his corner was not clear: sent back by code, no paid call, with his rubric recorded', async () => {
+  it('below the floor because his corner was not clear: held for the owner by code (never rendered again), no paid call, with his rubric recorded', async () => {
     const s = await story();
     await s.render({ ...REPORT, checks: [...CHECKS, { name: 'presenter', ok: false, detail: 'on screen 50% of the story (target 75%)' }], presenter: presenter(10_000, { zone: 6000, look: 4000 }) }, { fps: 30, scenes: SCENES, narrator: narrator(10_000) });
     const r = (await s.judge.judge(s.projectId, 'ANIMATION', options))!;
     expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
-    expect(r.judgement).toMatchObject({ verdict: 'SEND_BACK', precheck: true, rubricVersion: 'animation-presenter-narrator.1+guide.1', summary: 'The render is not ready for you: the narrator on screen for 50% of the story (floor 60%)' });
+    expect(r.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, rubricVersion: 'animation-presenter-narrator.1+guide.1', summary: expect.stringMatching(/^The render fixed what it could while it was made; these are left: .+\. Watch the render and decide whether to keep it or re-plan it in the storyboard$/) });
+    expect(r.judgement.summary).toContain('the narrator on screen for 50% of the story (floor 60%)');
     expect(r.judgement.fixes).toEqual([{ instruction: `The narrator was on screen for 50% of the story, under its floor of 60%, mostly because his corner was not clear (away 6.0 s for people, props or words in it and 4.0 s where the look judge found him in the way): ${NARRATOR_CORNER_FIX}`, target: '*' }]);
   });
 
@@ -161,12 +162,12 @@ describe('the ANIMATION review of a render that carries the narrator', () => {
     expect(r.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, summary: expect.stringMatching(/^The narrator was on screen for only 50% of the story \(its floor is 60%\), and most of his time away \(8\.0 s of 10\.0 s\) is shots the storyboard planned to fill the whole frame/) });
   });
 
-  it('his corner over a face: sent back by code', async () => {
+  it('his corner over a face: held for the owner by code, its fix kept', async () => {
     const s = await story();
     await s.render({ ...REPORT, presenter: presenter(16_000, { template: 4000 }, 7) }, { fps: 30, scenes: SCENES, narrator: narrator(16_000) });
     const r = (await s.judge.judge(s.projectId, 'ANIMATION', options))!;
     expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
-    expect(r.judgement).toMatchObject({ verdict: 'SEND_BACK', precheck: true, fixes: [{ target: '*', instruction: expect.stringMatching(/^The narrator's corner met a story face, a pop or a label in 7 frame\(s\)/) }] });
+    expect(r.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, summary: expect.stringMatching(/^The render fixed what it could while it was made; these are left: .+\. Watch the render and decide whether to keep it or re-plan it in the storyboard$/), fixes: [{ target: '*', instruction: expect.stringMatching(/^The narrator's corner met a story face, a pop or a label in 7 frame\(s\)/) }] });
   });
 
   it('his mouth open where no word is heard (measured from the stored spec): escalated by code', async () => {

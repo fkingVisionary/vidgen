@@ -36,13 +36,13 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
-  it("a story's render the Judge would not pass after it was rendered again: the rule and the shot in the Judge's words, keep it or re-plan it (KI-360)", () => {
+  it("a story's render the Judge would not pass (an older one, rendered again): the rule and the shot in the Judge's words, keep it or re-plan it (KI-360)", () => {
     const judge = "Judge escalated the animated render of storyboard v1 (render 2) to you: The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard";
     const message = `Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${judge}`;
     const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
     const h = hold({ kind: 'config', code: 'render-escalated', message, choices });
     expect(h).toEqual({
-      sentence: "“The Great Hanoi Rat Hunt” still breaks a rule of the channel’s look after it was rendered again: the people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
+      sentence: "“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
       details: message,
       choices: [
         { action: 'ACCEPT', label: 'Keep “The Great Hanoi Rat Hunt” as it is', aboutUsd: null },
@@ -52,8 +52,23 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
     // Words the sentence cannot find (another escalation's): the sentence without them, the details keep them.
     const other = hold({ kind: 'config', code: 'render-escalated', message: 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (rounds-exhausted). Judge would send it back again', choices });
-    expect(other.sentence).toBe('“The Great Hanoi Rat Hunt” still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
+    expect(other.sentence).toBe('“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
     clean(other);
+  });
+
+  it("SW-049: a finished render is never rendered again on its own; what its render left, or the Judge's faults shot by shot, are the owner's", () => {
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const story = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it';
+    // The pre-check: what the render left after fixing what it could while it was made.
+    const left = `${story} (judge-escalated). Judge escalated the animated render of storyboard v1 (render 1) to you: The render fixed what it could while it was made; these are left: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard`;
+    const a = hold({ kind: 'config', code: 'render-escalated', message: left, choices });
+    expect(a.sentence).toBe("“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.");
+    clean(a);
+    // The model's send-back, held as render-faults: its fixes shot by shot.
+    const faults = `${story} (render-faults). Judge found faults in the animated render of storyboard v1 (render 1). A finished render is not rendered again on its own, so they are yours to decide: SH003: Hold the last shot a second longer · SH007: The trader's hat changes colour. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`;
+    const b = hold({ kind: 'config', code: 'render-escalated', message: faults, choices });
+    expect(b.sentence).toBe("“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: SH003: Hold the last shot a second longer · SH007: The trader's hat changes colour. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.");
+    clean(b);
   });
 
   it("a story over its share of the episode's budget: the step it cannot start, and what giving it more may spend (PILOT-DRY)", () => {

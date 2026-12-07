@@ -1,6 +1,7 @@
 import { EPISODE_CANDIDATE_STATUSES, EPISODE_STATUSES, JUDGE_GATES, PROJECT_STATUSES, type EpisodeCandidateStatus, type EpisodeStatus, type ProjectStatus } from '@docengine/core';
-import { describe, expect, it } from 'vitest';
-import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, gateOf, memberCapUsd, memberHold, memberOut, type MemberState } from './autopilot.ts';
+import type { Judgement, Project } from '@docengine/database';
+import { describe, expect, it, vi } from 'vitest';
+import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, Autopilot, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, gateOf, memberCapUsd, memberHold, memberOut, renderFaultsMessage, type AutopilotDeps, type MemberState } from './autopilot.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 
 /**
@@ -163,6 +164,97 @@ describe("a member's cap, the lease and the escalation codes", () => {
   it('gives every escalation one of a closed list of short, stable codes', () => {
     expect(new Set(ESCALATION_CODES).size).toBe(ESCALATION_CODES.length);
     for (const code of ESCALATION_CODES) expect(code).toMatch(/^[a-z]+(-[a-z]+)*$/);
-    expect(ESCALATION_CODES).toEqual(expect.arrayContaining(['budget', 'config', 'judge-unavailable', 'rounds-exhausted', 'hold', 'pronunciation']));
+    expect(ESCALATION_CODES).toEqual(expect.arrayContaining(['budget', 'config', 'judge-unavailable', 'rounds-exhausted', 'render-faults', 'hold', 'pronunciation']));
+  });
+});
+
+describe('a finished render is never rendered again on its own (the channel owner, 2026-12-07)', () => {
+  const FIXES = [
+    { instruction: "PEOPLE: nobody is on screen of its 3.5 s: stage the story's people in it", target: 'SH002' },
+    { instruction: 'Ground the clog in SH005 on the table', target: 'SH005' },
+    { instruction: 'The mix breaks the level rule: a cue is too loud', target: '*' },
+  ];
+  const SHOTS = 'Watch those shots and decide whether to keep the render or re-plan them in the storyboard';
+
+  it('tells the owner what the Judge found, each fix with its shot, and what to decide', () => {
+    const label = 'the animated render of storyboard v3 (render 1)';
+    expect(renderFaultsMessage(label, FIXES, 'not used')).toBe(
+      `Judge found faults in ${label}. A finished render is not rendered again on its own, so they are yours to decide: SH002: PEOPLE: nobody is on screen of its 3.5 s: stage the story's people in it · Ground the clog in SH005 on the table · The mix breaks the level rule: a cue is too loud. ${SHOTS}`,
+    );
+    // No fixes: the judgement's summary (its own full stop not doubled), and the render as a whole.
+    expect(renderFaultsMessage(label, [], 'The pacing drags in the middle.')).toBe(
+      `Judge found faults in ${label}. A finished render is not rendered again on its own, so they are yours to decide: The pacing drags in the middle. Watch the render and decide whether to keep it or re-plan it in the storyboard`,
+    );
+    // Within what the episode's hold shows of it, the decision whole.
+    const long = renderFaultsMessage(label, Array.from({ length: 20 }, (_, i) => ({ instruction: 'y'.repeat(1500), target: `SH${100 + i}` })), '');
+    expect(long.length).toBeLessThanOrEqual(1200);
+    expect(long.endsWith(`…. ${SHOTS}`)).toBe(true);
+    expect(long).not.toMatch(/rendered it again|the limit is/);
+  });
+
+  /** A project at its render: one finished render of storyboard v3, a stand-in database that records what is written. */
+  function standIn(project: Partial<Project>, stored: Partial<Judgement> | null, judged: Partial<Judgement> | null = null) {
+    const events: { data: Record<string, unknown>; message: string }[] = [];
+    // The Judge records what it decides: the next look finds it.
+    let saved = stored;
+    const db = {
+      storyboard: { findFirst: async () => ({ id: 'sb-1', version: 3 }) },
+      animationRender: {
+        findMany: async () => [{ id: 'r-1', status: 'SUCCEEDED', job: { status: 'SUCCEEDED', error: null, attempts: 1, input: {} } }],
+        findFirst: async () => ({ id: 'r-1', storyboardId: 'sb-1', storyboardVersion: 3, createdAt: new Date('2026-12-07T10:00:00Z'), report: {}, spec: {} }),
+        count: async () => 1,
+      },
+      judgement: { findFirst: async () => saved },
+      projectEvent: {
+        findMany: async ({ where }: { where: { data: { equals: string } } }) => events.filter((e) => e.data.judgementId === where.data.equals).map((e) => ({ data: e.data })),
+        create: async ({ data }: { data: { data: Record<string, unknown>; message: string } }) => {
+          events.push(data);
+          return { id: `ev-${events.length}` };
+        },
+      },
+    };
+    const animation = { render: vi.fn(async () => Promise.reject(new Error('no new render'))), estimate: vi.fn(async () => Promise.reject(new Error('no new render'))) };
+    const judge = {
+      judge: vi.fn(async () => {
+        saved = judged;
+        return { judgement: judged };
+      }),
+    };
+    const autopilot = new Autopilot({ db, judge, animation, projects: {}, voice: {}, storyboards: {}, config: { enabled: true, capUsd: 15, animationCeilingUsd: 5 } } as unknown as AutopilotDeps);
+    const ctx = { project: { id: 'p-1', slug: 'film', kind: 'FILM', status: 'STORYBOARD_APPROVED', episodeId: null, phaseSeq: 1, statusChangedAt: new Date('2026-12-07T09:00:00Z'), ...project }, channel: null, level: 'L1', episode: null, candidate: null };
+    // The render step as the Autopilot takes it at every look (private: the focused path, no lease or project to load).
+    const look = () => (autopilot as unknown as { startRender(c: typeof ctx): Promise<false> }).startRender(ctx);
+    return { events, animation, judge, look };
+  }
+  const sendBack = (id: string): Partial<Judgement> => ({ id, projectId: 'p-1', gate: 'ANIMATION', artifactId: 'r-1', verdict: 'SEND_BACK', summary: 'Two shots break the staging rules', score: 5.2, fixes: FIXES, risks: [] });
+
+  it("a send-back the model gives: escalated to the owner with its fixes listed (render-faults), never animation.render", async () => {
+    const { events, animation, judge, look } = standIn({}, null, sendBack('j-model'));
+    expect(await look()).toBe(false);
+    expect(judge.judge).toHaveBeenCalledTimes(1);
+    expect(animation.render).not.toHaveBeenCalled();
+    expect(animation.estimate).not.toHaveBeenCalled();
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data).toMatchObject({ action: 'ESCALATED', gate: 'ANIMATION', judgementId: 'j-model', code: 'render-faults', level: 'L1' });
+    expect(events[0]!.message).toBe(renderFaultsMessage('the animated render of storyboard v3 (render 1)', FIXES, 'Two shots break the staging rules'));
+    expect(events[0]!.message).toContain("SH002: PEOPLE: nobody is on screen of its 3.5 s: stage the story's people in it");
+    expect(events[0]!.message).toContain('Ground the clog in SH005 on the table');
+    // Looked at again: the judgement is acted on, nothing more is written and nothing is rendered.
+    expect(await look()).toBe(false);
+    expect(events).toHaveLength(1);
+    expect(judge.judge).toHaveBeenCalledTimes(1);
+    expect(animation.render).not.toHaveBeenCalled();
+  });
+
+  it("a send-back stored before the owner's decision, a story's too: escalated the same way, the episode's render turn never taken", async () => {
+    for (const project of [{}, { kind: 'EPISODE_STORY', episodeId: 'ep-1' }] as Partial<Project>[]) {
+      const { events, animation, judge, look } = standIn(project, sendBack('j-stored'));
+      expect(await look()).toBe(false);
+      expect(judge.judge).not.toHaveBeenCalled();
+      expect(animation.render).not.toHaveBeenCalled();
+      expect(animation.estimate).not.toHaveBeenCalled();
+      expect(events.map((e) => [e.data.action, e.data.code])).toEqual([['ESCALATED', 'render-faults']]);
+      expect(events.map((e) => e.data.action)).not.toContain('SENT_BACK');
+    }
   });
 });

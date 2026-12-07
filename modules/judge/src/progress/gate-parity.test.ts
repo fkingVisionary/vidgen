@@ -28,8 +28,10 @@ describe('the progress model reads the gates as the Autopilot decides them', () 
     const judged = PROGRESS_UNITS.map((u) => PROGRESS_UNIT_DEFINITIONS[u]).filter((d) => d.kind === 'GATE').map((d) => d.gate);
     expect(new Set(judged)).toEqual(new Set([...Object.values(GATE_OF_STATUS), 'ANIMATION']));
     for (const gate of judged) expect(JUDGE_GATES).toContain(gate);
-    // Every gate with a send-back limit that a film passes is one the model can show rework for.
-    for (const gate of judged) expect(SEND_BACK_LIMITS[gate as keyof typeof SEND_BACK_LIMITS], gate).toBeGreaterThan(0);
+    // Every gate a film passes has a send-back limit the model can show rework for, but the finished render: it is never
+    // sent back for a new render (the channel owner's decision), so its limit is 0.
+    for (const gate of judged.filter((g) => g !== 'ANIMATION')) expect(SEND_BACK_LIMITS[gate as keyof typeof SEND_BACK_LIMITS], gate).toBeGreaterThan(0);
+    expect(SEND_BACK_LIMITS.ANIMATION).toBe(0);
   });
 
   it('counts send-backs since the same approval as the Autopilot does (its table is not exported: its source is read)', () => {

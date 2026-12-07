@@ -222,7 +222,7 @@ describe('asking the Judge about a render', () => {
   });
 });
 
-describe("a render still breaking a staging rule after its own re-staging (KI-353): rendered again once with the reason, then held for the owner", () => {
+describe("a render still breaking a staging rule after its own re-staging (KI-353): never rendered again on its own, held for the owner at once (SW-049)", () => {
   /** A Say What? story render's report: SH002 still shows nobody after the render's re-staging, its sounds partly missing (information only). */
   const PEOPLE = "nobody is on screen of its 3.5 s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through a clerk or a reader)";
   const STAGED = {
@@ -236,8 +236,9 @@ describe("a render still breaking a staging rule after its own re-staging (KI-35
     ],
     staging: { problems: [{ check: 'people', sceneId: 'SH002', shotKey: 'SH002', reason: PEOPLE }] },
   };
+  const LEFT = "The render fixed what it could while it was made; these are left: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard";
 
-  it('at L1: one render again with the shot and its reason, a hold naming the shot and the rule on the second, never a third and no model call', async () => {
+  it('at L1: the first render is held for the owner, naming the shot and the rule; nothing is rendered again and no model is asked', async () => {
     const s = await start();
     const requested: { fixes: unknown }[] = [];
     const animation = {
@@ -262,38 +263,23 @@ describe("a render still breaking a staging rule after its own re-staging (KI-35
     const p = await rendered(s, 'L1');
     await db.animationRender.update({ where: { id: p.renders[0] }, data: { report: STAGED as unknown as Prisma.InputJsonValue, checksPassed: false } });
 
-    // Render 1: the pre-check sends it back without asking the model, and the autopilot renders it again once with SH002's reason.
+    // The pre-check escalates it without asking the model: what is left, shot by shot, for the owner to decide.
     await autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
     const [first] = await animationJudgements(p.id);
-    expect(first).toMatchObject({ artifactId: p.renders[0], verdict: 'SEND_BACK' });
-    expect(first!.summary).toBe('The render is not ready for you: SH002 breaking the people rule');
+    expect(first).toMatchObject({ artifactId: p.renders[0], verdict: 'ESCALATE' });
+    expect(first!.summary).toBe(LEFT);
     expect(s.ai.judgePrompts.ANIMATION ?? []).toHaveLength(0);
-    expect(requested).toEqual([{ fixes: { SH002: [`PEOPLE: ${PEOPLE} (still broken after the render's own re-staging)`.slice(0, 500)] } }]);
-    expect((await actions(p.id)).map((a) => [a.action, a.gate])).toEqual([['SENT_BACK', 'ANIMATION']]);
-
-    // Render 2 still breaks it: held for the owner, the shot and the rule in plain words; nothing rendered again.
-    await db.job.updateMany({ where: { projectId: p.id, type: 'ANIMATION_RENDER' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
-    const second = await db.animationRender.create({
-      data: { projectId: p.id, storyboardId: p.boardId, storyboardVersion: 1, status: 'SUCCEEDED', report: STAGED as unknown as Prisma.InputJsonValue, maxCostUsd: 3, costUsd: 0.03, checksPassed: false, createdBy: 'autopilot', finishedAt: new Date() },
-    });
-    await autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
-    const judged = await animationJudgements(p.id);
-    expect(judged.map((j) => [j.artifactId, j.verdict])).toEqual([
-      [p.renders[0], 'SEND_BACK'],
-      [second.id, 'ESCALATE'],
-    ]);
+    expect(requested).toEqual([]);
     const held = (await actions(p.id)).at(-1)!;
     expect(held).toMatchObject({ action: 'ESCALATED', gate: 'ANIMATION', code: 'judge-escalated' });
-    expect(held.message).toBe(
-      "Judge escalated the animated render of storyboard v1 (render 2) to you: The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard",
-    );
-    expect(requested).toHaveLength(1);
+    expect(held.message).toBe(`Judge escalated the animated render of storyboard v1 (render 1) to you: ${LEFT}`);
+    expect((await actions(p.id)).map((a) => a.action)).not.toContain('SENT_BACK');
 
     // Never a loop: more looks render nothing, judge nothing again and record nothing more.
     const before = (await actions(p.id)).length;
     for (const why of ['nudge', 'nudge', 'ANIMATION_RENDER succeeded']) await autopilot.advance(p.id, why);
-    expect(requested).toHaveLength(1);
-    expect(await animationJudgements(p.id)).toHaveLength(2);
+    expect(requested).toEqual([]);
+    expect(await animationJudgements(p.id)).toHaveLength(1);
     expect(await actions(p.id)).toHaveLength(before);
     expect(s.ai.judgePrompts.ANIMATION ?? []).toHaveLength(0);
   });

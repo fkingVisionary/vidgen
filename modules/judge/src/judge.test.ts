@@ -203,11 +203,11 @@ describe('the finished render (ANIMATION gate)', () => {
     expect(f.failedChecks).toEqual([]);
   });
 
-  it('sends a render with faults back with fixes per shot, never passes it on', () => {
+  it('gives a render with faults to the owner with fixes per shot, never passes it on and never sends it back', () => {
     const r = precheck({ gate: 'ANIMATION', render: renderFactsOf(report, spec) });
-    expect(r?.verdict).toBe('SEND_BACK');
+    expect(r?.verdict).toBe('ESCALATE');
     expect(r?.fixes.map((x) => x.target)).toEqual(['*', 'SH002', 'SH002']);
-    expect(r?.summary).toMatch(/1 cast item\(s\) missing, 1 scene\(s\) with nobody on stage, 1 scene\(s\) under the look bar/);
+    expect(r?.summary).toMatch(/these are left: 1 cast item\(s\) missing; 1 scene\(s\) with nobody on stage \(SH002\); 1 scene\(s\) under the look bar \(SH002\)\. Watch the shot and decide/);
   });
 
   it('escalates a broken file, asks the model when nothing is measured wrong', () => {
@@ -216,7 +216,8 @@ describe('the finished render (ANIMATION gate)', () => {
     const clean = renderFactsOf({ checks: [], missingCast: [], look: { threshold: 6, scenes: [] } }, { scenes: [spec.scenes[0]] });
     expect(precheck({ gate: 'ANIMATION', render: clean })).toBeNull();
     expect(precheck({ gate: 'ANIMATION' })?.verdict).toBe('ESCALATE');
-    expect(SEND_BACK_LIMITS.ANIMATION).toBe(1);
+    // A finished render is never sent back for a new render (the channel owner's decision).
+    expect(SEND_BACK_LIMITS.ANIMATION).toBe(0);
   });
 });
 

@@ -890,9 +890,9 @@ describe('Waits kept for the dashboard, and a stall held (the A5b2 review)', () 
 });
 
 describe("a story's render the Judge would not pass (KI-360)", () => {
-  /** SCENE-2's Judge, at a story's second render that still breaks a staging rule: ESCALATE, its summary naming the shot and the rule. */
+  /** The Judge at a story's render that still breaks a staging rule (never rendered again on its own, SW-049): ESCALATE, its summary naming the shot and the rule. */
   const JUDGE =
-    "The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard";
+    "The render fixed what it could while it was made; these are left: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard";
 
   /** The story rendered, the Judge escalating the render, and its Autopilot handing it to a person on the story's own project. */
   async function escalatedRender(story: string) {

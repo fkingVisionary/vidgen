@@ -133,8 +133,11 @@ export function overshareGrantUsd(over: { toUsd: number; capUsd: number }, story
   return Math.min(need + Math.ceil(storyCapUsd / 4 - 1e-9), room);
 }
 
-/** The codes of a story's render the Judge would not pass (it judged it, and a person decides it now). */
-const RENDER_HELD_CODES: ReadonlySet<string> = new Set(['judge-escalated', 'rounds-exhausted']);
+/**
+ * The codes of a story's render the Judge would not pass (it judged it, and a person decides it now): render-faults is
+ * a send-back of a finished render, which is never rendered again on its own.
+ */
+const RENDER_HELD_CODES: ReadonlySet<string> = new Set(['judge-escalated', 'rounds-exhausted', 'render-faults']);
 
 /** A story's render escalation the owner can answer by keeping the render as it is (the judgement it acted on is known). */
 export function isRenderHeld(x: Pick<AutopilotEscalationSnap, 'gate' | 'code' | 'judgementId'>): boolean {

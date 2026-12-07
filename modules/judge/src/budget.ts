@@ -148,9 +148,12 @@ export async function packagingBudget(db: Db, projectId: string, platformVideoUs
 }
 
 /**
- * How many times one gate's artifact is sent back before it escalates (the narration: new takes once). The anthology
- * episode's gates take theirs from EPISODE_LOOPS: a story's one more research round at COMMISSION, the running order's
- * send-backs at EPISODE and the cut's at EPISODE_FINAL.
+ * How many times one gate's artifact is sent back before it escalates (the narration: new takes once). A finished
+ * render is never sent back for a new render (0): the channel owner decided (2026-12-07) that faults are fixed while a
+ * render is made, not by rendering again until nothing fails, so what the Judge finds in one goes to the owner
+ * (renderPrecheck, the autopilot's render-faults). The anthology episode's gates take theirs from EPISODE_LOOPS: a
+ * story's one more research round at COMMISSION, the running order's send-backs at EPISODE and the cut's at
+ * EPISODE_FINAL.
  */
 export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = {
   RESEARCH: 2,
@@ -159,7 +162,7 @@ export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = {
   SCRIPT: 2,
   VOICE: 1,
   STORYBOARD: 2,
-  ANIMATION: 1,
+  ANIMATION: 0,
   COMMISSION: EPISODE_LOOPS.moreResearch,
   EPISODE: EPISODE_LOOPS.episodeSendBacks,
   EPISODE_FINAL: EPISODE_LOOPS.finalSendBacks,

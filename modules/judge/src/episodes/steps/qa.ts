@@ -8,7 +8,7 @@ import { EPISODE_PACKAGING_LEASE_MS } from '../../packaging.ts';
 import { EPISODE_BUDGET_GRANTED, frameCapUsd } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { FINAL_ARTIFACT_KIND, FINAL_GATE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary } from '../final-artifact.ts';
-import { EPISODE_PACKAGING_ESTIMATE_USD, centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, unmendableQa, type FixPlan, type QaBlocking } from '../fix-routes.ts';
+import { EPISODE_PACKAGING_ESTIMATE_USD, RENDER_AGAIN_IS_YOURS, centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, rendersAgain, sendBackAllowed, startFix, unmendableQa, type FixPlan, type QaBlocking } from '../fix-routes.ts';
 import { applyFix, fixDecision, grantAnswer, jobsOf, liveJob, loadFinish, manifestOf, newestCut, type CutState, type FinishState, type FixAction } from './assembling.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 import { watched } from './waiting.ts';
@@ -24,7 +24,9 @@ import { watched } from './waiting.ts';
  *  2. The FINAL pre-check, part one: blocking QA findings send the cut back by their targets (a pre-check SEND_BACK
  *     judgement of the Director's own, the cut REJECTED rejected_by 'qa', the fix started: fix-routes.ts) while the
  *     send-backs last (EPISODE_LOOPS.finalSendBacks); after them the cut is packaged and goes to Gate 2 with its
- *     faults. A finding on the cut as a whole that a re-encode does not mend (runtime, coverage, captions, duration,
+ *     faults. Faults whose fix renders a picture again (a story's, or the presenter's parts: rendersAgain) are never
+ *     sent back by the Director: the cut is packaged and goes to Gate 2 with them, a re-render being the owner's to ask
+ *     for (SW-049); the owner's rejection there routes them. A finding on the cut as a whole that a re-encode does not mend (runtime, coverage, captions, duration,
  *     the master's loudness: unmendableQa) is never sent back: the cut is packaged and goes to Gate 2 with it named,
  *     spending no send-back.
  *  3. Packaging (Q9): the frame's cap against its spend first (frameCapUsd: packaging has no check of its own; over
@@ -34,8 +36,8 @@ import { watched } from './waiting.ts';
  *     PACKAGE back (rejected_by 'judge').
  *  5. The FINAL verdict: the digest (final-artifact.ts; too large: a FINAL judgement ESCALATE of the Director's own
  *     and a hold, KI-112), the judgement looked for under the lease, then Judge.judge(frame, EPISODE_FINAL) with the
- *     lease renewed right before. PASS → AWAITING_APPROVAL. SEND_BACK → the fix routes while the send-backs last,
- *     else Gate 2 with the faults. ESCALATE → Gate 2 with the Judge's words, except the Judge's own budget refusal
+ *     lease renewed right before. PASS → AWAITING_APPROVAL. SEND_BACK → the fix routes while the send-backs last
+ *     and no route renders a picture again (SW-049), else Gate 2 with the faults. ESCALATE → Gate 2 with the Judge's words, except the Judge's own budget refusal
  *     (COST_OVERRUN): held, and judged again after a grant to the frame (KI-121).
  */
 
@@ -175,7 +177,9 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   const faults = fixesFromQa(blocking);
   const unmendable = unmendableQa(blocking);
   const qaPlan = faults.length ? planRoutes(faults, x.segments) : null;
-  if (qaPlan?.routes.length && allowed) {
+  // A fault that needs a picture rendered again is the owner's (SW-049): the cut goes on to Gate 2 with it.
+  const yours = !!qaPlan && rendersAgain(qaPlan);
+  if (qaPlan?.routes.length && allowed && !yours) {
     const fixes = fixesOfPlan(qaPlan);
     return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'qa', plan: qaPlan, precheck: { summary: `QA found ${faults.length} blocking fault(s) in cut v${cut.version}: ${faults.map((f) => `${f.target} ${f.instruction}`).join('; ')}`.slice(0, 1800), fixes } }, why: `QA's blocking findings send cut v${cut.version} back` };
   }
@@ -204,7 +208,7 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   }
   if (faults.length || unmendable.length || x.package.shortfall) {
     const listed = [...faults.map((f) => `${f.target}: ${f.instruction}`), ...unmendable.map((b) => `${b.target}: ${b.check}: ${b.detail}`), ...(x.package.shortfall ? [`PACKAGE: ${x.package.shortfall}`] : [])];
-    const why = faults.length || x.package.shortfall ? 'its faults (the send-backs are used up)' : 'faults no fix of the Director\'s mends (a new cut of the same segments would have them too)';
+    const why = yours ? `its faults: ${RENDER_AGAIN_IS_YOURS}` : faults.length || x.package.shortfall ? 'its faults (the send-backs are used up)' : 'faults no fix of the Director\'s mends (a new cut of the same segments would have them too)';
     const summary = `Cut v${cut.version} goes to Gate 2 with ${why}: ${listed.join('; ')}`.slice(0, 1800);
     return { kind: 'act', action: { type: 'gate2', cutId: cut.id, reason: summary, judgementId: null, faults: { summary, fixes: listed.slice(0, 12).map((l) => ({ target: l.split(':')[0]!, instruction: l.slice(0, 1500) })) } }, why: 'Gate 2 with the faults' };
   }
@@ -221,8 +225,9 @@ function decideVerdict(snap: EpisodeSnapshot, x: QaExtra, cut: CutState, j: NonN
   if (j.verdict === 'SEND_BACK') {
     const { items, unroutable } = fixesFromJudge((Array.isArray(j.fixes) ? j.fixes : []) as JudgeFix[]);
     const plan = planRoutes(items, x.segments, { unroutable });
-    if (plan.routes.length && sendBackAllowed(x.cuts)) return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'judge', plan, precheck: null }, why: `the Judge sent cut v${cut.version} back` };
-    return gate2(`The Judge would send cut v${cut.version} back${scored}, but ${plan.routes.length ? 'the send-backs are used up' : 'its fixes name nothing the Director can route'}: ${j.summary}`);
+    const yours = rendersAgain(plan);
+    if (plan.routes.length && sendBackAllowed(x.cuts) && !yours) return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'judge', plan, precheck: null }, why: `the Judge sent cut v${cut.version} back` };
+    return gate2(`The Judge would send cut v${cut.version} back${scored}, but ${yours ? RENDER_AGAIN_IS_YOURS : plan.routes.length ? 'the send-backs are used up' : 'its fixes name nothing the Director can route'}: ${j.summary}`);
   }
   // ESCALATE.
   if (j.precheck && j.summary.startsWith(TOO_LARGE_PREFIX)) {

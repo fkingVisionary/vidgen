@@ -161,9 +161,13 @@ export const OWNER_HOLD_WORDS = {
     some: 'a step of this episode',
     aStory: 'a story',
   },
-  /** A story's render the Judge would not pass after it was rendered again (render-escalated, KI-360): what is still wrong, in the Judge's plain words. */
-  renderHeld: '{Story} still breaks a rule of the channel’s look after it was rendered again: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
-  renderHeldShort: '{Story} still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  /**
+   * A story's render the Judge would not pass (render-escalated, KI-360): what is still wrong, in the Judge's plain
+   * words. A finished render is never rendered again on its own (SW-049): what was left after the render fixed what it
+   * could while it was made is the owner's.
+   */
+  renderHeld: '{Story} has faults its render could not fix while it was made: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  renderHeldShort: '{Story} has faults its render could not fix while it was made. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
   /** L0-EP: a story's render the Judge only advised on (the channel at L0): its owner keeps it, or re-plans it. */
   renderAdvised: '{Story} is rendered, and {judge}. Watch it, then keep it as the story in the episode, or re-plan it on its storyboard page and render it again.',
   judgeLikedIt: 'the Judge would pass it',
@@ -409,9 +413,11 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       break;
     }
     case 'render-escalated': {
-      // "…to you: <what is wrong>. The render re-staged …": the Judge's own words for the rule and the shot.
+      // The Judge's own words for the rule and the shot: "…these are left: <what>. Watch …" (a pre-check, SW-049), "…so
+      // they are yours to decide: <what>. Watch …" (render-faults), or a render's before it: "…to you: <what>. The render
+      // re-staged …".
       const s = story ?? 'A story';
-      const what = /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw)?.[1]?.trim();
+      const what = (/(?:these are left|so they are yours to decide): (.+?)\. Watch (?:the|those) /s.exec(raw) ?? /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw))?.[1]?.trim();
       // L0-EP: "… The Judge only advised on it (VERDICT): …": a render nobody but its owner decides.
       const advised = /The Judge only advised on it \(([A-Z_]+)\)/.exec(raw)?.[1];
       sentence = advised

@@ -16,7 +16,7 @@ import { approvedStoryboard, assembled, fakeAnimation, fakePackager, PRODUCING_S
 import { loadFinish } from './steps/assembling.ts';
 import { EPISODE_DIRECTOR_WAITING, STALL_LOOKS, STALL_MIN_MS } from './steps/waiting.ts';
 import { loadSnapshot } from './director-ctx.ts';
-import { EPISODE_FIX_ROUTED, EPISODE_PACKAGING_ESTIMATE_USD, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, NEW_CUT_FRAME_USD, routeBrief, routedFix, sendBacksUsed } from './fix-routes.ts';
+import { EPISODE_FIX_ROUTED, EPISODE_PACKAGING_ESTIMATE_USD, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, NEW_CUT_FRAME_USD, RENDER_AGAIN_IS_YOURS, routeBrief, routedFix, sendBacksUsed } from './fix-routes.ts';
 import { EpisodeService, STALE_CUT } from './service.ts';
 
 /**
@@ -86,6 +86,20 @@ async function throughQa(s: Studio, f: EpisodeFrameFixture, warnings: { ref: str
   return { r: await look(s, f.episodeId), cut };
 }
 
+/**
+ * SW-049: the Judge's send-back of a story's pictures is never routed by the Director (a finished video is never
+ * rendered again on its own): the cut waits at Gate 2 with it, nothing rendered. The owner's rejection there routes it.
+ */
+async function ownerSendsBack(s: Studio, f: EpisodeFrameFixture, judged: AdvanceResult, cut: { id: string; version: number }, reason: string) {
+  expect(judged).toMatchObject({ outcome: 'ADVANCED', status: 'AWAITING_APPROVAL', waiting: `cut v${cut.version} waits for the owner's decision at Gate 2` });
+  expect((await statusEvents(f.frameProjectId)).at(-1)!.reason).toContain(`The Judge would send cut v${cut.version} back`);
+  expect((await statusEvents(f.frameProjectId)).at(-1)!.reason).toContain(RENDER_AGAIN_IS_YOURS);
+  expect(await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } })).toMatchObject({ status: 'READY', rejectedBy: null });
+  expect(await eventsOf(f.frameProjectId, EPISODE_FIX_ROUTED)).toHaveLength(0);
+  expect(s.renders).toHaveLength(0);
+  await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: cut.id, reason, target: ['S1'], kind: 'visual' }, 'owner');
+}
+
 /** Every cut has one FINAL judgement at most (one per gate and artifact). */
 async function oneJudgementPerCut(f: EpisodeFrameFixture) {
   const rows = await finalJudgements(f.frameProjectId);
@@ -136,7 +150,7 @@ describe('FINAL', () => {
     expect(report.totals.calls).toBeGreaterThan(0);
   });
 
-  it("STORY fix: the Judge's send-back of a story's pictures reopens it with its grant, asks for one render again, and the next cut reuses every other segment", async () => {
+  it("STORY fix (SW-049): the Judge's send-back of a story's pictures waits at Gate 2; the owner's rejection reopens the story with its grant, asks for one render again, and the next cut reuses every other segment", async () => {
     const s = studio();
     const f = await renderedEpisode(db);
     const s1 = f.stories[0]!;
@@ -144,12 +158,14 @@ describe('FINAL', () => {
     const instruction = 'The picture of the clock tower in the second shot is blurred: render that shot sharper.';
     s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction }] }];
 
-    const { r, cut: v1 } = await throughQa(s, f);
+    const { r: judged, cut: v1 } = await throughQa(s, f);
+    await ownerSendsBack(s, f, judged, v1, instruction);
+    const r = await look(s, f.episodeId);
     expect(r).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
-    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: v1.id } })).toMatchObject({ status: 'REJECTED', rejectedBy: 'judge' });
+    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: v1.id } })).toMatchObject({ status: 'REJECTED', rejectedBy: 'owner' });
     const [routed] = await eventsOf(f.frameProjectId, EPISODE_FIX_ROUTED);
     const fix = EpisodeFixRoutedData.parse(routed!.data);
-    expect(fix).toMatchObject({ cutId: v1.id, cutVersion: 1, source: 'judge', by: 'judge' });
+    expect(fix).toMatchObject({ cutId: v1.id, cutVersion: 1, source: 'owner', by: 'owner' });
     expect(fix.routes).toEqual([expect.objectContaining({ kind: 'STORY_VISUAL', segments: ['S1'], projectId: s1.projectId })]);
     const storyGrant = FIX_ROUTE_ESTIMATES_USD.STORY_VISUAL - FIX_TAIL_USD;
     expect(fix.grants).toEqual(
@@ -203,8 +219,10 @@ describe('FINAL', () => {
     const cap = (await episodeBudget(db, f.episodeId)).members.find((m) => m.projectId === s1.projectId)!.capUsd;
     await seedCall(db, { projectId: s1.projectId, task: 'animation.render', actualUsd: cap + (FIX_ROUTE_ESTIMATES_USD.STORY_VISUAL - FIX_TAIL_USD) - 0.7 });
     s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
-    const { r, cut: v1 } = await throughQa(s, f);
-    expect(r).toMatchObject({ outcome: 'HELD', status: 'QA' });
+    const { r: judged, cut: v1 } = await throughQa(s, f);
+    await ownerSendsBack(s, f, judged, v1, 'The second shot is blurred: render it sharper.');
+    const r = await look(s, f.episodeId);
+    expect(r).toMatchObject({ outcome: 'HELD', status: 'AWAITING_APPROVAL' });
     const key = `fix-render-budget:${v1.id}:${s1.projectId}`;
     expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', code: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $0.80 and render it again' }] });
     expect(s.renders).toHaveLength(0);
@@ -221,7 +239,9 @@ describe('FINAL', () => {
     const g = await renderedEpisode(db);
     await approvedStoryboard(db, g.stories[0]!);
     t.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
-    const { r: held } = await throughQa(t, g);
+    const { r: judgedG, cut: g1 } = await throughQa(t, g);
+    await ownerSendsBack(t, g, judgedG, g1, 'The second shot is blurred: render it sharper.');
+    const held = await look(t, g.episodeId);
     expect(held).toMatchObject({ outcome: 'HELD' });
     expect(held.waiting).toContain('a grant changes nothing');
     const before = (await grants(g.frameProjectId)).length;
@@ -238,7 +258,9 @@ describe('FINAL', () => {
     const s1 = f.stories[0]!;
     await approvedStoryboard(db, s1);
     s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
-    const { r } = await throughQa(s, f);
+    const { r: judged, cut: v1 } = await throughQa(s, f);
+    await ownerSendsBack(s, f, judged, v1, 'The second shot is blurred: render it sharper.');
+    const r = await look(s, f.episodeId);
     expect(r).toMatchObject({ status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
     // The render ends, and S1 is never made again from it: nothing runs or changes for it. A look a minute.
     await db.animationRender.update({ where: { id: s.renders[0]!.renderId }, data: { status: 'SUCCEEDED' } });

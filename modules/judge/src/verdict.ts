@@ -2,7 +2,6 @@ import { clearOfCornerX } from '@docengine/animation';
 import { ANIMATION_STAGING_CHECKS, AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
 import type { AnimationStagingCheck, CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
-import { SEND_BACK_LIMITS } from './budget.ts';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
 
 export type { FrameFinding };
@@ -10,9 +9,11 @@ export type { FrameFinding };
 /**
  * The pure side of a judgement: the deterministic pre-checks run before any
  * model call (blocking QA findings send the work back, or escalate what no
- * revision can fix), and the rules that turn the model's answer into the
- * verdict that is recorded (a PASS below the rubric's bar is a SEND_BACK; a
- * SEND_BACK needs a fix; a high risk or a missing score escalates).
+ * revision can fix; a finished render's measured faults always go to the
+ * owner, as it is never sent back for a new render), and the rules that turn
+ * the model's answer into the verdict that is recorded (a PASS below the
+ * rubric's bar is a SEND_BACK; a SEND_BACK needs a fix; a high risk or a
+ * missing score escalates).
  */
 
 /** What the pre-checks read of a gate's artifact (each gate fills its own fields). */
@@ -73,11 +74,6 @@ export interface RenderFacts {
    * staging, KI-353); absent: none named (a failed staging check without them is read from its detail).
    */
   staging?: StagingFact[];
-  /**
-   * Which render of its storyboard this is (1: the first; finishedRender's count, the autopilot's `rendered`); absent:
-   * not known, read as the first (the autopilot's own limit still holds).
-   */
-  renderNumber?: number;
 }
 
 /** One shot that still breaks one staging rule (shotKey null: read from a check's detail, no shot named). */
@@ -304,16 +300,17 @@ const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
 /**
  * The 'presenter' pre-check of a render that carries the narrator (SW-024): his code-measurable faults, decided
- * before any paid call. A send-back is a render again with his corner kept clear (the Autopilot's normal path); an
- * escalation is what no render fixes, for a person:
- * - his measurements missing (the report has no readable presenter): escalate, there is nothing to decide on;
- * - on screen for less of the story than the floor it was planned to (report.presenter.min): a send-back when at
- *   least half his time away is his corner not cleared (zone) or the look judge finding him in the way (look), which
- *   staging fixes; otherwise escalate, as most of it is shots the storyboard planned to fill the whole frame;
- * - his corner over a story face, a pop or a label (overlaps above 0): a send-back;
- * - his mouth open with no narration heard for NARRATOR_MOUTH.faultMs or more: escalate (code timed it, and a new
- *   render times it the same way);
- * - a failed 'presenter' check that none of these explains: escalate.
+ * before any paid call. Every one goes to the owner (a finished render is never sent back: renderPrecheck); this
+ * tells apart what staging could have fixed (a part of what is left, with the fix his corner needs, kept for the
+ * owner and a re-plan) from what no render fixes (an escalation, its own sentence):
+ * - his measurements missing (the report has no readable presenter): an escalation, there is nothing to decide on;
+ * - on screen for less of the story than the floor it was planned to (report.presenter.min): a part with its fix when
+ *   at least half his time away is his corner not cleared (zone) or the look judge finding him in the way (look),
+ *   which staging fixes; otherwise an escalation, as most of it is shots the storyboard planned to fill the whole frame;
+ * - his corner over a story face, a pop or a label (overlaps above 0): a part with its fix;
+ * - his mouth open with no narration heard for NARRATOR_MOUTH.faultMs or more: an escalation (code timed it, and a
+ *   new render times it the same way);
+ * - a failed 'presenter' check that none of these explains: an escalation.
  */
 function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChecks']): { escalations: string[]; fixes: JudgeFix[]; parts: string[] } {
   const escalations: string[] = [];
@@ -345,15 +342,6 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
   return { escalations, fixes, parts };
 }
 
-/**
- * A finished render is never passed on as ready with a measured fault: a broken
- * file escalates (no new render fixes a fault code did not see coming); missing
- * cast, empty scenes, scenes under the look bar, bare sets or broken levels send
- * it back for a render again, the fixes given to the choreographer per shot
- * ("*": every scene). A render that carries the narrator is checked on him too
- * (narratorPrecheck): his faults send it back or escalate it; one without him never
- * is.
- */
 /** A channel's staging rules by name, and in plain words as the owner's card names them (KI-353). */
 const STAGING_RULE_NAMES: Readonly<Record<AnimationStagingCheck, string>> = { people: 'the people rule', 'no-pops': 'the no-floating-words rule', 'props-grounded': 'the grounded-props rule', cast: 'the known-cast rule' };
 export const STAGING_RULE_WORDS: Readonly<Record<AnimationStagingCheck, string>> = {
@@ -376,11 +364,41 @@ function stagingOf(r: RenderFacts): StagingFact[] {
 /** What a staging reason says is wrong, without the instruction after it ("nobody is on screen of its 3.5 s"). */
 const whatIsWrong = (reason: string) => (reason.lastIndexOf(': ') > 0 ? reason.slice(0, reason.lastIndexOf(': ')) : reason);
 
+/** The bound of the render pre-check's summary, as its escalations always kept it. */
+const ESCALATION_SUMMARY_MAX = 1800;
+/** Text cut to `n` characters, an ellipsis marking the cut. */
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
+/** Shots in a list ("SH003, SH007"), at most `n` of them. */
+const shotList = (xs: readonly string[], n = 6) => `${[...new Set(xs)].slice(0, n).join(', ')}${new Set(xs).size > n ? ', …' : ''}`;
+/** "a, b and c". */
+const andList = (xs: readonly string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : (xs[0] ?? ''));
+
+/** How the owner is told what a finished render still has wrong (the start of renderPrecheck's list). */
+export const RENDER_LEFT_LEAD = 'The render fixed what it could while it was made; these are left: ';
+
 /**
- * The render pre-check (ANIMATION). A failed staging check (people, no-pops, props-grounded: KI-353; cast: KI-649)
- * is never left to the model: the first render (within SEND_BACK_LIMITS.ANIMATION) is sent back with each shot's
- * reason, so the autopilot renders it again once, within its budget and render ceiling; a render after that which
- * still breaks one is escalated to the owner, naming each shot and rule in plain words. Never a third render for it.
+ * What the owner is asked about a finished render's faults, as it is never rendered again on its own: by how many
+ * shots its fixes name ("*" is every scene, no shot of its own), the shot, those shots, or the render as a whole.
+ */
+export function renderDecision(fixes: readonly JudgeFix[]): string {
+  const shots = new Set(fixes.map((f) => f.target).filter((t): t is string => !!t && t !== '*')).size;
+  if (shots === 0) return 'Watch the render and decide whether to keep it or re-plan it in the storyboard';
+  if (shots === 1) return 'Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard';
+  return 'Watch those shots and decide whether to keep the render or re-plan them in the storyboard';
+}
+
+/**
+ * The render pre-check (ANIMATION). A finished render is never sent back for a new render: the channel owner decided
+ * (2026-12-07) that faults are fixed inside the render, at the step that causes them, and not by rendering again until
+ * nothing fails. So whatever its measured checks still find goes to the owner, named shot by shot, for them to decide
+ * whether to keep the render or re-plan those shots in the storyboard:
+ * - no report, or a video file that fails its probe: escalated on its own (nobody can watch it);
+ * - nothing measured wrong: null, and the model judges it;
+ * - otherwise ESCALATE: first the narrator's faults no render fixes (narratorPrecheck's escalations, each its own
+ *   sentence, as before), then what is left (RENDER_LEFT_LEAD): cast missing, scenes with nobody on stage and scenes
+ *   under the look bar (their shots), scenes without a set, each staging rule still broken with its shots and what is
+ *   wrong in each (KI-353, KI-649; never left to the model), the level rules, the narrator's corner. Its fixes stay
+ *   per shot ("*": every scene): the owner reads them, and a later re-plan of those shots in the storyboard uses them.
  */
 export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | null {
   if (!r) return { verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] };
@@ -401,48 +419,38 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
   if (sets) fixes.push(fix(sets.detail, '*'));
   const levels = failed('music-levels');
   if (levels) fixes.push(fix(`The mix breaks the level rule: ${levels.detail}`, '*'));
-  // The sound effects' level rule, as the music's (KI-320): sent back once; a render after that goes to the owner (rounds-exhausted).
+  // The sound effects' level rule, as the music's (KI-320).
   const sfxLevels = failed('sfx-levels');
   if (sfxLevels) fixes.push(fix(`The mix breaks the sound effects' level rule: ${sfxLevels.detail}`, '*'));
-  const broken = ANIMATION_STAGING_CHECKS.filter((c) => staging.some((p) => p.check === c));
+  const escalations = narrator?.escalations ?? [];
+  if (!fixes.length && !escalations.length) return null;
+  const shotOf = (s: { id: string; shotKey: string | null }) => s.shotKey ?? s.id;
+  // Each staging rule still broken: its shots, and what is wrong in each in the render's own words.
+  const rules = ANIMATION_STAGING_CHECKS.filter((c) => staging.some((p) => p.check === c)).map((c) => {
+    const of = staging.filter((p) => p.check === c);
+    const where = of.filter((p) => p.shotKey).map((p) => `${p.shotKey} (${whatIsWrong(p.reason)})`);
+    return where.length ? `${STAGING_RULE_WORDS[c]} still broken in shot${where.length > 1 ? 's' : ''} ${andList(where)}` : `${STAGING_RULE_WORDS[c]} still broken: ${of.map((p) => p.reason).join('; ')}`;
+  });
   const parts = [
     r.missingCast.length ? `${r.missingCast.length} cast item(s) missing` : null,
-    r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage` : null,
-    r.lookFailing.length ? `${r.lookFailing.length} scene(s) under the look bar` : null,
+    r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage (${shotList(r.emptyScenes.map(shotOf))})` : null,
+    r.lookFailing.length ? `${r.lookFailing.length} scene(s) under the look bar (${shotList(r.lookFailing.map(shotOf))})` : null,
     sets ? 'scenes without a set' : null,
+    ...rules,
     levels ? 'the music level rule broken' : null,
     sfxLevels ? "the sound effects' level rule broken" : null,
     ...(narrator?.parts ?? []),
-  ].filter(Boolean);
-  const stagingParts = broken.map((c) => {
-    const shots = [...new Set(staging.filter((p) => p.check === c).map((p) => p.shotKey).filter((k): k is string => !!k))];
-    return `${shots.length ? `${shots.join(', ')} breaking` : 'a shot breaking'} ${STAGING_RULE_NAMES[c]}`;
-  });
-  // A render past the re-render limit that still breaks a staging rule: the owner decides, told each shot and rule.
-  const again = (r.renderNumber ?? 1) > SEND_BACK_LIMITS.ANIMATION;
-  const named = staging.filter((p) => p.shotKey).length;
-  const one = new Set(staging.map((p) => p.shotKey ?? '')).size === 1;
-  const held = again && staging.length
-    ? [
-        `${broken
-          .map((c) => {
-            const of = staging.filter((p) => p.check === c);
-            const where = of.filter((p) => p.shotKey).map((p) => `${p.shotKey} (${whatIsWrong(p.reason)})`);
-            const rule = STAGING_RULE_WORDS[c].charAt(0).toUpperCase() + STAGING_RULE_WORDS[c].slice(1);
-            return where.length ? `${rule} is still broken in shot${where.length > 1 ? 's' : ''} ${where.join('; ')}` : `${rule} is still broken: ${of.map((p) => p.reason).join('; ')}`;
-          })
-          .join('. ')}. The render re-staged ${one ? 'it' : 'them'} itself and it was rendered again once with the reason (this is render ${r.renderNumber}): watch ${named ? (one ? 'the shot' : 'those shots') : 'the render'} and decide whether to accept it as it is or re-plan ${one ? 'the shot' : 'them'} in the storyboard`,
-      ]
-    : [];
-  const escalations = [...held, ...(narrator?.escalations ?? [])];
-  // What no render fixes goes to a person first, with what a render again would also fix (its fixes kept for them).
-  // A staging rule broken on a render that may still be rendered again is one a new render would also fix.
-  const also = held.length ? parts : [...parts, ...stagingParts];
-  if (escalations.length) {
-    return { verdict: 'ESCALATE', summary: `${escalations.join('. ')}${also.length ? `. A new render would also fix: ${also.join(', ')}` : ''}`.slice(0, 1800), fixes: fixes.slice(0, 20), risks: [] };
-  }
-  if (!fixes.length) return null;
-  return { verdict: 'SEND_BACK', summary: `The render is not ready for you: ${also.join(', ')}`, fixes: fixes.slice(0, 20), risks: [] };
+  ].filter((x): x is string => !!x);
+  // Only the narrator's faults no render fixes: his sentences, as they always were.
+  if (!fixes.length) return { verdict: 'ESCALATE', summary: escalations.join('. ').slice(0, ESCALATION_SUMMARY_MAX), fixes: [], risks: [] };
+  // Every fix above has its part; should none be named (a staging fact of a rule this module does not list), the fixes' own words.
+  const left = parts.length ? parts : fixes.map((f) => f.instruction);
+  const decide = renderDecision(fixes);
+  const head = escalations.length ? `${escalations.join('. ')}. ` : '';
+  // The list gives way to the bound, never the decision the owner is asked for.
+  const room = Math.max(200, ESCALATION_SUMMARY_MAX - head.length - RENDER_LEFT_LEAD.length - decide.length - 2);
+  const summary = `${head}${RENDER_LEFT_LEAD}${clip(left.join('; '), room).replace(/\.+$/, '')}. ${decide}`.slice(0, ESCALATION_SUMMARY_MAX);
+  return { verdict: 'ESCALATE', summary, fixes: fixes.slice(0, 20), risks: [] };
 }
 
 export interface FinalVerdict {

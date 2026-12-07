@@ -3,15 +3,21 @@ import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
 import { SEND_BACK_LIMITS } from './budget.ts';
 import * as verdict from './verdict.ts';
-import { NARRATOR_CORNER_FIX, narratorCornerFix, narratorFactsOf, precheck, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
+import { NARRATOR_CORNER_FIX, RENDER_LEFT_LEAD, narratorCornerFix, narratorFactsOf, precheck, renderDecision, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
 
 /**
  * The render's 'presenter' pre-check (SW-024, PRES design §5): the narrator's code-measurable faults are decided by
- * code before any paid call, a send-back where a render again with his corner kept clear fixes them, an escalation
- * where none does; a render that carries no narrator never trips it.
+ * code before any paid call, and every one goes to the owner, as a finished render is never sent back for a new render:
+ * a part of what is left, with the fix his corner needs, where staging could have fixed it; its own sentence where no
+ * render does. A render that carries no narrator never trips it.
  */
 
 const OPEN = MOUTH_LEVEL.open;
+/** How the owner is told what a finished render still has wrong, and what they are asked to decide. */
+const LEFT = 'The render fixed what it could while it was made; these are left: ';
+const WHOLE = 'Watch the render and decide whether to keep it or re-plan it in the storyboard';
+const SHOT = 'Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard';
+const SHOTS = 'Watch those shots and decide whether to keep the render or re-plan them in the storyboard';
 
 /** Time away by reason, every reason listed (ms). */
 const awayBy = (o: Partial<Record<NarratorAwayReason, number>>) => Object.fromEntries(NARRATOR_AWAY_REASONS.map((k) => [k, o[k] ?? 0])) as Record<NarratorAwayReason, number>;
@@ -62,11 +68,11 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
     expect(renderPrecheck(render(facts(measured(0.76, { template: 24_000 }), null)))).toBeNull();
   });
 
-  it('below the floor because his corner was not clear: sent back, his corner kept clear in every scene', () => {
+  it('below the floor because his corner was not clear: escalated with what is left, the fix keeping his corner clear in every scene kept', () => {
     const r = renderPrecheck(render(facts(measured(0.5, { zone: 30_000, look: 20_000 }))));
     expect(r).toEqual({
-      verdict: 'SEND_BACK',
-      summary: 'The render is not ready for you: the narrator on screen for 50% of the story (floor 60%)',
+      verdict: 'ESCALATE',
+      summary: `${LEFT}the narrator on screen for 50% of the story (floor 60%). ${WHOLE}`,
       fixes: [
         {
           instruction: `The narrator was on screen for 50% of the story, under its floor of 60%, mostly because his corner was not clear (away 30.0 s for people, props or words in it and 20.0 s where the look judge found him in the way): ${NARRATOR_CORNER_FIX}`,
@@ -76,8 +82,8 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
       risks: [],
     });
     // Just under the floor is a fault; the floor is not.
-    expect(renderPrecheck(render(facts(measured(0.599, { zone: 40_100 }))))?.verdict).toBe('SEND_BACK');
-    expect(renderPrecheck(render(facts(measured(0.599, { zone: 40_100 }))))?.summary).toMatch(/on screen for 59\.9% of the story \(floor 60%\)$/);
+    expect(renderPrecheck(render(facts(measured(0.599, { zone: 40_100 }))))?.verdict).toBe('ESCALATE');
+    expect(renderPrecheck(render(facts(measured(0.599, { zone: 40_100 }))))?.summary).toMatch(/on screen for 59\.9% of the story \(floor 60%\)\. Watch the render/);
     expect(renderPrecheck(render(facts(measured(0.6, { zone: 40_000 }))))).toBeNull();
     // The floor is the one the render was planned to (its report's), not a constant.
     expect(renderPrecheck(render(facts(measured(0.5, { zone: 50_000 }, 0, 0.45))))).toBeNull();
@@ -91,24 +97,24 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
       fixes: [],
       risks: [],
     });
-    // Half his time away for the corner is enough to send it back; a millisecond less is not.
-    expect(renderPrecheck(render(facts(measured(0.5, { template: 25_000, zone: 20_000, look: 5000 }))))?.verdict).toBe('SEND_BACK');
-    expect(renderPrecheck(render(facts(measured(0.5, { template: 25_001, zone: 20_000, look: 4999 }))))?.verdict).toBe('ESCALATE');
+    // Half his time away for the corner makes it the corner's fault (a part of what is left, with its fix); a millisecond less does not.
+    expect(renderPrecheck(render(facts(measured(0.5, { template: 25_000, zone: 20_000, look: 5000 }))))).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/^The render fixed what it could/), fixes: [{ target: '*' }] });
+    expect(renderPrecheck(render(facts(measured(0.5, { template: 25_001, zone: 20_000, look: 4999 }))))).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/^The narrator was on screen for only 50%/), fixes: [] });
     // The optional step-asides (the climax, wide shots, inserts) are not the corner either.
     expect(renderPrecheck(render(facts(measured(0.5, { climax: 6000, wide: 20_000, insert: 4000, look: 20_000 }))))?.verdict).toBe('ESCALATE');
     // Nothing away for the corner at all.
     expect(renderPrecheck(render(facts(measured(0.4, { template: 60_000 }))))?.verdict).toBe('ESCALATE');
   });
 
-  it('his corner over a face, a pop or a label: sent back, his corner kept clear in every scene', () => {
+  it('his corner over a face, a pop or a label: escalated with what is left, the fix keeping his corner clear in every scene kept', () => {
     const r = renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 12))));
     expect(r).toEqual({
-      verdict: 'SEND_BACK',
-      summary: "The render is not ready for you: the narrator's corner over a face, a pop or a label in 12 frame(s)",
+      verdict: 'ESCALATE',
+      summary: `${LEFT}the narrator's corner over a face, a pop or a label in 12 frame(s). ${WHOLE}`,
       fixes: [{ instruction: `The narrator's corner met a story face, a pop or a label in 12 frame(s): ${NARRATOR_CORNER_FIX}`, target: '*' }],
       risks: [],
     });
-    expect(renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 1))))?.verdict).toBe('SEND_BACK');
+    expect(renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 1))))?.verdict).toBe('ESCALATE');
     expect(renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 0))))).toBeNull();
   });
 
@@ -142,17 +148,17 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
       fixes: [],
       risks: [],
     });
-    expect(renderPrecheck(render(facts(measured(0.5, { zone: 50_000 })), { failedChecks: [PRESENTER_FAILED] }))?.verdict).toBe('SEND_BACK');
-    expect(renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 3)), { failedChecks: [PRESENTER_FAILED] }))?.verdict).toBe('SEND_BACK');
+    expect(renderPrecheck(render(facts(measured(0.5, { zone: 50_000 })), { failedChecks: [PRESENTER_FAILED] }))).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/^The render fixed what it could/), fixes: [{ target: '*' }] });
+    expect(renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 3)), { failedChecks: [PRESENTER_FAILED] }))).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/^The render fixed what it could/), fixes: [{ target: '*' }] });
     // Without the narrator the check is not his to decide (as before: only the digest shows it).
     expect(renderPrecheck({ ...CLEAN, failedChecks: [PRESENTER_FAILED] })).toBeNull();
   });
 
-  it('an escalation keeps what a render again would also fix, and its fixes', () => {
+  it("his faults no render fixes come first, each its own sentence, then what is left, and the fixes are kept", () => {
     const r = renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 4), 30), { missingCast: ['character thijs'] }))!;
     expect(r.verdict).toBe('ESCALATE');
     expect(r.summary).toBe(
-      "The narrator's mouth moves for 1.0 s while no narration is heard, so it is out of time with the voice, and a new render would draw it the same way: look at it yourself. A new render would also fix: 1 cast item(s) missing, the narrator's corner over a face, a pop or a label in 4 frame(s)",
+      `The narrator's mouth moves for 1.0 s while no narration is heard, so it is out of time with the voice, and a new render would draw it the same way: look at it yourself. ${LEFT}1 cast item(s) missing; the narrator's corner over a face, a pop or a label in 4 frame(s). ${WHOLE}`,
     );
     expect(r.fixes.map((x) => x.target)).toEqual(['*', '*']);
     // Two escalations at once: each its own sentence.
@@ -161,13 +167,13 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
     expect(both.summary).toMatch(/^The narrator was on screen for only 40% .* accept it\. The narrator's mouth moves for 0\.5 s .* look at it yourself$/);
   });
 
-  it('sends his faults back with the other faults, his fixes ahead of the per-scene ones so the cap never drops them', () => {
+  it('gives his faults to the owner with the other faults, his fixes ahead of the per-scene ones so the cap never drops them', () => {
     const lookFailing = Array.from({ length: 25 }, (_, i) => ({ id: `SH${100 + i}`, shotKey: `SH${100 + i}`, score: 3, issues: ['a grey card'] }));
     const r = renderPrecheck(render(facts(measured(0.8, { template: 20_000 }, 2)), { missingCast: ['pose thijs:shocked'], lookFailing }))!;
-    expect(r.verdict).toBe('SEND_BACK');
+    expect(r.verdict).toBe('ESCALATE');
     expect(r.fixes).toHaveLength(20);
     expect(r.fixes.slice(0, 2).map((x) => x.instruction)).toEqual([expect.stringMatching(/^Characters missing/), expect.stringMatching(/^The narrator's corner met/)]);
-    expect(r.summary).toBe("The render is not ready for you: 1 cast item(s) missing, 25 scene(s) under the look bar, the narrator's corner over a face, a pop or a label in 2 frame(s)");
+    expect(r.summary).toBe(`${LEFT}1 cast item(s) missing; 25 scene(s) under the look bar (SH100, SH101, SH102, SH103, SH104, SH105, …); the narrator's corner over a face, a pop or a label in 2 frame(s). ${SHOTS}`);
   });
 
   it("his corner hint reads the corner he is drawn in (KI-357): Say What?'s v6 narrator, larger and past the edges, is given x 0.33; one without a scale or a bleed keeps the fixed text", () => {
@@ -285,8 +291,7 @@ describe("the render's information checks and staging rules as the Judge reads t
     '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast: give each of them a key of the cast this shot may use (the-robbers-1, newspaper-reader), or ask newCast.characters for one generic person the shot needs, under the key its actor uses (subjectKey null, basis GENERIC; 1 of the render\'s 5 extra people left)';
   const REASONS = { people: PEOPLE, 'no-pops': POPS, 'props-grounded': PROPS, cast: CAST } as const;
   const WHAT = { people: 'nobody is on screen of its 3.5 s', 'no-pops': 'floating text on the picture ("15 A DAY?", "?")', 'props-grounded': 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82)', cast: '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast' } as const;
-  const RULE = { people: "The people rule (the story's people on screen for most of every shot)", 'no-pops': 'The no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'The grounded-props rule (a prop rests on the floor or a table, or is held)', cast: 'The known-cast rule (every person a shot stages is a character of the cast, never one dropped for a key nobody has)' } as const;
-  const SHORT = { people: 'people', 'no-pops': 'no-floating-words', 'props-grounded': 'grounded-props', cast: 'known-cast' } as const;
+  const RULE = { people: "the people rule (the story's people on screen for most of every shot)", 'no-pops': 'the no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'the grounded-props rule (a prop rests on the floor or a table, or is held)', cast: 'the known-cast rule (every person a shot stages is a character of the cast, never one dropped for a key nobody has)' } as const;
   /** The render's check detail for a rule one shot still breaks (the cast check counts the actors first). */
   const failed = (name: keyof typeof REASONS) => `${name === 'cast' ? '3 actor(s) dropped as unknown cast; ' : ''}1 shot(s) still break it after the re-staging: SH002 (${REASONS[name].split(':')[0]})`;
   const sound = [
@@ -311,53 +316,41 @@ describe("the render's information checks and staging rules as the Judge reads t
     const f = renderFactsOf(storyReport(null), spec);
     expect(f.failedChecks).toEqual([]);
     expect(f).not.toHaveProperty('staging');
-    // Sounds that could not be had: the render is as designed, nothing to send back (the model judges it).
+    // Sounds that could not be had: the render is as designed, nothing for the owner (the model judges it).
     expect(renderPrecheck(f)).toBeNull();
     expect(renderFactsOf(storyReport(null, [{ name: 'sfx-levels', ok: false, detail: 'S2 more than 3 dB short of the rule (see the sfx levels report)' }]), spec).failedChecks).toEqual([{ name: 'sfx-levels', detail: 'S2 more than 3 dB short of the rule (see the sfx levels report)' }]);
   });
 
-  it("sends the sound effects' level rule back as the music's: one fix for every scene, then the autopilot's render limit", () => {
+  it("gives the sound effects' level rule to the owner as the music's: one fix for every scene, never a new render", () => {
     const f = renderFactsOf({ ...storyReport(null), checks: [{ name: 'probe', ok: true, detail: '1920×1080' }, { name: 'sfx-levels', ok: false, detail: 'all effects together break the rule (under the voice, or above the music) (see the sfx levels report)' }] }, spec);
     expect(renderPrecheck(f)).toEqual({
-      verdict: 'SEND_BACK',
-      summary: "The render is not ready for you: the sound effects' level rule broken",
+      verdict: 'ESCALATE',
+      summary: `${LEFT}the sound effects' level rule broken. ${WHOLE}`,
       fixes: [{ instruction: "The mix breaks the sound effects' level rule: all effects together break the rule (under the voice, or above the music) (see the sfx levels report)", target: '*' }],
       risks: [],
     });
-    // As music-levels: a SEND_BACK on every render; the autopilot renders again once (SEND_BACK_LIMITS) and then gives it to the owner.
-    expect(renderPrecheck({ ...f, renderNumber: 2 })?.verdict).toBe('SEND_BACK');
-    expect(SEND_BACK_LIMITS.ANIMATION).toBe(1);
+    // The channel owner's decision: a finished render is never sent back for a new render.
+    expect(SEND_BACK_LIMITS.ANIMATION).toBe(0);
   });
 
   for (const check of ['people', 'no-pops', 'props-grounded', 'cast'] as const) {
-    it(`a shot still breaking '${check}' after the render's re-staging: rendered again once with the reason, then held for the owner, never a loop`, () => {
-      const first = renderFactsOf(storyReport(check), spec);
-      expect(first.failedChecks).toEqual([{ name: check, detail: failed(check) }]);
-      expect(first.staging).toEqual([{ check, shotKey: 'SH002', reason: REASONS[check] }]);
-      // Render 1: sent back, the shot's own reason in the render's words, for that shot.
-      const sent = renderPrecheck({ ...first, renderNumber: 1 });
-      expect(sent).toEqual({
-        verdict: 'SEND_BACK',
-        summary: `The render is not ready for you: SH002 breaking the ${SHORT[check]} rule`,
-        fixes: [{ instruction: `${check.toUpperCase()}: ${REASONS[check]} (still broken after the render's own re-staging)`.slice(0, 500), target: 'SH002' }],
-        risks: [],
-      });
-      // Not known which render it is: read as the first (the autopilot's limit still stops a third).
-      expect(renderPrecheck(first)?.verdict).toBe('SEND_BACK');
-      // Render 2, still broken: held for the owner in plain words, the shot and the rule named, the fix kept.
-      const held = renderPrecheck({ ...first, renderNumber: 2 });
+    it(`a shot still breaking '${check}' after the render's re-staging: held for the owner at once, the shot and the rule named, never a new render`, () => {
+      const f = renderFactsOf(storyReport(check), spec);
+      expect(f.failedChecks).toEqual([{ name: check, detail: failed(check) }]);
+      expect(f.staging).toEqual([{ check, shotKey: 'SH002', reason: REASONS[check] }]);
+      // The shot's own reason in the render's words, its fix kept for that shot (for the owner, and a re-plan).
+      const held = renderPrecheck(f);
       expect(held).toEqual({
         verdict: 'ESCALATE',
-        summary: `${RULE[check]} is still broken in shot SH002 (${WHAT[check]}). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard`,
-        fixes: sent!.fixes,
+        summary: `${LEFT}${RULE[check]} still broken in shot SH002 (${WHAT[check]}). ${SHOT}`,
+        fixes: [{ instruction: `${check.toUpperCase()}: ${REASONS[check]} (still broken after the render's own re-staging)`, target: 'SH002' }],
         risks: [],
       });
-      // Never a third render for it: any later render is held the same way.
-      expect(renderPrecheck({ ...first, renderNumber: 3 })?.verdict).toBe('ESCALATE');
+      expect(held!.summary).not.toMatch(/render(ed)? again|new render|not ready for you/);
     });
   }
 
-  it('names every shot and rule on the hold, with what a new render would also fix; a report without staging is read from the check', () => {
+  it('names every shot and rule left; a report without staging is read from the check', () => {
     const r: RenderFacts = {
       ...CLEAN,
       failedChecks: [{ name: 'people', detail: 'x' }, { name: 'props-grounded', detail: 'y' }],
@@ -367,26 +360,85 @@ describe("the render's information checks and staging rules as the Judge reads t
         { check: 'people', shotKey: 'SH005', reason: "people are on screen for only 1.2 s of its 4.0 s: stage the story's people in it" },
         { check: 'props-grounded', shotKey: 'SH005', reason: PROPS },
       ],
-      renderNumber: 2,
     };
-    expect(renderPrecheck(r)?.summary).toBe(
-      `${RULE.people} is still broken in shots SH002 (nobody is on screen of its 3.5 s); SH005 (people are on screen for only 1.2 s of its 4.0 s). ${RULE['props-grounded']} is still broken in shot SH005 (${WHAT['props-grounded']}). The render re-staged them itself and it was rendered again once with the reason (this is render 2): watch those shots and decide whether to accept it as it is or re-plan them in the storyboard. A new render would also fix: 1 scene(s) under the look bar`,
-    );
+    expect(renderPrecheck(r)).toMatchObject({
+      verdict: 'ESCALATE',
+      summary: `${LEFT}1 scene(s) under the look bar (SH009); ${RULE.people} still broken in shots SH002 (nobody is on screen of its 3.5 s) and SH005 (people are on screen for only 1.2 s of its 4.0 s); ${RULE['props-grounded']} still broken in shot SH005 (${WHAT['props-grounded']}). ${SHOTS}`,
+    });
+    expect(renderPrecheck(r)!.fixes.map((x) => x.target)).toEqual(['SH002', 'SH005', 'SH005', 'SH009']);
     // A report written before the staging field: the check's detail, every scene's.
     const old: RenderFacts = { ...CLEAN, failedChecks: [{ name: 'no-pops', detail: '1 shot(s) still break it after the re-staging: SH003 (floating text on the picture ("?"))' }] };
-    expect(renderPrecheck(old)).toMatchObject({ verdict: 'SEND_BACK', summary: 'The render is not ready for you: a shot breaking the no-floating-words rule', fixes: [{ target: '*' }] });
-    expect(renderPrecheck({ ...old, renderNumber: 2 })?.summary).toBe(
-      `${RULE['no-pops']} is still broken: 1 shot(s) still break it after the re-staging: SH003 (floating text on the picture ("?")). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the render and decide whether to accept it as it is or re-plan the shot in the storyboard`,
-    );
+    expect(renderPrecheck(old)).toMatchObject({
+      verdict: 'ESCALATE',
+      summary: `${LEFT}${RULE['no-pops']} still broken: 1 shot(s) still break it after the re-staging: SH003 (floating text on the picture ("?")). ${WHOLE}`,
+      fixes: [{ target: '*' }],
+    });
   });
 
-  it('a channel without staging rules or sound effects: its facts and pre-check are as they were', () => {
+  it('a channel without staging rules or sound effects: its facts are as they were, its broken level rule goes to the owner', () => {
     const report = { checks: [{ name: 'probe', ok: true, detail: '1920×1080' }, { name: 'music', ok: false, detail: 'no music: narration only' }, { name: 'music-levels', ok: false, detail: 'a cue breaks the level rule' }], missingCast: [], look: { threshold: 6, scenes: [] } };
     const f = renderFactsOf(report, spec);
     expect(f).toEqual({ failedChecks: [{ name: 'music-levels', detail: 'a cue breaks the level rule' }], missingCast: [], emptyScenes: [], lookFailing: [], lookThreshold: 6 });
     expect(Object.keys(f)).toEqual(['failedChecks', 'missingCast', 'emptyScenes', 'lookFailing', 'lookThreshold']);
-    for (const n of [undefined, 1, 2]) {
-      expect(renderPrecheck({ ...f, ...(n ? { renderNumber: n } : {}) })).toEqual({ verdict: 'SEND_BACK', summary: 'The render is not ready for you: the music level rule broken', fixes: [{ instruction: 'The mix breaks the level rule: a cue breaks the level rule', target: '*' }], risks: [] });
+    expect(renderPrecheck(f)).toEqual({ verdict: 'ESCALATE', summary: `${LEFT}the music level rule broken. ${WHOLE}`, fixes: [{ instruction: 'The mix breaks the level rule: a cue breaks the level rule', target: '*' }], risks: [] });
+  });
+});
+
+describe('a finished render is never sent back for a new render (the channel owner, 2026-12-07)', () => {
+  const RULE_PEOPLE = "the people rule (the story's people on screen for most of every shot)";
+  const PEOPLE_SH002 = { check: 'people' as const, shotKey: 'SH002', reason: "nobody is on screen of its 3.5 s: stage the story's people in it" };
+  /** Every fault the pre-check knows, alone and together. */
+  const FAULTS: Record<string, Partial<RenderFacts>> = {
+    cast: { missingCast: ['character thijs'] },
+    empty: { emptyScenes: [{ id: 'S3', shotKey: 'SH003' }, { id: 'S7', shotKey: null }] },
+    look: { lookFailing: [{ id: 'SH009', shotKey: 'SH009', score: 4, issues: ['too dark'] }] },
+    sets: { failedChecks: [{ name: 'sets', detail: '2 scene(s) without a set: give each a set' }] },
+    staging: { failedChecks: [{ name: 'people', detail: 'x' }], staging: [PEOPLE_SH002] },
+    music: { failedChecks: [{ name: 'music-levels', detail: 'a cue breaks the level rule' }] },
+    sfx: { failedChecks: [{ name: 'sfx-levels', detail: 'S2 is too loud' }] },
+  };
+
+  it('escalates whatever is left, never SEND_BACK, the fixes kept and no word of a render again', () => {
+    for (const [name, extra] of Object.entries(FAULTS)) {
+      const r = renderPrecheck({ ...CLEAN, ...extra });
+      expect(r, name).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/^The render fixed what it could while it was made; these are left: /) });
+      expect(r!.fixes.length, name).toBeGreaterThan(0);
+      expect(r!.summary, name).not.toMatch(/render(ed)? again|not ready for you/);
     }
+    const all = renderPrecheck({ ...CLEAN, ...FAULTS.cast, ...FAULTS.empty, ...FAULTS.look, staging: [PEOPLE_SH002], failedChecks: [...FAULTS.sets!.failedChecks!, { name: 'people', detail: 'x' }, ...FAULTS.music!.failedChecks!, ...FAULTS.sfx!.failedChecks!] })!;
+    expect(all.verdict).toBe('ESCALATE');
+    expect(all.summary).toBe(
+      `${LEFT}1 cast item(s) missing; 2 scene(s) with nobody on stage (SH003, S7); 1 scene(s) under the look bar (SH009); scenes without a set; ${RULE_PEOPLE} still broken in shot SH002 (nobody is on screen of its 3.5 s); the music level rule broken; the sound effects' level rule broken. ${SHOTS}`,
+    );
+    expect(RENDER_LEFT_LEAD).toBe(LEFT);
+  });
+
+  it('keeps the summary within its bound, the decision asked of the owner whole', () => {
+    const lookFailing = Array.from({ length: 30 }, (_, i) => ({ id: `SH${100 + i}`, shotKey: `SH${100 + i}`, score: 2, issues: ['x'.repeat(400)] }));
+    const staging = Array.from({ length: 30 }, (_, i) => ({ check: 'people' as const, shotKey: `SH${200 + i}`, reason: `${'nobody is on screen '.repeat(10)}: stage them` }));
+    const r = renderPrecheck({ ...CLEAN, lookFailing, staging, failedChecks: [{ name: 'people', detail: 'x' }] })!;
+    expect(r.verdict).toBe('ESCALATE');
+    expect(r.summary.length).toBeLessThanOrEqual(1800);
+    expect(r.summary.startsWith(LEFT)).toBe(true);
+    expect(r.summary.endsWith(`…. ${SHOTS}`)).toBe(true);
+    expect(r.fixes).toHaveLength(20);
+    // With the narrator's own sentences ahead of it, too.
+    const withHim = renderPrecheck(render(facts(measured(0.4, { template: 60_000 }), 15), { lookFailing, staging, failedChecks: [{ name: 'people', detail: 'x' }] }))!;
+    expect(withHim.summary.length).toBeLessThanOrEqual(1800);
+    expect(withHim.summary).toMatch(/^The narrator was on screen for only 40% .* look at it yourself\. The render fixed what it could/);
+    expect(withHim.summary.endsWith(SHOTS)).toBe(true);
+  });
+
+  it('asks the owner about the shot, those shots, or the render as a whole, by the shots its fixes name', () => {
+    expect(renderDecision([])).toBe(WHOLE);
+    expect(renderDecision([{ instruction: 'a', target: '*' }, { instruction: 'b', target: null }])).toBe(WHOLE);
+    expect(renderDecision([{ instruction: 'a', target: 'SH002' }, { instruction: 'b', target: 'SH002' }, { instruction: 'c', target: '*' }])).toBe(SHOT);
+    expect(renderDecision([{ instruction: 'a', target: 'SH002' }, { instruction: 'b', target: 'SH005' }])).toBe(SHOTS);
+  });
+
+  it('a render with nothing measured wrong is the model’s to judge; a broken file or no report still escalates on its own', () => {
+    expect(renderPrecheck(CLEAN)).toBeNull();
+    expect(renderPrecheck({ ...CLEAN, ...FAULTS.cast, failedChecks: [{ name: 'probe', detail: 'no video stream' }] })).toEqual({ verdict: 'ESCALATE', summary: 'The video file fails its probe: no video stream', fixes: [], risks: [] });
+    expect(renderPrecheck(undefined)).toEqual({ verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] });
   });
 });

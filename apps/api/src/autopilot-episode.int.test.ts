@@ -846,7 +846,7 @@ describe("a story's render: one at a time in its episode, and a story segment at
     expect((await actions(story.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
   });
 
-  it("a render the Judge sends back waits its turn too: it is judged once, and rendered again only when no other story of its episode renders", async () => {
+  it("a render the Judge would send back is held for the owner at once: never rendered again on its own, and the next story still gets its turn", async () => {
     const requested: { projectId: string; fixes: unknown }[] = [];
     const animation = {
       estimate: async () => ({ blocked: null, totalUsd: 1 }),
@@ -861,30 +861,24 @@ describe("a story's render: one at a time in its episode, and a story segment at
     const [one, two] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
     await storyboarded(one, { rendered: true });
     await storyboarded(two);
-    const rendering = await db.job.create({ data: { projectId: two.projectId, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 9 } });
     s.ai.judgements.ANIMATION = [{ verdict: 'SEND_BACK', score: 6, summary: 'The last shot cuts away too soon (test).', fixes: [{ instruction: 'Hold the last shot a second longer (test).', target: 'SH003' }] }];
 
-    // Judged, and nothing done with the judgement while the other story renders: no second render beside it, no
-    // action, no escalation, and no second call to the Judge however often it is looked at.
+    // Judged once and held for the owner with the faults shot by shot (SW-049): nothing is rendered again.
     await s.autopilot.advance(one.projectId, 'ANIMATION_RENDER succeeded');
     await s.autopilot.advance(one.projectId, 'nudge');
     expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
     expect(await db.judgement.findMany({ where: { projectId: one.projectId, gate: 'ANIMATION' }, select: { verdict: true } })).toEqual([{ verdict: 'SEND_BACK' }]);
     expect(requested).toEqual([]);
-    expect(await actions(one.projectId)).toEqual([]);
-
-    // The other story's render is done: the same judgement is acted on, with its fixes.
-    await db.job.update({ where: { id: rendering.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
-    await s.autopilot.advance(one.projectId, 'nudge');
-    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
-    expect(requested).toEqual([{ projectId: one.projectId, fixes: { SH003: ['Hold the last shot a second longer (test).'] } }]);
     const acted = await actions(one.projectId);
-    expect(acted.map((a) => [a.action, a.gate])).toEqual([['SENT_BACK', 'ANIMATION']]);
-    expect(acted[0]!.message).toMatch(/^Judge sent the animated render of storyboard v1 \(render 1\) back \(1 of \d\) and the autopilot rendered it again with the fixes: /);
-    // …and while it renders again, the other story's first render waits in turn.
+    expect(acted.map((a) => [a.action, a.gate, a.code])).toEqual([['ESCALATED', 'ANIMATION', 'render-faults']]);
+    expect(acted[0]!.message).toMatch(/^Judge found faults in the animated render of storyboard v1 \(render 1\)\. A finished render is not rendered again on its own, so they are yours to decide: SH003: Hold the last shot a second longer \(test\)\. /);
+
+    // The held story renders nothing more, and the other story still gets its render turn.
     await s.autopilot.advance(two.projectId, 'nudge');
+    expect(requested).toEqual([{ projectId: two.projectId, fixes: null }]);
+    await s.autopilot.advance(one.projectId, 'nudge');
     expect(requested).toHaveLength(1);
-    expect(await actions(two.projectId)).toEqual([]);
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
   });
 
   it('a render the Judge passes is the story segment: approved for its episode, never packaged, no Gate 2, the Director told', async () => {
@@ -1005,8 +999,8 @@ describe("the frame's SCRIPT gate: the Autopilot takes the revision path the Jud
   });
 });
 
-describe('a single film: a render again that is refused is told, although its first render was refused before', () => {
-  it('escalates the refused render again by its own key, and on the judgement that asked for it', async () => {
+describe('a single film: a send-back from the Judge is held for the owner, never rendered again (SW-049)', () => {
+  it('escalates the faults as render-faults with nothing more spent, after a first render that was refused and then run', async () => {
     const requested: string[] = [];
     const animation = {
       estimate: async () => ({ blocked: null, totalUsd: 1 }),
@@ -1040,20 +1034,18 @@ describe('a single film: a render again that is refused is told, although its fi
     raised.ai.judgements.ANIMATION = [{ verdict: 'SEND_BACK', score: 6, summary: 'The last shot cuts away too soon (test).', fixes: [{ instruction: 'Hold the last shot a second longer (test).', target: 'SH003' }] }];
     for (const trigger of ['ANIMATION_RENDER succeeded', 'nudge']) await raised.autopilot.advance(film.id, trigger);
 
-    // The render again ($1 on $2.50 spent, cap $3) is refused, and the person is told: nothing is rendered.
+    // Never rendered again on its own: the faults are the person's, shot by shot, and nothing more is spent.
     expect(requested).toEqual([film.id]);
     expect(raised.ai.judgePrompts.ANIMATION).toHaveLength(1);
     const acted = await actions(film.id);
     expect(acted.map((a) => [a.action, a.code, a.key ?? null])).toEqual([
       ['ESCALATED', 'budget', 'budget:STORYBOARD_APPROVED:ANIMATION_RENDER:9'],
       ['STARTED', undefined, null],
-      ['ESCALATED', 'budget', 'budget:STORYBOARD_APPROVED:ANIMATION_RENDER:9:r1'],
-      ['ESCALATED', 'budget', null],
+      ['ESCALATED', 'render-faults', null],
     ]);
-    expect(acted[2]!.message).toMatch(/^Cost overrun: the render again \(about \$1\.00\) would take this video to \$3\.50, over its budget of \$3\.00/);
-    expect(acted[3]!.message).toMatch(/^Judge sent the animated render of storyboard v1 \(render 1\) back, but the render again \(about \$1\.00\) would take this video to \$3\.50/);
-    expect(acted[3]!.gate).toBe('ANIMATION');
-    // The panel still sends the person to the finished video (Gate 2 is theirs); the refusal is in the activity beside it.
+    expect(acted[2]!.message).toMatch(/^Judge found faults in the animated render of storyboard v1 \(render 1\)\. A finished render is not rendered again on its own, so they are yours to decide: SH003: Hold the last shot a second longer \(test\)\. /);
+    expect(acted[2]!.gate).toBe('ANIMATION');
+    // The panel still sends the person to the finished video (Gate 2 is theirs); the faults are in the activity beside it.
     expect(await raised.autopilot.state(film.id)).toMatchObject<Partial<AutopilotStateView>>({ state: 'WAITING', stage: 'Gate 2: the finished video' });
   });
 });

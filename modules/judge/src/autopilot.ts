@@ -39,7 +39,7 @@ import { MEMBER_ESCALATED } from './episodes/steps/common.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 import { JudgeUnavailableError, commissionRecordFor, type Judge, type JudgeOptions } from './judge.ts';
 import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
-import type { GateFacts } from './verdict.ts';
+import { renderDecision, type GateFacts } from './verdict.ts';
 
 /**
  * The L1 autopilot (STUDIO_PLAN §3–§4). For a project whose channel is at
@@ -53,7 +53,9 @@ import type { GateFacts } from './verdict.ts';
  *   SEND_BACK → the stage's own revision path with the fixes as the brief
  *   (a script that lacks only the fact checker's verdict: a fact check of
  *   it as it stands), at most SEND_BACK_LIMITS per gate per cycle, then it
- *   escalates;
+ *   escalates. A finished render is the exception: it is never rendered
+ *   again on its own, so what the Judge found in it goes to the person,
+ *   shot by shot (render-faults);
  *   ESCALATE → nothing, the Judge's reasons on the activity log for the
  *   person;
  * - after an approval, it starts the next stage: story mining, the script,
@@ -184,10 +186,10 @@ const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEA
 
 /**
  * The step a send-back pays for: a stage's own job, or at COMMISSION the story's further research round (priced with
- * researchEstimateUsd, not a job step's estimate). None for a film's research (a person's gate) and the episode's own
- * gates (the Director's).
+ * researchEstimateUsd, not a job step's estimate). None for a film's research (a person's gate), a finished render
+ * (never rendered again on its own: judgeRender) and the episode's own gates (the Director's).
  */
-const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | 'RESEARCH' | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER', COMMISSION: 'RESEARCH', EPISODE: null, EPISODE_FINAL: null };
+const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | 'RESEARCH' | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: null, COMMISSION: 'RESEARCH', EPISODE: null, EPISODE_FINAL: null };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'REJECTED'];
 
@@ -204,8 +206,13 @@ export const ESCALATION_CODES = [
   'judge-unavailable',
   /** The Judge's own verdict: it could not decide, or it flagged a risk for a person. */
   'judge-escalated',
-  /** The gate's send-backs are used up (a render: its renders). */
+  /** The gate's send-backs are used up. */
   'rounds-exhausted',
+  /**
+   * The Judge would send a finished render back: it is never rendered again on its own (the channel owner's decision),
+   * so what the Judge found is the owner's to decide, listed shot by shot.
+   */
+  'render-faults',
   /** Decided, and still under review: nothing came of the decision. */
   'stuck',
   /** A job of the project failed. */
@@ -486,6 +493,24 @@ export function renderFixesOf(input: unknown): Record<string, string[]> | null {
     if (said.length) out[shot] = said;
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** The most of a render-faults sentence the owner is shown on the episode's hold (the Director keeps that much of an escalation). */
+const RENDER_FAULTS_MAX = 1200;
+
+/**
+ * What the owner is told when the Judge would send a finished render back (render-faults). A finished render is never
+ * rendered again on its own (the channel owner's decision: faults are fixed while a render is made, not by rendering
+ * until nothing fails), so what the Judge found is theirs to decide: each fix with its shot before it ("SH003: …";
+ * "*" is every scene), else the judgement's summary, then what to decide (renderDecision), within RENDER_FAULTS_MAX.
+ */
+export function renderFaultsMessage(label: string, fixes: readonly JudgeFix[], summary: string): string {
+  const listed = fixes.map((f) => (f.target && f.target !== '*' && !f.instruction.includes(f.target) ? `${f.target}: ${f.instruction}` : f.instruction)).join(' · ');
+  const head = `Judge found faults in ${label}. A finished render is not rendered again on its own, so they are yours to decide: `;
+  const decide = renderDecision(fixes);
+  // Its own full stop dropped: the sentence ends here once.
+  const said = short(listed || summary, Math.max(200, RENDER_FAULTS_MAX - head.length - decide.length - 2)).replace(/\.+$/, '');
+  return `${head}${said}. ${decide}`;
 }
 
 /** The code of an escalation that is the Judge's own verdict: its call would pass the budget (a COST_OVERRUN risk), else its judgement. */
@@ -1241,7 +1266,7 @@ export class Autopilot {
       if (failed && last.status !== 'SUCCEEDED' && (await this.renderAgainAsked(ctx, last.id))) again = { id: last.id, fixes: renderFixesOf(last.job?.input) };
       else {
         if (failed) await this.escalate(ctx, null, 'render-failed', renderFailedMessage(ctx, approved.version, last), `render-failed:${last.id}`);
-        if (last.status === 'SUCCEEDED') return this.judgeRender(ctx, approved, renders.length);
+        if (last.status === 'SUCCEEDED') return this.judgeRender(ctx);
         return false;
       }
     }
@@ -1391,14 +1416,14 @@ export class Autopilot {
   }
 
   /**
-   * The ANIMATION gate: the finished render is judged before it reaches the
-   * person (Gate 2 stays theirs). A measured fault sends it back: rendered
-   * again with the Judge's fixes per shot (at most SEND_BACK_LIMITS.ANIMATION
-   * times), then escalated with the faults listed. A pass is reported as ready
-   * for the person, never approved on their behalf.
+   * The ANIMATION gate: the finished render is judged before it reaches the person (Gate 2 stays theirs). A pass is
+   * reported as ready for the person, never approved on their behalf; an escalation is theirs in the Judge's words.
+   * A finished render is never rendered again on its own (the channel owner's decision, SEND_BACK_LIMITS.ANIMATION is
+   * 0): a send-back, the model's or one recorded before that decision, goes to the person with what the Judge found
+   * listed shot by shot (render-faults), for them to keep the render or re-plan those shots in the storyboard.
    */
-  private async judgeRender(ctx: Ctx, approved: { id: string; version: number }, rendered: number): Promise<false> {
-    const { db, judge, animation } = this.deps;
+  private async judgeRender(ctx: Ctx): Promise<false> {
+    const { db, judge } = this.deps;
     const { project } = ctx;
     const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
     if (!artifact) return false;
@@ -1449,42 +1474,9 @@ export class Autopilot {
       await this.escalated(ctx, 'ANIMATION', j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
       return false;
     }
-    const used = rendered - 1;
-    const fixes = (j.fixes ?? []) as unknown as JudgeFix[];
-    if (!sendBackAllowed('ANIMATION', used)) {
-      await this.escalated(ctx, 'ANIMATION', j.id, 'rounds-exhausted', `Judge would send ${artifact.label} back again, but it has been rendered ${rendered} time(s) (the limit is ${SEND_BACK_LIMITS.ANIMATION + 1}): it is yours now — ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`);
-      return false;
-    }
-    const byShot: Record<string, string[]> = {};
-    for (const f of fixes) (byShot[f.target ?? '*'] ??= []).push(f.instruction.slice(0, 500));
-    for (const k of Object.keys(byShot)) byShot[k] = byShot[k]!.slice(0, 8);
-    // A story's render again waits its turn like its first (§6.7): the judgement is left as it is, and acted on at the
-    // look after the other story's render.
-    const episodeId = project.kind === 'EPISODE_STORY' ? project.episodeId : null;
-    if (episodeId && (await this.renderingStory(episodeId, project.id))) return this.holdRender(ctx);
-    const estimate = await animation.estimate(project.id, approved.id, approved.version);
-    if (estimate.blocked) {
-      await this.escalated(ctx, 'ANIMATION', j.id, 'render-blocked', `Judge sent ${artifact.label} back, but a new render cannot start: ${estimate.blocked}`);
-      return false;
-    }
-    let maxCostUsd: number;
-    try {
-      const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again', rendered);
-      const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the render again', rendered);
-      maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
-    } catch (err) {
-      if (!(err instanceof BudgetRefused)) throw err;
-      // Told on the judgement too, as a refused send-back at a gate is: the person sees what the Judge asked for and why it was not done.
-      await this.escalated(ctx, 'ANIMATION', j.id, err.code, `Judge sent ${artifact.label} back, but ${short(err.message, 600)}`);
-      return false;
-    }
-    const again = async (): Promise<false> => {
-      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, { fixes: byShot });
-      await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
-      return false;
-    };
-    // The episode's render turn, as a first render takes it (startRender).
-    return episodeId ? this.inRenderTurn(ctx, episodeId, again) : again();
+    // A send-back: never a new render, the person decides what the Judge found.
+    await this.escalated(ctx, 'ANIMATION', j.id, 'render-faults', renderFaultsMessage(artifact.label, (j.fixes ?? []) as unknown as JudgeFix[], j.summary));
+    return false;
   }
 
   /** VOICE_REVIEW: every current take that passes voice QA approved as the Judge (false: nothing to approve, it was escalated). */
@@ -1589,25 +1581,21 @@ export class Autopilot {
     return reason;
   }
 
-  /**
-   * Spent so far + the step's estimate within the per-video cap, or an escalation (COST_OVERRUN) and BudgetRefused.
-   * `renders`: how many renders of the storyboard exist when the step is a render again — a render never moves the
-   * project, so without it a refused render again would read as the first render's refusal and be told to nobody.
-   */
-  private async budget(ctx: Ctx, step: BudgetStep, estimateUsd: number | null, what: string, renders = 0) {
+  /** Spent so far + the step's estimate within the per-video cap, or an escalation (COST_OVERRUN) and BudgetRefused. */
+  private async budget(ctx: Ctx, step: BudgetStep, estimateUsd: number | null, what: string) {
     const caps = await this.caps(ctx);
     const check = budgetCheck(await spentUsd(this.deps.db, ctx.project.id), estimateUsd, caps.videoUsd, what, caps.videoName);
     if (check.ok) return check;
-    await this.escalate(ctx, null, 'budget', `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}${renders > 0 ? `:r${renders}` : ''}`);
+    await this.escalate(ctx, null, 'budget', `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}`);
     throw new BudgetRefused(check.reason);
   }
 
   /** The most a render may be given (the per-render cap that applied), or an escalation and BudgetRefused when its estimate is above it. */
-  private async renderCeiling(ctx: Ctx, estimateUsd: number | null, what: string, renders = 0): Promise<{ usd: number; source: ProjectCaps['animation'] }> {
+  private async renderCeiling(ctx: Ctx, estimateUsd: number | null, what: string): Promise<{ usd: number; source: ProjectCaps['animation'] }> {
     const caps = await this.caps(ctx);
     if (estimateUsd !== null && estimateUsd > caps.animationUsd) {
       const reason = `${what} (about ${usd(estimateUsd)}) is above the cap per render of ${usd(caps.animationUsd)} (${ANIMATION_CAP_NAMES[caps.animation]})`;
-      await this.escalate(ctx, null, 'budget', `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}${renders > 0 ? `:r${renders}` : ''}`);
+      await this.escalate(ctx, null, 'budget', `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}`);
       throw new BudgetRefused(reason);
     }
     return { usd: caps.animationUsd, source: caps.animation };

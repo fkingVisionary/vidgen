@@ -461,7 +461,7 @@ describe('holds the facts raise or answer', () => {
   it("holds at once for a story's render the Judge would not pass (KI-360): the Judge's words, keep it as it is or re-plan the shot; not for a render escalation without its judgement", () => {
     const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
     const judge =
-      'The people rule (the story\'s people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard';
+      "The render fixed what it could while it was made; these are left: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard";
     const escalated = { eventId: 'ev-r', code: 'judge-escalated', gate: 'ANIMATION' as const, judgementId: 'j-render-2', message: `Judge escalated Render 2 "K1 (test)" to you: ${judge}`, createdAt: at('2026-12-04T11:00:00.000Z') };
     const s: EpisodeSnapshot = { ...base, members: base.members.map((m, i) => ({ ...m, status: 'STORYBOARD_APPROVED' as const, escalated: i === 0 ? escalated : null })) };
     const hold = memberEscalationHold(s);
@@ -471,6 +471,9 @@ describe('holds the facts raise or answer', () => {
     expect(escalationOfKey('names:abc')).toBeNull();
     // Its send-backs used up at the render is the same choice; answered once, it does not hold again.
     expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'rounds-exhausted' } } : m)) })).toMatchObject({ code: 'render-escalated' });
+    // So is a send-back of the finished render (render-faults): it is never rendered again on its own, the owner keeps it or re-plans.
+    expect(isRenderHeld({ ...escalated, code: 'render-faults' })).toBe(true);
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'render-faults' } } : m)) })).toMatchObject({ code: 'render-escalated', choices: [{ action: 'ACCEPT', label: "Accept K1's render as it is" }, { action: 'CONTINUE' }] });
     expect(memberEscalationHold({ ...s, resumes: [resume('ACCEPT', 'member-escalated:proj-1:ev-r')] })).toBeNull();
     // Without the judgement (nothing to keep), or a render job that failed, or at another gate: the generic member hold.
     expect(isRenderHeld({ ...escalated, judgementId: null })).toBe(false);

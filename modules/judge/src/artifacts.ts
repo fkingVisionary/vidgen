@@ -383,8 +383,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
       section('Missing cast', (report.missingCast ?? []).map((m) => `- ${m.kind} ${m.key}: ${m.reason}`).join('\n') || '- none'),
       section('Scenes (what code changed)', (report.scenes?.list ?? []).map((x) => `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`).join('\n')),
     ]),
-    // Which render of its storyboard this is: a staging rule still broken after the re-render limit goes to the owner (renderPrecheck).
-    facts: { gate: 'ANIMATION', render: { ...facts, renderNumber: n } },
+    facts: { gate: 'ANIMATION', render: facts },
   };
 }
 

@@ -387,6 +387,18 @@ async function routeState(db: Db, frameProjectId: string, r: z.infer<typeof FixR
 export const MAKES_AGAIN: ReadonlySet<FixRouteKind> = new Set(['STORY_VISUAL', 'STORY_WORDS', 'FRAME_WORDS']);
 
 /**
+ * Routes that render a finished picture again: a story's, or the presenter's parts. The Director never starts one on
+ * its own (the channel owner's decision SW-049: faults are fixed at the step that makes them, and a finished video is
+ * never rendered again on its own): a cut whose faults need one goes to Gate 2 with them, and the owner's rejection
+ * there routes them. A re-encode (ASSEMBLY) and a package made again (PACKAGE) render nothing again.
+ */
+export const RENDERS_AGAIN: ReadonlySet<FixRouteKind> = new Set(['STORY_VISUAL', 'STORY_WORDS', 'FRAME_VISUAL', 'FRAME_WORDS']);
+export const rendersAgain = (plan: Pick<FixPlan, 'routes'>): boolean => plan.routes.some((r) => RENDERS_AGAIN.has(r.kind));
+
+/** Why a cut whose faults need a picture rendered again goes to Gate 2 (the owner's to ask for, SW-049). */
+export const RENDER_AGAIN_IS_YOURS = "they need a story or the presenter's parts rendered again, which only you ask for (a finished video is never rendered again on its own)";
+
+/**
  * The route of a started fix to ask for next (its index), or why none is: every one asked for, or the frame's picture
  * fix deferred until every story segment is RENDERED (the frame render refuses to start before: it is asked for in
  * ASSEMBLING, once production has made the stories again), or one whose requests failed ROUTE_FAILURES_HELD times
