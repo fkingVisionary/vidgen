@@ -1663,6 +1663,19 @@ quality)? Yes or No." The owner answered "Yes". Built as BATCH-1.
 - **The ledger** records each answer at the batch price, as the call it is (its task, its tokens), so the costs pages
   read as before.
 - **An off switch.** `AI_BATCH=off` (a plain setting, no secret) sends everything at the normal price, as before.
+- **Built** (BATCH-1, 2026-12-07, not yet deployed). A research run sends the sources it has not read yet as one
+  batch. A render sends the first staging of its sections as one batch, and each re-staging (the staging rules'
+  precheck, the look review's) as another. A batch request is the direct call's request, not streamed and without the
+  refusal fallback. Its answer is checked as a direct call's is: one that was cut off, declined, errored, cancelled or
+  did not match its schema is asked again at the normal price, with the tokens it was billed kept in the ledger. A
+  re-ask after a schema mismatch stays a direct call. Each request is a ledger row (`generateObject.batch`) from the
+  moment it is sent: RUNNING with the batch's id, then SUCCEEDED at half the price ("at the batch price") or FAILED
+  with the reason. The job polls every 30 seconds and cancels the batch at 60 minutes. A job handed back at a restart
+  keeps its id and finds its requests by their custom id (a hash of the request): it waits for the batch or reads its
+  answers again. A batch whose job has ended is settled when the project's next batch is sent, its answers marked as
+  used by nothing. The whole batch, at the batch price, must fit under the job's ceiling before it is sent; else its
+  calls go one by one as before. The render's estimate prices the staging at the batch price while the batch is on.
+  `AI_BATCH=off`, or the MOCK AI, asks everything as before. Limits: KI-624 to KI-630.
 
 ## SW-045: Lud and Schlatt's music under the whole story, one track a section
 

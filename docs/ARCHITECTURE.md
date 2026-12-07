@@ -315,6 +315,16 @@ usage items, vendor-reported cost). Stage code calls providers through
 `ctx.callProvider(slot, operation, fn)`, which writes the `provider_calls` row,
 times the call, prices usage with the provider's rate card and logs it.
 
+**The AI's batch service** (SW-044): `AIProvider.batch` is optional. The
+Anthropic provider has one (Message Batches: `submit`, `poll`, `cancel`,
+`results`) unless `AI_BATCH=off`; the MOCK has none, and tests give one with
+`withSimulatedBatch`. A batch request carries the parameters a direct
+`generateObject` sends, not streamed and without the refusal fallback. Its
+reply is checked by the same code as a direct call's; one that is cut off,
+declined, errored, cancelled, expired or off its schema comes back as not
+answered, with the usage it was billed. An answer's `meta.priceFactor` is 0.5:
+every token at half the price.
+
 **Adding a vendor** = one class implementing the interface + one entry in
 `FACTORIES` in `packages/providers/src/registry.ts` + run the matching
 `run…Contract()` suite from `packages/providers/src/contract` against it.
@@ -375,6 +385,19 @@ stateDiagram-v2
   providers, logger, abort signal, `callProvider`). They never construct
   infrastructure, so the same handler runs embedded, in a standalone worker, or
   under a future queue.
+- **Batch calls (SW-044):** `askInBatch(ctx, items)`
+  (`packages/pipeline/src/batch.ts`) sends structured requests as one batch and
+  returns the answers by key; the handler asks what is missing through
+  `callProvider`, at the normal price. Each request gets a `provider_calls` row
+  when the batch is sent (operation `generateObject.batch`, RUNNING, the batch's
+  id as `provider_job_id`, its custom id in the request summary), settled when
+  the batch ends. The helper polls every 30 s and cancels the batch 60 minutes
+  after it was sent. The custom id is a hash of the request, so a job handed
+  back at a shutdown, or retried automatically, keeps its id, finds its rows and
+  waits for the batch or reads its results again; it never sends a request
+  twice. An abort cancels nothing: the rows stay RUNNING for the resumed job.
+  Before sending, the rows of the project's batches whose job has ended are
+  settled (best effort). Used by the research reads and the render's staging.
 
 **Scaling path (not built, no code changes to stages):**
 
@@ -440,6 +463,10 @@ Cost basis per ledger row (`provider_calls.cost_basis`):
 | `ESTIMATED` | Usage reported by the provider × configured price (`estimated_cost_usd`): Anthropic tokens × the served model's published per-token prices; Tavily credits × `TAVILY_USD_PER_CREDIT`; ElevenLabs characters sent × `ELEVENLABS_USD_PER_1K_CHARS` or the model's list price (its `character-cost` header is kept raw in `response.reported`, never priced). Labelled "estimated" in the dashboard. |
 | `UNPRICED` | Usage without a configured price (counted in "unpriced calls", never as $0). |
 | `MOCK` | Mock provider, $0. |
+
+An answer from the AI's batch service is priced at its share of the list
+price (`CallMeta.priceFactor`, 0.5, SW-044), and its `cost_note` adds "at the
+batch price, 0.5 × the list price".
 
 Failed calls keep the usage the provider reported (a refused or truncated
 Claude response still costs tokens; an ElevenLabs response that arrived but

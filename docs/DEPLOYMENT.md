@@ -152,7 +152,9 @@ estimate ($10–20 with the default model, mostly the output tokens of reading,
 plus ~130 Tavily credits): that first run included failed attempts, so its
 total on the project's Cost card is higher than a clean run. The run is stopped
 and marked FAILED if its recorded spend passes `RESEARCH_MAX_COST_USD`
-(checked between steps and before every document read).
+(checked between steps and before every document read). With `AI_BATCH` on,
+the reads go first as one batch at half the price, sent only when all of it
+could fit under that ceiling (SW-044).
 
 **Retries do not repeat paid work.** Each completed step (plan, searches,
 triage, retrieval, synthesis, review) is saved with the job, and per-source
@@ -644,6 +646,7 @@ agreed, but they are not read yet.
 | `VIDEO_PROVIDER`, `RENDER_PROVIDER`, `PUBLISHING_PROVIDER` | `mock` | ✓ | Only `mock` is implemented; other values fail at startup with a clear message |
 | `ANTHROPIC_API_KEY` | — | ✓ | Required when `AI_PROVIDER=anthropic` |
 | `AI_MODEL` | `claude-opus-5-5` | ✓ | Default model for every AI task (research, story, script); cost is estimated from the served model's published token prices |
+| `AI_BATCH` | `on` | ✓ | `on` or `off` (SW-044). On: the research reads and the render's staging go through the AI provider's batch service at half the price; a step waits at most 60 minutes for its batch, then asks what it did not answer at the normal price. `off`: every call one by one at the normal price, as before. Not a secret; a malformed value stops the server at startup. The MOCK AI has no batch service |
 | `TAVILY_API_KEY` | — | ✓ | Required when `RESEARCH_PROVIDER=tavily`, unless keyless |
 | `TAVILY_ACCESS_MODE` | `api-key` | ✓ | `keyless` = Tavily's free, rate-limited access ($0) |
 | `TAVILY_USD_PER_CREDIT` | `0.008` | ✓ | Your plan's price; Tavily reports credits, so dollar cost is an estimate |

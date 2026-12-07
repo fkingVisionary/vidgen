@@ -260,7 +260,7 @@ What follows from it:
   render's share and the second look for each such shot; on story 1 that was 38 of the 83.
 - **Batch mode** (Part 2's lever 1) was put to the owner as "same AI, same instructions, half the price; each of those
   steps waits for an answer, usually under an hour and at worst a day", and they chose it (SW-044): about US$4 a story
-  like this one.
+  like this one. Built as BATCH-1 (2026-12-07, not yet deployed), with a wait of at most 60 minutes a batch.
 - **Not done**, because each could lower the video's quality: fewer sources, a cheaper model for writing or judging,
   less thinking. A cheaper checker only where the judge exam shows the same verdicts.
 - Estimate for a clean story of this length after these: **about US$20–22**, to be measured on the next render.

@@ -70,7 +70,11 @@ the first version.
   causes are fixed. A shot with nobody left to stage is no longer
   re-staged (KI-616). The owner chose batch mode for the research reads
   and the staging (SW-044): half the price, a wait of at most an hour a
-  step; BATCH-1 is not built yet.
+  step. BATCH-1 builds it (2026-12-07, not yet deployed): the reads and
+  the stagings go to the AI's batch service, what it has not answered in
+  60 minutes is asked at the normal price, and a job that restarts takes
+  its batch's answers. `AI_BATCH=off` turns it off. Not yet measured on a
+  real batch: how long the batches take, and the saving (KI-624).
 - Music and sound (MUSIC-2, SW-045): Lud and Schlatt's Emporium in full
   (its originals now play), one track held through each section under
   the whole story; its levels set as heard, with no duck on it, never
