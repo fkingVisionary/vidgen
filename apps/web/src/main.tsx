@@ -83,6 +83,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/channels" element={<ChannelsPage />} />
             <Route path="/channels/:ref" element={<ChannelPage />} />
             {[page(() => import('./pages/SamplePage.tsx'), 'SamplePage')].map((SamplePage) => <Route key="sample" path="/channels/:ref/sample" element={<SamplePage />} />)}
+            {[page(() => import('./pages/ModelsPage.tsx'), 'ModelsPage')].map((ModelsPage) => <Route key="models" path="/channels/:ref/models" element={<ModelsPage />} />)}
             <Route path="/writing" element={<WritingPage />} />
             <Route path="/voice-profiles" element={<VoiceProfilesPage />} />
             <Route path="/voice-profiles/:id" element={<VoiceProfilesPage />} />

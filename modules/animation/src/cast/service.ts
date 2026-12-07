@@ -341,6 +341,29 @@ interface Passed {
   seed: number;
 }
 
+/** The most reference images a picture is sent (the library sends at most two: a pose's base drawing and the style anchor). */
+const MAX_PAINT_REFERENCES = 4;
+
+/** An item of the library the drawing model comparison draws again (MODEL-1): a person, one of their poses, or a place. */
+export type TrialItem = { kind: 'character'; key: string } | { kind: 'pose'; characterKey: string; poseKey: string } | { kind: 'set'; key: string };
+
+/** One drawing of the comparison: as painted and as the QA judged it, never stored in the library. */
+export interface TrialDrawing {
+  model: string;
+  /** The picture as painted (a place at its painted size, 1920×1088). */
+  original: Uint8Array;
+  /** A person's picture keyed out of its white (null: a place, or nothing left after the key-out). */
+  sprite: Uint8Array | null;
+  /** APPROVED: it passed the drawing check; REJECTED: it failed it (the reasons are in the QA); DRAFT: it could not be checked. */
+  status: 'APPROVED' | 'REJECTED' | 'DRAFT';
+  qa: CastQaRecord;
+  costUsd: number | null;
+  /** The words it was painted from. */
+  prompt: string;
+  /** What the request asked for that the model could not take (its seed, a negative prompt), and any resize. */
+  notes: string[];
+}
+
 /** The vision QA call's estimate: about 1,600 input tokens an image, the prompt, ~1,500 output tokens. */
 export function qaCallTokens(images: number, promptChars: number): { input: number; output: number } {
   return { input: images * 1600 + Math.ceil(promptChars / 4), output: 1500 };
@@ -399,10 +422,7 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), notes);
-    // The QA's brief is the person alone where people are drawn alone (personOnly): a brief that said "standing by their
-    // grounded aircraft" let a helicopter in the picture pass as the brief's.
-    const own = (text: string | null | undefined) => (styleOnly ? personOnly(text) : (text ?? ''));
-    const description = `${own(spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description) || 'one person'}; costume: ${own(spec.costume)}; features: ${own(spec.features)}`;
+    const description = characterBrief(spec, styleOnly);
     // Without the anchor: the look in words (the style pack and the figure's build), the clothes said first, no reference.
     // Not for the review's forced redraw of an approved person (a failed one keeps it, nobody is lost); the redraw of a
     // marked defect gets it, since a failed one leaves the person rejected (FIX-AT-SOURCE, SW-049).
@@ -501,9 +521,7 @@ export class CastLibrary {
       anchorIds: anchors,
       seedParts: ['pose', character.key, key, character.id, guide.guideId],
       identity: base,
-      description: styleOnly
-        ? `${personOnly(character.genericFigure ?? character.description) || 'one person'}${personOnly(character.costume) ? `; costume: ${personOnly(character.costume)}` : ''}; pose: ${personOnly(description) || 'a new pose of the same person'}`
-        : `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
+      description: poseBrief(character, description, styleOnly),
       notes,
       model: imageModelOf(guide),
       ...(withoutReference ? { further: { withoutReference } } : {}),
@@ -914,6 +932,52 @@ export class CastLibrary {
     return { role: 'set', bytes: await cropToFrame(r.bytes), mimeType: 'image/png', width: CAST_SET_SIZE.width, height: CAST_SET_SIZE.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };
   }
 
+  // ── The drawing model comparison (MODEL-1) ────────────────────────────────
+
+  /**
+   * An item of the library drawn again with another image model, as the library would draw it now: the same words, the
+   * same references (the style anchor of the library's period; a pose's base drawing), the same key-out and the same
+   * drawing check, once (no retry: how the model draws it the first time). Nothing is stored: the library's rows and
+   * files are left as they are, and the picture is the caller's. A pose is drawn from `base`, the same model's drawing
+   * of the person (as the library would after a switch); without one, from the library's own base drawing.
+   */
+  async trial(item: TrialItem, model: string, opts: { base?: Uint8Array } = {}): Promise<TrialDrawing> {
+    const { db, providers } = this.deps;
+    const guide = await this.guide();
+    const anchors = await this.anchors(guide);
+    const styleOnly = anchorIsStyleOnly(visualPolicy(guide.content.profile));
+    const once = { anchorIds: anchors, model, once: true } as const;
+    let done: Passed;
+    let prompt: CastPrompt;
+    if (item.kind === 'set') {
+      const row = await db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: item.key } } });
+      if (!row) throw new NotFoundError('Cast set', item.key);
+      const anchor = setAnchor(anchors);
+      prompt = setPrompt(promptStyleOf(guide, !!anchor), row.description);
+      const reference = anchor ? (styleOnly ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
+      done = await this.generate({ ...once, kind: 'set', item: `trial:set:${row.key}`, prompt, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, seedParts: ['set', row.key, guide.guideId], description: row.description });
+    } else {
+      const key = item.kind === 'character' ? item.key : item.characterKey;
+      const character = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key } }, include: { baseOriginalAsset: true } });
+      if (!character) throw new NotFoundError('Cast character', key);
+      if (isPresenter(visualPolicy(guide.content.profile), character.key, character.name)) throw new CastPresenterError(`character ${character.key}`);
+      const anchor = spriteAnchor(anchors);
+      if (item.kind === 'character') {
+        const spec = { name: character.name, description: character.description, role: character.role, basis: character.basis, genericFigure: character.genericFigure, costume: character.costume ?? '', features: character.features ?? '' };
+        prompt = characterPrompt(promptStyleOf(guide, !!anchor), CastCharacterSpec.parse({ key: character.key, ...spec, genericFigure: spec.genericFigure ?? undefined }));
+        done = await this.generate({ ...once, kind: 'character', item: `trial:character:${character.key}`, prompt, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, seedParts: ['character', character.key, guide.guideId], description: characterBrief(spec, styleOnly) });
+      } else {
+        const pose = await db.castPose.findUnique({ where: { characterId_poseKey: { characterId: character.id, poseKey: item.poseKey } } });
+        const description = poseDescription(item.poseKey, pose?.description);
+        prompt = posePrompt(promptStyleOf(guide, !!anchor), character, description);
+        const base = opts.base ?? (await providers.storage.get(character.baseOriginalAsset.storageKey));
+        done = await this.generate({ ...once, kind: 'pose', item: `trial:pose:${character.key}/${item.poseKey}`, prompt, size: CAST_SPRITE_SIZE, references: [base, ...(anchor ? [anchor.bytes] : [])], anchor, seedParts: ['pose', character.key, item.poseKey, character.id, guide.guideId], identity: base, description: poseBrief(character, description, styleOnly) });
+      }
+    }
+    const r = done.painted.result;
+    return { model, original: r.bytes, sprite: done.key?.png ?? null, status: done.status, qa: done.qa, costUsd: done.painted.costUsd, prompt: prompt.prompt, notes: r.notes };
+  }
+
   // ── Generation and QA ─────────────────────────────────────────────────────
 
   /**
@@ -991,6 +1055,8 @@ export class CastLibrary {
     further?: { withoutReference: { prompt: CastPrompt; references: ImageReference[] }; shots?: number | undefined };
     /** With `earlier` (a person's stored round, shouldPaint): only the attempts furtherAttempt allows, never the round again. */
     furtherOnly?: boolean;
+    /** One attempt and no retry (the drawing model comparison: how a model draws it the first time). */
+    once?: boolean;
   }): Promise<Passed> {
     const attempts: CastQaAttempt[] = [...(a.earlier ?? [])];
     // Written by each attempt below (typed as declared: a closure assigns them).
@@ -1005,7 +1071,8 @@ export class CastLibrary {
       const without = path === WITHOUT_STYLE_REFERENCE;
       const seed = path ? castSeed(this.channelId, ...a.seedParts, notesPart, `retry-${n}`, path) : castSeed(this.channelId, ...a.seedParts, notesPart, n === 0 ? '' : `retry-${n}`);
       const { image } = this.deps.providers;
-      const price = image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}) });
+      const refs = (without ? a.further!.withoutReference.references : a.references).slice(0, MAX_PAINT_REFERENCES).length;
+      const price = image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}), ...(refs ? { references: refs } : {}) });
       // Fail closed: a real call without a price would pass any ceiling unseen (MOCK pictures cost nothing).
       if (price.usd === null && !image.info.mock) throw new CastUnpricedError(a.item, a.model ?? image.defaults.model, price.source);
       const usd = price.usd;
@@ -1060,7 +1127,7 @@ export class CastLibrary {
       attempts.push({ seed, passed, vision, keyout, reasons, ...(without ? { withoutStyleReference: true } : {}) });
       return true;
     };
-    for (let n = attempts.length; !a.furtherOnly && n <= CAST_QA_MAX_REGENERATIONS; n++) {
+    for (let n = attempts.length; !a.furtherOnly && n <= (a.once ? 0 : CAST_QA_MAX_REGENERATIONS); n++) {
       if (!(await attempt(n, null)) || attempts.at(-1)!.passed) break;
     }
     // A person whose round failed: what furtherAttempt allows (none after the budget refused a picture, nor after a
@@ -1140,14 +1207,14 @@ export class CastLibrary {
   private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string; attempt: number; path?: FurtherAttempt; beyondRound?: string }, model: string | null = null): Promise<Painted> {
     const image = this.deps.providers.image;
     let callId: string | null = null;
-    const refs = references.slice(0, 4);
+    const refs = references.slice(0, MAX_PAINT_REFERENCES);
     const own = model ? { model } : {};
     const result = await this.call('image', 'image.generate', () => image.generate({ prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, ...own, ...(refs.length ? { referenceImages: refs } : {}), ...(this.deps.signal ? { signal: this.deps.signal } : {}) }), {
       request: { ...summary, prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, model: model ?? image.defaults.model, referenceImages: refs.length },
       summarize: (r) => ({ width: r.width, height: r.height, seed: r.seed, costUsd: r.costUsd, notes: r.notes }),
       onRecorded: (id) => (callId = id),
     });
-    const costUsd = result.costUsd ?? image.estimateCostUsd({ width: size.width, height: size.height, ...own }).usd;
+    const costUsd = result.costUsd ?? image.estimateCostUsd({ width: size.width, height: size.height, ...own, ...(refs.length ? { references: refs.length } : {}) }).usd;
     return { result, callId, costUsd };
   }
 
@@ -1191,7 +1258,23 @@ export class CastLibrary {
   }
 }
 
-/** A prompt with the review's notes to fix appended. */
+/**
+ * What the QA is told a character's drawing shows. Where people are drawn alone (the anchors are style only) it is the
+ * person alone (personOnly): a brief that said "standing by their grounded aircraft" let a helicopter in the picture
+ * pass as the brief's.
+ */
+function characterBrief(spec: { basis: string; genericFigure?: string | null | undefined; description: string; costume: string | null; features: string | null }, styleOnly: boolean): string {
+  const own = (text: string | null | undefined) => (styleOnly ? personOnly(text) : (text ?? ''));
+  return `${own(spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description) || 'one person'}; costume: ${own(spec.costume)}; features: ${own(spec.features)}`;
+}
+
+/** What the QA is told a pose shows (the person alone where people are drawn alone, as characterBrief). */
+function poseBrief(character: Pick<CastCharacter, 'genericFigure' | 'description' | 'costume'>, description: string, styleOnly: boolean): string {
+  return styleOnly
+    ? `${personOnly(character.genericFigure ?? character.description) || 'one person'}${personOnly(character.costume) ? `; costume: ${personOnly(character.costume)}` : ''}; pose: ${personOnly(description) || 'a new pose of the same person'}`
+    : `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`;
+}
+
 /** The prompt of a retry: the QA's reasons for rejecting the previous attempt, as things to avoid this time. */
 export function retryPrompt(p: CastPrompt, reasons: readonly string[]): CastPrompt {
   const r = [...new Set(toldReasons(reasons).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean))].slice(0, 6);

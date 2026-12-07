@@ -48,7 +48,7 @@ export { MODERN_CANDIDATE_ROLE, MODERN_DRAW_MAX_COST_USD, MODERN_FIGURES, MODERN
 export { seedAnimationLibrary } from './channel/seed.ts';
 export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatSeeded, type SayWhatSeedResult, type SayWhatSkipped, type SeedSayWhatOptions } from './channel/say-what-seed.ts';
 export { CastPromptError, castSeed, characterPrompt, defaultLikenessRule, isCorePose, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt } from './cast/prompts.ts';
-export { CastLibrary, cropToFrame, type CastLibraryDeps, type Ensured } from './cast/service.ts';
+export { CastLibrary, cropToFrame, type CastLibraryDeps, type Ensured, type TrialDrawing, type TrialItem } from './cast/service.ts';
 export { CAST_IMPORT_SELECT, PAINTED_ROW_FREES_KEY, PRESENTER_CAST_ROLE, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type CastImportProbe, type PresenterImport } from './cast/import.ts';
 export { AudioMeasureError, measureAudio, parseLoudnorm, type AudioMeasurement } from './music/measure.ts';
 export { DownloadRefusedError, MAX_TRACK_BYTES, REFUSED_STATUSES, TrackImportError, eligibleTracks, importTrack, tagTrack, type MusicLibraryDeps, type TrackSource } from './music/library.ts';
@@ -116,6 +116,7 @@ export {
 export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';
 // The look bench: one channel's look on a fixed fixture, on its own bench channel, under one cap per run.
 export { BENCH_CHANNEL, LOOK_BENCH_PROFILES, LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, lookBenchCapRefusal, lookBenchJudgeEstimate, runLookBench, type BenchAnchor, type LookBenchOptions, type LookBenchProfile, type LookBenchProgress, type LookBenchResult } from './bench/look.ts';
+export { MODEL_TRIAL_MODELS, SAY_WHAT_MODEL_TRIAL, modelSlug, runModelTrial, trialPicturesPerModel, type ModelTrialCell, type ModelTrialFixture, type ModelTrialOptions, type ModelTrialProgress, type ModelTrialResult } from './bench/models.ts';
 // A channel's sample: about 30 seconds of the channel's output, made by the ANIMATION_RENDER job from a fixed story narrated in the job.
 export { SAMPLE_DEFAULT_CAP_USD, SAMPLE_FIXTURES, SampleJobInput, isSampleInput, sampleFixtureOf, type SampleFixtureKey } from './sample/contract.ts';
 export { SAMPLE_BLOCKING_JOBS, SampleService, StartSampleBody, busyReason, overCap, ownerFailure, sampleCap, type SampleEstimate, type SampleResult, type SampleRunView, type SampleRefusal, type SampleServiceDeps, type SampleStatus, type SampleView } from './sample/service.ts';

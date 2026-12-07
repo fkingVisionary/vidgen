@@ -33,5 +33,5 @@ export { SOUND_EFFECTS_LICENCE, SOUND_EFFECTS_RATE_MODEL, SOUND_EFFECTS_USD_PER_
 export { MOCK_SOUND_LICENCE } from './mock/sound-effects.ts';
 export { S3StorageProvider, type S3Options } from './s3/s3.ts';
 export { AnthropicAIProvider, ANTHROPIC_RATES, type AnthropicBatchesLike, type AnthropicClientLike, type AnthropicOptions } from './anthropic/anthropic.ts';
-export { RunwareImageProvider, RUNWARE_DEFAULT_MODEL, RUNWARE_PRICES, runwarePriceUsd, type RunwareOptions } from './runware/runware.ts';
+export { RunwareImageProvider, RUNWARE_DEFAULT_MODEL, RUNWARE_MODELS, runwarePriceUsd, runwareSizeProblem, type RunwareModel, type RunwareOptions, type RunwarePrice } from './runware/runware.ts';
 export { ElevenLabsMusicProvider, ELEVENLABS_MUSIC_DEFAULT_MODEL, ELEVENLABS_MUSIC_PRICES_PER_MINUTE, type ElevenLabsMusicOptions } from './elevenlabs/music.ts';

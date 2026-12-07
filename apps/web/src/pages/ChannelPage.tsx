@@ -100,6 +100,19 @@ export function ChannelPage() {
           <p className="min-w-0 flex-1 basis-48 text-sm text-stone-600">See and hear {name}'s look, narrator and sound on a short true story before you make a full video.</p>
         </div>
       )}
+      {/* MODEL-1: the same people and places drawn by each candidate drawing model, side by side (Say What? only: story 1's). */}
+      {!archived && channel?.slug === 'say-what' && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-stone-200 bg-white p-4" data-channel-models-box>
+          <Link
+            to={`/channels/${encodeURIComponent(ref)}/models`}
+            className="inline-flex min-h-11 shrink-0 items-center rounded-full bg-white px-4 text-sm font-semibold text-stone-900 ring-1 ring-stone-900 hover:bg-stone-50"
+            data-channel-models
+          >
+            Compare drawing models
+          </Link>
+          <p className="min-w-0 flex-1 basis-48 text-sm text-stone-600">The same people and places from story 1 drawn by each drawing model, side by side, before you pick one.</p>
+        </div>
+      )}
       {/* MODERN-1: the person and place of today a story of the last decades is drawn with (amber while none is picked). */}
       {!archived && <ModernSamples channelRef={ref} />}
       <BrandSection channelRef={ref} />

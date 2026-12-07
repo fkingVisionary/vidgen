@@ -14,7 +14,7 @@ export interface ImageRequest {
   seed: number;
   /** The provider's default model when omitted. */
   model?: string;
-  /** Recurring characters / objects (≤ 4). */
+  /** Recurring characters / objects (≤ 4 on the default model; each model has its own limit). */
   referenceImages?: readonly ImageReference[];
   /** Cancels the request (the job was cancelled). */
   signal?: AbortSignal;
@@ -54,8 +54,8 @@ export interface ImageCheck {
 export interface ImageProvider {
   readonly info: ProviderInfo;
   readonly defaults: { model: string };
-  /** The price of one image of this size before it is bought (budget checks). Pure. */
-  estimateCostUsd(req: { width: number; height: number; model?: string }): ImageCostEstimate;
+  /** The price of one image of this size, with this many reference images (where a model charges for them), before it is bought (budget checks). Pure. */
+  estimateCostUsd(req: { width: number; height: number; model?: string; references?: number }): ImageCostEstimate;
   generate(req: ImageRequest): Promise<ImageResult>;
   /** Free: never generates, never throws. */
   check(): Promise<ImageCheck>;

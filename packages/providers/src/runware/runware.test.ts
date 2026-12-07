@@ -3,7 +3,7 @@ import { runImageContract } from '../contract/index.ts';
 import { ImageRefusedError } from '../image.ts';
 import { mockPainting } from '../mock/image.ts';
 import { ProviderError } from '../types.ts';
-import { RUNWARE_DEFAULT_MODEL, RUNWARE_PRICES, RunwareImageProvider, runwarePriceUsd } from './runware.ts';
+import { RUNWARE_DEFAULT_MODEL, RUNWARE_MODELS, RunwareImageProvider, runwarePriceUsd, runwareSizeProblem } from './runware.ts';
 
 /**
  * The Runware adapter against a fake endpoint and a fake CDN: no key, no
@@ -90,10 +90,10 @@ describe('RunwareImageProvider request', () => {
     expect(task).toMatchObject({ model: 'runware:101@1', CFGScale: 3.5, negativePrompt: 'text', inputs: { referenceImages: [expect.stringMatching(/^data:image\/png;base64,iVBOR/), 'https://example.org/ref.png'] } });
   });
 
-  it("runs each priced model at its own steps and guidance (its price row), whichever model the request names", async () => {
+  it("runs each priced model at its own steps and guidance (its row), whichever model the request names", async () => {
     const f = fake();
-    // A second priced model, for this test only.
-    RUNWARE_PRICES['test:2@1'] = { ...RUNWARE_PRICES[RUNWARE_DEFAULT_MODEL]!, steps: 28, cfgScale: 3.5 };
+    // A second model with guidance, for this test only.
+    RUNWARE_MODELS['test:2@1'] = { ...RUNWARE_MODELS[RUNWARE_DEFAULT_MODEL]!, steps: 28, cfgScale: 3.5 };
     try {
       await f.provider().generate({ ...req, model: 'test:2@1', negativePrompt: 'text' });
       await f.provider().generate({ ...req, negativePrompt: 'text' });
@@ -101,15 +101,60 @@ describe('RunwareImageProvider request', () => {
       // Configured steps and guidance still win for every model.
       expect(f.provider({ steps: 8, cfgScale: 2 }).tuningOf('test:2@1')).toEqual({ steps: 8, cfgScale: 2 });
     } finally {
-      delete RUNWARE_PRICES['test:2@1'];
+      delete RUNWARE_MODELS['test:2@1'];
     }
     const [own, byDefault] = f.sent.filter((s) => s.method === 'POST').map((s) => (s.body as Record<string, unknown>[])[0]!);
     expect(own).toMatchObject({ model: 'test:2@1', steps: 28, CFGScale: 3.5, negativePrompt: 'text' });
     expect(byDefault).toMatchObject({ model: RUNWARE_DEFAULT_MODEL, steps: 4 });
     expect(byDefault).not.toHaveProperty('CFGScale');
     expect(byDefault).not.toHaveProperty('negativePrompt');
-    // A model without a row: the configured steps and guidance, else 4 and 1.
+    // A model without a row: the configured steps and guidance, else 4 and 1; a model that takes none: none, configured or not.
     expect(f.provider().tuningOf('other:1@1')).toEqual({ steps: 4, cfgScale: 1 });
+    expect(f.provider({ steps: 8, cfgScale: 2 }).tuningOf('bfl:flux@3.1-image')).toEqual({ steps: null, cfgScale: null });
+    expect(f.provider({ steps: 8 }).tuningOf('bfl:flux@3-image-klein')).toEqual({ steps: 8, cfgScale: null });
+  });
+
+  it('sends FLUX 3.1 no seed, steps or guidance, its quality mode, and up to 10 references; the result says what was left out', async () => {
+    const f = fake();
+    const png = await mockPainting('ref', 1, 32, 32);
+    const r = await f.provider().generate({ ...req, model: 'bfl:flux@3.1-image', negativePrompt: 'text', referenceImages: Array.from({ length: 10 }, () => png) });
+    const task = (f.sent[0]!.body as Record<string, unknown>[])[0]!;
+    expect(task).toMatchObject({ model: 'bfl:flux@3.1-image', width: 1920, height: 1088, settings: { mode: 'quality' }, outputFormat: 'PNG', includeCost: true });
+    for (const key of ['seed', 'steps', 'CFGScale', 'negativePrompt']) expect(task).not.toHaveProperty(key);
+    expect((task.inputs as { referenceImages: unknown[] }).referenceImages).toHaveLength(10);
+    expect(r.notes).toEqual([expect.stringMatching(/negative prompt not sent: bfl:flux@3\.1-image takes none/), expect.stringMatching(/seed not sent: .* cannot be painted again the same/)]);
+    // The seed it reports is the one asked for (none was used).
+    expect(r.seed).toBe(1234);
+  });
+
+  it('sends FLUX 3 Klein its 16 steps and the seed, and Seedream 5.5 neither; each model is held to its own limits', async () => {
+    const f = fake();
+    await f.provider().generate({ ...req, width: 1024, height: 1024, model: 'bfl:flux@3-image-klein' });
+    await f.provider().generate({ ...req, width: 1024, height: 1024, model: 'bytedance:seedream@5.5' });
+    const [klein, seedream] = f.sent.filter((s) => s.method === 'POST').map((s) => (s.body as Record<string, unknown>[])[0]!);
+    expect(klein).toMatchObject({ model: 'bfl:flux@3-image-klein', steps: 16, seed: 1234 });
+    expect(klein).not.toHaveProperty('CFGScale');
+    expect(klein).not.toHaveProperty('settings');
+    expect(seedream).toMatchObject({ model: 'bytedance:seedream@5.5', width: 1024, height: 1024 });
+    for (const key of ['seed', 'steps', 'CFGScale', 'settings']) expect(seedream).not.toHaveProperty(key);
+    const p = f.provider();
+    await expect(p.generate({ ...req, model: 'bfl:flux@3-image-klein', referenceImages: ['a', 'b', 'c', 'd', 'e'] })).rejects.toThrow(/at most 4/);
+    await expect(p.generate({ ...req, width: 512, height: 512, model: 'bytedance:seedream@5.5' })).rejects.toThrow(/0\.26 MP: Seedream 5\.5 takes 0\.92 to 8\.29 MP; not sent/);
+    expect(runwareSizeProblem('bfl:flux@3-image-klein', 4096, 2304)).toBeNull();
+    expect(runwareSizeProblem(RUNWARE_DEFAULT_MODEL, 4096, 2304)).toMatch(/width must be a multiple of 16 from 128 to 2048/);
+    expect(runwareSizeProblem('bfl:flux@3.1-image', 1921, 1080)).toBeNull();
+    expect(f.sent.filter((s) => s.method === 'POST')).toHaveLength(2);
+  });
+
+  it('resizes a picture a few pixels off from a model that does not promise the exact size, and says so; refuses any other', async () => {
+    const near = await fake(undefined, { cdnSize: [1920, 1072] }).provider().generate({ ...req, model: 'bfl:flux@3.1-image' });
+    expect(near).toMatchObject({ width: 1920, height: 1088, mimeType: 'image/png' });
+    expect(near.notes).toContainEqual(expect.stringMatching(/answered 1920×1072: resized to the requested 1920×1088/));
+    const { sniffImage } = await import('../image.ts');
+    expect(sniffImage(near.bytes)).toMatchObject({ width: 1920, height: 1088 });
+    // Another shape is refused, billed; and a model that promises the size is held to it.
+    await expect(fake(undefined, { cdnSize: [1024, 1024] }).provider().generate({ ...req, model: 'bfl:flux@3.1-image' })).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/1024×1024, not the requested 1920×1088/) });
+    await expect(fake(undefined, { cdnSize: [1920, 1072] }).provider().generate(req)).rejects.toThrow(/1920×1072, not the requested 1920×1088/);
   });
 
   it('refuses what Runware would reject before sending anything', async () => {
@@ -136,8 +181,27 @@ describe('RunwareImageProvider cost', () => {
     const p = fake().provider();
     expect(p.estimateCostUsd({ width: 1920, height: 1088 })).toEqual({ usd: fhd, source: expect.stringMatching(/bfl-flux-2-klein-4b.*2026-11-29.*LIST_PRICE.*1920×1088/) });
     expect(p.estimateCostUsd({ width: 1024, height: 1024, model: 'other:1@1' }).usd).toBeNull();
-    // The ledger's fallback rate (no cost reported) is the 2048² price per image: an upper bound.
-    expect(p.info.rates).toEqual([expect.objectContaining({ provider: 'runware', model: RUNWARE_DEFAULT_MODEL, unit: 'IMAGES', usdPerUnit: 0.0033 })]);
+    // The ledger's fallback rate (no cost reported) is the 2048² price per image, with references: an upper bound.
+    expect(p.info.rates).toContainEqual(expect.objectContaining({ provider: 'runware', model: RUNWARE_DEFAULT_MODEL, unit: 'IMAGES', usdPerUnit: 0.0033 }));
+    expect(p.info.rates.map((r) => r.model).sort()).toEqual(Object.keys(RUNWARE_MODELS).sort());
+  });
+
+  it("prices each candidate model by its own page: FLUX 3 Klein by size, FLUX 3.1 and Seedream 5.5 by size band (Seedream's references too)", () => {
+    expect(runwarePriceUsd('bfl:flux@3-image-klein', 1024, 1024)).toBe(0.0024);
+    expect(runwarePriceUsd('bfl:flux@3-image-klein', 2048, 2048)).toBe(0.0132);
+    expect(runwarePriceUsd('bfl:flux@3-image-klein', 1920, 1088)).toBeCloseTo(0.006, 3);
+    // FLUX 3.1 at full price (half price on sale until 17 December 2026: Runware reports what it charged); references are free.
+    expect(runwarePriceUsd('bfl:flux@3.1-image', 1024, 1024, 2)).toBe(0.03);
+    expect(runwarePriceUsd('bfl:flux@3.1-image', 1920, 1088)).toBe(0.042);
+    expect(runwarePriceUsd('bfl:flux@3.1-image', 4096, 4096)).toBeNull();
+    expect(runwarePriceUsd('bytedance:seedream@5.5', 1024, 1024)).toBe(0.02);
+    expect(runwarePriceUsd('bytedance:seedream@5.5', 1024, 1024, 2)).toBe(0.036);
+    expect(runwarePriceUsd('bytedance:seedream@5.5', 1920, 1088, 1)).toBe(0.028);
+    const p = fake().provider();
+    expect(p.estimateCostUsd({ width: 1024, height: 1024, model: 'bytedance:seedream@5.5', references: 2 })).toEqual({ usd: 0.036, source: expect.stringMatching(/seedream-5-5.*2026-12-07.*1024×1024 with 2 reference images/) });
+    expect(p.estimateCostUsd({ width: 4096, height: 4096, model: 'bfl:flux@3.1-image' })).toEqual({ usd: null, source: expect.stringMatching(/no price known for 4096×4096/) });
+    // The ledger's upper bound counts Seedream's references.
+    expect(p.info.rates).toContainEqual(expect.objectContaining({ model: 'bytedance:seedream@5.5', usdPerUnit: 0.035 + 4 * 0.008 }));
   });
 
   it('records no vendor cost when Runware reports none (the ledger then estimates), noting the size price', async () => {
