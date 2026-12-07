@@ -2,7 +2,7 @@ import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { MAP_SET_DESCRIPTION, castKeyOf, characterProblem, choreographed, coherentGroups, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedMap, wordsOver } from './plan.ts';
+import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, choreographed, coherentGroups, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedMap, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -47,10 +47,12 @@ export const LARGE_OBJECTS_RULE =
 /**
  * The art director's rule for map shots where the channel stages its maps (stagesMaps, PILOT-FIX-5a): story 1's third
  * render drew them with the schematic map template (a white grid, a heading, named pins and a note) on a channel that
- * draws no words and shows people in every shot. A render under such a guide records STAGED_MAPS_SUFFIX.
+ * draws no words and shows people in every shot. A render under such a guide records STAGED_MAPS_SUFFIX. Its
+ * description is the land seen from high above, never "a map": a picture asked for a map letters it (checkCastPlan
+ * paints a new map set whose description invites lettering from MAP_SET_DESCRIPTION instead).
  */
 export const MAP_SET_RULE =
-  "- A MAP SHOT (marked MAP) IS A SCENE LIKE ANY OTHER: give it a MAP SET listing that shot, named for the area it shows (\"Map of the river from the mill to the town\"). Its description paints a plain, unlabelled picture-book map seen from above in the channel's style, the lie of the land in plain words (a coastline, a river, hills, winding roads, a few tiny landmark shapes in flat colours), and never names a place or asks for a pin, an arrow or a route line: the picture would draw them. The shot's people stand in front of it and point out the places. Shots that show the same area share one map set. Never a schematic, a chart or a page.";
+  "- A MAP SHOT (marked MAP) IS A SCENE LIKE ANY OTHER: give it a MAP SET listing that shot, named for the area it shows (\"Map of the river from the mill to the town\"). Its description paints that area seen from high above, looking straight down, as a flat-colour picture-book landscape, the lie of the land in plain words (fields, hills, a river or a coastline, winding roads, tiny houses and trees). The description never says \"map\" and never names a place or asks for a pin, an arrow, a route line or any writing: the picture would letter them. The shot's people stand in front of it and point out the places. Shots that show the same area share one map set. Never a schematic, a chart or a page.";
 
 /**
  * The group rule of a channel whose anchors are style only (LABEL-1, Say What?): the owner's second sample drew one
@@ -370,13 +372,15 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       if (!own.shots.length) sets.splice(sets.indexOf(own), 1);
       own = undefined;
     }
-    // A new map set is painted from words that name no place (an image model letters the names it is given).
-    if (own && map && !own.reuse) {
+    // A new map set is painted from words that name no place and invite no lettering (an image model letters the
+    // names it is given, and a map's labels when it is asked for a map): else from MAP_SET_DESCRIPTION.
+    if (own && map && !own.reuse && own.description !== MAP_SET_DESCRIPTION) {
       const said = own.description.toLowerCase();
       const named = placesOf(shot).filter((p) => said.includes(p.toLowerCase()));
-      if (named.length) {
+      const lettering = LETTERING_WORDS.exec(own.description)?.[0];
+      if (named.length || lettering) {
         own.description = MAP_SET_DESCRIPTION;
-        notes.push(`set "${own.key}" is painted without its place names (${named.join(', ')}): a map writes the names it is given`);
+        notes.push(named.length ? `set "${own.key}" is painted without its place names (${named.join(', ')}): a map writes the names it is given` : `set "${own.key}" is painted as the land seen from high above, not from words that invite lettering ("${lettering}")`);
       }
     }
     if (own) {
@@ -425,8 +429,11 @@ const LABEL_H = 34;
 
 const escapeXml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
 
-/** One labelled image of everything a video's cast shows ("1 character:pieter", …), sprites on a light grey, sets cover-fitted. */
-export async function contactSheet(items: readonly SheetItem[]): Promise<Uint8Array> {
+/**
+ * One labelled image of everything a video's cast shows ("1 character:pieter", …), sprites on a light grey, sets
+ * cover-fitted. `first`: the number of its first tile (a second sheet goes on from the first's last number).
+ */
+export async function contactSheet(items: readonly SheetItem[], first = 1): Promise<Uint8Array> {
   const cols = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(items.length))));
   const rows = Math.max(1, Math.ceil(items.length / cols));
   const width = cols * TILE;
@@ -439,7 +446,7 @@ export async function contactSheet(items: readonly SheetItem[]): Promise<Uint8Ar
         .png()
         .toBuffer();
       const label = Buffer.from(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${TILE}" height="${LABEL_H}"><rect width="100%" height="100%" fill="#222"/><text x="6" y="23" font-family="sans-serif" font-size="17" fill="#fff">${escapeXml(`${i + 1} ${it.kind}:${it.key}`.slice(0, 30))}</text></svg>`,
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${TILE}" height="${LABEL_H}"><rect width="100%" height="100%" fill="#222"/><text x="6" y="23" font-family="sans-serif" font-size="17" fill="#fff">${escapeXml(`${first + i} ${it.kind}:${it.key}`.slice(0, 30))}</text></svg>`,
       );
       const x = (i % cols) * TILE;
       const y = Math.floor(i / cols) * (TILE + LABEL_H);
@@ -470,19 +477,61 @@ export const CastReviewOutput = z
   .strict();
 export type CastReviewOutput = z.infer<typeof CastReviewOutput>;
 
+/**
+ * The contact-sheet review's rule on the cut-out cartoon without a guide (PILOT-FIX-5a): story 1's third render drew
+ * its library "Bell 206 JetRanger" as a car, and nothing checked a prop's picture against its name (the one sheet of
+ * at most 30 tiles was full of sets and characters before any prop). There every prop is shown on a PROPS SHEET of its
+ * own and listed with its name; one that shows another thing is flagged so that its redraw is told what it must be.
+ * The flag's issue is the redraw's note, painted by an image model that runs at guidance 1 (KI-51), where "not a car"
+ * draws a car: so it says only what the thing must be, and what it showed goes in the review's notes. Every other
+ * channel's review is asked what it always was.
+ */
+export const PROP_KIND_REVIEW_RULE =
+  'PROPS ARE THE THINGS THEIR NAMES SAY: where there is a PROPS SHEET, check each prop on it against its name under PROPS. A prop drawn as another thing (a helicopter drawn as a car, a van drawn as a car, a bus drawn as a van, a bicycle drawn as a motorbike) must be redrawn: flag it with an issue that starts "draw it as" and says only what it must be, by its plain name and what that looks like ("draw it as a helicopter, a Bell 206 JetRanger: a rounded glass cabin, a long thin tail and a rotor on top"). Never name in that issue what it wrongly shows: its picture is drawn again from those words, and whatever they name is drawn. Say in the notes what it showed instead.';
+
 /** The contact-sheet review's system prompt: the cast judged against the channel's look and visual policy (the guide version's profile). */
 export function castReviewSystemPrompt(guide: ChannelStyleGuideContent): string {
   const v = visualPolicy(guide.profile);
   return `You are the art director reviewing the whole cast of one ${v.medium} video on a contact sheet before it is animated.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
-Judge the cast AS A WHOLE: one consistent drawing style (and the STYLE ANCHOR's, if shown)${flatLook(v) ? '' : `, ${lookWords(v)} included, which are the channel's look, never a fault`}; every character clearly a different person (costume, build, colours); ${v.periodCostume ? 'period-appropriate costumes and objects' : 'costumes and objects right for the time and place'}; one person per character sprite; sets empty of people and text; nothing off-brief. Flag only items that must be redrawn, by their number on the sheet, with a concrete fix ("give him a brown coat: he looks like item 2").`;
+Judge the cast AS A WHOLE: one consistent drawing style (and the STYLE ANCHOR's, if shown)${flatLook(v) ? '' : `, ${lookWords(v)} included, which are the channel's look, never a fault`}; every character clearly a different person (costume, build, colours); ${v.periodCostume ? 'period-appropriate costumes and objects' : 'costumes and objects right for the time and place'}; one person per character sprite; sets empty of people and text; nothing off-brief. Flag only items that must be redrawn, by their number on the sheet, with a concrete fix ("give him a brown coat: he looks like item 2").${cartoonWithoutGuide(v) ? `\n${PROP_KIND_REVIEW_RULE}` : ''}`;
 }
 
-export function castReviewPrompt(a: { period: string; items: readonly SheetItem[]; anchored: boolean }): string {
+/** A prop on the review's PROPS SHEET: its name, its description, and the plain word it is drawn as where its name gives only a make or a model. */
+export interface ReviewProp {
+  key: string;
+  name: string;
+  description: string;
+  drawnAs: string | null;
+}
+
+/**
+ * The review's message: the period, the images, and every item by its number. With `props` (the cut-out cartoon
+ * without a guide, PILOT-FIX-5a) the props are on a PROPS SHEET after the CONTACT SHEET, numbered on from its last
+ * item, and listed again under PROPS with their names; without them the message is what it always was.
+ */
+export function castReviewPrompt(a: { period: string; items: readonly SheetItem[]; anchored: boolean; props?: readonly ReviewProp[] }): string {
+  const props = a.props ?? [];
+  if (!props.length) {
+    return [
+      `PERIOD: ${a.period}`,
+      a.anchored ? 'Images: STYLE ANCHOR, then CONTACT SHEET.' : 'Image: CONTACT SHEET (no style anchor set).',
+      'ITEMS:',
+      ...a.items.map((it, i) => `${i + 1}. ${it.kind} ${it.key}`),
+    ].join('\n');
+  }
+  const sheets = [...(a.items.length ? [`CONTACT SHEET (items 1 to ${a.items.length})`] : []), `PROPS SHEET (items ${a.items.length + 1} to ${a.items.length + props.length})`];
+  const told = (p: ReviewProp) => {
+    const more = p.description && !p.description.toLowerCase().includes(p.name.toLowerCase()) ? `: ${p.description.slice(0, 140)}` : '';
+    return `- prop ${p.key}: ${p.name}${p.drawnAs ? ` (${withArticle(p.drawnAs)})` : ''}${more}`;
+  };
   return [
     `PERIOD: ${a.period}`,
-    a.anchored ? 'Images: STYLE ANCHOR, then CONTACT SHEET.' : 'Image: CONTACT SHEET (no style anchor set).',
+    `Images: ${[...(a.anchored ? ['STYLE ANCHOR'] : []), ...sheets].join(', then ')}${a.anchored ? '' : ' (no style anchor set)'}.`,
     'ITEMS:',
     ...a.items.map((it, i) => `${i + 1}. ${it.kind} ${it.key}`),
+    ...props.map((p, i) => `${a.items.length + i + 1}. prop ${p.key}`),
+    'PROPS (each must be the thing its name says):',
+    ...props.map(told),
   ].join('\n');
 }

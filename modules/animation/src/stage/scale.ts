@@ -1,4 +1,5 @@
 import type { StageProp } from '@docengine/core';
+import { withArticle } from '../visual-policy.ts';
 import { FLOOR_Y } from './rules.ts';
 import { spritePath, type CastPlan } from './types.ts';
 
@@ -25,9 +26,10 @@ export const MAX_LARGE_PROP_HEIGHT = 0.9;
 /**
  * Added to the render's checkpoint version on the cut-out cartoon without a guide: the art director's sizes for large
  * objects and the look judge's scale check changed its prompts, so saved answers without them are not reused. Every
- * other channel's prompts and version are as they were.
+ * other channel's prompts and version are as they were. 2: a "vehicle" is car-sized, and the contact-sheet review
+ * checks each prop against its name on a props sheet of its own.
  */
-export const SCALE_PROMPT_SUFFIX = 'scale-1';
+export const SCALE_PROMPT_SUFFIX = 'scale-2';
 
 export interface LargeKind {
   /** What it is, in a word or two ("car", "bus or lorry"). */
@@ -37,16 +39,19 @@ export interface LargeKind {
 }
 
 /**
- * The large kinds, each with the words that name it as the last word of a name (a plural too). Earlier entries win:
- * a "pickup truck" is a van and a "hand truck" a cart before any truck is a lorry; an "air ambulance" is a helicopter.
+ * The large kinds, each with the words that name it as the last word of a name (a plural too), and the makes or
+ * models that name one without saying what it is (`models`). Earlier entries win: a "pickup truck" is a van and a
+ * "hand truck" a cart before any truck is a lorry; an "air ambulance" is a helicopter. A "vehicle" (`general`) is
+ * car-sized where nothing else says what it is ("a getaway vehicle", "a police vehicle"); a later text that does wins
+ * ("Getaway vehicle", then "a white transit van", is a van). "Vehicle keys" and a "vehicle registration" stay small.
  */
-const KINDS: readonly (LargeKind & { words: string })[] = [
-  { kind: 'helicopter', size: 1.5, words: 'helicopters?|jet ?rangers?|long ?rangers?|gyrocopters?|autogyros?|air ambulances?' },
+const KINDS: readonly (LargeKind & { words: string; models?: string; general?: string })[] = [
+  { kind: 'helicopter', size: 1.5, words: 'helicopters?|gyrocopters?|autogyros?|air ambulances?', models: 'jet ?rangers?|long ?rangers?' },
   { kind: 'aeroplane', size: 1.6, words: "aeroplanes?|airplanes?|aircraft|airliners?|biplanes?|seaplanes?|jetliners?|(?:fighter|private|jumbo|passenger|business|cargo|military|executive) jets?|(?<!(?:carpenter'?s?|hand|block|jack|smoothing|wood|bench) )planes?" },
   { kind: 'van', size: 1.1, words: 'vans?|minivans?|minibus(?:es)?|camper ?vans?|campers?|ambulances?|pick ?ups?(?: trucks?)?|fork ?lifts?(?: trucks?)?' },
   { kind: 'cart', size: 0.6, words: 'carts?|handcarts?|pushcarts?|wheelbarrows?|trolleys?|(?<!station )wagons?|prams?|pushchairs?|strollers?|buggy|buggies|(?:hand|sack) trucks?' },
   { kind: 'bus or lorry', size: 1.6, words: 'bus(?:es)?|coach(?:es)?|double ?deckers?|trams?|trolleybus(?:es)?|lorry|lorries|trucks?|tractors?|fire engines?|bulldozers?|diggers?|excavators?|trains?|locomotives?|motorhomes?|stagecoach(?:es)?' },
-  { kind: 'car', size: 0.8, words: 'cars?|automobiles?|sedans?|hatchbacks?|coupes?|suvs?|jeeps?|taxis?|taxicabs?|limousines?|limos?|4x4s?|station wagons?' },
+  { kind: 'car', size: 0.8, words: 'cars?|automobiles?|sedans?|hatchbacks?|coupes?|suvs?|jeeps?|taxis?|taxicabs?|limousines?|limos?|4x4s?|station wagons?', general: 'vehicles?' },
   { kind: 'motorbike', size: 0.6, words: 'motorbikes?|motorcycles?|mopeds?|scooters?' },
   { kind: 'bicycle', size: 0.6, words: 'bicycles?|bikes?|tricycles?' },
   { kind: 'boat', size: 0.6, words: '(?<!(?:gravy|sauce) )boats?|rowboats?|dinghy|dinghies|canoes?|kayaks?|rafts?' },
@@ -57,7 +62,13 @@ const KINDS: readonly (LargeKind & { words: string })[] = [
   { kind: 'table', size: 0.45, words: 'tables?|desks?|workbench(?:es)?' },
 ];
 
-const KIND_PATTERNS = KINDS.map((k) => ({ kind: k.kind, size: k.size, re: new RegExp(`(?:^| )(?:${k.words})$`) }));
+const KIND_PATTERNS = KINDS.map((k) => ({
+  kind: k.kind,
+  size: k.size,
+  re: new RegExp(`(?:^| )(?:${[k.words, k.models, k.general].filter(Boolean).join('|')})$`),
+  model: k.models ? new RegExp(`(?:^| )(?:${k.models})$`) : null,
+  general: k.general ? new RegExp(`(?:^| )(?:${k.general})$`) : null,
+}));
 
 /**
  * Words in what a name is about that make it a small thing: a toy car, a paper boat, a car-shaped cake. Only its head
@@ -102,15 +113,48 @@ function headOf(clause: string): string {
  * of a bus", "a ship in a bottle"): a text that calls it small ends the search.
  */
 export function largeKindOf(...texts: (string | null | undefined)[]): LargeKind | null {
+  const d = decisive(texts);
+  return d ? { kind: d.hit.kind, size: d.hit.size } : null;
+}
+
+/**
+ * What a large prop is drawn as, in the plain word, where its words give only a make or a model: "the abandoned Bell
+ * 206 JetRanger" is a helicopter (painted from those words alone, it came out a car), so a redraw of it is told so.
+ * Null where its words say what it is (a fridge, an estate car), and for anything that is no large object.
+ */
+export function drawnAsOf(...texts: (string | null | undefined)[]): string | null {
+  const d = decisive(texts);
+  return d?.hit.model?.test(d.head) ? d.hit.kind : null;
+}
+
+/**
+ * The first text that decides (largeKindOf): the large kind its head names, with that head; null where it calls it
+ * small or none does. A head that names only a "vehicle" decides where no later text names what it is.
+ */
+function decisive(texts: readonly (string | null | undefined)[]): { hit: (typeof KIND_PATTERNS)[number]; head: string } | null {
+  let general: { hit: (typeof KIND_PATTERNS)[number]; head: string } | null = null;
   for (const text of texts) {
     const clause = plain(text ?? '').split(CLAUSE_END)[0]!.trim();
     if (!clause) continue;
     const head = headOf(clause);
     if (SMALL_COPY.test(clause) || SMALL_HEAD.test(head)) return null;
     const hit = KIND_PATTERNS.find((k) => k.re.test(head));
-    if (hit) return { kind: hit.kind, size: hit.size };
+    if (hit?.general?.test(head)) general ??= { hit, head };
+    else if (hit) return { hit, head };
   }
-  return null;
+  return general;
+}
+
+/**
+ * What the contact-sheet review's redraw of a large prop is told it is (PILOT-FIX-5a): its picture is painted from its
+ * description alone, which may name only a make or a model, so the redraw is given its name and, for a make or a
+ * model, the plain word (`the object is "The abandoned Bell 206 JetRanger", a helicopter`). Null for anything that is
+ * no large object.
+ */
+export function largePropNote(name: string, description: string): string | null {
+  if (!largeKindOf(name, description)) return null;
+  const as = drawnAsOf(name, description);
+  return `the object is "${name.trim()}"${as ? `, ${withArticle(as)}` : ''}`;
 }
 
 /** The sprites of a plan's large objects (a vehicle, a big piece of furniture): they stand on the floor, behind the people. */

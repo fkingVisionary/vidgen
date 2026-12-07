@@ -2,16 +2,19 @@ import { sayWhatGuide } from '@docengine/channel';
 import { ChannelStyleGuideContent, NewChannelGuideContent, RENDER_LIMITS, RenderStageParams, historyEconomicsGuide, narratorZone, type ShotSpec, type StageActor } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
+import { EMPTY_OF_PEOPLE_AND_WORDS, setPrompt } from '../cast/prompts.ts';
+import { promptStyleOf } from '../cast/service.ts';
 import { stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
-import { LARGE_OBJECTS_RULE, MAP_SET_RULE, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, derivedCastPlan, type ArtDirectionOutput } from './direction.ts';
+import { LARGE_OBJECTS_RULE, MAP_SET_RULE, PROP_KIND_REVIEW_RULE, artDirectionPrompt, artDirectionSystemPrompt, castReviewPrompt, castReviewSystemPrompt, checkCastPlan, derivedCastPlan, type ArtDirectionOutput, type ReviewProp, type SheetItem } from './direction.ts';
 import { briefOf } from './job.ts';
 import { SCALE_LOOK_LINE, STAGED_MAP_TRANSLATION, lookSystemPrompt } from './look.ts';
 import { clearNarratorZone } from './narrator.ts';
-import { MAP_SET_DESCRIPTION, MAX_PROP_HEIGHT, PERSON_HEIGHT, checkNewCast, choreographed, isMapSet, planScenes, plannedPropHeight, routeOf, routeOfShot, stageFromChoreography, type PlannedScene } from './plan.ts';
+import { plainMapNote, plainMapsDecided, plainMapsOf, plainMapsProgress, showMapsPlain, showUnshowableMapsPlain, unshowableShots, type PlainMap, type UnshowableShot } from './never-blank.ts';
+import { LETTERING_WORDS, MAP_SET_DESCRIPTION, MAX_PROP_HEIGHT, PERSON_HEIGHT, checkNewCast, choreographed, isMapSet, planScenes, plannedPropHeight, routeOf, routeOfShot, stageFromChoreography, type PlannedScene } from './plan.ts';
 import { LARGE_STAGING_RULE, MAP_STAGING_RULE, choreographySystemPrompt, planBrief, shotBrief } from './prompts.ts';
 import { FLOOR_Y } from './rules.ts';
-import { MAX_LARGE_PROP_HEIGHT, largeKindOf, largeSprites, onTheFloor, type LargeProps } from './scale.ts';
+import { MAX_LARGE_PROP_HEIGHT, drawnAsOf, largeKindOf, largePropNote, largeSprites, onTheFloor, type LargeProps } from './scale.ts';
 import type { SceneOutput } from './schemas.ts';
 import { stagingProblems } from './staging.ts';
 import { groundProps, propIssues, settleProps, type SetSurfaces } from './surfaces.ts';
@@ -53,6 +56,27 @@ describe('a vehicle or another large object is known by its name and sized again
     for (const name of ['car keys', 'a bus ticket', "a helicopter's rotor blade", 'a GPS unit from the getaway car', 'a toy car', 'a model of a bus', 'a ship in a bottle', 'a photo of the getaway car', 'a paper boat', 'a car-shaped cake', 'a tulip bulb', 'a wooden clog']) expect(largeKindOf(name), name).toBeNull();
     // A text that calls it small ends the search: a description cannot make a toy life-size.
     expect(largeKindOf('a toy car', 'a red car')).toBeNull();
+  });
+
+  it('a "vehicle" is car-sized where nothing else says what it is; vehicle keys and a vehicle registration stay hand-held', () => {
+    for (const name of ['getaway vehicle', 'Police vehicle', 'a battered police vehicle', 'the vehicle']) expect(largeKindOf(name), name).toEqual({ kind: 'car', size: 0.8 });
+    // A later text that says what it is wins over the bare word; one that says nothing leaves it a car.
+    expect(largeKindOf('Getaway vehicle', 'a white transit van with a dented door')).toEqual({ kind: 'van', size: 1.1 });
+    expect(largeKindOf('Getaway vehicle', 'battered and dark blue, its boot open')).toEqual({ kind: 'car', size: 0.8 });
+    for (const name of ['vehicle keys', 'vehicle registration', 'a vehicle registration document', 'the keys of the getaway vehicle', 'a toy police vehicle']) expect(largeKindOf(name), name).toBeNull();
+    const p = swPlan(ad([{ key: 'getaway-vehicle', name: 'Getaway vehicle', description: 'a battered getaway vehicle', reuse: false, sizeVsPerson: 0.2 }]));
+    expect(p.props.find((x) => x.key === 'getaway-vehicle')).toMatchObject({ sizeVsPerson: 0.8, large: true });
+  });
+
+  it('a make or a model is drawn as its plain kind: the JetRanger is a helicopter, and a redraw of it is told so', () => {
+    expect(drawnAsOf('The abandoned Bell 206 JetRanger')).toBe('helicopter');
+    expect(drawnAsOf('The wreck', 'a Bell 206 JetRanger on its side')).toBe('helicopter');
+    // Where its words say what it is, or it is no large object, there is nothing to add.
+    for (const name of ['Crashed helicopter', 'a police helicopter', 'an estate car', 'a fridge', 'a toy JetRanger', 'a tulip bulb']) expect(drawnAsOf(name), name).toBeNull();
+    // The redraw's note: its name, and the plain word for a make or a model (its picture is painted from its description alone).
+    expect(largePropNote('The abandoned Bell 206 JetRanger', 'a single the abandoned Bell 206 JetRanger')).toBe('the object is "The abandoned Bell 206 JetRanger", a helicopter');
+    expect(largePropNote('Removal lorry', 'a big white removal lorry')).toBe('the object is "Removal lorry"');
+    expect(largePropNote('Tulip bulb', 'a single brown tulip bulb')).toBeNull();
   });
 
   it("its height is its kind's against a person, under its own cap above the hand-held one", () => {
@@ -358,8 +382,21 @@ describe('a map shot on a channel that draws no words is a scene in a painted ma
     const aerial = swPlan(ad([], [{ key: 'set-the-valley-from-above', name: 'The valley from above', description: 'the valley seen from a hill', reuse: false, shots: [mapShot.key] }]), empty, shots);
     expect(aerial.sets.some((x) => x.key === 'set-the-valley-from-above')).toBe(false);
     expect(isMapSet(aerial.sets.find((x) => x.shots.includes(mapShot.key))!)).toBe(true);
+    // Its own map set is kept; painted from words that ask for a map (what draws a map's lettering), it is painted as the
+    // land seen from high above instead.
     const own = swPlan(ad([], [{ key: 'set-map-of-the-coast', name: 'Map of the coast', description: 'a flat cartoon map of the coast, unlabelled', reuse: false, shots: [mapShot.key] }]), empty, shots);
-    expect(own.sets.find((x) => x.shots.includes(mapShot.key))).toMatchObject({ key: 'set-map-of-the-coast', description: 'a flat cartoon map of the coast, unlabelled' });
+    expect(own.sets.find((x) => x.shots.includes(mapShot.key))).toMatchObject({ key: 'set-map-of-the-coast', name: 'Map of the coast', description: MAP_SET_DESCRIPTION });
+    expect(own.notes).toContain('set "set-map-of-the-coast" is painted as the land seen from high above, not from words that invite lettering ("map")');
+    const land = 'the coast seen from high above: green fields, a winding river and the grey sea';
+    const kept = swPlan(ad([], [{ key: 'set-map-of-the-coast', name: 'Map of the coast', description: land, reuse: false, shots: [mapShot.key] }]), empty, shots);
+    expect(kept.sets.find((x) => x.shots.includes(mapShot.key))).toMatchObject({ key: 'set-map-of-the-coast', description: land });
+    // Two map shots sharing a set that only its words called a map still share it once those words are gone.
+    const both = shots.map((s, i) => (i === 2 ? asMap(s, false) : s));
+    const second = both[2]!;
+    expect(choreographed(second)).toBe(true);
+    const shared = swPlan(ad([], [{ key: 'set-the-coast-from-above', name: 'The coast from above', description: 'a map of the coast', reuse: false, shots: [mapShot.key, second.key] }]), empty, both);
+    expect(shared.sets.find((x) => x.key === 'set-the-coast-from-above')).toMatchObject({ description: MAP_SET_DESCRIPTION, shots: [mapShot.key, second.key] });
+    expect(shared.sets.filter((x) => isMapSet(x)).map((x) => x.key)).toEqual(['set-the-coast-from-above']);
     // One whose description names its places is painted from words without them; its name keeps them.
     const named = swPlan(ad([], [{ key: 'set-map-of-the-coast', name: 'Map from Haarlem to Amsterdam', description: 'a flat cartoon map of the coast from Haarlem to Amsterdam', reuse: false, shots: [mapShot.key] }]), empty, shots);
     expect(named.sets.find((x) => x.shots.includes(mapShot.key))).toMatchObject({ name: 'Map from Haarlem to Amsterdam', description: MAP_SET_DESCRIPTION });
@@ -381,5 +418,150 @@ describe('a map shot on a channel that draws no words is a scene in a painted ma
     expect(lookSystemPrompt(history, true)).not.toContain(STAGED_MAP_TRANSLATION);
     expect(briefOf(mapShot)).toContain('a map shot: staged in a painted cartoon map set with no words on it');
     expect(briefOf(hShots[1]!)).not.toContain('a map shot');
+  });
+
+  it('its set is painted as the land seen from high above: no "map", no place, nothing that invites lettering; the set prompt keeps people and words out', () => {
+    expect(MAP_SET_DESCRIPTION).not.toMatch(LETTERING_WORDS);
+    expect(MAP_SET_DESCRIPTION).toMatch(/^a wide stretch of country seen from high above, looking straight down, painted as a flat-colour picture-book landscape/);
+    expect(MAP_SET_RULE).toContain('The description never says "map" and never names a place');
+    // The image model runs at guidance 1, where a negative prompt does nothing (KI-51): the set prompt itself says that
+    // the place is empty of people and that every sign or label in it is blank.
+    const p = setPrompt(promptStyleOf({ content: sayWhat }, true), MAP_SET_DESCRIPTION).prompt;
+    expect(p).toMatch(/^background scene of ONE place: a wide stretch of country seen from high above, looking straight down/);
+    expect(p.endsWith(EMPTY_OF_PEOPLE_AND_WORDS)).toBe(true);
+    expect(p).not.toMatch(/\bmaps?\b/i);
+  });
+
+  describe('a staged map whose painted map set cannot be shown is shown as the plain map, and the render goes on', () => {
+    const plan = derivedCastPlan({ shots, subjects: fx.subjects, cast: empty, period: fx.period, visual: sw, people: true });
+    const mapSet = plan.sets.find((x) => x.shots.includes(mapShot.key))!;
+    const ctx = { shots, subjects: fx.subjects, words: fx.words, guide: sayWhat, cast: empty, plan };
+    const planned = planScenes(ctx, []);
+    const lettered = { attempts: 3, reasons: ['has text in it', 'the river is lettered "AMSTEL"'] };
+    type Rejected = ReadonlyMap<string, { attempts: number; reasons: string[] }>;
+    // Never blank as the render asks it (Say What?: a shot is shown in its own place or not at all): every picture is
+    // had but the sets the asset QA rejected.
+    const check = (scenes: readonly PlannedScene[], rejected: Rejected): UnshowableShot[] => {
+      const lost = new Set([...rejected.keys()].map((k) => spritePath.set(k)));
+      const built = buildScenes({ planned: scenes, has: (path) => !lost.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 3000, motion: 'cartoon', maxPropHeight: MAX_PROP_HEIGHT, grounded: true });
+      return unshowableShots({ planned: scenes, built, ownPlaceOnly: true, rejectedSets: rejected });
+    };
+
+    it('the map shot alone goes to the map template, told why; never blank asked again is satisfied, and every other scene is as planned', () => {
+      const rejected: Rejected = new Map([[mapSet.key, lettered]]);
+      const before = check(planned.scenes, rejected);
+      expect(before.map((u) => u.shotKey)).toEqual([mapShot.key]);
+      const plain = plainMapsOf(before, shots);
+      expect(plain).toEqual([{ shotKey: mapShot.key, why: `its set ${mapSet.key} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (has text in it; the river is lettered "AMSTEL")` }]);
+      const again = showMapsPlain(ctx, [], plain);
+      expect(again.shown).toEqual(plain);
+      const scene = again.planned.scenes.find((x) => x.shotKey === mapShot.key)!;
+      expect(scene).toMatchObject({ template: 'map', source: 'mapped', needs: [] });
+      expect(scene.notes).toContain(`shown as the plain map (the map template) instead of its scene in the painted map set, which could not be shown: ${plain[0]!.why}`);
+      expect(scene.notes).toContain(plainMapNote(plain[0]!));
+      expect(check(again.planned.scenes, rejected)).toEqual([]);
+      expect(again.planned.scenes.filter((x) => x.shotKey !== mapShot.key)).toEqual(planned.scenes.filter((x) => x.shotKey !== mapShot.key));
+      // Everything after never blank sees it as the map template: no longer staged (no re-staging, no staging checks),
+      // and the look judge is not told it plays in a painted map set.
+      const shot = again.shots.find((x) => x.key === mapShot.key)!;
+      expect([shot.maps, routeOfShot(shot), choreographed(shot)]).toEqual([true, 'map', false]);
+      expect(briefOf(shot)).not.toContain('a map shot');
+      expect(again.shots.filter((x) => x.key !== mapShot.key)).toEqual(shots.filter((x) => x.key !== mapShot.key));
+    });
+
+    it('a shot that is not a map still stops the render, and so does a map the template cannot draw (it names no place)', () => {
+      const other = shots[2]!;
+      const otherSet = plan.sets.find((x) => x.shots.includes(other.key))!;
+      const rejected: Rejected = new Map([
+        [mapSet.key, lettered],
+        [otherSet.key, { attempts: 3, reasons: ['has people in it'] }],
+      ]);
+      const before = check(planned.scenes, rejected);
+      expect(before.map((u) => u.shotKey)).toEqual(expect.arrayContaining([mapShot.key, other.key]));
+      const plain = plainMapsOf(before, shots);
+      expect(plain.map((p) => p.shotKey)).toEqual([mapShot.key]);
+      const after = check(showMapsPlain(ctx, [], plain).planned.scenes, rejected).map((u) => u.shotKey);
+      expect(after).toContain(other.key);
+      expect(after).not.toContain(mapShot.key);
+      const lost: UnshowableShot = { id: mapShot.key, shotKey: mapShot.key, why: `its set ${mapSet.key} could not be had` };
+      const nameless = shots.map((s) => (s.key === mapShot.key ? { ...s, spec: { ...s.spec, dataSpec: { ...MAP!, items: MAP!.items.map((x) => ({ ...x, place: null })) } } } : s));
+      expect(plainMapsOf([lost], nameless)).toEqual([]);
+      // History & Economics' maps are never staged: its render never re-routes one (nor asks).
+      expect(plainMapsOf([{ ...lost, id: hShots[1]!.key, shotKey: hShots[1]!.key }], hShots)).toEqual([]);
+    });
+
+    it("the render's step decides once and saves it: a resumed render shows the same shots plain whatever its cast has by then", async () => {
+      let saved: readonly PlainMap[] | null = null;
+      const decide = async (now: PlainMap[]) => (saved ??= now);
+      const step = (rejected: Rejected) => showUnshowableMapsPlain({ ctx, outputs: [], planned, unshowable: check(planned.scenes, rejected), decide, recheck: (scenes) => check(scenes, rejected) });
+      // 1. The first attempt: the map set failed its asset QA.
+      const first = await step(new Map([[mapSet.key, lettered]]));
+      expect(first.shown.map((p) => p.shotKey)).toEqual([mapShot.key]);
+      expect(first.unshowable).toEqual([]);
+      expect(first.planned.scenes.find((x) => x.shotKey === mapShot.key)!.template).toBe('map');
+      expect(saved).toEqual(first.shown);
+      expect(plainMapsProgress(first.shown)).toBe(`Never blank: 1 map shot(s) shown as the plain map (the map template) instead of their scene in the painted map set, which could not be shown: ${mapShot.key}: ${first.shown[0]!.why}`);
+      // 2. Resumed after the set passed a repaint: the saved decision stands, with the first attempt's plan and shots.
+      const resumed = await step(new Map());
+      expect(resumed.shown).toEqual(first.shown);
+      expect(resumed.planned).toEqual(first.planned);
+      expect(resumed.shots).toEqual(first.shots);
+      // 3. A render that can show every shot changes nothing; its decision (none) is saved all the same.
+      saved = null;
+      const fine = await step(new Map());
+      expect(fine).toMatchObject({ shown: [], unshowable: [] });
+      expect(fine.planned).toBe(planned);
+      expect(fine.shots).toBe(shots);
+      expect(saved).toEqual([]);
+    });
+
+    it('a resumed render keeps the saved decision and adds a map it cannot show now', () => {
+      const a: PlainMap = { shotKey: 'SH002', why: 'the first attempt' };
+      const b: PlainMap = { shotKey: 'SH002', why: 'now' };
+      const c: PlainMap = { shotKey: 'SH005', why: 'new' };
+      expect(plainMapsDecided([a], [])).toEqual([a]);
+      expect(plainMapsDecided([a], [b, c])).toEqual([a, c]);
+      expect(plainMapsDecided([], [b])).toEqual([b]);
+    });
+  });
+});
+
+describe("the contact-sheet review checks Say What?'s props against their names (story 1's JetRanger was drawn as a car)", () => {
+  const bytes = new Uint8Array();
+  const items: SheetItem[] = [
+    { kind: 'set', key: 'set-the-square', bytes },
+    { kind: 'character', key: 'pieter', bytes },
+  ];
+  const props: ReviewProp[] = [
+    { key: 'the-abandoned-bell-206-jetranger', name: 'The abandoned Bell 206 JetRanger', description: 'a single the abandoned Bell 206 JetRanger', drawnAs: drawnAsOf('The abandoned Bell 206 JetRanger', 'a single the abandoned Bell 206 JetRanger') },
+    { key: 'getaway-vehicle', name: 'Getaway vehicle', description: 'a battered dark blue estate car', drawnAs: drawnAsOf('Getaway vehicle', 'a battered dark blue estate car') },
+  ];
+
+  it('Say What? is told to flag a prop drawn as another thing, starting with what it must be; History & Economics is asked what it always was', () => {
+    expect(castReviewSystemPrompt(sayWhat)).toContain(`\n${PROP_KIND_REVIEW_RULE}`);
+    expect(PROP_KIND_REVIEW_RULE).toContain('flag it with an issue that starts "draw it as"');
+    expect(castReviewSystemPrompt(history)).not.toContain(PROP_KIND_REVIEW_RULE);
+    expect(castReviewSystemPrompt(history)).not.toContain('PROPS SHEET');
+  });
+
+  it('its props are on a PROPS SHEET numbered on from the contact sheet, each listed with its name; without one the message is what it was', () => {
+    expect(castReviewPrompt({ period: 'today', items, anchored: true, props })).toBe(
+      [
+        'PERIOD: today',
+        'Images: STYLE ANCHOR, then CONTACT SHEET (items 1 to 2), then PROPS SHEET (items 3 to 4).',
+        'ITEMS:',
+        '1. set set-the-square',
+        '2. character pieter',
+        '3. prop the-abandoned-bell-206-jetranger',
+        '4. prop getaway-vehicle',
+        'PROPS (each must be the thing its name says):',
+        '- prop the-abandoned-bell-206-jetranger: The abandoned Bell 206 JetRanger (a helicopter)',
+        '- prop getaway-vehicle: Getaway vehicle: a battered dark blue estate car',
+      ].join('\n'),
+    );
+    expect(castReviewPrompt({ period: 'today', items: [], anchored: false, props: props.slice(0, 1) }).split('\n').slice(1, 4)).toEqual(['Images: PROPS SHEET (items 1 to 1) (no style anchor set).', 'ITEMS:', '1. prop the-abandoned-bell-206-jetranger']);
+    const was = ['PERIOD: today', 'Images: STYLE ANCHOR, then CONTACT SHEET.', 'ITEMS:', '1. set set-the-square', '2. character pieter'].join('\n');
+    expect(castReviewPrompt({ period: 'today', items, anchored: true })).toBe(was);
+    expect(castReviewPrompt({ period: 'today', items, anchored: true, props: [] })).toBe(was);
   });
 });

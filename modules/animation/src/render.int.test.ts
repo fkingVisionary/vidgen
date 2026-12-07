@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { BATCH_OPERATION, EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, encodeWav, withSimulatedBatch, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SimulatedBatchOptions } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
@@ -55,6 +56,8 @@ class FakeRenderAI extends FakeStoryboardAI {
   animationSystems: Record<string, { system: string; cached: boolean }[]> = {};
   lookCalls = 0;
   rejectQuay = false;
+  /** The asset QA finds lettering in every painted map set (PILOT-FIX-5a). */
+  rejectMap = false;
   /** The contact-sheet review flags the bulb (once per render); off, it flags nothing. */
   reviewFlags = true;
 
@@ -75,10 +78,12 @@ class FakeRenderAI extends FakeStoryboardAI {
         notes: [],
       });
     }
-    // Every picture passes, but (when told to) the quay: the QA sees people in it, every time.
+    // Every picture passes, but (when told to) the quay: the QA sees people in it, every time; and the map set: it sees
+    // lettering in it, every time.
     if (req.task === 'animation.cast-qa') {
       const reject = this.rejectQuay && user.includes('canal quay');
-      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], issues: reject ? ['two porters stand on the quay'] : [] });
+      const lettered = this.rejectMap && user.includes('seen from high above');
+      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: !lettered, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], issues: reject ? ['two porters stand on the quay'] : lettered ? ['the river is lettered "AMSTEL"'] : [] });
     }
     if (req.task === 'animation.cast-review') {
       const bulb = this.reviewFlags ? Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0) : 0;
@@ -428,6 +433,54 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     await run();
     expect(told(from)).toEqual([]);
     expect((await trader()).baseAssetId).toBe(traderAfter.baseAssetId);
+  });
+
+  it('Say What? (never blank, PILOT-FIX-5a): a map shot whose painted map set fails its asset QA is shown as the plain map, and the render goes on', { timeout: 600_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.rejectMap = true;
+    // The look judge passes every scene at its first look (the re-staging round is the first test's).
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    // The second shot made a map of two places (the storyboard engine's own map shots are its tests): on Say What? it
+    // is a scene in its painted map set, with people.
+    const rows = await db.shot.findMany({ where: { storyboardId }, orderBy: { sortOrder: 'asc' } });
+    const map = rows[1]!;
+    const dataSpec = {
+      chartType: 'MAP',
+      title: 'From Haarlem to Amsterdam',
+      items: [
+        { label: 'Haarlem', figure: null, date: null, place: 'Haarlem', claimKey: 'I1' },
+        { label: 'Amsterdam', figure: null, date: null, place: 'Amsterdam', claimKey: 'I2' },
+      ],
+      note: '',
+    };
+    await db.shot.update({ where: { id: map.id }, data: { treatment: 'MAP_ANIMATION', direction: { ...(map.direction as Record<string, unknown>), dataSpec } as Prisma.InputJsonValue } });
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.error).toBeNull();
+    expect(done.status).toBe('SUCCEEDED');
+    const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+    // The map set had its bounded round: three pictures of the land seen from high above (never "map"), each rejected
+    // for its lettering.
+    const painted = priced.prompts.filter((p) => p.includes('seen from high above'));
+    expect(painted).toHaveLength(3);
+    for (const p of painted) expect(p).not.toMatch(/\bmaps?\b/i);
+    expect(report.missingCast).toContainEqual({ kind: 'set', key: 'set-map-haarlem-amsterdam', reason: 'failed the asset QA after its regenerations' });
+    // The shot is the plain map, told why, in its scene and in the cast plan's notes; the progress says so.
+    const why = 'its set set-map-haarlem-amsterdam failed the asset QA after 3 attempt(s), each told what the one before was rejected for (has text in it; the river is lettered "AMSTEL")';
+    const scene = report.scenes.list.find((x) => x.shotKey === map.shotKey)!;
+    expect(scene.template).toBe('map');
+    expect(scene.notes).toContain(`shown as the plain map (the map template) instead of its scene in the painted map set, which could not be shown: ${why}`);
+    expect(report.castPlan!.notes).toContain(`${map.shotKey}: shown as the plain map (the map template) instead of its scene in the painted map set, which could not be shown: ${why}`);
+    const progress = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' } })).map((e) => e.message);
+    expect(progress.some((m) => m.startsWith(`Never blank: 1 map shot(s) shown as the plain map (the map template) instead of their scene in the painted map set, which could not be shown: ${map.shotKey}: its set set-map-haarlem-amsterdam failed the asset QA`))).toBe(true);
+    // The props were reviewed against their names on a sheet of their own; the bulb flagged there was drawn again.
+    expect(report.castReview).toMatchObject({ ran: true, flagged: [{ kind: 'prop', key: 'tulip-bulb', regenerated: true }] });
+    expect(report.castReview!.notes.join(' | ')).toMatch(/the props were reviewed against their names on a sheet of their own \(media asset [0-9a-f-]+\)/);
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(1);
   });
 
   it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {

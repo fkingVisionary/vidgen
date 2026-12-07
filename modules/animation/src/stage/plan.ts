@@ -102,23 +102,37 @@ export const stagedMap = (s: Pick<ShotInput, 'treatment' | 'maps'>): boolean => 
 
 /**
  * Added to the render's checkpoint version where the channel stages its maps: those shots are choreographed, cast and
- * judged as scenes, so saved answers from before are not reused. Every other channel's version is as it was.
+ * judged as scenes, so saved answers from before are not reused. Every other channel's version is as it was. 2: the
+ * map set is painted as the land seen from high above, and a staged map whose map set cannot be shown is drawn as the
+ * plain map (the never-blank step's saved "maps" decision).
  */
-export const STAGED_MAPS_SUFFIX = 'maps-1';
+export const STAGED_MAPS_SUFFIX = 'maps-2';
 
 /** The places a map shot names, in its order (its data's places, at most eight). */
 export const placesOf = (shot: Pick<ShotInput, 'spec'>): string[] => [...new Set((shot.spec.dataSpec?.items ?? []).map((i) => i.place?.trim()).filter((p): p is string => !!p))].slice(0, 8);
 
-/** Whether a set is a map (its key, name or description says so). */
-export const isMapSet = (x: { key: string; name: string; description: string }): boolean => /\bmaps?\b/i.test(`${x.key.replace(/-/g, ' ')} ${x.name} ${x.description}`);
+/**
+ * Whether a set is a map: its key, name or description says so (a map set's name says "Map of …"), or it is painted
+ * from MAP_SET_DESCRIPTION, which never says "map" (a map set whose own words asked for a map, once repainted).
+ */
+export const isMapSet = (x: { key: string; name: string; description: string }): boolean => x.description === MAP_SET_DESCRIPTION || /\bmaps?\b/i.test(`${x.key.replace(/-/g, ' ')} ${x.name} ${x.description}`);
 
 /**
- * What a map set is painted from (PILOT-FIX-5a): a plain picture-book map in the channel's style, and no place name.
- * An image model letters the names it is given on a map, and a set with letters in it is rejected (on a channel whose
- * anchors are style only, a shot whose own set cannot be had stops the render).
+ * What a map set is painted from (PILOT-FIX-5a): the area seen from high above as a flat-colour picture-book
+ * landscape, the land the people point at. Its words name no place and never say "map", "label", a pin or a route: an
+ * image model letters the names it is given and draws a map's lettering when asked for a map, and a set with letters
+ * in it fails the asset QA. The image model runs at guidance 1, where a negative prompt does nothing (KI-51), so these
+ * words are all it is told besides the set prompt's own "no text" (EMPTY_OF_PEOPLE_AND_WORDS).
  */
 export const MAP_SET_DESCRIPTION =
-  'a plain, unlabelled picture-book map seen from above, in flat colours: green land, blue water with a coastline or a river, a few winding roads and tiny landmark shapes (houses, trees, a church tower)';
+  'a wide stretch of country seen from high above, looking straight down, painted as a flat-colour picture-book landscape: patchwork green fields, soft rounded hills, a blue river winding across it to a strip of coastline, pale winding roads, and tiny houses, trees and a church tower dotted along them';
+
+/**
+ * Words in a map set's description that invite lettering (a map, a label, a name, a pin, a route): a new map set
+ * whose description has one is painted from MAP_SET_DESCRIPTION instead (checkCastPlan).
+ */
+export const LETTERING_WORDS =
+  /\b(?:maps?|atlas(?:es)?|unlabell?ed|labell?(?:ed|s)?|names?|named|signs?|signposts?|pins?|markers?|arrows?|routes?|compass(?:es)?|legends?|charts?|grids?|scale bars?|texts?|letters?|lettering|words?|writing|written|numbers?)\b/i;
 
 /**
  * The painted map set of a staged map shot (PILOT-FIX-5a): painted from MAP_SET_DESCRIPTION, named for the area it

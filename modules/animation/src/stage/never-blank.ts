@@ -1,9 +1,10 @@
 import { RenderStageParams } from '@docengine/core';
 import type { BuiltScenes } from './build.ts';
 import { bareScenes, spritesOf } from './motion.ts';
-import type { PlannedScene } from './plan.ts';
+import { placesOf, planScenes, stagedMap, type PlannedScene } from './plan.ts';
 import { isInsertCard } from './rules.ts';
-import { needOfPath } from './types.ts';
+import type { ChoreographyOutput } from './schemas.ts';
+import { needOfPath, type PlanContext, type ShotInput } from './types.ts';
 
 /**
  * Never blank (2026-12-07). The first live look test showed a shot as a blank
@@ -36,7 +37,9 @@ import { needOfPath } from './types.ts';
  *
  * In a run that is not a mock, any of them stops the run with every reason
  * (NeverBlankError); a mock run, whose pictures are placeholders anyway,
- * carries on and reports them.
+ * carries on and reports them. The one exception (PILOT-FIX-5a): a render
+ * shows a staged map shot whose painted map set cannot be had as its plain
+ * map template instead (PlainMap, below).
  */
 export interface UnshowableShot {
   /** The scene's id. */
@@ -122,4 +125,82 @@ export class NeverBlankError extends Error {
 /** Throws NeverBlankError when a run that is not a mock has a shot it cannot show. */
 export function assertShowable(shots: readonly UnshowableShot[], run: { mock: boolean }): void {
   if (shots.length && !run.mock) throw new NeverBlankError(shots);
+}
+
+// ── A painted map set never stops a render (PILOT-FIX-5a) ───────────────────
+
+/**
+ * A map shot shown as its plain map. Where the channel stages its maps (stagesMaps: Say What?), a map shot is a scene
+ * in a painted map set with its people; a map set that cannot be had (its painting failed the asset QA, and a map
+ * picture is prone to lettering; or it was over the ceiling, or the provider failed) would make the shot unshowable
+ * and stop the whole render after its staging and its cast were paid for. Such a shot is shown as the map template
+ * instead, as story 1's third render drew it: the plain map of its places, with no people. So is a staged map that
+ * cannot be shown for another reason (a MOCK placeholder in it, say): the map template needs none of its pictures.
+ * Every other unshowable shot still stops the render. A render saves which shots it showed plain, so a resumed one
+ * shows the same.
+ */
+export interface PlainMap {
+  shotKey: string;
+  /** Why its scene in the painted map set could not be shown (the never-blank reasons: the asset QA's, or what else). */
+  why: string;
+}
+
+/** The staged maps among the shots a run cannot show, in shot order, each with why: those the map template can draw (they name their places). */
+export function plainMapsOf(unshowable: readonly UnshowableShot[], shots: readonly ShotInput[]): PlainMap[] {
+  const out: PlainMap[] = [];
+  for (const shot of shots) {
+    if (!stagedMap(shot) || !placesOf(shot).length) continue;
+    const why = unshowable.filter((u) => u.shotKey === shot.key).map((u) => u.why);
+    if (why.length) out.push({ shotKey: shot.key, why: why.join('; ') });
+  }
+  return out;
+}
+
+/** The shots a render shows plain: those it saved (a resumed render decides as the first attempt did), then any other found now. */
+export const plainMapsDecided = (saved: readonly PlainMap[], now: readonly PlainMap[]): PlainMap[] => [...saved, ...now.filter((p) => !saved.some((s) => s.shotKey === p.shotKey))];
+
+/** What a plain map's scene (and the render's cast plan) notes. */
+export const plainMapNote = (p: PlainMap): string => `shown as the plain map (the map template) instead of its scene in the painted map set, which could not be shown: ${p.why}`;
+
+/** The render's progress line for the maps it shows plain. */
+export const plainMapsProgress = (shown: readonly PlainMap[]): string =>
+  `Never blank: ${shown.length} map shot(s) shown as the plain map (the map template) instead of their scene in the painted map set, which could not be shown: ${shown.map((p) => `${p.shotKey}: ${p.why}`).join(' | ')}`;
+
+/**
+ * Never blank where the channel stages its maps (the render's step, PILOT-FIX-5a): the staged maps among the shots
+ * it cannot show are shown plain, re-planned from the same answers, and never blank is asked again of the scenes as
+ * they are now (what is still unshowable stops the render). The decision is saved through `decide`, a checkpoint
+ * step: on a first attempt it saves and gives back the maps found now; on a resumed render it gives back the ones
+ * saved then, so the same shots are shown plain whatever the cast has by then (a map found now as well is added).
+ */
+export async function showUnshowableMapsPlain(a: {
+  ctx: PlanContext;
+  outputs: readonly (ChoreographyOutput | null)[];
+  planned: { scenes: PlannedScene[]; notes: string[] };
+  unshowable: UnshowableShot[];
+  decide: (now: PlainMap[]) => Promise<readonly PlainMap[]>;
+  /** Never blank of re-planned scenes, built with the shots as they now are. */
+  recheck: (scenes: readonly PlannedScene[], shots: readonly ShotInput[]) => UnshowableShot[];
+}): Promise<{ shots: readonly ShotInput[]; planned: { scenes: PlannedScene[]; notes: string[] }; unshowable: UnshowableShot[]; shown: PlainMap[] }> {
+  const now = plainMapsOf(a.unshowable, a.ctx.shots);
+  const plain = plainMapsDecided(await a.decide(now), now);
+  if (!plain.length) return { shots: a.ctx.shots, planned: a.planned, unshowable: a.unshowable, shown: [] };
+  const again = showMapsPlain(a.ctx, a.outputs, plain);
+  return { shots: again.shots, planned: again.planned, unshowable: a.recheck(again.planned.scenes, again.shots), shown: again.shown };
+}
+
+/**
+ * The scenes again with those map shots routed to the map template (`maps: true`): a pure re-plan from the same
+ * choreography answers, every other scene as it was planned. `shown`: the maps that are now the map template (each
+ * scene notes why); a shot the template cannot draw is staged as before, and is still unshowable.
+ */
+export function showMapsPlain(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[], plain: readonly PlainMap[]): { shots: ShotInput[]; planned: { scenes: PlannedScene[]; notes: string[] }; shown: PlainMap[] } {
+  const shots = ctx.shots.map((s) => (plain.some((p) => p.shotKey === s.key) ? { ...s, maps: true } : s));
+  const again = planScenes({ ...ctx, shots }, outputs);
+  const shown = plain.filter((p) => again.scenes.some((x) => x.shotKey === p.shotKey && x.template === 'map'));
+  const scenes = again.scenes.map((x) => {
+    const p = shown.find((m) => m.shotKey === x.shotKey);
+    return p ? { ...x, notes: [...x.notes, plainMapNote(p)] } : x;
+  });
+  return { shots, planned: { scenes, notes: again.notes }, shown };
 }
