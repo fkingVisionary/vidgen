@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, RenderStageParams, honestyLabelsOf, narratorZone, type ChannelNarrator, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
-import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { shotLight } from './rules.ts';
 import { needOfPath, type ShotInput } from './types.ts';
@@ -38,6 +38,27 @@ export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.6-2026-12-04';
  */
 export const SPOKEN_CORNER_LABEL = '- THE CORNER LABEL: the small "Illustration" tag in the top-left corner of a drawn document is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it. A legend, a reconstruction or an invented figure carries no tag on this channel (the narration says what it is): never ask for one.\n';
 export const SPOKEN_LOOK_SUFFIX = 'spoken-1';
+
+/**
+ * PILOT-FIX-5a: the scale line of the cut-out cartoon without a guide. Story 1's third render drew its getaway car and
+ * its helicopter as toys at the people's feet, and its judge, told only that objects have "plausible sizes next to a
+ * person", never said so. Its issue starts with "SCALE:" (as "EMPTY:" and "WORDS:" do) and goes to the re-staging
+ * with the others. The same render's helicopter was a library picture of a car: a vehicle drawn as another kind than
+ * its cast item names is a drawing defect of that picture (castDefects), drawn again for the next render. A render
+ * under such a guide records SCALE_PROMPT_SUFFIX (stage/scale.ts) in its version; every other judge's prompt is as it
+ * was.
+ */
+export const SCALE_LOOK_LINE =
+  "- SCALE AGAINST THE PEOPLE: check every vehicle, piece of furniture, door and building against the adults beside it. A car is about chest to shoulder high on an adult, a van or a lorry taller than one and a bus far taller, a bicycle or a cart hip high, a table waist high, a door taller than a person, a building towers over them. A vehicle or a big object stands on the ground behind or beside the people, never in front of a face and never in the air. One drawn toy-sized (a car at someone's ankles, a helicopter a person could pick up) or giant (a cup as big as a head) is 4 at most on composition and physics; write the issue starting with 'SCALE:', saying what it is and how big it should be against whom (\"SCALE: the car is ankle high: make it chest to shoulder high on the man, on the ground behind him\"). A vehicle drawn as another kind than its cast item names (a car on screen for a prop named as a helicopter) is a drawing defect of that picture: name it in castDefects.\n";
+
+/**
+ * PILOT-FIX-5a: how the judge of a channel that stages its maps (stagesMaps) is told a map shot is translated: a scene
+ * in a painted map set with the shot's people, never a schematic with names, so neither its people nor its missing
+ * labels are marked down. A render under such a guide records STAGED_MAPS_SUFFIX (stage/plan.ts) in its version.
+ */
+export const STAGED_MAP_TRANSLATION =
+  'a map shot as its people in front of a painted cartoon map of the area with no names, pins or arrows on it (the narration names the places: never ask for a label, a pin or a route line), ';
+
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
@@ -224,10 +245,10 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // The channel's staging rules (SW-031): an empty scene and floating words are defects (none: the rubric as it was).
   const staging = stagingRules(guide.profile);
   const translates = staging?.people && !guideInEveryScene(v)
-    ? `an "empty" or "no people" shot told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, a clerk at a ledger for a record), a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} for a real person who cannot be shown, to film a page, hands or a texture, or to show a sourced painting.`
+    ? `an "empty" or "no people" shot told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, a clerk at a ledger for a record), ${stagesMaps(guide) ? STAGED_MAP_TRANSLATION : ''}a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} for a real person who cannot be shown, to film a page, hands or a texture, or to show a sourced painting.`
     : guideInEveryScene(v)
     ? 'the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.'
-    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, ${cartoonWithoutGuide(v) ? 'one object shown large on a sunburst insert card with its name instead of a close-up (the card is this channel\'s device: never a missing set, and its object is not floating), ' : ''}a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
+    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, ${cartoonWithoutGuide(v) ? 'one object shown large on a sunburst insert card with its name instead of a close-up (the card is this channel\'s device: never a missing set, and its object is not floating), ' : ''}${stagesMaps(guide) ? STAGED_MAP_TRANSLATION : ''}a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
   const sets = flat
     ? 'The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.'
     : dramaticLight(v)
@@ -242,7 +263,8 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // The channel's narrator on screen (its profile's visual.narrator): intended, and a scene he is in the way of is one code
   // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
   const narrator = guide.profile.visual.narrator ? `- ${narratorLookLine(guide.profile.visual.narrator)}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';
-  const defects = staging ? stagingDefects(staging) : '';
+  // Scale against the people (PILOT-FIX-5a): the cut-out cartoon without a guide only.
+  const defects = `${staging ? stagingDefects(staging) : ''}${cartoonWithoutGuide(v) ? SCALE_LOOK_LINE : ''}`;
   const mode = onScreenTextOf(guide);
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.

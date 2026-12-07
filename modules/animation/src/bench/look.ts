@@ -20,6 +20,7 @@ import { LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf,
 import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/never-blank.ts';
 import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
+import { MAX_LARGE_PROP_HEIGHT, largeSprites } from '../stage/scale.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, type CastNeed } from '../stage/types.ts';
@@ -508,7 +509,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     if (meta?.width && meta.height) aspects.set(path, meta.width / meta.height);
   }
   const build = (light: ReadonlyMap<string, Ambient | null>, rests: ReadonlyMap<string, SetSurfaces | null>) =>
-    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {}) });
+    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: largeSprites(plan), maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}) });
   // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
   // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
   // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are

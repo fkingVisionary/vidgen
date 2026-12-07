@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, isInsertCard } from './rules.ts';
+import { onTheFloor, type LargeProps } from './scale.ts';
 
 /**
  * Prop physics (2026-12-06, after floating windows, parchments, pipes and
@@ -17,6 +18,9 @@ import { FLOOR_Y, isInsertCard } from './rules.ts';
  *   the frame it lands on a surface; it may also leave the frame).
  * - A held object is not a prop at all: it is drawn into the character's pose
  *   ("holding a clay pipe").
+ * - A large object (a vehicle, a big piece of furniture: LargeProps, PILOT-FIX-5a)
+ *   stands on the floor, never on a table: every key of it on the floor line,
+ *   behind the actors, under its own size cap.
  */
 
 export const SURFACES_TASK = 'animation.set-surfaces';
@@ -82,11 +86,11 @@ const widthOf = (height: number) => (height * 0.8 * 9) / 16;
 /** Inside the frame enough to be seen resting there. */
 const inFrame = (x: number, y: number) => x > 0.02 && x < 0.98 && y > 0.02 && y < 0.98;
 
-/** The resting place for a prop near x: on the surface under it (the nearest one), else on the floor. */
-export function restingPlace(x: number, height: number, s: SetSurfaces | null): { x: number; y: number; on: string } {
+/** The resting place for a prop near x: on the surface under it (the nearest one), else on the floor; `floorOnly` (a large object): the floor. */
+export function restingPlace(x: number, height: number, s: SetSurfaces | null, floorOnly = false): { x: number; y: number; on: string } {
   const half = widthOf(height) / 2;
   const fits = (surf: Surface) => surf.x1 - surf.x0 >= half * 2;
-  const candidates = (s?.surfaces ?? []).filter(fits);
+  const candidates = floorOnly ? [] : (s?.surfaces ?? []).filter(fits);
   const dist = (surf: Surface) => (x < surf.x0 ? surf.x0 - x : x > surf.x1 ? x - surf.x1 : 0);
   const best = candidates.sort((a, b) => dist(a) - dist(b))[0];
   if (best && dist(best) <= 0.25) {
@@ -100,13 +104,26 @@ export function restingPlace(x: number, height: number, s: SetSurfaces | null): 
 /**
  * Every prop of a scene settled: a resting prop sits on the surface under it,
  * a moving prop that stops inside the frame lands on one. Resting props go
- * behind the actors (they stand in front of the furniture). Returns what moved.
+ * behind the actors (they stand in front of the furniture). A large object
+ * (`large`) stands on the floor all the way, behind the actors, wherever it
+ * rests or drives. Returns what moved.
  */
-export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false): { params: RenderStageParams; notes: string[] } {
+export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false, large?: Pick<LargeProps, 'sprites'>): { params: RenderStageParams; notes: string[] } {
   // An insert card has no floor and no furniture: its object is shown in the middle of the card.
   if (isInsertCard(p)) return { params: p, notes: [] };
   const notes: string[] = [];
   const props: StageProp[] = p.props.map((prop) => {
+    if (large?.sprites.has(prop.sprite)) {
+      const floored = onTheFloor(prop, s?.floorY ?? FLOOR_Y);
+      const last = floored.keys[floored.keys.length - 1]!;
+      // Where it stops inside the frame it is wholly in the picture, on the floor (never on a table).
+      if (inFrame(last.x, last.y)) {
+        const spot = restingPlace(last.x, prop.height, s, true);
+        floored.keys[floored.keys.length - 1] = { ...last, x: spot.x, y: spot.y };
+      }
+      if (JSON.stringify(floored) !== JSON.stringify(prop)) notes.push(`prop ${prop.id} stands on the floor (a large object)`);
+      return floored;
+    }
     const placement = prop.placement ?? 'rests';
     const keys = [...prop.keys];
     if (placement === 'rests') {
@@ -223,13 +240,24 @@ const REST_TOLERANCE = 0.012;
  * the set under it; or it ends outside the frame; or it sits in a thought
  * bubble or rides on a shape. An insert card has no floor: its one object is
  * shown large in the middle of the card, which is the other allowed way to
- * show a lone object.
+ * show a lone object. A large object (`large`, PILOT-FIX-5a) is held to its
+ * own cap instead, and is in order only with every key on the floor line.
  */
-export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false): PropIssue[] {
+export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): PropIssue[] {
   if (isInsertCard(p)) return [];
   const floor = s?.floorY ?? FLOOR_Y;
   const issues: PropIssue[] = [];
   for (const prop of p.props) {
+    if (large?.sprites.has(prop.sprite)) {
+      if (prop.height > large.maxHeight + 1e-9) {
+        issues.push({ prop: prop.id, kind: 'too-large', why: `it is ${round3(prop.height)} of the frame tall (a large object is at most ${large.maxHeight}; a standing person is about 0.55)` });
+      }
+      const off = prop.keys.find((k) => Math.abs(k.y + prop.height / 2 - floor) > REST_TOLERANCE);
+      if (off || prop.attachTo !== undefined) {
+        issues.push({ prop: prop.id, kind: 'floats', why: off ? `a large object off the floor: at x ${round3(off.x)} its bottom is at y ${round3(off.y + prop.height / 2)}, not on the floor line at ${round3(floor)} (a vehicle or a big piece of furniture stands on the floor, never on a table, carried or flying)` : 'a large object riding on a shape (a vehicle or a big piece of furniture is never carried)' });
+      }
+      continue;
+    }
     if (maxHeight !== undefined && prop.height > maxHeight + 1e-9) {
       issues.push({ prop: prop.id, kind: 'too-large', why: `it is ${round3(prop.height)} of the frame tall (a prop in a place is at most ${maxHeight}; a standing person is about 0.55)` });
     }
@@ -257,21 +285,27 @@ export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeigh
 }
 
 /**
- * The precheck applied: an oversized prop is brought down to `maxHeight` and
- * settled again; a prop that still floats is taken out of the scene (the
- * place without the object is a picture; the object pasted over it is not).
+ * The precheck applied: an oversized prop is brought down to `maxHeight` (a
+ * large object to its own cap) and settled again; a prop that still floats is
+ * taken out of the scene (the place without the object is a picture; the
+ * object pasted over it is not).
  */
-export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
-  const caught = propIssues(p, s, maxHeight, travel);
+export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
+  const caught = propIssues(p, s, maxHeight, travel, large);
   if (!caught.length) return { params: p, notes: [], caught };
   const notes: string[] = [];
   let params = p;
-  if (maxHeight !== undefined && caught.some((i) => i.kind === 'too-large')) {
-    const large = new Set(caught.filter((i) => i.kind === 'too-large').map((i) => i.prop));
-    params = settleProps({ ...p, props: p.props.map((x) => (large.has(x.id) ? { ...x, height: maxHeight } : x)) }, s, travel).params;
+  const isLarge = (x: StageProp) => !!large?.sprites.has(x.sprite);
+  const cap = (x: StageProp) => (isLarge(x) ? large!.maxHeight : maxHeight);
+  if (caught.some((i) => i.kind === 'too-large')) {
+    const tooLarge = new Set(caught.filter((i) => i.kind === 'too-large').map((i) => i.prop));
+    params = settleProps({ ...p, props: p.props.map((x) => (tooLarge.has(x.id) && cap(x) !== undefined ? { ...x, height: cap(x)! } : x)) }, s, travel, large).params;
     for (const i of caught.filter((x) => x.kind === 'too-large')) notes.push(`prop ${i.prop} made smaller and set down: ${i.why}`);
+  } else if (caught.some((i) => isLarge(p.props.find((x) => x.id === i.prop)!))) {
+    // A large object off the floor is set on it before anything is left out.
+    params = settleProps(p, s, travel, large).params;
   }
-  const left = propIssues(params, s, maxHeight, travel);
+  const left = propIssues(params, s, maxHeight, travel, large);
   if (left.length) {
     const out = new Set(left.map((i) => i.prop));
     params = { ...params, props: params.props.filter((x) => !out.has(x.id)) };

@@ -1,9 +1,9 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
 import { clearOfCornerX } from './narrator.ts';
-import { routeOf, wordsOver } from './plan.ts';
+import { placesOf, routeOf, stagedMap, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
-import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
 import { soundSection } from '../sfx/prompt.ts';
 
 /**
@@ -163,6 +163,20 @@ ${soundSection(guide)}Return one scene per shot given (shotKey as given), and th
 }
 
 /**
+ * PILOT-FIX-5a, the cut-out cartoon without a guide: a vehicle or another large object (LARGE in the cast) at its real
+ * size, on the floor behind or beside the people. A render under such a guide records SCALE_PROMPT_SUFFIX.
+ */
+export const LARGE_STAGING_RULE =
+  '- A VEHICLE OR A LARGE OBJECT (marked LARGE in the cast) stands on the floor or the ground at its real size (a car comes up to an adult\'s chest or shoulder): give it placement "rests", or "moves" along the floor (never an arc), and an x behind or beside the people, never in front of a face. Nobody holds, carries or throws it; code sets it on the floor, behind the actors.';
+
+/**
+ * PILOT-FIX-5a, a channel that stages its maps (stagesMaps): a map shot is a scene in its painted map set with its
+ * people, never a schematic. A render under such a guide records STAGED_MAPS_SUFFIX.
+ */
+export const MAP_STAGING_RULE =
+  '- A MAP SHOT (marked MAP) IS A SCENE: stage it in its map set (a painted cartoon map of the area seen from above, with nothing written on it) with the shot\'s people in front of it, pointing out the places in the order the narration names them (a pointing pose, a look, a camera pan or punch-in from one place to the next). Never pins, arrows, route lines or labels: the narration names the places.';
+
+/**
  * The system prompt of a channel with staging rules (SW-031): the same stage, with people in every shot, no words on
  * the picture where pops are off (the answer has no pops field) and props on the floor or a table where the channel
  * grounds them. A channel without staging rules never reaches here: its prompt is choreographySystemPrompt's own.
@@ -195,7 +209,9 @@ ${gravity}${s.grounded ? `
 - A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand"). Never put a prop next to a hand to fake holding it.
 - COUNT AS THE NARRATION DOES: show as many of an object as the words say (two boxes are two, never four), and an object a person holds in their pose is never also a prop in that shot.${s.grounded ? ' An object set down stays where it was put: in the next shots in the same set it rests at the same x until someone picks it up (code keeps a resting prop at its spot from shot to shot in one place).' : ''}${mode === 'none' ? `
 - A TRANSITION SHOT IS A TURN IN THE STORY, NEVER A CARD: stage it in the set of the shot before it, with the people of that scene doing the turn (a freeze mid-step, a double take, walking backwards for a rewind, a glance at the clock), and let the camera carry it (a quick pan, a punch-in, a slow push).` : ''}
-- Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
+- Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.${cartoonWithoutGuide(v) ? `
+${LARGE_STAGING_RULE}` : ''}${stagesMaps(guide) ? `
+${MAP_STAGING_RULE}` : ''}
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
@@ -226,7 +242,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex): string {
   return [
     `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
-    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height): ${p.description.slice(0, 160)}`) : ['- no props']),
+    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? '; LARGE: it stands on the floor behind or beside the people, never held' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, 160)} (shots ${x.shots.join(', ')})`),
   ].join('\n');
 }
@@ -258,11 +274,12 @@ export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects
   const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail) : null)).filter((x): x is string => x !== null);
   const document = routeOf(shot.treatment) === 'document';
   return [
-    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}${shot.cards === false && shot.treatment === 'TRANSITION' ? ' (a turn in the story: staged in the current scene with its people, never a card)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
+    `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}${shot.cards === false && shot.treatment === 'TRANSITION' ? ' (a turn in the story: staged in the current scene with its people, never a card)' : ''}${stagedMap(shot) ? ' (a MAP: a scene in its painted map set, its people pointing out the places)' : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
     line('  what is seen', spec.description),
     line('  purpose', spec.purpose),
     line('  composition', spec.composition),
     line('  environment', spec.environment.description),
+    stagedMap(shot) ? `  places (in the order named; the narration names them, nothing is written): ${placesOf(shot).join(', ') || 'as the narration names them'}` : null,
     line('  mood', spec.mood),
     line('  lighting', spec.lighting),
     spec.objects.length ? `  objects: ${spec.objects.map((o) => o.name).join(', ')}` : null,

@@ -31,6 +31,7 @@ import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
 
@@ -77,12 +78,14 @@ const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARC
  * How a treatment is rendered. Revision 2: a text card (motion) only for a
  * chapter opener — a TRANSITION, or a text/motion-graphic treatment that
  * opens its section; anywhere else that shot is staged visually (a set,
- * a camera move, props and pops such as "THE LEGEND SAYS…").
+ * a camera move, props and pops such as "THE LEGEND SAYS…"). A map is the
+ * map template, except where the channel stages its maps (`maps` false,
+ * PILOT-FIX-5a): there it is a stage scene in a painted map set.
  */
-export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true): SceneRoute {
+export function routeOf(treatment: VisualTreatment | null, opener = false, cards = true, maps = true): SceneRoute {
   if (treatment === null || STAGE_TREATMENTS.has(treatment)) return 'stage';
   if (DOCUMENT_TREATMENTS.has(treatment)) return 'document';
-  if (treatment === 'MAP_ANIMATION') return 'map';
+  if (treatment === 'MAP_ANIMATION') return maps ? 'map' : 'stage';
   if (treatment === 'TIMELINE') return 'timeline';
   if (treatment === 'DATA_VISUALIZATION' || treatment === 'INFOGRAPHIC' || treatment === 'DIAGRAM') return 'chart';
   // A channel that draws no words on the picture gets no text card at all (PILOT-FIX-4): story 1's second render
@@ -92,7 +95,44 @@ export function routeOf(treatment: VisualTreatment | null, opener = false, cards
   return opener ? 'motion' : 'stage';
 }
 
-export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true);
+export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener' | 'cards' | 'maps'>) => routeOf(s.treatment, s.opener ?? false, s.cards ?? true, s.maps ?? true);
+
+/** A map shot staged as a scene in its painted map set (the channel stages its maps: stagesMaps, PILOT-FIX-5a). */
+export const stagedMap = (s: Pick<ShotInput, 'treatment' | 'maps'>): boolean => s.treatment === 'MAP_ANIMATION' && s.maps === false;
+
+/**
+ * Added to the render's checkpoint version where the channel stages its maps: those shots are choreographed, cast and
+ * judged as scenes, so saved answers from before are not reused. Every other channel's version is as it was.
+ */
+export const STAGED_MAPS_SUFFIX = 'maps-1';
+
+/** The places a map shot names, in its order (its data's places, at most eight). */
+export const placesOf = (shot: Pick<ShotInput, 'spec'>): string[] => [...new Set((shot.spec.dataSpec?.items ?? []).map((i) => i.place?.trim()).filter((p): p is string => !!p))].slice(0, 8);
+
+/** Whether a set is a map (its key, name or description says so). */
+export const isMapSet = (x: { key: string; name: string; description: string }): boolean => /\bmaps?\b/i.test(`${x.key.replace(/-/g, ' ')} ${x.name} ${x.description}`);
+
+/**
+ * What a map set is painted from (PILOT-FIX-5a): a plain picture-book map in the channel's style, and no place name.
+ * An image model letters the names it is given on a map, and a set with letters in it is rejected (on a channel whose
+ * anchors are style only, a shot whose own set cannot be had stops the render).
+ */
+export const MAP_SET_DESCRIPTION =
+  'a plain, unlabelled picture-book map seen from above, in flat colours: green land, blue water with a coastline or a river, a few winding roads and tiny landmark shapes (houses, trees, a church tower)';
+
+/**
+ * The painted map set of a staged map shot (PILOT-FIX-5a): painted from MAP_SET_DESCRIPTION, named for the area it
+ * shows, keyed by its places so the shots of one map share it. The places are told by the narration and shown by the
+ * people pointing them out.
+ */
+export function mapSetOf(shot: Pick<ShotInput, 'spec'>): Extract<CastNeed, { kind: 'set' }> {
+  const places = placesOf(shot);
+  const around = places.length > 1 ? `${places.slice(0, -1).join(', ')} and ${places.at(-1)}` : places[0];
+  const told = stripText(withoutLighting(shot.spec.environment.description || shot.spec.description || '')).split(/[.;]/)[0]!.trim();
+  const area = (around ? `the area around ${stripText(around)}` : told.replace(/^(?:an? |the )?(?:flat |schematic |simple )*(?:cartoon )?maps? (?:of |showing )?/i, '').slice(0, 100)) || 'the area of the story';
+  const key = castKeyOf(`map ${places.length ? places.join(' ') : area.split(' ').slice(0, 6).join(' ')}`, 'set');
+  return { kind: 'set', key, spec: { key, name: `Map of ${area}`.slice(0, 120), description: MAP_SET_DESCRIPTION } };
+}
 
 /** Shots the choreographer stages (cartoon scenes and documents without a sourced image). */
 export const choreographed = (s: ShotInput) => {
@@ -383,6 +423,8 @@ export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind
 export function setNeedOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'lighting'> = DEFAULT_VISUAL_POLICY): Extract<CastNeed, { kind: 'set' }> {
   const planned = plan?.sets.find((x) => x.shots.includes(shot.key));
   if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
+  // A staged map is played in its painted map set (PILOT-FIX-5a).
+  if (stagedMap(shot)) return mapSetOf(shot);
   const place = stripText(shot.spec.environment.description || shot.spec.description || 'a simple room');
   if (dramaticLight(visual)) {
     const light = shotLight(shot);
@@ -494,8 +536,12 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
       if (rules?.pops !== false) pops.push(...devicePops(device, sceneMs));
       camera = panAcross(sceneMs);
       // The cartoon without a guide: the object lands on a surface of the place at the art director's size against a
-      // person (never the old fixed third of the frame, which made a clog as tall as a doorway).
-      if (object) props.push(lively ? landingProp('object', spritePath.prop(object.key), sceneMs, 0.7, plannedPropHeight(object.key, ctx.plan)) : droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
+      // person (never the old fixed third of the frame, which made a clog as tall as a doorway); a vehicle or another
+      // large object stands on the floor at its real size from the first frame, behind where people would stand.
+      if (object) {
+        const landing = landingProp('object', spritePath.prop(object.key), sceneMs, 0.7, plannedPropHeight(object.key, ctx.plan));
+        props.push(!lively ? droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32) : ctx.plan?.props.find((p) => p.key === object.key)?.large ? onTheFloor(landing) : landing);
+      }
     }
   }
   if (!insert && !known('sets', set.key)) needs.unshift(set);
@@ -899,10 +945,18 @@ export function stageFromChoreography(
       continue;
     }
     if (req) needs.set(`prop:${p.prop}`, req);
-    // Its size is the art director's, against a person (the choreographer's guess made pipes the size of heads).
+    // Its size is the art director's, against a person (the choreographer's guess made pipes the size of heads). A
+    // vehicle or another large object (PILOT-FIX-5a) is its kind's size under its own cap: the plan's, else (no plan,
+    // the cut-out cartoon without a guide) by what the library or the request calls it.
     const planned = ctx.plan?.props.find((x) => x.key === p.prop);
-    const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, MAX_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
-    props.push({ id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height, keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i, placement: p.placement ?? 'rests' });
+    const lib = ctx.cast.props.find((x) => x.key === p.prop);
+    const kind = !planned && cartoonWithoutGuide(v) ? largeKindOf(lib?.name, lib?.description, req?.spec.name, req?.spec.description) : null;
+    const large = planned ? !!planned.large : !!kind;
+    const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, large ? MAX_LARGE_PROP_HEIGHT : MAX_PROP_HEIGHT)) : kind ? round3(clamp(kind.size * PERSON_HEIGHT, 0.02, MAX_LARGE_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
+    const prop: StageProp = { id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height, keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i, placement: p.placement ?? 'rests' };
+    // A large object rests on the floor behind the people (never thrown, dropped or carried); it may drive along it.
+    if (large) notes.push(`prop "${p.id}": a large object at its real size (${height} of the frame tall), on the floor behind the people`);
+    props.push(large ? onTheFloor(prop) : prop);
   }
 
   // Pops (comic text is drawn by the renderer, never painted into a sprite).
@@ -1103,10 +1157,14 @@ export function popRange(text: string, size: number): [number, number] {
 /** Props are hand-sized: a prop taller than this read as a full-frame card (the giant blank parchment). */
 export const MAX_PROP_HEIGHT = 0.3;
 
-/** A prop's height in the frame: the art director's size against a person (a prop the plan does not size: the default), never above the cap. */
+/**
+ * A prop's height in the frame: the art director's size against a person (a prop the plan does not size: the
+ * default), never above the cap: a hand-held object's, or a large object's own (a vehicle, PILOT-FIX-5a).
+ */
 export function plannedPropHeight(key: string, plan?: CastPlan | null): number {
-  const size = plan?.props.find((p) => p.key === key)?.sizeVsPerson ?? DEFAULT_PROP_SIZE;
-  return round3(clamp(size * PERSON_HEIGHT, 0.02, MAX_PROP_HEIGHT));
+  const planned = plan?.props.find((p) => p.key === key);
+  const size = planned?.sizeVsPerson ?? DEFAULT_PROP_SIZE;
+  return round3(clamp(size * PERSON_HEIGHT, 0.02, planned?.large ? MAX_LARGE_PROP_HEIGHT : MAX_PROP_HEIGHT));
 }
 
 /** On a channel with a character in every scene, a scene at least this long always has one (the guide stands in when nobody else is). */
