@@ -1,5 +1,6 @@
 import type { EpisodeSegmentRole, EpisodeSegmentStatus, EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EscalationKind } from './production-progress.ts';
+import type { FrameHoldStep } from './episode-hold.ts';
 import { storiesWords, type JourneyTone } from './journey.ts';
 
 /**
@@ -102,6 +103,8 @@ export const EPISODE_PROGRESS_WORDS = {
     madeAll: "All the presenter's parts are made",
     partsWait: "The presenter's parts are made once every story is animated",
     failed: "A part of the presenter's failed",
+    /** L0-FRAME (KI-640): the episode's hold asks the owner for this step of the presenter's lines, done on the frame's page. */
+    you: { SCRIPT: 'Waits for you: read and approve the script', VOICE: 'Waits for you: have the lines voiced', VOICE_REVIEW: 'Waits for you: approve the narration' } satisfies Record<FrameHoldStep, string>,
     parts: { COLD_OPEN: 'Cold open', INTRO: 'Introduction', TRANSITION: 'Link: story {a} to {b}', CONCLUSION: 'Ending', STORY: 'Story {n}' } satisfies Record<EpisodeSegmentRole, string>,
   },
   now: {
@@ -115,6 +118,9 @@ export const EPISODE_PROGRESS_WORDS = {
     heldRead: 'Waiting for you: read story 1’s script',
     heldWatch: 'Waiting for you: watch story 1',
     heldStopMore: 'Nothing is spent on the other stories until you answer below.',
+    /** L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page (no question here). */
+    heldFrame: { SCRIPT: 'Waiting for you: approve the presenter’s lines', VOICE: 'Waiting for you: have the presenter’s lines voiced', VOICE_REVIEW: 'Waiting for you: approve the presenter’s narration' } satisfies Record<FrameHoldStep, string>,
+    heldFrameMore: 'Do it on the presenter’s page: the episode goes on by itself once it is done.',
     pick: 'Needs you: pick the stories',
     approve: 'Needs you: watch the finished video and approve it',
     ended: { DENIED: 'Stopped: you turned the stories down', REJECTED: 'Stopped: you turned the finished video down', CANCELLED: 'Stopped: the episode was cancelled' },
@@ -132,6 +138,8 @@ export const EPISODE_PROGRESS_WORDS = {
     namesAction: 'Check the names',
     storyAction: 'Open the story',
     frameAction: "Open the presenter's parts",
+    /** L0-FRAME (KI-640): a frame hold's link to the frame's page where its step is done. */
+    frameStep: { SCRIPT: 'Read and approve the lines', VOICE: 'Have the lines voiced', VOICE_REVIEW: 'Listen and approve' } satisfies Record<FrameHoldStep, string>,
     answerAction: 'Answer below',
     watchAction: 'Watch below',
   },
@@ -374,6 +382,8 @@ export interface FrameFacts {
   parts: readonly FramePartFacts[];
   escalation?: { kind: EscalationKind | 'other' } | null;
   names?: number;
+  /** L0-FRAME (KI-640): the episode's hold asks the owner for this step of the frame (absent or null: no such hold). */
+  held?: FrameHoldStep | null;
   /** Where its running frame render resumed after a restart, and whether its queued one waits after one (KI-23). */
   resumed?: { part: number; parts: number } | null;
   interrupted?: boolean;
@@ -433,6 +443,8 @@ export function frameLaneOf(f: FrameFacts): FrameLane {
   const step = byJob ?? FRAME_STEP[eff] ?? 'SCRIPT';
   const at = FRAME_STEPS.indexOf(step);
   if (ENDED.has(f.episodeStatus) && !running.size) return lane(at, 'TODO', EPISODE_PROGRESS_WORDS.stoppedWith);
+  // L0-FRAME: its step is the owner's (nothing else moves it at L0), never "with the Judge".
+  if (f.held && !running.size) return lane(at, 'YOU', w.you[f.held]);
   if (f.escalation && !running.size) return lane(at, 'YOU', EPISODE_PROGRESS_WORDS.escalation[f.escalation.kind] ?? EPISODE_PROGRESS_WORDS.escalation.other!);
   if ((f.names ?? 0) > 0 && !running.size) return lane(at, 'YOU', f.names === 1 ? EPISODE_PROGRESS_WORDS.names.one : fill(EPISODE_PROGRESS_WORDS.names.many, { n: f.names! }));
   if (failed && !running.size && !queued.size) return lane(at, 'FAILED', w.failed);
@@ -473,6 +485,8 @@ export interface NowFacts {
   held: boolean;
   /** The hold is a stop of "Make one story first" (PILOT-SAFE-1; absent or null: another hold, or none). */
   stop?: 'READ' | 'WATCH' | null;
+  /** L0-FRAME (KI-640): the hold asks for this step of the presenter's lines, done on the frame's page (absent or null: another hold, or none). */
+  frameHold?: FrameHoldStep | null;
   /** The journey's own now (deriveEpisodeJourney): said when nothing more specific is known. */
   journey: { tone: JourneyTone; text: string; more: string | null };
   /** PITCHED while stories are still being found (the journey says it). */
@@ -514,6 +528,7 @@ function workNowOf(f: NowFacts): EpisodeNowView {
   if (ENDED.has(f.status)) return { tone: 'ENDED', sentence: w.ended[f.status as keyof typeof w.ended], more: null };
   if (f.status === 'PUBLISHED') return { tone: 'DONE', sentence: w.published, more: null };
   if (f.held && f.stop) return { tone: 'YOU', sentence: f.stop === 'READ' ? w.heldRead : w.heldWatch, more: w.heldStopMore };
+  if (f.held && f.frameHold) return { tone: 'YOU', sentence: w.heldFrame[f.frameHold], more: w.heldFrameMore };
   if (f.held) return { tone: 'YOU', sentence: w.held, more: w.heldMore };
   if (f.status === 'PITCHED' && !f.finding) return { tone: 'YOU', sentence: w.pick, more: null };
   if (f.status === 'AWAITING_APPROVAL') return { tone: 'YOU', sentence: w.approve, more: null };

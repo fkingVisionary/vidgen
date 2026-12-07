@@ -163,6 +163,18 @@ describe('frameLaneOf: the presenter’s parts', () => {
     expect(frameLaneOf({ ...f, status: 'SCRIPT_APPROVED', parts, names: 3 })).toMatchObject({ state: 'YOU', doing: 'Waits for you: how 3 names are said' });
   });
 
+  it('at L0 its step held for the owner says the step is theirs, never the Judge’s, unless a step of it runs (L0-FRAME, KI-640)', () => {
+    const f = { episodeStatus: 'PRODUCING' as const, parts };
+    expect(frameLaneOf({ ...f, status: 'SCRIPT_REVIEW', held: 'SCRIPT' })).toMatchObject({ state: 'YOU', doing: 'Waits for you: read and approve the script', done: 1 });
+    expect(frameLaneOf({ ...f, status: 'SCRIPT_APPROVED', held: 'VOICE' })).toMatchObject({ state: 'YOU', doing: 'Waits for you: have the lines voiced', done: 2 });
+    expect(frameLaneOf({ ...f, status: 'VOICE_REVIEW', held: 'VOICE_REVIEW' })).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve the narration', done: 2 });
+    // Its lines being voiced (the hold clears at the Director's next look): what runs.
+    expect(frameLaneOf({ ...f, status: 'VOICE_GENERATING', running: ['VOICE'], held: 'VOICE' })).toMatchObject({ state: 'WORKING', doing: W.frame.recording });
+    // No such hold (above L0): as before.
+    expect(frameLaneOf({ ...f, status: 'SCRIPT_REVIEW', held: null })).toMatchObject({ state: 'JUDGE', doing: W.frame.checking });
+    expect(frameLaneOf({ ...f, status: 'VOICE_REVIEW' })).toMatchObject({ state: 'JUDGE', doing: W.frame.recordingCheck });
+  });
+
   it('names its parts plainly', () => {
     expect(partLabel('COLD_OPEN', 0)).toBe('Cold open');
     expect(partLabel('INTRO', 0)).toBe('Introduction');
@@ -215,6 +227,11 @@ describe('episodeNowOf: the now line', () => {
     expect(episodeNowOf(now({ held: true, stop: 'READ' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: read story 1’s script', more: W.now.heldStopMore });
     expect(episodeNowOf(now({ held: true, stop: 'WATCH' })).sentence).toBe('Waiting for you: watch story 1');
     expect(episodeNowOf(now({ held: false, stop: 'READ' })).sentence).not.toBe(W.now.heldRead);
+    // L0-FRAME (KI-640): the presenter's step, done on the presenter's page (nothing to answer here).
+    expect(episodeNowOf(now({ held: true, frameHold: 'SCRIPT' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: approve the presenter’s lines', more: W.now.heldFrameMore });
+    expect(episodeNowOf(now({ held: true, frameHold: 'VOICE' })).sentence).toBe('Waiting for you: have the presenter’s lines voiced');
+    expect(episodeNowOf(now({ held: true, frameHold: 'VOICE_REVIEW' })).sentence).toBe('Waiting for you: approve the presenter’s narration');
+    expect(episodeNowOf(now({ held: false, frameHold: 'SCRIPT' })).sentence).not.toBe(W.now.heldFrame.SCRIPT);
     expect(episodeNowOf(now({ status: 'PITCHED' })).sentence).toBe(W.now.pick);
     expect(episodeNowOf(now({ status: 'AWAITING_APPROVAL' })).sentence).toBe(W.now.approve);
     expect(episodeNowOf(now({ status: 'CANCELLED', held: true }))).toMatchObject({ tone: 'ENDED', sentence: 'Stopped: the episode was cancelled' });

@@ -282,6 +282,8 @@ export const JOURNEY_WORDS = {
     stuck: 'Nothing moves until it is nudged.',
     paused: 'It carries on when the channel is active again.',
     held: 'Nothing moves until you answer.',
+    /** L0-FRAME: a hold with nothing to answer here; the owner's step on the presenter's page lifts it. */
+    heldFrame: 'It goes on by itself once you have done it on the presenter’s page.',
     goesOn: '{Stories} {goes} on.',
   },
   /** "about 1 h 40 min left". */
@@ -328,6 +330,8 @@ export const JOURNEY_WORDS = {
     /** "Make one story first" (PILOT-SAFE-1, SW-040): its two stops. */
     HELD_FIRST_SCRIPT: 'Waiting for you: read story 1’s script',
     HELD_FIRST_WATCH: 'Waiting for you: watch story 1',
+    /** L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page. */
+    HELD_FRAME: 'Waiting for you: the presenter’s lines',
     NEXT: 'Getting the next step ready',
     /** A job no worker has taken yet. */
     QUEUED: 'Waiting to start',
@@ -697,8 +701,8 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   } else if (held) {
     tone = 'YOU';
     const kind = holdKindOf(e.hold!.reason);
-    text = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : w.episode.HELD;
-    more = w.more.held;
+    text = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
+    more = kind === 'frame' ? w.more.heldFrame : w.more.held;
   } else if (LANE_STATUSES.has(e.status)) {
     const working = numbers('NOW');
     const you = numbers('YOU');

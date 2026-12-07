@@ -188,10 +188,12 @@ describe('the other cards and the queue', () => {
 
 describe("an episode's cards (V3)", () => {
   const ID = '0190a5a4-0000-7000-8000-000000000001';
+  const FRAME = '0190a5a4-0000-7000-8000-0000000000f1';
   const episode = (o: Partial<AttentionEpisode> = {}): AttentionEpisode => ({
     id: ID,
     title: 'Fixes that backfired',
     status: 'PITCHED',
+    frameProjectId: FRAME,
     holdReason: null,
     heldAt: null,
     escalation: null,
@@ -295,6 +297,35 @@ describe("an episode's cards (V3)", () => {
   it('nothing for an episode that waits on nothing of the owner', () => {
     expect(episodeCard(episode({ status: 'COMMISSIONING' }))).toBeNull();
     expect(episodeCard(episode({ status: 'PITCHING' }))).toBeNull();
+  });
+
+  it("an L0 frame hold (L0-FRAME): one card for the presenter's step, opening the frame's own page where it is done", () => {
+    const frameHold = (code: string, message: string): Partial<AttentionEpisode> => ({ status: 'PRODUCING', holdReason: `frame: ${message}`, heldAt: ago(4), escalation: { kind: 'frame', code, message, choices: [] } });
+    const script = episodeCard(
+      episode(frameHold('frame-script', `The frame's script v1 for running order v1 is written and waits for the owner's approval (at L0 nothing judges or approves it on its own): read the presenter's lines on /projects/${FRAME}/script and approve them; the episode goes on by itself once they are approved`)),
+    );
+    expect(script).toEqual({
+      id: `EPISODE_HOLD:${ID}`,
+      kind: 'EPISODE_HOLD',
+      group: 'ESCALATED',
+      subject: { type: 'PRODUCTION', id: ID, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      production: { kind: 'EPISODE', id: ID, slug: `episode-${ID}`, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      episode: { id: ID, title: 'Fixes that backfired', href: `/episodes/${ID}` },
+      channel: { id: 'c1', slug: 'say-what', name: 'Say What?' },
+      label: 'Waiting for you: approve the presenter’s lines',
+      sentence: 'The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.',
+      detail: null,
+      since: ago(4),
+      code: null,
+      actions: [link('OPEN', 'Read and approve the lines', `/projects/${FRAME}/script`)],
+      mock: false,
+    });
+    const voice = episodeCard(episode(frameHold('frame-voice', "The frame's script v1 for running order v1 is approved and waits to be voiced (at L0 nothing voices it on its own): have the presenter's lines voiced on /x (only part of them is voiced so far), then approve their narration")))!;
+    expect(voice).toMatchObject({ label: 'Waiting for you: have the presenter’s lines voiced', sentence: expect.stringMatching(/^Only part of the presenter’s lines is voiced\./), actions: [link('OPEN', 'Have the lines voiced', `/projects/${FRAME}/voice?tab=generate&scope=full`)] });
+    const review = episodeCard(episode(frameHold('frame-voice-review', "The frame's narration of its script v1 for running order v1 is recorded and waits for the owner's approval")))!;
+    expect(review).toMatchObject({ label: 'Waiting for you: approve the presenter’s narration', actions: [link('OPEN', 'Listen and approve', `/projects/${FRAME}/voice#narration-gate`)] });
+    // Plain words: no codes, status names, versions or levels.
+    for (const c of [script!, voice, review]) expect(`${c.label} ${c.sentence}`).not.toMatch(/L0|v\d|SCRIPT|VOICE|frame-|Judge|running order/);
   });
 
   it('the badge counts them like any other card', () => {
