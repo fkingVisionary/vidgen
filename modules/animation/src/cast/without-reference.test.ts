@@ -1,17 +1,12 @@
-import { randomUUID } from 'node:crypto';
-import { sayWhatGuide } from '@docengine/channel';
-import { CARTOON_STYLE_PACK, CAST_QA_MAX_REGENERATIONS, CAST_QA_RECORD_MAX_ATTEMPTS, ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide, type CastQaAttempt } from '@docengine/core';
-import type { Database } from '@docengine/database';
-import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type AIProvider, type ImageRequest, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
-import sharp from 'sharp';
+import { CARTOON_STYLE_PACK, CAST_QA_MAX_REGENERATIONS, CAST_QA_RECORD_MAX_ATTEMPTS, type CastQaAttempt } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import type { EffectiveGuide } from '../channel/service.ts';
-import type { CallProvider } from '../ledger.ts';
 import { shotsOfPeople } from '../stage/lost-cast.ts';
 import type { PlannedScene } from '../stage/plan.ts';
 import { CLOTHES_FIRST, STICK_BUILD, characterPrompt } from './prompts.ts';
 import { OFF_BRIEF_PREFIX, STYLE_MISMATCH_REASON } from './qa.ts';
-import { CastLibrary, CastRejectedError, MANY_SHOTS, UNJUDGED_WITHOUT_REFERENCE, WITHOUT_STYLE_REFERENCE, furtherAttempt, promptStyleOf } from './service.ts';
+import { CastRejectedError, MANY_SHOTS, UNJUDGED_WITHOUT_REFERENCE, WITHOUT_STYLE_REFERENCE, furtherAttempt, promptStyleOf } from './service.ts';
+import { library, type Ledger } from './testing.ts';
 
 /**
  * A person the asset QA keeps rejecting for the style anchor's clothes (PILOT-FIX-5b). On Say What?, whose modern
@@ -24,7 +19,6 @@ import { CastLibrary, CastRejectedError, MANY_SHOTS, UNJUDGED_WITHOUT_REFERENCE,
  * MOCK pictures and storage, a scripted vision model, an in-memory library (no database).
  */
 
-const CHANNEL_ID = '0193f6a0-0000-7000-8000-000000000001';
 const JUDGE = {
   key: 'appeal-judge',
   name: 'Appeal judge',
@@ -37,124 +31,6 @@ const JUDGE = {
 const SHIRT = 'a light blue short-sleeved shirt and grey trousers where the brief says a plain charcoal suit';
 const OFF: Record<string, unknown> = { offBrief: [SHIRT] };
 
-/** Answers the asset QA from a queue of verdicts (the last repeats), recording what it was shown. */
-class ScriptedVision implements AIProvider {
-  readonly info: AIProvider['info'] = { kind: 'AI', name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS', usdPerUnit: 1e-6 }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS', usdPerUnit: 5e-6 }] };
-  seen: { user: string; labels: string[] }[] = [];
-  constructor(public verdicts: Record<string, unknown>[]) {}
-  async generateText(): Promise<never> {
-    throw new ProviderError('fake-vision', 'not used', false);
-  }
-  async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
-    const images = req.messages[0]?.images ?? [];
-    this.seen.push({ user: String(req.messages[0]?.content ?? ''), labels: images.map((i) => i.label ?? '') });
-    const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
-    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] };
-    return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 6000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
-  }
-}
-
-type Row = Record<string, unknown> & { id: string };
-
-/** The library's rows in memory: only what the cast library reads and writes for characters and poses. */
-function memoryDb() {
-  const assets = new Map<string, Row>();
-  const characters = new Map<string, Row>();
-  const poses = new Map<string, Row>();
-  const stamp = () => ({ createdAt: new Date(), updatedAt: new Date() });
-  const find = (rows: Map<string, Row>, where: Record<string, unknown>): Row | null => {
-    if (typeof where.id === 'string') return rows.get(where.id) ?? null;
-    // A compound key ({ channelId_key: { channelId, key } }): every one of its fields matches.
-    const by = Object.values(where)[0] as Record<string, unknown> | undefined;
-    return by ? ([...rows.values()].find((r) => Object.entries(by).every(([k, v]) => r[k] === v)) ?? null) : null;
-  };
-  const table = (rows: Map<string, Row>, include?: (row: Row) => Row) => ({
-    findUnique: async ({ where, include: inc }: { where: Record<string, unknown>; include?: unknown }) => {
-      const row = find(rows, where);
-      return row && inc && include ? include(row) : row;
-    },
-    findUniqueOrThrow: async ({ where }: { where: Record<string, unknown> }) => {
-      const row = find(rows, where);
-      if (!row) throw new Error('no such row');
-      return row;
-    },
-    create: async ({ data }: { data: Record<string, unknown> }) => {
-      const row = { id: randomUUID(), ...stamp(), ...data } as Row;
-      rows.set(row.id, row);
-      return row;
-    },
-    update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
-      const row = { ...rows.get(where.id)!, ...data, updatedAt: new Date() } as Row;
-      rows.set(row.id, row);
-      return row;
-    },
-    updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
-      let count = 0;
-      for (const row of rows.values()) {
-        if (!Object.entries(where).every(([k, v]) => row[k] === v)) continue;
-        Object.assign(row, data);
-        count++;
-      }
-      return { count };
-    },
-  });
-  const db = {
-    channel: { findUnique: async ({ where }: { where: { id?: string } }) => (where.id === CHANNEL_ID ? { id: CHANNEL_ID, slug: 'say-what' } : null) },
-    mediaAsset: table(assets),
-    castCharacter: table(characters, (row) => ({ ...row, baseOriginalAsset: assets.get(row.baseOriginalAssetId as string)! })),
-    castPose: table(poses),
-    providerCall: { updateMany: async () => ({ count: 0 }) },
-  };
-  return { db: db as unknown as Database, assets, characters, poses };
-}
-
-/** A simple figure on white, as an anchor is. */
-async function anchorPicture(): Promise<Uint8Array> {
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#fff"/><circle cx="128" cy="80" r="60" fill="#f4c" stroke="#000" stroke-width="4"/><rect x="118" y="140" width="20" height="90" fill="#69c" stroke="#000" stroke-width="4"/></svg>';
-  return new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
-}
-
-interface Ledger {
-  slot: string;
-  request: Record<string, unknown>;
-}
-
-/** One channel's library over the memory db: the channel's guide with its two anchors, the mock pictures, the scripted QA. */
-async function library(o: { channel?: 'say-what' | 'history'; verdicts: Record<string, unknown>[]; budget?: (slot: 'image' | 'ai', n: number) => boolean; memory?: Awaited<ReturnType<typeof world>> }) {
-  const w = o.memory ?? (await world(o.channel ?? 'say-what'));
-  const ai = new ScriptedVision(o.verdicts);
-  const base = createProviders(ALL_MOCK);
-  const requests: ImageRequest[] = [];
-  const image = Object.assign(Object.create(Object.getPrototypeOf(base.image)), base.image) as typeof base.image;
-  image.generate = (req) => {
-    requests.push(req);
-    return base.image.generate(req);
-  };
-  const providers: ProviderSet = { ...base, storage: w.storage, ai, image };
-  const ledger: Ledger[] = [];
-  const call = (async (slot, _operation, fn, opts) => {
-    ledger.push({ slot, request: (opts?.request ?? {}) as Record<string, unknown> });
-    return fn();
-  }) as CallProvider;
-  const asked = { image: 0, ai: 0 };
-  const budget = async (slot: 'image' | 'ai') => (o.budget ? o.budget(slot, ++asked[slot]) : true);
-  const lib = await CastLibrary.forChannel({ db: w.memory.db, providers, callProvider: call, budget, guide: w.guide, period: 'Stockholm, 2009' }, CHANNEL_ID);
-  return { lib, ai, requests, ledger, asked, memory: w.memory, storage: w.storage, guide: w.guide };
-}
-
-async function world(channel: 'say-what' | 'history') {
-  const memory = memoryDb();
-  const storage = new MockStorageProvider();
-  const ids = { character: randomUUID(), set: randomUUID() };
-  for (const id of [ids.character, ids.set]) {
-    const storageKey = `anchors/${id}.png`;
-    await storage.put(storageKey, await anchorPicture(), { contentType: 'image/png' });
-    await memory.db.mediaAsset.create({ data: { id, storageKey } as never });
-  }
-  const content = channel === 'say-what' ? ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide())) : historyEconomicsGuide('2026-12-01T00:00:00.000Z');
-  const guide: EffectiveGuide = { channelId: CHANNEL_ID, channelSlug: channel, guideId: randomUUID(), version: 3, content: { ...content, visualStyle: { ...content.visualStyle, anchors: ids, modernAnchors: { character: null, set: null } } } };
-  return { memory, storage, guide };
-}
 
 const anchoredAsk = (guide: EffectiveGuide) => characterPrompt(promptStyleOf(guide, true), JUDGE).prompt;
 const imageCalls = (ledger: Ledger[]) => ledger.filter((l) => l.slot === 'image').map((l) => l.request);
@@ -300,18 +176,28 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
     expect(again.item.prompt).toBe(anchoredAsk(t.guide));
   });
 
-  it('the redraw of an approved person (a marked defect) gets no attempt without the anchor: a failed redraw keeps the approved picture', async () => {
+  it('the redraw of an approved person whose picture failed a check gets the attempts beyond its round; when none passes it is REJECTED, never used again (FIX-AT-SOURCE, SW-049)', async () => {
     const t = await library({ verdicts: [{}] });
     const made = await t.lib.ensureCharacter(JUDGE);
     expect(await t.lib.markDefect({ kind: 'character', key: JUDGE.key }, ['two pupils in the left eye'])).toBe(true);
     t.ai.verdicts = [OFF];
     const redrawn = await t.lib.ensureCharacter(JUDGE, { shots: MANY_SHOTS });
-    expect(redrawn.created).toBe(false);
-    expect(redrawn.item.status).toBe('APPROVED');
-    expect(redrawn.item.seed).toBe(made.item.seed);
-    expect(redrawn.qa!.attempts).toHaveLength(ROUND);
-    expect(t.requests).toHaveLength(1 + ROUND);
-    for (const r of t.requests) expect(r.referenceImages).toHaveLength(1);
+    expect(redrawn.created).toBe(true);
+    expect(redrawn.item).toMatchObject({ id: made.item.id, status: 'REJECTED' });
+    expect(redrawn.item.seed).not.toBe(made.item.seed);
+    // The round with the anchor, one attempt without it (the brief's clothes), one more for a person in many shots.
+    expect(redrawn.qa!.attempts.map((a) => a.withoutStyleReference ?? false)).toEqual([false, false, false, true, true]);
+    expect(t.requests).toHaveLength(1 + ROUND + 2);
+    expect(t.requests.slice(1, 1 + ROUND).map((r) => r.referenceImages?.length ?? 0)).toEqual([1, 1, 1]);
+    expect(t.requests.slice(1 + ROUND).map((r) => r.referenceImages?.length ?? 0)).toEqual([0, 0]);
+    // A redraw that passes one of those attempts replaces the picture, approved.
+    const u = await library({ verdicts: [{}] });
+    const again = await u.lib.ensureCharacter(JUDGE);
+    expect(await u.lib.markDefect({ kind: 'character', key: JUDGE.key }, ['a third hand on the hip'])).toBe(true);
+    u.ai.verdicts = [OFF, OFF, OFF, {}];
+    const fixed = await u.lib.ensureCharacter(JUDGE, { shots: MANY_SHOTS });
+    expect(fixed).toMatchObject({ created: true, item: { id: again.item.id, status: 'APPROVED' } });
+    expect(fixed.qa!.attempts.map((a) => a.passed)).toEqual([false, false, false, true]);
   });
 
   it('a pose drawn in the anchor’s clothes gets one attempt from its base drawing alone, judged beside the anchor and the base', async () => {

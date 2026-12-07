@@ -7,7 +7,7 @@ import { useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
 import { FACE_CLOSE_UP, PROPORTIONS_REASON } from './qa.ts';
-import { CastLibrary } from './service.ts';
+import { CastLibrary, CastRejectedError } from './service.ts';
 
 /**
  * Small drawing defects are caught and cleaned by the cast library itself
@@ -37,7 +37,7 @@ class ScriptedVision implements AIProvider {
     const images = req.messages[0]?.images ?? [];
     this.seen.push({ system: req.system ?? '', user: String(req.messages[0]?.content ?? ''), labels: images.map((i) => i.label ?? ''), images: images.map((i) => i.data as Uint8Array) });
     const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
-    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], issues: [] };
+    const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, resemblesPresenter: false, rightPlace: null, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] };
     return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 6000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }
 }
@@ -87,16 +87,17 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
 
     // One QA call per picture, as before: the face close-up is one more image in the same call.
     expect(ai.seen).toHaveLength(3);
-    expect(ai.seen[0]!.labels).toEqual(['STYLE ANCHOR', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP']);
-    for (const call of ai.seen.slice(1)) expect(call.labels).toEqual(['STYLE ANCHOR', 'BASE DRAWING', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP']);
+    expect(ai.seen[0]!.labels).toEqual(['STYLE ANCHOR', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP', 'BODY CLOSE-UP']);
+    for (const call of ai.seen.slice(1)) expect(call.labels).toEqual(['STYLE ANCHOR', 'BASE DRAWING', 'CANDIDATE', 'KEYED SPRITE', 'FACE CLOSE-UP', 'BODY CLOSE-UP']);
     for (const call of ai.seen) {
       expect(call.system).toContain('- drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture');
       expect(call.system).toContain('every eye has exactly one pupil');
       expect(call.system).toContain('- matchesProportions (CHARACTERS AND POSES ONLY, else null)');
-      expect(call.user).toContain('The last image, FACE CLOSE-UP, is the top of the same figure enlarged on white');
-      // The close-up is an enlargement: larger than the whole figure's picture (512 px), no larger than its bound.
-      const close = await sharp(call.images.at(-1)!).metadata();
-      const whole = await sharp(call.images.at(-2)!).metadata();
+      expect(call.user).toContain('The FACE CLOSE-UP image is the top of the same figure enlarged on white');
+      // The face close-up is an enlargement: larger than the whole figure's picture (512 px), no larger than its bound.
+      // The images end KEYED SPRITE, FACE CLOSE-UP, BODY CLOSE-UP (QA 1.9).
+      const close = await sharp(call.images.at(-2)!).metadata();
+      const whole = await sharp(call.images.at(-3)!).metadata();
       expect(Math.max(close.width!, close.height!)).toBe(FACE_CLOSE_UP.side);
       expect(Math.max(whole.width!, whole.height!)).toBeLessThanOrEqual(512);
       expect(close.hasAlpha).toBe(false);
@@ -224,17 +225,19 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect((await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING })).created).toBe(false);
     expect(requests).toHaveLength(3);
 
-    // A mark whose redraw never passes: three attempts, then the approved picture stays as it was and the mark is cleared.
+    // A mark whose redraw never passes (FIX-AT-SOURCE, SW-049): three attempts, then the pose is REJECTED with the last
+    // picture; the defective approved one is never used again, and the same words paint nothing more.
     expect(await cast.markDefect({ kind: 'pose', key }, [DEFECT])).toBe(true);
     ai.verdicts = [{ drawingDefects: ['the pupils are still doubled'] }];
-    const kept = await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING });
-    expect(kept).toMatchObject({ created: false, item: { id: first.item.id, status: 'APPROVED', spriteAssetId: again.item.spriteAssetId }, qa: { status: 'REJECTED' } });
-    expect(kept.qa!.attempts).toHaveLength(3);
+    const failed = await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING });
+    expect(failed).toMatchObject({ created: true, item: { id: first.item.id, status: 'REJECTED' }, qa: { status: 'REJECTED' } });
+    expect(failed.item.spriteAssetId).not.toBe(again.item.spriteAssetId);
+    expect(failed.qa!.attempts).toHaveLength(3);
     expect(requests).toHaveLength(6);
-    expect(await row()).toMatchObject({ status: 'APPROVED', spriteAssetId: again.item.spriteAssetId });
+    expect(await row()).toMatchObject({ status: 'REJECTED' });
     expect((await row()).qa).not.toHaveProperty('lookDefects');
     ai.verdicts = [{}];
-    expect((await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING })).created).toBe(false);
+    await expect(cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING })).rejects.toThrow(CastRejectedError);
     expect(requests).toHaveLength(6);
 
     // A prop is marked and drawn again the same way.

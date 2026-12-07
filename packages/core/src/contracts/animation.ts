@@ -285,6 +285,21 @@ export const AnimationRenderReport = z.object({
   /** Revision 2 (absent on older reports). */
   castPlan: CastPlanReport.optional(),
   castQa: z.array(CastQaReport).optional(),
+  /**
+   * FIX-AT-SOURCE (SW-049): the approved people this render checked again under the current re-check before any scene
+   * used them. `failed`: what each was found with (drawn again in this render; one no redraw passed was left out, see
+   * missingCast); `unchecked`: pictures the check could not be made for (used as approved). Absent where the channel's
+   * figures get no figure checks, and on every report made before it.
+   */
+  castRecheck: z
+    .object({
+      version: z.string(),
+      checked: z.number().int().min(0),
+      failed: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), reasons: z.array(z.string()) })),
+      unchecked: z.number().int().min(0),
+      costUsd: z.number().min(0),
+    })
+    .optional(),
   castReview: CastReviewReport.optional(),
   look: LookReviewReport.optional(),
   /** Where each storyboard section starts in the video (YouTube chapters), with the first words heard there. */

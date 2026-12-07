@@ -385,3 +385,61 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
 }
 
 export { CastQaVision };
+
+// ── The re-check of approved people (FIX-AT-SOURCE, SW-049) ─────────────────────
+
+/**
+ * An approved person's picture is checked again once under each re-check version before a render shows it: story 1's
+ * third render reused crew drawn with helicopters beside their heads and poses with a third hand, approved before the
+ * checks that catch them existed (QA 1.9). Only what those checks look for is asked: the person alone, the parts
+ * counted arm by arm, the drawing defects; never the style, the brief or the build, which the picture passed already.
+ * A picture painted and passed under QA 1.9 or later is stamped with the current version and not checked again.
+ */
+export const RECHECK_VERSION = 'animation-cast-recheck-1.0-2026-12-07';
+export const RECHECK_TASK = 'animation.cast-recheck';
+/** Drawings judged in one re-check call: a call costs about a cent, so a render of a hundred people pays about a quarter of a dollar at the cheap rates. */
+export const RECHECK_SHEET = 4;
+/** The labels of a call's drawings, in order. */
+export const RECHECK_LABELS = ['A', 'B', 'C', 'D'] as const;
+
+const RecheckDrawing = z.object({
+  drawing: z.enum(RECHECK_LABELS),
+  otherThings: z.array(z.string().trim().min(1).max(200)).max(6),
+  parts: FigureParts,
+  drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8),
+  /** Only where a CLAIM is given for the drawing: whether it is plainly in the drawing itself (else null). */
+  seen: z.boolean().nullable(),
+});
+export type RecheckDrawing = z.infer<typeof RecheckDrawing>;
+export const RecheckAnswer = z.object({ drawings: z.array(RecheckDrawing).min(1).max(RECHECK_SHEET) });
+export type RecheckAnswer = z.infer<typeof RecheckAnswer>;
+
+/** The re-check's system prompt (the same rules QA 1.9 paints by, for pictures that were approved before them). */
+export function recheckSystemPrompt(guide: Pick<ChannelStyleGuideContent, 'profile'>): string {
+  const v = visualPolicy(guide.profile);
+  return `You are the art QA of ${withArticle(v.descriptor)}. Each DRAWING shown is one person's cut-out picture, approved for the cast library earlier under older checks. Check each drawing again, on its own, for these things only; never judge its style, its clothes or its build.
+- otherThings: everything drawn in the picture that is neither the person nor something they wear or hold, each in a few words with where it is ("a small blue helicopter beside the head", "a car cut off at the right edge", "a building behind the legs"); [] when the person stands alone on the white. Look at every edge and corner and around the head: a small, faint or half-hidden thing counts. Something the person plainly sits on, leans on or holds is not an entry.
+- parts: COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). Count the hands arm by arm: trace each arm from its shoulder to its end, where its hand is; then look for any other hand anywhere (on a hip, at the side, behind the back, beside the head, resting on a folded arm): a hand that is not at the end of one of the two arms counts too, so folded arms with a hand also on the hip are three hands. One person has one head and at most two of each of the others.
+- drawingDefects: every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "a leg left white and unfinished", "the cup floats beside the hand"); [] when the drawing is clean. Check: two arms, two legs and two hands, no extra or stray limbs, no extra head, no doubled or merged features, no broken, open or melted outlines, no part left unfinished or uncoloured where the rest is coloured, and anything held or worn touches the hand or body it belongs to. The style's own simplifications are never defects (giant round heads, dot eyes, a face with no nose, mitten hands, arms and legs as thin as sticks), and a part the pose hides is not missing. List only what you can plainly see: a guess is not a defect.
+- seen (only for a drawing given a CLAIM, else null): the look judge saw the claim on screen, where other people and things stood around this figure; true only when the claim is plainly in THIS drawing on its own, false when it is not.
+Judge real defects strictly: a missed one puts the drawing into every later video. Answer for every DRAWING, by its letter.`;
+}
+
+/** The re-check's request: the drawings by letter, each with the look judge's claims about it, if any. */
+export function recheckPrompt(drawings: readonly { label: string; kind: 'character' | 'pose'; claims: readonly string[] }[]): string {
+  return [
+    `Images: ${drawings.map((d) => `DRAWING ${d.label}`).join(', ')}, each one cut-out person shown on white.`,
+    ...drawings.flatMap((d) => (d.claims.length ? [`CLAIM for DRAWING ${d.label}: ${d.claims.join('; ')}`] : [])),
+    `Return one entry for each of ${drawings.map((d) => d.label).join(', ')}.`,
+  ].join('\n');
+}
+
+/** What a re-checked drawing was found with (empty: it passed). A claim counts only where `seen` says it is in the drawing. */
+export function recheckReasons(d: RecheckDrawing, claims: readonly string[] = []): string[] {
+  return [
+    ...d.otherThings.map((x) => `${NOT_ALONE_PREFIX}${x}`),
+    ...extraParts(d.parts).map((x) => `${DEFECT_PREFIX}${x}`),
+    ...d.drawingDefects.map((x) => `${DEFECT_PREFIX}${x}`),
+    ...(claims.length && d.seen === true ? claims.map((x) => `${DEFECT_PREFIX}${x}`) : []),
+  ];
+}

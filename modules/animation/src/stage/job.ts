@@ -32,8 +32,8 @@ import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVid
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
-import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
+import { RECHECK_VERSION, checksFigures, forVision } from '../cast/qa.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
@@ -741,6 +741,7 @@ class RenderRun {
         castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes]),
         chapters: chaptersOf(inputs.shots, reports, inputs.words.map((w) => ({ text: w.text, startMs: w.startMs + assembled.offsetMs }))),
         castQa: cast.qa,
+        ...(cast.recheck ? { castRecheck: { ...cast.recheck, costUsd: Math.round(cast.recheck.costUsd * 1e6) / 1e6 } } : {}),
         castReview,
         look,
         guide: { id: inputs.guide.guideId, version: inputs.guide.version },
@@ -1490,17 +1491,34 @@ class RenderRun {
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
     wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || a.path.localeCompare(b.path));
     const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
-    // An approved picture the look judge of an earlier render marked with a drawing defect is drawn again through the
-    // library (once, told the defect); when that cannot be done, or no picture passes, the approved one is used as it is.
-    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>): Promise<T> => {
-      if (!markedDefects(row.qa).length) return row;
+    // FIX-AT-SOURCE (SW-049): every approved person these scenes may show is checked again under the current re-check
+    // before any scene uses it; what fails is marked, and drawn again just below.
+    await this.recheckPeople(lib, wanted, state);
+    // An approved picture marked with a drawing defect (the re-check found it in the drawing) is drawn again through the
+    // library now, told the defect. A person's picture that failed a check is never used: when no redraw passes (the
+    // library leaves it REJECTED) or none can be made (the ceiling, the provider), the person is missing from this
+    // render. A prop (never re-checked: its marks are the look judge's) is used as it is when its redraw fails.
+    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>): Promise<T | null> => {
+      const marks = markedDefects(row.qa);
+      if (!marks.length) return row;
+      const person = kind === 'character' || kind === 'pose';
+      const failed = `its picture failed a check (${marks.slice(0, 2).join('; ')})`;
       try {
         const r = await fn();
         if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
         if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
-        return r.item.status === 'APPROVED' ? r.item : row;
+        if (r.item.status === 'APPROVED' || !person) return r.item.status === 'APPROVED' ? r.item : row;
+        if (r.item.status === 'REJECTED') {
+          miss(kind, key, `${failed} and no redraw passed the asset QA`);
+          return null;
+        }
+        return r.item;
       } catch (err) {
-        if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return row;
+        if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) {
+          if (!person) return row;
+          miss(kind, key, `${failed} and it could not be drawn again (${err.message.slice(0, 200)})`);
+          return null;
+        }
         throw err;
       }
     };
@@ -1516,10 +1534,12 @@ class RenderRun {
         if (item) await put(path, item.imageAssetId);
       } else if (need.kind === 'character') {
         const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
-        const again = found && markedDefects(found.qa).length ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
-        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec)) : found;
-        const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
-        if (!row && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
+        const marked = !!found && markedDefects(found.qa).length > 0;
+        const again = marked ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
+        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : found;
+        // A person whose picture failed a check and whose redraw did not pass is left out (redrawn said why): never painted twice.
+        const item = row ?? (!marked && requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
+        if (!row && !marked && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
         if (item) {
           state.characters.set(need.key, item.id);
@@ -1702,6 +1722,32 @@ class RenderRun {
       return x ? { kind: 'set', key, spec: { key, name: x.name, description: x.description } } : null;
     }
     return null;
+  }
+
+  /**
+   * FIX-AT-SOURCE (SW-049): the approved people of `wanted` checked again under the current re-check (CastLibrary.recheck)
+   * before any scene uses them: the base drawings first, then the poses of every base that passed (a base that failed
+   * is drawn again, and its poses with it). Where the channel's figures get no figure checks, nothing.
+   */
+  private async recheckPeople(lib: CastLibrary, wanted: readonly { need: { kind: CastNeed['kind']; key: string } }[], state: CastState): Promise<void> {
+    if (!this.guideContent || !checksFigures(this.guideContent, 'character')) return;
+    const bases = [...new Set(wanted.filter((w) => w.need.kind === 'character').map((w) => w.need.key))];
+    const poses = [...new Set(wanted.filter((w) => w.need.kind === 'pose').map((w) => w.need.key))];
+    if (!bases.length && !poses.length) return;
+    const report = state.recheck ?? { version: RECHECK_VERSION, checked: 0, failed: [], unchecked: 0, costUsd: 0 };
+    const tally = (r: RecheckResult) => {
+      report.costUsd += r.costUsd;
+      for (const o of r.outcomes) {
+        if (o.status === 'passed' || o.status === 'failed') report.checked++;
+        if (o.status === 'unchecked') report.unchecked++;
+        if (o.status === 'failed') report.failed.push({ kind: o.kind, key: o.key, reasons: o.reasons.slice(0, 6) });
+      }
+    };
+    const first = await lib.recheck(bases.map((key) => ({ kind: 'character' as const, key })));
+    tally(first);
+    const redrawnBases = new Set(first.outcomes.filter((o) => o.status === 'failed').map((o) => o.key));
+    tally(await lib.recheck(poses.filter((k) => !redrawnBases.has(k.split('/')[0]!)).map((key) => ({ kind: 'pose' as const, key }))));
+    state.recheck = report;
   }
 
   /** The files map pointed at the library's current (approved) assets. */
@@ -1901,6 +1947,8 @@ interface CastState {
   aspects: Map<string, number>;
   /** Character key → the shots that ask for it (its base or a pose), in every staging this render planned (shotsOfPeople). */
   shots: Map<string, Set<string>>;
+  /** FIX-AT-SOURCE (SW-049): the approved people checked again before use (recheckPeople); absent: none to check. */
+  recheck?: NonNullable<AnimationRenderReport['castRecheck']>;
 }
 
 /** A painted item's QA as the render report shows it: its reasons once each (the first `max`), and whether an attempt was painted without the style reference. */

@@ -83,7 +83,12 @@ class FakeRenderAI extends FakeStoryboardAI {
     if (req.task === 'animation.cast-qa') {
       const reject = this.rejectQuay && user.includes('canal quay');
       const lettered = this.rejectMap && user.includes('seen from high above');
-      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: !lettered, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], issues: reject ? ['two porters stand on the quay'] : lettered ? ['the river is lettered "AMSTEL"'] : [] });
+      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: !lettered, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: reject ? ['two porters stand on the quay'] : lettered ? ['the river is lettered "AMSTEL"'] : [] });
+    }
+    // The re-check of approved people (FIX-AT-SOURCE): every drawing clean, and a claim made of one plainly in it.
+    if (req.task === 'animation.cast-recheck') {
+      const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
+      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
     }
     if (req.task === 'animation.cast-review') {
       const bulb = this.reviewFlags ? Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0) : 0;

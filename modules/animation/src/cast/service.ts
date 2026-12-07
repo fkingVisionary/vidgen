@@ -24,7 +24,36 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { OFF_BRIEF_PREFIX, QA_PROMPT_VERSION, QA_TASK, STYLE_MISMATCH_REASON, bodyCloseUp, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, toldReasons, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import {
+  DEFECT_PREFIX,
+  OFF_BRIEF_PREFIX,
+  QA_PROMPT_VERSION,
+  QA_TASK,
+  RECHECK_LABELS,
+  RECHECK_SHEET,
+  RECHECK_TASK,
+  RECHECK_VERSION,
+  RecheckAnswer,
+  STYLE_MISMATCH_REASON,
+  bodyCloseUp,
+  checksFigures,
+  faceCloseUp,
+  forVision,
+  keyoutChecks,
+  onGrey,
+  placeUnanswered,
+  qaPrompt,
+  qaSystemPrompt,
+  qaVisionSchema,
+  recheckPrompt,
+  recheckReasons,
+  recheckSystemPrompt,
+  toldReasons,
+  visionPassed,
+  visionReasons,
+  type QaKind,
+  type QaVerdict,
+} from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -107,6 +136,45 @@ export interface Ensured<T> {
   created: boolean;
   /** The QA of a generation (absent when nothing was generated). */
   qa?: CastQaRecord;
+}
+
+/** A person to check again (CastLibrary.recheck): a character's base drawing by its key, or a pose as "character/pose". */
+export interface RecheckItem {
+  kind: 'character' | 'pose';
+  key: string;
+}
+
+/**
+ * What the re-check made of an item: passed or failed (stored on its QA record; a failed one is marked to be drawn
+ * again, told what was found), unchecked (no check could be made: a MOCK AI, the ceiling, a failed call), or skipped
+ * (not an approved person, or already checked under the current version with nothing marked on it).
+ */
+export interface RecheckOutcome extends RecheckItem {
+  status: 'passed' | 'failed' | 'unchecked' | 'skipped';
+  reasons: string[];
+}
+
+export interface RecheckResult {
+  outcomes: RecheckOutcome[];
+  /** What its calls were estimated to cost (the ceiling's reckoning). */
+  costUsd: number;
+}
+
+/** How many re-check calls run at once. */
+const RECHECK_PARALLEL = 3;
+
+/**
+ * The marks a failed re-check leaves on a picture (lookDefects), as its redraw is told them: a drawing defect in its own
+ * words, a thing drawn besides the person kept with its prefix (toldReasons tells it as NOT_ALONE_RETRY, never by name).
+ */
+export function recheckMarks(reasons: readonly string[]): string[] {
+  return [...new Set(reasons.map((r) => (r.startsWith(DEFECT_PREFIX) ? r.slice(DEFECT_PREFIX.length) : r)))].slice(0, 8);
+}
+
+/** The approved picture's re-check is owed: never checked under the current version, or marked since. */
+export function recheckOwed(qa: unknown): boolean {
+  const done = (qa as { recheck?: { version?: unknown } } | null)?.recheck?.version === RECHECK_VERSION;
+  return !done || markedDefects(qa).length > 0;
 }
 
 export interface EnsureOptions {
@@ -336,8 +404,9 @@ export class CastLibrary {
     const own = (text: string | null | undefined) => (styleOnly ? personOnly(text) : (text ?? ''));
     const description = `${own(spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description) || 'one person'}; costume: ${own(spec.costume)}; features: ${own(spec.features)}`;
     // Without the anchor: the look in words (the style pack and the figure's build), the clothes said first, no reference.
-    // Not for the redraw of an approved person (a review's, a marked defect's): a failed redraw keeps it, nobody is lost.
-    const withoutReference = anchor && styleOnly && existing?.status !== 'APPROVED' ? { prompt: withNotes(characterPrompt(promptStyleOf(guide, false), spec, { clothesFirst: true }), notes), references: [] } : null;
+    // Not for the review's forced redraw of an approved person (a failed one keeps it, nobody is lost); the redraw of a
+    // marked defect gets it, since a failed one leaves the person rejected (FIX-AT-SOURCE, SW-049).
+    const withoutReference = anchor && styleOnly && (existing?.status !== 'APPROVED' || marks.length > 0) ? { prompt: withNotes(characterPrompt(promptStyleOf(guide, false), spec, { clothesFirst: true }), notes), references: [] } : null;
     const done = await this.generate({
       kind: 'character',
       item: `character:${spec.key}`,
@@ -353,9 +422,10 @@ export class CastLibrary {
       ...(withoutReference ? { further: { withoutReference, shots: opts.shots } } : {}),
       ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
     });
-    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
-    // of a marked defect, and its mark is cleared (one bounded round a mark).
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castCharacter.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was. The redraw of a
+    // marked defect (found in the drawing itself by the re-check, FIX-AT-SOURCE, SW-049) that fails is stored as it
+    // came out, REJECTED: a picture that failed a check is never used again, so the person is left out of the render.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `character:${spec.key}`);
     const data = {
       name: spec.name,
@@ -419,8 +489,8 @@ export class CastLibrary {
     const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), notes);
     const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
     // Without the anchor: the base drawing its only reference, the look in words (the style pack and the figure's build).
-    // Not for the redraw of an approved pose: a failed redraw keeps it, nothing is lost.
-    const withoutReference = anchor && styleOnly && existing?.status !== 'APPROVED' ? { prompt: withNotes(posePrompt(promptStyleOf(guide, false), character, description), notes), references: [base] } : null;
+    // Not for the review's forced redraw of an approved pose (a failed one keeps it); a marked defect's redraw gets it.
+    const withoutReference = anchor && styleOnly && (existing?.status !== 'APPROVED' || marks.length > 0) ? { prompt: withNotes(posePrompt(promptStyleOf(guide, false), character, description), notes), references: [base] } : null;
     const done = await this.generate({
       kind: 'pose',
       item: `pose:${character.key}/${key}`,
@@ -439,9 +509,9 @@ export class CastLibrary {
       ...(withoutReference ? { further: { withoutReference } } : {}),
       ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
     });
-    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
-    // of a marked defect, and its mark is cleared (one bounded round a mark).
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castPose.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; the redraw of a
+    // marked defect that fails is stored REJECTED (as a character's): the pose is never shown with its defect.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `pose:${character.key}/${key}`);
     const data = {
       description,
@@ -638,6 +708,127 @@ export class CastLibrary {
       const reasons = rejectionReasons(row.qa);
       return this.ensureSet(input, { force: true, notes: (reasons.length ? reasons : ['the last picture failed its check: draw exactly what the description says']).slice(0, 6) });
     }
+  }
+
+  /**
+   * Approved people checked again before a render shows them (FIX-AT-SOURCE, SW-049; RECHECK_VERSION): a character's
+   * base drawing (its key) or a pose ("character/pose"). Story 1's third render reused crew drawn with helicopters
+   * beside their heads and poses with a third hand, approved before QA 1.9 existed: approved pictures were reused
+   * forever under the checks they were made with.
+   *
+   * Checked: an APPROVED item whose re-check is owed (recheckOwed: none under the current version, or marked since).
+   * Its marks (lookDefects) and the `claims` given for it are asked as CLAIMS: one the drawing does not plainly show on
+   * its own (the look judge saw it where other people and things stood around the figure) is dropped. RECHECK_SHEET
+   * drawings a call, each the keyed sprite on white.
+   *
+   * Each result is stored on the item's QA record (recheck). A failed item is marked with what was found (lookDefects,
+   * recheckMarks), so the caller's next ensure of it draws it again told that, and a redraw that fails leaves it
+   * REJECTED: a picture that failed a check is never used. A passed one loses its marks. Nothing is checked where the
+   * channel's figures get no figure checks (History & Economics: every item 'skipped'), and with a MOCK AI, over the
+   * ceiling or when the call fails, the item is 'unchecked' and nothing is stored.
+   */
+  async recheck(items: readonly RecheckItem[], opts: { claims?: ReadonlyMap<string, readonly string[]> } = {}): Promise<RecheckResult> {
+    const { db, providers } = this.deps;
+    const guide = await this.guide();
+    const outcomes: RecheckOutcome[] = [];
+    let costUsd = 0;
+    const skip = (it: RecheckItem) => outcomes.push({ ...it, status: 'skipped', reasons: [] });
+    if (!checksFigures(guide.content, 'character')) {
+      for (const it of items) skip(it);
+      return { outcomes, costUsd };
+    }
+    type Row = { item: RecheckItem; id: string; qa: unknown; storageKey: string; claims: string[] };
+    const rows: Row[] = [];
+    const seen = new Set<string>();
+    for (const it of items) {
+      const id = `${it.kind}:${it.key}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const [characterKey, poseKey] = it.key.split('/') as [string, string | undefined];
+      const character = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key: characterKey } }, include: { baseAsset: { select: { storageKey: true } } } });
+      const row =
+        it.kind === 'character'
+          ? character && { id: character.id, status: character.status, qa: character.qa, storageKey: character.baseAsset.storageKey }
+          : character && poseKey
+            ? await db.castPose
+                .findUnique({ where: { characterId_poseKey: { characterId: character.id, poseKey } }, include: { spriteAsset: { select: { storageKey: true } } } })
+                .then((p) => p && { id: p.id, status: p.status, qa: p.qa, storageKey: p.spriteAsset.storageKey })
+            : null;
+      const claims = [...new Set([...markedDefects(row?.qa), ...(opts.claims?.get(it.key) ?? [])].map((x) => x.trim()).filter(Boolean))].slice(0, 6);
+      if (!row || row.status !== 'APPROVED' || (!recheckOwed(row.qa) && !claims.length)) {
+        skip(it);
+        continue;
+      }
+      rows.push({ item: it, id: row.id, qa: row.qa, storageKey: row.storageKey, claims });
+    }
+    const unchecked = (list: readonly Row[]) => {
+      for (const r of list) outcomes.push({ ...r.item, status: 'unchecked', reasons: [] });
+    };
+    if (providers.ai.info.mock) {
+      unchecked(rows);
+      return { outcomes, costUsd };
+    }
+    const system = recheckSystemPrompt(guide.content);
+    const sheets: Row[][] = [];
+    for (let i = 0; i < rows.length; i += RECHECK_SHEET) sheets.push(rows.slice(i, i + RECHECK_SHEET));
+    const store = async (r: Row, passed: boolean, reasons: string[]) => {
+      const base = (r.qa && typeof r.qa === 'object' ? r.qa : {}) as Record<string, unknown>;
+      const recheck = { version: RECHECK_VERSION, at: new Date().toISOString(), passed, reasons: reasons.slice(0, 16) };
+      const qa = json(passed ? { ...(unmarked(base) as Record<string, unknown>), recheck } : { ...base, recheck, lookDefects: recheckMarks(reasons) });
+      if (r.item.kind === 'character') await db.castCharacter.update({ where: { id: r.id }, data: { qa } });
+      else await db.castPose.update({ where: { id: r.id }, data: { qa } });
+      outcomes.push({ ...r.item, status: passed ? 'passed' : 'failed', reasons });
+    };
+    const one = async (sheet: Row[]) => {
+      const drawings = sheet.map((r, i) => ({ label: RECHECK_LABELS[i]!, kind: r.item.kind, claims: r.claims }));
+      const content = recheckPrompt(drawings);
+      const images = await Promise.all(
+        sheet.map(async (r, i) => ({ mimeType: 'image/png' as const, data: await forVision(await onWhite(await providers.storage.get(r.storageKey))), label: `DRAWING ${RECHECK_LABELS[i]!}` })),
+      );
+      const usd = qaUsd(providers.ai.info, this.deps.qaModel, { input: images.length * 1600 + Math.ceil((system.length + content.length) / 4), output: 250 * images.length });
+      if (usd === null || (this.deps.budget && !(await this.deps.budget('ai', usd)))) return unchecked(sheet);
+      costUsd += usd;
+      let answer: RecheckAnswer;
+      try {
+        const r = await this.call(
+          'ai',
+          'generateObject',
+          () =>
+            providers.ai.generateObject({
+              task: RECHECK_TASK,
+              schema: RecheckAnswer,
+              schemaName: 'CastRecheck',
+              system,
+              cacheSystemPrompt: true,
+              messages: [{ role: 'user', content, images }],
+              effort: 'low',
+              maxTokens: 3000,
+              ...(this.deps.qaModel ? { model: this.deps.qaModel } : {}),
+              ...(this.deps.signal ? { signal: this.deps.signal } : {}),
+            }),
+          { request: { task: RECHECK_TASK, items: sheet.map((r) => `${r.item.kind}:${r.item.key}`), version: RECHECK_VERSION }, summarize: (x) => x.object },
+        );
+        answer = r.object;
+      } catch (err) {
+        if (err instanceof ProviderError) return unchecked(sheet);
+        throw err;
+      }
+      for (const [i, r] of sheet.entries()) {
+        const d = answer.drawings.find((x) => x.drawing === RECHECK_LABELS[i]);
+        if (!d) {
+          unchecked([r]);
+          continue;
+        }
+        const reasons = recheckReasons(d, r.claims);
+        await store(r, reasons.length === 0, reasons);
+      }
+    };
+    for (let i = 0; i < sheets.length; i += RECHECK_PARALLEL) await Promise.all(sheets.slice(i, i + RECHECK_PARALLEL).map(one));
+    // In the order the items were asked for (sheets answer in any order).
+    const asked = new Map<string, number>();
+    for (const [i, it] of items.entries()) if (!asked.has(`${it.kind}:${it.key}`)) asked.set(`${it.kind}:${it.key}`, i);
+    outcomes.sort((a, b) => asked.get(`${a.kind}:${a.key}`)! - asked.get(`${b.kind}:${b.key}`)!);
+    return { outcomes, costUsd: Math.round(costUsd * 1e6) / 1e6 };
   }
 
   /**
@@ -884,12 +1075,16 @@ export class CastLibrary {
     const final = attempts.at(-1)!;
     // A failed last attempt rejects the item, unless the budget alone stopped the retries of a resumable set.
     const status: Passed['status'] = final.passed ? (unchecked && !this.deps.providers.ai.info.mock ? 'DRAFT' : 'APPROVED') : refused && a.draftOnBudget ? 'DRAFT' : 'REJECTED';
+    // A person passed by this QA (its figure checks made, QA 1.9 or later) owes no re-check under the current version.
+    const checked = status === 'APPROVED' && final.vision !== null && checksFigures((await this.guide()).content, a.kind);
+    const at = new Date().toISOString();
     const qa: CastQaRecord = {
       status: status === 'APPROVED' ? 'APPROVED' : status === 'REJECTED' ? 'REJECTED' : 'UNCHECKED',
       anchors: anchorIds,
       attempts,
       reviewNotes: a.notes ?? [],
-      checkedAt: new Date().toISOString(),
+      ...(checked ? { recheck: { version: RECHECK_VERSION, at, passed: true, reasons: [] } } : {}),
+      checkedAt: at,
     };
     return { painted: last!.painted, key: last!.key, qa, status, seed: last!.seed };
   }
@@ -1020,6 +1215,11 @@ export function qaUsd(info: ProviderSet['ai']['info'], model: string | undefined
   const output = pick('OUTPUT_TOKENS');
   if (!input || !output) return null;
   return Math.round((tokens.input * input.usdPerUnit + tokens.output * output.usdPerUnit) * 1e6) / 1e6;
+}
+
+/** A keyed sprite flattened on white, as it was drawn (the re-check judges it as a picture of one person on white). */
+async function onWhite(sprite: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await sharp(sprite).flatten({ background: '#ffffff' }).png().toBuffer());
 }
 
 /** The painted 1920×1088 set cropped to the 1920×1080 frame (centred: 4 px off the top and bottom). */

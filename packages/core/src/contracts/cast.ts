@@ -113,6 +113,22 @@ export type CastQaAttempt = z.infer<typeof CastQaAttempt>;
 /** The most attempts a cast row's QA record holds. */
 export const CAST_QA_RECORD_MAX_ATTEMPTS = 6;
 
+/**
+ * An approved person's picture checked again under a newer QA (FIX-AT-SOURCE, SW-049): story 1's third render reused
+ * crew drawn with helicopters beside their heads and poses with a third hand, approved before the checks that catch
+ * them existed. A render checks each approved person it shows once under the current re-check version, before any scene
+ * uses it; one that fails is drawn again in that render, and a picture that fails is never used.
+ */
+export const CastQaRecheck = z.object({
+  /** The re-check's version (RECHECK_VERSION): a picture checked under another is checked again. */
+  version: z.string(),
+  at: z.iso.datetime(),
+  passed: z.boolean(),
+  /** What it found, in words (empty when it passed). */
+  reasons: z.array(z.string()).max(16),
+});
+export type CastQaRecheck = z.infer<typeof CastQaRecheck>;
+
 /** What a cast row records about its QA. */
 export const CastQaRecord = z.object({
   status: z.enum(['APPROVED', 'REJECTED', 'UNCHECKED']),
@@ -126,6 +142,8 @@ export const CastQaRecord = z.object({
    * render that uses the item draws it again once, told them, and the mark goes with that redraw. Absent: none.
    */
   lookDefects: z.array(z.string()).max(8).optional(),
+  /** The last re-check of the approved picture (CastQaRecheck); absent: never re-checked. */
+  recheck: CastQaRecheck.optional(),
   checkedAt: z.iso.datetime(),
 });
 export type CastQaRecord = z.infer<typeof CastQaRecord>;
