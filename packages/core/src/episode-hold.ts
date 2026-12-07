@@ -76,6 +76,7 @@ export const OWNER_HOLD_WORDS = {
     pitch: 'The stories for this episode need you.',
     'first-script': 'The first story’s script is ready for you to read before anything is recorded.',
     'first-watch': 'The first story is finished: watch it before the other stories are made.',
+    frame: 'The presenter’s lines need you before this episode can go on.',
   } satisfies Record<EpisodeHoldKind, string>,
   unknownKind: 'This episode is on hold and needs you.',
   /** "It is about "…"." after a sentence by kind alone, when the hold names a story. */
@@ -188,6 +189,15 @@ export const OWNER_HOLD_WORDS = {
   firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
   firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
   firstRefused: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.',
+  /**
+   * L0-FRAME (KI-640): at L0 nobody but the owner moves the presenter’s lines on. Each sentence says the step and where
+   * it is done; the hold offers no choice, and goes by itself once the step is done there.
+   */
+  frameScript: 'The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.',
+  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.',
+  frameVoice: 'The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
+  frameVoicePart: 'Only part of the presenter’s lines is voiced. Have all of them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
+  frameVoiceReview: 'The presenter’s lines are voiced, and the narration waits for your approval. Listen to it on the presenter’s voice page and approve it: the episode goes on by itself once you have.',
   what: { pitch: 'finding stories', repitch: 'finding more stories', look: 'the second look for {line}', story: '{story}', unknown: 'the next step' },
   states: { paused: 'paused', archived: 'archived' },
   choice: {
@@ -229,6 +239,29 @@ export const OWNER_HOLD_WORDS = {
     lookEmpty: 'We looked again for {line} and found nothing we could use.',
   },
 } as const;
+
+/**
+ * L0-FRAME (KI-640): the step of the presenter's lines (the episode's frame) an L0 frame hold (kind `frame`) waits for,
+ * by its code: its script read and approved, its lines voiced, its narration approved.
+ */
+export const FRAME_HOLD_STEPS = { 'frame-script': 'SCRIPT', 'frame-voice': 'VOICE', 'frame-voice-review': 'VOICE_REVIEW' } as const;
+export type FrameHoldCode = keyof typeof FRAME_HOLD_STEPS;
+export type FrameHoldStep = (typeof FRAME_HOLD_STEPS)[FrameHoldCode];
+
+/** The frame's step a hold's code asks the owner for (null: not a frame hold). */
+export function frameHoldStepOf(code: string | null | undefined): FrameHoldStep | null {
+  return code && Object.hasOwn(FRAME_HOLD_STEPS, code) ? FRAME_HOLD_STEPS[code as FrameHoldCode] : null;
+}
+
+/**
+ * Where the owner does a frame hold's step, as a story's own steps are linked: the frame's script page; its voice page
+ * on Generate, the whole script chosen (VOICE: an audition is not the narration); its voice page at the narration's
+ * approval (`narration-gate`, VOICE_REVIEW). The hold's own page (the episode's) only links there.
+ */
+export function frameHoldHref(step: FrameHoldStep, frameProjectId: string): string {
+  const base = `/projects/${frameProjectId}`;
+  return step === 'SCRIPT' ? `${base}/script` : step === 'VOICE' ? `${base}/voice?tab=generate&scope=full` : `${base}/voice#narration-gate`;
+}
 
 const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? `{${k}}`));
 const upper = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
@@ -435,6 +468,16 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.changedThere, null) : generic(c)));
       break;
     }
+    // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page (no choice here).
+    case 'frame-script':
+      sentence = /once what its checks found is fixed/.test(raw) ? W.frameScriptFix : W.frameScript;
+      break;
+    case 'frame-voice':
+      sentence = /only part of them is voiced/.test(raw) ? W.frameVoicePart : W.frameVoice;
+      break;
+    case 'frame-voice-review':
+      sentence = W.frameVoiceReview;
+      break;
     case 'config': {
       sentence = W.budgetUnreadable;
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.fixed, null) : generic(c)));

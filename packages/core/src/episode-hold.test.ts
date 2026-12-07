@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, failedStepSentence, ownerHold, ownerNamedSentence, type OwnerHoldInput } from './episode-hold.ts';
+import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, failedStepSentence, frameHoldHref, frameHoldStepOf, ownerHold, ownerNamedSentence, type OwnerHoldInput } from './episode-hold.ts';
 
 const TITLES = { K3: 'The Cobra Effect', K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
 const COSTS = { researchUsd: 4.5, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
@@ -306,5 +306,39 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
     expect(h.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.');
     expect(h.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
     clean(h);
+  });
+});
+
+describe('ownerHold: the presenter’s lines held for the owner at L0 (L0-FRAME, KI-640)', () => {
+  const frame = (code: 'frame-script' | 'frame-voice' | 'frame-voice-review', message: string) => ownerHold({ kind: 'frame', code, message, choices: [], titles: TITLES }, COSTS);
+
+  it('says which step waits and on which of the presenter’s pages it is done, with nothing to choose here', () => {
+    const script = frame('frame-script', "The frame's script v1 for running order v1 is written and waits for the owner's approval (at L0 nothing judges or approves it on its own): read the presenter's lines on /projects/f/script and approve them; the episode goes on by itself once they are approved");
+    expect(script.sentence).toBe('The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.');
+    expect(script.choices).toEqual([]);
+    const fix = frame('frame-script', "The frame's script v2 for running order v1 is written and waits for the owner's approval (at L0 nothing judges or approves it on its own): read the presenter's lines on /projects/f/script and approve them, once what its checks found is fixed; the episode goes on by itself once they are approved");
+    expect(fix.sentence).toBe('The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.');
+    const voice = "The frame's script v1 for running order v1 is approved and waits to be voiced (at L0 nothing voices it on its own): have the presenter's lines voiced on /projects/f/voice?tab=generate&scope=full";
+    const all = frame('frame-voice', `${voice}, then approve their narration; the episode goes on by itself once it is approved`);
+    expect(all.sentence).toBe('The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.');
+    const part = frame('frame-voice', `${voice} (only part of them is voiced so far), then approve their narration; the episode goes on by itself once it is approved`);
+    expect(part.sentence).toBe('Only part of the presenter’s lines is voiced. Have all of them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.');
+    const review = frame('frame-voice-review', "The frame's narration of its script v1 for running order v1 is recorded and waits for the owner's approval (at L0 nothing approves it on its own): listen to it on /projects/f/voice#narration-gate and approve it; the episode goes on by itself once it is approved");
+    expect(review.sentence).toBe('The presenter’s lines are voiced, and the narration waits for your approval. Listen to it on the presenter’s voice page and approve it: the episode goes on by itself once you have.');
+    for (const h of [script, fix, all, part, review]) clean(h);
+    // A frame hold read without its code: by its kind.
+    expect(ownerHold({ kind: 'frame', code: null, message: 'x', choices: [], titles: {} }).sentence).toBe('The presenter’s lines need you before this episode can go on.');
+  });
+
+  it('links each step to the frame’s own page where it is done, by its code', () => {
+    expect(frameHoldStepOf('frame-script')).toBe('SCRIPT');
+    expect(frameHoldStepOf('frame-voice')).toBe('VOICE');
+    expect(frameHoldStepOf('frame-voice-review')).toBe('VOICE_REVIEW');
+    expect(frameHoldStepOf('first-script')).toBeNull();
+    expect(frameHoldStepOf('toString')).toBeNull();
+    expect(frameHoldStepOf(null)).toBeNull();
+    expect(frameHoldHref('SCRIPT', 'f1')).toBe('/projects/f1/script');
+    expect(frameHoldHref('VOICE', 'f1')).toBe('/projects/f1/voice?tab=generate&scope=full');
+    expect(frameHoldHref('VOICE_REVIEW', 'f1')).toBe('/projects/f1/voice#narration-gate');
   });
 });

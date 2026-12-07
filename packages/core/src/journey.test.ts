@@ -338,6 +338,8 @@ describe('an episode', () => {
     expect(stop('first-script: Story K1 "The Cobra Effect"\'s script v1 passed the Judge').text).toBe('Waiting for you: read story 1’s script');
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').text).toBe('Waiting for you: watch story 1');
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').tone).toBe('YOU');
+    // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the presenter's page (nothing to answer here).
+    expect(stop("frame: The frame's script v1 for running order v1 is written and waits for the owner's approval")).toMatchObject({ tone: 'YOU', text: 'Waiting for you: the presenter’s lines', more: 'It goes on by itself once you have done it on the presenter’s page.' });
   });
 
   it('its own steps: the order, the cut, out, and an end', () => {

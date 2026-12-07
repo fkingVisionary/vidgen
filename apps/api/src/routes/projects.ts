@@ -83,6 +83,9 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     await c.projects.recordApproval(project.id, ApprovalInput.parse(req.body ?? {}), actorOf(req));
     // A person's decision (Gate 1, or a gate the Judge escalated): a project at L1 moves on from it. Not a held one.
     await nudgeAfterDecision(c.db, c.autopilot, req.log)(project.id, 'approval');
+    // One of an episode's projects: its Director looks too, so a hold the decision answered is lifted now, not at its next
+    // sweep (L0-FRAME: the frame's script or narration approved on its own page at L0).
+    if (project.episodeId) c.director?.nudge(project.episodeId);
     return reply.code(201).send(await detail(project.id));
   });
 

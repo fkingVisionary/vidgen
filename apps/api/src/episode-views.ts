@@ -26,6 +26,8 @@ import {
   EPISODE_PROGRESS_WORDS,
   classifyEscalation,
   episodeNowOf,
+  frameHoldHref,
+  frameHoldStepOf,
   frameLaneOf,
   partLabel,
   runtimeOf,
@@ -58,6 +60,7 @@ import {
   type EpisodeProgressView,
   type EpisodeStoryProgressView,
   type EscalationKind,
+  type FrameHoldStep,
   type JobType,
   type Journey,
   type ProjectStatus,
@@ -987,12 +990,23 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 
 /**
  * What waits for the owner on this episode (§4.2 "Needs you"): the episode's own gate or hold first (answered on this
- * page), then the names to check (on each member's voice page) and each member's escalation (on its project).
+ * page; an L0 frame hold, L0-FRAME, on the frame's own page, which its link opens), then the names to check (on each
+ * member's voice page) and each member's escalation (on its project).
  */
-export function needsYouOf(f: { status: EpisodeStatus; hold: Pick<EpisodeOpenHoldView, 'sentence' | 'at'> | null; finding: boolean; members: readonly MemberNeedFacts[]; titles?: StoryTitles }): EpisodeNeedView[] {
+export function needsYouOf(f: {
+  status: EpisodeStatus;
+  hold: (Pick<EpisodeOpenHoldView, 'sentence' | 'at'> & Partial<Pick<EpisodeOpenHoldView, 'code'>>) | null;
+  /** The frame project: an L0 frame hold links to its page (absent: none is linked). */
+  frameProjectId?: string;
+  finding: boolean;
+  members: readonly MemberNeedFacts[];
+  titles?: StoryTitles;
+}): EpisodeNeedView[] {
   const w = EPISODE_PROGRESS_WORDS.needs;
   const out: EpisodeNeedView[] = [];
-  if (f.hold) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: null, action: w.answerAction, since: f.hold.at });
+  const frameStep = f.hold && f.frameProjectId ? frameHoldStepOf(f.hold.code) : null;
+  if (f.hold && frameStep) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: frameHoldHref(frameStep, f.frameProjectId!), action: w.frameStep[frameStep], since: f.hold.at });
+  else if (f.hold) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: null, action: w.answerAction, since: f.hold.at });
   else if (f.status === 'PITCHED' && !f.finding) out.push({ kind: 'GATE_1', title: w.gate1, detail: null, story: null, href: null, action: w.answerAction, since: null });
   else if (f.status === 'AWAITING_APPROVAL') out.push({ kind: 'GATE_2', title: w.gate2, detail: null, story: null, href: null, action: w.watchAction, since: null });
   if (CLOSED_EPISODE_STATUSES.includes(f.status)) return out;
@@ -1083,8 +1097,11 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
   });
 }
 
-/** The presenter's lane's facts: the frame project, its jobs, the running order's connective parts. */
-function frameOf(e: EpisodeRow, l: Loaded) {
+/**
+ * The presenter's lane's facts: the frame project, its jobs, the running order's connective parts. `held`: the step an
+ * L0 frame hold asks the owner for (L0-FRAME; null: none).
+ */
+function frameOf(e: EpisodeRow, l: Loaded, held: FrameHoldStep | null = null) {
   const member = l.members.get(e.frameProjectId) ?? null;
   const jobs = l.jobTypes.get(e.frameProjectId);
   const parts = (l.segments.get(e.id) ?? []).filter((s) => s.role !== 'STORY');
@@ -1099,6 +1116,7 @@ function frameOf(e: EpisodeRow, l: Loaded) {
     parts: parts.map((p) => ({ role: p.role, status: p.status })),
     escalation: escalation ? { kind: escalation.kind } : null,
     names: names.length,
+    held,
     ...(l.frameRestarts.get(e.frameProjectId) ?? {}),
   });
   return { member, parts, escalation, names, lane };
@@ -1110,13 +1128,16 @@ const OWN_JOBS: readonly JobType[] = ['EPISODE_PITCH', 'EPISODE_ASSEMBLE', 'EPIS
 /** The progress every read of the episode carries (the cards' and the page's): now, needs you, the lanes, activity. */
 function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null, journey: Journey, waiting: { sentence: string } | null) {
   const lanes = lanesOf(e, journey, l);
-  const frame = lanes.length ? frameOf(e, l) : null;
+  // L0-FRAME: an L0 frame hold asks the owner for a step of the presenter's lines, done on the frame's page.
+  const frameHold = hold && isOpen(e.status) ? frameHoldStepOf(hold.code) : null;
+  const frame = lanes.length ? frameOf(e, l, frameHold) : null;
   const activity = activityOf(e, l, hold);
   const titles = storyTitles(e, l);
   const channel = l.channels.get(e.channelId) ?? null;
   const needsYou = needsYouOf({
     status: e.status,
     hold,
+    frameProjectId: e.frameProjectId,
     finding: !!activity.finding,
     titles,
     members: [
@@ -1129,6 +1150,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     storiesTarget: e.storiesTarget,
     held: hold !== null && isOpen(e.status),
     stop: stopOfHold(e.holdReason),
+    frameHold,
     journey: journey.now,
     finding: !!activity.finding,
     ownRunning: (l.jobTypes.get(e.frameProjectId)?.running ?? []).some((t) => OWN_JOBS.includes(t)),

@@ -68,6 +68,18 @@ describe('needsYouOf', () => {
     expect(needs).toEqual([{ kind: 'HOLD', title: W.needs.hold, detail: 'Replace “The Rat Bounty” or decide it yourself.', story: null, href: null, action: W.needs.answerAction, since: at.toISOString() }]);
   });
 
+  it('an L0 frame hold (L0-FRAME, KI-640): its step is done on the frame’s own page, which it links to; any other hold is answered here', () => {
+    const hold = (code: string | null) => ({ sentence: 'The presenter’s lines …', at: at.toISOString(), code });
+    const need = (code: string | null, frameProjectId?: string) => needsYouOf({ status: 'PRODUCING', hold: hold(code), ...(frameProjectId ? { frameProjectId } : {}), finding: false, members: [] })[0];
+    expect(need('frame-script', 'f1')).toEqual({ kind: 'HOLD', title: W.needs.hold, detail: 'The presenter’s lines …', story: null, href: '/projects/f1/script', action: 'Read and approve the lines', since: at.toISOString() });
+    expect(need('frame-voice', 'f1')).toMatchObject({ href: '/projects/f1/voice?tab=generate&scope=full', action: 'Have the lines voiced' });
+    expect(need('frame-voice-review', 'f1')).toMatchObject({ href: '/projects/f1/voice#narration-gate', action: 'Listen and approve' });
+    expect(need('first-script', 'f1')).toMatchObject({ href: null, action: W.needs.answerAction });
+    expect(need(null, 'f1')).toMatchObject({ href: null, action: W.needs.answerAction });
+    // Without the frame project to link to: answered here, as before.
+    expect(need('frame-script')).toMatchObject({ href: null, action: W.needs.answerAction });
+  });
+
   it('Gate 1 (unless stories are still being found) and Gate 2', () => {
     expect(needsYouOf({ status: 'PITCHED', hold: null, finding: false, members: [] }).map((n) => n.kind)).toEqual(['GATE_1']);
     expect(needsYouOf({ status: 'PITCHED', hold: null, finding: true, members: [] })).toEqual([]);

@@ -1,7 +1,23 @@
 import { randomBytes } from 'node:crypto';
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { DECISION_KEYS, DEFAULT_DELIVERY, EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, spokenWordCount, type EpisodeFirstStoryView, type EpisodePageView, type PitchCandidate } from '@docengine/core';
+import {
+  DECISION_KEYS,
+  DEFAULT_DELIVERY,
+  EPISODE_ESCALATED,
+  EPISODE_PROGRESS_WORDS,
+  EPISODE_RESUMED,
+  EPISODE_STATUS_CHANGED,
+  EpisodeEscalatedData,
+  EpisodeResumedData,
+  EpisodeStatusChangedData,
+  OWNER_HOLD_WORDS,
+  spokenWordCount,
+  type EpisodeFirstStoryView,
+  type EpisodePageView,
+  type InboxView,
+  type PitchCandidate,
+} from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { EPISODE_PITCH_TASK } from '@docengine/judge';
 import { CountingSearch, FakePitchAI, pitchStory, themedPitch } from '@docengine/judge/episodes/testing';
@@ -11,7 +27,7 @@ import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researched, scriptApproved } from '../../../test/fixtures/episode-director.ts';
-import { cancelQueued, frameNarrated, frameRenderSettled, narrated, rendered, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
+import { cancelQueued, frameRenderSettled, frameScriptWritten, narrated, rendered, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
@@ -28,7 +44,10 @@ import { parseEnv } from './env.ts';
  * - Stop 2 comes on story 1's finished render with the Judge's advice, clears itself while story 1 is made again, and
  *   comes back on the new render; "Make the rest" keeps that render as story 1;
  * - in PRODUCING, a story's render the Judge only advised on waits for its owner: keep it (ACCEPT), or re-plan it and
- *   render it again (CONTINUE); story 1's watched render is its segment.
+ *   render it again (CONTINUE); story 1's watched render is its segment;
+ * - in PRODUCING, the presenter's lines (the frame) wait for the owner at each step nobody else takes at L0 (L0-FRAME,
+ *   KI-640): their script approved, their lines voiced, their narration approved, each done on the frame's own page
+ *   the hold links to; each hold clears itself once its step is done or under way, and none comes back.
  *
  * Real: the container's Director, Autopilot, Judge (its advice) and EpisodeService, the routes, a real database.
  * Scripted: the models and search; what the owner does on the story pages and the media jobs leave, written by hand as
@@ -156,6 +175,21 @@ async function voiced(projectId: string, profile: string) {
   await narrated(db, projectId, 300_000, profile);
 }
 
+/**
+ * The owner's narration of the whole approved script finished on its page, not approved yet, as the VOICE job leaves
+ * it: its job done, a whole (FULL) run with a complete assembly, VOICE_REVIEW. Returns the assembly.
+ */
+async function recorded(projectId: string, profile: string, ms: number): Promise<string> {
+  await db.job.updateMany({ where: { projectId, type: 'VOICE', status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+  const script = await db.script.findFirstOrThrow({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' } });
+  const lv = (await db.languageVersion.findFirst({ where: { projectId } })) ?? (await db.languageVersion.create({ data: { projectId, language: 'en' } }));
+  const number = (await db.voiceRun.count({ where: { projectId } })) + 1;
+  const run = await db.voiceRun.create({ data: { projectId, languageVersionId: lv.id, scriptId: script.id, profileId: profile, number, kind: 'FULL', scope: { kind: 'FULL' }, strategy: 'RESTRAINED', settings: {} } });
+  const assembly = await db.voiceAssembly.create({ data: { runId: run.id, projectId, scriptId: script.id, profileId: profile, version: 1, entries: [], timeline: [], totalDurationMs: ms, complete: true, qa: {} } });
+  await db.project.update({ where: { id: projectId }, data: { status: 'VOICE_REVIEW', statusChangedAt: new Date() } });
+  return assembly.id;
+}
+
 /** A story's render finished, and the Autopilot asked the Judge for its advice on it (at L0 that is all it does). */
 async function renderedAndAdvised(s: Run, projectId: string, judged: { verdict: 'PASS' | 'SEND_BACK' | 'ESCALATE'; summary: string; score: number }) {
   const r = await rendered(db, projectId);
@@ -181,6 +215,20 @@ const statuses = async (frameProjectId: string) =>
 
 const lastEscalation = async (frameProjectId: string) =>
   EpisodeEscalatedData.parse((await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_ESCALATED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).at(-1)!.data);
+
+/** L0-FRAME: the holds raised for the presenter's lines, by code, oldest first. */
+const frameHolds = async (frameProjectId: string) =>
+  (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_ESCALATED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }))
+    .map((e) => EpisodeEscalatedData.parse(e.data))
+    .filter((d) => d.kind === 'frame')
+    .map((d) => d.code);
+
+/** L0-FRAME: the holds for the presenter's lines cleared, as `code (by): why`, oldest first. */
+const frameHoldsCleared = async (frameProjectId: string) =>
+  (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_RESUMED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }))
+    .map((e) => EpisodeResumedData.parse(e.data))
+    .filter((d) => d.kind === 'frame')
+    .map((d) => `${d.code} (${d.by}): ${d.note}`);
 
 const narratorOf = async (s: Run) => (await s.c.voice.createProfileFamily({ name: 'Say What narrator (test)' }, 'editor')).familyId;
 
@@ -280,25 +328,73 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     for (const p of [p2, p3]) await narrated(db, p, 300_000, profile);
     expect(await look()).toMatchObject({ status: 'PRODUCING' });
 
-    // PRODUCING: the stories rendered on their pages, the Judge advising on each; the frame written and narrated (by hand).
+    // PRODUCING: the stories rendered on their pages, the Judge advising on each. The Director asked for the frame's
+    // script, as at every level; its job wrote it (by hand). At L0 nothing judges, approves or voices it but the owner.
     await cancelQueued(db, ep.id);
     const r3 = await renderedAndAdvised(s, p2, { verdict: 'PASS', summary: 'Clear and on the narration (test).', score: 8 });
     const r4 = await renderedAndAdvised(s, p3, { verdict: 'SEND_BACK', summary: 'The map covers the narrator (test).', score: 4 });
-    await frameNarrated(db, ep.id, 1, profile);
-    // Story 1's watched render is its segment; K2's render waits for its owner: keep it, or re-plan it.
+    const frame = ep.frameProjectId;
+    expect(await db.job.findMany({ where: { projectId: frame, type: 'SCRIPT' }, select: { status: true } })).toEqual([{ status: 'QUEUED' }]);
+    const frameScript = await frameScriptWritten(db, ep.id, 1);
+    // L0-FRAME (KI-640): the presenter's lines wait for the owner's approval, and the episode says so (it waited in
+    // silence "with the Judge" before), linking to the frame's script page. Story 1's watched render is its segment.
     expect(await look()).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
     const segments = async () => db.episodeSegment.findMany({ where: { episodeId: ep.id, orderVersion: 1, role: 'STORY' } });
     expect((await segments()).find((x) => x.storyProjectId === p1)).toMatchObject({ status: 'RENDERED', animationRenderId: r2.renderId });
-    const held2 = await lastEscalation(ep.frameProjectId);
+    expect(await lastEscalation(frame)).toMatchObject({
+      kind: 'frame',
+      code: 'frame-script',
+      key: expect.stringMatching(new RegExp(`^frame-script:${frame}:${frameScript.scriptId}:\\d+:SCRIPT_REVIEW$`)),
+      message: expect.stringMatching(new RegExp(`^The frame's script v1 for running order v1 is written and waits for the owner's approval .+: read the presenter's lines on /projects/${frame}/script and approve them; the episode goes on by itself once they are approved$`)),
+      choices: [],
+    });
+    page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    expect(page.openHold).toMatchObject({ kind: 'frame', code: 'frame-script', sentence: OWNER_HOLD_WORDS.frameScript, choices: [] });
+    expect(page.progress.now).toEqual({ tone: 'YOU', sentence: 'Waiting for you: approve the presenter’s lines', more: EPISODE_PROGRESS_WORDS.now.heldFrameMore });
+    expect(page.progress.needsYou[0]).toMatchObject({ kind: 'HOLD', detail: OWNER_HOLD_WORDS.frameScript, href: `/projects/${frame}/script`, action: 'Read and approve the lines' });
+    expect(page.progress.frame).toMatchObject({ state: 'YOU', doing: 'Waits for you: read and approve the script' });
+    const card = ((await s.call<InboxView>('GET', '/api/inbox')).cards ?? []).find((c) => c.kind === 'EPISODE_HOLD' && c.subject.id === ep.id);
+    expect(card).toMatchObject({ label: 'Waiting for you: approve the presenter’s lines', sentence: OWNER_HOLD_WORDS.frameScript, actions: [{ key: 'OPEN', label: 'Read and approve the lines', href: `/projects/${frame}/script`, post: null }] });
+
+    // The owner approves them on the frame's script page: the hold clears itself, and the episode asks for their narration.
+    await s.c.projects.recordApproval(frame, { gate: 'SCRIPT', decision: 'APPROVED' }, 'admin');
+    expect(await look()).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect(await frameHoldsCleared(frame)).toEqual(["frame-script (director): the presenter's lines moved on since its script waited for the owner's approval (it is at SCRIPT_APPROVED now)"]);
+    expect(await lastEscalation(frame)).toMatchObject({
+      kind: 'frame',
+      code: 'frame-voice',
+      key: expect.stringMatching(new RegExp(`^frame-voice:${frame}:${frameScript.scriptId}:\\d+:SCRIPT_APPROVED$`)),
+      message: expect.stringMatching(/^The frame's script v1 for running order v1 is approved and waits to be voiced .+: have the presenter's lines voiced on \/projects\/[^ ]+\/voice\?tab=generate&scope=full, then approve their narration; the episode goes on by itself once it is approved$/),
+    });
+    page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    expect(page.openHold).toMatchObject({ code: 'frame-voice', sentence: OWNER_HOLD_WORDS.frameVoice });
+    expect(page.progress.now.sentence).toBe('Waiting for you: have the presenter’s lines voiced');
+    expect(page.progress.needsYou[0]).toMatchObject({ href: `/projects/${frame}/voice?tab=generate&scope=full`, action: 'Have the lines voiced' });
+    // The owner has them voiced on the frame's voice page: that hold clears itself too, and nothing is asked of the frame
+    // while it is voiced. K2's render, the Judge only advised on, waits for its owner meanwhile: keep it, or re-plan it.
+    await voicing(frame);
+    expect(await look()).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect((await frameHoldsCleared(frame)).at(-1)).toBe("frame-voice (director): the presenter's lines moved on since its lines waited to be voiced (VOICE running on it)");
+    const held2 = await lastEscalation(frame);
     expect(held2).toMatchObject({ kind: 'config', code: 'render-escalated', key: `member-escalated:${p2}:${r3.eventId}`, choices: [{ action: 'ACCEPT' }, { action: 'CONTINUE' }] });
     page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
     expect(page.openHold).toMatchObject({ code: 'render-escalated', sentence: expect.stringMatching(/is rendered, and the Judge would pass it\. Watch it, then keep it as the story in the episode, or re-plan it/) });
-    // Kept as it is.
+    // Their narration recorded on the frame's page meanwhile; K2's render kept as it is: the narration waits for the
+    // owner's approval, at the voice page's gate (the presenter's lines come before a story's render).
+    const narration = await recorded(frame, profile, 160_000);
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'ACCEPT' });
     expect(await look()).toMatchObject({ outcome: 'HELD' });
     expect((await segments()).find((x) => x.storyProjectId === p2)).toMatchObject({ status: 'RENDERED', animationRenderId: r3.renderId });
-    const kept = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: 'EPISODE_RENDER_ACCEPTED' } });
+    const kept = await db.projectEvent.findFirstOrThrow({ where: { projectId: frame, type: 'EPISODE_RENDER_ACCEPTED' } });
     expect(kept.message).toContain(`kept the render of "The Emperor Who Fixed Every Price" as it is (the Judge only advised on it: ${r3.verdict})`);
+    expect(await lastEscalation(frame)).toMatchObject({ kind: 'frame', code: 'frame-voice-review', key: expect.stringMatching(new RegExp(`^frame-voice-review:${frame}:${narration}:\\d+:VOICE_REVIEW$`)) });
+    page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    expect(page.openHold).toMatchObject({ code: 'frame-voice-review', sentence: OWNER_HOLD_WORDS.frameVoiceReview });
+    expect(page.progress.needsYou[0]).toMatchObject({ href: `/projects/${frame}/voice#narration-gate`, action: 'Listen and approve' });
+    // The owner approves it there: the hold clears itself, and the frame is narrated, as before.
+    await s.c.projects.recordApproval(frame, { gate: 'VOICE', decision: 'APPROVED' }, 'admin');
+    expect(await look()).toMatchObject({ outcome: 'HELD' });
+    expect((await frameHoldsCleared(frame)).at(-1)).toBe("frame-voice-review (director): the presenter's lines moved on since its narration waited for the owner's approval (it is at VOICE_COMPLETE now)");
     // K3's render: the owner re-plans it on its storyboard page and renders it again; the new render waits for them too.
     const held3 = await lastEscalation(ep.frameProjectId);
     expect(held3).toMatchObject({ code: 'render-escalated', key: `member-escalated:${p3}:${r4.eventId}`, message: expect.stringContaining(`The Judge only advised on it (${r4.verdict}): ${r4.summary}`) });
@@ -339,5 +435,14 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     ]);
     // Nothing was decided for the owner: no Judge decision on any story, only its advice on the renders.
     expect(await db.judgement.count({ where: { project: { episodeId: ep.id, kind: 'EPISODE_STORY' }, advisory: false } })).toBe(0);
+    // The presenter's lines: approved by the owner alone, never judged (the frame's one judgement is the running
+    // order's); each of their holds asked once, for its own step, and none came back once its step was done.
+    expect((await db.judgement.findMany({ where: { projectId: frame } })).map((j) => j.gate)).toEqual(['EPISODE']);
+    expect((await db.approval.findMany({ where: { projectId: frame }, orderBy: { createdAt: 'asc' } })).map((a) => [a.gate, a.decision, a.decidedBy])).toEqual([
+      ['SCRIPT', 'APPROVED', 'admin'],
+      ['VOICE', 'APPROVED', 'admin'],
+    ]);
+    expect(await frameHolds(frame)).toEqual(['frame-script', 'frame-voice', 'frame-voice-review']);
+    expect((await frameHoldsCleared(frame)).map((c) => c.split(':')[0])).toEqual(['frame-script (director)', 'frame-voice (director)', 'frame-voice-review (director)']);
   });
 });

@@ -7,6 +7,7 @@ import { DirectorCtx, type Applied, type Decision, type DirectorDeps, type Episo
 import { pendingGuardRows, writeLedger } from './ledger.ts';
 import { answeredByFacts } from './steps/commissioning.ts';
 import { firstScriptAnswered, firstWatchAnswered } from './steps/first-story.ts';
+import { frameStepAnswered } from './steps/frame-l0.ts';
 import { DIRECTOR_STUCK_AFTER, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
 
@@ -28,14 +29,15 @@ import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
  * the episode is held (a weak pitch's hold waits for Gate 1). A held episode is otherwise left alone until the owner
  * clears the hold (EpisodeService.resume), which nudges it, or until the facts answer it (a commission the Judge did
  * not decide, whose research a person then approved on the story's project: answeredByFacts; a story escalated by its
- * Autopilot that has moved on since: memberEscalationAnswered), which the Director clears itself. Before the status's
+ * Autopilot that has moved on since: memberEscalationAnswered; at L0, the frame moved on from the step its hold asked
+ * the owner for: frameStepAnswered), which the Director clears itself. Before the status's
  * handler, every look of an open episode holds it for a finished story rewound by hand on its own project
  * (rewoundStoryHold), and, while its stories and frame are made, for a story or the frame its Autopilot escalated to a
  * person (memberEscalationHold). A step that ends in the same error on DIRECTOR_STUCK_AFTER sweeps in a
  * row holds the episode (job-failed, stuck) instead of being tried for ever.
  *
  * The sweep (start(), every DIRECTOR_SWEEP_MS) advances every episode that is not closed, not held (but for a hold for
- * names, which nothing else tells the Director is answered), and whose lease is free, and every rejected or cancelled episode with a member project still to archive: at most SWEEP_LIMIT a sweep,
+ * names, or an L0 frame hold, which nothing else may tell the Director is answered), and whose lease is free, and every rejected or cancelled episode with a member project still to archive: at most SWEEP_LIMIT a sweep,
  * in id order, each sweep going on after the last one it reached (so every open episode is reached, however many).
  * It runs only where the job runner runs (a worker, or the API with WORKER_ENABLED), behind EPISODES_ENABLED.
  */
@@ -143,10 +145,11 @@ export class EpisodeDirector {
            AND (${after}::uuid IS NULL OR e.id > ${after}::uuid)
            AND ((e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NULL)
                 -- Held for names the pronunciation pass left: the owner decides them on a voice page, which tells no
-                -- one, so the sweep looks for the answer itself (namesAnswered; PILOT-DRY).
+                -- one, so the sweep looks for the answer itself (namesAnswered; PILOT-DRY). So for an L0 frame hold
+                -- (L0-FRAME, KI-640): the owner's step on the frame's page answers it (frameStepAnswered).
                 OR (e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NOT NULL AND EXISTS (
                       SELECT 1 FROM project_events ev WHERE ev.project_id = e.frame_project_id AND ev.type = ${EPISODE_ESCALATED}
-                         AND ev.created_at = e.held_at AND ev.data->>'code' = 'names'))
+                         AND ev.created_at = e.held_at AND (ev.data->>'code' = 'names' OR ev.data->>'kind' = 'frame')))
                 OR (e.status::text IN ('REJECTED', 'CANCELLED') AND EXISTS (
                       SELECT 1 FROM projects p WHERE p.episode_id = e.id AND p.archived_at IS NULL
                          AND NOT EXISTS (SELECT 1 FROM catalogue_stories c WHERE c.project_id = p.id))))
@@ -288,7 +291,7 @@ export class EpisodeDirector {
       }
       if (snap.episode.holdReason !== null) {
         // A hold the facts answered since (a person decided the story on its project) is cleared, and the look goes on.
-        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap) ?? firstWatchAnswered(snap) ?? firstScriptAnswered(snap);
+        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap) ?? firstWatchAnswered(snap) ?? firstScriptAnswered(snap) ?? frameStepAnswered(snap);
         if (answered && actions < budget && (await ctx.clearAnsweredHold(answered))) {
           actions++;
           // What waited on the hold (a narration for its names) is looked at again by its Autopilot.

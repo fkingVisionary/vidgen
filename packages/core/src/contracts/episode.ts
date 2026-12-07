@@ -154,9 +154,11 @@ export type EpisodeStatusChangedData = z.infer<typeof EpisodeStatusChangedData>;
 /**
  * What an episode can be held for (an escalation: the Director does nothing more until the owner clears it). The kind
  * is the start of episodes.hold_reason (`<kind>: <sentence>`, as a weak pitch's `pitch:` always was) and travels in
- * the EPISODE_ESCALATED event's data, so the dashboard reads it without a column.
+ * the EPISODE_ESCALATED event's data, so the dashboard reads it without a column. `frame` (L0-FRAME, KI-640): at L0
+ * the presenter's lines wait for the owner's step on the frame's own page (its script approved, its lines voiced, its
+ * narration approved); the hold offers no choice and clears itself once the step is done.
  */
-export const EPISODE_HOLD_KINDS = ['budget', 'runtime', 'order', 'research', 'qa', 'final', 'config', 'job-failed', 'pitch', 'first-script', 'first-watch'] as const;
+export const EPISODE_HOLD_KINDS = ['budget', 'runtime', 'order', 'research', 'qa', 'final', 'config', 'job-failed', 'pitch', 'first-script', 'first-watch', 'frame'] as const;
 export type EpisodeHoldKind = (typeof EPISODE_HOLD_KINDS)[number];
 
 /** episodes.hold_reason for a hold of `kind`: `<kind>: <sentence>` (at most 1000 characters). */

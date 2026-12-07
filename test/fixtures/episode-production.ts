@@ -9,8 +9,8 @@ import { researched, scriptApproved, scriptCommission, storyOf, type Gate1Episod
  * render leave on an episode's projects, written by hand so the Director's own steps run on a real database with
  * nothing paid: the stories commissioned, researched, accepted and scripted (ORDERING); a story narrated
  * (VOICE_COMPLETE with an approved, complete narration); a story's render passed by the Judge and recorded by the
- * Autopilot as its segment (the segment pass); the frame's script approved for an order and narrated; the frame render's
- * job settled. Test text throughout.
+ * Autopilot as its segment (the segment pass); the frame's script under review (at L0), or approved for an order and
+ * narrated; the frame render's job settled. Test text throughout.
  */
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
@@ -95,10 +95,10 @@ export async function renderPassed(db: Database, projectId: string, o: { duratio
 }
 
 /**
- * The frame's script for order v`orderVersion` written (its SCRIPT job SUCCEEDED), approved and narrated (`ms`): the
- * frame at VOICE_COMPLETE, as the Autopilot leaves it. Its content.episode names the order's parts and stories.
+ * The frame's script for order v`orderVersion` written (its SCRIPT job SUCCEEDED), as a new version at `status`. Its
+ * content.episode names the order's parts and stories.
  */
-export async function frameNarrated(db: Database, episodeId: string, orderVersion: number, profileId: string, ms = 160_000): Promise<{ scriptId: string; assemblyId: string }> {
+async function frameScript(db: Database, episodeId: string, orderVersion: number, status: 'IN_REVIEW' | 'APPROVED', sec: number): Promise<{ frame: string; scriptId: string }> {
   const e = await db.episode.findUniqueOrThrow({ where: { id: episodeId } });
   const frame = e.frameProjectId;
   await db.job.updateMany({ where: { projectId: frame, type: 'SCRIPT', status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
@@ -112,10 +112,29 @@ export async function frameNarrated(db: Database, episodeId: string, orderVersio
   }
   const meta = { episodeId, orderVersion, parts: connective.map((s, i) => ({ seq: i + 1, key: s.segmentKey, words: { min: 10, max: 120, target: 60 }, ahead: [] })), stories, ownWords: [] };
   const version = (await db.script.count({ where: { projectId: frame } })) + 1;
-  await db.script.updateMany({ where: { projectId: frame, status: 'APPROVED' }, data: { status: 'SUPERSEDED' } });
-  const script = await db.script.create({ data: { projectId: frame, version, status: 'APPROVED', title: 'The frame (test)', estimatedDurationSec: ms / 1000, qualityPassed: true, content: json({ engineVersion: 1, episode: meta }) } });
+  if (status === 'APPROVED') await db.script.updateMany({ where: { projectId: frame, status: 'APPROVED' }, data: { status: 'SUPERSEDED' } });
+  const script = await db.script.create({ data: { projectId: frame, version, status, title: 'The frame (test)', estimatedDurationSec: sec, qualityPassed: true, content: json({ engineVersion: 1, episode: meta }) } });
+  return { frame, scriptId: script.id };
+}
+
+/**
+ * The frame's script for order v`orderVersion` written by its SCRIPT job and under review (L0-FRAME): the frame at
+ * SCRIPT_REVIEW with the version IN_REVIEW, its checks passed, as the job leaves it when nothing judges it (at L0).
+ */
+export async function frameScriptWritten(db: Database, episodeId: string, orderVersion: number, sec = 160): Promise<{ scriptId: string }> {
+  const { frame, scriptId } = await frameScript(db, episodeId, orderVersion, 'IN_REVIEW', sec);
+  await db.project.update({ where: { id: frame }, data: { status: 'SCRIPT_REVIEW', statusChangedAt: new Date() } });
+  return { scriptId };
+}
+
+/**
+ * The frame's script for order v`orderVersion` written (its SCRIPT job SUCCEEDED), approved and narrated (`ms`): the
+ * frame at VOICE_COMPLETE, as the Autopilot leaves it. Its content.episode names the order's parts and stories.
+ */
+export async function frameNarrated(db: Database, episodeId: string, orderVersion: number, profileId: string, ms = 160_000): Promise<{ scriptId: string; assemblyId: string }> {
+  const { frame, scriptId } = await frameScript(db, episodeId, orderVersion, 'APPROVED', ms / 1000);
   const assemblyId = await narrated(db, frame, ms, profileId);
-  return { scriptId: script.id, assemblyId };
+  return { scriptId, assemblyId };
 }
 
 /** The frame render of order v`orderVersion` settled: SUCCEEDED (every connective segment RENDERED) or FAILED. */

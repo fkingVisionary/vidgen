@@ -150,6 +150,12 @@ export function NeedsYouStack({ e }: { e: EpisodePageView }) {
             <div key={`hold-${i}`} className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm break-words text-amber-950" data-need="HOLD">
               <p className="font-semibold">{n.title}</p>
               <p>{e.openHold.sentence}</p>
+              {/* L0-FRAME: a hold with nothing to answer here, done on the presenter's own page (its script or voice page). */}
+              {n.href && (
+                <Link to={n.href} className="mt-2 inline-flex min-h-11 items-center justify-center rounded-md bg-amber-900 px-4 text-sm font-semibold text-white hover:bg-amber-800" data-hold-link>
+                  {n.action}
+                </Link>
+              )}
               <Details text={e.openHold.details} />
             </div>
           )

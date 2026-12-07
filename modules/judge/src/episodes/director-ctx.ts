@@ -234,8 +234,12 @@ export interface EpisodeSnapshot {
     /** With the option on: the commissions that were not replacements (EPISODE_STORY_COMMISSIONED, kind COMMISSION, replacement false). */
     firstCommissions?: number;
   };
-  /** The frame project (escalated: its Autopilot's escalation that still stands; null or absent: none). */
-  frame: { status: ProjectStatus; archived: boolean; activeJobs: JobType[]; escalated?: AutopilotEscalationSnap | null };
+  /**
+   * The frame project (escalated: its Autopilot's escalation that still stands; null or absent: none; phaseSeq: its
+   * phase run, which a new run of a step moves on, as an L0 frame hold's key carries it, steps/frame-l0.ts; absent: not
+   * read).
+   */
+  frame: { status: ProjectStatus; archived: boolean; activeJobs: JobType[]; escalated?: AutopilotEscalationSnap | null; phaseSeq?: number };
   /** By rank, then key. */
   candidates: CandidateSnap[];
   members: MemberSnap[];
@@ -282,7 +286,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   const settings = EpisodeSettings.safeParse(e.settings);
   const created = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: EPISODE_EVENTS.CREATED }, orderBy: { createdAt: 'asc' }, select: { data: true } });
   const pitched = Number((created?.data as { storiesTarget?: unknown } | null)?.storiesTarget);
-  const frame = await db.project.findUnique({ where: { id: e.frameProjectId }, select: { status: true, archivedAt: true, statusChangedAt: true } });
+  const frame = await db.project.findUnique({ where: { id: e.frameProjectId }, select: { status: true, archivedAt: true, statusChangedAt: true, phaseSeq: true } });
   const frameJobs = await db.job.findMany({ where: { projectId: e.frameProjectId }, select: { id: true, type: true, status: true, input: true, error: true, result: true, createdAt: true, completedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const candidates = await db.episodeCandidate.findMany({ where: { episodeId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }] });
   candidates.sort((a, b) => a.rank - b.rank || keyNumber(a.candidateKey) - keyNumber(b.candidateKey));
@@ -391,7 +395,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
       restStartedAt: e.restStartedAt,
       ...(e.oneStoryFirst ? { firstCommissions: await firstCommissionsOf(db, e.frameProjectId) } : {}),
     },
-    frame: { status: frame?.status ?? 'IDEA', archived: !!frame?.archivedAt, activeJobs: frameJobs.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type), escalated: frameEscalated },
+    frame: { status: frame?.status ?? 'IDEA', archived: !!frame?.archivedAt, activeJobs: frameJobs.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type), escalated: frameEscalated, ...(frame ? { phaseSeq: frame.phaseSeq } : {}) },
     candidates: candidates.map((c) => ({
       id: c.id,
       key: c.candidateKey,
@@ -476,9 +480,10 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * pitch; the runtime outside its window, and the Director cannot bring it in on its own (A5b2); the Judge sent the
  * running order back and code has no other order the rules allow (A5b2, KI-280); a step that has waited with nothing
  * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts); a story's or the frame's Autopilot escalated it to a person
- * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold).
+ * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold); at L0, the frame's script waits for the owner's
+ * approval, its lines for voicing, or its narration for approval (L0-FRAME, KI-640, steps/frame-l0.ts).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused', 'frame-script', 'frame-voice', 'frame-voice-review'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {

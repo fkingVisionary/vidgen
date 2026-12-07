@@ -9,6 +9,9 @@ import {
   compareAttention,
   EpisodeHoldChoice,
   EPISODE_HOLD_KINDS,
+  EPISODE_PROGRESS_WORDS,
+  frameHoldHref,
+  frameHoldStepOf,
   ownerHold,
   isSideJob,
   jobPhase,
@@ -21,6 +24,7 @@ import {
   type AttentionSummary,
   type EpisodeHoldKind,
   type FilmSnapshot,
+  type FrameHoldStep,
   type JobType,
   type ProductionProgress,
   type RetryBasis,
@@ -97,6 +101,8 @@ export interface AttentionEpisode {
   /** The theme, else the owner's topic, else "A new episode". */
   title: string;
   status: string;
+  /** Its frame project (the presenter's lines): an L0 frame hold's card opens its page (L0-FRAME). */
+  frameProjectId: string;
   /** episodes.hold_reason (null: not held). */
   holdReason: string | null;
   heldAt: string | null;
@@ -299,7 +305,8 @@ export function costumesCard(c: AttentionCostumes): AttentionCard {
  * Director's, with its choices, in the owner's words: ownerHold). Its button opens the episode's page, where both are
  * answered. Null: nothing of it waits on the owner: a story the owner named being looked for again, or more stories
  * the owner asked for being found, is work in progress, and a paused channel's episode cannot be started. A finished
- * episode at Gate 2 with no hold to answer has its own card (V5: gate2Card).
+ * episode at Gate 2 with no hold to answer has its own card (V5: gate2Card). An L0 frame hold (L0-FRAME, kind frame)
+ * offers no choice: its card says the step the presenter's lines wait for and opens the frame's page where it is done.
  */
 export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   const href = `/episodes/${e.id}`;
@@ -310,6 +317,8 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   const answer = held && choices.length > 0;
   // Gate 2 (V5): a finished episode waits for the owner to watch it, and approve it or say what is wrong.
   if (!answer && e.status === 'AWAITING_APPROVAL') return gate2Card(e, href);
+  const frameStep = held ? frameHoldStepOf(e.escalation?.code) : null;
+  if (frameStep) return frameHoldCard(e, href, frameStep);
   if (!pickable && !answer) return null;
   const kind = answer ? 'EPISODE_HOLD' : 'GATE_1_EPISODE';
   // "Make one story first" (PILOT-SAFE-1): each stop is its own card, said as what it waits for.
@@ -360,6 +369,32 @@ function gate2Card(e: AttentionEpisode, href: string): AttentionCard {
     since: e.statusAt,
     code: null,
     actions: [link('WATCH_VIDEO', ATTENTION_WORDS.actions.WATCH_EPISODE, href)],
+    mock: e.mock,
+  };
+}
+
+/**
+ * An L0 frame hold (L0-FRAME): the presenter's lines wait for the owner's step on the frame's own page (the script read
+ * and approved, the lines voiced, the narration approved). The card says the step and opens that page, where it is
+ * done; the hold clears itself once it is, so nothing is answered here.
+ */
+function frameHoldCard(e: AttentionEpisode, href: string, step: FrameHoldStep): AttentionCard {
+  const kind = 'EPISODE_HOLD';
+  const hold = ownerHold({ kind: e.escalation?.kind ?? null, code: e.escalation?.code ?? null, message: e.escalation?.message ?? e.holdReason!, choices: [], titles: e.titles });
+  return {
+    id: `${kind}:${e.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    subject: { type: 'PRODUCTION', id: e.id, title: e.title, href },
+    production: { kind: 'EPISODE', id: e.id, slug: `episode-${e.id}`, title: e.title, href },
+    episode: { id: e.id, title: e.title, href },
+    channel: e.channel,
+    label: EPISODE_PROGRESS_WORDS.now.heldFrame[step],
+    sentence: hold.sentence,
+    detail: null,
+    since: e.heldAt ?? e.statusAt,
+    code: null,
+    actions: [link('OPEN', EPISODE_PROGRESS_WORDS.needs.frameStep[step], frameHoldHref(step, e.frameProjectId))],
     mock: e.mock,
   };
 }
@@ -476,6 +511,7 @@ async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionE
       theme: string;
       topic: string | null;
       status: string;
+      frame_project_id: string;
       hold_reason: string | null;
       held_at: Date | null;
       created_at: Date;
@@ -491,7 +527,7 @@ async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionE
       mock: boolean;
     }[]
   >`
-    SELECT e.id, e.theme, e.settings ->> 'topic' AS topic, e.status::text AS status, e.hold_reason, e.held_at, e.created_at,
+    SELECT e.id, e.theme, e.settings ->> 'topic' AS topic, e.status::text AS status, e.frame_project_id, e.hold_reason, e.held_at, e.created_at,
            c.id AS channel_id, c.slug, c.name, c.status::text AS channel_status, esc.data AS escalation, t.titles, n.data -> 'stories' AS named,
            st.at AS status_at,
            EXISTS (SELECT 1 FROM project_events a
@@ -525,6 +561,7 @@ async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionE
       id: r.id,
       title: r.theme || r.topic || 'A new episode',
       status: r.status,
+      frameProjectId: r.frame_project_id,
       holdReason: r.hold_reason,
       heldAt: r.held_at?.toISOString() ?? null,
       escalation: esc.success ? { kind: esc.data.kind, code: esc.data.code, message: esc.data.message, choices: esc.data.choices } : null,

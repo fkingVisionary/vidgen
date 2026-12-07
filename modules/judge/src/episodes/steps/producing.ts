@@ -1,4 +1,4 @@
-import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
+import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import { budgetCheck, spentUsd, stepEstimateUsd } from '../../budget.ts';
@@ -11,6 +11,7 @@ import { applyFix, loadProducingFix, producingFixDecision, type FinishState, typ
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { EPISODE_RENDER_ACCEPTED, MEMBER_ESCALATED, cannotStartHold, renderAgainAsked, resumedFor, unreadableBudgetHold } from './common.ts';
 import { firstWatchOfKey, renderAdvice } from './first-story.ts';
+import { frameOwnerHold, type FrameNarration } from './frame-l0.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
 import { watched } from './waiting.ts';
@@ -131,6 +132,16 @@ export interface FrameFacts {
   /** The frame's whole cap (null: a grant cannot be read: `capProblem`). */
   capUsd: number | null;
   capProblem: string | null;
+  /**
+   * L0-FRAME (KI-640): the channel's level, as qa.ts reads it (a paused or archived channel: L0; absent: not read,
+   * above L0). At L0 nobody but the owner approves the frame's script, voices it or approves its narration: the lane's
+   * waits for those hold the episode for the owner (steps/frame-l0.ts).
+   */
+  level?: AutonomyLevel;
+  /** At L0: the newest frame script under review written for the order in force (null or absent: none, or not read). */
+  review?: { id: string; version: number; qualityPassed: boolean } | null;
+  /** At L0: the approved script's narration as the VOICE gate reads it (absent: not read). */
+  narration?: FrameNarration | null;
 }
 
 export interface ProducingExtra {
@@ -192,7 +203,12 @@ export function frameScriptBudgetHold(f: Pick<FrameFacts, 'spentUsd' | 'scriptEs
   };
 }
 
-/** The frame lane's next step, or null when the frame is narrated and checked (ready for its render). */
+/**
+ * The frame lane's next step, or null when the frame is narrated and checked (ready for its render). At L0 (L0-FRAME,
+ * KI-640) a wait for the step nobody but the owner takes (the frame's script approved, its lines voiced, its narration
+ * approved) is a hold that asks the owner for it instead (frameOwnerHold); above L0 the lane waits for the frame's
+ * Autopilot as before.
+ */
 export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view' | 'frame'>): Decision<ProducingAction> | null {
   const { view, frame: f } = x;
   const v = snap.episode.orderVersion;
@@ -211,6 +227,9 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
       if (resumedFor(snap, key, 'CONTINUE')) return write(`the owner asked for the frame's script for running order v${v} again`);
       return { kind: 'hold', hold: frameJobHold('script', last, key, v) };
     }
+    // L0-FRAME: its script under review waits for the owner (nobody else approves it at L0).
+    const owner = frameOwnerHold(snap, f, null);
+    if (owner) return { kind: 'hold', hold: owner };
     if (last) return { kind: 'wait', why: `the frame's script for running order v${v} is with the Judge (its SCRIPT gate) or being revised` };
     if (frameStatus === 'VOICE_GENERATING' || frameStatus === 'VOICE_REVIEW') return { kind: 'wait', why: `the frame's narration of its earlier script finishes before its script is written for running order v${v}` };
     return write(`the frame's script is written for running order v${v}`);
@@ -227,7 +246,12 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
     if (!resumedFor(snap, key)) return { kind: 'hold', hold: frameJobHold(f.failedFromStatus === 'SCRIPT_DRAFT' ? 'script' : 'narration', failed, key, v) };
     return { kind: 'wait', why: `the frame project is FAILED in ${f.failedFromStatus ?? 'its last step'}: retry its job on the frame project` };
   }
-  if (frameStatus !== 'VOICE_COMPLETE' || !f.voice) return { kind: 'wait', why: `the frame's script v${f.script.version} for running order v${v} is approved: its narration is under way` };
+  if (frameStatus !== 'VOICE_COMPLETE' || !f.voice) {
+    // L0-FRAME: its revision under review, its lines to voice, or its narration to approve wait for the owner.
+    const owner = frameOwnerHold(snap, f, f.script);
+    if (owner) return { kind: 'hold', hold: owner };
+    return { kind: 'wait', why: `the frame's script v${f.script.version} for running order v${v} is approved: its narration is under way` };
+  }
 
   // The FRAME check: the stories' measured narration plus the frame's own (§5.6, last paragraph).
   const stories: { key: string; sec: number }[] = [];
@@ -590,6 +614,9 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
     if (!(err instanceof EpisodeBudgetUnreadableError)) throw err;
     capProblem = err.message;
   }
+  // L0-FRAME: the channel's level, as qa.ts reads it (a paused or archived channel acts on nothing by itself: L0).
+  const channel = await db.channel.findUnique({ where: { id: e.channelId }, select: { status: true, autonomyLevel: true } });
+  const level: AutonomyLevel = channel?.status === 'ACTIVE' ? channel.autonomyLevel : 'L0';
   return {
     failedFromStatus: project?.failedFromStatus ?? null,
     jobs,
@@ -602,7 +629,30 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
     storyMarkedAt,
     capUsd,
     capProblem,
+    level,
+    ...(level === 'L0' ? { review: await frameReview(db, snap), narration: script ? await frameNarration(db, e.frameProjectId, script.id) : null } : {}),
   };
+}
+
+/** L0-FRAME: the newest frame script under review, when it was written for the order in force (null: none). */
+async function frameReview(db: Database, snap: EpisodeSnapshot): Promise<FrameFacts['review']> {
+  const e = snap.episode;
+  const row = await db.script.findFirst({ where: { projectId: e.frameProjectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, select: { id: true, version: true, content: true, qualityPassed: true } });
+  const meta = row ? EpisodeScriptMeta.safeParse((row.content as { episode?: unknown } | null)?.episode) : null;
+  return row && meta?.success && meta.data.episodeId === e.id && meta.data.orderVersion === e.orderVersion ? { id: row.id, version: row.version, qualityPassed: row.qualityPassed } : null;
+}
+
+/**
+ * L0-FRAME: the approved frame script's narration as the VOICE gate reads it (modules/voice gate.ts): the newest whole
+ * (FULL) run of the script, and its newest assembly. RECORDED: that assembly covers the whole script (it waits for its
+ * approval); PART: something of the script is voiced, not the whole; NONE: nothing is.
+ */
+async function frameNarration(db: Database, frameProjectId: string, scriptId: string): Promise<FrameNarration> {
+  const run = await db.voiceRun.findFirst({ where: { projectId: frameProjectId, scriptId, kind: 'FULL' }, orderBy: { number: 'desc' }, select: { id: true } });
+  const assembly = run ? await db.voiceAssembly.findFirst({ where: { runId: run.id }, orderBy: { version: 'desc' }, select: { id: true, complete: true } }) : null;
+  if (assembly?.complete) return { state: 'RECORDED', assemblyId: assembly.id };
+  const any = run ?? (await db.voiceRun.findFirst({ where: { projectId: frameProjectId, scriptId }, select: { id: true } }));
+  return any ? { state: 'PART' } : { state: 'NONE' };
 }
 
 async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<ProducingExtra> {
