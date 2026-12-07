@@ -113,7 +113,9 @@ export function unpricedImageModel(guide: Pick<RenderInputs['guide'], 'content'>
  * Revision 2 adds, all priced the same way: the art director's call, one
  * vision QA call per expected new picture (regenerations are paid from the
  * ceiling's headroom), the contact-sheet review, the look judge's batches
- * (two rounds at most) and one re-staging choreography call.
+ * (two rounds at most) and one re-staging choreography call. With the AI's
+ * batch service (SW-044) the choreographer's calls, first staging and
+ * re-staging, are priced at the batch price: they are sent as batches.
  */
 export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
@@ -121,12 +123,14 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
   const calls = callGroups(staged);
   const system = choreographySystemPrompt(inputs.guide.content).length;
   const mock = providers.ai.info.mock;
+  const batchFactor = providers.ai.batch?.priceFactor ?? 1;
   let aiUsd: number | null = 0;
   const add = (usd: number | null) => (aiUsd = usd === null || aiUsd === null ? null : aiUsd + usd);
   let dearestChoreography = 0;
   for (const s of calls) {
     const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
-    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length, sound), opts.model);
+    const listed = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length, sound), opts.model);
+    const usd = listed === null ? null : roundUsd(listed * batchFactor);
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }

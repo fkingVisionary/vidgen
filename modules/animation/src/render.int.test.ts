@@ -4,8 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
-import { EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
-import { ALL_MOCK, ProviderError, createProviders, encodeWav, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
+import { BATCH_OPERATION, EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
+import { ALL_MOCK, ProviderError, createProviders, encodeWav, withSimulatedBatch, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SimulatedBatchOptions } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -561,5 +561,76 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('the choreographer through the AI batch service (SW-044)', () => {
+    /** A render of the approved two-shot storyboard, with the scripted AI given a simulated batch service. */
+    async function batchedRender(opts: SimulatedBatchOptions) {
+      const s = setup();
+      const sim = withSimulatedBatch(s.ai, opts);
+      const { projectId, storyboardId, version } = await approvedStoryboard(s);
+      await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
+      const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await s.runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(done.error).toBeNull();
+      expect(done.status).toBe('SUCCEEDED');
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      // What the render made of the answers: the same as the first test's render, which asks every call directly.
+      expect(report.scenes.list.map((x) => [x.id === 'title' ? 'title' : 'shot', x.template, x.source])).toEqual([
+        ['title', 'motion', 'title'],
+        ['shot', 'stage', 'choreography'],
+        ['shot', 'stage', 'fallback'],
+      ]);
+      expect(report.look).toMatchObject({ ran: true, rounds: 2, ok: true });
+      expect(report.look!.scenes.find((x) => x.id === report.scenes.list[1]!.id)).toMatchObject({ restaged: true, ok: true });
+      expect(report.probe).toMatchObject({ check: { ok: true } });
+      expect(s.ai.choreographies).toHaveLength(2);
+      expect(s.ai.choreographies[0]).toMatch(/CAST FOR THIS VIDEO/);
+      expect(s.ai.choreographies[1]).toMatch(/RE-STAGING[\s\S]*the trader is too small/);
+      const calls = await db.providerCall.findMany({ where: { jobId: job.id }, orderBy: { startedAt: 'asc' } });
+      const staging = calls.filter((c) => (c.request as { task?: string }).task === 'animation.choreograph');
+      const notes = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+      return { s, sim, calls, staging, notes };
+    }
+
+    /** The fake's list price of a call's usage: $1 per million tokens in, $5 out. */
+    const listUsd = (usage: unknown) => (usage as { unit: string; quantity: number }[]).reduce((n, u) => n + u.quantity * (u.unit === 'INPUT_TOKENS' ? 1e-6 : 5e-6), 0);
+
+    it('sends the first staging and the re-staging each as a batch, records both answers at half price, and renders as without it', { timeout: 600_000 }, async () => {
+      const { sim, staging, notes } = await batchedRender({});
+      expect(sim.batch.submitted).toBe(2); // the section, then the re-staging's run
+      expect(staging.map((c) => [c.operation, c.status, (c.request as { restage: boolean }).restage])).toEqual([
+        [BATCH_OPERATION, 'SUCCEEDED', false],
+        [BATCH_OPERATION, 'SUCCEEDED', true],
+      ]);
+      for (const c of staging) {
+        expect(c).toMatchObject({ provider: 'fake-ai', model: 'fake-model', costBasis: 'ESTIMATED', request: { promptVersion: expect.any(String), attempt: 1, batch: { id: c.providerJobId } } });
+        expect(c.costNote).toMatch(/at the batch price, 0\.5 × the list price/);
+        expect(Math.abs(c.estimatedCostUsd!.toNumber() - listUsd(c.usage) / 2)).toBeLessThanOrEqual(1e-6);
+      }
+      expect(notes.filter((m) => m === "Sent 1 request to the AI's batch service (half price), waiting at most 60 minutes")).toHaveLength(2);
+      expect(notes.filter((m) => m === 'Batch answered 1 of 1')).toHaveLength(2);
+      expect(notes.filter((m) => / section .*\(answered by the batch service\)$/.test(m))).toHaveLength(2);
+    });
+
+    it('asks a call the batch did not answer at the normal price, as without a batch service', { timeout: 600_000 }, async () => {
+      // The batch answers the re-staging, not the first staging.
+      const { sim, staging, notes } = await batchedRender({ unanswered: (_id, req) => !/RE-STAGING/.test(req.messages[0]!.content) });
+      expect(sim.batch.submitted).toBe(2);
+      expect(staging.map((c) => [c.operation, c.status, (c.request as { restage: boolean }).restage])).toEqual([
+        [BATCH_OPERATION, 'FAILED', false],
+        ['generateObject', 'SUCCEEDED', false],
+        [BATCH_OPERATION, 'SUCCEEDED', true],
+      ]);
+      expect(staging[0]!.error).toMatch(/animation\.choreograph: errored in the batch/);
+      expect(staging[0]!.estimatedCostUsd).toBeNull();
+      // The direct call: the full price, as every call without a batch service.
+      expect(staging[1]!.costNote).toBeNull();
+      expect(Math.abs(staging[1]!.estimatedCostUsd!.toNumber() - listUsd(staging[1]!.usage))).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(staging[2]!.estimatedCostUsd!.toNumber() - listUsd(staging[2]!.usage) / 2)).toBeLessThanOrEqual(1e-6);
+      expect(notes).toContain('Batch answered 0 of 1; asking the other 1 at the normal price');
+      expect(notes.filter((m) => /^Choreographing section .*\(a model call\)$/.test(m))).toHaveLength(1);
+    });
   });
 });

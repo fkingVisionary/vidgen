@@ -70,6 +70,21 @@ export class StepCheckpoint<S extends string> {
     return value;
   }
 
+  /**
+   * Of these consecutive steps, those `step` would compute now rather than reuse: every one from the first that is not
+   * saved or no longer validates. Changes nothing; lets a caller ask for them all ahead (in one batch) before stepping.
+   */
+  toCompute(steps: readonly { step: S; schema: z.ZodType<unknown> }[]): S[] {
+    let reusing = this.resuming;
+    const out: S[] = [];
+    for (const { step, schema } of steps) {
+      if (reusing && step in this.saved.steps && schema.safeParse(this.saved.steps[step]).success) continue;
+      reusing = false;
+      out.push(step);
+    }
+    return out;
+  }
+
   /** Record that a step was not needed this time, so later steps can still be reused. */
   async skip(step: S): Promise<void> {
     const prior = this.saved.steps[step];

@@ -3,8 +3,8 @@ import { ALL_MOCK, ANTHROPIC_RATES, createProviders } from '@docengine/providers
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
-import { aiCallUsd, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
-import type { RenderInputs } from './inputs.ts';
+import { aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
+import { callGroups, type RenderInputs } from './inputs.ts';
 import { SOUND_RESERVE_USD, heldForSounds, narrationArgs, soundReserveUsd, withinCeiling } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
@@ -687,6 +687,20 @@ describe("the channel's image model and the render's ceiling", () => {
     // fits (US$0.75 is still the sounds'), while the sounds themselves still do.
     expect(withinCeiling(11.3 + heldForSounds(1, 0.25), 0.4, 12)).toBe(false);
     expect(withinCeiling(11.3, 0.4, 12)).toBe(true);
+  });
+
+  it('prices the choreographer calls, and only them, at the batch price when the AI has a batch service (SW-044)', () => {
+    const inputs = inputsFor(withModel(null), full);
+    const direct = estimateRender(inputs, providersWith(pricedImage), 'Test');
+    const withBatch = (priceFactor: number) => ({ ai: { ...fakeAi.ai, batch: { priceFactor } }, image: pricedImage }) as unknown as Parameters<typeof estimateRender>[1];
+    const batched = estimateRender(inputs, withBatch(0.5), 'Test');
+    // The section's call and the re-staging call, each at half: together one call's list price less.
+    const [part] = callGroups(inputs.shots.filter(choreographed));
+    const chars = choreographySystemPrompt(inputs.guide.content).length + choreographyPrompt({ title: 'Test', section: part!.key, shots: part!.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
+    const call = aiCallUsd('fake-ai', fakeAi.ai.info.rates, chars, choreographyOutputTokens(part!.shots.length))!;
+    expect(direct.aiUsd! - batched.aiUsd!).toBeCloseTo(call, 5);
+    expect({ ...batched, aiUsd: 0, totalUsd: 0 }).toEqual({ ...direct, aiUsd: 0, totalUsd: 0 });
+    expect(estimateRender(inputs, withBatch(1), 'Test')).toEqual(direct);
   });
 
   it("refuses to estimate a render whose channel's image model has no price, even with every picture in the library", () => {

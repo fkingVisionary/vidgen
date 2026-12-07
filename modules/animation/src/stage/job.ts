@@ -26,8 +26,8 @@ import {
   type RenderSpec,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort } from '@docengine/providers';
+import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { ImageRefusedError, ProviderError, buildAssetKey, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
@@ -336,10 +336,14 @@ class RenderRun {
       const out: (ChoreographyOutput | null)[] = [];
       // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
       const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
-      for (const part of parts) {
+      const calls = parts.map((part) => {
         const fixes = new Map(part.shots.map((s) => [s.key, [...(judged[s.key] ?? []), ...(judged['*'] ?? [])].slice(0, 8)] as const).filter(([, f]) => f.length));
-        out.push(await this.choreograph(part.key, part.shots, inputs, title, castPlan, fixes.size ? fixes : undefined));
-      }
+        return { section: part.key, shots: part.shots, ...(fixes.size ? { fixes } : {}) };
+      });
+      // SW-044: the sections not staged yet go to the AI's batch service first, as one batch at its price; each
+      // section below then takes its answer as its call, and one the batch did not answer is asked as before.
+      const batched = await this.stageInBatch(calls, inputs, title, castPlan);
+      for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, castPlan, call.fixes, undefined, batched));
       return out;
     });
 
@@ -1101,21 +1105,85 @@ class RenderRun {
     return plan;
   }
 
-  /** One section's choreography: a model call (checkpointed), or null when it cannot be made (over the ceiling, refused). */
-  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string): Promise<ChoreographyOutput | null> {
+  /**
+   * One choreographer call as it is asked: its step, request (a second attempt's carries the correction), ledger
+   * summary and estimated USD at the normal price. The same for a direct call and a batch (a resumed job finds its
+   * batch by the request).
+   */
+  private choreographyCall(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string) {
     const { ctx, cfg } = this;
     const system = choreographySystemPrompt(inputs.guide.content);
     const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}) });
-    const stepName = step ?? `choreograph.${section}`;
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const sound = sfxOf(inputs.guide.content.profile) !== null;
     // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
     const popFree = popFreeSchema(inputs.guide.content);
     const schema = (popFree ?? choreographySchema(inputs.guide.content)) as typeof ChoreographyOutput;
+    return {
+      stepName: step ?? `choreograph.${section}`,
+      sound,
+      popFree,
+      savedAs: sound ? (CalledWithSound as unknown as typeof Called) : Called,
+      estimate: ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length, sound), cfg.model ?? cfg.priceModel),
+      request: (correction: string | null): ObjectGenerationRequest<ChoreographyOutput> => ({
+        task: 'animation.choreograph',
+        schema,
+        schemaName: 'AnimationChoreography',
+        system,
+        // The same system prompt for every section, re-staging and re-ask of a render (it depends on the guide
+        // only), sent one after another: the provider caches it (COST-1; headers only, the words are unchanged).
+        cacheSystemPrompt: true,
+        messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
+        effort: cfg.effort,
+        maxTokens: cfg.maxTokens,
+        ...(cfg.model ? { model: cfg.model } : {}),
+        signal: ctx.signal,
+      }),
+      ledger: (attempt: number) => ({ task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step, attempt }),
+    };
+  }
+
+  /**
+   * SW-044: the choreographer calls of one round (the first staging of the sections, or a re-staging's runs) that no
+   * earlier attempt saved, asked as one batch at the batch service's price; their answers by step. Sent only when the
+   * whole batch, at that price, fits under the ceiling; else, and without a batch service, the calls go one by one.
+   */
+  private async stageInBatch(calls: readonly { section: string; shots: RenderInputs['shots']; fixes?: ReadonlyMap<string, readonly string[]>; step?: string }[], inputs: RenderInputs, title: string, plan: CastPlan): Promise<Map<string, ObjectGenerationResult<ChoreographyOutput>>> {
+    const { ctx } = this;
+    const service = ctx.providers.ai.batch;
+    if (!service || !calls.length) return new Map();
+    const made = calls.map((c) => this.choreographyCall(c.section, c.shots, inputs, title, plan, c.fixes, c.step));
+    const pending = new Set(this.steps.toCompute(made.map((m) => ({ step: m.stepName, schema: m.savedAs }))));
+    const todo = made.filter((m) => pending.has(m.stepName));
+    if (!todo.length) return new Map();
+    const total = todo.reduce<number | null>((sum, m) => (sum === null || m.estimate === null ? null : sum + m.estimate), 0);
+    const usd = total === null ? null : roundUsd(total * service.priceFactor);
+    if (!(await this.fits(usd))) {
+      await ctx.progress(`${todo.length} choreographer call(s) not sent as one batch: ${usd === null ? 'they have no price' : `at the batch price (≈ $${usd.toFixed(3)}) they would pass the render's ceiling of $${this.input.maxCostUsd}`}; asked one by one`, { steps: todo.map((m) => m.stepName) });
+      return new Map();
+    }
+    return askInBatch(
+      ctx,
+      todo.map((m) => ({ key: m.stepName, request: m.request(null), ledger: m.ledger(1), summarize: choreographySummary })),
+    );
+  }
+
+  /**
+   * One section's choreography: a model call (checkpointed), or null when it cannot be made (over the ceiling, refused).
+   * With an answer from the batch service for its step (`batched`), that answer is the call, paid for already.
+   */
+  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string, batched?: ReadonlyMap<string, ObjectGenerationResult<ChoreographyOutput>>): Promise<ChoreographyOutput | null> {
+    const { ctx } = this;
+    const call = this.choreographyCall(section, shots, inputs, title, plan, fixes, step);
+    const { stepName, sound, popFree, estimate } = call;
     let called = false;
-    const saved = await this.steps.step(stepName, sound ? (CalledWithSound as unknown as typeof Called) : Called, async () => {
+    const saved = await this.steps.step(stepName, call.savedAs, async () => {
       called = true;
-      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length, sound), cfg.model ?? cfg.priceModel);
+      const answer = batched?.get(stepName);
+      if (answer) {
+        await ctx.progress(`${step ? 'Re-staging' : 'Choreographing'} section ${section}: ${shots.length} shot(s) (answered by the batch service)`, { step: stepName, batch: true });
+        return { output: popFree ? withEmptyPops(answer.object) : answer.object, model: answer.meta.model ?? null, note: null };
+      }
       if (!(await this.fits(estimate))) {
         return { output: null, model: null, note: estimate === null ? `section ${section}: the choreographer call has no price (the AI provider lists none for its model): simply staged` : `section ${section}: the choreographer call (≈ $${estimate.toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }
@@ -1125,26 +1193,7 @@ class RenderRun {
       let correction: string | null = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
-          const r = await ctx.callProvider(
-            'ai',
-            'generateObject',
-            () =>
-              ctx.providers.ai.generateObject({
-                task: 'animation.choreograph',
-                schema,
-                schemaName: 'AnimationChoreography',
-                system,
-                // The same system prompt for every section, re-staging and re-ask of a render (it depends on the guide
-                // only), sent one after another: the provider caches it (COST-1; headers only, the words are unchanged).
-                cacheSystemPrompt: true,
-                messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
-                effort: cfg.effort,
-                maxTokens: cfg.maxTokens,
-                ...(cfg.model ? { model: cfg.model } : {}),
-                signal: ctx.signal,
-              }),
-            { request: { task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step, attempt }, summarize: (x) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) }) },
-          );
+          const r = await ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(call.request(correction)), { request: call.ledger(attempt), summarize: choreographySummary });
           // An answer without pops is kept as every answer is read: each scene with an empty pops list.
           return { output: popFree ? withEmptyPops(r.object) : r.object, model: r.meta.model ?? null, note: attempt > 1 ? `section ${section}: the first answer did not match the schema; the second did` : null };
         } catch (err) {
@@ -1652,11 +1701,17 @@ class RenderRun {
     if (!shots.length) return null;
     const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
     // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
-    const outputs: ChoreographyOutput[] = [];
+    const runs: { section: string; shots: typeof shots; fixes: typeof fixes; step: string }[] = [];
     for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
       const n = i / CHOREOGRAPHY_SHOTS_PER_CALL;
-      const run = shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL);
-      const output = await this.choreograph(n ? `${step}.${n + 1}` : step, run, inputs, title, plan, fixes, n ? `${step}.${n + 1}` : step);
+      const name = n ? `${step}.${n + 1}` : step;
+      runs.push({ section: name, shots: shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL), fixes, step: name });
+    }
+    // SW-044: the round's runs as one batch first (the same as the first staging's sections).
+    const batched = await this.stageInBatch(runs, inputs, title, plan);
+    const outputs: ChoreographyOutput[] = [];
+    for (const run of runs) {
+      const output = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched);
       if (output) outputs.push(output);
     }
     if (!outputs.length) return null;
@@ -1676,6 +1731,9 @@ class RenderRun {
     return { built: next };
   }
 }
+
+/** The ledger's summary of a choreographer answer. */
+const choreographySummary = (x: ObjectGenerationResult<ChoreographyOutput>) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) });
 
 /** A structured answer that did not validate against its schema (asking again with the errors usually fixes it). */
 export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json/i.test(err.message);
