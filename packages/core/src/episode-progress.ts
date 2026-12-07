@@ -395,7 +395,10 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   let at: StoryLaneStep | null = LANE_STEP_OF_STATUS[eff];
   if (!failed && MILESTONES.has(eff)) at = STORY_LANE_STEPS[STORY_LANE_STEPS.indexOf(at) + 1] ?? null;
   const rendered = f.segment?.status === 'RENDERED';
-  if (at === 'RENDER' && rendered && !failed) at = null;
+  // Its render is the story's part of the episode: done. So is a story whose storyboard was approved as a preview and
+  // rendered from it (a side job each, so it stays at VOICE_COMPLETE, as the pilot's story 1 did): a step "plan its
+  // storyboard" would ask its owner to make again a story the episode already has (KI-656 review).
+  if ((at === 'RENDER' || eff === 'VOICE_COMPLETE') && rendered && !failed) at = null;
 
   const w = EPISODE_PROGRESS_WORDS;
   if (f.empty) return { steps: STORY_LANE_STEPS.map((step) => ({ step, label: w.steps[step], state: 'TODO' })), at: 'RESEARCH', state: 'TODO', doing: w.notYet, done: 0, total: STORY_LANE_STEPS.length };

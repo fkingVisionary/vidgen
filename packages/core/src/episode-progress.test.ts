@@ -185,6 +185,19 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf(l0({ status: 'VISUAL_PLANNING', episodeStatus: 'PRODUCING' }))).toMatchObject({ at: 'STORYBOARD', state: 'YOU', doing: 'Waits for you: plan its storyboard' });
   });
 
+  it('a story kept from a render of a storyboard approved as a preview (still at VOICE_COMPLETE) is done: never "plan its storyboard"', () => {
+    // The pilot's story 1: its storyboard approved and rendered as side jobs, so it stays at VOICE_COMPLETE.
+    const kept = storyLaneOf(l0({ status: 'VOICE_COMPLETE', episodeStatus: 'PRODUCING', segment: { status: 'RENDERED' } }));
+    expect(kept).toMatchObject({ at: null, state: 'DONE', doing: W.done, done: 7 });
+    expect(kept.you).toBeUndefined();
+    // The Autopilot's lanes read it the same way.
+    expect(storyLaneOf(story({ status: 'VOICE_COMPLETE', episodeStatus: 'PRODUCING', segment: { status: 'RENDERED' } }))).toMatchObject({ at: null, state: 'DONE' });
+    // Not yet kept (its segment planned): its storyboard is still the owner's to plan.
+    expect(storyLaneOf(l0({ status: 'VOICE_COMPLETE', episodeStatus: 'PRODUCING', segment: { status: 'PLANNED' } }))).toMatchObject({ at: 'STORYBOARD', state: 'YOU', you: { kind: 'START', job: 'VISUAL_PLAN' } });
+    // Voiced again after it was kept: that step is the owner's as before.
+    expect(storyLaneOf(l0({ status: 'VOICE_REVIEW', episodeStatus: 'PRODUCING', segment: { status: 'RENDERED' } }))).toMatchObject({ at: 'NARRATION', state: 'YOU', you: { kind: 'APPROVE', gate: 'VOICE' } });
+  });
+
   it('what is running or queued on it is said as before; at a gate a queued job waits to start, never with the Judge', () => {
     expect(storyLaneOf(l0({ status: 'STORY_APPROVED', episodeStatus: 'SCRIPTING', running: ['SCRIPT'] }))).toMatchObject({ state: 'WORKING', doing: 'Writing the script' });
     expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING', queued: ['VOICE'] }))).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
