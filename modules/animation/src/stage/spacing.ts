@@ -1,0 +1,171 @@
+import type { RenderStageParams, StageActor, StageProp } from '@docengine/core';
+import { actorHalfWidth, type SpriteAspect } from './motion.ts';
+import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
+
+/**
+ * People spaced by their drawings' real widths, and beside a large object, never in front of its middle (STAGE-1b).
+ *
+ * The staging rules spread people by a standing figure's nominal width (0.55 of its height); the pictures are wider
+ * (arms out, a box held, a briefcase). Story 1's fourth render showed people overlapping each other and standing in
+ * front of the helicopter they were looking at: 37 of the look judge's 284 notes were about something covered ("the
+ * second helicopter is mostly hidden behind the crew", "the two crew figures overlap in frame 2").
+ *
+ * With the pictures' shapes known (`aspect`), a scene whose people overlap by more than MAX_OVERLAP of the narrower
+ * of two, or stand with more than BODY_IN_FRONT of their width in front of the middle half of a large object that
+ * stands still, is laid out again: each person goes to the free stretch of floor nearest to where the choreographer
+ * put them (left to right order kept), packed by real width around where they stood. Where there is not room for them
+ * all, the scene is left as it was (a note says so). A vehicle driving across is not an obstacle: it passes.
+ */
+
+/** The share of a large object's width, about its middle, people do not stand in front of. */
+export const LARGE_MIDDLE = 0.5;
+/** The share of a person's width that may be in front of that middle (an elbow, a heel). */
+export const BODY_IN_FRONT = 0.2;
+/** The edge of the frame people keep clear of (a share of its width). */
+const EDGE = 0.04;
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The stretch of floor across the middle of each large object that stands still in the scene. */
+export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: ReadonlySet<string>, aspect: SpriteAspect): [number, number][] {
+  const out: [number, number][] = [];
+  for (const prop of p.props) {
+    if (!large.has(prop.sprite) || !standsStill(prop)) continue;
+    const a = aspect(prop.sprite);
+    if (!a) continue;
+    const half = (prop.height * a) / FRAME_ASPECT / 2;
+    const x = prop.keys[prop.keys.length - 1]!.x;
+    out.push([x - half * LARGE_MIDDLE, x + half * LARGE_MIDDLE]);
+  }
+  return merge(out);
+}
+
+const standsStill = (prop: StageProp) => prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 0.001);
+
+function merge(spans: [number, number][]): [number, number][] {
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const s of sorted) {
+    const last = out[out.length - 1];
+    if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]);
+    else out.push([s[0], s[1]]);
+  }
+  return out;
+}
+
+/** The nearest two people may stand, centre to centre, so neither covers more than MAX_OVERLAP of the narrower. */
+const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
+
+/** Each actor's half width by its widest pose, drawn at that pose's scale. */
+function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect): number[] {
+  return actors.map((a) => {
+    const widest = Math.max(0, ...a.poses.map((p) => (aspect(p.sprite) ?? 0) * (p.scale ?? 1)));
+    return Math.max(actorHalfWidth({ height: a.height, poses: [] }), (a.height * widest) / FRAME_ASPECT / 2);
+  });
+}
+
+/** What is wrong with where the people stand: overlapping pairs, people in front of a large object's middle. */
+export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set()): { overlaps: number; inFront: number } {
+  const order = [...p.actors].sort((a, b) => a.x - b.x);
+  const hw = halfWidths(order, aspect);
+  let overlaps = 0;
+  for (let i = 1; i < order.length; i++) if (order[i]!.x - order[i - 1]!.x < apart(hw[i - 1]!, hw[i]!) - 0.002) overlaps++;
+  const middles = largeMiddles(p, large, aspect);
+  let inFront = 0;
+  for (const [i, a] of order.entries()) {
+    const w = hw[i]!;
+    const covered = middles.reduce((n, [l, r]) => n + Math.max(0, Math.min(r, a.x + w) - Math.max(l, a.x - w)), 0);
+    if (covered > BODY_IN_FRONT * 2 * w) inFront++;
+  }
+  return { overlaps, inFront };
+}
+
+/**
+ * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
+ * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
+ */
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[] } {
+  if (p.actors.length === 0) return { params: p, notes: [] };
+  const faults = spacingFaults(p, aspect, large);
+  if (!faults.overlaps && !faults.inFront) return { params: p, notes: [] };
+  const order = [...p.actors].sort((a, b) => a.x - b.x);
+  const hw = halfWidths(order, aspect);
+  // The free stretches of floor: the frame without the large objects' middles (a person may lean BODY_IN_FRONT in).
+  const middles = largeMiddles(p, large, aspect);
+  const free: [number, number][] = [];
+  let from = EDGE;
+  for (const [l, r] of middles) {
+    if (l > from) free.push([from, l]);
+    from = Math.max(from, r);
+  }
+  if (from < 1 - EDGE) free.push([from, 1 - EDGE]);
+  const placed = bestLayout(order.map((a) => a.x), hw, free);
+  if (!placed) {
+    const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null].filter(Boolean).join(', ');
+    return { params: p, notes: [`people not spaced again: no room for them all beside each other (${what})`] };
+  }
+  const moved = new Map(order.map((a, i) => [a.id, round3(placed[i]!)]));
+  const centre = order.length > 1 ? [...moved.values()].reduce((n, x) => n + x, 0) / order.length : 0.5;
+  const actors = p.actors.map((a) => {
+    const x = moved.get(a.id)!;
+    const { flip: _flip, ...rest } = a;
+    return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
+  });
+  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the large object, not in front of it' : null].filter(Boolean).join(' and ');
+  return { params: { ...p, actors }, notes: [`people ${said}`] };
+}
+
+/**
+ * The people's new centres (left to right as given), or null where they do not fit: each run of neighbours in one
+ * free stretch, packed by real width about where they stood; of every order-keeping way to share them out among the
+ * stretches, the one that moves them least.
+ */
+function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][]): number[] | null {
+  const n = xs.length;
+  let best: { xs: number[]; cost: number } | null = null;
+  // Every non-decreasing assignment of people to stretches (n ≤ 4 and a few stretches: a handful of ways).
+  const assign = (i: number, from: number, picks: number[]) => {
+    if (i === n) {
+      const out = layoutIn(xs, hw, free, picks);
+      if (!out) return;
+      const cost = out.reduce((c, x, k) => c + Math.abs(x - xs[k]!), 0);
+      if (!best || cost < best.cost - 1e-9) best = { xs: out, cost };
+      return;
+    }
+    for (let s = from; s < free.length; s++) assign(i + 1, s, [...picks, s]);
+  };
+  assign(0, 0, []);
+  return (best as { xs: number[] } | null)?.xs ?? null;
+}
+
+function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[]): number[] | null {
+  const out = new Array<number>(xs.length);
+  for (let s = 0; s < free.length; s++) {
+    const idx = picks.flatMap((p, i) => (p === s ? [i] : []));
+    if (!idx.length) continue;
+    const [l, r] = free[s]!;
+    // At an end that is a large object's middle a person may lean half of BODY_IN_FRONT of their width into it; at
+    // the frame's edge, none.
+    const lean = (end: number, edge: boolean) => (edge ? 1 : 1 - BODY_IN_FRONT) * hw[end]!;
+    const lo = l + lean(idx[0]!, l <= EDGE + 1e-9);
+    const hi = r - lean(idx[idx.length - 1]!, r >= 1 - EDGE - 1e-9);
+    // Offsets of each from the first, packed.
+    const off = [0];
+    for (let k = 1; k < idx.length; k++) off.push(off[k - 1]! + apart(hw[idx[k - 1]!]!, hw[idx[k]!]!));
+    const span = off[off.length - 1]!;
+    if (hi - lo < span - 1e-9) return null;
+    // Where they stood: centred on their mean, as far as the stretch allows; a person already further apart keeps it.
+    const mean = idx.reduce((m, i) => m + xs[i]!, 0) / idx.length;
+    const start = Math.max(lo, Math.min(hi - span, mean - span / 2));
+    let prev = -Infinity;
+    for (const [k, i] of idx.entries()) {
+      const packed = start + off[k]!;
+      const own = Math.max(packed, Math.min(xs[i]!, hi - (span - off[k]!)));
+      const x = Math.max(own, k ? prev + apart(hw[idx[k - 1]!]!, hw[i]!) : lo);
+      out[i] = x;
+      prev = x;
+    }
+    if (prev > hi + 1e-9) return null;
+  }
+  return out;
+}
