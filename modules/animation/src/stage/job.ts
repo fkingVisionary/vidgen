@@ -72,7 +72,7 @@ import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
-import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { measurePoseScales } from './pose-scale.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
@@ -932,16 +932,18 @@ class RenderRun {
       if (this.surfaces.has(path)) continue;
       const key = path === ANCHOR_SET_PATH ? null : needOfPath(path)!.key;
       const row = key ? await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key } }, select: { id: true, surfaces: true } }) : null;
-      const stored = SetSurfacesSchema.safeParse(row?.surfaces ?? null);
-      if (stored.success) {
-        this.surfaces.set(path, stored.data);
+      // The cut-out cartoon also maps the large vehicles painted in a set, so people are not stood in front of them (STAGE-1b).
+      const keepClear = !!this.guideContent && cartoonWithoutGuide(visualPolicy(this.guideContent.profile));
+      const stored = storedSurfaces(row?.surfaces, keepClear);
+      if (stored) {
+        this.surfaces.set(path, stored);
         continue;
       }
       if (ctx.providers.ai.info.mock) {
         this.surfaces.set(path, null);
         continue;
       }
-      const system = surfacesSystemPrompt(this.guideContent ? visualPolicy(this.guideContent.profile) : undefined);
+      const system = (keepClear ? surfacesClearSystemPrompt : surfacesSystemPrompt)(this.guideContent ? visualPolicy(this.guideContent.profile) : undefined);
       if (!(await this.fitsVision(1, system.length + 400))) {
         this.surfaces.set(path, null);
         continue;
@@ -964,9 +966,10 @@ class RenderRun {
               ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: SURFACES_TASK, path, promptVersion: SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length }) },
+          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null }) },
         );
-        const clean = cleanSurfaces(r.object);
+        // Asked for its vehicles, a set whose answer names none has none (an empty list, never "not asked").
+        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [] } : r.object);
         this.surfaces.set(path, clean);
         if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {

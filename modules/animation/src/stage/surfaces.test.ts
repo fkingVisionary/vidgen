@@ -1,6 +1,6 @@
 import type { RenderStageParams } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { cleanSurfaces, restingPlace, settleProps } from './surfaces.ts';
+import { KEEP_CLEAR_LINE, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
 import { popRange } from './plan.ts';
 import { FIXTURE } from './direction.ts';
 
@@ -72,5 +72,30 @@ describe('the cast takes the set light', () => {
     // Never darker than 0.35 of daylight in any channel.
     const black = ambientFromMean({ r: 0, g: 0, b: 0 })!;
     expect(Math.min(black.r, black.g, black.b)).toBeGreaterThanOrEqual(0.35);
+  });
+});
+
+describe('the vehicles painted in a set are mapped, so people are not stood in front of them (STAGE-1b)', () => {
+  it('the cut-out cartoon asks for them in one more line; the call without it is word for word as it was', () => {
+    expect(surfacesClearSystemPrompt()).toBe(`${surfacesSystemPrompt()}\n${KEEP_CLEAR_LINE}`);
+    expect(surfacesSystemPrompt()).not.toContain('keepClear');
+    expect(KEEP_CLEAR_LINE).toMatch(/helicopters/);
+    expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [] }).success).toBe(true);
+    expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [], keepClear: [{ label: 'helicopter', x0: 0.1, x1: 0.4 }] }).success).toBe(true);
+  });
+
+  it('keeps plausible spans only: inside the picture, ordered, neither a speck nor the whole place', () => {
+    const c = cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [{ label: 'helicopter', x0: 0.45, x1: -0.05 }, { label: 'bolt', x0: 0.5, x1: 0.52 }, { label: 'hangar', x0: 0, x1: 1 }, { label: 'van', x0: 0.6, x1: 0.9 }] });
+    expect(c.keepClear).toEqual([{ label: 'helicopter', x0: 0, x1: 0.45 }, { label: 'van', x0: 0.6, x1: 0.9 }]);
+    expect(cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [] }).keepClear).toEqual([]);
+    expect('keepClear' in cleanSurfaces({ floorY: 0.9, surfaces: [] })).toBe(false);
+  });
+
+  it('a set mapped before is mapped again once for its vehicles; one mapped with them (none, too) is reused', () => {
+    const before = { floorY: 0.9, surfaces: [] };
+    expect(storedSurfaces(before, false)).toEqual(before);
+    expect(storedSurfaces(before, true)).toBeNull();
+    expect(storedSurfaces({ ...before, keepClear: [] }, true)).toEqual({ ...before, keepClear: [] });
+    expect(storedSurfaces(null, false)).toBeNull();
   });
 });

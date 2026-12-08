@@ -25,6 +25,11 @@ import { onTheFloor, type LargeProps } from './scale.ts';
 
 export const SURFACES_TASK = 'animation.set-surfaces';
 export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
+/** The call that also maps the large vehicles painted in a set (keepClear, STAGE-1b): the cut-out cartoon's. */
+export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.0-2026-12-08';
+
+/** A large vehicle or machine painted in a set: the stretch across the picture it takes. */
+const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.number(), x1: z.number() }).strict();
 
 export const SurfacesOutput = z
   .object({
@@ -43,6 +48,8 @@ export const SurfacesOutput = z
           .strict(),
       )
       .max(8),
+    /** The large vehicles and machines painted in the picture (asked only with keepClear, STAGE-1b). */
+    keepClear: z.array(KeepClearSpan).max(4).optional(),
   })
   .strict();
 export type SurfacesOutput = z.infer<typeof SurfacesOutput>;
@@ -56,6 +63,11 @@ export interface Surface {
 export interface SetSurfaces {
   floorY: number;
   surfaces: Surface[];
+  /**
+   * The stretches of the picture its large painted vehicles and machines take (STAGE-1b): people are not stood in
+   * front of their middles (spacing.ts). Absent: never asked of this set.
+   */
+  keepClear?: { label: string; x0: number; x1: number }[];
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -64,6 +76,13 @@ export const surfacesSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'sh
 Give, as fractions of the picture (x 0 left … 1 right, y 0 top … 1 bottom):
 - floorY: where a standing person's feet would touch the ground at the front of the picture;
 - surfaces: the TOP EDGES of horizontal surfaces a small object could stand on and that are clearly visible: table tops, counters, bars, shelves, benches, barrel tops, window sills. For each: a short label, y of the top edge, and x0–x1 of its usable width. Leave out the floor itself, roofs, walls and anything too small or too far away. None is a valid answer for an outdoor street.`;
+
+/** What the keepClear call adds to the surfaces call (STAGE-1b: story 1's crew stood in front of the hangar's painted helicopters). */
+export const KEEP_CLEAR_LINE =
+  '- keepClear: the large VEHICLES and MACHINES painted in the picture that a person standing in front of them would hide: cars, vans, lorries, helicopters, aircraft, boats, a big machine. For each: a short label and x0–x1 of its width. Leave out buildings, walls, doors, windows, furniture, desks, benches and anything small. None is a valid answer.';
+
+/** The surfaces call's system prompt with the keepClear line (the cut-out cartoon, whose large objects stand on its floor). */
+export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}`;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -75,10 +94,26 @@ export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
     .filter((s) => s.y >= 0.3 && s.y <= 0.95 && s.x1 - s.x0 >= 0.06)
     .sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0))
     .slice(0, 6);
-  return { floorY, surfaces };
+  if (!out.keepClear) return { floorY, surfaces };
+  // A span over most of the picture is the place itself, not something in it.
+  const keepClear = out.keepClear
+    .map((k) => ({ label: k.label, x0: round3(Math.max(0, Math.min(k.x0, k.x1))), x1: round3(Math.min(1, Math.max(k.x0, k.x1))) }))
+    .filter((k) => k.x1 - k.x0 >= 0.06 && k.x1 - k.x0 <= 0.8)
+    .slice(0, 4);
+  return { floorY, surfaces, keepClear };
 }
 
-export const SetSurfacesSchema = z.object({ floorY: z.number(), surfaces: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })) });
+export const SetSurfacesSchema = z.object({
+  floorY: z.number(),
+  surfaces: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })),
+  keepClear: z.array(z.object({ label: z.string(), x0: z.number(), x1: z.number() })).optional(),
+});
+
+/** A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it). */
+export const storedSurfaces = (stored: unknown, keepClear: boolean): SetSurfaces | null => {
+  const r = SetSurfacesSchema.safeParse(stored ?? null);
+  return r.success && (!keepClear || r.data.keepClear) ? r.data : null;
+};
 
 /** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */
 const widthOf = (height: number) => (height * 0.8 * 9) / 16;

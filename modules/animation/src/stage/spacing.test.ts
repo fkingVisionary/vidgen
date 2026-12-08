@@ -2,7 +2,7 @@ import { RenderStageParams, type StageActor, type StageProp } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { actorHalfWidth } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
-import { BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, spaceActors, spacingFaults } from './spacing.ts';
+import { BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, obstaclesOf, spaceActors, spacingFaults } from './spacing.ts';
 
 /**
  * Story 1's fourth render (STAGE-1b): people overlapped each other and stood in front of the helicopter they looked
@@ -72,7 +72,7 @@ describe('people beside a large object, never in front of its middle', () => {
     // The one on the right faces left, toward the other.
     expect(a2!.flip).toBe(true);
     expect(a1!.flip).toBeUndefined();
-    expect(r.notes.join(' ')).toMatch(/beside the large object/);
+    expect(r.notes.join(' ')).toMatch(/beside the vehicle or large object/);
   });
 
   it('the middle is the central share of the object by its picture; a vehicle driving across is no obstacle', () => {
@@ -102,5 +102,33 @@ describe('people beside a large object, never in front of its middle', () => {
     const r = spaceActors(p, aspect, large);
     expect(r.params).toBe(p);
     expect(r.notes.join(' ')).toMatch(/no room/);
+  });
+});
+
+describe('people beside a vehicle painted in the set', () => {
+  // Render 4's hangar: two helicopters painted at its left and right, the crew in front of the right one.
+  const painted = [{ x0: 0.05, x1: 0.35 }, { x0: 0.6, x1: 0.95 }];
+
+  it("the middle of each painted vehicle is kept clear like a large prop's", () => {
+    const spans = obstaclesOf(scene([]), aspect, large, painted);
+    expect(spans).toHaveLength(2);
+    [[0.125, 0.275], [0.6875, 0.8625]].forEach(([l, r], i) => {
+      expect(spans[i]![0]).toBeCloseTo(l!, 9);
+      expect(spans[i]![1]).toBeCloseTo(r!, 9);
+    });
+  });
+
+  it('the crew standing in front of the painted helicopter are moved beside it, the scene stays valid', () => {
+    const p = scene([actor('a1', 'crew-1', 0.72), actor('a2', 'crew-2', 0.8)]);
+    expect(spacingFaults(p, aspect, large, painted).inFront).toBeGreaterThan(0);
+    const r = spaceActors(p, aspect, large, painted);
+    expect(spacingFaults(r.params, aspect, large, painted)).toEqual({ overlaps: 0, inFront: 0 });
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    expect(r.notes.join(' ')).toMatch(/beside the vehicle/);
+  });
+
+  it('a set mapped with no vehicles changes nothing', () => {
+    const p = scene([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7)]);
+    expect(spaceActors(p, aspect, large, []).params).toBe(p);
   });
 });

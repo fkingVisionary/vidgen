@@ -23,7 +23,7 @@ import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/nev
 import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeSprites } from '../stage/scale.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
-import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
+import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, type CastNeed } from '../stage/types.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { surfacesFor } from '../stage/staging.ts';
@@ -530,7 +530,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   const ambient = new Map<string, Ambient | null>();
   const surfaces = new Map<string, SetSurfaces | null>();
   await timed('surfaces', async () => {
-    const system = surfacesSystemPrompt(visualPolicy(guide.content.profile));
+    // The cut-out cartoon also maps the large vehicles painted in a set (STAGE-1b), as the render does.
+    const keepClear = cartoonWithoutGuide(visualPolicy(guide.content.profile));
+    const system = (keepClear ? surfacesClearSystemPrompt : surfacesSystemPrompt)(visualPolicy(guide.content.profile));
     for (const [path, bytes] of [...files, ...(setAnchor ? [[ANCHOR_SET_PATH, setAnchor.bytes] as const] : [])]) {
       const key = path === ANCHOR_SET_PATH ? null : needOfPath(path)?.kind === 'set' ? needOfPath(path)!.key : undefined;
       if (key === undefined) continue;
@@ -538,9 +540,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       ambient.set(path, await ambientOf(bytes).catch(() => null));
       // Where objects can rest in the set: kept on the set once read (one vision call per set, ever), under the cap.
       const row = key ? await db.castSet.findUnique({ where: { channelId_key: { channelId, key } }, select: { id: true, surfaces: true } }) : null;
-      const stored = SetSurfacesSchema.safeParse(row?.surfaces ?? null);
-      if (stored.success) {
-        surfaces.set(path, stored.data);
+      const stored = storedSurfaces(row?.surfaces, keepClear);
+      if (stored) {
+        surfaces.set(path, stored);
         continue;
       }
       surfaces.set(path, null);
@@ -567,9 +569,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
               ...(o.qaModel ? { model: o.qaModel } : {}),
               ...(signal ? { signal } : {}),
             }),
-          { request: { task: SURFACES_TASK, path, promptVersion: SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length }) },
+          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null }) },
         );
-        const clean = cleanSurfaces(r.object);
+        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [] } : r.object);
         surfaces.set(path, clean);
         if (row) await db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {

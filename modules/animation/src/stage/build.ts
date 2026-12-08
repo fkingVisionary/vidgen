@@ -4,6 +4,7 @@ import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAs
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import { withPoseScales } from './pose-scale.ts';
+import { spaceActors } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
 import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
@@ -29,6 +30,9 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  *   and in the scene's notes.
  * - With `poseScale` (STAGE-1), each pose is drawn at its share of the actor's
  *   height, so a person keeps one head size whatever the pose.
+ * - With `spriteAspect` (STAGE-1b), people are spaced by their drawings' real
+ *   widths and kept beside a large object, never in front of its middle
+ *   (spacing.ts).
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
  *   hand-held one; the narrator's corner moves it along the floor.
@@ -127,10 +131,14 @@ export function buildScenes(a: {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
     }
-    const pre = guarded(grounded.params, 'framing the actors', keepActorsInFrame(grounded.params, a.spriteAspect));
+    // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b).
+    const spacing = a.spriteAspect ? spaceActors(grounded.params, a.spriteAspect, a.large?.sprites, where?.keepClear) : null;
+    const spaced = spacing ? guarded(grounded.params, 'spacing the people', spacing) : { params: grounded.params, notes: [] };
+    if (spacing && spaced.params === spacing.params) f.notes.push(...spacing.notes);
+    const pre = guarded(spaced.params, 'framing the actors', keepActorsInFrame(spaced.params, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
-    const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === grounded.params ? 0 : pre.moved };
+    const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === spaced.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));

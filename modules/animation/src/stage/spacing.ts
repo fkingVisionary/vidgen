@@ -12,8 +12,10 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  *
  * With the pictures' shapes known (`aspect`), a scene whose people overlap by more than MAX_OVERLAP of the narrower
  * of two, or stand with more than BODY_IN_FRONT of their width in front of the middle half of a large object that
- * stands still, is laid out again: each person goes to the free stretch of floor nearest to where the choreographer
- * put them (left to right order kept), packed by real width around where they stood. Where there is not room for them
+ * stands still or of a vehicle painted in the set (its keepClear: most of render 4's helicopters were painted in the
+ * hangar), is laid out again: each person goes to the free stretch of floor nearest to where the choreographer put
+ * them (left to right order kept), as near where they stood as their real widths allow, with a little air between
+ * them where there is room. Where there is not room for them
  * all, the scene is left as it was (a note says so). A vehicle driving across is not an obstacle: it passes.
  */
 
@@ -38,6 +40,22 @@ export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: Readonl
     out.push([x - half * LARGE_MIDDLE, x + half * LARGE_MIDDLE]);
   }
   return merge(out);
+}
+
+/** A painted vehicle or machine's stretch of the picture (a set's keepClear, surfaces.ts). */
+export interface PaintedSpan {
+  x0: number;
+  x1: number;
+}
+
+/** The middles people keep off: those of the large props standing still and of the vehicles painted in the set. */
+export function obstaclesOf(p: Pick<RenderStageParams, 'props'>, aspect: SpriteAspect, large: ReadonlySet<string>, painted: readonly PaintedSpan[] = []): [number, number][] {
+  const own = painted.map((k): [number, number] => {
+    const c = (k.x0 + k.x1) / 2;
+    const half = ((k.x1 - k.x0) / 2) * LARGE_MIDDLE;
+    return [c - half, c + half];
+  });
+  return merge([...largeMiddles(p, large, aspect), ...own]);
 }
 
 const standsStill = (prop: StageProp) => prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 0.001);
@@ -65,12 +83,12 @@ function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect): number
 }
 
 /** What is wrong with where the people stand: overlapping pairs, people in front of a large object's middle. */
-export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set()): { overlaps: number; inFront: number } {
+export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = []): { overlaps: number; inFront: number } {
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const hw = halfWidths(order, aspect);
   let overlaps = 0;
   for (let i = 1; i < order.length; i++) if (order[i]!.x - order[i - 1]!.x < apart(hw[i - 1]!, hw[i]!) - 0.002) overlaps++;
-  const middles = largeMiddles(p, large, aspect);
+  const middles = obstaclesOf(p, aspect, large, painted);
   let inFront = 0;
   for (const [i, a] of order.entries()) {
     const w = hw[i]!;
@@ -84,14 +102,14 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = []): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
-  const faults = spacingFaults(p, aspect, large);
+  const faults = spacingFaults(p, aspect, large, painted);
   if (!faults.overlaps && !faults.inFront) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const hw = halfWidths(order, aspect);
   // The free stretches of floor: the frame without the large objects' middles (a person may lean BODY_IN_FRONT in).
-  const middles = largeMiddles(p, large, aspect);
+  const middles = obstaclesOf(p, aspect, large, painted);
   const free: [number, number][] = [];
   let from = EDGE;
   for (const [l, r] of middles) {
@@ -111,7 +129,7 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     const { flip: _flip, ...rest } = a;
     return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
   });
-  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the large object, not in front of it' : null].filter(Boolean).join(' and ');
+  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null].filter(Boolean).join(' and ');
   return { params: { ...p, actors }, notes: [`people ${said}`] };
 }
 
@@ -138,6 +156,9 @@ function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly
   return (best as { xs: number[] } | null)?.xs ?? null;
 }
 
+/** The air left between two neighbours where the floor allows it (a share of the frame's width). */
+export const AIR = 0.015;
+
 function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[]): number[] | null {
   const out = new Array<number>(xs.length);
   for (let s = 0; s < free.length; s++) {
@@ -149,23 +170,37 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
     const lean = (end: number, edge: boolean) => (edge ? 1 : 1 - BODY_IN_FRONT) * hw[end]!;
     const lo = l + lean(idx[0]!, l <= EDGE + 1e-9);
     const hi = r - lean(idx[idx.length - 1]!, r >= 1 - EDGE - 1e-9);
-    // Offsets of each from the first, packed.
-    const off = [0];
-    for (let k = 1; k < idx.length; k++) off.push(off[k - 1]! + apart(hw[idx[k - 1]!]!, hw[idx[k]!]!));
-    const span = off[off.length - 1]!;
-    if (hi - lo < span - 1e-9) return null;
-    // Where they stood: centred on their mean, as far as the stretch allows; a person already further apart keeps it.
-    const mean = idx.reduce((m, i) => m + xs[i]!, 0) / idx.length;
-    const start = Math.max(lo, Math.min(hi - span, mean - span / 2));
-    let prev = -Infinity;
-    for (const [k, i] of idx.entries()) {
-      const packed = start + off[k]!;
-      const own = Math.max(packed, Math.min(xs[i]!, hi - (span - off[k]!)));
-      const x = Math.max(own, k ? prev + apart(hw[idx[k - 1]!]!, hw[i]!) : lo);
-      out[i] = x;
-      prev = x;
-    }
-    if (prev > hi + 1e-9) return null;
+    // Neighbours side by side with a little air where the stretch allows it, else as close as the overlap rule allows.
+    const gaps = (tight: boolean) => idx.slice(1).map((i, k) => (tight ? apart(hw[idx[k]!]!, hw[i]!) : hw[idx[k]!]! + hw[i]! + AIR));
+    let gap = gaps(false);
+    if (gap.reduce((n, g) => n + g, 0) > hi - lo + 1e-9) gap = gaps(true);
+    const placed = nearest(idx.map((i) => xs[i]!), gap, lo, hi);
+    if (!placed) return null;
+    idx.forEach((i, k) => (out[i] = placed[k]!));
   }
   return out;
+}
+
+/**
+ * Positions as near the wanted ones as can be (least squares), each at least its gap after the one before, all
+ * within [lo, hi]; null where the gaps do not fit. With y = x − (the gaps before it), the gaps become "y never
+ * decreases": pool-adjacent-violators gives the nearest such y, and clipping it to the room keeps it the nearest.
+ */
+export function nearest(want: readonly number[], gap: readonly number[], lo: number, hi: number): number[] | null {
+  const before = [0];
+  for (const g of gap) before.push(before[before.length - 1]! + g);
+  const span = before[before.length - 1]!;
+  if (span > hi - lo + 1e-9) return null;
+  const blocks: { sum: number; n: number }[] = [];
+  for (const [k, w] of want.entries()) {
+    blocks.push({ sum: w - before[k]!, n: 1 });
+    while (blocks.length > 1 && blocks[blocks.length - 2]!.sum / blocks[blocks.length - 2]!.n > blocks[blocks.length - 1]!.sum / blocks[blocks.length - 1]!.n) {
+      const last = blocks.pop()!;
+      const prev = blocks[blocks.length - 1]!;
+      prev.sum += last.sum;
+      prev.n += last.n;
+    }
+  }
+  const y = blocks.flatMap((b) => Array<number>(b.n).fill(b.sum / b.n));
+  return y.map((v, k) => Math.min(hi - span, Math.max(lo, v)) + before[k]!);
 }
