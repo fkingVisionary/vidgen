@@ -1853,7 +1853,9 @@ sends two), 1.6 with FLUX 3.1, 0.8 with FLUX 3 Klein and 0.2 with the model befo
 Costs: about 3 cents a picture instead of 0.2. Story 1's next render draws its whole cast again (about 110 pictures and
 their checks, US$5 to US$8 more than its render 3); a later story draws only what it adds. The render's estimate
 counts the references each picture is painted with, and the pictures it would draw again. The render limit and the
-episode budget are the owner's to raise (asked separately).
+episode budget are the owner's to raise (asked separately). Approved by the owner on 2026-12-08 ("Yes go ahead"): the
+limit per render (`ANIMATION_MAX_COST_USD`) from US$12 to US$25, set the same day, and the episode budget from US$88 to
+US$160, which the owner changes on the episode page.
 
 Alternatives not taken: FLUX 3.1 (8 of 10, about half Seedream's price); FLUX 3 Klein (7 of 10); keep the model and
 raise only the pass mark (more pictures rejected and redrawn with the same faults); draw the whole library again at
