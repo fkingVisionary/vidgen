@@ -307,7 +307,7 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(sets).toHaveLength(5);
     expect(sets.every((p) => p.references === 1 && p.prompt.includes('The reference image is a DIFFERENT place, given ONLY for its drawing style'))).toBe(true);
     expect(ai.calls.some((c) => c.task === 'animation.cast-qa' && c.system.includes('- rightPlace (SETS ONLY, else null)'))).toBe(true);
-    expect((await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-chapel-of-a-saint-s-shrine' } })).surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] });
+    expect((await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-chapel-of-a-saint-s-shrine' } })).surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }], keepClear: [] }); // the cartoon's reading also maps painted vehicles (STAGE-1b): none here
 
     // Every paid call went through the ledger, tagged with the run: the sets first, then people, poses and objects.
     const calls = await ledgerOf('run-1');
