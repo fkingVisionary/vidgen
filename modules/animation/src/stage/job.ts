@@ -75,6 +75,7 @@ import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { measurePoseScales } from './pose-scale.ts';
+import { placesOf, type PlacesOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -354,6 +355,7 @@ class RenderRun {
     const castPlan = await this.timed('direct', () => this.direct(inputs, title, period));
     // Its vehicles and other large objects (PILOT-FIX-5a) stand on the floor at their real size, behind the people.
     this.largeProps = largeSprites(castPlan);
+    this.places = placesOf(castPlan);
     this.castPlan = castPlan;
 
     // 2. Choreography: one call per section, with the planned cast only.
@@ -824,6 +826,8 @@ class RenderRun {
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
   /** The cast plan's vehicles and other large objects, by sprite (PILOT-FIX-5a: the cut-out cartoon without a guide; empty elsewhere). */
   private largeProps: ReadonlySet<string> = new Set();
+  /** The plan's rooms and vehicles (CUT-2). */
+  private places: PlacesOf = { rooms: new Map(), vehicles: new Map() };
   /** The art director's cast plan (the cast check names the keys a shot may use from it). */
   private castPlan: CastPlan | null = null;
   /**
@@ -996,7 +1000,8 @@ class RenderRun {
     // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
     // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were):
     // a hand-held object under the hand-held cap, a vehicle or another large object under its own, on the floor (PILOT-FIX-5a).
-    const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {};
+    // The same look keeps vehicles where they can be and people where they stood in a place (CUT-2, places.ts).
+    const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT }, places: this.places } : {};
     // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
     const narrator = narratorOf(inputs.guide.content.profile);
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;

@@ -87,7 +87,10 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
     expect(now).toContain("THE CARTOON'S DEVICES NEED THEIR PROPS");
     expect(now).toContain('held up or stared at by the shot\'s people, or resting on the floor or a table in front of them');
     expect(now).toContain('PEOPLE IN EVERY SHOT: cast the people every shot needs');
-    expect(now).toContain('the onlookers, the teller and a listener or two, the clerk at the ledger');
+    expect(now).toContain('the onlookers, the teller and a listener or two (an extra');
+    expect(now).toContain('- PLACE FOLLOWS THE ACTION: one set for each place');
+    expect(now).toContain('One set for each place the action happens, and the same set each time the story comes back to it.');
+    expect(now).not.toContain('Few sets, reused');
     for (const w of ['insert card', 'NO STAND-IN: cast only the people the shots show']) expect(now).not.toContain(w);
   });
 
@@ -112,7 +115,8 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
     expect(p).toContain('PEOPLE IN EVERY SHOT: every shot shows at least one person of the story on stage for most of the shot');
     expect(p).toContain('onlookers who stare at what is left or what is missing');
     expect(p).toContain('A legend or a later tale is told by a teller to listeners (a pamphlet seller to a small crowd)');
-    expect(p).toContain('a clerk at a ledger or a reader holding it');
+    expect(p).toContain('never a reader or an official standing in for the source');
+    expect(p).toContain('SAME PLACE, SAME SPOTS');
     expect(p).toContain('EVERY PERSON ACTS');
     expect(p).toContain('NO INSERT CARDS: every shot has its people');
     expect(p).toContain('NO WORDS ON THE PICTURE: the answer has no pops');
@@ -138,7 +142,7 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
     expect(p).toContain('FLOATING WORDS are a defect on this channel');
     expect(p).toContain("write the issue starting with 'WORDS:'");
     expect(p).toContain('no words float on the picture.');
-    expect(p).toContain('told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, a clerk at a ledger for a record)');
+    expect(p).toContain('told through the people around it (onlookers staring at what is missing, a teller and listeners for a legend, the event itself acted by the story\'s own people for a record or a report)');
     expect(p).toContain('- THE CORNER LABEL:');
     expect(p).toContain('- NO WORDS ON THE PICTURE is this channel\'s rule');
     for (const w of ['insert card', 'text pops are readable', 'shown as the place itself']) expect(p).not.toContain(w);

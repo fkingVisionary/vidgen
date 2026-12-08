@@ -1884,7 +1884,37 @@ Alternatives not taken: ask the picture model for poses drawn at scale (it fills
 leave the repeat to the look judge's re-staging (render 4's one re-staging did not remove the clones); no grade on the
 people at night (they would look pasted on a night set).
 
-## Found in code, not yet written up
+## SW-052: A shot happens where its action happens, with the story's people, and the rules a hand-made cut kept are code
+
+Date: 2026-12-08. Status: decided by the technical lead within the owner's instruction after watching story 1's render 4
+("let's try and make the perfect video now based on what we've generated, and then we can retroactively like add the
+system that created that"). Built as CUT-1 (the cut) and CUT-2 (the rules; KI-697 to KI-703).
+
+The owner named five faults in render 4: people posed sitting with no chair, a helicopter in an office, the story
+cutting back to a generic office with two officials who are not its protagonists (the helicopter people), people moving
+between shots in one place, and too little variety. CUT-1 re-directed story 1 by hand from render 4's own drawings, sets
+and props (no new spend): 112 scenes over the same narration, each staged where its narrated action happens (the
+hangar, the depot roof, the counting centre, the forest, the map, the court), the robbers and the police on stage in the
+shots about them, the review official only in the review, blocking kept between shots in one place, only poses whose
+seat or desk is drawn. What the cut did by hand is now the system's rule:
+
+- **Place follows the action.** The art director casts one set for each place the action happens, the same set each
+  time the story comes back (it no longer asks for "few sets, two or three places"). Who reported or reviewed something
+  is the narrator's to say: the choreographer stages the event itself with the story's own people, never a reader,
+  reporter or official standing in for the source (art direction 1.5, choreography 2.8, the look judge's re-staging 1.8;
+  the History & Economics prompts are word for word as before). KI-697.
+- **A vehicle only where one can be.** Code drops a vehicle prop from a set that is a room, and one whose kind the set
+  already has painted in (`stage/places.ts`, with a note), before the scene is spaced. KI-698.
+- **A seat under every seated pose.** A pose drawn alone that sits, or works at a desk, table, bench or counter, is
+  drawn with that seat or furniture; the drawing QA (1.10) and the one-time re-check of approved drawings (1.1) name a
+  person sitting on air. KI-699.
+- **Same place, same spots.** A person on stage in a place the story was in before stands where they stood then (the
+  scene builder carries each place's blocking forward). KI-700.
+- **A character's base drawing carries nothing**; what they carry comes with the poses that use it. KI-701.
+
+Alternatives not taken: re-render story 1 with new drawings (spend, and the faults were in the staging, not the
+pictures); ask the look judge to catch these after the video (SW-049: fixed where they arise, so the video is rendered
+once); a per-place set count limit (a story with one place would be forced into others).
 
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or

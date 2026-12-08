@@ -2,6 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { longestStillMs } from '@docengine/render';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
+import { blockingAfter, keepBlocking, vehiclesThatFit, type Blocking, type PlacesOf } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { withPoseScales } from './pose-scale.ts';
 import { spaceActors } from './spacing.ts';
@@ -33,6 +34,8 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  * - With `spriteAspect` (STAGE-1b), people are spaced by their drawings' real
  *   widths and kept beside a large object, never in front of its middle
  *   (spacing.ts).
+ * - With `places` (CUT-2, places.ts), a vehicle stands only where one can be (never in a room, never as a second one
+ *   of a kind the set has painted in), and people already seen in a place stand where they stood there.
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
  *   hand-held one; the narrator's corner moves it along the floor.
@@ -86,6 +89,8 @@ export function buildScenes(a: {
   spriteAspect?: SpriteAspect;
   /** A pose sprite's share of its actor's height (STAGE-1, pose-scale.ts; absent or undefined: the actor's height). */
   poseScale?: (sprite: string) => number | undefined;
+  /** The plan's rooms and vehicles (CUT-2): vehicles only where they fit, people where they last stood in a place. Absent: as before. */
+  places?: PlacesOf;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
   narrator?: { height: number; scale?: number | undefined; bleed?: NarratorBleed | undefined; aspect?: number };
 }): BuiltScenes {
@@ -99,6 +104,8 @@ export function buildScenes(a: {
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;
   // Background path → where its objects came to rest so far (grounded only).
   const placed = new Map<string, Placed>();
+  // Background path → where each person last stood in it (places only).
+  const blocking = new Map<string, Blocking>();
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
@@ -120,7 +127,12 @@ export function buildScenes(a: {
     // An object set down in this place before is where it was put (grounded).
     const kept = a.grounded ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(graded.params.set.background ?? ''))) : { params: graded.params, notes: [] };
     if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);
-    const lit = { params: kept.params };
+    // A vehicle only where one can be: never in a room, never a second of a kind the set has painted in (CUT-2).
+    const bg = kept.params.set.background ?? '';
+    const fitting = a.places ? vehiclesThatFit(kept.params, { room: a.places.rooms.get(bg), painted: (a.surfaces.get(bg)?.keepClear ?? []).map((k) => k.label), vehicles: a.places.vehicles }) : null;
+    const fit = fitting ? guarded(kept.params, 'keeping vehicles where they fit', fitting) : { params: kept.params, notes: [] };
+    if (fitting && fit.params === fitting.params) f.notes.push(...fitting.notes);
+    const lit = { params: fit.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
     const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null, a.grounded, a.large));
     // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
@@ -132,8 +144,12 @@ export function buildScenes(a: {
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
     }
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b).
-    const spacing = a.spriteAspect ? spaceActors(grounded.params, a.spriteAspect, a.large?.sprites, where?.keepClear) : null;
-    const spaced = spacing ? guarded(grounded.params, 'spacing the people', spacing) : { params: grounded.params, notes: [] };
+    // Whoever was in this place before stands where they stood (CUT-2): a cut back to a place never moves its people.
+    const holding = a.places && bg ? keepBlocking(grounded.params, blocking.get(bg)) : null;
+    const held = holding ? guarded(grounded.params, 'keeping people where they stood', holding) : { params: grounded.params, notes: [] };
+    if (holding && held.params === holding.params) f.notes.push(...holding.notes);
+    const spacing = a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear) : null;
+    const spaced = spacing ? guarded(held.params, 'spacing the people', spacing) : { params: held.params, notes: [] };
     if (spacing && spaced.params === spacing.params) f.notes.push(...spacing.notes);
     const pre = guarded(spaced.params, 'framing the actors', keepActorsInFrame(spaced.params, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
@@ -141,6 +157,7 @@ export function buildScenes(a: {
     const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === spaced.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
+    if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background)));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
     if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });

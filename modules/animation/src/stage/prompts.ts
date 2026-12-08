@@ -14,7 +14,7 @@ import { soundSection } from '../sfx/prompt.ts';
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.7-2026-12-04';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.8-2026-12-08';
 
 /**
  * Added to the render's checkpoint version when the channel has staging rules (SW-031): its prompts, its answer
@@ -92,7 +92,7 @@ function stagedTranslation(s: StagingRules): string {
     s.people
       ? `a legend or a later tale → a teller (a pamphlet seller, a storyteller) telling it to a few wide-eyed listeners${s.pops ? ` under a "${LEGEND_POP}" pop` : ''}`
       : `a legend → its figures act it out${s.pops ? ` under a "${LEGEND_POP}" pop` : ' while the narration carries the doubt'}`,
-    ...(s.people ? ['a record or a document → a clerk at a ledger, or a reader holding the paper'] : []),
+    ...(s.people ? ['a record, a report or a finding → the event it tells of, acted by the story\'s own people where it happened (the narrator says who reported it; a reader or a clerk only when the shot is about the reading itself)'] : []),
   ];
   return `TRANSLATE each shot into characters acting it out in a set, the way a comedic cut-out cartoon would. ${parts.join('; ')}.`;
 }
@@ -113,10 +113,22 @@ function liveliness(v: VisualPolicy, s: StagingRules | null = null): string {
 - THE INSERT CARD: a shot about ONE object and nobody (a bulb, a shoe, a coin) may be an insert card: set null, no actors, that one prop at x 0.5 with placement "rests", and a pop naming it; code draws the sunburst behind it and shows the object large. Never an empty card, never two objects on one, and never for a shot that has people.`;
 }
 
+/**
+ * What the hand-directed cut of story 1 kept that render 4 did not (CUT-2, SW-052). Code holds the same lines where it
+ * can (places.ts: vehicles, spots; the drawing QA: seats), so a shot that misses one is corrected, not re-staged.
+ */
+export const DIRECTOR_RULES = [
+  '- THE STORY\'S OWN PEOPLE: the people a shot is about are the ones on stage, the story\'s protagonists in the shots about them; a passer-by, a reader or an official never stands in for them.',
+  '- SAME PLACE, SAME SPOTS: whoever was in a place keeps their spot (their x) every time the story is there, and each role is always played by the same person (the same member of a group).',
+  '- SEATS: a person sits only on a seat: a pose that sits names the chair, stool or bench it sits on (it is drawn with them), or stands.',
+  '- VEHICLES WHERE THEY CAN BE: a vehicle stands only outdoors or where one is kept (a hangar, a garage, a yard, a road, a roof), never inside a room; a set that has a vehicle painted in it needs no prop of it; and a vehicle prop is the one vehicle its name says (the robbers\' helicopter is never the police\'s).',
+].join('\n');
+
 /** Who stands on the stage: a character in every scene (the guide stands in), or only the people the shot shows. */
 function onStage(v: VisualPolicy, narrator: ChannelNarrator | null, s: StagingRules | null = null): string {
   if (s?.people && !guideInEveryScene(v))
-    return `- PEOPLE IN EVERY SHOT: every shot shows at least one person of the story on stage for most of the shot, doing what the narration says: never an empty set. An ABSENCE shot (the record shows nobody, or something is missing) is told through the people around it: onlookers who stare at what is left or what is missing, never anyone doing what the record does not show. A legend or a later tale is told by a teller to listeners (a pamphlet seller to a small crowd); a record or a document is a clerk at a ledger or a reader holding it. Use the shot's subjects; a shot with none takes the story's people from the cast (a townsperson, a clerk, a teller and listeners). Never add a stand-in for a real person who cannot be shown.${presenterLine(v, narrator)}`;
+    return `- PEOPLE IN EVERY SHOT: every shot shows at least one person of the story on stage for most of the shot, doing what the narration says: never an empty set. An ABSENCE shot (the record shows nobody, or something is missing) is told through the people around it: onlookers who stare at what is left or what is missing, never anyone doing what the record does not show. A legend or a later tale is told by a teller to listeners (a pamphlet seller to a small crowd); a record, a report or a finding is told through the event it tells of, by the story's own people where it happened, never a reader or an official standing in for the source. Use the shot's subjects; a shot with none takes the story's people from the cast (a townsperson, a clerk, a teller and listeners). Never add a stand-in for a real person who cannot be shown.
+${DIRECTOR_RULES}${presenterLine(v, narrator)}`;
   if (guideInEveryScene(v)) return `- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.${presenterLine(v, narrator)}`;
   return `- WHO IS ON STAGE: the people the shot shows, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, stage the place and its objects (a prop, a camera move across the set): never add a stand-in character, and an ABSENCE shot has no actors at all.${presenterLine(v, narrator)}`;
 }

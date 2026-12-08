@@ -8,7 +8,7 @@ import { planScenes } from '../stage/plan.ts';
 import type { CastNeed } from '../stage/types.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { STYLE_SWATCH_SIZE, styleSwatch } from './anchors.ts';
-import { ALONE_AND_BLANK, HELD_IN_HAND, STICK_BUILD, characterPrompt, posePrompt, propPrompt, setPrompt } from './prompts.ts';
+import { ALONE_AND_BLANK, EMPTY_HANDED, HELD_IN_HAND, STICK_BUILD, characterPrompt, furnitureOf, posePrompt, propPrompt, setPrompt } from './prompts.ts';
 import { CastQaVision, placeUnanswered, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
 import { promptStyleOf } from './service.ts';
 
@@ -43,7 +43,7 @@ describe("Say What?'s cast prompts (the bench fixture): the anchor is given for 
   it('a character: the look, the person, and that the reference is another person', () => {
     const musician = need('character', 'the-town-musician');
     expect(characterPrompt(style, musician.spec).prompt).toBe(
-      `in exactly the same cartoon drawing style as the reference image: ${LOOK}. one single person: wiry, a long face, a short black beard; a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip; wearing a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap; distinguishing features: wiry, a long face, a short black beard. ${ALONE_AND_BLANK}. The reference image shows ONLY the drawing style (line, proportions, colouring): this is a different person, so copy nothing of its face, hair, hat, clothes or colours. The body is built exactly as the reference's figure is: ${STICK_BUILD}. Full body from head to feet, standing, facing the viewer, ${SPRITE}`,
+      `in exactly the same cartoon drawing style as the reference image: ${LOOK}. one single person: wiry, a long face, a short black beard; a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip; wearing a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap; distinguishing features: wiry, a long face, a short black beard. ${ALONE_AND_BLANK}. ${EMPTY_HANDED}. The reference image shows ONLY the drawing style (line, proportions, colouring): this is a different person, so copy nothing of its face, hair, hat, clothes or colours. The body is built exactly as the reference's figure is: ${STICK_BUILD}. Full body from head to feet, standing, facing the viewer, ${SPRITE}`,
     );
   });
 
@@ -161,5 +161,32 @@ describe('the style swatch a set is painted from where the anchors are style onl
     // A small anchor is not enlarged.
     const small = await styleSwatch(new Uint8Array(await sharp({ create: { width: 400, height: 300, channels: 3, background: '#fff' } }).png().toBuffer()));
     expect((await sharp(small).metadata()).width).toBe(300);
+  });
+});
+
+describe('a pose drawn alone keeps the seat it sits on and the desk it works at (CUT-2, SW-052)', () => {
+  const person = { basis: 'GENERIC' as const, costume: 'a grey suit', features: 'round glasses' };
+  it('a seated pose is told to draw its chair: story 1 sat a review official, a guard and a pilot on air', () => {
+    expect(furnitureOf('seated at a desk, stamping a report')).toBe('the chair (or the stool or bench the pose names) they sit on is drawn whole under them, its legs on the ground: nobody sits on air; the desk they use is drawn whole in front of them; this is the only thing drawn besides the person');
+    expect(posePrompt(style, person, 'sitting upright, hands on knees').prompt).toContain('nobody sits on air; this is the only thing drawn besides the person');
+  });
+  it('a judge stamping down on the bench has the bench drawn (render 4 stamped on nothing)', () => {
+    expect(furnitureOf('stamp down on the bench')).toBe('the bench they use is drawn whole in front of them; this is the only thing drawn besides the person');
+  });
+  it('sitting on the floor, and standing poses, add nothing', () => {
+    expect(furnitureOf('sitting on the floor, hugging knees')).toBeNull();
+    expect(furnitureOf('arms folded, looking up')).toBeNull();
+    expect(posePrompt(style, person, 'arms folded, looking up').prompt).not.toContain('drawn whole');
+  });
+  it('a channel whose people are not drawn alone is as before', () => {
+    expect(posePrompt(promptStyleOf(history, true), person, 'seated at a desk').prompt).not.toContain('nobody sits on air');
+  });
+});
+
+describe("a person's base drawing holds nothing (CUT-2, SW-052)", () => {
+  it('story 1 drew the masked man carrying the decoy boxes, and every pose kept them: the base is told its hands are empty', () => {
+    expect(EMPTY_HANDED).toMatch(/^Their hands are empty and they carry nothing/);
+    expect(characterPrompt(style, need('character', 'the-town-musician').spec).prompt).toContain(`${ALONE_AND_BLANK}. ${EMPTY_HANDED}.`);
+    expect(characterPrompt(promptStyleOf(history, true), need('character', 'the-town-musician').spec).prompt).not.toContain(EMPTY_HANDED);
   });
 });

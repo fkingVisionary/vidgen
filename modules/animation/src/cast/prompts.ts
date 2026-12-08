@@ -122,6 +122,29 @@ export const EMPTY_OF_PEOPLE_AND_WORDS = 'Nobody is in the place, not even small
  */
 export const ALONE_AND_BLANK =
   'Only this one person is in the picture, alone on the plain white page with nothing around them: nobody beside, behind or inside anything, no vehicle, building or scenery; they have exactly two arms and two hands; everything they wear or hold is plain and blank, with no letters, numbers, words or logos on it';
+/**
+ * A person's base drawing holds nothing (CUT-2, SW-052): story 1's masked man was described carrying the two decoy
+ * boxes, so his base drawing held them and so did almost every pose drawn from it, through the whole heist. What a
+ * person uses comes with the poses that use it.
+ */
+export const EMPTY_HANDED = 'Their hands are empty and they carry nothing: anything the words above put in their hands or on them to carry is left out here, and comes with the poses that use it';
+/** A pose that sits (on a chair, a stool, a bench): not one on the floor or the ground, which needs nothing drawn. */
+const SITS = /\b(?:sit|sits|sitting|seated|perched)\b/i;
+const ON_THE_FLOOR = /\b(?:floor|ground|grass|kerb|curb|steps?|stairs?)\b/i;
+/** A pose that works at, on or over a piece of furniture it names. */
+const AT_FURNITURE = /\b(?:at|over|on|onto|behind|across|against)\s+(?:a|an|the|his|her|their|its)\s+(?:[a-z]+\s+)?(desk|table|bench|counter|workbench|lectern|podium)\b/i;
+/**
+ * What a pose must draw besides the person (CUT-2, SW-052): the seat it sits on, the desk or table it works at. Story 1's
+ * drawings, told to show the person alone, sat on air at no desk (a review official, a guard, a pilot) and a judge
+ * stamped down on a bench that was not there; on screen they hovered in rooms with no chair.
+ */
+export function furnitureOf(doing: string): string | null {
+  const parts: string[] = [];
+  if (SITS.test(doing) && !ON_THE_FLOOR.test(doing)) parts.push('the chair (or the stool or bench the pose names) they sit on is drawn whole under them, its legs on the ground: nobody sits on air');
+  const at = AT_FURNITURE.exec(doing);
+  if (at) parts.push(`the ${at[1]!.toLowerCase()} they use is drawn whole in front of them`);
+  return parts.length ? `${parts.join('; ')}; this is the only thing drawn besides the person` : null;
+}
 /** The channels whose people are drawn with ALONE_AND_BLANK: anchors that are style only (Say What?). */
 const aloneAndBlank = (s: PromptStyle): boolean => anchorIsStyleOnly(policyOf(s));
 
@@ -305,7 +328,7 @@ export function characterPrompt(style: ChannelStylePack | PromptStyle, c: Charac
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s), o.clothesFirst, aloneAndBlank(s))}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s), o.clothesFirst, aloneAndBlank(s))}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ${EMPTY_HANDED}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stickFigures(s) ? STICK_AVOID : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -334,9 +357,11 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const costume = own(c.costume);
   // A pose that was nothing but where the person stands ("beside the helicopter") is drawn standing relaxed.
   const doing = alone ? personOnly(description) || CAST_POSE_DESCRIPTIONS.neutral : description;
+  // A pose drawn alone still has the seat it sits on and the desk it works at (CUT-2).
+  const furniture = alone ? furnitureOf(doing) : null;
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${features ? ` (${withoutLighting(features)})` : ''}, same clothes${costume ? ` (${withoutLighting(costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(doing)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${features ? ` (${withoutLighting(features)})` : ''}, same clothes${costume ? ` (${withoutLighting(costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(doing)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}${furniture ? ` (${furniture})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stick ? [...STICK_AVOID, 'floating object', 'object hanging in the air'] : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }

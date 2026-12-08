@@ -3315,6 +3315,35 @@ are now code:
 - Never an empty set at the cut: on a channel with people in every shot,
   the first person on comes on at 0 ms. KI-693.
 
+STAGE-1b: the scene builder spaces people by their drawings' real widths
+(`stage/spacing.ts`, `spaceActors`, after the prop precheck): two people
+who overlap by more than the rule allows, or one in front of the middle
+half of a large prop that stands still or of a vehicle painted in the set
+(the set-surfaces call's `keepClear`), go to the free stretch nearest where
+they stood, order kept, least movement. KI-696.
+
+### Directing rules from story 1's hand-made cut (CUT-2)
+
+CUT-1 re-directed story 1 by hand from render 4's drawings; what it kept is
+now code or prompt (SW-052):
+- `stage/places.ts` reads each set as a room or not (`isRoom`, its name
+  and description) and each prop's vehicle kind (`largeKindOf`), once per
+  render (`placesOf`, `job.ts`; the look bench the same). The scene
+  builder (`build.ts`, option `places`) drops a vehicle prop from a room
+  and one whose kind the set has painted in (`vehiclesThatFit`), then
+  stands each person where they last stood in that place
+  (`keepBlocking`; the map of places to blocking is carried across the
+  render's scenes, `blockingAfter`), then spaces them (STAGE-1b). KI-698,
+  KI-700.
+- The drawing prompts (`cast/prompts.ts`): a base drawing carries nothing
+  (`EMPTY_HANDED`); a pose that sits or works at furniture is drawn with
+  it (`furnitureOf`). QA 1.10 and re-check 1.1 name a person on air.
+  KI-699, KI-701.
+- The prompts: one set per place of the action (art direction 1.5,
+  `PLACE_FOLLOWS_ACTION_RULE`), the event staged with the story's people
+  and `DIRECTOR_RULES` (choreography 2.8), the look judge's re-staging
+  (1.8). People channels only. KI-697.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |

@@ -29,7 +29,16 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.4-2026-12-07';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.5-2026-12-08';
+
+/**
+ * Where a shot happens (CUT-2, SW-052). "Few sets, reused" made story 1's render 4 cut back to one office with two
+ * officials 21 times while the narration told of a hangar, a roof, a depot and a forest; and "a record is a reader
+ * holding it" stood a newspaper reader in place after place as the source. The hand-directed cut staged every shot
+ * where its own action happens, with the story's people, and left who said it to the narrator.
+ */
+export const PLACE_FOLLOWS_ACTION_RULE =
+  'PLACE FOLLOWS THE ACTION: one set for each place where the story\'s action happens, and each shot staged where ITS narrated action happens, with the people it happens to. Who said, reported, reviewed or found it ("according to", "the review found", "a newspaper reported") is the narrator\'s to say: the picture shows what happened, never a reader, reporter or official standing in for the source unless the shot is about them doing something. Never a generic office, newsroom or meeting room as a cutaway for narration about events elsewhere; a place the story comes back to is the same set every time.';
 
 /** What a figure wears and holds on a channel whose groups stay coherent (Say What?, PILOT-FIX-4). */
 export const BLANK_THINGS_RULE =
@@ -148,15 +157,19 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
   const drawn = dramaticLight(v)
     ? `Describe only what is drawn: a character or prop gets no time of day and no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}with a dramatic key light and a hard clean outline, isolated on plain white with no backdrop and no glow), while a SET's description names its own light, time of day, weather and atmosphere; no text, letters, numbers or labels on anything.`
     : `Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.`;
-  const sets = dramaticLight(v)
-    ? 'Sets: empty places (no people, no text), each listing the shot keys staged in it; a set is drawn in its own light (time of day, weather, atmosphere), so the same place by day and by night is two sets. Few sets, reused: a video\'s scenes mostly happen in two or three places.'
-    : 'Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video\'s scenes mostly happen in two or three places.';
-  // The presenter is named and described so it is never cast, nor anything that looks like it (History & Economics has none).
-  const presenter = v.presenter ? ` The channel's presenter, ${presenterDescribed(v.presenter)}, is never cast here, nor any character that looks like it or is named after it: it is drawn from its own master in its own segments.` : '';
   // People in every shot (SW-031): the cast holds the people an absence, a legend or a record is told through.
   const people = !!stagingRules(guide.profile)?.people && v.presence !== 'every-scene';
+  // Few sets made story 1 cut back to one office (CUT-2): with people on stage, the sets follow the action instead.
+  const reuse = people
+    ? 'One set for each place the action happens, and the same set each time the story comes back to it.'
+    : 'Few sets, reused: a video\'s scenes mostly happen in two or three places.';
+  const sets = dramaticLight(v)
+    ? `Sets: empty places (no people, no text), each listing the shot keys staged in it; a set is drawn in its own light (time of day, weather, atmosphere), so the same place by day and by night is two sets. ${reuse}`
+    : `Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). ${reuse}`;
+  // The presenter is named and described so it is never cast, nor anything that looks like it (History & Economics has none).
+  const presenter = v.presenter ? ` The channel's presenter, ${presenterDescribed(v.presenter)}, is never cast here, nor any character that looks like it or is named after it: it is drawn from its own master in its own segments.` : '';
   const presence = people
-    ? `PEOPLE IN EVERY SHOT: cast the people every shot needs, so each shot shows at least one person of the story doing what the narration says. A shot where the record shows nobody (ABSENCE), a legend, a later tale or a record is told through people: cast the onlookers, the teller and a listener or two, the clerk at the ledger (an extra the shots need has subjectKey null and is GENERIC), never an invented stand-in for a real person and never anyone doing what the record does not show.${presenter}`
+    ? `PEOPLE IN EVERY SHOT: cast the people every shot needs, so each shot shows at least one person of the story doing what the narration says. A shot where the record shows nobody (ABSENCE), a legend or a later tale is told through people: cast the onlookers, the teller and a listener or two (an extra the shots need has subjectKey null and is GENERIC), never an invented stand-in for a real person and never anyone doing what the record does not show.${presenter}\n- ${PLACE_FOLLOWS_ACTION_RULE}`
     : v.presence === 'every-scene'
       ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.${presenter}`
       : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${presenter}`;
