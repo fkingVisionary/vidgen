@@ -1861,6 +1861,29 @@ Alternatives not taken: FLUX 3.1 (8 of 10, about half Seedream's price); FLUX 3 
 raise only the pass mark (more pictures rejected and redrawn with the same faults); draw the whole library again at
 once (pays for pictures no story asks for).
 
+## SW-051: A scene never shows one drawing twice, and each person keeps one head size in every pose
+
+Date: 2026-12-08. Status: decided by the technical lead within the owner's standing instruction after story 1's fourth
+render ("Yeah it's getting closer but still no where near keep working"). Built as STAGE-1 (KI-690 to KI-693).
+
+Render 4 (the first on Seedream 5.5) fixed the drawings: no extra arms, no floating objects. Its scenes still scored
+under 8 for how they were staged. Its stills showed four faults that code can rule out:
+
+- **Never the same drawing twice in a scene.** Two crew members are the crew's two characters ("-1" and "-2"), never
+  one character twice. A repeat the choreographer asks for is played by another member of the crew or group not yet
+  on stage, with the pose it asked for; with none, it is left out. The staging prompt says so (staging-4).
+- **One head size per person, whatever the pose.** Each pose is measured against the person's standing drawing (head
+  width and body area against the picture's height, the milder of the two) and drawn at that share of the actor's
+  height: a seated judge at about 0.8, a crouching mechanic at about 0.8. Measured on the pictures a render already
+  downloads, so nothing is drawn again and nothing costs more.
+- **People stay readable at night.** A time-of-day grade colours the place in full and the people at 45% of it.
+  The palette, the white screens and the logo are unchanged; this is the stage's lighting only.
+- **Someone is on stage from the first frame** of every story scene on a channel with people in every shot.
+
+Alternatives not taken: ask the picture model for poses drawn at scale (it fills each picture whatever it is asked);
+leave the repeat to the look judge's re-staging (render 4's one re-staging did not remove the clones); no grade on the
+people at night (they would look pasted on a night set).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

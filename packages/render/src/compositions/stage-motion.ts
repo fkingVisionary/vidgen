@@ -248,6 +248,20 @@ export const mixColour = (a: string, b: string, t: number) => {
   return `#${[16, 8, 0].map((s) => ch(s).toString(16).padStart(2, '0')).join('')}`;
 };
 
+/**
+ * The share of a time-of-day grade the cast takes (STAGE-1): the set takes it in full, the people and their objects
+ * this much of it, so they still read against a night set (story 1's fourth render lost its masked robber and its
+ * staff into the dark blue of its night scenes: "dark on the dark set and hard to read").
+ */
+export const CAST_GRADE_SHARE = 0.45;
+
+/** The per-channel multiply (0..1) a grade lays on the cast: the grade's colour at `share` of its opacity. */
+export const castGradeOf = (tint: { colour: string; opacity: number }, share = CAST_GRADE_SHARE) => {
+  const p = parseInt(mixColour('#ffffff', tint.colour, Math.max(0, Math.min(1, tint.opacity * share))).slice(1, 7), 16);
+  const ch = (shift: number) => Math.round((((p >> shift) & 255) / 255) * 1000) / 1000;
+  return { r: ch(16), g: ch(8), b: ch(0) };
+};
+
 // ── The still check (R6) ─────────────────────────────────────────────────────
 
 /**

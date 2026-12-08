@@ -908,6 +908,24 @@ export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec 
  * noted; rules are enforced; the result is validated against the stage's
  * schema and stageIssues().
  */
+/**
+ * The other members of a character's group a scene may cast instead of it (STAGE-1), in order: those its group was
+ * split into (`groups`), then the keys that differ from it only in the trailing member number ("crews-1" → "crews-2"),
+ * each only where `known` (in the library or this render's requests).
+ */
+export function otherMemberOf(key: string, known: (key: string) => boolean, groups: ReadonlyMap<string, readonly string[]>): string[] {
+  const out: string[] = [];
+  for (const members of groups.values()) if (members.includes(key)) out.push(...members);
+  const numbered = /^(.+)-(\d+)$/.exec(key);
+  if (numbered) for (let n = 1; n <= 9; n++) out.push(`${numbered[1]}-${n}`);
+  return [...new Set(out)].filter((k) => k !== key && known(k));
+}
+
+/** A pose this render asked for one member, asked for the member playing the second of them (STAGE-1). */
+export function borrowedPose(asked: Extract<CastNeed, { kind: 'pose' }> | undefined, character: string): Extract<CastNeed, { kind: 'pose' }> | undefined {
+  return asked ? { ...asked, key: `${character}/${asked.pose}`, character } : undefined;
+}
+
 export function stageFromChoreography(
   scene: SceneOutput,
   shot: ShotInput,
@@ -963,7 +981,25 @@ export function stageFromChoreography(
     notes.push(`actor "${a.id}": the group "${a.character}" is played by ${members.length} single characters`);
     return members.map((m, k) => ({ ...a, id: `${a.id}-${k + 1}`.slice(0, 64), character: m, x: a.x + (k - (members.length - 1) / 2) * 0.16, talk: k === 0 ? a.talk : [], hops: k === 0 ? a.hops : [], poses: a.poses.filter((p) => p.pose === 'neutral') }));
   });
-  for (const [i, a] of expanded.entries()) {
+  // One drawing per person on stage (STAGE-1): story 1's fourth render showed the same crew member twice, side by side,
+  // in 52 of its 107 scenes. A character asked for again in a scene is played by another member of its group (the
+  // crews' "-1" → "-2") not yet on stage, with the poses asked for the first where they are this render's requests;
+  // with no other member it is left out (noted).
+  const cast_ = new Set<string>();
+  const knownKey = (key: string) => !!indexChar(key) || requested.characters.has(key);
+  for (const [i, staged] of expanded.entries()) {
+    let a = staged;
+    let borrowedFrom: string | null = null;
+    if (cast_.has(a.character)) {
+      const other = otherMemberOf(a.character, knownKey, requested.groups).find((k) => !cast_.has(k));
+      if (!other) {
+        notes.push(`actor "${a.id}": "${a.character}" is already on stage and has no other member to play a second one; left out (never the same drawing twice in a scene)`);
+        continue;
+      }
+      notes.push(`actor "${a.id}": "${a.character}" is already on stage: played by "${other}" (never the same drawing twice in a scene)`);
+      borrowedFrom = a.character;
+      a = { ...a, character: other };
+    }
     const known = indexChar(a.character);
     const req = requested.characters.get(a.character);
     if (!known && !req) {
@@ -985,7 +1021,7 @@ export function stageFromChoreography(
       const t = at(p.at, `actor "${a.id}" pose ${p.pose}`);
       if (t === null) continue;
       const has = p.pose === 'neutral' || known?.poses.includes(p.pose);
-      const asked = requested.poses.get(`${a.character}/${p.pose}`);
+      const asked = requested.poses.get(`${a.character}/${p.pose}`) ?? (borrowedFrom && !has ? borrowedPose(requested.poses.get(`${borrowedFrom}/${p.pose}`), a.character) : undefined);
       if (!has && !asked) {
         notes.push(`actor "${a.id}": pose "${p.pose}" is neither in the library nor a checked request; dropped`);
         continue;
@@ -1004,6 +1040,7 @@ export function stageFromChoreography(
     );
     const hops = [...new Set(a.hops.map((h) => clock.start(typeof h === 'string' ? h : h.at)).filter((t): t is number => t !== null))].sort((x, y) => x - y);
     const label = standing === 'real-person' ? name.slice(0, 60) : known?.nameLabel ? name.slice(0, 60) : undefined;
+    cast_.add(a.character);
     placed.push({
       standing,
       actor: {
@@ -1163,6 +1200,14 @@ export function stageFromChoreography(
     placed.map((p) => p.actor),
     notes,
   );
+  // A person of the story from the first frame (STAGE-1): story 1's fourth render opened 25 scenes on an empty set for a
+  // third of a second or more (one for two seconds), and the look judge marked six of them EMPTY. Where every shot shows
+  // people, the first of them to come on comes on at the cut, from the side it was given.
+  if (withPeople && actors.length && !actors.some((a) => a.enter.atMs === 0)) {
+    const first = actors.reduce((m, a) => (a.enter.atMs < m.enter.atMs ? a : m));
+    notes.push(`actor "${first.id}" comes on at the scene's start (was ${first.enter.atMs} ms): never an empty set at the cut`);
+    first.enter = { ...first.enter, atMs: 0 };
+  }
   // A thought bubble needs a thinker (the cut-out cartoon without a guide): in a scene with nobody it is not drawn, and
   // what it held stays as it is (the second live look test hung a "?" bubble in an empty chapel: "no speaker"). With
   // people on stage its tail trails to the head of the one nearest to it.

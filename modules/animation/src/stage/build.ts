@@ -3,6 +3,7 @@ import { longestStillMs } from '@docengine/render';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
+import { withPoseScales } from './pose-scale.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
 import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
@@ -26,6 +27,8 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  *   hang in mid-air is left out, and with `maxPropHeight` a prop larger than
  *   that is brought down to it and set down. What it caught is in `caught`
  *   and in the scene's notes.
+ * - With `poseScale` (STAGE-1), each pose is drawn at its share of the actor's
+ *   height, so a person keeps one head size whatever the pose.
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
  *   hand-held one; the narrator's corner moves it along the floor.
@@ -77,6 +80,8 @@ export function buildScenes(a: {
   grounded?: boolean;
   /** A sprite's width against its height by its path (absent or null: the standing figure's nominal shape). */
   spriteAspect?: SpriteAspect;
+  /** A pose sprite's share of its actor's height (STAGE-1, pose-scale.ts; absent or undefined: the actor's height). */
+  poseScale?: (sprite: string) => number | undefined;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
   narrator?: { height: number; scale?: number | undefined; bleed?: NarratorBleed | undefined; aspect?: number };
 }): BuiltScenes {
@@ -103,9 +108,11 @@ export function buildScenes(a: {
       f.notes.push(`${step} skipped: it would have made the scene invalid`);
       return { ...r, params: before };
     };
+    // One head size per person whatever the pose (STAGE-1): a seated or crouching pose drawn smaller.
+    const sized = a.poseScale ? guarded(f.params, 'drawing each pose at its size', { params: withPoseScales(f.params, a.poseScale) }).params : f.params;
     // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
-    const light = a.ambient.get(f.params.set.background ?? '') ?? null;
-    const graded = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
+    const light = a.ambient.get(sized.set.background ?? '') ?? null;
+    const graded = guarded(sized, 'grading the cast to the set', { params: light ? { ...sized, set: { ...sized.set, ambient: light } } : sized });
     // An object set down in this place before is where it was put (grounded).
     const kept = a.grounded ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(graded.params.set.background ?? ''))) : { params: graded.params, notes: [] };
     if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);

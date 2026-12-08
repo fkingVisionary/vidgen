@@ -354,7 +354,16 @@ export const StageSet = z.object({
 });
 export type StageSet = z.infer<typeof StageSet>;
 
-export const StagePose = z.object({ atMs: Ms, sprite: RenderAsset });
+export const StagePose = z.object({
+  atMs: Ms,
+  sprite: RenderAsset,
+  /**
+   * The pose drawn at this share of the actor's height (default 1), so the figure keeps one head size whatever it does
+   * (STAGE-1): a seated or crouching pose is drawn as tall as the standing one by the picture model, and shown at the
+   * actor's full height its head came out up to twice the size.
+   */
+  scale: z.number().min(0.4).max(1.5).optional(),
+});
 export type StagePose = z.infer<typeof StagePose>;
 
 export const StageActor = z.object({

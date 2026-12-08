@@ -1,7 +1,9 @@
 import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, type StageCameraKey } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import {
+  CAST_GRADE_SHARE,
   actorBob,
+  castGradeOf,
   cameraAt,
   cameraTransform,
   hopLift,
@@ -193,6 +195,20 @@ describe('colour', () => {
   it('mixes hex colours', () => {
     expect(mixColour('#000000', '#ffffff', 0.5)).toBe('#808080');
     expect(mixColour('#f6e3b4', '#ffffff', 0)).toBe('#f6e3b4');
+  });
+
+  it('a night grade lays a lighter multiply on the cast than on the set, so people still read on a dark set (STAGE-1)', () => {
+    const night = { colour: '#1a2a6c', opacity: 0.6 };
+    const cast = castGradeOf(night);
+    const full = castGradeOf(night, 1 / night.opacity);
+    // The set takes the grade's colour in full; the cast keeps far more of its light.
+    expect(full).toEqual({ r: 0.102, g: 0.165, b: 0.424 });
+    for (const k of ['r', 'g', 'b'] as const) {
+      expect(cast[k]).toBeGreaterThan(full[k]);
+      expect(cast[k]).toBeLessThanOrEqual(1);
+    }
+    expect(CAST_GRADE_SHARE).toBeLessThan(1);
+    expect(castGradeOf({ colour: '#000000', opacity: 0 })).toEqual({ r: 1, g: 1, b: 1 });
   });
 });
 

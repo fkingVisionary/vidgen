@@ -8,6 +8,7 @@ import {
   actorBob,
   cameraAt,
   cameraTransform,
+  castGradeOf,
   hopLift,
   mixColour,
   popWobble,
@@ -153,19 +154,21 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
   const left = footX + from.dx * (1 - enter) + to.dx * leave;
   const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
   const pose = actor.poses[poseIndexAt(actor.poses, ms)]!;
+  // One head size whatever the pose does (STAGE-1): a seated or crouching pose is drawn smaller, its feet where they were.
+  const ph = h * (pose.scale ?? 1);
   return (
     <div
       style={{
         position: 'absolute',
         left,
         top,
-        height: h,
+        height: ph,
         zIndex: actor.zIndex,
         transform: `translate(-50%, -100%) rotate(${+bob.tilt.toFixed(3)}deg) scale(${+(scale * squash).toFixed(5)}, ${+(scale / squash).toFixed(5)})`,
         transformOrigin: '50% 100%',
       }}
     >
-      <Img src={assetSrc(pose.sprite)} style={{ height: h, display: 'block', transform: actor.flip ? 'scaleX(-1)' : undefined, filter: shadow(u) }} />
+      <Img src={assetSrc(pose.sprite)} style={{ height: ph, display: 'block', transform: actor.flip ? 'scaleX(-1)' : undefined, filter: shadow(u) }} />
       {actor.label && (
         <div
           style={{
@@ -270,13 +273,24 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
   const cam = cameraAt(params.camera.keys, ms);
   const amb = params.set.ambient;
   const ambientId = `ambient-${String(seed).replace(/[^A-Za-z0-9_-]/g, '')}`;
+  // A time-of-day grade (keepPops): the set takes it in full, the cast a share of it, so people read at night (STAGE-1).
+  const grade = params.set.tint?.keepPops ? castGradeOf(params.set.tint) : null;
+  const gradeId = `grade-${String(seed).replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const castFilter = [amb ? `url(#${ambientId})` : null, grade ? `url(#${gradeId})` : null].filter(Boolean).join(' ');
   return (
     <AbsoluteFill style={{ background: params.set.colour, overflow: 'hidden' }}>
-      {amb && (
+      {(amb || grade) && (
         <svg width={0} height={0} style={{ position: 'absolute' }} aria-hidden>
-          <filter id={ambientId} colorInterpolationFilters="sRGB">
-            <feColorMatrix type="matrix" values={`${amb.r} 0 0 0 0  0 ${amb.g} 0 0 0  0 0 ${amb.b} 0 0  0 0 0 1 0`} />
-          </filter>
+          {amb && (
+            <filter id={ambientId} colorInterpolationFilters="sRGB">
+              <feColorMatrix type="matrix" values={`${amb.r} 0 0 0 0  0 ${amb.g} 0 0 0  0 0 ${amb.b} 0 0  0 0 0 1 0`} />
+            </filter>
+          )}
+          {grade && (
+            <filter id={gradeId} colorInterpolationFilters="sRGB">
+              <feColorMatrix type="matrix" values={`${grade.r} 0 0 0 0  0 ${grade.g} 0 0 0  0 0 ${grade.b} 0 0  0 0 0 1 0`} />
+            </filter>
+          )}
         </svg>
       )}
       {ready && (
@@ -285,12 +299,17 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
           <div style={{ position: 'absolute', inset: 0, isolation: 'isolate' }}>
             <div style={{ position: 'absolute', inset: 0, zIndex: BACKDROP_Z }}>
               <Backdrop set={params.set} />
+              {params.set.tint?.keepPops && (
+                // The time-of-day grade on the set in full (the cast takes a share of it through its filter; comic text none).
+                <div style={{ position: 'absolute', inset: 0, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
+              )}
             </div>
             {params.shapes.map((s) => (
               <Shape key={s.id} shape={s} />
             ))}
             {/* The cast graded to the set's own light (one colour matrix over every sprite), ordered inside by zIndex. */}
-            <div style={{ position: 'absolute', inset: 0, ...(params.set.ambient ? { filter: `url(#${ambientId})` } : {}) }}>
+            {/* A filter makes the cast its own stacking context: it sits where its actors would (above the shapes, under the pops). */}
+            <div style={{ position: 'absolute', inset: 0, ...(castFilter ? { filter: castFilter, zIndex: 10 } : {}) }}>
               {params.actors.map((a) => (
                 <Actor key={a.id} actor={a} seed={seed} />
               ))}
@@ -298,10 +317,6 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
                 <Prop key={p.id} prop={p} shapes={params.shapes} />
               ))}
             </div>
-            {params.set.tint?.keepPops && (
-              // The same time-of-day tint as a grade under the pops: the set and the cast take it, comic text keeps its colours.
-              <div style={{ position: 'absolute', inset: 0, zIndex: POP_Z - 1, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
-            )}
             {params.pops.map((p, i) => (
               <Pop key={i} pop={p} />
             ))}

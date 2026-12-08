@@ -3288,6 +3288,33 @@ estimate leaves what owes the model out of the library it prices
 (`withoutOwed`, `stage/owed.ts`), so each is counted as a new picture,
 and reports how many of the story's are redrawn (`modelRedraws`).
 
+### Staging fixes after story 1's render 4 (STAGE-1)
+
+Render 4's drawings were right; its staging was not (KI-689). Four rules
+are now code:
+- One drawing per person on stage. `stageFromChoreography` plays a
+  character asked for again in a scene by another member of its crew or
+  group not yet on stage (`otherMemberOf`: the crews' "-1", "-2", or the
+  group it was requested in), asking for the first's pose for it where
+  this render requested that pose (`borrowedPose`); with no other member
+  the repeat is left out with a note. The staging prompt (staging-4)
+  carries the rule (`ONE_DRAWING_RULE`). KI-690.
+- One head size per person, whatever the pose. The render measures each
+  pose sprite it downloads against its character's base drawing
+  (`stage/pose-scale.ts`: the widest solid run across the top 30% of the
+  figure, and the opaque area, each against the picture's height; the
+  milder of the two, 0.5 to 1.3, noise under 0.06 ignored) and the scene
+  builder writes it on the pose (`StagePose.scale`, 0.4 to 1.5;
+  `withPoseScales`, a grown pose kept under the frame top). The renderer
+  draws that pose at `height × scale`, feet where they were. The look
+  bench measures its sprites the same way. KI-691.
+- People read on a night set. With `set.tint.keepPops`, the set takes the
+  grade in full (a multiply in the backdrop's layer) and the cast takes
+  `CAST_GRADE_SHARE` (45%) of it as a colour-matrix filter on the cast
+  layer, after the set's ambient (`castGradeOf`, `stage-motion.ts`). KI-692.
+- Never an empty set at the cut: on a channel with people in every shot,
+  the first person on comes on at 0 ms. KI-693.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |

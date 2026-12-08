@@ -22,9 +22,10 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.7-2026-12-0
  * are not reused. A channel without staging rules keeps CHOREOGRAPHY_PROMPT_VERSION's prompts byte for byte. 3
  * (PILOT-FIX-6, KI-649): the choreographer is told that an actor's character is a key of the cast list or a newCast
  * character of the same answer (any other key is dropped with its person), a re-staging is told the people the render
- * added and how many more it may add, and the checks before the render include the cast check.
+ * added and how many more it may add, and the checks before the render include the cast check. 4 (STAGE-1): never the
+ * same character twice in a scene (ONE_DRAWING_RULE).
  */
-export const STAGING_PROMPT_VERSION = 'staging-3';
+export const STAGING_PROMPT_VERSION = 'staging-4';
 
 /**
  * PILOT-FIX-6 (KI-649), a channel with staging rules: story 1's third render wrote its judges, its clerk and its
@@ -32,6 +33,14 @@ export const STAGING_PROMPT_VERSION = 'staging-3';
  */
 export const KNOWN_CAST_RULE =
   "- AN ACTOR'S CHARACTER IS A KEY FROM THE CAST LIST, or a newCast character asked for in the same answer (the same key in both). Any other key is dropped by code and the shot loses that person: a judge, a clerk or a prosecutor written under a key nobody has is never drawn.";
+
+/**
+ * STAGE-1, a channel with staging rules: story 1's fourth render showed the same crew member twice, side by side, in 52
+ * of its 107 scenes (two copies of one drawing read as clones). Code plays a repeat by another member of its group, or
+ * leaves it out (stageFromChoreography).
+ */
+export const ONE_DRAWING_RULE =
+  '- NEVER THE SAME CHARACTER TWICE IN A SCENE: two crew members are two characters of the cast (its "-1" and "-2"), never one character twice (two copies of one drawing read as clones). Where the cast has only one of a kind and the shot needs two (two robbers), ask for the second as ONE new person in newCast.characters with a visibly different build, height or shade of clothes, else stage one. Code plays a repeat by another member of its group, or leaves it out.';
 
 /** The people a render added before a re-staging (PILOT-FIX-6), and how many more it may add. */
 export interface BriefExtras {
@@ -245,6 +254,7 @@ ${CHART_STAGING_RULE}` : ''}
 THE CAST
 - The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing; core poses: ${CAST_POSE_KEYS.join(', ')}.
 ${KNOWN_CAST_RULE}
+${ONE_DRAWING_RULE}
 - In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. ${s.pops ? 'Words on screen are pops (or the captions), added in the edit.' : 'The only words on screen are the captions.'}
 

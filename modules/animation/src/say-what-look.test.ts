@@ -170,7 +170,10 @@ describe('the Say What? bench fixture is directed as a real video is', () => {
   it('every shot is staged from its direction, with nothing refused or dropped', () => {
     expect(planned.notes).toEqual([]);
     expect(planned.scenes.map((s) => s.source)).toEqual(['choreography', 'choreography', 'choreography', 'choreography', 'choreography']);
-    expect(planned.scenes.flatMap((s) => s.notes)).toEqual([]);
+    // The one change code makes (STAGE-1): the first person on comes on at the cut, never after an empty set.
+    const firstOn = /comes on at the scene's start/;
+    expect(planned.scenes.flatMap((s) => s.notes).filter((n) => !firstOn.test(n))).toEqual([]);
+    for (const s of planned.scenes) expect(Math.min(...(s.params as RenderStageParams).actors.map((a) => a.enter.atMs)), s.id).toBe(0);
   });
 
   it('obeys its own people rule: every shot has the story\'s people for most of it, and no word floats on the picture (SW-031)', () => {

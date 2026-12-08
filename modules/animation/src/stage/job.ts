@@ -74,6 +74,7 @@ import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPla
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
+import { measurePoseScales } from './pose-scale.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -481,6 +482,13 @@ class RenderRun {
         }
       });
 
+      // One head size per person whatever the pose (STAGE-1): every character sprite the render has, measured once.
+      this.poseScale = await this.timed('poses', () => measurePoseScales(publicFiles.keys(), (path) => readFile(join(pub, path)).then((b) => new Uint8Array(b), () => null)));
+      if (this.poseScale.size) {
+        built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        await ctx.progress(`Poses: ${this.poseScale.size} seated, crouching or reaching pose(s) drawn at their own size, so each person keeps one head size`, { step: 'poses', scaled: this.poseScale.size });
+      }
+
       // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
       if (narrator) {
         await this.timed('narration', () => this.placeNarration(built.assembled, dir, source.narration));
@@ -829,6 +837,8 @@ class RenderRun {
   private readonly surfaces = new Map<string, SetSurfaces | null>();
   /** Background path → the light its sprites are graded with (null: none). */
   private readonly ambient = new Map<string, Ambient | null>();
+  /** Pose sprite → its share of the actor's height (STAGE-1, pose-scale.ts), measured once the sprites are downloaded. */
+  private poseScale = new Map<string, number>();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
   private readonly cornerLuma = new Map<string, number | null>();
   /** With a narrator: the scenes the look judge found him in the way in (he steps aside for them, reason 'look'). */
@@ -989,7 +999,8 @@ class RenderRun {
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
     // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops.
     const surfaces = surfacesFor(this.surfaces, stagingRules(inputs.guide.content.profile));
-    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}) });
+    const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
+    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}) });
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({
