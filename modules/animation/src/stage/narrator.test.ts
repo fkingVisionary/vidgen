@@ -530,7 +530,7 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
   const narrated = { ...sayWhat, profile: { ...sayWhat.profile, visual: { ...sayWhat.profile.visual, narrator: NARRATOR } } };
 
   it('the look judge is told he is intended, and to start an issue about him with NARRATOR: (prompt version bumped)', () => {
-    expect(LOOK_PROMPT_VERSION).toBe('animation-look-judge-1.8-2026-12-08');
+    expect(LOOK_PROMPT_VERSION).toBe('animation-look-judge-1.9-2026-12-09');
     const p = lookSystemPrompt(narrated, true);
     expect(p).toContain(`- ${NARRATOR_LOOK_LINE}`);
     // His own red question mark is his art, never floating words (PILOT-FIX-6).
@@ -544,7 +544,7 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
   });
 
   it('the choreographer keeps the left fifth free below the shoulders, people, props and text right of his corner, x 0.30 (prompt version bumped; x 0.27 before his corner held his art\'s reach)', () => {
-    expect(CHOREOGRAPHY_PROMPT_VERSION).toBe('animation-choreography-2.8-2026-12-08');
+    expect(CHOREOGRAPHY_PROMPT_VERSION).toBe('animation-choreography-2.9-2026-12-09');
     const p = choreographySystemPrompt(narrated);
     expect(p).toContain('never appears in these scenes as a character, nor any character, pose or prop that looks like it: the renderer draws it small in the bottom-left corner as the narrator, so keep the left fifth of the frame below the shoulders free: people, props and text stand right of x 0.30 (code moves them if not).');
     expect(p).not.toContain('it has its own segments.');

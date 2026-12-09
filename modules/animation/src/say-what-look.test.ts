@@ -98,7 +98,7 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
     const p = choreographySystemPrompt(history);
     for (const words of ['EVERY PERSON ACTS', 'THE INSERT CARD', 'comedic cut-out cartoon', 'z z z', 'PEOPLE IN EVERY SHOT', 'NO INSERT CARDS']) expect(p).not.toContain(words);
     const look = lookSystemPrompt(history, true);
-    for (const words of ['insert card', 'AN EMPTY SCENE', 'FLOATING WORDS']) expect(look).not.toContain(words);
+    for (const words of ['insert card', 'AN EMPTY SCENE', 'FLOATING WORDS', 'PEOPLE WHO WOULD NOT BE THERE']) expect(look).not.toContain(words);
     expect(artDirectionSystemPrompt(history, { character: true, set: true })).not.toContain('PEOPLE IN EVERY SHOT');
     expect(popFreeSchema(history)).toBeNull();
   });
@@ -117,6 +117,7 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
     expect(p).toContain('A legend or a later tale is told by a teller to listeners (a pamphlet seller to a small crowd)');
     expect(p).toContain('never a reader or an official standing in for the source');
     expect(p).toContain('SAME PLACE, SAME SPOTS');
+    expect(p).toContain('ONLY WHO IS THERE: a person is on stage only when they are there at that moment of the story: a crime done in secret has no onlookers');
     expect(p).toContain('EVERY PERSON ACTS');
     expect(p).toContain('NO INSERT CARDS: every shot has its people');
     expect(p).toContain('NO WORDS ON THE PICTURE: the answer has no pops');
@@ -138,6 +139,7 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
   it('since its scenes its look judge marks an empty scene and floating words down, and keeps the corner label', () => {
     const p = lookSystemPrompt(sayWhat, true);
     expect(p).toContain('AN EMPTY SCENE, WITH NOBODY DOING ANYTHING, is a defect on this channel');
+    expect(p).toContain("PEOPLE WHO WOULD NOT BE THERE, OR ONE PERSON OVER ANOTHER, are defects on this channel: someone on stage at a moment they could not be at (onlookers calmly watching a crime done in secret");
     expect(p).toContain("write the issue starting with 'EMPTY:'");
     expect(p).toContain('FLOATING WORDS are a defect on this channel');
     expect(p).toContain("write the issue starting with 'WORDS:'");

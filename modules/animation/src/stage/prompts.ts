@@ -14,7 +14,7 @@ import { soundSection } from '../sfx/prompt.ts';
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.8-2026-12-08';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.9-2026-12-09';
 
 /**
  * Added to the render's checkpoint version when the channel has staging rules (SW-031): its prompts, its answer
@@ -118,6 +118,7 @@ function liveliness(v: VisualPolicy, s: StagingRules | null = null): string {
  * can (places.ts: vehicles, spots; the drawing QA: seats), so a shot that misses one is corrected, not re-staged.
  */
 export const DIRECTOR_RULES = [
+  '- ONLY WHO IS THERE: a person is on stage only when they are there at that moment of the story: a crime done in secret has no onlookers (the staff, the guards and the police come after it), and a moment told again shows the same people as the first time.',
   '- THE STORY\'S OWN PEOPLE: the people a shot is about are the ones on stage, the story\'s protagonists in the shots about them; a passer-by, a reader or an official never stands in for them.',
   '- SAME PLACE, SAME SPOTS: whoever was in a place keeps their spot (their x) every time the story is there, and each role is always played by the same person (the same member of a group).',
   '- SEATS: a person sits only on a seat: a pose that sits names the chair, stool or bench it sits on (it is drawn with them), or stands.',

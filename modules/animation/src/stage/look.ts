@@ -30,7 +30,7 @@ import { needOfPath, type ShotInput } from './types.ts';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.8-2026-12-08';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.9-2026-12-09';
 
 /**
  * SW-039: the corner-label line of a channel whose honesty labels are spoken (visual.honestyLabels 'spoken'): only a
@@ -304,11 +304,20 @@ issues: short concrete fixes a choreographer can act on in a ${flat ? 'cartoon' 
 }
 
 /**
+ * Who is on stage, judged on the stills (CUT-3, SW-052): the owner stopped the hand-made cut at its first scene, a
+ * masked man setting down fake bombs in front of two hangar crew who stood by with their arms folded, his body over
+ * theirs. A judge that scores style and spacing passes that frame; this line makes it a defect.
+ */
+export const WHO_IS_THERE_DEFECT =
+  "- PEOPLE WHO WOULD NOT BE THERE, OR ONE PERSON OVER ANOTHER, are defects on this channel: someone on stage at a moment they could not be at (onlookers calmly watching a crime done in secret, staff standing by during a break-in, one person in two places) is 4 at most on onBrief, written starting with 'WHO:' and naming who should not be there; one person's body covering another's (in front or behind) is 4 at most on composition, written starting with 'OVERLAP:' and saying who to move.";
+
+/**
  * The defects a channel's staging rules add to the rubric (SW-031; the owner: "mostly empty images without characters
  * or anything going on and also the floating words"): each line written only where the channel has the rule.
  */
 export function stagingDefects(s: StagingRules): string {
   return [
+    s.people ? `${WHO_IS_THERE_DEFECT}\n` : '',
     s.people
       ? "- AN EMPTY SCENE, WITH NOBODY DOING ANYTHING, is a defect on this channel: every story scene shows at least one person of the story acting on the narration (the narrator in his corner does not count). A frame with nobody in it, or only a set and an object, is 3 at most on onBrief and composition; write the issue starting with 'EMPTY:' and say who should be there doing what.\n"
       : '',
