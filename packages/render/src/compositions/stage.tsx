@@ -221,7 +221,8 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[] }> = ({ prop, sh
         height: h,
         zIndex: prop.zIndex,
         transform: `translate(-50%, -50%) rotate(${+rotation.toFixed(3)}deg) scale(${+(st.scale * st.squash).toFixed(5)}, ${+(st.scale / st.squash).toFixed(5)})`,
-        filter: shadow(u, false),
+        // a piece of the set (cut from it) casts no shadow, or its cut edges would show on the set
+        filter: prop.piece ? undefined : shadow(u, false),
       }}
     />
   );

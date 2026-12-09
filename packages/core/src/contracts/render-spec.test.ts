@@ -185,6 +185,14 @@ describe('stage template', () => {
     expect(issues(spec([{ ...stage(stageParams(), 6000) }], { style: CARTOON_RENDER_STYLE, captions: { style: 'bold', words: [{ text: 'Hi', startMs: 0, endMs: 200 }] } }))).toEqual([]);
   });
 
+  it('takes a piece of the set as a prop that casts no shadow (CUT-3)', () => {
+    // a counter's front cut from the set, drawn over the cashier behind it
+    const piece = { id: 'counter', sprite: 'cast/props/food-counter-front.png', height: 0.34, keys: [{ atMs: 0, x: 0.5, y: 0.48 }], arc: 0, zIndex: 11, piece: true };
+    expect(sceneIssues(stageParams({ props: [piece] }))).toEqual([]);
+    expect(RenderStageParams.parse(stageParams({ props: [piece] })).props[0]!.piece).toBe(true);
+    expect(RenderStageParams.parse(stageParams()).props[0]!.piece).toBeUndefined();
+  });
+
   it('keeps every time inside the scene', () => {
     expect(sceneIssues(stageParams(), 420)).toEqual([
       "params.actors.0.exit.atMs: 450 ms is after the scene's end (420 ms)",

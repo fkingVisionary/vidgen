@@ -166,6 +166,7 @@ export const sideOffset = (side: StageActor['enter']['from'], footX: number, foo
     case 'top':
       return { dx: 0, dy: -(footY + height * 0.05) };
     case 'none':
+    case 'here':
       return { dx: 0, dy: 0 };
   }
 };
@@ -276,7 +277,7 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: St
   const calm = motion === 'calm';
   const spans: [number, number][] = [];
   for (const a of p.actors) {
-    spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
+    if (a.enter.from !== 'here') spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
     if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + m.actionMs]);
     a.poses.slice(1).forEach((x) => spans.push([x.atMs, x.atMs + m.squashMs]));
     if (calm) continue;

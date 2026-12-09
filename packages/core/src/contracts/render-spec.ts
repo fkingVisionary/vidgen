@@ -305,6 +305,11 @@ export type RenderMotionParams = z.infer<typeof RenderMotionParams>;
 
 export const STAGE_SIDES = ['left', 'right', 'bottom', 'top', 'none'] as const;
 export type StageSide = (typeof STAGE_SIDES)[number];
+/**
+ * How an actor comes on: from a side, popping up ('none'), or already standing there at the cut ('here': someone who
+ * was in the same place in the shot before, CUT-3). Code sets 'here'; the choreographer is offered the sides only.
+ */
+export const STAGE_ENTRIES = [...STAGE_SIDES, 'here'] as const;
 
 /** snap: a quick punch/pan that arrives on the key's time; smooth: eases over the whole span from the previous key. */
 export const STAGE_CAMERA_EASES = ['snap', 'smooth'] as const;
@@ -376,7 +381,7 @@ export const StageActor = z.object({
   /** Sprite height as a fraction of the frame height. */
   height: z.number().min(L.actorHeight.min).max(L.actorHeight.max),
   /** Springs in from that side of the frame at atMs (none: pops in where it stands); not on screen before. */
-  enter: z.object({ atMs: Ms, from: z.enum(STAGE_SIDES) }),
+  enter: z.object({ atMs: Ms, from: z.enum(STAGE_ENTRIES) }),
   /** Leaves towards that side (none: shrinks away); gone after. */
   exit: z.object({ atMs: Ms, to: z.enum(STAGE_SIDES) }).optional(),
   /** Mirror the sprite (face the other way). */
@@ -419,6 +424,8 @@ export const StageProp = z.object({
   attachTo: StageId.optional(),
   /** rests: sits on a surface of the set (placed by code); moves: a throw or drop whose stop inside the frame lands on a surface. */
   placement: z.enum(['rests', 'moves']).optional(),
+  /** A part of the set itself, cut from it (a counter's front, a dock's rail), drawn over the people behind it: it casts no shadow of its own, so its edges do not show on the set. */
+  piece: z.boolean().optional(),
 });
 export type StageProp = z.infer<typeof StageProp>;
 

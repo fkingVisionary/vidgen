@@ -3,7 +3,7 @@ import { CARTOON_STYLE_PACK, ChannelStyleGuideContent, NewChannelGuideContent, h
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { ALONE_AND_BLANK, HELD_IN_HAND, STICK_BUILD, characterPrompt, personOnly, posePrompt } from './prompts.ts';
-import { BODY_CLOSE_UP, CastQaVision, DEFECT_PREFIX, extraParts, FACE_CLOSE_UP, NOT_ALONE_PREFIX, NOT_ALONE_RETRY, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, bodyCloseUp, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, toldReasons, visionPassed, visionReasons } from './qa.ts';
+import { BODY_CLOSE_UP, CARICATURE_RULE, CastQaVision, DEFECT_PREFIX, extraParts, FACE_CLOSE_UP, NOT_ALONE_PREFIX, NOT_ALONE_RETRY, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, bodyCloseUp, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, recheckSystemPrompt, toldReasons, visionPassed, visionReasons } from './qa.ts';
 import { promptStyleOf, retryPrompt } from './service.ts';
 
 /**
@@ -61,9 +61,20 @@ describe("the stick-figure look's prompts say how a body is built", () => {
   });
 });
 
+describe('a face or a mask drawn as a racial caricature (CUT-3, KI-705)', () => {
+  it('is a drawing defect in the first check and in the re-check of approved drawings, whatever the brief says', () => {
+    // story 1's fourth render drew a robber's balaclava as a black face with big pale lips; both checks passed it
+    expect(CARICATURE_RULE).toContain('a defect whatever the ITEM says');
+    expect(CARICATURE_RULE).toContain('reads as blackface');
+    expect(CARICATURE_RULE).toContain('a balaclava or a stocking mask is one plain colour, its eye and mouth holes plain openings');
+    expect(qaSystemPrompt(sayWhat.content)).toContain(CARICATURE_RULE);
+    expect(recheckSystemPrompt(sayWhat.content)).toContain(CARICATURE_RULE);
+  });
+});
+
 describe('the asset QA of a figure where the anchors are style only', () => {
   it('asks for the build against the anchor and for every drawing defect, as required keys', () => {
-    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.10-2026-12-08');
+    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.11-2026-12-09');
     expect(qaSystemPrompt(sayWhat.content)).toContain('Answer true or false for EVERY set, never null: an ITEM that describes a plain or abstract backdrop');
     const qa = qaSystemPrompt(sayWhat.content);
     expect(qa).toContain("- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs");

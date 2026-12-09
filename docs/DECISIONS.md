@@ -1916,6 +1916,30 @@ Alternatives not taken: re-render story 1 with new drawings (spend, and the faul
 pictures); ask the look judge to catch these after the video (SW-049: fixed where they arise, so the video is rendered
 once); a per-place set count limit (a story with one place would be forced into others).
 
+## SW-053: Only who is there, nothing drawn as a caricature, and pieces of the set in front of people
+
+Date: 2026-12-09. Status: decided by the technical lead after the owner stopped the hand-made cut of story 1 at its
+first scene ("this is literally the first scene this is just unacceptable"): the masked man setting down the fake
+bombs in front of the two hangar crew, who stood by with arms folded, his body over theirs. Built as CUT-3 (KI-704 to
+KI-712).
+
+- **Only who is there.** The choreographer stages only the people who would be there at that moment; a crime done in
+  secret has no onlookers. The look judge marks someone who would not be there (WHO:) and one person drawn over
+  another (OVERLAP:) as defects (choreography 2.9, look judge 1.9). KI-704.
+- **No caricature.** A face or a mask drawn as a racial caricature is a drawing defect whatever the brief says, in the
+  drawing check (1.11) and in the one-time re-check of approved drawings (1.2). Render 4 drew a robber's balaclava as a
+  black face with big pale lips; the cut does not use that drawing. KI-705.
+- **Pieces of the set.** A prop can be a piece of the set itself (`piece`), drawn with no shadow of its own, so a closed
+  door, a roof without the helicopter painted on it, a counter's front or a dock's rail can stand over the set and in
+  front of the people behind it. The hand-made cut uses them; making them in the pipeline is open (KI-707, KI-708).
+- **A cut goes back to the owner only after a strict independent look.** Every scene of the re-staged cut is drawn as
+  three frames and checked by reviewers who see the pictures, not the plan, and what they flag is fixed before the owner
+  sees it.
+
+Alternatives not taken: a new render for new drawings before fixing the staging (spend, and most faults were placement
+and scale, fixable with the drawings there are); leaving the caricature to the look judge (it scores style and passed
+it).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

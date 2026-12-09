@@ -120,3 +120,30 @@ export function blockingAfter(p: RenderStageParams, before: Blocking | undefined
   }
   return next;
 }
+
+/** Who is still standing in a place when its scene ends (no exit): the people the next shot of that place cuts to. */
+export interface Standing {
+  place: string;
+  people: ReadonlySet<string>;
+}
+
+export function standingAfter(p: RenderStageParams, place: string): Standing {
+  return { place, people: new Set(p.actors.filter((a) => !a.exit).map(personOf).filter((w): w is string => w !== null)) };
+}
+
+/**
+ * No one pops up again at a cut (CUT-3): a person who was still standing in this place when the shot before it ended,
+ * and who is on from this scene's first frame, is already there ('here') rather than growing in from nothing. Render
+ * 4 and the hand-made cut popped every person in at every cut, so a run of shots in one room read as people jumping.
+ */
+export function alreadyHere(p: RenderStageParams, before: Standing | null, place: string): { params: RenderStageParams; notes: string[] } {
+  if (!before || before.place !== place || !before.people.size) return { params: p, notes: [] };
+  let kept = 0;
+  const actors = p.actors.map((a) => {
+    const who = personOf(a);
+    if (who === null || !before.people.has(who) || a.enter.atMs !== 0 || a.enter.from !== 'none') return a;
+    kept += 1;
+    return { ...a, enter: { ...a.enter, from: 'here' as const } };
+  });
+  return kept ? { params: { ...p, actors }, notes: [`${kept} person(s) already standing here at the cut, as in the shot before`] } : { params: p, notes: [] };
+}

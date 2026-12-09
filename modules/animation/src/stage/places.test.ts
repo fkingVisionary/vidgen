@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { VEHICLE_KINDS, blockingAfter, isRoom, keepBlocking, placesOf, vehiclesThatFit } from './places.ts';
+import { VEHICLE_KINDS, alreadyHere, blockingAfter, isRoom, keepBlocking, placesOf, standingAfter, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -140,5 +140,28 @@ describe('the scene builder applies both (with places)', () => {
     const back = built.final[2]!.params as RenderStageParams;
     const at = Object.fromEntries(back.actors.map((a) => [a.poses[0]!.sprite.split('/')[2], a.x]));
     expect(at['crews-1']).toBeGreaterThan(at['crews-2']!);
+  });
+});
+
+describe('no one pops up again at a cut (CUT-3)', () => {
+  const exiting = (a: StageActor): StageActor => ({ ...a, exit: { atMs: 900, to: 'right' } });
+  it('the crews still standing in the hangar are already there when the next hangar shot cuts in; a newcomer pops in', () => {
+    const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    const r = alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4, 'point'), actor('b2', 'crew-2', 0.6, 'shrug'), actor('b3', 'mechanic', 0.8)]), before, HANGAR);
+    expect(r.params.actors.map((a) => a.enter.from)).toEqual(['here', 'here', 'none']);
+    expect(r.notes).toEqual(['2 person(s) already standing here at the cut, as in the shot before']);
+  });
+  it('someone who left, someone who comes on later, a walk-on from a side and another place all keep their entrance', () => {
+    const before = standingAfter(scene(HANGAR, [exiting(actor('a1', 'crew-1', 0.4)), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    const late = { ...actor('b2', 'crew-2', 0.6), enter: { atMs: 500, from: 'none' as const } };
+    const walk = { ...actor('b3', 'crew-2', 0.6), enter: { atMs: 0, from: 'left' as const } };
+    expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4), late, walk]), before, HANGAR).params.actors.map((a) => a.enter.from)).toEqual(['none', 'none', 'left']);
+    expect(alreadyHere(scene(BASE, [actor('b1', 'crew-2', 0.6)]), before, BASE).notes).toEqual([]);
+    expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-2', 0.6)]), null, HANGAR).notes).toEqual([]);
+  });
+  it('the contract takes "here" for an entrance only', () => {
+    const p = scene(HANGAR, [{ ...actor('a1', 'crew-1', 0.4), enter: { atMs: 0, from: 'here' } }]);
+    expect(p.actors[0]!.enter.from).toBe('here');
+    expect(() => scene(HANGAR, [{ ...actor('a1', 'crew-1', 0.4), exit: { atMs: 10, to: 'here' as never } }])).toThrow();
   });
 });

@@ -83,6 +83,7 @@ describe('the re-check of an approved person (FIX-AT-SOURCE, SW-049)', () => {
     expect(system).toContain('trace each arm from its shoulder to its end');
     expect(system).toContain('a leg left white and unfinished');
     expect(system).toContain('- seen (only for a drawing given a CLAIM, else null)');
+    expect(RECHECK_VERSION).toBe('animation-cast-recheck-1.2-2026-12-09');
     expect(recheckPrompt([{ label: 'A', kind: 'character', claims: [] }, { label: 'B', kind: 'pose', claims: [THIRD_HAND, 'two pupils in the left eye'] }])).toBe(
       ['Images: DRAWING A, DRAWING B, each one cut-out person shown on white.', `CLAIM for DRAWING B: ${THIRD_HAND}; two pupils in the left eye`, 'Return one entry for each of A, B.'].join('\n'),
     );
