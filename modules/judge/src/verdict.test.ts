@@ -289,9 +289,12 @@ describe("the render's information checks and staging rules as the Judge reads t
   // PILOT-FIX-6 (KI-649): story 1's third render dropped its courtroom's clerk and judges, written under keys nobody had.
   const CAST =
     '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast: give each of them a key of the cast this shot may use (the-robbers-1, newspaper-reader), or ask newCast.characters for one generic person the shot needs, under the key its actor uses (subjectKey null, basis GENERIC; 1 of the render\'s 5 extra people left)';
-  const REASONS = { people: PEOPLE, 'no-pops': POPS, 'props-grounded': PROPS, cast: CAST } as const;
-  const WHAT = { people: 'nobody is on screen of its 3.5 s', 'no-pops': 'floating text on the picture ("15 A DAY?", "?")', 'props-grounded': 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82)', cast: '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast' } as const;
-  const RULE = { people: "the people rule (the story's people on screen for most of every shot)", 'no-pops': 'the no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'the grounded-props rule (a prop rests on the floor or a table, or is held)', cast: 'the known-cast rule (every person a shot stages is a character of the cast, never one dropped for a key nobody has)' } as const;
+  // KI-739: story 1's fourth render left the fake bombs, the phones and the cash sacks under the burned captions.
+  const CAPTIONS =
+    "prop p1 (decoy plastic box) under the captions for 100% of its time: the captions are burned over the bottom middle of the picture (x 0.25–0.75, y 0.71–0.93), so keep the story's objects, faces and hands out of it (an object rests on a table top or on the floor right of x 0.80 with the people to its left, or is held in a pose; a seated, kneeling or crouching person is staged right of x 0.80 too, so their hands stay above the captions)";
+  const REASONS = { people: PEOPLE, 'no-pops': POPS, 'props-grounded': PROPS, cast: CAST, captions: CAPTIONS } as const;
+  const WHAT = { people: 'nobody is on screen of its 3.5 s', 'no-pops': 'floating text on the picture ("15 A DAY?", "?")', 'props-grounded': 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82)', cast: '3 actor(s) dropped ("clerk", "judge1", "judge2"): no character "court-clerk", "court-judge" in the cast', captions: 'prop p1 (decoy plastic box) under the captions for 100% of its time' } as const;
+  const RULE = { people: "the people rule (the story's people on screen for most of every shot)", 'no-pops': 'the no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'the grounded-props rule (a prop rests on the floor or a table, or is held)', cast: 'the known-cast rule (every person a shot stages is a character of the cast, never one dropped for a key nobody has)', captions: 'the captions rule (no object, face or hands of the story under the burned captions)' } as const;
   /** The render's check detail for a rule one shot still breaks (the cast check counts the actors first). */
   const failed = (name: keyof typeof REASONS) => `${name === 'cast' ? '3 actor(s) dropped as unknown cast; ' : ''}1 shot(s) still break it after the re-staging: SH002 (${REASONS[name].split(':')[0]})`;
   const sound = [
@@ -304,7 +307,7 @@ describe("the render's information checks and staging rules as the Judge reads t
       { name: 'probe', ok: true, detail: '1920×1080' },
       ...sound,
       ...extra,
-      ...(['people', 'no-pops', 'props-grounded', 'cast'] as const).map((name) => ({ name, ok: name !== check, detail: name === check ? failed(name) : 'kept (SH002 re-staged before the render)' })),
+      ...(['people', 'no-pops', 'props-grounded', 'cast', 'captions'] as const).map((name) => ({ name, ok: name !== check, detail: name === check ? failed(name) : 'kept (SH002 re-staged before the render)' })),
     ],
     missingCast: [],
     look: { threshold: 6, scenes: [] },
@@ -333,7 +336,7 @@ describe("the render's information checks and staging rules as the Judge reads t
     expect(SEND_BACK_LIMITS.ANIMATION).toBe(0);
   });
 
-  for (const check of ['people', 'no-pops', 'props-grounded', 'cast'] as const) {
+  for (const check of ['people', 'no-pops', 'props-grounded', 'cast', 'captions'] as const) {
     it(`a shot still breaking '${check}' after the render's re-staging: held for the owner at once, the shot and the rule named, never a new render`, () => {
       const f = renderFactsOf(storyReport(check), spec);
       expect(f.failedChecks).toEqual([{ name: check, detail: failed(check) }]);

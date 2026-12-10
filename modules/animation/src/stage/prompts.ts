@@ -1,6 +1,8 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
+import { captionsRule } from './captions.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
+import { captionsBandOf } from './spec.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
 import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
@@ -230,6 +232,8 @@ export const CHART_STAGING_RULE =
  */
 function stagedSystemPrompt(guide: ChannelStyleGuideContent, v: VisualPolicy, s: StagingRules, rules: string): string {
   const mode = onScreenTextOf(guide);
+  // Where the channel's look burns captions over the picture, where they are (KI-739; the render records CAPTIONS_STAGING_SUFFIX).
+  const band = captionsBandOf(guide);
   const words = !s.pops
     ? '- NO WORDS ON THE PICTURE: the answer has no pops, and nothing you stage may carry words: no label, date, banner, sign, "?" or "!", and no words in a thought or speech bubble (the captions carry the narration; floating words look cheap). NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds; a thought bubble may hold a drawn prop, never words.'
     : `- NO WORDS ON THE PICTURE${mode === 'words' ? ' EXCEPT SHORT POPS: pops are two to four words, never a paragraph' : mode === 'marks' ? ' EXCEPT "!" OR "?" POPS' : ': leave pops empty (the captions carry the narration; floating labels look cheap)'}. NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds${mode === 'words' ? '; a thought bubble no bigger than a fifth of the frame may hold a pop or a prop' : '; leave shapes empty unless a thought bubble holds a prop'}.`;
@@ -252,7 +256,8 @@ ${sceneParts(v, s)}
 ${onStage(v, guide.profile.visual.narrator ?? null, s)}${liveliness(v, s)}
 ${words} Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
 ${gravity}${s.grounded ? `
-- NOTHING TRAVELS THROUGH THE AIR: a car, a cart, a box or a bag on the move goes along the floor or the ground (a straight path at floor level, its bottom on the floor line y ${FLOOR_Y}: code sets it on the floor), or is carried in a pose; only a thrown or tossed object arcs (give it an arc). Code leaves out a prop that would cross the frame in mid-air.` : ''}
+- NOTHING TRAVELS THROUGH THE AIR: a car, a cart, a box or a bag on the move goes along the floor or the ground (a straight path at floor level, its bottom on the floor line y ${FLOOR_Y}: code sets it on the floor), or is carried in a pose; only a thrown or tossed object arcs (give it an arc). Code leaves out a prop that would cross the frame in mid-air.` : ''}${band ? `
+${captionsRule(band)}` : ''}
 - A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand"). Never put a prop next to a hand to fake holding it.
 - COUNT AS THE NARRATION DOES: show as many of an object as the words say (two boxes are two, never four), and an object a person holds in their pose is never also a prop in that shot.${s.grounded ? ' An object set down stays where it was put: in the next shots in the same set it rests at the same x until someone picks it up (code keeps a resting prop at its spot from shot to shot in one place).' : ''}${mode === 'none' ? `
 - A TRANSITION SHOT IS A TURN IN THE STORY, NEVER A CARD: stage it in the set of the shot before it, with the people of that scene doing the turn (a freeze mid-step, a double take, walking backwards for a rewind, a glance at the clock), and let the camera carry it (a quick pan, a punch-in, a slow push).` : ''}

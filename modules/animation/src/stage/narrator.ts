@@ -81,6 +81,7 @@ import {
   type NarratorCanvas,
 } from '@docengine/render';
 import sharp from 'sharp';
+import { clearCaptionBand } from './captions.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
@@ -394,7 +395,7 @@ function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corne
  * meets it (a staging that does not fit right of the corner, an object that cannot move) is not cleared: he steps
  * aside for it, and it keeps its own staging.
  */
-export function clearNarratorZone(input: RenderStageParams, sceneMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string> }): ClearedCorner {
+export function clearNarratorZone(input: RenderStageParams, sceneMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; band?: NarratorBox | null }): ClearedCorner {
   const { fps, aspect } = opts;
   if (!cornerFrames(input, sceneMs, corner, fps, 'clear', aspect).length) return { params: input, cleared: true, changed: false, notes: [] };
   const notes: string[] = [];
@@ -423,10 +424,16 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
   const parsed = RenderStageParams.safeParse(params);
   if (!parsed.success || stageIssues(parsed.data, sceneMs).length) return { params: input, cleared: false, changed: false, notes: ['keeping the narrator\'s corner clear would have made the scene invalid'] };
   params = parsed.data;
+  // The captions' band (KI-739): a prop moved right of the corner lands at the band's edge, and a camera eased toward 1
+  // shows the floor's middle again; what is now under the captions is set down clear of them and of the corner.
+  const band = opts.band ? clearCaptionBand(params, sceneMs, opts.band, { surfaces: opts.surfaces ?? null, ...(aspect ? { aspect } : {}), ...(opts.large ? { large: opts.large } : {}), avoid: corner }) : null;
+  const banded = band?.moved ? RenderStageParams.safeParse(band.params) : null;
+  if (band && banded?.success && !stageIssues(banded.data, sceneMs).length) params = banded.data;
   if (cast.moved) notes.push(`${cast.moved} actor(s) moved right of the narrator's corner`);
   if (props.moved) notes.push(`${props.moved} prop(s) moved right of the narrator's corner`);
   if (pops.moved) notes.push(`${pops.moved} pop(s) moved right of the narrator's corner`);
   if (eased) notes.push(`${eased} camera key(s) eased so nothing comes back into the narrator's corner`);
+  if (band && params === banded?.data) notes.push(...band.notes);
   const left = cornerFrames(params, sceneMs, corner, fps, 'clear', aspect);
   if (left.length) return { params: input, cleared: false, changed: false, notes: [`something still meets the narrator's corner in ${left.length} frame(s) after moving what could be moved`] };
   return { params, cleared: true, changed: true, notes };
@@ -995,7 +1002,7 @@ export interface PresenterRoom {
  * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left) so
  * no face, pop or label is in the room while he stands there, his corner still clear while it eases. Null: neither.
  */
-export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom }): PresenterRoom | null {
+export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null }): PresenterRoom | null {
   const fps = opts.fps;
   const zone = PRESENTER_ROOM;
   if ((opts.room ?? 'staging') === 'staging') {
@@ -1732,7 +1739,8 @@ export function narrate(a: NarrateInput): Narrated {
         room: (i, fromMs, toMs) => {
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
-          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: a.surfaces?.get(p.data.set.background ?? '') ?? null, ...(a.large ? { large: a.large } : {}), room: M.presenter.room }) : null;
+          // A prop moved right of his room is set down clear of the captions too (KI-739), where the channel's look burns them.
+          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: a.surfaces?.get(p.data.set.background ?? '') ?? null, ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}) }) : null;
         },
       })
     : null;

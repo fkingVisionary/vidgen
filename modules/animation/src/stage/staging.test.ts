@@ -49,8 +49,8 @@ describe('the channel gate (visual.staging)', () => {
     expect(onScreenTextOf({ ...sayWhat, pacing: { ...sayWhat.pacing, onScreenText: 'words' } })).toBe('none');
     expect(onScreenTextOf(before)).toBe('words');
     expect(onScreenTextOf(history)).toBe(history.pacing.onScreenText);
-    // The cast check (PILOT-FIX-6, KI-649) comes last: a report written before it never names it.
-    expect(STAGING_CHECKS).toEqual(['people', 'no-pops', 'props-grounded', 'cast']);
+    // The cast check (PILOT-FIX-6, KI-649), then the captions check (KI-739), come last: a report written before them never names them.
+    expect(STAGING_CHECKS).toEqual(['people', 'no-pops', 'props-grounded', 'cast', 'captions']);
   });
 
   it("the choreographer's answer has no pops field when the channel turns them off; otherwise its schema is the guide's own", () => {
@@ -241,6 +241,9 @@ describe('what a failing shot is sent back with, and what the render says', () =
     expect(stagingChecks(null, problems, [])).toEqual([]);
     // The cast check is every staging channel's: an answer's keys are checked wherever there are staging rules.
     expect(stagingChecks({ people: true, pops: true, grounded: false }, [], []).map((c) => c.name)).toEqual(['people', 'cast']);
+    // The captions check (KI-739) only where the channel's look burns captions over the picture.
+    const captioned = stagingChecks(ALL, [], ['SH002'], [], { captions: true });
+    expect(captioned.map((c) => [c.name, c.ok, c.detail]).at(-1)).toEqual(['captions', true, 'no object, face or hands of the story under the burned captions (SH002 re-staged before the render)']);
   });
 });
 

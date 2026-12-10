@@ -1,6 +1,7 @@
 import {
   CAPTION_LOOK_CUE_STYLE,
   CARTOON_RENDER_STYLE,
+  captionBlock,
   RENDER_LIMITS,
   RENDER_SPEC_VERSION,
   RenderSpec,
@@ -13,6 +14,7 @@ import {
   type RenderStylePack,
   type AnimationRenderVariant,
   type CaptionLook,
+  type NarratorBox,
   type RenderTemplate,
   type ScenePurpose,
 } from '@docengine/core';
@@ -150,6 +152,16 @@ export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | '
   const look = captions === null ? undefined : guide.profile.visual.captionLook;
   return look ? { style, captions: CAPTION_LOOK_CUE_STYLE, captionLook: look } : { style, captions };
 }
+
+/**
+ * The band the channel's captions are burned over (KI-739): its caption look's block with its lines on screen (core's
+ * captionBlock), whether they are drawn on this spec or burned over the episode's cut later (a story inside an episode
+ * has none on its spec); null where the look burns none or has no caption look.
+ */
+export const captionsBandOf = (guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>): NarratorBox | null => {
+  const look = renderLookOf(guide).captionLook;
+  return look ? captionBlock(look) : null;
+};
 
 /** The variant a project's render is built as: an anthology episode's story is a member segment (§6.5); anything else a film. */
 export const renderVariantOf = (projectKind: string): AnimationRenderVariant => (projectKind === 'EPISODE_STORY' ? 'EPISODE_MEMBER' : 'FILM');

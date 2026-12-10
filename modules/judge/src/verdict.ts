@@ -348,13 +348,15 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
 }
 
 /** A channel's staging rules by name, and in plain words as the owner's card names them (KI-353). */
-const STAGING_RULE_NAMES: Readonly<Record<AnimationStagingCheck, string>> = { people: 'the people rule', 'no-pops': 'the no-floating-words rule', 'props-grounded': 'the grounded-props rule', cast: 'the known-cast rule' };
+const STAGING_RULE_NAMES: Readonly<Record<AnimationStagingCheck, string>> = { people: 'the people rule', 'no-pops': 'the no-floating-words rule', 'props-grounded': 'the grounded-props rule', cast: 'the known-cast rule', captions: 'the captions rule' };
 export const STAGING_RULE_WORDS: Readonly<Record<AnimationStagingCheck, string>> = {
   people: `${STAGING_RULE_NAMES.people} (the story's people on screen for most of every shot)`,
   'no-pops': `${STAGING_RULE_NAMES['no-pops']} (no words, "?" or "!" drawn on the picture)`,
   'props-grounded': `${STAGING_RULE_NAMES['props-grounded']} (a prop rests on the floor or a table, or is held)`,
   // PILOT-FIX-6 (KI-649): an actor given a character nobody has is dropped, and the shot loses that person.
   cast: `${STAGING_RULE_NAMES.cast} (every person a shot stages is a character of the cast, never one dropped for a key nobody has)`,
+  // KI-739: the captions are burned over the bottom middle of the picture.
+  captions: `${STAGING_RULE_NAMES.captions} (no object, face or hands of the story under the burned captions)`,
 };
 
 /**

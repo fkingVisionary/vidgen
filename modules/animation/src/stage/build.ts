@@ -1,5 +1,6 @@
-import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type StageMotion } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageMotion } from '@docengine/core';
 import { longestStillMs } from '@docengine/render';
+import { clearCaptionBand } from './captions.ts';
 import { continuousFraming, framingAfter, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
@@ -40,6 +41,10 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
  *   hand-held one; the narrator's corner moves it along the floor.
+ * - With `captions` (the band the channel's captions are burned over, KI-739),
+ *   once the camera is final a prop under the band is set down where it is
+ *   clear of it all through the shot (captions.ts), clear of the narrator's
+ *   corner too where there is one; the corner's own staging does the same.
  *
  * Each step must leave a valid scene; one that would not is skipped for that
  * scene and noted (a camera key rounded 0.0001 past the set once failed a
@@ -94,6 +99,8 @@ export function buildScenes(a: {
   places?: PlacesOf;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
   narrator?: { height: number; scale?: number | undefined; bleed?: NarratorBleed | undefined; aspect?: number };
+  /** The band the channel's captions are burned over (its caption look's block, KI-739); absent or null: no props are moved for it. */
+  captions?: NarratorBox | null;
 }): BuiltScenes {
   const { has, maxHold, motion } = a;
   const stills: BuiltScenes['stills'] = [];
@@ -170,14 +177,19 @@ export function buildScenes(a: {
     const pre = guarded(carried.params, 'framing the actors', keepActorsInFrame(carried.params, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
-    const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
+    // Nothing that must be seen under the burned captions (KI-739): once the camera is final, a prop under the band is set
+    // down clear of it all through the shot (and clear of the narrator's corner, which would only move it back).
+    const banding = a.captions ? clearCaptionBand(post.params, sceneMs, a.captions, { surfaces: where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), avoid: corner }) : null;
+    const banded = banding?.moved ? guarded(post.params, 'clearing the captions band', banding) : { params: post.params, notes: [] };
+    if (banding?.moved && banded.params === banding.params) f.notes.push(...banding.notes);
+    const framed = { params: banded.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
     lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
     if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background)));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
-    if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }));
+    if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
     return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
@@ -189,8 +201,8 @@ export function buildScenes(a: {
  * A built stage scene with the narrator's corner clear. Clearing can ease a camera punch-in away; when that leaves the
  * scene still for longer than `maxHold`, motion is added again and the corner cleared once more (kept only if clear).
  */
-function clearedFor(params: RenderStageParams, sceneMs: number, corner: ReturnType<typeof narratorZone>['reserved'], o: { maxHold: number; motion: StageMotion; where: Parameters<typeof clearNarratorZone>[3]['surfaces']; aspect?: SpriteAspect; large?: ReadonlySet<string> }): ClearedCorner {
-  const opts = { fps: RENDER_LIMITS.fps, surfaces: o.where ?? null, ...(o.aspect ? { aspect: o.aspect } : {}), ...(o.large ? { large: o.large } : {}) };
+function clearedFor(params: RenderStageParams, sceneMs: number, corner: ReturnType<typeof narratorZone>['reserved'], o: { maxHold: number; motion: StageMotion; where: Parameters<typeof clearNarratorZone>[3]['surfaces']; aspect?: SpriteAspect; large?: ReadonlySet<string>; band?: NarratorBox | null }): ClearedCorner {
+  const opts = { fps: RENDER_LIMITS.fps, surfaces: o.where ?? null, ...(o.aspect ? { aspect: o.aspect } : {}), ...(o.large ? { large: o.large } : {}), band: o.band ?? null };
   const c = clearNarratorZone(params, sceneMs, corner, opts);
   if (!c.cleared || !c.changed || longestStillMs(c.params, sceneMs, o.motion) <= o.maxHold) return c;
   const moved = ensureMotion(c.params, sceneMs, o.maxHold, o.motion);

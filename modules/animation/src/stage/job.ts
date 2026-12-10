@@ -80,7 +80,8 @@ import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, l
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
+import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
+import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
 import { needOfPath, spritePath, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
@@ -341,7 +342,10 @@ class RenderRun {
     // (PILOT-FIX-6): a render with him on screen judges with that line; its saved looks before it are not carried on.
     // Every other render's version is what it was.
     const charts = stagesCharts(inputs.guide.content);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}`);
+    // Where the channel has staging rules and its look burns captions, the choreographer is told where they are and the
+    // captions rule is checked before the render (KI-739): its saved progress is its own. Every other render's is as it was.
+    const captioned = !!staging && !!captionsBandOf(inputs.guide.content);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -433,7 +437,7 @@ class RenderRun {
     // What the scenes as first built break: the cast check says how many actors the first staging dropped (KI-649).
     let firstProblems: StagingProblem[] = [];
     if (staging) {
-      const problems = this.stagingProblems(built, inputs, cast.missing);
+      const problems = this.stagingProblems(built, inputs, cast.missing, cast.aspects);
       firstProblems = problems;
       if (problems.length) {
         const fixes = stagingFixes(problems);
@@ -541,7 +545,7 @@ class RenderRun {
         // A shot whose answer lost a person to a key nobody has (KI-649) is re-staged with the cast check's reason too:
         // story 1's look judge saw only that "the judges are missing", and the re-staging, told only that, invented the
         // same keys again.
-        const withCast = staging ? withCastFixes(failing, this.stagingProblems(built, inputs, cast.missing)) : failing;
+        const withCast = staging ? withCastFixes(failing, this.stagingProblems(built, inputs, cast.missing, cast.aspects)) : failing;
         const restaged = failing.length ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
         if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
         if (restaged) built = restaged.built;
@@ -691,7 +695,7 @@ class RenderRun {
       const lookFailing = look.scenes.filter((x) => !x.ok);
       const bare = bareScenes(spec.scenes);
       // What still breaks one of the channel's staging rules after the re-staging (none without them): its checks, and the report's staging for the Judge.
-      const stagingLeft = staging ? this.stagingProblems(built, inputs, cast.missing) : [];
+      const stagingLeft = staging ? this.stagingProblems(built, inputs, cast.missing, cast.aspects) : [];
       const checks: AnimationCheck[] = [
         { name: 'probe', ok: probe.check?.ok ?? false, detail: probe.check?.ok ? `${probe.width}×${probe.height}, SAR ${probe.sar}, ${probe.durationSec.toFixed(2)} s, ${probe.videoCodec}/${probe.audioCodec}` : (probe.check?.problems.join('; ') ?? 'not checked') },
         { name: 'music-levels', ok: narrationOnly || levels?.ok === true, detail: narrationOnly ? 'narration only: no eligible track for the channel (flagged)' : levels?.ok ? 'every cue and the bus keep the level rule' : 'a cue or the bus breaks the level rule (see the levels report)' },
@@ -710,7 +714,7 @@ class RenderRun {
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
-        ...stagingChecks(staging, stagingLeft, restagedBefore, firstProblems),
+        ...stagingChecks(staging, stagingLeft, restagedBefore, firstProblems, { captions: !!captionsBandOf(inputs.guide.content) }),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -1008,7 +1012,9 @@ class RenderRun {
     // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops.
     const surfaces = surfacesFor(this.surfaces, stagingRules(inputs.guide.content.profile));
     const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
-    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}) });
+    // Where the channel's look burns captions, no prop is left under their band (KI-739).
+    const captions = captionsBandOf(inputs.guide.content);
+    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) });
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({
@@ -1347,11 +1353,14 @@ class RenderRun {
    * cast check (KI-649) reads the actors each planned scene's answer lost for a key nobody has, and names the keys a shot
    * may use instead (never a person the render could not draw: `missing`) and the extra people the render has left.
    */
-  private stagingProblems(built: Pick<Built, 'final' | 'caught' | 'planned'>, inputs: RenderInputs, missing: CastState['missing']): StagingProblem[] {
+  private stagingProblems(built: Pick<Built, 'final' | 'caught' | 'planned'>, inputs: RenderInputs, missing: CastState['missing'], aspects?: ReadonlyMap<string, number>): StagingProblem[] {
     const rules = stagingRules(inputs.guide.content.profile);
     if (!rules) return [];
     const cast = castHelpOf({ shots: inputs.shots, plan: this.castPlan, extras: { limit: this.extraLimit, added: this.extras }, missing, guide: inputs.guide.content });
-    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast });
+    // The captions rule (KI-739) where the channel's look burns captions, the drawings measured by their own shapes.
+    const band = captionsBandOf(inputs.guide.content);
+    const aspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}) });
   }
 
   /**

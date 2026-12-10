@@ -1,7 +1,9 @@
-import { ANIMATION_STAGING_CHECKS, type AnimationCheck, type AnimationStagingCheck, type ChannelStyleGuideContent, type RenderStageParams, type StageActor } from '@docengine/core';
+import { ANIMATION_STAGING_CHECKS, type AnimationCheck, type AnimationStagingCheck, type ChannelStyleGuideContent, type NarratorBox, type RenderStageParams, type StageActor } from '@docengine/core';
 import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { stagingRules, visualPolicy, type StagingRules } from '../visual-policy.ts';
+import { captionHits, captionsReason } from './captions.ts';
+import type { SpriteAspect } from './motion.ts';
 import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { LargeProps } from './scale.ts';
@@ -30,6 +32,10 @@ import type { CastPlan, ExtraPeople, ShotInput } from './types.ts';
  *   "the judges are missing", and the re-staging, told only that, invented
  *   the same keys again. The reason names the keys, the cast keys the shot may
  *   use, and the extra people the render may still add.
+ * - captions (KI-739), where the channel's look burns captions over the
+ *   picture: no prop, face or hands of the story under their band (captions.ts:
+ *   the scene builder has already moved every prop it could; what is left is
+ *   this rule's).
  *
  * The checks run on the scenes as built, before the render: a shot that fails
  * one goes back to the choreographer once with the reasons (the re-staging
@@ -205,6 +211,10 @@ export function stagingProblems(a: {
   unknown?: ReadonlyMap<string, readonly UnknownActor[]>;
   /** What the cast check's reason offers instead (absent: no keys named, nobody may be added). */
   cast?: CastHelp;
+  /** The band the channel's captions are burned over (KI-739); absent or null: the captions rule is not the channel's. */
+  band?: NarratorBox | null;
+  /** A sprite's width against its height (the captions rule measures the drawings by it). */
+  aspect?: SpriteAspect;
 }): StagingProblem[] {
   const out: StagingProblem[] = [];
   const staged = new Set(a.shots.filter(choreographed).map((s) => s.key));
@@ -242,6 +252,10 @@ export function stagingProblems(a: {
     }
     const dropped = a.unknown?.get(scene.id) ?? [];
     if (dropped.length) out.push({ ...base, check: 'cast', reason: castReason(dropped, a.cast?.keys(scene.shotKey) ?? [], a.cast?.extras ?? null), dropped });
+    if (a.band) {
+      const hits = captionHits(p, sceneMs, a.band, { ...(a.aspect ? { aspect: a.aspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) });
+      if (hits.length) out.push({ ...base, check: 'captions', reason: captionsReason(hits, p, a.band) });
+    }
   }
   return out;
 }
@@ -259,9 +273,9 @@ export function stagingFixes(problems: readonly StagingProblem[]): Map<string, s
  * dropped as unknown cast: still, after the re-staging, or (`first`: the problems of the scenes as first built) on the
  * first staging, before the re-staging gave them a key of the cast.
  */
-export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[], first: readonly StagingProblem[] = []): AnimationCheck[] {
+export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[], first: readonly StagingProblem[] = [], o: { captions?: boolean } = {}): AnimationCheck[] {
   if (!rules) return [];
-  const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast'];
+  const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast', ...(o.captions ? ['captions' as const] : [])];
   const again = restaged.length ? ` (${restaged.join(', ')} re-staged before the render)` : '';
   const actors = (ps: readonly StagingProblem[]) => ps.reduce((n, p) => n + (p.dropped?.length ?? 1), 0);
   const before = first.filter((p) => p.check === 'cast');
@@ -270,6 +284,7 @@ export function stagingChecks(rules: StagingRules | null, problems: readonly Sta
     'no-pops': `no words floating on the picture${again}`,
     'props-grounded': `every prop rests on the floor or a table, or is held${again}`,
     cast: before.length ? `every actor is a character of the cast (the first staging dropped ${actors(before)} actor(s) as unknown cast in ${before.map((p) => p.shotKey).join(', ')}; staged again with the cast's keys)` : `every actor is a character of the cast (none dropped as unknown cast)${again}`,
+    captions: `no object, face or hands of the story under the burned captions${again}`,
   };
   return wanted.map((name) => {
     const failing = problems.filter((p) => p.check === name);

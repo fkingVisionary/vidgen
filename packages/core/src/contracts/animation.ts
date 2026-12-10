@@ -230,9 +230,10 @@ export type AnimationRenderVariant = (typeof ANIMATION_RENDER_VARIANTS)[number];
 /**
  * The render's checks for a channel's staging rules (SW-031: modules/animation stage/staging.ts), by name. `cast`
  * (PILOT-FIX-6, KI-649): no actor of a shot was dropped because its character is neither in the cast library nor a
- * checked request (the shot would lose that person). Added last: a report written before it never names it.
+ * checked request (the shot would lose that person). `captions` (KI-739, where the channel's look burns captions):
+ * no prop, face or hands under the captions' band. Each added last: a report written before it never names it.
  */
-export const ANIMATION_STAGING_CHECKS = ['people', 'no-pops', 'props-grounded', 'cast'] as const;
+export const ANIMATION_STAGING_CHECKS = ['people', 'no-pops', 'props-grounded', 'cast', 'captions'] as const;
 export type AnimationStagingCheck = (typeof ANIMATION_STAGING_CHECKS)[number];
 
 /**
