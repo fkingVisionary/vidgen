@@ -25,6 +25,7 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
 import {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_BRAND_SET,
+  SAY_WHAT_COSTUME_FILES,
   SAY_WHAT_EPISODE_CAP_USD,
   SAY_WHAT_ERA,
   SAY_WHAT_ERA_DECISION,
@@ -494,8 +495,11 @@ describe('the brand set the registry holds', () => {
         }
       }
     }
-    const read = [...new Set(SAY_WHAT_BRAND_FILES.flatMap((f) => [f.path, ...(f.licenceFile ? [f.licenceFile] : [])]))];
-    expect(read).toHaveLength(SAY_WHAT_BRAND_FILES.length + 2);
+    // The brand set and the thumbnails' costumes (the seed's thumbnails step reads those; KI-755: they were left out).
+    const files = [...SAY_WHAT_BRAND_FILES, ...SAY_WHAT_COSTUME_FILES];
+    const read = [...new Set(files.flatMap((f) => [f.path, ...(f.licenceFile ? [f.licenceFile] : [])]))];
+    expect(read).toHaveLength(files.length + 2);
+    expect(SAY_WHAT_COSTUME_FILES.length).toBeGreaterThan(0);
     expect(read.filter((p) => !inImage.has(p))).toEqual([]);
     // Nor does .dockerignore keep one of them out of the build stage.
     const ignored = doc('.dockerignore')

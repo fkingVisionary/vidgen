@@ -90,6 +90,8 @@ COPY --from=build /app/brand/say-what/mascot/poses brand/say-what/mascot/poses
 COPY --from=build /app/brand/say-what/mascot/mouths/*.svg brand/say-what/mascot/mouths/
 COPY --from=build /app/brand/say-what/logo/*.svg brand/say-what/logo/
 COPY --from=build /app/brand/say-what/logo/outlined brand/say-what/logo/outlined
+# The thumbnails' costumes (SW-035, SAY_WHAT_COSTUME_FILES), which the seed's thumbnails step registers (KI-755).
+COPY --from=build /app/brand/say-what/costumes/*.svg brand/say-what/costumes/
 # Remotion bundles the compositions from their TypeScript source at the first render (the API's bundle reaches
 # them through @docengine/render/entry): the render package's and core's sources and their tsconfigs.
 COPY --from=build /app/tsconfig.base.json ./
