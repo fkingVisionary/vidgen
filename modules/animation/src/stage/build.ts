@@ -1,5 +1,6 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type StageMotion } from '@docengine/core';
 import { longestStillMs } from '@docengine/render';
+import { continuousFraming, framingAfter, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import { alreadyHere, blockingAfter, keepBlocking, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type PlacesOf, type StandingByPlace } from './places.ts';
@@ -108,8 +109,11 @@ export function buildScenes(a: {
   const blocking = new Map<string, Blocking>();
   // Who was still standing in each place when the story last left it (places only; a cutaway forgets no one, CUT-4).
   let standing: StandingByPlace = new Map();
+  // Where the shot before left the camera, when it was staged (places only; a cut within one place carries it on, CUT-5).
+  let lastFraming: LastFraming | null = null;
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
+      lastFraming = null;
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
     }
@@ -158,13 +162,19 @@ export function buildScenes(a: {
     const spacing = a.spriteAspect ? spaceActors(stayed.params, a.spriteAspect, a.large?.sprites, where?.keepClear) : null;
     const spaced = spacing ? guarded(stayed.params, 'spacing the people', spacing) : { params: stayed.params, notes: [] };
     if (spacing && spaced.params === spacing.params) f.notes.push(...spacing.notes);
-    const pre = guarded(spaced.params, 'framing the actors', keepActorsInFrame(spaced.params, a.spriteAspect));
+    // A straight cut to the same place opens on the last shot's framing unless the framing changes plainly (CUT-5,
+    // KI-734): story 1's hand-made cut had to fix every small change of zoom or aim at such a cut, which read as a jump.
+    const carrying = a.places ? continuousFraming(spaced.params, lastFraming) : null;
+    const carried = carrying ? guarded(spaced.params, 'carrying the camera on', carrying) : { params: spaced.params, notes: [] };
+    if (carrying && carried.params === carrying.params) f.notes.push(...carrying.notes);
+    const pre = guarded(carried.params, 'framing the actors', keepActorsInFrame(carried.params, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
-    const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === spaced.params ? 0 : pre.moved };
+    const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
+    lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
     if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background)));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
     if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }));
