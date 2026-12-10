@@ -1,4 +1,4 @@
-import { CaptionLook, captionBlock, NARRATOR_LAYOUT, NARRATOR_MODES, type PresenterPose, type RenderNarratorModes, type RenderNarratorWindow, type RenderScene } from '@docengine/core';
+import { CaptionLook, captionBlock, NARRATOR_LAYOUT, NARRATOR_MODES, NARRATOR_PLACES, narratorZone, type PresenterPose, type RenderNarratorModes, type RenderNarratorWindow, type RenderScene } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { FIGURE_BOX, NO_SQUASH, RIG_CHANGES } from './mascot-rig.ts';
 import {
@@ -24,6 +24,8 @@ import {
   offFrameDrop,
   offFrameLeft,
   PEEK_PLACE,
+  placedCorner,
+  placedCorners,
   placeLean,
   posesOver,
   PUNCH_SHAKE,
@@ -39,7 +41,7 @@ import {
   withoutLabel,
   zoomedCanvas,
 } from './narrator-modes.ts';
-import { HEAD_REACH } from './narrator-motion.ts';
+import { artReach, HEAD_REACH } from './narrator-motion.ts';
 import { LABEL_TAG } from './parts.tsx';
 
 const W = 1920;
@@ -311,6 +313,64 @@ describe('his moves between modes are rises, drops, slides and springs: never a 
     expect(f[239]!.dy).toBeCloseTo(offFrameDrop(corner, H), 6);
     const plain = framesOf({ moments: [] }, windows, 10_000);
     expect(plain.every((m) => m.dy === 0 && m.kind === 'corner')).toBe(true);
+  });
+});
+
+describe('his corner shot by shot (narrator.places, KI-743)', () => {
+  it('moves his corner right and down by its shares, his size unchanged, and never past his reserved corner', () => {
+    const p = placedCorner(corner, { x: 0.01, y: 0.03 }, SAY_WHAT, W, H);
+    expect(p.left - corner.left).toBeCloseTo(0.01 * W, 6);
+    expect(p.top - corner.top).toBeCloseTo(0.03 * H, 6);
+    expect([p.unit, p.width, p.height]).toEqual([corner.unit, corner.width, corner.height]);
+    expect(placedCorner(corner, { x: 0, y: 0 }, SAY_WHAT, W, H)).toBe(corner);
+    // As far right and up as the bounds go, his art's whole reach (the halo's room too) stays in his reserved corner.
+    const zone = narratorZone(SAY_WHAT, W / H).reserved;
+    const far = placedCorner(corner, { x: NARRATOR_PLACES.x.max, y: NARRATOR_PLACES.y.min }, SAY_WHAT, W, H);
+    expect(far.left - corner.left).toBeCloseTo(NARRATOR_PLACES.x.max * W, 6);
+    expect(far.top - corner.top).toBeCloseTo(NARRATOR_PLACES.y.min * H, 6);
+    expect(artReach(far, true).x1).toBeLessThanOrEqual(zone.x1 * W + 1e-6);
+    expect(artReach(far, true).y0).toBeGreaterThanOrEqual(zone.y0 * H - 1e-6);
+    // A corner with less room holds the move to the room it has.
+    const tight = narratorBox(0.42, W, H);
+    const held = placedCorner(tight, { x: NARRATOR_PLACES.x.max, y: NARRATOR_PLACES.y.min }, 0.42, W, H);
+    const tz = narratorZone(0.42, W / H).reserved;
+    expect(artReach(held, true).x1).toBeLessThanOrEqual(Math.max(tz.x1 * W, artReach(tight, true).x1) + 1e-6);
+    expect(artReach(held, true).y0).toBeGreaterThanOrEqual(Math.min(tz.y0 * H, artReach(tight, true).y0) - 1e-6);
+  });
+
+  it("gives each frame the corner of the place it falls in, one canvas per place; none without places", () => {
+    const cs = placedCorners(corner, [{ fromMs: 1000, x: 0, y: 0.02 }, { fromMs: 2000, x: 0.008, y: 0 }], SAY_WHAT, W, H, FPS, 90)!;
+    expect(cs).toHaveLength(90);
+    expect(cs[29]).toBe(corner);
+    expect(cs[30]).toBe(cs[59]);
+    expect(cs[30]!.top - corner.top).toBeCloseTo(0.02 * H, 6);
+    expect(cs[60]).toBe(cs[89]);
+    expect(cs[60]!.left - corner.left).toBeCloseTo(0.008 * W, 6);
+    expect(cs[60]!.top).toBe(corner.top);
+    expect(placedCorners(corner, undefined, SAY_WHAT, W, H, FPS, 90)).toBeNull();
+    expect(placedCorners(corner, [], SAY_WHAT, W, H, FPS, 90)).toBeNull();
+  });
+
+  it('draws his corner and a corner moment in the placed corner, a presenter beat in its own place, and springs back to the placed corner', () => {
+    const corners = placedCorners(corner, [{ fromMs: 0, x: 0, y: 0.03 }, { fromMs: 9000, x: 0.006, y: 0 }], SAY_WHAT, W, H, FPS, 360);
+    const modes: RenderNarratorModes = { moments: [{ fromMs: 2000, toMs: 5000, kind: 'presenter', height: 0.83 }, { fromMs: 6000, toMs: 7000, kind: 'corner', actions: [{ fromMs: 6000, toMs: 6600, kind: 'hop' }] }] };
+    const f = modeFrames({ modes, windows: narratorWindowFrames([win(0, 12_000)], FPS), corner, corners, width: W, height: H, fps: FPS, frames: 360, posesIn: () => ['front'] });
+    const low = corners![0]!;
+    expect(f[10]!.box).toBe(low);
+    expect(f[100]!.box).toEqual(standingBox(0.83, W, H));
+    // the spring back ends on the placed corner, not his own
+    expect(f[149]!.box).toEqual(low);
+    expect(f[150]!.box).toBe(low);
+    expect(f[190]!.box).toBe(low);
+    expect(f[190]!.kind).toBe('corner');
+    // the next place from its cut on
+    expect(f[269]!.box).toBe(low);
+    expect(f[270]!.box).toBe(corners![270]);
+    expect(f[270]!.box.left - corner.left).toBeCloseTo(0.006 * W, 6);
+    // without places, as before
+    const g = modeFrames({ modes, windows: narratorWindowFrames([win(0, 12_000)], FPS), corner, width: W, height: H, fps: FPS, frames: 360, posesIn: () => ['front'] });
+    expect(g[10]!.box).toBe(corner);
+    expect(g[149]!.box).toEqual(corner);
   });
 });
 

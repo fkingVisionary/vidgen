@@ -68,6 +68,9 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * episode-frame.6 (SW-042, the narrator's modes), on top of CAPS-1's digest: episode.tsx and narrator-overlay.tsx
  * draw a story narrator's modes from narrator-modes.ts, which joined SOURCES. A connective segment's narrator has no
  * modes: its picture is episode-frame.5's to the pixel (the 16:9 pixel goldens), and the version moves with the code.
+ * KI-743 (the narrator's places): narrator-modes.ts and narrator-overlay.tsx move a story narrator's corner a little at
+ * a cut, to a place his spec gives (narrator.places, held inside his reserved corner). A connective segment's narrator
+ * has no places (coldOpenNarrator gives none), so every frame is drawn where it was. A new digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -107,7 +110,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.6', digest: 'c5b4c08a82a3b9c97f5f503ff78a7e4f70e44340cf229f77669542e12055a8e8' };
+const RECORDED = { version: 'episode-frame.6', digest: '082063d004c49ab42ef5838b2b3ee58a08547f583d86690f9f767d7fa30c5571' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

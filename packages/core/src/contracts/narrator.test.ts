@@ -13,6 +13,7 @@ import {
   NARRATOR_MOMENT_KINDS,
   NARRATOR_MOUTH,
   NARRATOR_OPTIONAL_AWAY,
+  NARRATOR_PLACES,
   NARRATOR_REACTIONS,
   NARRATOR_REQUIRED_AWAY,
   NARRATOR_REST_FACE,
@@ -288,6 +289,22 @@ describe('the spec narrator (RenderNarrator)', () => {
   it("leaves the video's length to the spec: narratorTimeIssues names each window that ends after it", () => {
     expect(narratorTimeIssues(RenderNarrator.parse(narrator()), 12_000)).toEqual([]);
     expect(narratorTimeIssues(RenderNarrator.parse(narrator()), 10_000)).toEqual([{ path: ['windows', 1, 'toMs'], message: "12000 ms is after the video's end (10000 ms)" }]);
+  });
+
+  it('takes his corner shot by shot, inside NARRATOR_PLACES and in time order, each place starting inside the video (KI-743)', () => {
+    const places = [{ fromMs: 0, x: 0, y: 0.02 }, { fromMs: 3000, x: NARRATOR_PLACES.x.max, y: NARRATOR_PLACES.y.min }, { fromMs: 9000, x: 0, y: NARRATOR_PLACES.y.max }];
+    expect(issues(narrator({ places }))).toEqual([]);
+    expect(RenderNarrator.parse(narrator({ places })).places).toEqual(places);
+    expect(RenderNarrator.parse(narrator()).places).toBeUndefined();
+    expect(issues(narrator({ places: [{ fromMs: 3000, x: 0, y: 0 }, { fromMs: 3000, x: 0, y: 0.01 }] }))).toEqual(['places: Places are out of time order']);
+    // never left (his face is at the frame's edge), and no further right, up or down than the bounds
+    for (const [x, y] of [[-0.001, 0], [NARRATOR_PLACES.x.max + 0.001, 0], [0, NARRATOR_PLACES.y.min - 0.001], [0, NARRATOR_PLACES.y.max + 0.001]]) {
+      expect(issues(narrator({ places: [{ fromMs: 0, x, y }] })).length, `${x},${y}`).toBe(1);
+    }
+    expect(issues(narrator({ places: Array.from({ length: NARRATOR_PLACES.max + 1 }, (_, i) => ({ fromMs: i, x: 0, y: 0 })) })).length).toBe(1);
+    expect(narratorTimeIssues(RenderNarrator.parse(narrator({ places: [{ fromMs: 0, x: 0, y: 0 }, { fromMs: 12_000, x: 0, y: 0.01 }] })), 12_000)).toEqual([
+      { path: ['places', 1, 'fromMs'], message: "12000 ms is not before the video's end (12000 ms)" },
+    ]);
   });
 });
 

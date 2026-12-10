@@ -2,8 +2,8 @@ import { decodeMouthLevels, NARRATOR_LIMITS, narratorBleeds, type NarratorSize, 
 import { type FC, useId, useLayoutEffect, useMemo } from 'react';
 import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
 import { fadeWeight, FIGURE_BOX, HALO, NO_SQUASH, presenterFrame, presenterTimeline, type PresenterTimeline, RIG_CHANGES, rigChanges, type TimelineBeat } from './mascot-rig.ts';
-import { type ModeBand, type ModeFrame, modeFrames, modeLimits, moveStyle, type NarratorCanvas, narratorBox, type NarratorWindowFrames, narratorWindowFrames, posesOver, punchStyle } from './narrator-modes.ts';
-import { blinkAt, bodyLimits, bodyOrigin, bodyStyle, LIVING_MOTION, type LivingTimeline, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
+import { type ModeBand, type ModeFrame, modeFrames, modeLimits, moveStyle, type NarratorCanvas, narratorBox, type NarratorWindowFrames, narratorWindowFrames, placedCorners, posesOver, punchStyle } from './narrator-modes.ts';
+import { blinkAt, type BodyLimits, bodyLimits, bodyOrigin, bodyStyle, LIVING_MOTION, type LivingTimeline, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
 import { Mascot, useMascotRig } from './presenter.tsx';
 import { useTheme } from './theme.tsx';
 
@@ -47,6 +47,12 @@ import { useTheme } from './theme.tsx';
  *   bob), coming and going by a rise, a drop, a slide or a spring, never a
  *   fade: episode.tsx computes every frame's mode once (useNarratorModes)
  *   and this draws it. Without modes, every frame as before.
+ *
+ * - With spec.narrator.places (KI-743) his corner moves a little from a
+ *   shot's cut on (lower, or further right, inside his reserved corner), so
+ *   the set's lines stay off his antennae and the top of his head: every
+ *   frame's corner is its place's (placedCorners), his living motion's
+ *   bounds measured there. Without places, every frame as before.
  *
  * A spec without a narrator, or with no window, draws nothing here.
  */
@@ -146,6 +152,18 @@ export const narratorLife = (motion: NonNullable<RenderNarrator['motion']>, tl: 
 /** A stable id prefix for his inline SVG (React ids carry characters an SVG reference would have to escape). */
 const useNamespace = () => `n${useId().replace(/[^A-Za-z0-9]/g, '')}-`;
 
+/** His living motion's bounds where he stands (bodyLimits), measured once per corner canvas (a place's: placedCorners). */
+const useLimitsAt = (life: LivingTimeline | null, size: NarratorSize, width: number, height: number): ((box: NarratorCanvas) => BodyLimits) | null =>
+  useMemo(() => {
+    if (!life) return null;
+    const memo = new Map<NarratorCanvas, BodyLimits>();
+    return (box: NarratorCanvas) => {
+      let l = memo.get(box);
+      if (!l) memo.set(box, (l = bodyLimits(box, size, width, height)));
+      return l;
+    };
+  }, [life, size, width, height]);
+
 const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
@@ -157,18 +175,21 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   // His size and place: the height, and the scale and bleed when the spec has them (narratorZone).
   const size: NarratorSize = narrator;
   const box = useMemo(() => narratorBox(size, width, height), [size, width, height]);
+  // His corner at each frame: the place's it falls in (KI-743), else his own.
+  const corners = useMemo(() => placedCorners(box, narrator.places, size, width, height, fps, durationInFrames), [box, narrator.places, size, width, height, fps, durationInFrames]);
+  const here = corners?.[frame] ?? box;
   const life = useMemo(() => (narrator.motion ? narratorLife(narrator.motion, tl) : null), [narrator.motion, tl]);
-  const limits = useMemo(() => (life ? bodyLimits(box, size, width, height) : null), [life, box, size, width, height]);
+  const limitsAt = useLimitsAt(life, size, width, height);
   // Every frame is held until the vector set is parsed (once per tab), whether he is on screen in it or not.
   useLayoutEffect(() => {
     if (rig) release();
   }, [rig, release]);
-  const shown = narratorShown(windows, box, frame, narratorBleeds(size));
+  const shown = narratorShown(windows, here, frame, narratorBleeds(size));
   if (!rig || !shown) return null;
   const faded = shown.opacity === undefined ? {} : { opacity: shown.opacity };
-  if (life && limits) {
+  if (life && limitsAt) {
     // A pose change's squash (drawn by the rig about his soles) bounds his lean and lift at its frames too.
-    const body = narratorBody(life, tl, frame, limits, presenterFrame(tl, frame).squash);
+    const body = narratorBody(life, tl, frame, limitsAt(here), presenterFrame(tl, frame).squash);
     return (
       <AbsoluteFill style={{ ...bodyStyle(shown.box, body, shown.dx), ...faded }}>
         <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} blink={blinkAt(life, frame)} />
@@ -184,11 +205,13 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
 
 // ── His modes (SW-042) ───────────────────────────────────────────────────────
 
-/** His modes over a video, computed once: the windows, his timeline, his corner, every frame's mode, and whether any punch scales the frame. */
+/** His modes over a video, computed once: the windows, his timeline, his corner (and each frame's, with places), every frame's mode, and whether any punch scales the frame. */
 export interface NarratorModesPlan {
   windows: NarratorWindowFrames[];
   tl: PresenterTimeline;
   corner: NarratorCanvas;
+  /** Each frame's corner (narrator.places, KI-743); absent or null: `corner` throughout. */
+  corners?: NarratorCanvas[] | null;
   frames: ModeFrame[];
   punches: boolean;
 }
@@ -201,8 +224,9 @@ export const useNarratorModes = (narrator: RenderNarrator | undefined, width: nu
     const windows = narratorWindowFrames(narrator.windows, fps);
     const tl = narratorTimeline(narrator, windows, durationInFrames, fps);
     const corner = narratorBox(narrator, width, height);
-    const frames = modeFrames({ modes: narrator.modes, windows, corner, width, height, fps, frames: durationInFrames, band, posesIn: (from, to) => posesOver(tl.beats, from, to) });
-    return { windows, tl, corner, frames, punches: narrator.modes.moments.some((m) => m.kind === 'punch') };
+    const corners = placedCorners(corner, narrator.places, narrator, width, height, fps, durationInFrames);
+    const frames = modeFrames({ modes: narrator.modes, windows, corner, corners, width, height, fps, frames: durationInFrames, band, posesIn: (from, to) => posesOver(tl.beats, from, to) });
+    return { windows, tl, corner, corners, frames, punches: narrator.modes.moments.some((m) => m.kind === 'punch') };
   }, [narrator, fps, durationInFrames, width, height, band]);
 };
 
@@ -220,15 +244,17 @@ const NarratorModesFigure: FC<{ narrator: RenderNarrator; modes: NarratorModesPl
   const { windows, tl, corner, frames } = modes;
   const size: NarratorSize = narrator;
   const life = useMemo(() => (narrator.motion ? narratorLife(narrator.motion, tl) : null), [narrator.motion, tl]);
-  const cornerLimits = useMemo(() => (life ? bodyLimits(corner, size, width, height) : null), [life, corner, size, width, height]);
+  const limitsAt = useLimitsAt(life, size, width, height);
   useLayoutEffect(() => {
     if (rig) release();
   }, [rig, release]);
   const shown = narratorShown(windows, corner, frame);
   if (!rig || !shown) return null;
-  const m = frames[frame] ?? { kind: 'corner' as const, box: corner, squash: NO_SQUASH, eyes: 0, dx: 0, dy: 0, deg: 0, pivotY: null };
+  // His corner at this frame (a place's, KI-743): in it his bounds are measured where he stands; in a moment's box, his own corner's scaled.
+  const here = modes.corners?.[frame] ?? corner;
+  const m = frames[frame] ?? { kind: 'corner' as const, box: here, squash: NO_SQUASH, eyes: 0, dx: 0, dy: 0, deg: 0, pivotY: null };
   const rigSquash = presenterFrame(tl, frame).squash;
-  const body = life && cornerLimits ? narratorBody(life, tl, frame, modeLimits(cornerLimits, corner, m.box), m.box === corner ? rigSquash : undefined) : { deg: 0, y: 0 };
+  const body = life && limitsAt ? narratorBody(life, tl, frame, m.box === here ? limitsAt(here) : modeLimits(limitsAt(corner), corner, m.box), m.box === here ? rigSquash : undefined) : { deg: 0, y: 0 };
   // His own squash for a move, unless the rig is squashing him for a pose change on the same frames.
   const sq = rigSquash.x === 1 && rigSquash.y === 1 ? m.squash : NO_SQUASH;
   const o = bodyOrigin(m.box);

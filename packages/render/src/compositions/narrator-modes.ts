@@ -12,11 +12,12 @@ import {
   type PresenterPose,
   type RenderNarratorAction,
   type RenderNarratorModes,
+  type RenderNarratorPlace,
   type RenderNarratorWindow,
   type RenderScene,
 } from '@docengine/core';
 import { FIGURE_BOX, HALO, MASCOT_CANVAS, NO_SQUASH, RIG_CHANGES, type RigSquash, squashOf } from './mascot-rig.ts';
-import { type BodyLimits, HEAD_REACH } from './narrator-motion.ts';
+import { artReach, type BodyLimits, HEAD_REACH } from './narrator-motion.ts';
 import { msToFrame } from './timing.ts';
 
 /**
@@ -47,6 +48,35 @@ export const narratorBox = (size: NarratorSize, width: number, height: number): 
   const unit = ((figure.y1 - figure.y0) * height) / (FIGURE_BOX.y1 - FIGURE_BOX.y0);
   return { left: figure.x0 * width - FIGURE_BOX.x0 * unit, top: figure.y1 * height - FIGURE_BOX.y1 * unit, width: MASCOT_CANVAS.width * unit, height: MASCOT_CANVAS.height * unit, unit };
 };
+
+/**
+ * His corner's canvas moved by a place (narrator.places, KI-743), held inside his reserved corner: right and up no
+ * further than his art's whole reach (the halo's room included) stays in it; down as the place says. The same canvas
+ * when the place does not move him.
+ */
+export const placedCorner = (corner: NarratorCanvas, place: Pick<RenderNarratorPlace, 'x' | 'y'>, size: NarratorSize, width: number, height: number): NarratorCanvas => {
+  const zone = narratorZone(size, width / height).reserved;
+  const art = artReach(corner, true);
+  const dx = Math.min(Math.max(0, place.x * width), Math.max(0, zone.x1 * width - art.x1));
+  const dy = Math.max(place.y * height, -Math.max(0, art.y0 - zone.y0 * height));
+  return dx === 0 && dy === 0 ? corner : { ...corner, left: corner.left + dx, top: corner.top + dy };
+};
+
+/**
+ * Every frame's corner (index: the video's frame), moved by the place the frame falls in (placedCorner), one canvas
+ * per place, so a frame in his corner is told by identity; null without places (his corner throughout).
+ */
+export function placedCorners(corner: NarratorCanvas, places: readonly RenderNarratorPlace[] | undefined, size: NarratorSize, width: number, height: number, fps: number, frames: number): NarratorCanvas[] | null {
+  if (!places?.length) return null;
+  const out = new Array<NarratorCanvas>(frames).fill(corner);
+  places.forEach((p, i) => {
+    const box = placedCorner(corner, p, size, width, height);
+    const next = places[i + 1];
+    const to = Math.min(frames, next ? msToFrame(next.fromMs, fps) : frames);
+    for (let f = Math.max(0, msToFrame(p.fromMs, fps)); f < to; f++) out[f] = box;
+  });
+  return out;
+}
 
 /** A window on the frame clock: he is on screen in frames from .. to − 1. */
 export interface NarratorWindowFrames {
@@ -326,6 +356,8 @@ export interface ModeInput {
   /** The poses he shows during each moment (from his track): a moment's size gives way to keep the widest of them out of the band. */
   posesIn?: (from: number, to: number) => PresenterPose[];
   band?: ModeBand;
+  /** Each frame's corner (placedCorners: narrator.places, KI-743); absent or null: `corner` at every frame. */
+  corners?: readonly NarratorCanvas[] | null;
 }
 
 /** A moment on the frame clock, with its size and place settled against the band. */
@@ -375,19 +407,21 @@ export function momentFrames(a: ModeInput): MomentFrames[] {
  * or a slide-out past its left edge (his corner coming back the same way), a cut. A punch cuts in and out with a small
  * shake. Actions add a lean (about his waist, the band's top: his art below it moves left, never into the band), a
  * hop, a shrug or a bob. With modes.returns 'pop' a window after a run away starts with him rising and one before a
- * run away ends with him dropping, unless a moment at that edge has its own move.
+ * run away ends with him dropping, unless a moment at that edge has its own move. His corner is each frame's own
+ * (a.corners: narrator.places), a corner moment's too; a punch draws him in his own corner.
  */
 export function modeFrames(a: ModeInput): ModeFrame[] {
   const { corner, height: H, fps } = a;
   const band = a.band ?? DEFAULT_CAPTION_BAND;
   const fr = (n: number) => Math.max(1, Math.round((n * fps) / 30));
   const moments = momentFrames(a);
-  const out: ModeFrame[] = Array.from({ length: a.frames }, () => ({ kind: 'corner' as const, box: corner, squash: NO_SQUASH, eyes: 0, dx: 0, dy: 0, deg: 0, pivotY: null }));
+  const cornerAt = (f: number): NarratorCanvas => a.corners?.[f] ?? corner;
+  const out: ModeFrame[] = Array.from({ length: a.frames }, (_, f) => ({ kind: 'corner' as const, box: cornerAt(f), squash: NO_SQUASH, eyes: 0, dx: 0, dy: 0, deg: 0, pivotY: null }));
   const set = (f: number, v: Partial<ModeFrame>) => {
     if (f >= 0 && f < out.length) out[f] = { ...out[f]!, ...v };
   };
   for (const m of moments) {
-    for (let f = m.from; f < m.to; f++) set(f, { kind: m.kind, box: m.box, deg: m.lean, ...(m.zoom ? { zoom: { ...m.zoom, dy: 0 } } : {}) });
+    for (let f = m.from; f < m.to; f++) set(f, { kind: m.kind, box: m.kind === 'corner' ? cornerAt(f) : m.box, deg: m.lean, ...(m.zoom ? { zoom: { ...m.zoom, dy: 0 } } : {}) });
     if (m.kind === 'punch' && m.zoom) PUNCH_SHAKE.forEach((s, k) => m.from + k < m.to && set(m.from + k, { zoom: { ...m.zoom!, dy: s * H } }));
   }
   const P = RIG_CHANGES.pose;
@@ -417,18 +451,21 @@ export function modeFrames(a: ModeInput): ModeFrame[] {
     });
   };
   for (const m of moments) {
+    // A corner moment's own place at its first and last frames (narrator.places); any other moment's box.
+    const first = m.kind === 'corner' ? cornerAt(m.from) : m.box;
+    const last = m.kind === 'corner' ? cornerAt(m.to - 1) : m.box;
     const before = out[m.from - 1]?.box ?? corner;
     // ── The entrance.
     if (m.enter === 'pop-up' || m.enter === 'rise') {
       if (m.onBefore) anticipate(m.from);
       const pop = m.enter === 'pop-up';
-      rise(m.from, m.to, m.box, pop ? NARRATOR_MODES.riseFrames : fr(MOVES.riseFrames), m.kind === 'corner' ? RISE_OVERSHOOT.corner : pop ? RISE_OVERSHOOT.pop : RISE_OVERSHOOT.rise, m.kind !== 'corner');
+      rise(m.from, m.to, first, pop ? NARRATOR_MODES.riseFrames : fr(MOVES.riseFrames), m.kind === 'corner' ? RISE_OVERSHOOT.corner : pop ? RISE_OVERSHOOT.pop : RISE_OVERSHOOT.rise, m.kind !== 'corner');
     }
     if (m.enter === 'slide-in' || m.enter === 'peek') {
       if (m.onBefore) slideOut(m.from, before, fr(MOVES.slideOutFrames), 0);
-      slideIn(m.from, m.to, m.box, fr(m.enter === 'peek' ? MOVES.peekFrames : MOVES.slideFrames), m.enter === 'peek' ? -m.lean : MOVES.slideLean, m.lean);
+      slideIn(m.from, m.to, first, fr(m.enter === 'peek' ? MOVES.peekFrames : MOVES.slideFrames), m.enter === 'peek' ? -m.lean : MOVES.slideLean, m.lean);
     }
-    if (m.enter === 'spring' && m.onBefore) spring(m.from, Math.min(fr(MOVES.springFrames), m.to - m.from), before, m.box, out[m.from - 1]?.deg ?? 0, m.lean);
+    if (m.enter === 'spring' && m.onBefore) spring(m.from, Math.min(fr(MOVES.springFrames), m.to - m.from), before, first, out[m.from - 1]?.deg ?? 0, m.lean);
     // ── The exit (and his corner coming back the same way when the window goes on).
     const after = m.onAfter ? (out[m.to]?.box ?? corner) : corner;
     if (m.exit === 'drop' || m.exit === 'duck') {
@@ -437,16 +474,16 @@ export function modeFrames(a: ModeInput): ModeFrame[] {
         const d = fr(MOVES.duckFrames);
         for (let k = 0; k < d; k++) set(m.to - n - d + k, { squash: squashOf(0.08 * Math.sin((Math.PI * (k + 1)) / (d + 1))), eyes: 0.5 });
       }
-      drop(m.to, m.box, n);
+      drop(m.to, last, n);
       if (m.onAfter) rise(m.to, a.frames, after, NARRATOR_MODES.riseFrames, RISE_OVERSHOOT.corner, false);
     }
     if (m.exit === 'slide-out') {
-      slideOut(m.to, m.box, fr(MOVES.slideOutFrames), m.lean);
+      slideOut(m.to, last, fr(MOVES.slideOutFrames), m.lean);
       if (m.onAfter) slideIn(m.to, a.frames, after, fr(MOVES.slideFrames), MOVES.slideLean, 0);
     }
     if (m.exit === 'spring' && m.onAfter) {
       const n = Math.min(fr(MOVES.springFrames), m.to - m.from);
-      spring(m.to - n, n, m.box, after, m.lean, 0);
+      spring(m.to - n, n, last, after, m.lean, 0);
     }
   }
   if (a.modes.returns === 'pop') {

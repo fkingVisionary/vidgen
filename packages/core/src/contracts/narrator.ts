@@ -472,6 +472,30 @@ export const narratorModeIssues = (modes: Pick<RenderNarratorModes, 'moments'>, 
   return out;
 };
 
+// ── His corner shot by shot (KI-743) ────────────────────────────────────────
+
+/**
+ * How far his corner may move from narratorZone's place (narrator.places): shares of the frame's width and height,
+ * + right and down. Right and up only as far as his reserved corner holds his art (the renderer keeps a place to
+ * that: placedCorner), so nothing that keeps clear of his corner changes; down, further past the frame's foot. Never
+ * left: his face is at the frame's left edge already (15 px at Say What?'s size, 1080p).
+ */
+export const NARRATOR_PLACES = { x: { min: 0, max: 0.012 }, y: { min: -0.01, max: 0.04 }, max: 500 } as const;
+
+/**
+ * His corner moved a little from a shot's cut on (KI-743; story 1's cut, round 9): where the camera cannot take the
+ * set's lines off his antennae and the top of his head, he stands a little lower or further right for the shot. His
+ * size is unchanged; he jumps on the cut, where the picture changes under him; his moves, actions and living motion
+ * are drawn from the moved corner (a punch from his own). Each place holds until the next; before the first, he
+ * stands where narratorZone puts him.
+ */
+export const RenderNarratorPlace = z.object({
+  fromMs: Ms,
+  x: z.number().min(NARRATOR_PLACES.x.min).max(NARRATOR_PLACES.x.max),
+  y: z.number().min(NARRATOR_PLACES.y.min).max(NARRATOR_PLACES.y.max),
+});
+export type RenderNarratorPlace = z.infer<typeof RenderNarratorPlace>;
+
 const RenderNarratorObject = z.object({
   /** The presenter's vector set (SW-006), as a presenter scene names it. */
   files: PresenterMascotFiles,
@@ -491,6 +515,8 @@ const RenderNarratorObject = z.object({
   motion: RenderNarratorMotion.optional(),
   /** His modes (SW-042): moments out of his corner. Absent: his corner in every window, as before. A portrait (Short) spec has none (KI-536). */
   modes: RenderNarratorModes.optional(),
+  /** His corner shot by shot (KI-743), in time order. Absent: where narratorZone puts him, throughout. */
+  places: z.array(RenderNarratorPlace).max(NARRATOR_PLACES.max).optional(),
 });
 
 /** A span of the video's timeline (ms), as windows and away runs are. */
@@ -516,6 +542,7 @@ const narratorShapeIssues = (n: z.infer<typeof RenderNarratorObject>): StageIssu
   ...(n.track.every((b, i) => i === 0 || b.fromMs > n.track[i - 1]!.fromMs) ? [] : [{ path: ['track'], message: 'Beats are out of time order' }]),
   ...(!n.motion || n.motion.sentenceEndsMs.every((t, i, all) => i === 0 || t > all[i - 1]!) ? [] : [{ path: ['motion', 'sentenceEndsMs'], message: 'Sentence ends are out of time order' }]),
   ...(n.modes ? narratorModeIssues(n.modes, n.windows).map((i) => ({ path: ['modes', ...i.path], message: i.message })) : []),
+  ...(!n.places || n.places.every((p, i, all) => i === 0 || p.fromMs > all[i - 1]!.fromMs) ? [] : [{ path: ['places'], message: 'Places are out of time order' }]),
 ];
 
 /** The presenter as the story's narrator, drawn in the bottom-left corner over the scenes (see the file's comment). */
@@ -524,9 +551,11 @@ export const RenderNarrator = RenderNarratorObject.superRefine((n, ctx) => {
 });
 export type RenderNarrator = z.infer<typeof RenderNarrator>;
 
-/** The spec's own check of its narrator: every window ends inside the video. Paths are relative to the narrator. */
-export const narratorTimeIssues = (narrator: { windows: readonly NarratorSpan[] }, durationMs: number): StageIssue[] =>
-  narrator.windows.flatMap((w, i) => (w.toMs > durationMs ? [{ path: ['windows', i, 'toMs'], message: `${w.toMs} ms is after the video's end (${durationMs} ms)` }] : []));
+/** The spec's own check of its narrator: every window ends inside the video, and every place starts inside it. Paths are relative to the narrator. */
+export const narratorTimeIssues = (narrator: { windows: readonly NarratorSpan[]; places?: readonly { fromMs: number }[] | undefined }, durationMs: number): StageIssue[] => [
+  ...narrator.windows.flatMap((w, i) => (w.toMs > durationMs ? [{ path: ['windows', i, 'toMs'], message: `${w.toMs} ms is after the video's end (${durationMs} ms)` }] : [])),
+  ...(narrator.places ?? []).flatMap((p, i) => (p.fromMs >= durationMs ? [{ path: ['places', i, 'fromMs'], message: `${p.fromMs} ms is not before the video's end (${durationMs} ms)` }] : [])),
+];
 
 // ── Pure helpers (the planner's and the renderer's) ──────────────────────────
 
