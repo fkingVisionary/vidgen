@@ -1,6 +1,6 @@
 import type { NarratorBox, RenderStageParams, StageActor, StageProp } from '@docengine/core';
 import { cameraAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
-import { actorHalfWidth, type SpriteAspect } from './motion.ts';
+import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import { FLOOR_Y, FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import type { SetSurfaces } from './surfaces.ts';
 
@@ -116,13 +116,14 @@ export const propBox = (p: Pick<StageProp, 'height' | 'sprite'>, at: { x: number
   return { x0: at.x - hw, x1: at.x + hw, y0: at.y - hh, y1: at.y + hh };
 };
 
-/** The pose an actor shows at a time, drawn at its share of the actor's height, its feet where they stand. */
+/** The pose an actor shows at a time, drawn at its share of the actor's height, its feet where they stand (moved sideways with the pose, KI-735). */
 export function figureAt(a: StageActor, ms: number, aspect?: SpriteAspect): Box {
   const pose = a.poses[poseIndexAt(a.poses, ms)]!;
   const h = a.height * (pose.scale ?? 1);
   const shape = aspect?.(pose.sprite);
   const hw = shape ? (h * shape) / FRAME_ASPECT / 2 : halfWidth({ height: h });
-  return { x0: a.x - hw, x1: a.x + hw, y0: a.y - h, y1: a.y };
+  const x = a.x + poseShift(a, pose);
+  return { x0: x - hw, x1: x + hw, y0: a.y - h, y1: a.y };
 }
 
 /** An actor's whole figure at its widest pose (what a resting prop may not stand behind). */

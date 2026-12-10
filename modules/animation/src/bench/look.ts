@@ -14,7 +14,7 @@ import { CARTOON_ANCHOR_FILES } from '../channel/anchor-files.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
 import { buildScenes } from '../stage/build.ts';
-import { measurePoseScales } from '../stage/pose-scale.ts';
+import { measurePoses } from '../stage/pose-scale.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
 import { LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, judgesCast, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookCastDefect, type LookScene } from '../stage/look.ts';
@@ -511,9 +511,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     if (meta?.width && meta.height) aspects.set(path, meta.width / meta.height);
   }
   // One head size per person whatever the pose (STAGE-1): each pose drawn at its share of the actor's height, as a render draws it.
-  const scales = await measurePoseScales(files.keys(), async (path) => files.get(path) ?? null);
+  const { scales, heads } = await measurePoses(files.keys(), async (path) => files.get(path) ?? null);
   const build = (light: ReadonlyMap<string, Ambient | null>, rests: ReadonlyMap<string, SetSurfaces | null>) =>
-    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, poseScale: (path) => scales.get(path), ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: largeSprites(plan), maxHeight: MAX_LARGE_PROP_HEIGHT }, places: placesOf(plan) } : {}) });
+    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, poseScale: (path) => scales.get(path), poseHead: (path) => heads.get(path), ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: largeSprites(plan), maxHeight: MAX_LARGE_PROP_HEIGHT }, places: placesOf(plan) } : {}) });
   // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
   // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
   // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are

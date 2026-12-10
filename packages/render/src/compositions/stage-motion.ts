@@ -140,6 +140,13 @@ export const poseIndexAt = (poses: readonly StagePose[], ms: number): number => 
   return k;
 };
 
+/**
+ * How far a pose is drawn to the side of where its actor stands (KI-735), in the unit `height` is given in (px, or a
+ * share of the frame's height): its sideways move (a share of the actor's height), mirrored with the actor; 0 for a
+ * pose drawn where the actor stands.
+ */
+export const poseShiftOf = (pose: Pick<StagePose, 'dx'>, height: number, flip: boolean | undefined): number => (pose.dx ? (flip ? -pose.dx : pose.dx) * height : 0);
+
 /** Horizontal stretch of a pose-swap squash (1: none; a calm stage swaps poses without one); the vertical is its inverse. */
 export const poseSquash = (poses: readonly StagePose[], ms: number, motion: StageMotion = 'cartoon'): number => {
   const i = poseIndexAt(poses, ms);

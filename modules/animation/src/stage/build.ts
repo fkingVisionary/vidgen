@@ -6,7 +6,7 @@ import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAs
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
 import { alreadyHere, blockingAfter, keepBlocking, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type PlacesOf, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
-import { withPoseScales } from './pose-scale.ts';
+import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { spaceActors } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
@@ -33,6 +33,8 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  *   and in the scene's notes.
  * - With `poseScale` (STAGE-1), each pose is drawn at its share of the actor's
  *   height, so a person keeps one head size whatever the pose.
+ * - With `poseHead` (KI-735), each later pose is moved sideways so the head
+ *   stays where the person's first pose had it (pose-scale.ts).
  * - With `spriteAspect` (STAGE-1b), people are spaced by their drawings' real
  *   widths and kept beside a large object, never in front of its middle
  *   (spacing.ts).
@@ -95,6 +97,8 @@ export function buildScenes(a: {
   spriteAspect?: SpriteAspect;
   /** A pose sprite's share of its actor's height (STAGE-1, pose-scale.ts; absent or undefined: the actor's height). */
   poseScale?: (sprite: string) => number | undefined;
+  /** Where a pose sprite's head is across its picture (KI-735, pose-scale.ts; absent or undefined: the pose is drawn where its actor stands). */
+  poseHead?: (sprite: string) => PoseHead | undefined;
   /** The plan's rooms and vehicles (CUT-2): vehicles only where they fit, people where they last stood in a place. Absent: as before. */
   places?: PlacesOf;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
@@ -118,6 +122,8 @@ export function buildScenes(a: {
   let standing: StandingByPlace = new Map();
   // Where the shot before left the camera, when it was staged (places only; a cut within one place carries it on, CUT-5).
   let lastFraming: LastFraming | null = null;
+  // Where a pose's head is drawn from its actor's spot: a place remembers its people by their heads (KI-735).
+  const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
       lastFraming = null;
@@ -133,7 +139,9 @@ export function buildScenes(a: {
       return { ...r, params: before };
     };
     // One head size per person whatever the pose (STAGE-1): a seated or crouching pose drawn smaller.
-    const sized = a.poseScale ? guarded(f.params, 'drawing each pose at its size', { params: withPoseScales(f.params, a.poseScale) }).params : f.params;
+    const scaled = a.poseScale ? guarded(f.params, 'drawing each pose at its size', { params: withPoseScales(f.params, a.poseScale) }).params : f.params;
+    // One head place per person whatever the pose (KI-735): a later pose moved sideways so the head stays put.
+    const sized = a.poseHead ? guarded(scaled, 'keeping each head in place at a change of pose', { params: withHeadsKept(scaled, a.poseHead) }).params : scaled;
     // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
     const light = a.ambient.get(sized.set.background ?? '') ?? null;
     const graded = guarded(sized, 'grading the cast to the set', { params: light ? { ...sized, set: { ...sized.set, ambient: light } } : sized });
@@ -158,7 +166,7 @@ export function buildScenes(a: {
     }
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b).
     // Whoever was in this place before stands where they stood (CUT-2): a cut back to a place never moves its people.
-    const holding = a.places && bg ? keepBlocking(grounded.params, blocking.get(bg)) : null;
+    const holding = a.places && bg ? keepBlocking(grounded.params, blocking.get(bg), headAt) : null;
     const held = holding ? guarded(grounded.params, 'keeping people where they stood', holding) : { params: grounded.params, notes: [] };
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
     // Someone still standing here when the story last left this place is already here at the cut, not popping up
@@ -187,7 +195,7 @@ export function buildScenes(a: {
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
     lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
-    if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background)));
+    if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background), headAt));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
     if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });

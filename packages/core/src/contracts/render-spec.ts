@@ -368,6 +368,12 @@ export const StagePose = z.object({
    * actor's full height its head came out up to twice the size.
    */
   scale: z.number().min(0.4).max(1.5).optional(),
+  /**
+   * The drawing moved sideways by this share of the actor's height (mirrored with the actor; default 0), so the head
+   * stays where the actor's first pose had it (KI-735): the picture model puts the head in a different place in each
+   * pose's picture (an arm flung out widens it on one side), and a change of pose slid the head across.
+   */
+  dx: z.number().min(-0.5).max(0.5).optional(),
 });
 export type StagePose = z.infer<typeof StagePose>;
 

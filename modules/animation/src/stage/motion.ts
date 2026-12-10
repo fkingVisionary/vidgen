@@ -1,5 +1,5 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop } from '@docengine/core';
-import { STAGE_MOTION, cameraAt, longestStillMs } from '@docengine/render';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose } from '@docengine/core';
+import { STAGE_MOTION, cameraAt, longestStillMs, poseShiftOf } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import { needOfPath, spritePath } from './types.ts';
@@ -202,14 +202,23 @@ export type SpriteAspect = (path: string) => number | null | undefined;
 /**
  * Half of an actor's width across the frame. With the pictures' own shapes it is that of its widest pose (a dancer
  * with both arms flung wide is as wide as tall, nearly twice the standing figure the staging rules reckon with),
- * never less than the standing figure's; without them, the standing figure's.
+ * never less than the standing figure's; without them, the standing figure's. A pose moved sideways to keep the head
+ * in place (KI-735) reaches as much further out.
  */
 export function actorHalfWidth(a: Pick<StageActor, 'height' | 'poses'>, aspect?: SpriteAspect): number {
   const standing = halfWidth(a);
-  if (!aspect) return standing;
-  const widest = Math.max(0, ...a.poses.map((p) => aspect(p.sprite) ?? 0));
-  return Math.max(standing, (a.height * widest) / FRAME_ASPECT / 2);
+  const moved = (p: Pick<StagePose, 'dx'>) => (Math.abs(p.dx ?? 0) * a.height) / FRAME_ASPECT;
+  return Math.max(standing, ...a.poses.map((p) => {
+    const shape = aspect?.(p.sprite);
+    return (shape ? (a.height * shape) / FRAME_ASPECT / 2 : standing) + moved(p);
+  }));
 }
+
+/**
+ * How far a pose is drawn to the side of where its actor stands (KI-735), a share of the frame's width: its sideways
+ * move, mirrored with the actor (0 for a pose drawn where the actor stands).
+ */
+export const poseShift = (a: Pick<StageActor, 'height' | 'flip'>, pose: Pick<StagePose, 'dx'>): number => poseShiftOf(pose, a.height, a.flip) / FRAME_ASPECT;
 
 /** The top of an actor's figure (0..1 of the frame): its head, the height of its hops over it, its name label. */
 const topOf = (a: StageActor): number => a.y - a.height * (1 + (a.hops.length ? STAGE_MOTION.hopLift : 0)) - (a.label ? LABEL_ROOM : 0);

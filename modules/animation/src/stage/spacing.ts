@@ -74,11 +74,14 @@ function merge(spans: [number, number][]): [number, number][] {
 /** The nearest two people may stand, centre to centre, so neither covers more than MAX_OVERLAP of the narrower. */
 const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
 
-/** Each actor's half width by its widest pose, drawn at that pose's scale. */
+/** Each actor's half width by its widest pose, drawn at that pose's scale and as far again as it is moved sideways (KI-735). */
 function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect): number[] {
   return actors.map((a) => {
-    const widest = Math.max(0, ...a.poses.map((p) => (aspect(p.sprite) ?? 0) * (p.scale ?? 1)));
-    return Math.max(actorHalfWidth({ height: a.height, poses: [] }), (a.height * widest) / FRAME_ASPECT / 2);
+    const standing = actorHalfWidth({ height: a.height, poses: [] });
+    return Math.max(standing, ...a.poses.map((p) => {
+      const shape = aspect(p.sprite);
+      return (shape ? (a.height * shape * (p.scale ?? 1)) / FRAME_ASPECT / 2 : standing) + (Math.abs(p.dx ?? 0) * a.height) / FRAME_ASPECT;
+    }));
   });
 }
 

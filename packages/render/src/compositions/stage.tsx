@@ -13,6 +13,7 @@ import {
   mixColour,
   popWobble,
   poseIndexAt,
+  poseShiftOf,
   poseSquash,
   propAt,
   rotationAt,
@@ -152,9 +153,11 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
   const scale = (actor.enter.from === 'none' ? enter : 1) * (actor.exit?.to === 'none' ? 1 - leave : 1);
   const bob = actorBob(actor, ms, random(`${seed}:${actor.id}:phase`) * Math.PI * 2, motion);
   const squash = poseSquash(actor.poses, ms, motion);
-  const left = footX + from.dx * (1 - enter) + to.dx * leave;
-  const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
   const pose = actor.poses[poseIndexAt(actor.poses, ms)]!;
+  // The pose moved sideways so the head stays where the first pose had it (KI-735), mirrored with the actor.
+  const shift = poseShiftOf(pose, h, actor.flip);
+  const left = footX + shift + from.dx * (1 - enter) + to.dx * leave;
+  const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
   // One head size whatever the pose does (STAGE-1): a seated or crouching pose is drawn smaller, its feet where they were.
   const ph = h * (pose.scale ?? 1);
   return (
@@ -174,7 +177,8 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
         <div
           style={{
             position: 'absolute',
-            left: '50%',
+            // Over the head, which a pose's sideways move keeps in place (KI-735).
+            left: shift ? `calc(50% - ${+shift.toFixed(2)}px)` : '50%',
             top: -18 * u,
             transform: 'translate(-50%, -100%)',
             whiteSpace: 'nowrap',

@@ -1,4 +1,5 @@
-import type { RenderStageParams } from '@docengine/core';
+import type { RenderStageParams, StageActor, StagePose } from '@docengine/core';
+import { poseShift } from './motion.ts';
 import { largeKindOf } from './scale.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
 
@@ -95,15 +96,24 @@ const personOf = (a: RenderStageParams['actors'][number]): string | null => {
 export type Blocking = ReadonlyMap<string, number>;
 
 /**
- * The people already seen in this place stand where they stood (their x), so a cut back to a place never moves them;
- * a newcomer keeps the spot staged for them, and the spacing that follows makes room. Unknown places change nothing.
+ * Where a pose's head is drawn from the spot its actor stands on, a share of the frame's width (KI-735: pose-scale.ts's
+ * headPlaceOf where the heads are measured). Without the measures, the picture's middle, moved with its pose.
  */
-export function keepBlocking(p: RenderStageParams, before: Blocking | undefined): { params: RenderStageParams; notes: string[] } {
+export type HeadPlace = (a: Pick<StageActor, 'height' | 'flip'>, pose: Pick<StagePose, 'sprite' | 'scale' | 'dx'>) => number;
+
+/**
+ * The people already seen in this place stand where they stood, so a cut back to a place never moves them: each
+ * person's first pose is put with its head where their head was when the story last left the place (KI-735; their x,
+ * where no pose moved). A newcomer keeps the spot staged for them, and the spacing that follows makes room. Unknown
+ * places change nothing.
+ */
+export function keepBlocking(p: RenderStageParams, before: Blocking | undefined, headAt: HeadPlace = poseShift): { params: RenderStageParams; notes: string[] } {
   if (!before?.size) return { params: p, notes: [] };
   let moved = 0;
   const actors = p.actors.map((a) => {
     const who = personOf(a);
-    const x = who === null ? undefined : before.get(who);
+    const head = who === null ? undefined : before.get(who);
+    const x = head === undefined ? undefined : head - headAt(a, a.poses[0]!);
     if (x === undefined || Math.abs(x - a.x) < 0.005) return a;
     moved += 1;
     return { ...a, x };
@@ -111,12 +121,16 @@ export function keepBlocking(p: RenderStageParams, before: Blocking | undefined)
   return moved ? { params: { ...p, actors }, notes: [`${moved} person(s) kept where they stood when the story was last in this place`] } : { params: p, notes: [] };
 }
 
-/** The place's blocking after a scene: everyone in it where they now stand, the people not in it where they were. */
-export function blockingAfter(p: RenderStageParams, before: Blocking | undefined): Blocking {
+/**
+ * The place's blocking after a scene: everyone in it where they now stand, the people not in it where they were. A
+ * person is remembered by where their head is in their last pose (KI-735): every shot opens on the person's base
+ * drawing, so the next shot of the place puts that drawing's head where this one left it, whatever pose they ended in.
+ */
+export function blockingAfter(p: RenderStageParams, before: Blocking | undefined, headAt: HeadPlace = poseShift): Blocking {
   const next = new Map(before ?? []);
   for (const a of p.actors) {
     const who = personOf(a);
-    if (who !== null) next.set(who, a.x);
+    if (who !== null) next.set(who, a.x + headAt(a, a.poses[a.poses.length - 1]!));
   }
   return next;
 }

@@ -3308,6 +3308,22 @@ are now code:
   `withPoseScales`, a grown pose kept under the frame top). The renderer
   draws that pose at `height × scale`, feet where they were. The look
   bench measures its sprites the same way. KI-691.
+- One head place per person, whatever the pose. The render also measures
+  where each character drawing's head is across its picture
+  (`headXOfAlpha`: in each row of the top 30% of the figure, the middle of
+  its widest solid run; the median over the rows at least 0.85 as wide as
+  the widest), and the scene builder moves each later pose of a person
+  sideways so the head stays where the first upright pose had it
+  (`withHeadsKept`; `StagePose.dx`, a share of the actor's height, -0.5 to
+  0.5, mirrored with the actor; lying or flying poses wider than 1.2 times
+  their height, unmeasured ones and moves over 0.25 stay put). The
+  renderer draws the pose that far to the side (`poseShiftOf`) and keeps
+  the name label over the head; staging's boxes (`figureAt`,
+  `actorHalfWidth`, the spacing) count the move, and a place remembers each
+  person by where their head was (`headPlaceOf`, `blockingAfter` and
+  `keepBlocking`), so the next shot of the place puts its first pose's
+  head there. The job's poses progress line counts the moved changes of
+  pose. KI-735.
 - People read on a night set. With `set.tint.keepPops`, the set takes the
   grade in full (a multiply in the backdrop's layer) and the cast takes
   `CAST_GRADE_SHARE` (45%) of it as a colour-matrix filter on the cast

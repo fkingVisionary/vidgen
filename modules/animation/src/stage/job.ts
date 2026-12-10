@@ -77,7 +77,7 @@ import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPla
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
-import { measurePoseScales } from './pose-scale.ts';
+import { measurePoses, type PoseHead } from './pose-scale.ts';
 import { placesOf, type PlacesOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -493,11 +493,15 @@ class RenderRun {
         }
       });
 
-      // One head size per person whatever the pose (STAGE-1): every character sprite the render has, measured once.
-      this.poseScale = await this.timed('poses', () => measurePoseScales(publicFiles.keys(), (path) => readFile(join(pub, path)).then((b) => new Uint8Array(b), () => null)));
-      if (this.poseScale.size) {
+      // One head size and one head place per person whatever the pose (STAGE-1, KI-735): every character sprite the
+      // render has, measured once.
+      const measured = await this.timed('poses', () => measurePoses(publicFiles.keys(), (path) => readFile(join(pub, path)).then((b) => new Uint8Array(b), () => null)));
+      this.poseScale = measured.scales;
+      this.poseHead = measured.heads;
+      if (this.poseScale.size || this.poseHead.size) {
         built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
-        await ctx.progress(`Poses: ${this.poseScale.size} seated, crouching or reaching pose(s) drawn at their own size, so each person keeps one head size`, { step: 'poses', scaled: this.poseScale.size });
+        const kept = posesMoved(built.assembled.spec.scenes);
+        if (this.poseScale.size || kept) await ctx.progress(`Poses: ${this.poseScale.size} seated, crouching or reaching pose(s) drawn at their own size, so each person keeps one head size; ${kept} change(s) of pose moved sideways, so the head stays in place`, { step: 'poses', scaled: this.poseScale.size, kept });
       }
 
       // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
@@ -857,6 +861,8 @@ class RenderRun {
   private readonly ambient = new Map<string, Ambient | null>();
   /** Pose sprite → its share of the actor's height (STAGE-1, pose-scale.ts), measured once the sprites are downloaded. */
   private poseScale = new Map<string, number>();
+  /** Character sprite → where its head is across its picture (KI-735, pose-scale.ts), measured with the scales. */
+  private poseHead = new Map<string, PoseHead>();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
   private readonly cornerLuma = new Map<string, number | null>();
   /**
@@ -1079,9 +1085,10 @@ class RenderRun {
     // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops.
     const surfaces = surfacesFor(this.surfaces, stagingRules(inputs.guide.content.profile));
     const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
+    const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
     const captions = captionsBandOf(inputs.guide.content);
-    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) });
+    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) });
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({
@@ -2077,6 +2084,13 @@ const choreographySummary = (x: ObjectGenerationResult<ChoreographyOutput>) => (
 
 /** A structured answer that did not validate against its schema (asking again with the errors usually fixes it). */
 export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json/i.test(err.message);
+
+/** The changes of pose moved sideways to keep a head in place (KI-735), over a spec's stage scenes. */
+function posesMoved(scenes: readonly SpecScene[]): number {
+  let n = 0;
+  for (const s of scenes) if (s.template === 'stage') for (const a of (s.params as Pick<RenderStageParams, 'actors'>).actors) n += a.poses.filter((p) => p.dx).length;
+  return n;
+}
 
 /** The note a second attempt carries: the validation errors of the first answer. */
 export function schemaCorrection(message: string): string {

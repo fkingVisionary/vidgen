@@ -13,6 +13,7 @@ import {
   mixColour,
   popWobble,
   poseIndexAt,
+  poseShiftOf,
   poseSquash,
   propAt,
   rotationAt,
@@ -46,6 +47,15 @@ describe('poses', () => {
     expect(poseSquash(poses, 1000)).toBe(1);
     close(poseSquash(poses, 1000 + STAGE_MOTION.squashMs / 2), 1 + STAGE_MOTION.squash);
     expect(poseSquash(poses, 1000 + STAGE_MOTION.squashMs)).toBe(1);
+  });
+
+  it('draws a pose moved sideways by its share of the height, mirrored with the actor (KI-735)', () => {
+    expect(poseShiftOf({ dx: 0.1 }, 500, false)).toBeCloseTo(50, 9);
+    expect(poseShiftOf({ dx: 0.1 }, 500, true)).toBeCloseTo(-50, 9);
+    expect(poseShiftOf({ dx: -0.2 }, 0.5, undefined)).toBeCloseTo(-0.1, 9);
+    // A pose drawn where its actor stands, flipped or not: exactly 0 (never -0).
+    expect(Object.is(poseShiftOf({}, 500, true), 0)).toBe(true);
+    expect(Object.is(poseShiftOf({ dx: 0 }, 500, true), 0)).toBe(true);
   });
 
   it('hops in an arc and talks inside its ranges', () => {
