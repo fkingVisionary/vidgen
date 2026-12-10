@@ -5,6 +5,7 @@ import {
   NARRATOR_MODES,
   RenderSpec,
   RenderStageParams,
+  narratorCutMs,
   narratorModeIssues,
   narratorMomentEdges,
   narratorZone,
@@ -18,6 +19,7 @@ import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox } from '@docengine/ren
 import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
 import {
+  ACTION_CUT_GAP_MS,
   HANDOVER_WORDS,
   HEDGE_WORDS,
   PRESENTER_CAMERA,
@@ -138,14 +140,14 @@ const shots: ShotInput[] = SHOTS.map((s, i) => ({
 const assemble = (ss: readonly SpecScene[], narrator?: RenderNarrator) => assembleSpec({ scenes: ss, shots, words, title: { text: 'The Dancing Plague', subtitle: null }, width: W, height: H, titleMs: TITLE_MS, ...(narrator ? { narrator } : {}) });
 
 /** narrate over the stand-in story with a guide's caption look (Say What?'s by default; null: none). */
-function narrated(profile: ChannelNarrator, captionLook: CaptionLook | null = SAY_WHAT_CAPTION_LOOK) {
+function narrated(profile: ChannelNarrator, captionLook: CaptionLook | null = SAY_WHAT_CAPTION_LOOK, story: readonly SpecScene[] = scenes) {
   const cornerZone = narratorZone(profile, W / H).reserved;
   const corners = new Map<string, ClearedCorner>();
-  for (const s of scenes) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
+  for (const s of story) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
   return narrate({
-    final: scenes,
-    stills: scenes.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })),
-    reports: scenes.map((s) => ({ id: s.id, notes: [] })),
+    final: story,
+    stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })),
+    reports: story.map((s) => ({ id: s.id, notes: [] })),
     corners,
     assemble,
     shots,
@@ -318,11 +320,29 @@ describe("narrate with Say What?'s modes (SW-042) on a stand-in story", () => {
       expect(windows.some((w) => x.fromMs >= w.fromMs && x.toMs <= w.toMs)).toBe(true);
       expect(x.toMs - x.fromMs).toBeGreaterThanOrEqual(NARRATOR_MODES.actionMs.min);
       for (const e of changes) expect(e <= x.fromMs - MODES.changeGapMs || e >= x.toMs + MODES.changeGapMs, `a change at ${e} near the ${x.kind} at ${x.fromMs}`).toBe(true);
+      // Never across a cut of the picture, nor within ACTION_CUT_GAP_MS of one (R9).
+      for (const [i, s] of spec.scenes.entries()) {
+        if (i === 0) continue;
+        const cut = narratorCutMs(spec.scenes[i - 1]!, s);
+        expect(cut <= x.fromMs - ACTION_CUT_GAP_MS || cut >= x.toMs + ACTION_CUT_GAP_MS, `the cut at ${cut} near the ${x.kind} at ${x.fromMs}`).toBe(true);
+      }
     }
     // One a sentence: no two actions start in the same line.
     const lines = sentencesOf(timelineCaptionWords(words, TITLE_MS, 1e9)).map((x) => ({ from: x.startMs, to: x.endMs }));
     const lineOf = (t: number) => lines.findIndex((l, i) => t >= l.from && t < (lines[i + 1]?.from ?? Infinity));
     expect(new Set(actions.map((x) => lineOf(x.fromMs))).size).toBe(actions.length);
+  });
+
+  it('moves on no cut of the picture: an action due across a cut goes a word or two on, clear of it, or is dropped (R9)', () => {
+    // The story's hop, with its shot cut in two 150 ms into it (the spec's timeline is the scenes' after the title).
+    const hop = moments.flatMap((m) => m.actions ?? []).find((x) => x.kind === 'hop')!;
+    const cut = hop.fromMs + 150;
+    const at = cut - n.assembled.offsetMs;
+    const host = scenes.find((x) => x.startMs + 1000 < at && x.endMs - 1000 > at)!;
+    const split = scenes.flatMap((x) => (x === host ? [{ ...x, endMs: at }, { ...x, id: `${x.id}b`, startMs: at }] : [x]));
+    const moved = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, split).assembled.spec.narrator!.modes!.moments.flatMap((m) => m.actions ?? []);
+    expect(moved.length).toBeGreaterThan(0);
+    for (const x of moved) expect(cut <= x.fromMs - ACTION_CUT_GAP_MS || cut >= x.toMs + ACTION_CUT_GAP_MS, `the ${x.kind} at ${x.fromMs}`).toBe(true);
   });
 
   it('shows every entrance, exit and action of the vocabulary on this story (the preview clip is its render)', () => {

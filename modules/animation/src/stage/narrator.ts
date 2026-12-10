@@ -1053,6 +1053,9 @@ function lookTarget(p: RenderStageParams | null, ms: number, words: readonly str
   return who ? { ...head(who), named: false } : { x: 0.62, y: 0.45, named: false };
 }
 
+/** How far an action in place keeps from a cut of the picture, before and after (planModes). */
+export const ACTION_CUT_GAP_MS = 200;
+
 /**
  * His modes over a story (SW-042), planned from its lines: where he steps in large (presenter beats: the set-up, a
  * turn's answer, the payoff, with room made by staging or, failing that, the camera), where he pops up (a "?" line, a
@@ -1260,6 +1263,9 @@ export function planModes(a: ModePlanInput): ModePlan {
       if (host && (from < host.fromMs + changeGap || to > host.toMs - changeGap)) return false;
       if (!host && !moments.every((m) => m.kind === 'corner' || to + changeGap <= m.fromMs || from >= m.toMs + changeGap)) return false;
       if (edges().some((e) => Math.abs(e - from) < changeGap || Math.abs(e - to) < changeGap || (e > from && e < to))) return false;
+      // Never across a cut, nor within ACTION_CUT_GAP_MS of one: the picture changing while he moves reads as a jolt,
+      // as though he were put back in his place (R9: his hop on SH017's cut). A word or two on, clear of it, instead.
+      if (at.some((t, j) => j > 0 && j < n && t > from - ACTION_CUT_GAP_MS && t < to + ACTION_CUT_GAP_MS)) return false;
       return !actions.some((y) => from < y.toMs + M.actions.gapMs && to + M.actions.gapMs > y.fromMs);
     };
     // Where it is due, else a little later in its line (a word or two on), never past the line's end.
