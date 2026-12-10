@@ -185,6 +185,92 @@ describe('the windows: required and optional step-asides', () => {
   });
 });
 
+/** Stage scenes tiling the video from 0, each showing a place (its set's picture): [id, length ms, place]. */
+function placesOf(list: readonly [string, number, string][]): NarratorScene[] {
+  return scenesOf(list.map(([id, ms]): [string, number] => [id, ms])).map((s, i) => ({ ...s, params: { set: { background: list[i]![2] } } }));
+}
+
+describe('one shot away within a place (KI-757)', () => {
+  // Story 1's roof: the look judge found him in the way in one shot of eight, and he blinked out at its first cut and
+  // back in at its last, between two shots of the same roof; the review read him as missing from the shot.
+  it('a required step-aside of one shot between two of its place is held to the nearer change of place', () => {
+    const scenes = placesOf([
+      ['a', 6000, 'office'],
+      ['b', 5000, 'roof'],
+      ['c', 4000, 'roof'],
+      ['d', 3000, 'roof'],
+      ['e', 3500, 'roof'],
+      ['f', 8000, 'hangar'],
+    ]);
+    const p = planNarrator({ scenes, durationMs: 29_500, shots: scenes.map((s) => shot(s.id)), narrator: NARRATOR, look: new Set(['c']) });
+    // Before it, b adds 5 s away; after it, d and e add 6.5 s: he goes at the cut into the roof and comes back at d.
+    expect(p.states).toEqual([null, 'look', 'look', null, null, null]);
+    expect(p.held).toEqual([{ sceneId: 'b', for: 'c', reason: 'look' }]);
+    expect(p.blinks).toEqual([]);
+    expect(p.windows.map((w) => [w.fromMs, w.toMs])).toEqual([
+      [0, 6000],
+      [15_000, 29_500],
+    ]);
+  });
+
+  it('the side that keeps him away the least is taken, and a corner that cannot be cleared is held the same way', () => {
+    const scenes = placesOf([
+      ['a', 6000, 'office'],
+      ['b', 7000, 'roof'],
+      ['c', 4000, 'roof'],
+      ['d', 3000, 'roof'],
+      ['e', 8000, 'hangar'],
+    ]);
+    const p = planNarrator({ scenes, durationMs: 28_000, shots: scenes.map((s) => shot(s.id)), narrator: NARRATOR, blocked: new Set(['c']) });
+    expect(p.states).toEqual([null, null, 'zone', 'zone', null]);
+    expect(p.held).toEqual([{ sceneId: 'd', for: 'c', reason: 'zone' }]);
+  });
+
+  it('held either way he would be away longer than maxAwayMs: it stays one shot, noted', () => {
+    const scenes = placesOf([
+      ['a', 8000, 'office'],
+      ['b', 12_000, 'roof'],
+      ['c', 4000, 'roof'],
+      ['d', 12_000, 'roof'],
+      ['e', 8000, 'hangar'],
+    ]);
+    const p = planNarrator({ scenes, durationMs: 44_000, shots: scenes.map((s) => shot(s.id)), narrator: NARRATOR, look: new Set(['c']) });
+    expect(16_000).toBeGreaterThan(NARRATOR.maxAwayMs);
+    expect(p.states).toEqual([null, null, 'look', null, null]);
+    expect(p.held).toEqual([]);
+    expect(p.blinks).toEqual(['c']);
+  });
+
+  it('an optional step-aside of one shot between two of its place is not taken; at a change of place it is', () => {
+    const shots = [shot('a'), shot('b'), shot('c', { shotType: 'EXTREME_WIDE' }), shot('d')];
+    const within = placesOf([
+      ['a', 10_000, 'office'],
+      ['b', 10_000, 'roof'],
+      ['c', 4000, 'roof'],
+      ['d', 10_000, 'roof'],
+    ]);
+    const inPlace = planNarrator({ scenes: within, durationMs: 34_000, shots, narrator: { ...NARRATOR, targetCoverage: 0.5 } });
+    expect(inPlace.taken).toEqual([]);
+    expect(inPlace.states).toEqual([null, null, null, null]);
+    const between = placesOf([
+      ['a', 10_000, 'office'],
+      ['b', 10_000, 'roof'],
+      ['c', 4000, 'yard'],
+      ['d', 10_000, 'roof'],
+    ]);
+    const atChange = planNarrator({ scenes: between, durationMs: 34_000, shots, narrator: { ...NARRATOR, targetCoverage: 0.5 } });
+    expect(atChange.taken).toEqual([{ sceneId: 'c', reason: 'wide' }]);
+  });
+
+  it('scenes with no set picture are no place: a step-aside between them is planned as before', () => {
+    const scenes = scenesOf([['a', 8000], ['b', 4000], ['c', 8000]]);
+    const p = planNarrator({ scenes, durationMs: 20_000, shots: scenes.map((s) => shot(s.id)), narrator: NARRATOR, look: new Set(['b']) });
+    expect(p.states).toEqual([null, 'look', null]);
+    expect(p.held).toEqual([]);
+    expect(p.blinks).toEqual([]);
+  });
+});
+
 describe('steering toward the target coverage', () => {
   it('the climax is the first shot of the story’s last TURN or REVEAL beat', () => {
     expect(climaxShot(storyShots)).toBe('s7');

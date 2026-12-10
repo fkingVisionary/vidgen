@@ -112,7 +112,14 @@ import type { ShotInput, StageWord } from './types.ts';
  *   profile's target plus NARRATOR_TIMING.coverageSlack, never making a run
  *   away longer than the profile's maxAwayMs, and given up in reverse while
  *   he is under the target. A window lasts at least minWindowMs and a run
- *   away (made of optional step-asides only) at least minAwayMs. Windows
+ *   away (made of optional step-asides only) at least minAwayMs. He never
+ *   steps aside for one shot alone between two shots of its place he is on
+ *   screen in (KI-757: story 1's roof, where he blinked out at one cut and
+ *   back in at the next and the review read him as missing): an optional
+ *   step-aside so is not taken, and a required one is held to the nearer
+ *   change of place (the side that keeps him away the least), so he goes at
+ *   a cut into or out of the place, when the run away stays within
+ *   maxAwayMs; otherwise it stays a shot, noted (plan.blinks). Windows
  *   switch at the cuts (narratorCutMs); a window is split where the halo
  *   changes, the two halves touching ('cut' between them).
  * - The track: each on-screen shot gets a beat of NARRATOR_REACTIONS (first
@@ -515,6 +522,10 @@ export interface NarratorPlan {
   climax: string | null;
   /** The optional step-asides taken, in the order taken. */
   taken: { sceneId: string; reason: NarratorAwayReason }[];
+  /** Scenes he stays aside in to the change of place, for a required step-aside of one shot within it (KI-757): that shot and its reason. */
+  held: { sceneId: string; for: string; reason: NarratorAwayReason }[];
+  /** Required step-asides of one shot within a run of their place that could not be held to a change of place within maxAwayMs (KI-757). */
+  blinks: string[];
 }
 
 const REQUIRED = new Set<NarratorAwayReason>(['template', 'zone', 'look']);
@@ -542,6 +553,13 @@ interface Run {
   from: number;
   to: number;
   on: boolean;
+}
+
+/** The place a scene shows: a stage scene's set picture (null: not a stage scene, or no set picture). */
+function placeOf(s: NarratorScene): string | null {
+  if (s.template !== 'stage') return null;
+  const set = (s.params as { set?: { background?: unknown } } | null | undefined)?.set;
+  return typeof set?.background === 'string' && set.background ? set.background : null;
 }
 
 /** Maximal runs of scenes all on screen or all away. */
@@ -603,10 +621,52 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
     runsOf(s)
       .filter((r) => !r.on && s.slice(r.from, r.to).some((x) => x !== null && !REQUIRED.has(x)))
       .reduce((m, r) => Math.max(m, spanMs(r.from, r.to)), 0);
+  // A step-aside of one shot between two shots of its place he is on screen in reads as him blinking out (KI-757).
+  const place = a.scenes.map(placeOf);
+  const blinkAt = (s: readonly (NarratorAwayReason | null)[], i: number) =>
+    i > 0 && i < n - 1 && s[i] !== null && s[i - 1] === null && s[i + 1] === null && place[i] !== null && place[i - 1] === place[i] && place[i + 1] === place[i];
+  /** The run of states s holds i in. */
+  const runAt = (s: readonly (NarratorAwayReason | null)[], i: number) => runsOf(s).find((r) => r.from <= i && i < r.to)!;
+  // A required one is held to the nearer change of place: of the shots before it in its place and those after it, the
+  // side that adds the least time away, if the run away it makes stays within maxAwayMs (else it stays one shot).
+  const held: { i: number; for: number; reason: NarratorAwayReason }[] = [];
+  const blinks: number[] = [];
+  const withHolds = normalize(required);
+  for (let i = 1; i < n - 1; i++) {
+    if (!blinkAt(withHolds, i)) continue;
+    const reason = withHolds[i]!;
+    let lo = i;
+    while (lo > 0 && place[lo - 1] === place[i]) lo--;
+    let hi = i + 1;
+    while (hi < n && place[hi] === place[i]) hi++;
+    const ways = [
+      [lo, i],
+      [i + 1, hi],
+    ]
+      .map(([from, to]) => {
+        const s = [...withHolds];
+        const added: number[] = [];
+        for (let k = from!; k < to!; k++) if (s[k] === null) (s[k] = reason), added.push(k);
+        const r = runAt(s, i);
+        return { s, added, addedMs: added.reduce((m, k) => m + len(k), 0), longest: spanMs(r.from, r.to) };
+      })
+      .filter((w) => w.longest <= a.narrator.maxAwayMs)
+      .sort((x, y) => x.addedMs - y.addedMs);
+    const way = ways[0];
+    if (!way) {
+      blinks.push(i);
+      continue;
+    }
+    for (const k of way.added) held.push({ i: k, for: i, reason });
+    withHolds.splice(0, n, ...way.s);
+  }
   const withTaken = (taken: readonly { i: number; reason: NarratorAwayReason }[]) => {
-    const s = [...required];
+    const s = [...withHolds];
     for (const c of taken) s[c.i] = c.reason;
-    return normalize(s);
+    const out = normalize(s);
+    // An optional one is not taken.
+    for (let i = 1; i < n - 1; i++) if (blinkAt(out, i) && !REQUIRED.has(out[i]!)) out[i] = null;
+    return out;
   };
 
   // Steering: optional step-asides in rank order while he is on screen more than the target plus the slack, never a
@@ -692,6 +752,8 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
     restFace,
     climax: climaxAt >= 0 ? a.scenes[climaxAt]!.id : null,
     taken: taken.map((c) => ({ sceneId: a.scenes[c.i]!.id, reason: c.reason })),
+    held: held.map((h) => ({ sceneId: a.scenes[h.i]!.id, for: a.scenes[h.for]!.id, reason: h.reason })),
+    blinks: blinks.map((i) => a.scenes[i]!.id),
   };
 }
 
@@ -1632,9 +1694,12 @@ export function narrate(a: NarrateInput): Narrated {
     const row = a.reports.find((r) => r.id === s.id);
     const i = spec.scenes.findIndex((x) => x.id === s.id);
     const reason = i >= 0 ? plan.states[i] : null;
-    if (reason === 'zone') row?.notes.push(`the narrator steps aside: ${c?.notes.join('; ') || 'his corner could not be cleared'}`);
-    if (reason === 'look') row?.notes.push('the narrator steps aside: the look judge found him in the way');
-    if (reason && reason !== 'zone' && reason !== 'look' && reason !== 'template') row?.notes.push(`the narrator steps aside (${reason}): the shot plays full frame`);
+    const hold = plan.held.find((h) => h.sceneId === s.id);
+    if (hold && reason !== null) row?.notes.push(`the narrator stays aside to the change of place: he steps aside for ${hold.for} (${hold.reason}), and one shot away between two of its place reads as him missing (KI-757)`);
+    else if (reason === 'zone') row?.notes.push(`the narrator steps aside: ${c?.notes.join('; ') || 'his corner could not be cleared'}`);
+    else if (reason === 'look') row?.notes.push('the narrator steps aside: the look judge found him in the way');
+    else if (reason && reason !== 'template') row?.notes.push(`the narrator steps aside (${reason}): the shot plays full frame`);
+    if (plan.blinks.includes(s.id)) row?.notes.push(`the narrator steps aside for this one shot of its place: held to a change of place he would be away longer than ${a.narrator.maxAwayMs / 1000} s (KI-757)`);
     if (!on.has(s.id) || !c?.cleared || !c.changed) return s;
     row?.notes.push(...c.notes);
     const still = a.stills.find((x) => x.id === s.id);

@@ -41,12 +41,21 @@ type SpringConfig = { damping: number; stiffness: number };
 /**
  * The springs of an entrance, an exit, a pop and a shape appearing. The
  * cartoon's overshoot; a calm stage's settle without (a damping of at least
- * 2·√stiffness, mass 1, never overshoots).
+ * 2·√stiffness, mass 1, never overshoots). `enter` is a person popping in
+ * where they stand (from 'none': they grow in); `arrive` is a person coming
+ * in from a side or the top or bottom, which settles on their place without
+ * overshoot on either stage (KI-758: the cartoon's entrance spring went an
+ * eighth of the way past the place and back, about 6% of the frame for a man
+ * coming in from the right of story 1's hangar, and the review read him as
+ * jumping along the door).
  */
-export const STAGE_SPRINGS: Record<StageMotion, Record<'enter' | 'exit' | 'pop' | 'appear', SpringConfig>> = {
-  cartoon: { enter: { damping: 12, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } },
-  calm: { enter: { damping: 200, stiffness: 120 }, exit: { damping: 200, stiffness: 120 }, pop: { damping: 200, stiffness: 180 }, appear: { damping: 200, stiffness: 160 } },
+export const STAGE_SPRINGS: Record<StageMotion, Record<'enter' | 'arrive' | 'exit' | 'pop' | 'appear', SpringConfig>> = {
+  cartoon: { enter: { damping: 12, stiffness: 120 }, arrive: { damping: 22, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } },
+  calm: { enter: { damping: 200, stiffness: 120 }, arrive: { damping: 200, stiffness: 120 }, exit: { damping: 200, stiffness: 120 }, pop: { damping: 200, stiffness: 180 }, appear: { damping: 200, stiffness: 160 } },
 };
+
+/** The spring a person's entrance moves on: a pop-in ('none') grows with the stage's entrance spring, anything else arrives without overshoot (KI-758). */
+export const entranceSpring = (from: StageActor['enter']['from'], motion: StageMotion): SpringConfig => STAGE_SPRINGS[motion][from === 'none' ? 'enter' : 'arrive'];
 
 /** A pop's wobble (degrees) at a frame; a calm stage's pops hold still. */
 export const popWobble = (frame: number, motion: StageMotion = 'cartoon'): number => (motion === 'calm' ? 0 : Math.sin(frame / 6) * 3);

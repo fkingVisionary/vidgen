@@ -101,8 +101,8 @@ const { words, spans } = timed(SHOTS);
 const SPRITE = 'cast/townsperson-mock.png';
 const actor = (id: string, x: number, o: Partial<StageActor> = {}): StageActor => ({ id, poses: [{ atMs: 0, sprite: SPRITE }], x, y: 0.95, height: 0.58, enter: { atMs: 0, from: 'none' }, hops: [], talk: [], zIndex: 10, ...o }) as StageActor;
 const still = [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' as const }];
-const stage = (actors: StageActor[], camera: RenderStageParams['camera']['keys'] = still): RenderStageParams =>
-  RenderStageParams.parse({ set: { background: 'cast/set-stage.png', colour: '#6b4a2f' }, actors, props: [], pops: [], shapes: [], camera: { keys: camera }, effects: [] });
+const stage = (actors: StageActor[], camera: RenderStageParams['camera']['keys'] = still, background = 'cast/set-stage.png'): RenderStageParams =>
+  RenderStageParams.parse({ set: { background, colour: '#6b4a2f' }, actors, props: [], pops: [], shapes: [], camera: { keys: camera }, effects: [] });
 const CAST: Record<string, RenderStageParams> = {
   SH001: stage([actor('troffea', 0.5, { label: 'Frau Troffea', zIndex: 12 }), actor('t2', 0.68, { flip: true }), actor('t3', 0.84, { flip: true })]),
   SH002: stage([actor('dancer', 0.48, { zIndex: 12 }), actor('o1', 0.66, { flip: true }), actor('o2', 0.82, { flip: true })]),
@@ -111,7 +111,9 @@ const CAST: Record<string, RenderStageParams> = {
     { atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' },
     { atMs: 12_000, zoom: 1.04, x: 0.01, y: 0, ease: 'smooth' },
   ]),
-  SH006: stage([actor('a1', 0.34), actor('a2', 0.52), actor('a3', 0.7, { flip: true }), actor('a4', 0.88, { flip: true })]),
+  // The climax, in a place of its own: he steps aside for it at a change of place, so the story shows his return (a
+  // step-aside of one shot between two of its place is not taken, KI-757).
+  SH006: stage([actor('a1', 0.34), actor('a2', 0.52), actor('a3', 0.7, { flip: true }), actor('a4', 0.88, { flip: true })], still, 'cast/set-square.png'),
   SH007: stage([actor('physician', 0.44, { label: 'Physician', talk: [[2600, 4200]] }), actor('w1', 0.6, { flip: true }), actor('w2', 0.76, { flip: true }), actor('w3', 0.9, { flip: true, height: 0.52, y: 0.9 })]),
   SH008: stage([actor('priest', 0.5, { talk: [[400, 3000]] }), actor('d1', 0.68, { flip: true }), actor('d2', 0.84, { flip: true })]),
 };

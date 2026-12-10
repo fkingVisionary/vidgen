@@ -17,6 +17,7 @@ import {
   propAt,
   rotationAt,
   sideOffset,
+  entranceSpring,
   STAGE_MOTION,
   STAGE_SPRINGS,
   stageMotionOf,
@@ -252,11 +253,27 @@ describe('a calm stage (an illustrated look)', () => {
       // As stiff as the cartoon's: it arrives as quickly, only without the bounce.
       expect(config.stiffness, name).toBe(STAGE_SPRINGS.cartoon[name as keyof typeof STAGE_SPRINGS.cartoon].stiffness);
     }
-    // The cartoon's overshoot, as before.
-    expect(STAGE_SPRINGS.cartoon).toEqual({ enter: { damping: 12, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } });
-    for (const config of Object.values(STAGE_SPRINGS.cartoon)) expect(ratio(config)).toBeLessThan(1);
+    // The cartoon's overshoot, as before, but for a person arriving from a side (KI-758).
+    expect(STAGE_SPRINGS.cartoon).toEqual({ enter: { damping: 12, stiffness: 120 }, arrive: { damping: 22, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } });
+    for (const [name, config] of Object.entries(STAGE_SPRINGS.cartoon)) {
+      if (name === 'arrive') expect(ratio(config), name).toBeGreaterThanOrEqual(1);
+      else expect(ratio(config), name).toBeLessThan(1);
+    }
     expect(popWobble(7, 'calm')).toBe(0);
     expect(popWobble(7)).toBe(Math.sin(7 / 6) * 3);
+  });
+
+  it('a person coming in from a side settles on their place without passing it; one popping in where they stand still grows past full size (KI-758)', () => {
+    const ratio = (config: { damping: number; stiffness: number }) => config.damping / (2 * Math.sqrt(config.stiffness));
+    for (const from of ['left', 'right', 'top', 'bottom'] as const) {
+      expect(entranceSpring(from, 'cartoon'), from).toEqual(STAGE_SPRINGS.cartoon.arrive);
+      expect(ratio(entranceSpring(from, 'cartoon')), from).toBeGreaterThanOrEqual(1);
+    }
+    // As stiff as the pop-in: he arrives as quickly, only without sliding past his place.
+    expect(STAGE_SPRINGS.cartoon.arrive.stiffness).toBe(STAGE_SPRINGS.cartoon.enter.stiffness);
+    expect(entranceSpring('none', 'cartoon')).toEqual(STAGE_SPRINGS.cartoon.enter);
+    expect(ratio(entranceSpring('none', 'cartoon'))).toBeLessThan(1);
+    expect(entranceSpring('right', 'calm')).toEqual(STAGE_SPRINGS.calm.arrive);
   });
 
   it('counts no hops, talking or rebounds as motion in the still check: it draws none of them', () => {

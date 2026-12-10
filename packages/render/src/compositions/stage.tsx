@@ -17,6 +17,7 @@ import {
   propAt,
   rotationAt,
   sideOffset,
+  entranceSpring,
   STAGE_SPRINGS,
   stageMotionOf,
   turnAbout,
@@ -144,7 +145,7 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
   const footX = actor.x * width;
   const footY = actor.y * height;
   const motion = stageMotionOf(style);
-  const enter = spring({ frame: frame - enterFrame, fps, config: STAGE_SPRINGS[motion].enter });
+  const enter = spring({ frame: frame - enterFrame, fps, config: entranceSpring(actor.enter.from, motion) });
   const leave = exitFrame !== null ? spring({ frame: frame - exitFrame, fps, config: STAGE_SPRINGS[motion].exit }) : 0;
   const from = sideOffset(actor.enter.from, footX, footY, h, width, height);
   const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
