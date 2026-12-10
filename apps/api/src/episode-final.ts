@@ -18,7 +18,7 @@ import { isPilot, type ConnectionView, type EpisodePackageView } from '@docengin
 import { NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
 import { judgeLine, qaLine } from './episode-words.ts';
-import { loadEpisodeCosts, UNTITLED_EPISODE } from './episode-views.ts';
+import { loadEpisodeCosts, playedOf, UNTITLED_EPISODE } from './episode-views.ts';
 import { mediaUrl } from './media.ts';
 
 /**
@@ -186,7 +186,7 @@ export async function loadEpisodeFinal(deps: FinalDeps, id: string): Promise<Epi
     channel,
     pilot,
     cut: cut
-      ? { id: cut.id, version: cut.version, videoUrl: cut.assetId ? mediaUrl(cut.assetId) : null, captionsUrl: cut.vttAssetId ? mediaUrl(cut.vttAssetId) : null, durationMs, chapters, stale }
+      ? { id: cut.id, version: cut.version, ...playedOf(cut), captionsUrl: cut.vttAssetId ? mediaUrl(cut.vttAssetId) : null, durationMs, chapters, stale }
       : null,
     judge: judgement ? judgeLine(judgement) : null,
     qa: qa ? qaLine(qa) : null,

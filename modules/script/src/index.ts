@@ -56,7 +56,7 @@ export {
   type StorySpecifics,
   type WordBudget,
 } from './episode.ts';
-export { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC, episodeScriptRubric } from './episode-rubric.ts';
+export { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC, SUBSCRIBE_TRANSITIONS_QUESTION, episodeScriptRubric } from './episode-rubric.ts';
 export { EPISODE_PROMPT_VERSION } from './episode-prompts.ts';
 export { DEFAULT_SCRIPT_CONFIG, SCRIPT_MODES, SCRIPT_STEPS, parseNarrationModes, parseScriptModels, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
 export { EPISODE_STORY_PROMPT_SUFFIX, NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, SPOKEN_MARKING, scriptPromptVersion, withHonestyLabels } from './prompts.ts';

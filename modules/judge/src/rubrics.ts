@@ -275,8 +275,8 @@ export const FRAME_SCRIPT_RUBRIC: Rubric = EPISODE_SCRIPT_RUBRIC;
  * judges the intro on giving nothing away instead of the cold open's tease). `narrator`: the render under review carries
  * the narrator on screen (a presenter-only stage's render is judged on him too).
  */
-export function baseRubricFor(gate: JudgeGate, format: (Pick<ChannelFormat, 'key' | 'stories'> & Partial<Pick<ChannelFormat, 'parts'>>) | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM', narrator = false): Rubric {
-  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME') return format?.parts ? episodeScriptRubric(openingStyleOf({ parts: format.parts })) : FRAME_SCRIPT_RUBRIC;
+export function baseRubricFor(gate: JudgeGate, format: (Pick<ChannelFormat, 'key' | 'stories'> & Partial<Pick<ChannelFormat, 'parts'>>) | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM', narrator = false, subscribeAsk = false): Rubric {
+  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME') return format?.parts || subscribeAsk ? episodeScriptRubric(format?.parts ? openingStyleOf({ parts: format.parts }) : 'TEASER', { subscribeAsk }) : FRAME_SCRIPT_RUBRIC;
   const story = format?.key === 'ANTHOLOGY' && format.stories ? anthologyStoryRubrics(format.stories.minutesEach)[gate] : undefined;
   const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence, narrator)[gate] : undefined;
   return story ?? staged ?? BASE_RUBRICS[gate];
@@ -316,6 +316,11 @@ export interface RubricOptions {
    * made). With a presenter-only stage it is judged with NARRATOR_ANIMATION_RUBRIC; false or absent: as before.
    */
   narrator?: boolean;
+  /**
+   * SCRIPT of an episode's frame: the frame was written with the episode's one ask to subscribe (SW-055; its saved
+   * meta, never the channel's profile, so a frame written before the channel asked is judged as it was written).
+   */
+  subscribeAsk?: boolean;
 }
 
 /**
@@ -338,7 +343,7 @@ export function rubricFor(
     const own = opts.commissioning ?? (guide?.content.profile ? { profile: guide.content.profile.editorial.commissioning, guideVersion: guide.version } : null);
     return own ? commissionRubric(own.profile, own.guideVersion) : BASE_RUBRICS.COMMISSION;
   }
-  const base = baseRubricFor(gate, format, presence, opts.kind, opts.narrator);
+  const base = baseRubricFor(gate, format, presence, opts.kind, opts.narrator, opts.subscribeAsk);
   if (!guide) return base;
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));

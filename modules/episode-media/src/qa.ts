@@ -37,6 +37,7 @@ import {
 import { z } from 'zod';
 import { CutAssemblyRecord, manifestAssets, segmentNarrationWords } from './assemble.ts';
 import { burnKeyOf } from './caption-burn.ts';
+import { masterSizeOf, masterStreamOf, sameMasterSize } from './master.ts';
 import { openingStyleOf } from './frame-render-flash.ts';
 import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
 import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, ledgerSpendUsd } from './spend.ts';
@@ -589,10 +590,14 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     return { cutId: cut.id, reportId: own.id, reused: 'own', hasBlockingErrors: own.hasBlockingErrors, overallScore: own.overallScore };
   }
 
-  // An earlier cut with the same manifest, its captions burned the same (SW-041), lends its report (one whose review answered).
+  // An earlier cut with the same manifest, its captions burned the same (SW-041) and its master the same size (SW-055),
+  // lends its report (one whose review answered).
   if (!own) {
     const burned = burnKeyOf(cut.manifest);
-    const donors = (await ctx.db.episodeCut.findMany({ where: { episodeId: cut.episodeId, manifestHash: cut.manifestHash, id: { not: cut.id } }, orderBy: { version: 'desc' }, select: { id: true, version: true, manifest: true } })).filter((d) => burnKeyOf(d.manifest) === burned);
+    const size = masterSizeOf(cut.manifest);
+    const donors = (await ctx.db.episodeCut.findMany({ where: { episodeId: cut.episodeId, manifestHash: cut.manifestHash, id: { not: cut.id } }, orderBy: { version: 'desc' }, select: { id: true, version: true, manifest: true } })).filter(
+      (d) => burnKeyOf(d.manifest) === burned && sameMasterSize(masterSizeOf(d.manifest), size),
+    );
     const lent = donors.length ? await ctx.db.qaReport.findMany({ where: { episodeCutId: { in: donors.map((d) => d.id) }, qaVersion: EPISODE_QA_VERSION }, orderBy: { createdAt: 'desc' } }) : [];
     const donor = lent.find((r) => reviewDone(r.findings));
     if (donor) {
@@ -659,7 +664,8 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     const soundOf = (key: string) => (record.success ? record.data.segments.find((x) => x.key === key) : undefined);
     const findings: EpisodeQaFinding[] = [
       ...fromDetections(assessDetections(detections, timeline)),
-      ...streamFindings(probe, target),
+      // The master's own size (SW-055: a 2160p master is the segments' stream at twice their size), as its cut records it.
+      ...streamFindings(probe, masterStreamOf(cut.manifest, target)),
       ...durationFindings(masterMs, segmentsMs, settings.data.runtimeMinutes),
       ...avFindings(
         probe,

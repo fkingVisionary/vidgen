@@ -301,6 +301,12 @@ export const EpisodeScriptMeta = z.object({
    * a teaser cold open (TEASER), checked as before.
    */
   opening: EpisodeOpeningMeta.optional(),
+  /**
+   * The part that asks the viewer to subscribe, once (SW-055: the transition after the first story, where the channel
+   * asks), so the ask's check runs again from the version alone. Absent: the episode asks nothing, and nothing is
+   * checked (every version written before it).
+   */
+  subscribeAsk: z.object({ key: SegmentKey }).optional(),
 });
 export type EpisodeScriptMeta = z.infer<typeof EpisodeScriptMeta>;
 

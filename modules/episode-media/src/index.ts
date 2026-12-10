@@ -35,6 +35,28 @@ export { TITLE_PREVIEW_CAP_USD, TITLE_PREVIEW_MAX_CHARS, TitlePreviewJobInput, T
 export { ASSEMBLE_STEPS, CutAssemblyRecord, createEpisodeAssembleStage, cutJobPrefix, cutManifestHash, EPISODE_ASSEMBLER_VERSION, type AssembleStep, type EpisodeAssembleDeps } from './assemble.ts';
 // CAPS-1 (SW-041): the episode's burned-in captions, and one story previewed with them.
 export { CutCaptionBurn, burnKeyOf, captionBurnKey, captionBurnOf, type EpisodeCaptionBurn } from './caption-burn.ts';
+export {
+  CutMaster,
+  CutWatch,
+  MASTER_MAX_BYTES,
+  MASTER_SCALE,
+  UHD_MASTER_CRF,
+  UHD_MAX_KBPS,
+  UHD_MIN_KBPS,
+  WATCH_CRF,
+  WATCH_MAX_KBPS,
+  cutMasterOf,
+  cutWatchOf,
+  masterUpscaled,
+  masterFor,
+  masterMaxrateKbps,
+  masterResolutionFor,
+  masterResolutionRecorded,
+  masterSizeOf,
+  masterStreamOf,
+  sameMasterSize,
+  type EpisodeMaster,
+} from './master.ts';
 export { findStoryCaptionPreview, previewStoryCaptions, storyCaptionPreviewAsset, storyPreviewAssetId, type StoryCaptionPreview, type StoryCaptionPreviewAsset, type StoryPreviewSource } from './story-preview.ts';
 export {
   AV_TOLERANCE_MS,

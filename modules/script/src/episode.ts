@@ -13,6 +13,8 @@ import {
   fmtClock,
   spokenWordCount,
   openingStyleOf,
+  subscribeAskOf,
+  type SubscribeAsk,
   withScriptStyle,
   type ClaimVerdict,
   type EpisodeFrameRef,
@@ -136,7 +138,7 @@ export interface FrameCheckSection {
   blocks: readonly FrameCheckBlock[];
 }
 
-export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER'] as const;
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER', 'SUBSCRIBE'] as const;
 export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
 
 /** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
@@ -195,6 +197,8 @@ export interface FrameRules {
    * the INTRO says nothing any story's script names. Absent: a teaser cold open, checked as before.
    */
   opening?: { title: string; specifics: readonly StorySpecifics[] };
+  /** The part that asks the viewer to subscribe, once (SW-055). Absent: the episode asks nothing, and nothing is checked. */
+  subscribeAsk?: { key: string };
 }
 
 const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
@@ -729,6 +733,65 @@ function subjectsOf(text: string, names: ReadonlySet<string>): string[] {
   );
 }
 
+// ── The ask to subscribe (SW-055) ────────────────────────────────────────────
+
+/**
+ * A sentence that asks the viewer to subscribe: it says "subscribe" or "subscribing" (never "subscribers",
+ * "subscription" or "subscribed", which a story may name).
+ */
+const SUBSCRIBE = /\bsubscrib(?:e|ing)\b/i;
+/** The ask is one short sentence: longer is a warning (a pitch, not an ask). */
+export const SUBSCRIBE_ASK_MAX_WORDS = 16;
+/** The words the ask adds to its part's aim (never past the part's maximum). */
+export const SUBSCRIBE_ASK_AIM_WORDS = 10;
+
+/**
+ * The part that opens with the episode's one ask to subscribe (SW-055): the transition after the first story, where
+ * the channel asks after it ('after-first-story'); null where it asks nothing (or the episode has no transition).
+ */
+export function subscribeAskPart(parts: readonly { key: string; role: string }[], ask: SubscribeAsk | null): string | null {
+  return ask === 'after-first-story' ? (parts.find((p) => p.role === 'TRANSITION')?.key ?? null) : null;
+}
+
+/** The asking part's aim (SW-055): its aim and the ask's words, never past its maximum (its planned length holds). */
+export const askAim = (words: { max: number }, aim: number): number => Math.min(words.max, aim + SUBSCRIBE_ASK_AIM_WORDS);
+
+/**
+ * The episode's one ask to subscribe (SW-055): the part that asks (the transition after the first story) says it in
+ * exactly one sentence, in a FRAMING block that cites no claim, ahead of the bridge into the next story's hook; no other
+ * part asks. A missing, repeated or misplaced ask, or one in a block that states facts, is a problem; an ask longer than
+ * SUBSCRIBE_ASK_MAX_WORDS words, or in the part's last block (where the next story's hook goes), is a warning. Outside
+ * the asking part only the presenter's own lines are read (a block that cites a claim is the record: a story's own
+ * "subscribe" is no ask).
+ */
+export function checkSubscribeAsk(sections: readonly FrameCheckSection[], key: string): FrameFinding[] {
+  const out: FrameFinding[] = [];
+  const at = sections.find((s) => s.key === key);
+  for (const s of sections) {
+    s.blocks.forEach((b, i) => {
+      if (s.key !== key && b.claimKeys.length) return;
+      const asks = sentences(b.text).filter((t) => SUBSCRIBE.test(t));
+      if (!asks.length) return;
+      const ref = refOf(s, b, i);
+      if (s.key !== key) {
+        out.push(finding('SUBSCRIBE', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: only ${key} asks the viewer to subscribe, once: take "${clip(asks[0]!, 80)}" out of here`));
+        return;
+      }
+      if (b.infoClass !== 'FRAMING' || b.claimKeys.length) out.push(finding('SUBSCRIBE', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the ask to subscribe is the presenter's own line: a FRAMING block of its own that cites no claim, ahead of the bridge`));
+      for (const a of asks) {
+        const n = spokenWordCount(a);
+        if (n > SUBSCRIBE_ASK_MAX_WORDS) out.push(finding('SUBSCRIBE', 'WARNING', s, ref, `${where(s)}, block ${ref}: the ask to subscribe runs ${n} words: one short sentence of at most ${SUBSCRIBE_ASK_MAX_WORDS}`));
+      }
+      if (s.blocks.length > 1 && i === s.blocks.length - 1) out.push(finding('SUBSCRIBE', 'WARNING', s, ref, `${where(s)}, block ${ref}: the ask to subscribe comes first; the part ends on the next story's hook`));
+    });
+  }
+  const said = at ? at.blocks.reduce((n, b) => n + sentences(b.text).filter((t) => SUBSCRIBE.test(t)).length, 0) : 0;
+  const s = at ?? { seq: 0, key, blocks: [] };
+  if (at && said === 0) out.push(finding('SUBSCRIBE', 'PROBLEM', s, null, `${where(s)}: it opens with the episode's one ask to subscribe, which it does not say: one short FRAMING sentence that says "subscribe" (at most ${SUBSCRIBE_ASK_MAX_WORDS} words), ahead of the bridge`));
+  if (said > 1) out.push(finding('SUBSCRIBE', 'PROBLEM', s, null, `${where(s)}: it asks the viewer to subscribe ${said} times: ask once`, said));
+  return out;
+}
+
 /**
  * Every part asked for is written exactly once, and nothing outside the running order is. `order` is every part key of
  * the running order (default: the parts asked for); a part of the order that was not asked for is ignored.
@@ -760,6 +823,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords, rules.presenter));
     out.push(...openingChecks(s, part.key, rules));
   }
+  if (rules.subscribeAsk) out.push(...checkSubscribeAsk(sections, rules.subscribeAsk.key));
   return out;
 }
 
@@ -780,6 +844,7 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
     ownWords: meta.ownWords,
     storyCount: meta.stories.length,
     ...(meta.opening ? { opening: { title: meta.opening.title, specifics: meta.opening.specifics } } : {}),
+    ...(meta.subscribeAsk ? { subscribeAsk: { key: meta.subscribeAsk.key } } : {}),
   };
 }
 
@@ -799,6 +864,7 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
     if (words?.severity === 'PROBLEM') out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...openingChecks(s, part.key, rules));
   }
+  if (rules.subscribeAsk) out.push(...checkSubscribeAsk(sections, rules.subscribeAsk.key).filter((f) => f.severity === 'PROBLEM'));
   for (const seq of meta.unchecked ?? []) {
     const s = { seq, key: meta.parts.find((p) => p.seq === seq)?.key ?? '?', blocks: [] };
     out.push(finding('UNCHECKED', 'PROBLEM', s, null, `${where(s)}: no fact check that answered has covered it: ${AWAITS_FACT_CHECK}`));
@@ -868,6 +934,8 @@ export interface FramePart {
   /** The stories that play after this part, in playback order: their payoff claims never appear in it. */
   ahead: string[];
   title: string;
+  /** The part opens with the episode's one ask to subscribe (SW-055: the transition after the first story). */
+  subscribeAsk?: boolean;
 }
 
 interface StoryBlockView {
@@ -935,6 +1003,8 @@ export interface EpisodeFrameContext {
    */
   opening: OpeningStyle;
   flash: { title: string; specifics: StorySpecifics[] } | null;
+  /** The part that asks the viewer to subscribe, once (SW-055: the channel's publishing.subscribeAsk); null or absent: none asks. */
+  subscribeAsk?: { key: string } | null;
 }
 
 /** What a frame run checks its draft against, from its context (the parts of it the rules read). */
@@ -946,6 +1016,8 @@ export interface FrameRulesContext {
   channel: Pick<EpisodeFrameContext['channel'], 'name' | 'tagline' | 'presenter'>;
   /** A title flash (SW-033); absent or null: a teaser. */
   flash?: EpisodeFrameContext['flash'];
+  /** The part that asks the viewer to subscribe (SW-055); absent or null: none asks. */
+  subscribeAsk?: EpisodeFrameContext['subscribeAsk'];
 }
 
 /**
@@ -966,6 +1038,7 @@ export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: str
     presenter,
     storyCount: c.stories.length,
     ...(c.flash ? { opening: { title: c.flash.title, specifics: c.flash.specifics } } : {}),
+    ...(c.subscribeAsk ? { subscribeAsk: { key: c.subscribeAsk.key } } : {}),
   };
 }
 
@@ -1033,11 +1106,18 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
   const tight = storiesSec + frameTargetSec > window.maxSec;
   // How the episode opens: its format's (snapshotted with the episode), a title flash read from its theme (SW-033).
   const opening = openingStyleOf(format);
-  const parts: FramePart[] = draftParts.map((p) => ({
-    ...p,
-    aim: tight ? lowEnd(p.words) : p.words.target,
-    title: p.between ? `${p.key} (${p.between[0]} → ${p.between[1]})` : opening === 'TITLE_FLASH' && p.role === 'COLD_OPEN' ? TITLE_FLASH_TITLE : PART_TITLES[p.role as Exclude<PartRole, 'TRANSITION'>],
-  }));
+  // The episode's one ask to subscribe (SW-055), where its guide version asks: the transition after the first story,
+  // whose aim grows by the ask's words (never past its maximum, so its planned length still holds).
+  const askKey = subscribeAskPart(draftParts, subscribeAskOf(config.profile));
+  const parts: FramePart[] = draftParts.map((p) => {
+    const aim = tight ? lowEnd(p.words) : p.words.target;
+    return {
+      ...p,
+      aim: p.key === askKey ? askAim(p.words, aim) : aim,
+      title: p.between ? `${p.key} (${p.between[0]} → ${p.between[1]})` : opening === 'TITLE_FLASH' && p.role === 'COLD_OPEN' ? TITLE_FLASH_TITLE : PART_TITLES[p.role as Exclude<PartRole, 'TRANSITION'>],
+      ...(p.key === askKey ? { subscribeAsk: true } : {}),
+    };
+  });
 
   const profile = config.profile;
   const channelName = config.channel?.name ?? episode.channel.name;
@@ -1075,6 +1155,7 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
     union: EvidenceBase.union(stories.map((s) => ({ prefix: s.key, base: s.evidence }))),
     opening,
     flash,
+    subscribeAsk: askKey ? { key: askKey } : null,
   };
 }
 
@@ -1201,7 +1282,15 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
       continue;
     }
     const mark = only ? (only.has(p.seq) ? 'WRITE ' : 'keep  ') : '';
-    out.push(`${mark}${p.seq}. ${p.key} — ${p.title}: ${p.words.min}–${p.words.max} words, aim for about ${p.aim} (${p.seconds.min}–${p.seconds.max} s)`);
+    out.push(`${mark}${p.seq}. ${p.key} — ${p.title}: ${p.words.min}–${p.words.max} words, aim for about ${p.aim} (${p.seconds.min}–${p.seconds.max} s)${p.subscribeAsk ? '; it opens with the ask to subscribe (below)' : ''}`);
+  }
+  const ask = c.parts.find((p) => p.subscribeAsk);
+  if (ask) {
+    out.push(
+      '',
+      `# The ask to subscribe (${ask.key}, straight after ${ask.between?.[0] ?? 'the first story'})`,
+      `${ask.key} opens with the episode's one ask to subscribe, then bridges into ${ask.between?.[1] ?? 'the next story'}'s hook as every transition does. The ask is one short sentence of at most ${SUBSCRIBE_ASK_MAX_WORDS} words that says the word "subscribe", in your own voice: warm, glad of the viewer's company, never pushy or needy (the idea: if you are enjoying these, subscribe, there are plenty more). Make it its own FRAMING block, citing no claim, delivered with a lift (energy MEDIUM or HIGH, emotion EXCITED or CURIOUS; presenter excited or presenting). No other part asks the viewer to subscribe, and no part asks them to like, comment or turn on notifications.`,
+    );
   }
   if (c.flash) {
     out.push('', "# What the INTRO never says (each story's names, figures and dates, from its script): the theme and the promise only");
@@ -1694,7 +1783,7 @@ class FrameRun {
         await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
         await this.ceiling.check();
         const before = draft;
-        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(opening), this.repairPrompt(modelWrite, before, problems, brief))));
+        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(opening, { subscribeAsk: Boolean(c.subscribeAsk) }), this.repairPrompt(modelWrite, before, problems, brief))));
         if ('unavailable' in repair) {
           // A repair that cannot run (a permanent provider error) costs the paid draft nothing: its problems fail the gate.
           notes.push(`Repair unavailable: ${repair.unavailable} (the writer's draft is kept, with its ${problems.length} problem(s))`);
@@ -1720,7 +1809,7 @@ class FrameRun {
     // 3. The fact checker, on the parts this run covers, against the union of the stories' evidence.
     await this.ceiling.check();
     const checking = draft;
-    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(opening), this.factCheckPrompt(checking, covered))));
+    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(opening, { subscribeAsk: Boolean(c.subscribeAsk) }), this.factCheckPrompt(checking, covered))));
     const answered = !('unavailable' in fact);
     let factCheck: ScriptContent['factCheck'] = null;
     let reviewChanges: ScriptReviewChange[] = [];
@@ -1762,7 +1851,7 @@ class FrameRun {
     // 4. The quality report and the version.
     const final = findings(draft);
     const missing = checkParts(draft.sections.filter((s) => s.blocks.length).map((s) => s.key), c.parts);
-    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, unchecked, stories: c.stories });
+    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, unchecked, stories: c.stories, subscribeAsk: Boolean(c.subscribeAsk) });
     const blocks = allBlocks(draft);
     const words = blocks.reduce((n, b) => n + b.wordCount, 0);
     const durationSec = round1(blocks.reduce((n, b) => n + b.estimatedDurationSec, 0));
@@ -1774,6 +1863,7 @@ class FrameRun {
       ownWords,
       unchecked,
       ...(c.flash ? { opening: { style: 'TITLE_FLASH' as const, title: c.flash.title, specifics: c.flash.specifics } } : {}),
+      ...(c.subscribeAsk ? { subscribeAsk: { key: c.subscribeAsk.key } } : {}),
     };
     // What the gate and the later stages read the version by: validated before it is saved.
     const parsedMeta = EpisodeScriptMeta.safeParse(record);
@@ -1966,12 +2056,18 @@ const CHECKS: readonly { id: string; label: string; kinds: readonly FrameCheckKi
   { id: 'episode.interiority', label: 'No invented thoughts, feelings or motives', kinds: ['INTERIORITY'] },
 ];
 
-/** The frame's quality report: one check per kind of finding, the fact check's open critical issues, and the measured inputs. */
+/** The check of a frame written with the episode's one ask to subscribe (SW-055); a frame without it is not shown one. */
+const SUBSCRIBE_CHECK: (typeof CHECKS)[number] = { id: 'episode.subscribe', label: 'One ask to subscribe, straight after the first story', kinds: ['SUBSCRIBE'] };
+
+/**
+ * The frame's quality report: one check per kind of finding, the fact check's open critical issues, and the measured
+ * inputs. `subscribeAsk`: the frame was written with the episode's one ask to subscribe (SW-055), which is checked too.
+ */
 export function frameReport(
   findings: readonly FrameFinding[],
-  extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; unchecked?: readonly number[]; stories: readonly Pick<FrameStory, 'key' | 'measured'>[] },
+  extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; unchecked?: readonly number[]; stories: readonly Pick<FrameStory, 'key' | 'measured'>[]; subscribeAsk?: boolean },
 ): QualityReport {
-  const checks: QualityCheck[] = CHECKS.map((c) => {
+  const checks: QualityCheck[] = (extra.subscribeAsk ? [...CHECKS, SUBSCRIBE_CHECK] : CHECKS).map((c) => {
     const fs = findings.filter((f) => c.kinds.includes(f.kind));
     const problems = fs.filter((f) => f.severity === 'PROBLEM');
     const status = problems.length ? 'FAIL' : fs.length ? 'WARN' : 'PASS';

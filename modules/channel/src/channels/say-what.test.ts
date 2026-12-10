@@ -28,6 +28,7 @@ import {
   SAY_WHAT_EPISODE_CAP_USD,
   SAY_WHAT_ERA,
   SAY_WHAT_ERA_DECISION,
+  SAY_WHAT_FINISH_DECISION,
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_HONESTY_LABELS,
   SAY_WHAT_LABELS_DECISION,
@@ -214,6 +215,17 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(entry).toContain('## SW-050: Say What? is drawn with Seedream 5.5');
     expect(entry).toContain(`Date: ${SAY_WHAT_MODEL_DECISION.date}`);
     expect(entry).toContain(`\`${SAY_WHAT_MODEL_DECISION.imageModel}\``);
+  });
+
+  it("makes each episode's master in 2160p and asks the viewer to subscribe once, after the first story (SW-055)", () => {
+    expect(SAY_WHAT_FINISH_DECISION).toEqual({ decision: 'SW-055', date: '2026-12-10', subscribeAsk: 'after-first-story', resolution: '2160p' });
+    expect(profile.publishing).toMatchObject({ subscribeAsk: SAY_WHAT_FINISH_DECISION.subscribeAsk, resolution: SAY_WHAT_FINISH_DECISION.resolution });
+    const entry = decision(SAY_WHAT_FINISH_DECISION.decision).replace(/\s+/g, ' ');
+    expect(entry).toContain('## SW-055: ');
+    expect(entry).toContain(`Date: ${SAY_WHAT_FINISH_DECISION.date}.`);
+    expect(entry).toContain(`\`publishing.resolution = '${SAY_WHAT_FINISH_DECISION.resolution}'\``);
+    expect(entry).toContain(`\`publishing.subscribeAsk = '${SAY_WHAT_FINISH_DECISION.subscribeAsk}'\``);
+    expect(entry).toContain('4k scaling and telling people to subscribe');
   });
 
   it('narrates only with the owner\'s chosen voice, through its own family (§6, SW-008, SW-011)', () => {

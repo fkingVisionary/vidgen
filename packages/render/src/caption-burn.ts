@@ -117,12 +117,53 @@ const filterPath = (p: string) => {
 };
 
 /**
+ * How a picture is encoded at a size other than its input's (SW-055: a 2160p master from 1080p segments): `scale`
+ * upscales it to the target's size with lanczos before anything is drawn on it (so the captions are drawn at the
+ * master's size, never upscaled); `crf` is x264's quality (default 18); `maxrateKbps` caps the bitrate (x264's VBV,
+ * a buffer of two seconds of it), so a long master stays under a size its single upload can take.
+ */
+export interface PictureEncodeOptions {
+  scale?: boolean;
+  crf?: number;
+  maxrateKbps?: number;
+}
+
+/** The filter that brings a picture to the target's size (lanczos), where it is upscaled: empty otherwise. */
+const scaleFilter = (target: VideoTarget, o: PictureEncodeOptions) => (o.scale ? `scale=${target.width}:${target.height}:flags=lanczos,` : '');
+
+/** The rate cap's arguments (x264 VBV: the most bits a second, a buffer of two seconds); none without a cap. */
+const rateCap = (o: PictureEncodeOptions): string[] => {
+  if (o.maxrateKbps === undefined) return [];
+  const k = Math.round(o.maxrateKbps);
+  if (!Number.isFinite(k) || k <= 0) throw new Error(`A picture's bitrate cap must be a positive number of kb/s, not ${o.maxrateKbps}`);
+  return ['-maxrate', `${k}k`, '-bufsize', `${2 * k}k`];
+};
+
+/**
  * FFmpeg's arguments to burn an ASS file over a video's picture: the timestamps from 0 (an MPEG-TS starts later),
  * libass with the look's fonts, re-encoded to the target stream as normalisation re-encodes (x264 medium, CRF 18,
  * High, yuv420p, BT.709, CFR), no sound (`audio`: the input's first sound stream copied, for a preview); `out` an
- * MPEG-TS (.ts) or an MP4.
+ * MPEG-TS (.ts) or an MP4. `scale`, `crf`, `maxrateKbps`: PictureEncodeOptions (without them, as it always was).
  */
-export const burnCaptionsArgs = (input: string, ass: string, fontsDir: string, out: string, target: VideoTarget = TARGET_STREAM.video, o: { audio?: boolean } = {}): string[] => [
+export const burnCaptionsArgs = (input: string, ass: string, fontsDir: string, out: string, target: VideoTarget = TARGET_STREAM.video, o: { audio?: boolean } & PictureEncodeOptions = {}): string[] =>
+  pictureEncodeArgs(input, out, target, `setpts=PTS-STARTPTS,${scaleFilter(target, o)}subtitles=filename=${filterPath(ass)}:fontsdir=${filterPath(fontsDir)}`, o);
+
+/**
+ * FFmpeg's arguments to bring a picture to a larger target without drawing on it (SW-055: a 2160p master of a cut whose
+ * captions are not burned): upscaled with lanczos, encoded as burnCaptionsArgs encodes, no sound.
+ */
+export const scalePictureArgs = (input: string, out: string, target: VideoTarget, o: Omit<PictureEncodeOptions, 'scale'> = {}): string[] =>
+  pictureEncodeArgs(input, out, target, `setpts=PTS-STARTPTS,scale=${target.width}:${target.height}:flags=lanczos`, o);
+
+/**
+ * FFmpeg's arguments to bring a picture down to a smaller target (KI-751: a 2160p master's copy to watch on a phone):
+ * area averaging (each pixel the mean of those it covers, so the captions drawn at 2160p stay smooth), encoded as a
+ * burn is at `crf` under `maxrateKbps`, no sound (the caller muxes the master's).
+ */
+export const shrinkPictureArgs = (input: string, out: string, target: VideoTarget, o: Omit<PictureEncodeOptions, 'scale'> = {}): string[] =>
+  pictureEncodeArgs(input, out, target, `setpts=PTS-STARTPTS,scale=${target.width}:${target.height}:flags=area`, o);
+
+const pictureEncodeArgs = (input: string, out: string, target: VideoTarget, filters: string, o: { audio?: boolean } & PictureEncodeOptions): string[] => [
   '-hide_banner',
   '-v',
   'error',
@@ -133,13 +174,14 @@ export const burnCaptionsArgs = (input: string, ass: string, fontsDir: string, o
   '0:v:0',
   ...(o.audio ? ['-map', '0:a:0?', '-c:a', 'copy'] : ['-an']),
   '-vf',
-  `setpts=PTS-STARTPTS,subtitles=filename=${filterPath(ass)}:fontsdir=${filterPath(fontsDir)}`,
+  filters,
   '-c:v',
   'libx264',
   '-preset',
   'medium',
   '-crf',
-  '18',
+  String(o.crf ?? 18),
+  ...rateCap(o),
   '-profile:v',
   target.profile.toLowerCase(),
   '-pix_fmt',
@@ -170,14 +212,35 @@ export interface BurnCaptionsResult {
   ms: number;
 }
 
-/** Burns `cues` in `look` over `input`'s picture into `out` (no sound: the caller muxes it; `audio`: the input's copied); the ASS is written to `ass` (default: beside `out`). */
-export async function burnCaptions(a: { input: string; out: string; cues: readonly CaptionCue[]; look: CaptionLook; target?: VideoTarget; ass?: string; fontsDir?: string; audio?: boolean; signal?: AbortSignal }): Promise<BurnCaptionsResult> {
+/**
+ * Burns `cues` in `look` over `input`'s picture into `out` (no sound: the caller muxes it; `audio`: the input's copied);
+ * the ASS is written to `ass` (default: beside `out`) at the target's size. `scale`, `crf`, `maxrateKbps`:
+ * PictureEncodeOptions (a 2160p master: the picture upscaled first, the captions drawn at 2160p).
+ */
+export async function burnCaptions(a: { input: string; out: string; cues: readonly CaptionCue[]; look: CaptionLook; target?: VideoTarget; ass?: string; fontsDir?: string; audio?: boolean; signal?: AbortSignal } & PictureEncodeOptions): Promise<BurnCaptionsResult> {
   const target = a.target ?? TARGET_STREAM.video;
   const ass = a.ass ?? join(dirname(a.out), 'captions.ass');
   const text = captionLookAss(a.cues, a.look, { width: target.width, height: target.height, fps: target.fps });
   await mkdir(dirname(ass), { recursive: true });
   await writeFile(ass, text);
   const t0 = Date.now();
-  await run(ffmpegBin(), burnCaptionsArgs(a.input, ass, a.fontsDir ?? captionFontsDir(), a.out, target, { audio: a.audio === true }), a.signal);
+  const encode: PictureEncodeOptions = { ...(a.scale ? { scale: true } : {}), ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) };
+  await run(ffmpegBin(), burnCaptionsArgs(a.input, ass, a.fontsDir ?? captionFontsDir(), a.out, target, { audio: a.audio === true, ...encode }), a.signal);
   return { ass, events: text.split('\n').filter((l) => l.startsWith('Dialogue:')).length, ms: Date.now() - t0 };
+}
+
+/** Upscales `input`'s picture to `target` into `out` (no sound), encoded as a burn is (scalePictureArgs); its wall time in ms. */
+export async function scalePicture(a: { input: string; out: string; target: VideoTarget; signal?: AbortSignal } & Omit<PictureEncodeOptions, 'scale'>): Promise<{ ms: number }> {
+  await mkdir(dirname(a.out), { recursive: true });
+  const t0 = Date.now();
+  await run(ffmpegBin(), scalePictureArgs(a.input, a.out, a.target, { ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) }), a.signal);
+  return { ms: Date.now() - t0 };
+}
+
+/** Brings `input`'s picture down to `target` into `out` (no sound), encoded as shrinkPictureArgs says; its wall time in ms. */
+export async function shrinkPicture(a: { input: string; out: string; target: VideoTarget; signal?: AbortSignal } & Omit<PictureEncodeOptions, 'scale'>): Promise<{ ms: number }> {
+  await mkdir(dirname(a.out), { recursive: true });
+  const t0 = Date.now();
+  await run(ffmpegBin(), shrinkPictureArgs(a.input, a.out, a.target, { ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) }), a.signal);
+  return { ms: Date.now() - t0 };
 }

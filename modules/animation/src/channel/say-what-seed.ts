@@ -58,6 +58,9 @@ import { ChannelProfile, type CaptionLook } from '@docengine/core';
 import { SAY_WHAT_MUSIC_DECISION, adoptLatestGuide, sayWhatMusic } from '@docengine/channel';
 // The drawing model's step (MODEL-2, SW-050).
 import { SAY_WHAT_MODEL_DECISION } from '@docengine/channel';
+// The finished episode's step (SW-055): its own imports, beside the other steps'.
+import { SAY_WHAT_FINISH_DECISION } from '@docengine/channel';
+import type { MasterResolution, SubscribeAsk } from '@docengine/core';
 import type { MusicToneProfile } from '@docengine/core';
 
 /**
@@ -260,6 +263,8 @@ export interface SayWhatSeeded {
   music?: SayWhatMusicChange | null;
   /** The guide version this run made to give the channel its drawing model and look bar (SW-050, MODEL-2), and the work it moved to it; null: none (done before, a person's own model, or a channel a person made: see the step). Absent from a result made before it. */
   drawingModel?: SayWhatModelChange | null;
+  /** The guide version this run made to give the channel its finished episode (SW-055: the 2160p master and the one ask to subscribe), and the work it moved to it; null: none (done before, a person's own settings, or a channel a person made: see the step). Absent from a result made before it. */
+  finish?: SayWhatFinishChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
@@ -556,7 +561,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withDrawingModel(db, await withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))))))))))));
+    if (found.kind === 'channel') return withFinish(db, await withDrawingModel(db, await withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))))))))))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -569,7 +574,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withDrawingModel(db, await withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))))))))))));
+    return withFinish(db, await withDrawingModel(db, await withMusic(db, await withNarratorModes(db, await withCaptionLook(db, await withRedrawnMembers(db, await withSpokenLabels(db, await withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))))))))))))));
   }
 }
 
@@ -1703,6 +1708,36 @@ async function withNarratorModes(db: Database, seeded: SayWhatSeedResult): Promi
   return { ...seeded, modes: change, notes };
 }
 
+// ── Moving the work in progress to a version the seed made ───────────────────
+
+/**
+ * Moves what is being made with the version a seed step's new version is based on to the new one (the music's, the
+ * drawing model's and the finished episode's steps; as MODERN-1's setModernAnchors moves its work): the channel's
+ * episodes not yet approved (or turned down) and its projects not yet approved, each project's move a project event
+ * (adoptLatestGuide). Approved work keeps its version. Never a failure of the deploy: a move that fails is noted (the
+ * project's own "use the newest guide" moves it).
+ */
+async function moveWorkInProgress(db: Database, channelId: string, made: { version: number; guideId: string; basedOnId: string | null }, notes: string[]): Promise<{ projects: number; episodes: number }> {
+  let episodes = 0;
+  let projects = 0;
+  if (!made.basedOnId) return { projects, episodes };
+  const from = made.basedOnId;
+  try {
+    episodes = (await db.episode.updateMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'] } }, data: { channelGuideId: made.guideId } })).count;
+  } catch (err) {
+    notes.push(`The episodes in progress could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const open = await db.project.findMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED'] }, archivedAt: null }, select: { id: true, slug: true } });
+  for (const p of open) {
+    try {
+      if ((await adoptLatestGuide(db, p.id, SAY_WHAT_SEED_ACTOR)).changed) projects++;
+    } catch (err) {
+      notes.push(`Project ${p.slug} could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { projects, episodes };
+}
+
 // ── The music (SW-045, MUSIC-2) ─────────────────────────────────────────────
 
 /** What the note of the guide version that gave the channel its music starts with: the step's once-only mark. */
@@ -1775,24 +1810,7 @@ async function withMusic(db: Database, seeded: SayWhatSeedResult): Promise<SayWh
   }
   if (!made) return { ...seeded, music: null, notes };
   // What is being made with the version before it moves to it (as MODERN-1's setModernAnchors moves its work).
-  let episodes = 0;
-  let projects = 0;
-  if (made.basedOnId) {
-    const from = made.basedOnId;
-    try {
-      episodes = (await db.episode.updateMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'] } }, data: { channelGuideId: made.guideId } })).count;
-    } catch (err) {
-      notes.push(`The episodes in progress could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    const open = await db.project.findMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED'] }, archivedAt: null }, select: { id: true, slug: true } });
-    for (const p of open) {
-      try {
-        if ((await adoptLatestGuide(db, p.id, SAY_WHAT_SEED_ACTOR)).changed) projects++;
-      } catch (err) {
-        notes.push(`Project ${p.slug} could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-  }
+  const { projects, episodes } = await moveWorkInProgress(db, channelId, made, notes);
   const m = made.music;
   notes.push(
     `Gave the channel its music as guide v${made.version} (${MUSIC_DECIDED}: Lud and Schlatt's Musical Emporium in full, under the whole story, one track held through each section, as heard, never closer than ${m.underSpeechDbBelowVoice} dB under the voice while he talks); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its music`,
@@ -1873,26 +1891,92 @@ async function withDrawingModel(db: Database, seeded: SayWhatSeedResult): Promis
   }
   if (!made) return { ...seeded, drawingModel: null, notes };
   // What is being made with the version before it moves to it (as the music's step moves its work).
-  let episodes = 0;
-  let projects = 0;
-  if (made.basedOnId) {
-    const from = made.basedOnId;
-    try {
-      episodes = (await db.episode.updateMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED', 'REJECTED', 'CANCELLED', 'DENIED'] } }, data: { channelGuideId: made.guideId } })).count;
-    } catch (err) {
-      notes.push(`The episodes in progress could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    const open = await db.project.findMany({ where: { channelId, channelGuideId: from, status: { notIn: ['APPROVED', 'PUBLISHED'] }, archivedAt: null }, select: { id: true, slug: true } });
-    for (const p of open) {
-      try {
-        if ((await adoptLatestGuide(db, p.id, SAY_WHAT_SEED_ACTOR)).changed) projects++;
-      } catch (err) {
-        notes.push(`Project ${p.slug} could not be moved to guide v${made.version}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-  }
+  const { projects, episodes } = await moveWorkInProgress(db, channelId, made, notes);
   notes.push(
     `Gave the channel its drawing model as guide v${made.version} (${MODEL_DECIDED}: Seedream 5.5, and the look's pass mark ${made.lookThreshold} of 10); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its model`,
   );
   return { ...seeded, drawingModel: { version: made.version, imageModel, lookThreshold: made.lookThreshold, projects, episodes }, notes };
+}
+
+// ── The finished episode: the 2160p master and the one ask to subscribe (SW-055) ──
+
+/** What the note of the guide version that gave the channel its finished episode starts with: the step's once-only mark. */
+export const SAY_WHAT_FINISH_NOTE = `finished episode ${SAY_WHAT_FINISH_DECISION.decision}`;
+
+/** The one guide version the seed makes for the finished episode (SW-055), and the work in progress it moved to it. */
+export interface SayWhatFinishChange {
+  /** The new guide version's number. */
+  version: number;
+  /** When its episodes ask the viewer to subscribe (SAY_WHAT_FINISH_DECISION's, or a person's own kept). */
+  subscribeAsk: SubscribeAsk;
+  /** Its episodes' master picture (SAY_WHAT_FINISH_DECISION's, or a person's own kept). */
+  resolution: MasterResolution;
+  /** Projects not yet approved moved to it from the version before (each move a project event). */
+  projects: number;
+  /** Episodes not yet approved moved to it from the version before. */
+  episodes: number;
+}
+
+const FINISH_DECIDED = `the owner's words of ${SAY_WHAT_FINISH_DECISION.date}, ${SAY_WHAT_FINISH_DECISION.decision}`;
+
+/**
+ * The finished episode's one guide version (SW-055): a channel the seed made, none of whose versions is the seed's
+ * finish version and whose newest leaves either setting unset, gets SAY_WHAT_FINISH_DECISION's ask to subscribe (once,
+ * straight after the first story) and its 2160p master, once, as a new version on top of its newest, under the
+ * channel's lock; a setting a person gave the newest is kept, and everything else of it is kept. It runs last, so it is
+ * the newest version on the deploy that adds it. What is being made with the version before it then moves to it, as
+ * the drawing model's step moved its work: the pilot's presenter lines carry the ask and its master is made in 2160p.
+ * A channel the seed makes from now on has both from its version 1 (SAY_WHAT_PROFILE) and gets no version here. A
+ * channel a person made, one that has had this version (a person may have changed either setting since) and one whose
+ * newest has both settings are left as they are. The earlier versions are never edited. Never a failure of the
+ * deploy: a move that fails is noted.
+ */
+async function withFinish(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let made: { version: number; guideId: string; basedOnId: string | null; subscribeAsk: SubscribeAsk; resolution: MasterResolution } | null = null;
+  try {
+    made = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, note: true } });
+      if (!versions.length) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      // Once: a channel that has had this version is left as it is (a person may have changed either setting since).
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_FINISH_NOTE))) return null;
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) => {
+          const publishing = content.profile.publishing;
+          // Both settings already there (a person's, or a channel made with them): nothing to give.
+          if (publishing.subscribeAsk !== undefined && publishing.resolution !== undefined) return null;
+          // A setting a person gave is kept as it is.
+          const subscribeAsk = publishing.subscribeAsk ?? SAY_WHAT_FINISH_DECISION.subscribeAsk;
+          const resolution = publishing.resolution ?? SAY_WHAT_FINISH_DECISION.resolution;
+          const ask = subscribeAsk === 'after-first-story' ? 'the presenter asks the viewer to subscribe once, in his own words, at the start of the first transition, straight after the first story' : `the ask to subscribe ${subscribeAsk}`;
+          const picture = resolution === '2160p' ? "each episode's master is made at 3840×2160 (2160p), its captions drawn at that size" : `each episode's master is made at ${resolution}`;
+          return {
+            content: { ...content, profile: ChannelProfile.parse({ ...content.profile, publishing: { ...publishing, subscribeAsk, resolution } }) },
+            note: `${SAY_WHAT_FINISH_NOTE}: ${picture}, and ${ask} (${FINISH_DECIDED}); the earlier versions keep the 1080p master and no ask for whatever is pinned to them`,
+          };
+        },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      if (!guide) return null;
+      const row = await tx.channelStyleGuide.findUniqueOrThrow({ where: { id: guide.guideId }, select: { basedOnId: true } });
+      const p = guide.content.profile.publishing;
+      return { version: guide.version, guideId: guide.guideId, basedOnId: row.basedOnId, subscribeAsk: p.subscribeAsk ?? SAY_WHAT_FINISH_DECISION.subscribeAsk, resolution: p.resolution ?? SAY_WHAT_FINISH_DECISION.resolution };
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The finished episode (${SAY_WHAT_FINISH_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (!made) return { ...seeded, finish: null, notes };
+  // What is being made with the version before it moves to it (as the drawing model's step moves its work).
+  const { projects, episodes } = await moveWorkInProgress(db, channelId, made, notes);
+  notes.push(
+    `Gave the channel its finished episode as guide v${made.version} (${FINISH_DECIDED}: a ${made.resolution} master, and one ask to subscribe ${made.subscribeAsk === 'after-first-story' ? 'straight after the first story' : made.subscribeAsk}); ${projects} project(s) and ${episodes} episode(s) in progress moved to it; its earlier versions are unchanged, so anything else pinned to one keeps its 1080p master and no ask`,
+  );
+  return { ...seeded, finish: { version: made.version, subscribeAsk: made.subscribeAsk, resolution: made.resolution, projects, episodes }, notes };
 }

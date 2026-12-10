@@ -214,6 +214,7 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
       rejectedSections: rejected,
       ...(factFindings ? { factFindings } : {}),
       ...(isFrame ? { frameFindings: frame ? framePrechecks(frame.meta, frameSections(frame)) : null } : {}),
+      ...(frame?.meta.subscribeAsk ? { subscribeAsk: true } : {}),
     },
   };
 }
@@ -240,7 +241,8 @@ async function frameDigest(
     .map((c) => ({ key: cited.get(c.id)!, line: `- ${cited.get(c.id)} [${c.verdict} · ${c.confidence}] ${excerpt(c.statement, 300)}` }))
     .sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }))
     .map((x) => x.line);
-  const parts = frame.meta.parts.map((p) => `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away` : ''}`);
+  const ask = frame.meta.subscribeAsk?.key;
+  const parts = frame.meta.parts.map((p) => `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away` : ''}${p.key === ask ? "; it opens with the episode's one short ask to subscribe, which the channel asks for" : ''}`);
   const payoffs = frame.meta.stories.map((x) => `- ${x.key}: ${x.payoff.length ? x.payoff.map((k) => `${x.key}:${k}`).join(', ') : 'none'}`);
   const stories = frame.meta.stories.map((x) => x.key);
   return bounded([

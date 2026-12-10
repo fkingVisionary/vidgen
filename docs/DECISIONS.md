@@ -1986,6 +1986,46 @@ and ground, day and night; the cut did it by hand for its one set); a vision-onl
 nothing and is certain on the case seen); repainting every approved prop for gore now (the re-check of approved
 drawings covers people only; extending it is KI-717).
 
+## SW-055: Finished episodes are made in 4K, and the presenter asks viewers to subscribe once, straight after the first story
+
+Date: 2026-12-10. Status: decided by the owner ("4k scaling and telling people to subscribe somewhere throughout the
+video generally in the first 30% I guess but not to early maybe after the first story"). Built as 4K-1 and CTA-1.
+
+- **The episode's master is 2160p** (`publishing.resolution = '2160p'` in the channel profile; absent: `'1080p'`, as
+  before). The stories and the presenter's segments are still rendered at 1920×1080: the assembly scales the joined
+  picture to 3840×2160 (lanczos) and then burns the captions, so the captions are drawn at 2160p and stay sharp. A
+  channel with no caption look has its picture scaled alone. A vertical format keeps its size.
+- **The encode.** x264 at CRF 20 (18 at 1080p), preset medium, with a peak rate set from the episode's length so the
+  file fits one upload of 4.5 GB (storage takes at most 5 GB in one upload): about 16.6 Mb/s for a 35-minute episode,
+  never over 40 Mb/s. An episode too long for 6 Mb/s at that size (about 95 minutes or more) is made at 1080p, with a
+  note. Measured on 60 s of story 1's render 4 on 4 cores: 2160p at CRF 18 took 148 s at 16.6 Mb/s, at CRF 20 136 s at
+  12.7 Mb/s; 1080p at CRF 18 took 46 s at 5.9 Mb/s. Production has 32 vCPU.
+- **The master's size is recorded on the cut** (its manifest's `master`). An assembly reuses an earlier cut only when
+  that cut was made at the same resolution, and the final check holds the master to the size it was made at. At
+  1080p the encode's arguments are unchanged, so nothing already assembled is made again.
+- **One ask to subscribe** (`publishing.subscribeAsk = 'after-first-story'`; absent: no ask). The episode's writer
+  opens the first transition (T1, from story 1 to story 2) with one short line in the presenter's own words, at most 16
+  words, that asks the viewer to subscribe; T1's word aim rises by 10. In a four-story episode that is about a quarter
+  of the way in: after the first story's payoff, not in the intro. The frame's checks fail a frame with no ask, with
+  more than one, with one outside T1, or with one in a block that cites a claim; an ask over 16 words, or one at the end
+  of T1 rather than its start, is a warning. The fact check and the repair are told of the ask. The Judge reads the
+  transitions criterion with it (rubric `+subscribe`): the line is judged on being brief, warm and in his voice, not as
+  a cliché.
+- **Said, not shown.** No subscribe button or text appears on the screen: Say What? draws no words (SW-031), and the
+  white-screen design is the owner's. An animated button would be the owner's call.
+- **Production's channel gets both as one new guide version**, and the work in progress (story 1 and the pilot
+  episode) moves to it, as SW-050's did. A channel the seed makes from now on has both from its version 1. Any other
+  channel is unchanged until a person sets them.
+
+Costs: nothing paid per episode. The encode takes longer, and the master is about two to three times the size
+(13 to 17 Mb/s against 6). The Gate 2 pages play a 1080p copy made from the master's own picture (4K-2, about
+2.8 Mb/s), and approving uploads the master (KI-751).
+
+Alternatives not taken: rendering every story and segment at 3840×2160 (about four times each render's time and
+memory, for pictures the scaling already gives); an ask in the intro (the owner asked for after the first story); an
+ask in the conclusion (outside the first 30% the owner asked for); a fixed line written by code (the owner's
+presenter speaks in his own words everywhere else; the checks hold the line to one short ask in T1).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

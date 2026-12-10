@@ -624,6 +624,13 @@ export const ChannelProduction = z.strictObject({
 });
 export type ChannelProduction = z.infer<typeof ChannelProduction>;
 
+/** When an episode asks the viewer to subscribe (publishing.subscribeAsk, SW-055). */
+export const SUBSCRIBE_ASKS = ['after-first-story'] as const;
+export type SubscribeAsk = (typeof SUBSCRIBE_ASKS)[number];
+/** The finished episode's picture (publishing.resolution, SW-055). */
+export const MASTER_RESOLUTIONS = ['1080p', '2160p'] as const;
+export type MasterResolution = (typeof MASTER_RESOLUTIONS)[number];
+
 /** How the channel's videos are uploaded (the language is identity.language). */
 export const ChannelPublishing = z.strictObject({
   /** The video platform's category id ("27": Education). */
@@ -640,8 +647,27 @@ export const ChannelPublishing = z.strictObject({
    * never chosen by default. Absent or false: the packaging of the default profile, unchanged.
    */
   honestTitles: z.boolean().optional(),
+  /**
+   * The episode asks the viewer to subscribe, once (SW-055; the owner: "telling people to subscribe somewhere
+   * throughout the video generally in the first 30% I guess but not to early maybe after the first story").
+   * 'after-first-story': the presenter's one short spoken ask opens the transition after the first story (T1), about
+   * a quarter of the way into a four-story episode, and no other part asks. Spoken only: no button and no words on
+   * the screen (SW-031). Absent: no ask (every version stored before it, and every other channel).
+   */
+  subscribeAsk: z.enum(SUBSCRIBE_ASKS).optional(),
+  /**
+   * The finished episode's picture (SW-055; the owner: "4k scaling"). '2160p': the master is 3840×2160, the cut's
+   * 1920×1080 picture scaled up (lanczos) where its captions are burned in, so libass draws the captions at 4K. The
+   * stories and the frame still render at 1920×1080. Absent: '1080p' (every version stored before it).
+   */
+  resolution: z.enum(MASTER_RESOLUTIONS).optional(),
 });
 export type ChannelPublishing = z.infer<typeof ChannelPublishing>;
+
+/** A channel's episode master picture (its profile's publishing.resolution; absent: '1080p'). */
+export const masterResolutionOf = (profile: { publishing: Pick<ChannelPublishing, 'resolution'> } | null | undefined): MasterResolution => profile?.publishing.resolution ?? '1080p';
+/** When a channel's episodes ask the viewer to subscribe (its profile's publishing.subscribeAsk; absent: never). */
+export const subscribeAskOf = (profile: { publishing: Pick<ChannelPublishing, 'subscribeAsk'> } | null | undefined): SubscribeAsk | null => profile?.publishing.subscribeAsk ?? null;
 
 // ── Sound effects ────────────────────────────────────────────────────────────
 

@@ -484,6 +484,15 @@ export interface SayWhatIds {
 export const SAY_WHAT_MODEL_DECISION = { decision: 'SW-050', date: '2026-12-07', imageModel: 'bytedance:seedream@5.5', lookThreshold: 8 } as const;
 
 /**
+ * The owner's decision on the finished episode (SW-055; the owner's words of 2026-12-10: "4k scaling and telling
+ * people to subscribe somewhere throughout the video generally in the first 30% I guess but not to early maybe after
+ * the first story"): the episode's master is made at 3840×2160 (2160p), and the presenter asks the viewer to
+ * subscribe once, in his own words, at the start of the first transition, straight after the first story (about a
+ * quarter of the way into a four-story episode).
+ */
+export const SAY_WHAT_FINISH_DECISION = { decision: 'SW-055', date: '2026-12-10', subscribeAsk: 'after-first-story', resolution: '2160p' } as const;
+
+/**
  * The profile (NewChannelProfile's input: every creative field stated), with the stored brand assets and the visual
  * profile family once the seed has made them; without them, every asset id and the family are null (the template).
  */
@@ -613,7 +622,16 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
     },
     // The drawing model and the look's pass mark the owner decided (SW-050).
     production: { videoCapUsd: SAY_WHAT_VIDEO_CAP_USD, animationCapUsd: null, imageModel: SAY_WHAT_MODEL_DECISION.imageModel, lookThreshold: SAY_WHAT_MODEL_DECISION.lookThreshold, episodeCapUsd: SAY_WHAT_EPISODE_CAP_USD },
-    publishing: { categoryId: '27', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.', honestTitles: true },
+    // The finished episode the owner decided (SW-055): a 2160p master, and one ask to subscribe after the first story.
+    publishing: {
+      categoryId: '27',
+      defaultPrivacy: 'private',
+      madeForKids: false,
+      disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.',
+      honestTitles: true,
+      subscribeAsk: SAY_WHAT_FINISH_DECISION.subscribeAsk,
+      resolution: SAY_WHAT_FINISH_DECISION.resolution,
+    },
     // Subtle sound effects in every story's mix (SW-030).
     sfx: sayWhatSfx(),
   };

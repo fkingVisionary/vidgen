@@ -143,6 +143,27 @@ describe('Watch and approve (V5)', () => {
     expect((await s.get(final('not-an-id'))).statusCode).toBe(404);
   });
 
+  it('4K (KI-751): plays the 2160p master\'s lighter copy when the cut has one and says so, on this page and the episode\'s; the master otherwise', async () => {
+    const s = await start();
+    const g = await s.atGate2();
+    // Without a copy: the master, nothing said.
+    const before = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(before.cut).toMatchObject({ videoUrl: `/api/media/${g.cut.assetId}`, watchCopy: false });
+    const copy = await db.mediaAsset.create({ data: { projectId: g.frame.frameProjectId, kind: 'RENDER', storageKey: `test/episode/${randomUUID()}.mp4`, mimeType: 'video/mp4', sizeBytes: BigInt(1024), checksumSha256: randomBytes(32).toString('hex'), width: 1920, height: 1080, isMock: true } });
+    const cut = await db.episodeCut.findUniqueOrThrow({ where: { id: g.cut.id } });
+    await db.episodeCut.update({
+      where: { id: g.cut.id },
+      data: { manifest: { ...(cut.manifest as Record<string, unknown>), master: { resolution: '2160p', width: 3840, height: 2160, scale: 2, crf: 20, maxrateKbps: 40_000 }, watch: { assetId: copy.id, width: 1920, height: 1080, crf: 23, maxrateKbps: 8_000 } } },
+    });
+    const v = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(v.cut).toMatchObject({ id: g.cut.id, videoUrl: `/api/media/${copy.id}`, watchCopy: true, stale: false });
+    expect(EPISODE_FINAL_WORDS.watchCopy).not.toMatch(PLAIN);
+    // Approving still sends the master: the page's checks read the master's file, not the copy's.
+    expect(v).toMatchObject({ canApprove: true, cannotApprove: null });
+    const page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${g.episodeId}`));
+    expect(page.cuts.find((c) => c.id === g.cut.id)?.videoUrl).toBe(`/api/media/${copy.id}`);
+  });
+
   it('a second episode, with one published before it: public on the proposed date', async () => {
     const s = await start();
     const first = await s.atGate2();

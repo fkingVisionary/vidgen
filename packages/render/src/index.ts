@@ -45,7 +45,7 @@ export {
 } from './effects.ts';
 export { buildCaptionCues, captionLines, CAPTION_RULES, type CaptionCue } from './compositions/captions.ts';
 export { CAPTION_ADVANCES, captionLookLayout, captionLookLines, textWidthEm, type CaptionLookLayout, type CaptionLookLine, type CaptionLookWord } from './compositions/caption-look.ts';
-export { assColour, assTime, burnCaptions, burnCaptionsArgs, CAPTION_ASS_FONT, CAPTION_BURN_VERSION, captionFontsDir, captionLookAss, frameCs, type BurnCaptionsResult } from './caption-burn.ts';
+export { assColour, assTime, burnCaptions, burnCaptionsArgs, CAPTION_ASS_FONT, CAPTION_BURN_VERSION, captionFontsDir, captionLookAss, frameCs, scalePicture, scalePictureArgs, shrinkPicture, shrinkPictureArgs, type BurnCaptionsResult, type PictureEncodeOptions } from './caption-burn.ts';
 export {
   BlockMeter,
   gapsFromWords,

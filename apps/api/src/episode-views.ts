@@ -78,6 +78,7 @@ import {
 import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
+import { cutWatchOf } from '@docengine/episode-media';
 import {
   FRAME_RESERVE_USD,
   PROGRESS_UNIT_COSTS_USD,
@@ -780,6 +781,16 @@ function segmentView(s: SegmentRow): EpisodeSegmentView {
   };
 }
 
+/**
+ * What a page plays of a cut (KI-751): its copy to watch, when its master was upscaled (2160p) and the copy was made,
+ * else the master itself. Approving uploads the master either way.
+ */
+export function playedOf(cut: { assetId: string | null; manifest: unknown }): { videoUrl: string | null; watchCopy: boolean } {
+  if (!cut.assetId) return { videoUrl: null, watchCopy: false };
+  const watch = cutWatchOf(cut.manifest);
+  return watch ? { videoUrl: mediaUrl(watch.assetId), watchCopy: true } : { videoUrl: mediaUrl(cut.assetId), watchCopy: false };
+}
+
 function cutView(c: Prisma.EpisodeCutGetPayload<object>): EpisodeCutView {
   return {
     id: c.id,
@@ -787,7 +798,8 @@ function cutView(c: Prisma.EpisodeCutGetPayload<object>): EpisodeCutView {
     orderVersion: c.orderVersion,
     status: c.status,
     durationMs: c.durationMs,
-    videoUrl: c.assetId ? mediaUrl(c.assetId) : null,
+    // A 2160p master's copy to watch when it has one (KI-751): the page plays it on a phone.
+    videoUrl: playedOf(c).videoUrl,
     srtUrl: c.srtAssetId ? mediaUrl(c.srtAssetId) : null,
     vttUrl: c.vttAssetId ? mediaUrl(c.vttAssetId) : null,
     chapters: parsed(Chapters, c.chapters, []),

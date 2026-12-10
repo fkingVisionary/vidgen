@@ -78,6 +78,11 @@ function Player({ v }: { v: EpisodeFinalView }) {
       <div className="-mx-4 bg-black md:mx-0 md:overflow-hidden md:rounded-lg">
         {cut.videoUrl ? <VideoPlayer ref={ref} src={cut.videoUrl} captions={cut.captionsUrl ? { url: cut.captionsUrl } : null} className="aspect-video w-full bg-black" data-final-player /> : null}
       </div>
+      {cut.watchCopy && (
+        <p className="text-xs text-stone-500" data-watch-copy>
+          {EPISODE_FINAL_WORDS.watchCopy}
+        </p>
+      )}
       {cut.chapters.length > 0 && (
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:px-0" aria-label="Chapters" data-chapters>
           {cut.chapters.map((c) => (

@@ -52,5 +52,20 @@ export const EPISODE_SCRIPT_TITLE_FLASH_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
   ],
 };
 
-/** The frame's SCRIPT rubric by how its episode opens: a teaser (EPISODE_SCRIPT_RUBRIC, as it always was) or a title flash. */
-export const episodeScriptRubric = (opening: OpeningStyle = 'TEASER'): Rubric & { gate: 'SCRIPT' } => (opening === 'TITLE_FLASH' ? EPISODE_SCRIPT_TITLE_FLASH_RUBRIC : EPISODE_SCRIPT_RUBRIC);
+/**
+ * The transitions question of a frame whose first transition opens with the episode's one ask to subscribe (SW-055):
+ * the channel asks for that line, so it is judged on being short, warm and the presenter's own, never as a cliché.
+ */
+export const SUBSCRIBE_TRANSITIONS_QUESTION =
+  'Does each transition carry the last story\'s payoff into the next story\'s hook, naturally and without "next up" clichés? The first transition opens with the episode\'s one short ask to subscribe, which the channel asks for: judge that line on being brief, warm and in the presenter\'s voice, not as a cliché; an ask anywhere else, or a second one, fails this criterion.';
+
+/**
+ * The frame's SCRIPT rubric by how its episode opens: a teaser (EPISODE_SCRIPT_RUBRIC, as it always was) or a title
+ * flash. `subscribeAsk` (the frame was written with the episode's one ask to subscribe, SW-055): the same rubric with
+ * the transitions question that expects it (version "+subscribe"); without it the rubric is returned as it always was.
+ */
+export const episodeScriptRubric = (opening: OpeningStyle = 'TEASER', o: { subscribeAsk?: boolean } = {}): Rubric & { gate: 'SCRIPT' } => {
+  const base = opening === 'TITLE_FLASH' ? EPISODE_SCRIPT_TITLE_FLASH_RUBRIC : EPISODE_SCRIPT_RUBRIC;
+  if (!o.subscribeAsk) return base;
+  return { ...base, version: `${base.version}+subscribe`, criteria: base.criteria.map((x) => (x.id === 'transitions' ? { ...x, question: SUBSCRIBE_TRANSITIONS_QUESTION } : x)) };
+};

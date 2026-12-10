@@ -214,6 +214,17 @@ export async function setFrameCaptionLook(db: Database, frameProjectId: string, 
   await db.channelStyleGuide.update({ where: { id: row.id }, data: { profile: json({ ...profile, visual: look ? { ...visual, captionLook: look } : visual }) } });
 }
 
+/** The frame project's guide version mastered at `resolution` (SW-055: publishing.resolution); null takes the setting off (1080p). */
+export async function setFrameResolution(db: Database, frameProjectId: string, resolution: '1080p' | '2160p' | null): Promise<void> {
+  const project = await db.project.findUniqueOrThrow({ where: { id: frameProjectId }, select: { channelId: true, channelGuideId: true } });
+  const row = project.channelGuideId
+    ? await db.channelStyleGuide.findUniqueOrThrow({ where: { id: project.channelGuideId } })
+    : await db.channelStyleGuide.findFirstOrThrow({ where: { channelId: project.channelId! }, orderBy: { version: 'desc' } });
+  const profile = row.profile as { publishing?: Record<string, unknown> } & Record<string, unknown>;
+  const { resolution: _old, ...publishing } = profile.publishing ?? {};
+  await db.channelStyleGuide.update({ where: { id: row.id }, data: { profile: json({ ...profile, publishing: resolution ? { ...publishing, resolution } : publishing }) } });
+}
+
 /** Where narrateStoryRender's spec plays a story's footage from, in its public directory. */
 export const footagePath = (key: string) => `footage/${key}.mp4`;
 

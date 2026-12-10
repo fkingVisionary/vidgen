@@ -1,8 +1,9 @@
 import { CAPTION_FONT_METRICS, CAPTION_LOOK_CUE_STYLE, CaptionLook, captionBlock, type RenderCaptionWord } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { assColour, assTime, burnCaptionsArgs, captionLookAss, frameCs } from './caption-burn.ts';
+import { assColour, assTime, burnCaptionsArgs, captionLookAss, frameCs, scalePictureArgs, shrinkPictureArgs } from './caption-burn.ts';
 import { CAPTION_ADVANCES, captionLookLayout, textWidthEm } from './compositions/caption-look.ts';
 import { buildCaptionCues } from './compositions/captions.ts';
+import { TARGET_STREAM } from './episode/normalise.ts';
 
 /**
  * The caption look on a frame (CAPS-1, SW-041): the layout the renderer and the episode's burn share, and the ASS file
@@ -145,5 +146,48 @@ describe('the ASS file (captionLookAss)', () => {
     expect(withSound.join(' ')).toContain('-map 0:v:0 -map 0:a:0? -c:a copy');
     expect(withSound).not.toContain('-an');
     expect(withSound.join(' ')).toContain('-movflags +faststart');
+  });
+
+  it('SW-055: a 2160p master upscales with lanczos before the captions are drawn (at 2160p), at its own quality and under its rate cap', () => {
+    const uhd = { ...TARGET_STREAM.video, width: 3840, height: 2160 };
+    const plain = burnCaptionsArgs('/w/video.ts', '/w/captions.ass', '/f', '/w/burned.ts');
+    // Without the options, exactly as before.
+    expect(burnCaptionsArgs('/w/video.ts', '/w/captions.ass', '/f', '/w/burned.ts', TARGET_STREAM.video, {})).toEqual(plain);
+    const args = burnCaptionsArgs('/w/video.ts', '/w/captions.ass', '/f', '/w/burned.ts', uhd, { scale: true, crf: 20, maxrateKbps: 16_000 });
+    expect(args).toContain("setpts=PTS-STARTPTS,scale=3840:2160:flags=lanczos,subtitles=filename='/w/captions.ass':fontsdir='/f'");
+    expect(args.join(' ')).toContain('-c:v libx264 -preset medium -crf 20 -maxrate 16000k -bufsize 32000k -profile:v high -pix_fmt yuv420p');
+    // Everything but the filter, the quality and the cap is the 1080p burn's.
+    const strip = (a: string[]) => {
+      const out: string[] = [];
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] === '-maxrate' || a[i] === '-bufsize') i++;
+        else out.push(a[i - 1] === '-vf' || a[i - 1] === '-crf' ? '*' : a[i]!);
+      }
+      return out;
+    };
+    expect(strip(args)).toEqual(strip(plain));
+    expect(() => burnCaptionsArgs('/w/v.ts', '/w/c.ass', '/f', '/w/o.ts', uhd, { maxrateKbps: 0 })).toThrow(/positive/);
+  });
+
+  it('SW-055: a 2160p master without burned captions is upscaled alone (scalePictureArgs), encoded as a burn is', () => {
+    const uhd = { ...TARGET_STREAM.video, width: 3840, height: 2160 };
+    const args = scalePictureArgs('/w/video.ts', '/w/scaled.ts', uhd, { crf: 20, maxrateKbps: 12_000 });
+    expect(args).toContain('setpts=PTS-STARTPTS,scale=3840:2160:flags=lanczos');
+    expect(args.join(' ')).not.toContain('subtitles');
+    expect(args.join(' ')).toContain('-an -vf');
+    expect(args.join(' ')).toContain('-crf 20 -maxrate 12000k -bufsize 24000k -profile:v high');
+    expect(args.slice(-4)).toEqual(['mpegts', '-fflags', '+bitexact', '/w/scaled.ts']);
+  });
+
+  it('KI-751: a 2160p master\'s copy to watch is brought down with area averaging, encoded as a burn is at its own quality and cap, no sound', () => {
+    const args = shrinkPictureArgs('/w/burned.ts', '/w/watch.ts', TARGET_STREAM.video, { crf: 23, maxrateKbps: 8_000 });
+    expect(args).toContain('setpts=PTS-STARTPTS,scale=1920:1080:flags=area');
+    expect(args.join(' ')).not.toContain('subtitles');
+    expect(args.join(' ')).toContain('-an -vf');
+    expect(args.join(' ')).toContain('-c:v libx264 -preset medium -crf 23 -maxrate 8000k -bufsize 16000k -profile:v high -pix_fmt yuv420p');
+    expect(args.slice(-4)).toEqual(['mpegts', '-fflags', '+bitexact', '/w/watch.ts']);
+    // Everything but the filter is the upscale's at the same options.
+    const up = scalePictureArgs('/w/burned.ts', '/w/watch.ts', TARGET_STREAM.video, { crf: 23, maxrateKbps: 8_000 });
+    expect(args.map((a, i) => (args[i - 1] === '-vf' ? '*' : a))).toEqual(up.map((a, i) => (up[i - 1] === '-vf' ? '*' : a)));
   });
 });

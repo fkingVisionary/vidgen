@@ -347,6 +347,19 @@ describe('the COMMISSION rubric', () => {
     expect(baseRubricFor('SCRIPT', { key: 'ANTHOLOGY', stories, parts: parts() }, 'presenter-only', 'EPISODE_FRAME')).toBe(EPISODE_SCRIPT_RUBRIC);
     expect(rubricFor('SCRIPT', guide, { key: 'ANTHOLOGY', stories, parts: parts('TITLE_FLASH') }, 'every-scene', { kind: 'EPISODE_FRAME' }).version).toBe('episode-script.2-title-flash+guide.3');
   });
+
+  it("SW-055: a frame written with the episode's one ask to subscribe is judged expecting it (its saved meta, never the channel's profile)", () => {
+    const stories = { min: 5, max: 6, minutesEach: { min: 4, max: 7 } };
+    const parts = [{ part: 'COLD_OPEN' as const, seconds: { min: 3, max: 5 }, style: 'TITLE_FLASH' as const }, { part: 'INTRO' as const, seconds: { min: 15, max: 25 } }];
+    const asked = rubricFor('SCRIPT', guide, { key: 'ANTHOLOGY', stories, parts }, 'every-scene', { kind: 'EPISODE_FRAME', subscribeAsk: true });
+    expect(asked.version).toBe('episode-script.2-title-flash+subscribe+guide.3');
+    expect(asked.criteria.find((x) => x.id === 'transitions')!.question).toContain("The first transition opens with the episode's one short ask to subscribe, which the channel asks for");
+    expect(baseRubricFor('SCRIPT', null, 'every-scene', 'EPISODE_FRAME', false, true).version).toBe('episode-script.1+subscribe');
+    // Without it, or at any other gate or kind, nothing changes.
+    expect(rubricFor('SCRIPT', guide, { key: 'ANTHOLOGY', stories, parts }, 'every-scene', { kind: 'EPISODE_FRAME', subscribeAsk: false }).version).toBe('episode-script.2-title-flash+guide.3');
+    expect(rubricFor('SCRIPT', guide, null, 'every-scene', { kind: 'FILM', subscribeAsk: true })).toEqual(rubricFor('SCRIPT', guide));
+    expect(baseRubricFor('VOICE', null, 'every-scene', 'EPISODE_FRAME', false, true)).toBe(BASE_RUBRICS.VOICE);
+  });
 });
 
 describe('the COMMISSION prompt', () => {

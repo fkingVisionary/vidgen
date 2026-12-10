@@ -1463,6 +1463,17 @@ With `style: 'TITLE_FLASH'` on the format's COLD_OPEN part (Say What? since SW-0
 - **The fact checker** is told the episode opens on its title: section 1 is left as it is, and a story's person, place, date, figure, event or outcome in the INTRO is a CRITICAL issue of kind `SPOILER`.
 - A format without the style is written, checked and judged as before: its prompts are byte-identical (their hashes are pinned by `episode-opening.test.ts`).
 
+### 7.2b The ask to subscribe (SW-055)
+
+With `publishing.subscribeAsk = 'after-first-story'` in the channel profile (Say What? since SW-055; absent: no ask):
+
+- **Where.** The first TRANSITION of the running order (T1, from story 1 to story 2; `subscribeAskPart`) opens with the episode's one ask: in a four-story episode about a quarter of the way in, after the first story's payoff.
+- **The writer** is told so in the frame's context (the part's line ends "it opens with the ask to subscribe", and a section `# The ask to subscribe` asks for one short line in the presenter's own words, a FRAMING block of its own that cites no claim, ahead of the bridge). T1's word aim rises by 10 (`askAim`), never past the part's maximum.
+- **The check** (code, `checkSubscribeAsk`, kind `SUBSCRIBE`): an ask is a block that says "subscribe" or "subscribing" (not "subscribers" or "subscription"). Read are T1's blocks and, elsewhere, the blocks that cite no claim (a story's quote about a newspaper's subscribers is not an ask). A problem: no ask in T1; more than one; an ask in another part; an ask in a block that cites a claim. A warning: an ask over 16 words; an ask in T1's last block of several (it should open T1). The quality report shows the check ("One ask to subscribe, straight after the first story") only when the channel asks for it.
+- **The repair and the fact check** are told of the ask (`episodeRepairSystemPrompt(…, {subscribeAsk})`, `episodeFactCheckSystemPrompt(…, {subscribeAsk})`): the line is the presenter's own, not a claim to check.
+- **The Judge.** The frame's version records `meta.subscribeAsk = {key}`; the SCRIPT gate then reads the transitions criterion with the ask (`episodeScriptRubric(…, {subscribeAsk: true})`, version `+subscribe`): the line is judged on being brief, warm and in the presenter's voice, not as a cliché, and an ask elsewhere or a second one fails the criterion.
+- A channel without it is written, checked and judged as before: its prompts, its rubric and its report are unchanged.
+
 ### 7.3 Claim traceability
 
 Each frame block links to the exact claims it rests on, across projects, through `script_block_claims`. The Judge's SCRIPT digest shows each block with its claim statements and verdicts. "Significant factual changes trigger evidence re-evaluation" (§8) holds because a story whose script is revised after the frame was written makes the frame script stale. The Director compares `content.episode.stories[].scriptVersion` with each story's approved script version on every advance. A mismatch makes the frame **stale** only when the frame is affected:
@@ -1586,6 +1597,10 @@ Wall time is ≈ 17 min for ≈ 3.1 min of connective video at ≈ 7 fps (`docs/
 ### 8.1 Target stream
 
 Every segment must match `TARGET_STREAM`: H.264 High, 1920×1080, SAR 1:1, yuv420p, 30 fps CFR, video timescale 15360; AAC-LC, 48 kHz, stereo, 192 kb/s. Remotion renders (`render.ts:129`) and `renderMixArgs` (`mix.ts:296`) already produce this. Normalisation guarantees it.
+
+> **Changed by 4K-1 (SW-055).** The segments are unchanged; the master can be larger. With `publishing.resolution = '2160p'` in the frame project's guide version (Say What? since SW-055; absent: `'1080p'`), `masterFor` (`modules/episode-media/src/master.ts`) makes the master at the segments' size times 2 (3840×2160; a vertical format keeps its size). The joined picture is scaled once, `scale=3840:2160:flags=lanczos`, before the captions are burned (§8.4), so libass draws them at 2160p (the ASS file is written at the master's size); with no caption burn the picture is scaled alone (`scalePicture`). The 2160p encode is x264 CRF 20, preset medium, with a peak rate `-maxrate N -bufsize 2N` set from the episode's length (`masterMaxrateKbps`) so the file fits `MASTER_MAX_BYTES`, 4.5 GB, one upload to storage (at most 5 GB): about 16.6 Mb/s for 35 minutes, never over 40 Mb/s; below 6 Mb/s (about 95 minutes or more) the master is made at 1080p, with a note. The manifest records `master: {resolution, width, height, scale, crf, maxrateKbps}`. An earlier cut lends its master only when it was made at the same resolution (absent: 1080p), and QA holds the master to the size the manifest records (`masterStreamOf`), its donor reports to the same size. At 1080p the arguments are byte-identical to before.
+
+> **Changed by 4K-2 (KI-751).** An upscaled master also gets a copy to watch at the segments' size, for the owner's phone: the burned master's picture brought down by area averaging (`shrinkPicture`, `scale=1920:1080:flags=area`, so the captions drawn at 2160p stay smooth), x264 CRF 23 under an 8 Mb/s cap (`WATCH_CRF`, `WATCH_MAX_KBPS`), muxed with the master's sound and probed. It is its own RENDER MediaAsset of the frame project (`<prefix>/watch.mp4`, metadata role `episode-watch` and the master's asset id), recorded on the manifest as `watch: {assetId, width, height, crf, maxrateKbps}` (`cutWatchOf`). Watch and approve and the episode's page play it (`playedOf`) and say so in one line; approving uploads the master. A copy that cannot be made is said in the progress line and left out (the pages then play the master). A 1080p master is its own copy, and an earlier cut lends an upscaled master only with its copy.
 
 ### 8.2 Video path: TS concat (stream copy)
 

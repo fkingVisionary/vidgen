@@ -33,8 +33,13 @@ export interface EpisodeWaitingView {
 export interface EpisodeFinalCutView {
   id: string;
   version: number;
-  /** The master, as /api/media/<id> (ranged: the phone player seeks in it). */
+  /**
+   * What the page plays, as /api/media/<id> (ranged: the phone player seeks in it): the master, or its copy to watch
+   * when the master is 2160p (KI-751).
+   */
   videoUrl: string | null;
+  /** The page plays the 2160p master's lighter copy (KI-751): approving still uploads the master. */
+  watchCopy?: boolean;
   /** The WebVTT captions, as /api/media/<id>, or null. */
   captionsUrl: string | null;
   durationMs: number | null;
@@ -189,6 +194,8 @@ export interface EpisodesOutView {
 
 /** The owner's words for Watch and approve and the Out tab. */
 export const EPISODE_FINAL_WORDS = {
+  /** Under the player when it plays the 2160p master's copy to watch (KI-751). */
+  watchCopy: 'You are watching a lighter copy made for your phone. YouTube gets the full 4K video.',
   cannot: {
     notYet: 'It is not finished yet: it comes here once the Judge has watched it',
     approved: 'You approved it: it is being uploaded to YouTube',

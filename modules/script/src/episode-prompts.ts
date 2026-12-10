@@ -6,7 +6,7 @@ import { PRESENTER_EXPRESSIONS, PRESENTER_POSES, type OpeningStyle } from '@doce
  * The channel's script style and fiction policy are appended by the caller, as for every script prompt.
  */
 
-export const EPISODE_PROMPT_VERSION = 'episode-script-1.1-2026-12-04';
+export const EPISODE_PROMPT_VERSION = 'episode-script-1.2-2026-12-10';
 
 const PARTS = `THE PARTS (one each, in the running order's order; a transition between every two stories)
 - COLD_OPEN: the episode's opening lines, before any greeting. Tease the episode's most arresting verified moments, a few stories at most, so the viewer must stay to find out how they come out. Tease with the stories' tease-able claims; never give away a payoff: raise the question, keep the answer.
@@ -111,17 +111,36 @@ ${LENGTH}
 Return the parts you are asked to write, each exactly once, in the running order's order, with key = the part's key (${flash ? 'INTRO, T1, …, CONCLUSION; never the COLD_OPEN' : 'COLD_OPEN, INTRO, T1, …, CONCLUSION'}).`;
 }
 
-export function episodeRepairSystemPrompt(opening: OpeningStyle = 'TEASER'): string {
+/**
+ * The repair: the writer's prompt and the repair's rules. `subscribeAsk` (SW-055): the episode asks the viewer to
+ * subscribe, and a missing or repeated ask is mended too; without it the prompt is as it always was, byte for byte.
+ */
+export function episodeRepairSystemPrompt(opening: OpeningStyle = 'TEASER', o: { subscribeAsk?: boolean } = {}): string {
+  return `${episodeRepairCore(opening)}${o.subscribeAsk ? `
+
+${SUBSCRIBE_REPAIR}` : ''}`;
+}
+
+/** What the repair is told of the episode's one ask to subscribe (SW-055). */
+const SUBSCRIBE_REPAIR = `THE ASK TO SUBSCRIBE. A missing ask is one short FRAMING sentence that says "subscribe", at the start of the part the checks name, citing no claim; a repeated ask, or one in another part, is cut until that part asks once and no other part asks.`;
+
+function episodeRepairCore(opening: OpeningStyle): string {
   return `${episodeWriterSystemPrompt(opening)}
 
 THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff cited before its story plays by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it, a wrong class by changing it (DOCUMENTED on ESTABLISHED claims only, FRAMING citing none), uncertain wording by saying it as its verdict requires, a quotation by quoting the record word for word or dropping the quotation marks, an invented thought or feeling by saying what the record shows or that nobody knows — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.${opening === 'TITLE_FLASH' ? " An INTRO that names a story's person, place, date or figure, or cites a claim, is rewritten as FRAMING lines of the theme and the promise: say what the stories share, never what is in them." : ''}`;
 }
 
-export function episodeFactCheckSystemPrompt(opening: OpeningStyle = 'TEASER'): string {
+/** The fact checker. `subscribeAsk` (SW-055): the episode's one ask to subscribe is left as it is; without it the prompt is as it always was. */
+export function episodeFactCheckSystemPrompt(opening: OpeningStyle = 'TEASER', o: { subscribeAsk?: boolean } = {}): string {
   return `${FACT_CHECK}${opening === 'TITLE_FLASH' ? `
 
-${TITLE_FLASH_FACT_CHECK}` : ''}`;
+${TITLE_FLASH_FACT_CHECK}` : ''}${o.subscribeAsk ? `
+
+${SUBSCRIBE_FACT_CHECK}` : ''}`;
 }
+
+/** What the fact checker is told of the episode's one ask to subscribe (SW-055): the channel's own line, no fact. */
+const SUBSCRIBE_FACT_CHECK = `THIS EPISODE ASKS THE VIEWER TO SUBSCRIBE, ONCE. The presenter's ask to subscribe at the start of the transition after the first story is the channel's own FRAMING line and states no fact: leave it exactly as it is, and never add an ask anywhere else.`;
 
 /**
  * What the fact checker is told of an episode that opens on its title (SW-033): leave the title as it is, and a story's

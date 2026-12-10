@@ -72,12 +72,13 @@ export class JudgeUnavailableError extends Error {
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
 /**
- * The rubric options of a project's gate: its kind, at COMMISSION the commissioning its artifact is decided on, and at
- * ANIMATION whether the render carries the narrator on screen (withNarrator).
+ * The rubric options of a project's gate: its kind, at COMMISSION the commissioning its artifact is decided on, at
+ * ANIMATION whether the render carries the narrator on screen (withNarrator), and at an episode frame's SCRIPT whether
+ * it was written with the episode's one ask to subscribe.
  */
 function rubricOptions(kind: ProjectKind, artifact: GateArtifact | null): RubricOptions {
   const c = artifact?.facts.commission;
-  return { kind, ...(c?.profile ? { commissioning: { profile: c.profile, guideVersion: c.guideVersion } } : {}), ...(artifact?.facts.render?.narrator ? { narrator: true } : {}) };
+  return { kind, ...(c?.profile ? { commissioning: { profile: c.profile, guideVersion: c.guideVersion } } : {}), ...(artifact?.facts.render?.narrator ? { narrator: true } : {}), ...(artifact?.facts.subscribeAsk ? { subscribeAsk: true } : {}) };
 }
 
 /** The most runs and reactions the narrator's digest lists (the rest are counted). */

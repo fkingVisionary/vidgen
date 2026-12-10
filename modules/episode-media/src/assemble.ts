@@ -18,6 +18,8 @@ import { fileStorage } from '@docengine/providers';
 import {
   TARGET_STREAM,
   burnCaptions,
+  scalePicture,
+  shrinkPicture,
   concatFiles,
   countFrames,
   episodeChapters,
@@ -41,6 +43,7 @@ import {
 } from '@docengine/render';
 import { z } from 'zod';
 import { burnKeyOf, burnedParts, captionBurnOf, type CutCaptionBurn } from './caption-burn.ts';
+import { WATCH_CRF, WATCH_MAX_KBPS, cutMasterOf, cutWatchOf, masterFor, masterResolutionFor, masterResolutionRecorded, masterUpscaled, type CutWatch } from './master.ts';
 import { FrameSegmentAssetMeta } from './frame-render.ts';
 import { ffmpegBin, fileSha256, hashOf, removeDir, run, runFfmpeg } from './tools.ts';
 
@@ -317,16 +320,19 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
   const manifest = EpisodeCutManifest.safeParse(cut.manifest);
   if (!manifest.success) throw new NonRetryableError(`Cut v${cut.version}'s manifest cannot be read: ${manifest.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
 
-  // The caption look burned over the whole cut, if its guide version has one (SW-041): part of what the master is.
+  // The caption look burned over the whole cut, if its guide version has one (SW-041), and the resolution it is
+  // mastered at (SW-055): part of what the master is.
   const target = deps.target ?? TARGET_STREAM.video;
   const burn = await captionBurnOf(ctx.db, { frameProjectId: ctx.project.id, settings: cut.episode.settings, target });
+  const resolution = await masterResolutionFor(ctx.db, ctx.project.id);
 
-  // 1. An earlier cut with the same manifest, burned the same (or neither burned), lends its master.
+  // 1. An earlier cut with the same manifest, burned the same (or neither burned) and mastered at the same resolution, lends its
+  // master (and its copy to watch: an upscaled master without one, made before KI-751 or whose copy failed, lends nothing).
   const donors = await ctx.db.episodeCut.findMany({
     where: { episodeId: cut.episodeId, manifestHash: cut.manifestHash, id: { not: cut.id }, assetId: { not: null }, srtAssetId: { not: null }, vttAssetId: { not: null } },
     orderBy: { version: 'desc' },
   });
-  const donor = donors.find((d) => burnKeyOf(d.manifest) === (burn?.key ?? null));
+  const donor = donors.find((d) => burnKeyOf(d.manifest) === (burn?.key ?? null) && masterResolutionRecorded(d.manifest) === resolution && (!masterUpscaled(d.manifest) || cutWatchOf(d.manifest) !== null));
   if (donor) {
     const written = await finalWrite(ctx, cut.id, async () => ({
       assetId: donor.assetId,
@@ -394,26 +400,53 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
     const mastered = await masterLoudness(join(dir, 'audio.wav'), join(dir, 'master.m4a'), { signal: ctx.signal });
     await step('mastered');
 
-    // The captions' words (§8.4), and the look burned over the joined picture (SW-041) before the mux.
+    // The captions' words (§8.4), and the look burned over the joined picture (SW-041) before the mux, at the master's
+    // size (SW-055: a 2160p master is upscaled first, so its captions are drawn at 2160p).
     const words: SegmentNarrationWords[] = [];
     for (const s of segs) words.push(await segmentNarrationWords(ctx.db, s, rowOf.get(s.key)));
     const parts = timeline.map((t, i) => ({ startMs: t.startMs, durationMs: t.durationMs, narrationOffsetMs: words[i]!.narrationOffsetMs, words: words[i]!.words }));
     const cues = episodeCues(parts);
     if (!cues.length) throw new NonRetryableError(`Cut v${cut.version} has no narration words to caption`);
+    const totalMs = timeline.length ? timeline.at(-1)!.startMs + timeline.at(-1)!.durationMs : 0;
+    const mastering = masterFor(target, resolution, totalMs);
+    const encode = { ...(mastering.scale > 1 ? { scale: true } : {}), ...(mastering.crf !== undefined ? { crf: mastering.crf } : {}), ...(mastering.maxrateKbps !== undefined ? { maxrateKbps: mastering.maxrateKbps } : {}) };
+    const size = `${mastering.video.width}×${mastering.video.height}`;
+    if (mastering.note) await ctx.progress(`Cut v${cut.version}: ${mastering.note}`, { cutId: cut.id, resolution });
     let picture = join(dir, 'video.ts');
     let captionBurn: CutCaptionBurn | null = null;
     if (burn) {
       const shown = episodeCues(burnedParts(parts, segs.map((s) => s.role), burn.skipRoles), CAPTION_LOOK_CUE_STYLE);
-      const burned = await burnCaptions({ input: picture, out: join(dir, 'burned.ts'), cues: shown, look: burn.look, target, ass: join(dir, 'captions.ass'), signal: ctx.signal });
+      const burned = await burnCaptions({ input: picture, out: join(dir, 'burned.ts'), cues: shown, look: burn.look, target: mastering.video, ass: join(dir, 'captions.ass'), signal: ctx.signal, ...encode });
       picture = join(dir, 'burned.ts');
       captionBurn = { key: burn.key, version: CAPTION_BURN_VERSION, cues: shown.length, events: burned.events, ms: burned.ms, skipRoles: burn.skipRoles };
-      await ctx.progress(`Cut v${cut.version}: ${shown.length} caption cue(s) burned in, in ${(burned.ms / 1000).toFixed(1)} s`, { cutId: cut.id, captionBurn });
+      await ctx.progress(`Cut v${cut.version}: ${shown.length} caption cue(s) burned in${mastering.scale > 1 ? ` at ${size}` : ''}, in ${(burned.ms / 1000).toFixed(1)} s`, { cutId: cut.id, captionBurn });
+    } else if (mastering.scale > 1) {
+      // Nothing to burn: the joined picture is upscaled alone.
+      const scaled = await scalePicture({ input: picture, out: join(dir, 'scaled.ts'), target: mastering.video, signal: ctx.signal, ...(mastering.crf !== undefined ? { crf: mastering.crf } : {}), ...(mastering.maxrateKbps !== undefined ? { maxrateKbps: mastering.maxrateKbps } : {}) });
+      picture = join(dir, 'scaled.ts');
+      await ctx.progress(`Cut v${cut.version}: the picture upscaled to ${size}, in ${(scaled.ms / 1000).toFixed(1)} s`, { cutId: cut.id, master: cutMasterOf(mastering) });
     }
     const master = join(dir, 'master.mp4');
     await muxMaster(picture, join(dir, 'master.m4a'), master, ctx.signal);
-    const totalMs = timeline.length ? timeline.at(-1)!.startMs + timeline.at(-1)!.durationMs : 0;
-    const probe = await probeVideo(master, { width: target.width, height: target.height, durationMs: totalMs }, ctx.signal);
+    const probe = await probeVideo(master, { width: mastering.video.width, height: mastering.video.height, durationMs: totalMs }, ctx.signal);
     if (!probe.check?.ok) throw new NonRetryableError(`Cut v${cut.version}'s master is not what its segments make: ${probe.check?.problems.join('; ') ?? 'not checked'}`);
+    // An upscaled master's copy to watch (KI-751): the master's own picture brought back to the segments' size, with its
+    // sound, for the pages that play the cut on a phone. A copy that cannot be made is said and left out (the pages then
+    // play the master); what is uploaded is the master either way.
+    let watch: { file: string; width: number; height: number; durationMs: number } | null = null;
+    if (mastering.scale > 1) {
+      try {
+        const shrunk = await shrinkPicture({ input: picture, out: join(dir, 'watch.ts'), target, crf: WATCH_CRF, maxrateKbps: WATCH_MAX_KBPS, signal: ctx.signal });
+        const file = await muxMaster(join(dir, 'watch.ts'), join(dir, 'master.m4a'), join(dir, 'watch.mp4'), ctx.signal);
+        const seen = await probeVideo(file, { width: target.width, height: target.height, durationMs: totalMs }, ctx.signal);
+        if (!seen.check?.ok) throw new Error(`it is not the master at ${target.width}×${target.height}: ${seen.check?.problems.join('; ') ?? 'not checked'}`);
+        watch = { file, width: seen.width, height: seen.height, durationMs: Math.round(seen.durationSec * 1000) };
+        await ctx.progress(`Cut v${cut.version}: a ${target.width}×${target.height} copy to watch on a phone made, in ${(shrunk.ms / 1000).toFixed(1)} s`, { cutId: cut.id });
+      } catch (err) {
+        if (ctx.signal?.aborted) throw err;
+        await ctx.progress(`Cut v${cut.version}: no copy to watch was made (${err instanceof Error ? err.message : String(err)}): the pages play the ${size} master`, { cutId: cut.id });
+      }
+    }
     await step('muxed');
 
     // The sidecar captions and the chapters (§8.4).
@@ -433,6 +466,7 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
       master: { file: master, key: `${prefix}/master.mp4`, kind: 'RENDER' as const, mimeType: 'video/mp4' },
       srt: { file: join(dir, 'captions.srt'), key: `${prefix}/captions.srt`, kind: 'SUBTITLE' as const, mimeType: 'application/x-subrip' },
       vtt: { file: join(dir, 'captions.vtt'), key: `${prefix}/captions.vtt`, kind: 'SUBTITLE' as const, mimeType: 'text/vtt' },
+      ...(watch ? { watch: { file: watch.file, key: `${prefix}/watch.mp4`, kind: 'RENDER' as const, mimeType: 'video/mp4' } } : {}),
     };
     for (const f of Object.values(files)) await storage.putFile(f.key, f.file, { contentType: f.mimeType, metadata: { episode: cut.episodeId, cut: cut.id, job: ctx.job.id }, signal: ctx.signal });
     await step('uploaded');
@@ -462,11 +496,13 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
       ...manifest.data,
       segments: segs.map((s, i) => ({ ...s, offsetMs: timeline[i]!.startMs, durationMs: timeline[i]!.durationMs, video: normalised[i]!.video, audioGainDb: +mastered.gainDb.toFixed(2) })),
       target: { video: target, audio: TARGET_STREAM.audio },
+      master: cutMasterOf(mastering),
       encoderVersion: await encoderVersion(ctx.signal),
     };
-    const sized = async (f: (typeof files)[keyof typeof files]) => ({ size: BigInt((await stat(f.file)).size), sha: await fileSha256(f.file) });
-    const meta = { master: await sized(files.master), srt: await sized(files.srt), vtt: await sized(files.vtt) };
-    const ids = { master: randomUUID(), srt: randomUUID(), vtt: randomUUID() };
+    const sized = async (f: { file: string }) => ({ size: BigInt((await stat(f.file)).size), sha: await fileSha256(f.file) });
+    const meta = { master: await sized(files.master), srt: await sized(files.srt), vtt: await sized(files.vtt), watch: files.watch ? await sized(files.watch) : null };
+    const ids = { master: randomUUID(), srt: randomUUID(), vtt: randomUUID(), watch: randomUUID() };
+    const watchRecord: CutWatch | null = watch ? { assetId: ids.watch, width: watch.width, height: watch.height, crf: WATCH_CRF, maxrateKbps: WATCH_MAX_KBPS } : null;
     const isMock = ctx.providers.storage.info.mock;
     const written = await finalWrite(
       ctx,
@@ -478,23 +514,24 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
         chapters: chapters as unknown as Prisma.InputJsonValue,
         loudness: loudness as unknown as Prisma.InputJsonValue,
         durationMs,
-        manifest: { ...filled, assembly: record, captionBurn } as unknown as Prisma.InputJsonValue,
+        manifest: { ...filled, assembly: record, captionBurn, ...(watchRecord ? { watch: watchRecord } : {}) } as unknown as Prisma.InputJsonValue,
       }),
       async (tx) => {
         const common = { projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, provider: 'episode-assemble', isMock };
         await tx.mediaAsset.create({ data: { ...common, id: ids.master, kind: 'RENDER', storageKey: files.master.key, mimeType: files.master.mimeType, sizeBytes: meta.master.size, checksumSha256: meta.master.sha, durationMs, width: probe.width, height: probe.height, metadata: { episodeId: cut.episodeId, cutId: cut.id, version: cut.version, role: 'episode-master', jobId: ctx.job.id } } });
         await tx.mediaAsset.create({ data: { ...common, id: ids.srt, kind: 'SUBTITLE', storageKey: files.srt.key, mimeType: files.srt.mimeType, sizeBytes: meta.srt.size, checksumSha256: meta.srt.sha, metadata: { episodeId: cut.episodeId, cutId: cut.id, format: 'srt', cues: cues.length, jobId: ctx.job.id } } });
         await tx.mediaAsset.create({ data: { ...common, id: ids.vtt, kind: 'SUBTITLE', storageKey: files.vtt.key, mimeType: files.vtt.mimeType, sizeBytes: meta.vtt.size, checksumSha256: meta.vtt.sha, metadata: { episodeId: cut.episodeId, cutId: cut.id, format: 'vtt', cues: cues.length, jobId: ctx.job.id } } });
+        if (watch && files.watch && meta.watch) await tx.mediaAsset.create({ data: { ...common, id: ids.watch, kind: 'RENDER', storageKey: files.watch.key, mimeType: files.watch.mimeType, sizeBytes: meta.watch.size, checksumSha256: meta.watch.sha, durationMs: watch.durationMs, width: watch.width, height: watch.height, metadata: { episodeId: cut.episodeId, cutId: cut.id, version: cut.version, role: 'episode-watch', masterAssetId: ids.master, crf: WATCH_CRF, maxrateKbps: WATCH_MAX_KBPS, jobId: ctx.job.id } } });
       },
     );
     // A lost write saved no row: nothing points at this attempt's uploads, so they are deleted (what cannot be is left to the sweep).
     const orphans: string[] = [];
     if (!written) for (const f of Object.values(files)) await storage.delete(f.key).catch(() => void orphans.push(f.key));
     const line = written
-      ? `Cut v${cut.version} assembled: ${(durationMs / 60_000).toFixed(1)} min, ${loudness.integratedLufs.toFixed(1)} LUFS, ${cues.length} caption cue(s), ${chapters.length} chapter(s)${record.segments.some((s) => s.reasons.length) ? `; re-encoded ${record.segments.filter((s) => s.reasons.length).map((s) => s.key).join(', ')}` : ''}`
+      ? `Cut v${cut.version} assembled: ${(durationMs / 60_000).toFixed(1)} min, ${loudness.integratedLufs.toFixed(1)} LUFS, ${cues.length} caption cue(s), ${chapters.length} chapter(s)${watch ? `, a ${watch.width}×${watch.height} copy to watch` : ''}${record.segments.some((s) => s.reasons.length) ? `; re-encoded ${record.segments.filter((s) => s.reasons.length).map((s) => s.key).join(', ')}` : ''}`
       : `Cut v${cut.version} is no longer this job's: its master was not saved, and its uploads under ${prefix}/ were deleted${orphans.length ? ` (${orphans.length} could not be: orphans)` : ''}`;
     await ctx.progress(line, { cutId: cut.id, written, ...(orphans.length ? { orphans } : {}) });
-    return { cutId: cut.id, version: cut.version, written, durationMs, loudness, loudnessOk: mastered.ok, cues: cues.length, chapters: chapters.length, reencoded: record.segments.filter((s) => s.reasons.length).map((s) => s.key), concatWarnings: record.concatWarnings.length };
+    return { cutId: cut.id, version: cut.version, written, durationMs, loudness, loudnessOk: mastered.ok, cues: cues.length, chapters: chapters.length, watch: !!watch, reencoded: record.segments.filter((s) => s.reasons.length).map((s) => s.key), concatWarnings: record.concatWarnings.length };
   } finally {
     await removeDir(dir);
     // The job's and the cut's directories go with their last attempt's (a directory another attempt still works in stays).

@@ -48,6 +48,11 @@ export interface GateFacts {
    * other project. Null: they could not run, and the frame is never judged without them (it escalates).
    */
   frameFindings?: FrameFinding[] | null;
+  /**
+   * SCRIPT of an episode's frame: it was written with the episode's one ask to subscribe (its saved meta's
+   * subscribeAsk, SW-055), so its rubric expects that line. Absent: no ask.
+   */
+  subscribeAsk?: boolean;
   /** COMMISSION: what code decides the commission with (the profile, the rounds used, the sources), or why it cannot. */
   commission?: CommissionFacts;
 }
