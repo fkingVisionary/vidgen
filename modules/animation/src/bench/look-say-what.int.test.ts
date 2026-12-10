@@ -70,7 +70,7 @@ class ScriptedVision implements AIProvider {
         ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) }
         : req.task === 'animation.set-surfaces'
           ? { floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] }
-          : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] };
+          : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: [] };
     return { object: req.schema.parse(object), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 3000 }, { unit: 'OUTPUT_TOKENS', quantity: 100 }] } };
   }
 }
@@ -328,7 +328,8 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
   });
 
   it("holds the look judge back from the start; at a tight cap the cast stops at what is left, and the run stops before rendering: a shot whose set could not be paid for is never shown in another shot's place", { timeout: 300_000 }, async () => {
-    // A picture costs $0.001 and a vision check about $0.01, and the judge's estimate is held back: $0.015 is left.
+    // A picture costs $0.001 and a set's vision check is estimated at about $0.013 (its QA asks about the objects drawn
+    // wrong since QA 1.12), and the judge's estimate is held back: $0.018 is left (two pictures and one check, not two).
     // The first set and its check fit; then the checks do not (pictures DRAFT, unchecked), then the pictures do not
     // (OVER_BUDGET; a pose whose character was never painted is MISSING). Say What?'s places are each story's own
     // (since SW-031 every shot has its set: no insert card), so the shots whose set was not painted and checked fail
@@ -338,7 +339,7 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     const images = new RecordedImages(price);
     const judge = lookBenchJudgeEstimate({ providers: { ai }, profile: 'say-what' }).usd!;
     expect(judge).toBeGreaterThan(0.02);
-    const cap = Math.ceil((judge + 0.015) * 1e4) / 1e4;
+    const cap = Math.ceil((judge + 0.018) * 1e4) / 1e4;
     const reports: LookBenchProgress[] = [];
     const failure = await bench({ ...createProviders(ALL_MOCK), ai, image: images }, { runId: 'capped', maxCostUsd: cap, onProgress: (p) => reports.push(p) }).then(
       () => null,
@@ -465,7 +466,7 @@ class NarratorRunAI extends FakeStoryboardAI {
         notes: [],
       });
     }
-    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: [] });
+    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: [] });
     if (req.task === 'animation.cast-review') return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: [], notes: [] });
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [] });
     // The re-check of a person's picture on its own: what it was told it has, it has (and nothing else).

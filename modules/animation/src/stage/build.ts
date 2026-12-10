@@ -2,7 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { longestStillMs } from '@docengine/render';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, keepBlocking, standingAfter, vehiclesThatFit, type Blocking, type PlacesOf, type Standing } from './places.ts';
+import { alreadyHere, blockingAfter, keepBlocking, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type PlacesOf, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { withPoseScales } from './pose-scale.ts';
 import { spaceActors } from './spacing.ts';
@@ -106,11 +106,10 @@ export function buildScenes(a: {
   const placed = new Map<string, Placed>();
   // Background path → where each person last stood in it (places only).
   const blocking = new Map<string, Blocking>();
-  // Who was still standing at the end of the shot before, and where (places only).
-  let standing: Standing | null = null;
+  // Who was still standing in each place when the story last left it (places only; a cutaway forgets no one, CUT-4).
+  let standing: StandingByPlace = new Map();
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
-      standing = null;
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
     }
@@ -151,8 +150,9 @@ export function buildScenes(a: {
     const holding = a.places && bg ? keepBlocking(grounded.params, blocking.get(bg)) : null;
     const held = holding ? guarded(grounded.params, 'keeping people where they stood', holding) : { params: grounded.params, notes: [] };
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
-    // Someone still standing here when the shot before ended is already here at the cut, not popping up again (CUT-3).
-    const staying = a.places && bg ? alreadyHere(held.params, standing, bg) : null;
+    // Someone still standing here when the story last left this place is already here at the cut, not popping up
+    // again (CUT-3), after a cutaway as well (CUT-4).
+    const staying = a.places && bg ? alreadyHere(held.params, standingIn(standing, bg), bg) : null;
     const stayed = staying ? guarded(held.params, 'keeping people on at the cut', staying) : { params: held.params, notes: [] };
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
     const spacing = a.spriteAspect ? spaceActors(stayed.params, a.spriteAspect, a.large?.sprites, where?.keepClear) : null;
@@ -164,7 +164,7 @@ export function buildScenes(a: {
     const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === spaced.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
-    standing = a.places && m.params.set.background ? standingAfter(m.params, m.params.set.background) : null;
+    if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
     if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background)));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
     if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }));

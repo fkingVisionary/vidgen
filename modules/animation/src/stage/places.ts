@@ -131,6 +131,29 @@ export function standingAfter(p: RenderStageParams, place: string): Standing {
   return { place, people: new Set(p.actors.filter((a) => !a.exit).map(personOf).filter((w): w is string => w !== null)) };
 }
 
+/** Who is standing in each place when the story last left it (place → people). */
+export type StandingByPlace = ReadonlyMap<string, ReadonlySet<string>>;
+
+/**
+ * Who stands where after a scene (CUT-4): everyone still standing in its place is remembered there until the story
+ * comes back, however many shots of other places come between (a cutaway to a radio listener, a map, an evidence
+ * bag), and everyone seen in it has left every other place. The shot before alone forgot them at the first cutaway,
+ * so the court's judge, prosecutor and clerk popped in again when the story cut back to the court.
+ */
+export function standingByPlaceAfter(before: StandingByPlace, p: RenderStageParams, place: string): StandingByPlace {
+  const seen = new Set(p.actors.map(personOf).filter((w): w is string => w !== null));
+  const next = new Map<string, ReadonlySet<string>>();
+  for (const [where, people] of before) if (where !== place) next.set(where, new Set([...people].filter((w) => !seen.has(w))));
+  next.set(place, standingAfter(p, place).people);
+  return next;
+}
+
+/** The people standing in a place when the story last left it, as the rule below takes them. */
+export const standingIn = (by: StandingByPlace, place: string): Standing | null => {
+  const people = by.get(place);
+  return people?.size ? { place, people } : null;
+};
+
 /**
  * No one pops up again at a cut (CUT-3): a person who was still standing in this place when the shot before it ended,
  * and who is on from this scene's first frame, is already there ('here') rather than growing in from nothing. Render

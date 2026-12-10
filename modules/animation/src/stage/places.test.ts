@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { VEHICLE_KINDS, alreadyHere, blockingAfter, isRoom, keepBlocking, placesOf, standingAfter, vehiclesThatFit } from './places.ts';
+import { VEHICLE_KINDS, alreadyHere, blockingAfter, isRoom, keepBlocking, placesOf, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -158,6 +158,20 @@ describe('no one pops up again at a cut (CUT-3)', () => {
     expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4), late, walk]), before, HANGAR).params.actors.map((a) => a.enter.from)).toEqual(['none', 'none', 'left']);
     expect(alreadyHere(scene(BASE, [actor('b1', 'crew-2', 0.6)]), before, BASE).notes).toEqual([]);
     expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-2', 0.6)]), null, HANGAR).notes).toEqual([]);
+  });
+  it('a cutaway forgets no one (CUT-4): back in the hangar after a shot of the base, the crews are already there', () => {
+    let by = standingByPlaceAfter(new Map(), scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    by = standingByPlaceAfter(by, scene(BASE, [actor('c1', 'mechanic', 0.5)]), BASE);
+    const r = alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4), actor('b2', 'crew-2', 0.6)]), standingIn(by, HANGAR), HANGAR);
+    expect(r.params.actors.map((a) => a.enter.from)).toEqual(['here', 'here']);
+  });
+  it('someone seen in another place since has left this one; a place no one stands in is forgotten', () => {
+    let by = standingByPlaceAfter(new Map(), scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    by = standingByPlaceAfter(by, scene(BASE, [actor('c1', 'crew-2', 0.5)]), BASE);
+    expect([...(standingIn(by, HANGAR)?.people ?? [])]).toEqual(['crew-1']);
+    expect([...(standingIn(by, BASE)?.people ?? [])]).toEqual(['crew-2']);
+    by = standingByPlaceAfter(by, scene(HANGAR, [{ ...actor('a1', 'crew-1', 0.4), exit: { atMs: 900, to: 'right' } }]), HANGAR);
+    expect(standingIn(by, HANGAR)).toBeNull();
   });
   it('the contract takes "here" for an entrance only', () => {
     const p = scene(HANGAR, [{ ...actor('a1', 'crew-1', 0.4), enter: { atMs: 0, from: 'here' } }]);

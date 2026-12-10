@@ -1940,6 +1940,52 @@ Alternatives not taken: a new render for new drawings before fixing the staging 
 and scale, fixable with the drawings there are); leaving the caricature to the look judge (it scores style and passed
 it).
 
+## SW-054: People come on at a side, a bubble's thing appears with its bubble, a set fills its picture, a retry is never told what it would draw, and a cutaway forgets no one
+
+Date: 2026-12-09, the cutaway rule added 2026-12-10. Status: decided by the technical lead after the owner asked for
+the mistakes of story 1's hand-made cut to be built into the system so they do not come back ("Lets put some real work
+into this so we don't have to deal with it in the future"). Built as CUT-4 from what the technical lead's own
+scene-by-scene check of the cut found and fixed by hand: KI-719 to KI-724 are what it fixes; KI-714 to KI-718 and
+KI-725 to KI-742 hold what the cut placed by hand and the system does not do yet.
+
+- **On and off at a side.** Every person stands on the floor line, so one who comes on from the top of the frame passes
+  through whatever the set draws above them, and one from the bottom through the floor (the cut had two robbers drop
+  through a cage onto a balcony). A person comes on and goes off at the nearer side; things are still thrown or
+  dropped in, as props. `applyStagingRules`, with a note.
+- **What a bubble holds comes and goes with it.** A prop shows at its full size from its first key while its bubble
+  springs open from nothing, so a prop put in a bubble on the same word was seen outside it, stuck on the scenery (the
+  GPS on a tree). A prop whose first key lies in a bubble now appears once the bubble has opened (`BUBBLE_OPEN_MS`,
+  400 ms: the appear spring reaches 95% of the size at 167 ms in the cartoon motion and at 400 ms in the calm one),
+  its keys moved later together and never past the scene's end; a bubble that a prop ends in stays to the scene's end,
+  since a prop never leaves. `bubbleContents` in the planner, with a note.
+- **A set fills its picture.** The set prompt (where the anchors are style only) says the place fills the whole
+  picture to every edge. Every set painted, and every approved set when it is used again, gets a pixel check
+  (`paperChecks`): near white flooded in from the picture's edge that covers at least 60% of the edge and 10% of the
+  picture fails. Story 1's depot cutaway measured 25% of the picture and all of its edge; its eleven other sets at
+  most 0.8% and 4.3%. A picture on paper is painted again without paying for its vision check. An approved set on
+  paper is painted again once: a redraw that fails its check keeps the approved picture, marked `paperRedraw`, and is
+  not tried again (as a redraw for a new image model is). A place asked for as white or blank (a white backdrop, snow,
+  fog) is not checked.
+- **QA 1.12.** Where the anchors are style only: a pose that raises, holds or uses a thing with an empty hand is a
+  drawing defect (story 1's "stamp raised" pose was an empty raised fist); blood, wounds or gore the brief does not ask
+  for are a drawing defect; and a prop or a set is searched for its own defects (`objectDefects`: red drips running
+  down a box, a place standing on blank paper), any one of which fails the picture.
+- **A cutaway forgets no one.** The rule that keeps people on at a cut (CUT-3) looked at the shot before only, so after
+  one shot somewhere else the people of a place grew in from nothing again when the story came back (story 1's court:
+  the judge, the prosecutor and the clerk after a two-second cut to a radio listener). Who stands in each place is now
+  kept until the story comes back to it, however many shots of other places come between, and a person seen in another
+  place has left this one (`standingByPlaceAfter`, `standingIn` in `stage/places.ts`). On story 1's cut, 13 more
+  scenes keep their people on at the cut (57, not 44).
+- **A retry is never told what it would draw again.** The image model draws whatever it is told of. Blood or drips
+  are told as "draw everything clean and whole" (`GORE_RETRY`), a set's paper as "draw it as a full scene to every
+  edge" (`PAPER_RETRY`). The rule that turns a reason naming a vehicle or a hangar into "draw only the person" now
+  applies to people only: a helicopter prop's or a hangar set's retry was being told to draw a person.
+
+Alternatives not taken: filling a set's paper with a ground colour at render time (the colour is a guess between sky
+and ground, day and night; the cut did it by hand for its one set); a vision-only paper check (the pixel check costs
+nothing and is certain on the case seen); repainting every approved prop for gore now (the re-check of approved
+drawings covers people only; extending it is KI-717).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

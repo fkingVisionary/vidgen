@@ -41,6 +41,7 @@ import {
   forVision,
   keyoutChecks,
   onGrey,
+  paperChecks,
   placeUnanswered,
   qaPrompt,
   qaSystemPrompt,
@@ -295,10 +296,11 @@ export const SEEN_ON_SCREEN = 'a drawing defect seen on screen: ';
 
 /**
  * The notes a redraw is told: the caller's, then the defects marked on it (at most eight in all, as a record holds); a
- * mark that names a thing drawn besides the person is told as NOT_ALONE_RETRY, never by name (toldReasons).
+ * mark on a person that names a thing drawn besides the person is told as NOT_ALONE_RETRY, never by name, and blood or
+ * drips as GORE_RETRY (toldReasons, by the picture's kind).
  */
-const notesWith = (notes: string[] | undefined, marks: readonly string[]): string[] | undefined =>
-  marks.length ? [...new Set([...(notes ?? []), ...toldReasons(marks).map((m) => `${SEEN_ON_SCREEN}${m}`)])].slice(0, 8) : notes;
+const notesWith = (notes: string[] | undefined, marks: readonly string[], kind: QaKind): string[] | undefined =>
+  marks.length ? [...new Set([...(notes ?? []), ...toldReasons(marks, kind).map((m) => `${SEEN_ON_SCREEN}${m}`)])].slice(0, 8) : notes;
 
 /** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
 export class CastPresenterError extends Error {
@@ -436,9 +438,10 @@ export class CastLibrary {
    * An approved picture's redraw for the channel's image model (MODEL-2, SW-050): painted and checked as any other. One
    * the budget, the price or the provider refuses keeps the approved picture as it is (null: tried again next time);
    * one that fails its QA keeps it too, marked so that it is not tried again for this model ('kept'). `existing` null:
-   * not a redraw for the model (painted as it always was).
+   * not a redraw for the model (painted as it always was). An approved set's redraw for blank paper (CUT-4) is made the
+   * same way, its failure marked as `paperRedraw` (paperRedrawn: not tried again).
    */
-  private async forModel<T extends { id: string; qa: unknown }>(existing: T | null, keep: (id: string, qa: Prisma.InputJsonValue) => Promise<T>, paint: () => Promise<Passed>): Promise<{ done: Passed } | { kept: T; qa?: CastQaRecord }> {
+  private async forModel<T extends { id: string; qa: unknown }>(existing: T | null, keep: (id: string, qa: Prisma.InputJsonValue) => Promise<T>, paint: () => Promise<Passed>, mark: 'modelRedraw' | 'paperRedraw' = 'modelRedraw'): Promise<{ done: Passed } | { kept: T; qa?: CastQaRecord }> {
     if (!existing) return { done: await paint() };
     let done: Passed;
     try {
@@ -450,7 +453,7 @@ export class CastLibrary {
     if (done.status === 'APPROVED') return { done };
     const model = imageModelOf(await this.guide()) ?? this.deps.providers.image.defaults.model;
     const base = (existing.qa && typeof existing.qa === 'object' ? existing.qa : {}) as Record<string, unknown>;
-    return { kept: await keep(existing.id, json({ ...base, modelRedraw: { model, at: new Date().toISOString(), passed: false } })), qa: done.qa };
+    return { kept: await keep(existing.id, json({ ...base, [mark]: { model, at: new Date().toISOString(), passed: false } })), qa: done.qa };
   }
 
   // ── Characters and poses ───────────────────────────────────────────────────
@@ -470,7 +473,7 @@ export class CastLibrary {
     const paint = existing ? await this.shouldPaint(existing, guide, opts, `character ${spec.key}`, undefined, characterAsked, further) : true;
     if (existing && !paint) return { item: existing, created: false };
     const marks = marksOf(existing);
-    const notes = notesWith(opts.notes, marks);
+    const notes = notesWith(opts.notes, marks, 'character');
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), notes);
@@ -563,7 +566,7 @@ export class CastLibrary {
     const anchor = spriteAnchor(anchors);
     const description = poseDescription(key, opts.description);
     const marks = marksOf(existing);
-    const notes = notesWith(opts.notes, marks);
+    const notes = notesWith(opts.notes, marks, 'pose');
     const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), notes);
     const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
     // Without the anchor: the base drawing its only reference, the look in words (the style pack and the figure's build).
@@ -633,7 +636,7 @@ export class CastLibrary {
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
     const marks = marksOf(existing);
-    const notes = notesWith(opts.notes, marks);
+    const notes = notesWith(opts.notes, marks, 'prop');
     const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), spec.description), notes);
     const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
     const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castProp.update({ where: { id }, data: { qa } }), () =>
@@ -665,19 +668,26 @@ export class CastLibrary {
   private async ensureSetAs(spec: CastSetSpec, opts: EnsureOptions, resumable: boolean): Promise<Ensured<CastSet>> {
     const { db } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
-    const existing = await db.castSet.findUnique({ where });
+    const existing = await db.castSet.findUnique({ where, include: { imageAsset: { select: { storageKey: true } } } });
     const guide = await this.guide();
     const setAsked = async () => setPrompt(promptStyleOf(guide, !!setAnchor(await this.anchors(guide))), spec.description).prompt;
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
+    // An approved set painted on blank paper (CUT-4: approved before the paper check existed) is painted again, told so.
+    // A pixel check of the picture the stage shows, made each time it is used, until a redraw for it has failed its QA.
+    const onPaper = existing?.status === 'APPROVED' && !opts.force && !paperRedrawn(existing.qa) ? (await paperChecks(await this.deps.providers.storage.get(existing.imageAsset.storageKey), spec.description)).problems : [];
+    if (existing && !onPaper.length && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
+    const notes = [...(opts.notes ?? []), ...toldReasons(onPaper, 'set')];
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
-    const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
+    const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), notes);
     // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
     // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
     const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
     const forModelOnly = existing?.status === 'APPROVED' && !markedDefects(existing.qa).length && !opts.force;
-    const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castSet.update({ where: { id }, data: { qa } }), () =>
-      this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) }),
+    const painted = await this.forModel(
+      forModelOnly ? existing : null,
+      (id, qa) => db.castSet.update({ where: { id }, data: { qa }, include: { imageAsset: { select: { storageKey: true } } } }),
+      () => this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) }),
+      onPaper.length ? 'paperRedraw' : 'modelRedraw',
     );
     if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
     const done = painted.done;
@@ -752,11 +762,17 @@ export class CastLibrary {
     };
     const last = attempts.at(-1)!;
     if (last.passed && last.vision === null) {
-      // The stored picture's check is still owed: made on the picture as it was painted, as its generation would have.
-      const v = await this.vision({ kind: 'set', description: spec.description, anchor }, await providers.storage.get(existing.originalAsset.storageKey), null);
-      if (v === 'unchecked') return { item: existing, created: false };
-      const reasons = visionPassed(v, 'set') ? [] : visionReasons(v, 'set');
-      attempts[attempts.length - 1] = { ...last, passed: reasons.length === 0, vision: v, reasons };
+      // The stored picture's check is still owed: made on the picture as it was painted, as its generation would have
+      // (the paper check first: a picture on paper fails without its vision check).
+      const stored = await providers.storage.get(existing.originalAsset.storageKey);
+      const paper = (await paperChecks(await cropToFrame(stored), spec.description)).problems;
+      if (paper.length) attempts[attempts.length - 1] = { ...last, passed: false, reasons: paper };
+      else {
+        const v = await this.vision({ kind: 'set', description: spec.description, anchor }, stored, null);
+        if (v === 'unchecked') return { item: existing, created: false };
+        const reasons = visionPassed(v, 'set') ? [] : visionReasons(v, 'set');
+        attempts[attempts.length - 1] = { ...last, passed: reasons.length === 0, vision: v, reasons };
+      }
     }
     if (attempts.at(-1)!.passed) return mark('APPROVED');
     if (attempts.length > CAST_QA_MAX_REGENERATIONS) return mark('REJECTED');
@@ -1161,7 +1177,7 @@ export class CastLibrary {
       const before = attempts.at(-1);
       const asked = without ? a.further!.withoutReference.prompt : a.prompt;
       const told = before && before.reasons.length && (!without || before.withoutStyleReference) ? before.reasons : [];
-      const prompt = told.length ? retryPrompt(asked, told) : asked;
+      const prompt = told.length ? retryPrompt(asked, told, a.kind) : asked;
       // Where a person can be painted without the anchor, the ledger says how each of its pictures and checks was made.
       const ledger = a.further ? { path: path ?? WITH_STYLE_REFERENCE, ...(path ? { beyondRound: whyFurther(attempts, path, a.further.shots) } : {}) } : {};
       const painted = await this.paint(prompt, seed, a.size, without ? a.further!.withoutReference.references : a.references, { item: a.item, attempt: n, ...ledger }, a.model ?? null);
@@ -1179,6 +1195,8 @@ export class CastLibrary {
       }
       last = { painted, key, seed };
       const reasons = keyout && !keyout.ok ? [...keyout.problems] : [];
+      // A set on blank paper (CUT-4) is painted again, told so, without paying for its vision check.
+      if (a.kind === 'set') reasons.push(...(await paperChecks(await cropToFrame(painted.result.bytes), a.description)).problems);
       let vision: QaVerdict | null = null;
       if (!reasons.length) {
         const v = await this.vision({ ...a, ledger }, painted.result.bytes, key?.png ?? null);
@@ -1353,10 +1371,13 @@ function poseBrief(character: Pick<CastCharacter, 'genericFigure' | 'description
 }
 
 /** The prompt of a retry: the QA's reasons for rejecting the previous attempt, as things to avoid this time. */
-export function retryPrompt(p: CastPrompt, reasons: readonly string[]): CastPrompt {
-  const r = [...new Set(toldReasons(reasons).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean))].slice(0, 6);
+export function retryPrompt(p: CastPrompt, reasons: readonly string[], kind: QaKind = 'character'): CastPrompt {
+  const r = [...new Set(toldReasons(reasons, kind).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean))].slice(0, 6);
   return r.length ? { ...p, prompt: `${p.prompt}. The previous attempt was rejected because: ${r.join('; ')}. Avoid that this time` } : p;
 }
+
+/** Whether an approved set was already painted again for blank paper and the redraw failed its QA (kept as it was, CUT-4). */
+export const paperRedrawn = (qa: unknown): boolean => !!qa && typeof qa === 'object' && 'paperRedraw' in qa;
 
 function withNotes(p: CastPrompt, notes?: string[]): CastPrompt {
   const n = (notes ?? []).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean);

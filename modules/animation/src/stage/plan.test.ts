@@ -1,4 +1,4 @@
-import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
+import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
 import { ALL_MOCK, ANTHROPIC_RATES, createProviders, runwarePriceUsd } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
@@ -10,7 +10,7 @@ import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { checkCastPlan, derivedCastPlan } from './direction.ts';
-import { DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
+import { BUBBLE_OPEN_MS, DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, bubbleContents, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { SceneOutput, type ChoreographyOutput } from './schemas.ts';
 import { TITLE_CARD_MS, assembleSpec, tileShots } from './spec.ts';
@@ -201,6 +201,57 @@ describe('the choreography → a stage scene', () => {
     expect(r.params.shapes.map((x) => x.id)).toEqual(['s2', 's4', 's5']);
     expect(r.notes.join('\n')).toMatch(/blank card/);
     expect(r.notes.join('\n')).toMatch(/an empty bubble/);
+  });
+
+  it('shows what a bubble holds only once the bubble has opened, and keeps a bubble that still holds it (CUT-4)', () => {
+    // The bubble opens on w2 and is to go on w5; the bulb is put in it on the same word and stays there.
+    const r = staged(
+      stageFromChoreography(
+        scene({
+          shapes: [{ id: 'think', kind: 'bubble', x: 0.6, y: 0.3, w: 0.25, h: 0.25, fill: null, at: 'w2', until: 'w5' }],
+          props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.1, keys: [{ at: 'w2', x: 0.6, y: 0.3, rotation: 0 }], arc: 0, landing: 'none', placement: 'moves' }],
+        }),
+        shot(),
+        ctx(),
+        checkNewCast(empty, ctx(), []),
+      ),
+    );
+    const bubble = r.params.shapes.find((x) => x.kind === 'bubble')!;
+    const bulb = r.params.props[0]!;
+    expect(bulb.keys[0]!.atMs).toBe(bubble.atMs + BUBBLE_OPEN_MS);
+    expect(bubble.untilMs).toBeUndefined();
+    expect(r.notes.join('\n')).toMatch(/appears at \d+ ms \(was \d+ ms\): once its bubble "s1" has opened/);
+    expect(r.notes.join('\n')).toMatch(/shape "s1" stays to the scene's end/);
+  });
+
+  it('bubble contents: moves a thing in an opening bubble later with all its keys, never past the end; leaves the rest alone', () => {
+    const bubble = (o: Partial<StageShape> = {}): StageShape => ({ id: 's1', kind: 'bubble', x: 0.7, y: 0.25, w: 0.2, h: 0.2, atMs: 600, rotationKeys: [], zIndex: 5, ...o });
+    const prop = (id: string, keys: [number, number, number][]): StageProp => ({ id, sprite: spritePath.prop('tulip-bulb'), height: 0.1, keys: keys.map(([atMs, x, y]) => ({ atMs, x, y })), arc: 0, zIndex: 30 });
+    const notes: string[] = [];
+    const r = bubbleContents(
+      [bubble()],
+      [
+        prop('in', [[600, 0.7, 0.25], [900, 0.72, 0.26]]),
+        prop('out', [[600, 0.3, 0.6]]),
+        prop('after', [[1500, 0.7, 0.25]]),
+      ],
+      3000,
+      notes,
+    );
+    expect(r.props.map((p) => p.keys.map((k) => k.atMs))).toEqual([[1000, 1300], [600], [1500]]);
+    expect(notes).toEqual(['prop "in" appears at 1000 ms (was 600 ms): once its bubble "s1" has opened']);
+    // A bubble there from the cut is drawn whole at once: nothing to wait for.
+    const atCut: string[] = [];
+    expect(bubbleContents([bubble({ atMs: 0 })], [prop('in', [[0, 0.7, 0.25]])], 3000, atCut).props[0]!.keys[0]!.atMs).toBe(0);
+    expect(atCut).toEqual([]);
+    // Near the scene's end the keys stop at the end and collapse into one.
+    const late = bubbleContents([bubble({ atMs: 2800 })], [prop('in', [[2800, 0.7, 0.25], [2900, 0.71, 0.25], [2950, 0.72, 0.25]])], 3000, []);
+    expect(late.props[0]!.keys.map((k) => k.atMs)).toEqual([3000]);
+    // A bubble that ends while holding nothing keeps its end; with no bubble nothing changes.
+    expect(bubbleContents([bubble({ untilMs: 2000 })], [prop('out', [[600, 0.3, 0.6]])], 3000, []).shapes[0]!.untilMs).toBe(2000);
+    const none: string[] = [];
+    expect(bubbleContents([], [prop('in', [[600, 0.7, 0.25]])], 3000, none).props[0]!.keys[0]!.atMs).toBe(600);
+    expect(none).toEqual([]);
   });
 
   it('puts the guide on stage when the choreography left nobody there', () => {

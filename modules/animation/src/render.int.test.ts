@@ -83,7 +83,7 @@ class FakeRenderAI extends FakeStoryboardAI {
     if (req.task === 'animation.cast-qa') {
       const reject = this.rejectQuay && user.includes('canal quay');
       const lettered = this.rejectMap && user.includes('seen from high above');
-      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: !lettered, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], issues: reject ? ['two porters stand on the quay'] : lettered ? ['the river is lettered "AMSTEL"'] : [] });
+      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: !lettered, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: reject ? ['two porters stand on the quay'] : lettered ? ['the river is lettered "AMSTEL"'] : [] });
     }
     // The re-check of approved people (FIX-AT-SOURCE): every drawing clean, and a claim made of one plainly in it.
     if (req.task === 'animation.cast-recheck') {

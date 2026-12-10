@@ -31,6 +31,26 @@ describe('staging rules', () => {
     expect(sorted.at(-1)!.flip).toBe(true);
   });
 
+  it('brings a person on and off at the nearer side, never through the top or the bottom (CUT-4)', () => {
+    // Story 1's hand-made cut: two robbers dropped in from the top of the frame, through a cage's roof onto a balcony.
+    const notes: string[] = [];
+    const out = applyStagingRules(
+      [actor('a', 0.3, 0.55, { enter: { atMs: 200, from: 'top' }, exit: { atMs: 3000, to: 'bottom' } }), actor('b', 0.7, 0.55, { enter: { atMs: 0, from: 'bottom' }, exit: { atMs: 3000, to: 'top' } }), actor('c', 0.5, 0.55, { enter: { atMs: 0, from: 'here' } })],
+      notes,
+    );
+    const by = (id: string) => out.find((a) => a.id === id)!;
+    expect(by('a').enter).toEqual({ atMs: 200, from: 'left' });
+    expect(by('a').exit).toEqual({ atMs: 3000, to: 'left' });
+    expect(by('b').enter).toEqual({ atMs: 0, from: 'right' });
+    expect(by('b').exit).toEqual({ atMs: 3000, to: 'right' });
+    // A person already there, or coming on from a side, is left as they are.
+    expect(by('c').enter).toEqual({ atMs: 0, from: 'here' });
+    expect(notes.join('\n')).toMatch(/never passes through the scenery/);
+    const quiet: string[] = [];
+    applyStagingRules([actor('d', 0.4, 0.55), actor('e', 0.6, 0.55, { enter: { atMs: 0, from: 'right' }, exit: { atMs: 900, to: 'none' } })], quiet);
+    expect(quiet.join('\n')).not.toMatch(/scenery/);
+  });
+
   it('gives a shot without actors its device pops', () => {
     expect(devicePops('legend', 4000).map((p) => p.text)).toContain('THE LEGEND SAYS…');
     expect(devicePops('absence', 4000).every((p) => p.text === '?')).toBe(true);

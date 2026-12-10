@@ -14,6 +14,9 @@ import type { CastPlanCharacter, ShotInput } from './types.ts';
  * - no two actors' boxes overlap by more than 15 % (they are spread out);
  * - every actor faces the action (sprites face right; an actor right of the
  *   group's centre is flipped to face left);
+ * - a person comes on and goes off at a side of the frame (or is there),
+ *   never through the top or the bottom, which would pass through the set
+ *   drawn above or below them (CUT-4);
  * - a shot with no actors still shows something: a prop or a pop (a
  *   legend gets "THE LEGEND SAYS…" and a document, an ABSENCE shot question
  *   marks), with a camera move across the set;
@@ -72,6 +75,23 @@ export function applyStagingRules(input: readonly RuledActor[], notes: string[])
   }
   // One floor line.
   if (actors.some((a) => a.y !== FLOOR_Y)) for (const a of actors) a.y = FLOOR_Y;
+  // On and off at a side, never through the scenery (CUT-4): everyone stands on the floor line, so a person dropping in
+  // from the top of the frame passes through whatever the set draws above them (a ceiling, a balcony, a cage's roof:
+  // story 1's hand-made cut had two robbers fall through a cage onto a balcony), and one rising from the bottom passes
+  // through the floor. A person comes on and goes off at the nearer side; things are still thrown or dropped in, as props.
+  const through: string[] = [];
+  for (const a of actors) {
+    const side = a.x < 0.5 ? 'left' : 'right';
+    if (a.enter.from === 'top' || a.enter.from === 'bottom') {
+      through.push(`actor "${a.id}" comes on from the ${side}, not the ${a.enter.from}`);
+      a.enter = { ...a.enter, from: side };
+    }
+    if (a.exit && (a.exit.to === 'top' || a.exit.to === 'bottom')) {
+      through.push(`actor "${a.id}" goes off to the ${side}, not the ${a.exit.to}`);
+      a.exit = { ...a.exit, to: side };
+    }
+  }
+  if (through.length) notes.push(`${through.join('; ')}: a person never passes through the scenery`);
   // No overlap above 15 %: spread them evenly in their left-to-right order.
   const order = [...actors].sort((a, b) => a.x - b.x);
   const crowded = order.some((a, i) => i > 0 && overlapOf(order[i - 1]!, a) > MAX_OVERLAP);

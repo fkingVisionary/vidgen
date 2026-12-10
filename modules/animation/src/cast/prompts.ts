@@ -220,6 +220,12 @@ const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
 /**
+ * A set fills its picture (CUT-4): story 1's depot cutaway was painted on a sheet of blank white paper, and the stage
+ * showed the paper round the building as part of the place (the paper check, paperChecks, now fails such a picture).
+ */
+export const TO_EVERY_EDGE = 'The place fills the whole picture to every edge: no border, frame, margin or blank paper around it (a cutaway or a cross-section stands on its own ground, drawn to the edges)';
+
+/**
  * The cut-out cartoon that acts without a stand-in (Say What?): its figures
  * are built as its anchor's is, said in the prompt itself. The look's words
  * alone ("giant round heads, stick-thin arms and legs") drew a chunkier cast
@@ -414,7 +420,7 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
   // picture (never its figure words, which draw people into a set).
   if (styleOnly(s)) {
     return {
-      prompt: `background scene of ONE place: ${place}. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. ${DIFFERENT_PLACE}. Drawn in the reference's ${flatLook(v) ? 'cartoon ' : ''}drawing style: ${objectStyle(s.pack.promptFragment, v)}, ${look}, no characters, no people, no text. ${EMPTY_OF_PEOPLE_AND_WORDS}`,
+      prompt: `background scene of ONE place: ${place}. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. ${TO_EVERY_EDGE}. ${DIFFERENT_PLACE}. Drawn in the reference's ${flatLook(v) ? 'cartoon ' : ''}drawing style: ${objectStyle(s.pack.promptFragment, v)}, ${look}, no characters, no people, no text. ${EMPTY_OF_PEOPLE_AND_WORDS}`,
       negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', ...(dramatic ? [] : ['dark night scene'])]),
     };
   }

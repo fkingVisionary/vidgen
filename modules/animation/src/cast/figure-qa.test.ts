@@ -3,7 +3,7 @@ import { CARTOON_STYLE_PACK, ChannelStyleGuideContent, NewChannelGuideContent, h
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { ALONE_AND_BLANK, HELD_IN_HAND, STICK_BUILD, characterPrompt, personOnly, posePrompt } from './prompts.ts';
-import { BODY_CLOSE_UP, CARICATURE_RULE, CastQaVision, DEFECT_PREFIX, extraParts, FACE_CLOSE_UP, NOT_ALONE_PREFIX, NOT_ALONE_RETRY, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, bodyCloseUp, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, recheckSystemPrompt, toldReasons, visionPassed, visionReasons } from './qa.ts';
+import { BODY_CLOSE_UP, CARICATURE_RULE, CastQaVision, DEFECT_PREFIX, GORE_RETRY, PAPER_RETRY, extraParts, FACE_CLOSE_UP, NOT_ALONE_PREFIX, NOT_ALONE_RETRY, OFF_BRIEF_PREFIX, PROPORTIONS_REASON, QA_PROMPT_VERSION, bodyCloseUp, checksFigures, faceCloseUp, qaPrompt, qaSystemPrompt, qaVisionSchema, recheckSystemPrompt, toldReasons, visionPassed, visionReasons } from './qa.ts';
 import { promptStyleOf, retryPrompt } from './service.ts';
 
 /**
@@ -74,7 +74,7 @@ describe('a face or a mask drawn as a racial caricature (CUT-3, KI-705)', () => 
 
 describe('the asset QA of a figure where the anchors are style only', () => {
   it('asks for the build against the anchor and for every drawing defect, as required keys', () => {
-    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.11-2026-12-09');
+    expect(QA_PROMPT_VERSION).toBe('animation-cast-qa-1.12-2026-12-09');
     expect(qaSystemPrompt(sayWhat.content)).toContain('Answer true or false for EVERY set, never null: an ITEM that describes a plain or abstract backdrop');
     const qa = qaSystemPrompt(sayWhat.content);
     expect(qa).toContain("- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs");
@@ -99,8 +99,8 @@ describe('the asset QA of a figure where the anchors are style only', () => {
     const schema = qaVisionSchema(sayWhat.content);
     // (Say What? has a presenter and its anchors are style only: its answer also carries those two checks.)
     const asked = { ...fine, resemblesPresenter: false, rightPlace: null };
-    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [] }).success).toBe(true);
-    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, offBrief: [], otherThings: ['a small blue helicopter beside the head'] }).success).toBe(true);
+    expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [] }).success).toBe(true);
+    expect(schema.safeParse({ ...asked, matchesProportions: null, drawingDefects: ['two pupils in the left eye'], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, offBrief: [], otherThings: ['a small blue helicopter beside the head'], objectDefects: [] }).success).toBe(true);
     // All five are required (the parts counted and the things besides the person too): an answer without any of them is no answer.
     expect(schema.safeParse({ ...asked, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [] }).success).toBe(false);
     expect(schema.safeParse({ ...asked, matchesProportions: true, offBrief: [] }).success).toBe(false);
@@ -245,7 +245,7 @@ describe('the face close-up', () => {
 });
 
 describe('the QA counts a figure\'s parts (PILOT-FIX-4: extra limbs and eyes got past the open list of defects)', () => {
-  const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, issues: [], matchesProportions: true, drawingDefects: [], offBrief: [], otherThings: [] };
+  const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: true, issues: [], matchesProportions: true, drawingDefects: [], offBrief: [], otherThings: [], objectDefects: [] };
   const one = { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 };
   it('more than one head, or more than two arms, hands, legs or eyes, fails a character or a pose and says what', () => {
     for (const kind of ['character', 'pose'] as const) {
@@ -306,7 +306,8 @@ describe('a person is alone in the picture, and its hands are counted arm by arm
     expect(history).not.toContain('otherThings');
     expect(history).not.toContain('BODY CLOSE-UP');
     expect(qaVisionSchema(sayWhat.content).safeParse({ ...verdict }).success).toBe(false);
-    expect(qaVisionSchema(sayWhat.content).safeParse({ ...verdict, otherThings: [] }).success).toBe(true);
+    expect(qaVisionSchema(sayWhat.content).safeParse({ ...verdict, otherThings: [] }).success).toBe(false);
+    expect(qaVisionSchema(sayWhat.content).safeParse({ ...verdict, otherThings: [], objectDefects: [] }).success).toBe(true);
     const base = { kind: 'pose' as const, description: 'a crew member; pose: waving', period: null, anchored: true };
     expect(qaPrompt(base)).not.toContain('BODY CLOSE-UP');
     expect(qaPrompt({ ...base, closeUp: true, bodyCloseUp: true })).toContain('The BODY CLOSE-UP image is the rest of the same figure enlarged on white (its arms, hands and legs): count the arms and hands there, one by one.');
@@ -371,5 +372,51 @@ describe('a person is alone in the picture, and its hands are counted arm by arm
     expect(count((r, g, b) => r > 180 && g < 80 && b < 80)).toBeLessThan(0.05 * info.width * info.height);
     const blank = new Uint8Array(await sharp({ create: { width: 40, height: 40, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer());
     expect(await bodyCloseUp(blank)).toBeNull();
+  });
+});
+
+describe('QA 1.12 (CUT-4): gore, an empty raised hand, and the defects of an object or a place', () => {
+  const thing = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [], resemblesPresenter: false, rightPlace: true, matchesProportions: null, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [] };
+
+  it('asks for the defects of a prop or a set, and for gore and an empty raised hand on a person, on Say What? only', () => {
+    const qa = qaSystemPrompt(sayWhat.content);
+    expect(qa).toContain('- objectDefects (PROPS AND SETS ONLY, else []): every defect plainly in the object or the place');
+    expect(qa).toContain('a cracked box is not a bleeding one');
+    expect(qa).toContain('a place drawn on a sheet of blank paper, with a white margin or border round it (a cutaway standing on white), is an entry');
+    expect(qa).toContain('an empty raised fist where the ITEM says the person raises a stamp is a defect');
+    expect(qa).toContain('Blood, wounds or gore the ITEM does not ask for are a defect');
+    const history = qaSystemPrompt(historyEconomicsGuide('2026-12-01T00:00:00.000Z'));
+    expect(history).not.toContain('objectDefects');
+    // A required answer: without it the answer is no answer.
+    const { objectDefects: _left, ...without } = thing;
+    expect(qaVisionSchema(sayWhat.content).safeParse(without).success).toBe(false);
+    expect(qaVisionSchema(sayWhat.content).safeParse(thing).success).toBe(true);
+  });
+
+  it('a defect of its own fails a prop or a set with its reason; a person is judged as before', () => {
+    // Story 1's decoy box was drawn with red drips running down it; its depot stood on a sheet of blank paper.
+    expect(visionPassed(thing, 'prop')).toBe(true);
+    expect(visionPassed(thing, 'set')).toBe(true);
+    const drips = { ...thing, objectDefects: ['red drips run down the right box'] };
+    expect(visionPassed(drips, 'prop')).toBe(false);
+    expect(visionReasons(drips, 'prop')).toEqual([`${DEFECT_PREFIX}red drips run down the right box`]);
+    const paper = { ...thing, objectDefects: ['the place stands on blank white paper'] };
+    expect(visionPassed(paper, 'set')).toBe(false);
+    expect(visionReasons(paper, 'set')).toEqual([`${DEFECT_PREFIX}the place stands on blank white paper`]);
+    expect(visionPassed({ ...drips, matchesProportions: true, parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 } }, 'character')).toBe(true);
+  });
+
+  it('the retry is never told what it would draw again: drips, paper, or (for a person only) a vehicle', () => {
+    expect(toldReasons([`${DEFECT_PREFIX}red drips run down the right box`], 'prop')).toEqual([GORE_RETRY]);
+    expect(toldReasons([`${DEFECT_PREFIX}blood on the shirt`], 'pose')).toEqual([GORE_RETRY]);
+    expect(toldReasons(['blank paper round the place (25% of the picture, 100% of its edge): draw the place to every edge of the picture, with no white margin, border or paper around it'], 'set')).toEqual([PAPER_RETRY]);
+    expect(toldReasons([`${DEFECT_PREFIX}the place stands on blank white paper`], 'set')).toEqual([PAPER_RETRY]);
+    // A prop or a set may be the very vehicle or hangar: its reason keeps its words (a person's never does).
+    expect(toldReasons(["the helicopter's tail is cut off at the edge"], 'prop')).toEqual(["the helicopter's tail is cut off at the edge"]);
+    expect(toldReasons(['the hangar has no doors'], 'set')).toEqual(['the hangar has no doors']);
+    expect(toldReasons(["the helicopter's tail is cut off at the edge"], 'character')).toEqual([NOT_ALONE_RETRY]);
+    expect(retryPrompt({ prompt: 'a police helicopter', negativePrompt: '' }, ["the helicopter's tail is cut off at the edge"], 'prop').prompt).toBe("a police helicopter. The previous attempt was rejected because: the helicopter's tail is cut off at the edge. Avoid that this time");
+    // A sheet of paper a person holds is not a set's paper.
+    expect(toldReasons([`${DEFECT_PREFIX}the paper floats beside the hand`], 'pose')).toEqual([`${DEFECT_PREFIX}the paper floats beside the hand`]);
   });
 });

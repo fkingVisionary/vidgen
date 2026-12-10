@@ -1216,6 +1216,13 @@ export function stageFromChoreography(
     shapes.length = 0;
     shapes.push(...thought);
   }
+  // What a bubble holds comes and goes with it (CUT-4): the thing appears once the bubble has opened, and a bubble
+  // that still holds a thing at its end stays.
+  const held = bubbleContents(shapes, props, sceneMs, notes);
+  shapes.length = 0;
+  shapes.push(...held.shapes);
+  props.length = 0;
+  props.push(...held.props);
   // Pops never print over each other ("A TAVERN" over "CREDIT: 1637 SATIRE"): a later one is moved below, else dropped.
   const separated = separatePops(pops, sceneMs, notes);
   pops.length = 0;
@@ -1275,6 +1282,53 @@ export function thoughtBubbles(shapes: readonly StageShape[], actors: readonly S
     const thinker = [...actors].sort((a, b) => Math.abs(a.x - sh.x) - Math.abs(b.x - sh.x))[0]!;
     return [{ ...sh, tail: { x: thinker.x, y: round3(Math.max(0, thinker.y - thinker.height * 1.02)) } }];
   });
+}
+
+/**
+ * How long a bubble takes to open: the renderer springs a shape in from nothing, and its appear spring reaches 95% of
+ * the bubble's size at 167 ms in the cartoon motion and at 400 ms in the calm one (Remotion's spring at 30 fps).
+ */
+export const BUBBLE_OPEN_MS = 400;
+
+/**
+ * What a bubble holds comes and goes with it (CUT-4). A prop shows at its full size from its first key while its
+ * bubble springs open from nothing, so a prop put in a bubble on the same word was seen outside the still-small bubble,
+ * stuck on the scenery (story 1's hand-made cut: the GPS on a tree before its bubble opened). A prop whose first key
+ * lies in a bubble appears once the bubble has opened: its keys move later together, none past the scene's end. A
+ * prop never leaves, so a bubble that a prop ends in stays to the scene's end rather than leave the thing hanging in
+ * the air. A bubble there from the cut (0 ms) is drawn whole at once and changes nothing.
+ */
+export function bubbleContents(shapes: readonly StageShape[], props: readonly StageProp[], sceneMs: number, notes: string[]): { shapes: StageShape[]; props: StageProp[] } {
+  const inside = (sh: StageShape, x: number, y: number) => Math.abs(x - sh.x) <= sh.w / 2 && Math.abs(y - sh.y) <= sh.h / 2;
+  const bubbles = shapes.filter((sh) => sh.kind === 'bubble');
+  if (!bubbles.length) return { shapes: [...shapes], props: [...props] };
+  const later = props.map((p) => {
+    const first = p.keys[0]!;
+    const opening = bubbles.filter((sh) => sh.atMs > 0 && inside(sh, first.x, first.y));
+    if (!opening.length) return p;
+    const opened = Math.min(sceneMs, Math.max(...opening.map((sh) => sh.atMs + BUBBLE_OPEN_MS)));
+    if (first.atMs >= opened) return p;
+    const shift = opened - first.atMs;
+    const keys: StageProp['keys'] = [];
+    for (const k of p.keys) {
+      const atMs = Math.min(sceneMs, k.atMs + shift);
+      if (!keys.length || atMs > keys[keys.length - 1]!.atMs) keys.push({ ...k, atMs });
+    }
+    notes.push(`prop "${p.id}" appears at ${opened} ms (was ${first.atMs} ms): once its bubble "${opening.map((sh) => sh.id).join('", "')}" has opened`);
+    return { ...p, keys };
+  });
+  const kept = shapes.map((sh) => {
+    if (sh.kind !== 'bubble' || sh.untilMs === undefined) return sh;
+    const holds = later.filter((p) => {
+      const last = p.keys[p.keys.length - 1]!;
+      return inside(sh, last.x, last.y);
+    });
+    if (!holds.length) return sh;
+    notes.push(`shape "${sh.id}" stays to the scene's end: it holds prop "${holds.map((p) => p.id).join('", "')}", which cannot leave with it`);
+    const { untilMs: _ended, ...whole } = sh;
+    return whole;
+  });
+  return { shapes: kept, props: later };
 }
 
 /** Where pops and actors may stand: a punch-in (zoom up to 1.25) crops about a tenth off each edge, captions take the bottom. */

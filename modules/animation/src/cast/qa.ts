@@ -39,14 +39,18 @@ import { namesSceneThing } from './prompts.ts';
  * crew drawn with helicopters around them and poses with a third hand that the QA of the time passed. Since LABEL-1 a figure there is also held to its brief
  * (offBrief): clothes that are not the brief's (a skirt and a bodice for "a jerkin and hose") and a face that
  * contradicts the clothes or the brief (a thick moustache on a figure dressed as a woman) are listed, and any entry
- * fails; a shade, a hat brim or a moustache's length stays a small detail. A failure is a rejection
+ * fails; a shade, a hat brim or a moustache's length stays a small detail. Since QA 1.12 (CUT-4) a figure there with blood,
+ * wounds or gore its brief does not ask for, or a pose that raises or uses a thing with an empty hand (story 1's
+ * "stamp raised" was an empty raised fist), has a drawing defect; and a PROP or a SET is searched for its own defects
+ * (objectDefects: red drips on a box, a place standing on blank paper; any one fails), told to the retry without
+ * naming them (toldReasons). A failure is a rejection
  * with its reason, so the next attempt is told what to avoid. History &
  * Economics, which has none of this, is asked exactly what it always was (its
  * prompts are frozen by its golden file).
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.11-2026-12-09';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.12-2026-12-09';
 
 /**
  * A face or a mask drawn as a racial caricature is a drawing defect whatever the brief says (CUT-3, KI-705): story 1's
@@ -112,13 +116,97 @@ export async function keyoutChecks(sprite: Uint8Array, bbox: { x: number; y: num
   return { ok: problems.length === 0, borderTransparent: round(borderTransparent), subjectArea: round(subjectArea), partialAlpha: round(partialAlpha), problems };
 }
 
+/**
+ * A set is a place drawn to every edge of the picture (CUT-4): story 1's cash depot was painted as a cutaway on a sheet
+ * of blank white paper, and the stage showed the paper round the building as part of the place. Paper is near white
+ * reached from the picture's edge. On story 1's twelve sets the depot's covered 25% of the picture and all of its edge;
+ * every other set's at most 0.8% of the picture and 4.3% of the edge (a pale sky or a white wall meeting the edge is a
+ * little of it, never most of it).
+ */
+export const PAPER_LIMITS = {
+  /** Near white: every channel at least this… */
+  white: 236,
+  /** …and the channels at most this far apart (a pale colour is not paper). */
+  grey: 18,
+  /** The picture is measured this many pixels wide. */
+  side: 400,
+  /** Paper: the near white reached from the edge covers at least this share of the edge… */
+  minBorder: 0.6,
+  /** …and at least this share of the picture. */
+  minArea: 0.1,
+} as const;
+
+/** A place asked for as white or blank (a white backdrop, a snowfield, fog): white at its edges is the place itself. */
+export const WHITE_PLACE = /\b(?:white|blank|empty|plain|bare|pale)\s+(?:back(?:drop|ground)s?|screens?|stages?|paper|pages?|cards?|void|fields?|studios?|rooms?|walls?|space|sky)\b|\bsnow|\bblizzard|\bwhite-?out\b|\bfog|\bmist/i;
+
+/** What the paper check measured on a set's picture (the picture as the stage shows it, cropped to the frame). */
+export interface CastQaPaper {
+  ok: boolean;
+  /** The share of the picture's edge that is paper. */
+  border: number;
+  /** The share of the picture that is paper. */
+  area: number;
+  problems: string[];
+}
+
+/**
+ * The paper check of a set's picture (CUT-4, PAPER_LIMITS): near white flooded in from the edge, failed when it covers
+ * most of the edge and a tenth of the picture. Made on every set painted, before its vision check (a picture on paper
+ * is painted again, told so, without paying for the check), and on an approved set when it is used again. A place
+ * asked for as white or blank (WHITE_PLACE) is not checked.
+ */
+export async function paperChecks(picture: Uint8Array, description = ''): Promise<CastQaPaper> {
+  if (WHITE_PLACE.test(description)) return { ok: true, border: 0, area: 0, problems: [] };
+  const { data, info } = await sharp(picture).flatten({ background: '#ffffff' }).resize({ width: PAPER_LIMITS.side }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const W = info.width;
+  const H = info.height;
+  const C = info.channels;
+  const pale = (i: number) => {
+    const r = data[i * C]!;
+    const g = data[i * C + 1]!;
+    const b = data[i * C + 2]!;
+    const lo = Math.min(r, g, b);
+    return lo >= PAPER_LIMITS.white && Math.max(r, g, b) - lo <= PAPER_LIMITS.grey;
+  };
+  const seen = new Uint8Array(W * H);
+  const queue = new Int32Array(W * H);
+  let tail = 0;
+  const reach = (i: number) => {
+    if (seen[i] || !pale(i)) return;
+    seen[i] = 1;
+    queue[tail++] = i;
+  };
+  const edge: number[] = [];
+  for (let x = 0; x < W; x++) edge.push(x, (H - 1) * W + x);
+  for (let y = 1; y < H - 1; y++) edge.push(y * W, y * W + W - 1);
+  for (const i of edge) reach(i);
+  for (let head = 0; head < tail; head++) {
+    const i = queue[head]!;
+    const x = i % W;
+    if (x > 0) reach(i - 1);
+    if (x < W - 1) reach(i + 1);
+    if (i >= W) reach(i - W);
+    if (i < (H - 1) * W) reach(i + W);
+  }
+  const border = edge.filter((i) => seen[i]).length / edge.length;
+  const area = tail / (W * H);
+  const round = (v: number) => Math.round(v * 1000) / 1000;
+  const paper = border >= PAPER_LIMITS.minBorder && area >= PAPER_LIMITS.minArea;
+  return {
+    ok: !paper,
+    border: round(border),
+    area: round(area),
+    problems: paper ? [`blank paper round the place (${Math.round(area * 100)}% of the picture, ${Math.round(border * 100)}% of its edge): draw the place to every edge of the picture, with no white margin, border or paper around it`] : [],
+  };
+}
+
 export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 
 /** The vision verdict on a channel with a presenter: also whether the picture could pass for it. */
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
 /** A verdict as judged: resemblesPresenter only on a channel with a presenter; rightPlace, matchesProportions and drawingDefects only where the anchors are style only. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null; otherThings?: string[] };
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null; otherThings?: string[]; objectDefects?: string[] };
 
 /** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
 const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
@@ -152,10 +240,14 @@ const FIGURE_CHECKS = {
   offBrief: z.array(z.string().trim().min(1).max(200)).max(6),
   parts: FigureParts.nullable(),
   otherThings: z.array(z.string().trim().min(1).max(200)).max(6),
+  objectDefects: z.array(z.string().trim().min(1).max(200)).max(6),
 };
 
 /** A figure: the kinds whose build and drawing defects are checked. */
 const isFigure = (kind: QaKind): boolean => kind === 'character' || kind === 'pose';
+
+/** An object or a place: the kinds whose own defects (objectDefects) are checked where the anchors are style only. */
+const isThing = (kind: QaKind): boolean => kind === 'prop' || kind === 'set';
 
 /** Whether this guide's figures get the build and defect checks, and the face close-up. */
 export const checksFigures = (guide: Pick<ChannelStyleGuideContent, 'profile'>, kind: QaKind): boolean => isFigure(kind) && anchorIsStyleOnly(visualPolicy(guide.profile));
@@ -192,10 +284,11 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   // Where the anchors are style only, a figure is also held to the anchor's build, and searched for drawing defects.
   const figureChecks = anchorIsStyleOnly(v)
     ? `\n- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs, the same simple hands and feet. Judge the build only, never the person (another face, hair and costume are expected). false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor's are thin, a small head where the anchor's is large, a tall realistic body where the anchor's is small, a heavy detailed face where the anchor's is a few lines. null when no STYLE ANCHOR is shown.
-- drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. A person sitting, or bent over a desk, a table, a bench or a counter, has that seat or that furniture drawn under or before them: one sitting on air with no chair, or stamping on a table that is not there, is a defect ("sits on air with no chair"); sitting on the floor or the ground needs nothing. A CHARACTER (the base drawing, not a pose) holds and carries nothing: a thing in its hands or carried on it is a defect ("carries two boxes"), because whatever it holds would stay in every pose drawn from it. ${CARICATURE_RULE}. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.
+- drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. A person sitting, or bent over a desk, a table, a bench or a counter, has that seat or that furniture drawn under or before them: one sitting on air with no chair, or stamping on a table that is not there, is a defect ("sits on air with no chair"); sitting on the floor or the ground needs nothing. A CHARACTER (the base drawing, not a pose) holds and carries nothing: a thing in its hands or carried on it is a defect ("carries two boxes"), because whatever it holds would stay in every pose drawn from it. A POSE the ITEM says raises, holds, uses or shows a thing has that thing in the hand: an empty raised fist where the ITEM says the person raises a stamp is a defect ("raises an empty fist: no stamp"). Blood, wounds or gore the ITEM does not ask for are a defect ("blood on the shirt"). ${CARICATURE_RULE}. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.
 - parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). Count the hands arm by arm: trace each arm from its shoulder to its end, where its hand is; then look for any other hand anywhere (on a hip, at the side, behind the back, beside the head, resting on a folded arm): a hand that is not at the end of one of the two arms counts too, so folded arms with a hand also on the hip are three hands. Use the BODY CLOSE-UP for the arms and hands. One person has one head and at most two of each of the others: more fails the picture, whatever else you answer.
 - otherThings (CHARACTERS AND POSES ONLY, else []): everything drawn in the picture that is neither the person nor something they wear or hold, each in a few words with where it is ("a small blue helicopter beside the head", "a car cut off at the right edge", "a building behind the legs"); [] when the person stands alone on the white. Look at every edge and corner and around the head: a small, faint or half-hidden thing counts. Something the ITEM's pose names as what the person sits on, leans on or holds is not an entry; whatever else the ITEM says about where they are, what they stand by or what their story is, the picture holds nothing but the person. Any entry fails the picture, which is then drawn again.
-- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes, each in a few words ("a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"); [] when it is. Check two things. THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet, a basket or an apron the brief never mentions is not its costume. THE FACE AND THE CLOTHES agree with each other and with the brief (a man, a woman, as the brief says or its clothes show): a beard or a moustache on a figure dressed as a woman, or a woman's dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it. Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries. Any entry fails the picture, which is then drawn again and told what you wrote.`
+- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes, each in a few words ("a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"); [] when it is. Check two things. THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet, a basket or an apron the brief never mentions is not its costume. THE FACE AND THE CLOTHES agree with each other and with the brief (a man, a woman, as the brief says or its clothes show): a beard or a moustache on a figure dressed as a woman, or a woman's dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it. Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries. Any entry fails the picture, which is then drawn again and told what you wrote.
+- objectDefects (PROPS AND SETS ONLY, else []): every defect plainly in the object or the place, each in a few words ("red drips run down the right box", "the place stands on blank white paper"); [] when it is clean. Check: no blood, wounds, gore, or red drips or splashes the ITEM does not ask for (a cracked box is not a bleeding one); a SET is a full scene that fills the whole picture to every edge, so a place drawn on a sheet of blank paper, with a white margin or border round it (a cutaway standing on white), is an entry; white the place itself has (a white sky, a white wall, snow) is not. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again.`
     : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
@@ -335,7 +428,9 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
   if (v.resemblesPresenter === true) return false;
   // A set that shows the style anchor's place instead of its own is another place on screen (where the anchors are style only).
   // No answer at all is not a pass either: placeUnanswered leaves such a set unchecked.
-  if (kind === 'set') return v.singleFigure && v.noText && v.rightPlace !== false;
+  // A set or a prop with a defect of its own (QA 1.12: gore not asked for, a place on blank paper).
+  if (kind === 'set') return v.singleFigure && v.noText && v.rightPlace !== false && !v.objectDefects?.length;
+  if (isThing(kind) && v.objectDefects?.length) return false;
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;
   // A figure built unlike the anchor's, or with a drawing defect (where the anchors are style only: else the keys are absent).
@@ -357,12 +452,24 @@ export const NOT_ALONE_PREFIX = 'not alone in the picture: ';
  */
 export const NOT_ALONE_RETRY = 'something besides the person was drawn in the picture: draw only the person, alone on plain white, with nothing beside, behind or around them';
 
+/** How a retry is told about blood, wounds or drips it was not asked for (QA 1.12): never by name, which draws them again. */
+export const GORE_RETRY = 'marks of injury or mess were drawn that the description does not ask for: draw everything clean and whole, exactly as described';
+/** How a set's retry is told about blank paper round the place (CUT-4): as what to draw, never the paper by name. */
+export const PAPER_RETRY = 'the place did not fill the picture: draw it as a full scene that fills the whole picture, its ground, walls and sky drawn right out to every edge and corner';
+const GORE_WORDS = /\b(?:blood\w*|bleed\w*|gore|gory|wounds?|wounded|injur\w*|drips?|dripping|splatter\w*|guts)\b/i;
+const PAPER_WORDS = /\b(?:paper|margins?)\b|\bwhite (?:borders?|edges?|space)\b/i;
+
 /**
- * An attempt's reasons (or a redraw's notes) as the image model is told them: a thing drawn besides the person, and any
- * reason that names a vehicle, an aircraft or a hangar ("a helicopter floats beside the face"), becomes NOT_ALONE_RETRY.
+ * An attempt's reasons (or a redraw's notes) as the image model is told them, for a picture of this kind: the image
+ * model draws every thing it is told of. For a person, a thing drawn besides the person, and any reason that names a
+ * vehicle, an aircraft or a hangar ("a helicopter floats beside the face"), becomes NOT_ALONE_RETRY (never for a prop
+ * or a set, which may be that very thing: a helicopter prop's retry was told to draw a person). Blood or drips not
+ * asked for become GORE_RETRY, and a set's blank paper PAPER_RETRY (QA 1.12, CUT-4).
  */
-export function toldReasons(reasons: readonly string[]): string[] {
-  return [...new Set(reasons.map((r) => (r.startsWith(NOT_ALONE_PREFIX) || namesSceneThing(r) ? NOT_ALONE_RETRY : r)))];
+export function toldReasons(reasons: readonly string[], kind: QaKind = 'character'): string[] {
+  const told = (r: string): string =>
+    isFigure(kind) && (r.startsWith(NOT_ALONE_PREFIX) || namesSceneThing(r)) ? NOT_ALONE_RETRY : GORE_WORDS.test(r) ? GORE_RETRY : kind === 'set' && PAPER_WORDS.test(r) ? PAPER_RETRY : r;
+  return [...new Set(reasons.map(told))];
 }
 /** How a picture not in the style anchor's drawing style reads (advisory, except for a picture painted without the anchor as its reference). */
 export const STYLE_MISMATCH_REASON = 'does not match the style anchor';
@@ -387,6 +494,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   if (isFigure(kind)) for (const d of extraParts(v.parts)) out.push(`${DEFECT_PREFIX}${d}`);
   if (isFigure(kind)) for (const d of v.offBrief ?? []) out.push(`${OFF_BRIEF_PREFIX}${d}`);
   if (isFigure(kind)) for (const d of v.otherThings ?? []) out.push(`${NOT_ALONE_PREFIX}${d}`);
+  if (isThing(kind)) for (const d of v.objectDefects ?? []) out.push(`${DEFECT_PREFIX}${d}`);
   if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];
