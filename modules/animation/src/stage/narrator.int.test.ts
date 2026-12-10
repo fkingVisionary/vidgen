@@ -197,7 +197,10 @@ describe('the narrator on screen through the render job (Say What? with a narrat
       expect(done.status).toBe('SUCCEEDED');
       const view = await s.animation.get(render.id);
       const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
-      return { report: AnimationRenderReport.parse(view.report), spec: RenderSpec.parse(row.spec), assetId: view.assetId! };
+      // The job's narrator progress line (its data: the step and, where the check ran, the sets' lines kept off him, KI-743).
+      const events = await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } });
+      const narratorLine = events.find((e) => (e.data as { step?: string }).step === 'narrator');
+      return { report: AnimationRenderReport.parse(view.report), spec: RenderSpec.parse(row.spec), assetId: view.assetId!, narratorLine };
     };
 
     // 1. The first render: the look judge finds nothing.
@@ -238,6 +241,13 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     expect(check).toMatchObject({ ok: p.coverage >= p.min && p.overlaps === 0 });
     expect(check.detail).toMatch(/^on screen \d+% of the story \(target 75%, floor 60%\); .*0 overlap\(s\)/);
     expect(report.checksPassed).toBe(report.checks.filter((c) => c.name !== 'music').every((c) => c.ok));
+    // The sets' lines kept off him (KI-743): the check ran in the job on his drawing and the sets' pictures, frames he is
+    // on screen in were scored, and the totals are in the job's narrator progress line.
+    const lines = (first.narratorLine?.data as { lines?: { scored: number; cameras: number; places: number; before: number; after: number } } | undefined)?.lines;
+    expect(lines).toMatchObject({ scored: expect.any(Number), cameras: expect.any(Number), places: expect.any(Number), before: expect.any(Number), after: expect.any(Number) });
+    expect(lines!.scored).toBeGreaterThan(0);
+    expect(lines!.after).toBeLessThanOrEqual(lines!.before);
+    expect(first.narratorLine!.message).toMatch(/; the sets' lines kept off him: \d+ frame\(s\) scored, \d+ shot\(s\)' cameras moved \(over its limits [\d.]+ → [\d.]+\), \d+ place\(s\) in his corner$/);
 
     // The trader the choreographer stood at x 0.16 stands right of the corner in the scenes he is on screen in; a scene he
     // steps aside for (here the opening WIDE shot, to land near the target) plays as it was staged.

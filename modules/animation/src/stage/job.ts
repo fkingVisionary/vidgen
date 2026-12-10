@@ -70,6 +70,9 @@ import { stillFrames } from './stills.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
+import { narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
+import type { LinesMemo } from './lines.ts';
+import { setPictureOf, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
@@ -463,13 +466,15 @@ class RenderRun {
       const fetched = new Set<string>();
       // Every stored file the render reads from its public directory (the report's publicFiles, where he is on screen).
       const publicFiles = new Map<string, string>();
-      const fetchFiles = async () => {
+      // True where the line check's set pictures changed (a set drawn or drawn again): the scenes are built again.
+      const fetchFiles = async (): Promise<boolean> => {
         for (const [path, key] of cast.files) {
           if (fetched.has(`${path}\u0000${key}`)) continue;
           await this.download(key, join(pub, path));
           fetched.add(`${path}\u0000${key}`);
           publicFiles.set(path, key);
         }
+        return this.lines ? this.readSetPictures(pub, cast) : false;
       };
       await this.timed('files', async () => {
         await fetchFiles();
@@ -498,13 +503,17 @@ class RenderRun {
       // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
       if (narrator) {
         await this.timed('narration', () => this.placeNarration(built.assembled, dir, source.narration));
-        built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        // From here the set's lines are kept off him (KI-743): his drawing and the sets' pictures, read from the files.
+        await this.timed('lines', () => this.readLines(pub, cast, narrator));
+        built = await this.timed('lines', async () => this.build(built.planned, cast.available, maxHold, inputs, cast.aspects));
       }
       if (built.narrated) {
-        const { report: p, plan: np } = built.narrated;
+        const { report: p, plan: np, lines } = built.narrated;
+        // The sets' lines kept off him (KI-743), where the check ran.
+        const kept = lines ? `; the sets' lines kept off him: ${lines.scored} frame(s) scored, ${lines.cameras} shot(s)' cameras moved (over its limits ${lines.before} → ${lines.after}), ${lines.places} place(s) in his corner` : '';
         await ctx.progress(
-          `Narrator: on screen ${Math.round(p.coverage * 100)}% of the story (target ${Math.round(p.target * 100)}%, floor ${Math.round(p.min * 100)}%) in ${np.windows.length} window(s); ${np.taken.length} optional step-aside(s); ${p.overlaps} overlap(s)`,
-          { step: 'narrator', coverage: p.coverage, windows: np.windows.length, taken: np.taken, overlaps: p.overlaps },
+          `Narrator: on screen ${Math.round(p.coverage * 100)}% of the story (target ${Math.round(p.target * 100)}%, floor ${Math.round(p.min * 100)}%) in ${np.windows.length} window(s); ${np.taken.length} optional step-aside(s); ${p.overlaps} overlap(s)${kept}`,
+          { step: 'narrator', coverage: p.coverage, windows: np.windows.length, taken: np.taken, overlaps: p.overlaps, ...(lines ? { lines } : {}) },
         );
       }
 
@@ -525,9 +534,9 @@ class RenderRun {
         look.notes.push(...drawn.notes);
         const touched = scenesShowing(built.assembled.spec.scenes, drawn.paths);
         if (drawn.paths.length) {
-          built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
-          // The new pictures on disk, whatever is looked at again: the video draws from them.
+          // The new pictures on disk, whatever is looked at again: the video draws from them (and the line check reads them).
           await fetchFiles();
+          built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
         }
         // The narrator in the way of a scene he is on screen in (an issue starting "NARRATOR:"): code steps him aside for
         // it (reason 'look'), with no choreography call; his issues are no re-staging fix.
@@ -553,7 +562,8 @@ class RenderRun {
         if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (not re-staged)`);
         const redone = new Set([...(restaged ? failing.map((f) => f.id) : []), ...away, ...touched]);
         if (redone.size) {
-          await fetchFiles();
+          // A set the re-staging drew is read for the line check: its scenes are built again with it.
+          if (await fetchFiles()) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
           const again = await this.timed('look', () => this.judge('look.2', built, pub, inputs, dir, redone));
           look.rounds = 2;
           if (again) {
@@ -563,8 +573,8 @@ class RenderRun {
             look.notes.push(...last.notes);
             if (last.paths.length) {
               const after = scenesShowing(built.assembled.spec.scenes, last.paths);
-              built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
               await fetchFiles();
+              built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
               if (after.length) look.notes.push(`${after.join(', ')}: drawn again after the second look, not looked at a third time`);
             }
           }
@@ -849,6 +859,12 @@ class RenderRun {
   private poseScale = new Map<string, number>();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
   private readonly cornerLuma = new Map<string, number | null>();
+  /**
+   * The set's lines kept off the narrator (KI-743), from the build after the narration is placed: his drawing in pieces,
+   * each set's picture (by path, and the stored file it was read from: a set drawn again is read again) and what each
+   * run of shots came to, so a later build works again only the runs that changed.
+   */
+  private lines: { figure: NarratorFigure; sets: Map<string, SetPicture>; from: Map<string, string>; memo: LinesMemo } | null = null;
   /** With a narrator: the scenes the look judge found him in the way in (he steps aside for them, reason 'look'). */
   private readonly lookAway = new Set<string>();
   /** With a narrator: the narration placed on the output timeline (its file outside the public directory) and metered. */
@@ -909,6 +925,57 @@ class RenderRun {
       if (row) out.push({ path: ANCHOR_SET_PATH, storageKey: row.storageKey });
     }
     return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  /**
+   * The line check's inputs (KI-743) from the public directory: his drawing in pieces from the vector set as the
+   * render reads it (once), and the sets' pictures. Staging polish, never the render's: a drawing that cannot be read
+   * leaves the check off, said in the log.
+   */
+  private async readLines(pub: string, cast: CastState, narrator: NonNullable<ReturnType<typeof narratorOf>>): Promise<void> {
+    if (!this.lines) {
+      try {
+        const files = presenterMascotFilesIn(NARRATOR_DIR);
+        const text = new Map<string, string>();
+        for (const path of [files.master, ...Object.values(files.poses)]) text.set(path, await readFile(join(pub, path), 'utf8'));
+        const figure = await narratorFigure(
+          poseDrawings((k) => text.get(k === 'master' ? files.master : files.poses[k])!),
+          { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed },
+        );
+        this.lines = { figure, sets: new Map(), from: new Map(), memo: new Map() };
+      } catch (err) {
+        this.ctx.signal.throwIfAborted();
+        this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the narrator's drawing could not be read: the set's lines are not kept off him");
+        return;
+      }
+    }
+    await this.readSetPictures(pub, cast);
+  }
+
+  /**
+   * Each set's picture for the line check, read again where its stored file changed; true where any did. A picture
+   * that cannot be read leaves its scenes unchecked, and is not tried again until its stored file changes.
+   */
+  private async readSetPictures(pub: string, cast: CastState): Promise<boolean> {
+    const lines = this.lines;
+    if (!lines) return false;
+    const sets: [string, string][] = [...cast.files].filter(([path]) => needOfPath(path)?.kind === 'set');
+    if (this.lastResortSet) sets.push([ANCHOR_SET_PATH, this.lastResortSet.assetId]);
+    let changed = false;
+    for (const [path, key] of sets) {
+      if (lines.from.get(path) === key) continue;
+      changed = true;
+      try {
+        lines.sets.set(path, await setPictureOf(await readFile(join(pub, path))));
+        lines.from.set(path, key);
+      } catch (err) {
+        this.ctx.signal.throwIfAborted();
+        lines.sets.delete(path);
+        lines.from.set(path, key);
+        this.ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's picture could not be read: its lines are not kept off the narrator");
+      }
+    }
+    return changed;
   }
 
   /**
@@ -1054,6 +1121,7 @@ class RenderRun {
           ...(this.largeProps.size ? { large: this.largeProps } : {}),
           captionLook: look.captionLook ?? null,
           ...(spriteAspect ? { aspect: spriteAspect } : {}),
+          ...(this.lines ? { lines: { figure: this.lines.figure, sets: this.lines.sets, memo: this.lines.memo } } : {}),
         })
       : null;
     const final = narrated ? narrated.final : built.final;

@@ -109,7 +109,7 @@ const bandShare = (b: Box, band: Box): number => {
 const propHalfWidth = (p: Pick<StageProp, 'height' | 'sprite'>, aspect?: SpriteAspect): number => (p.height * (aspect?.(p.sprite) ?? 0.8)) / FRAME_ASPECT / 2;
 
 /** A prop's drawn box with its centre at `at` (its key's or its state's scale). */
-const propBox = (p: Pick<StageProp, 'height' | 'sprite'>, at: { x: number; y: number; scale?: number | undefined }, aspect?: SpriteAspect): Box => {
+export const propBox = (p: Pick<StageProp, 'height' | 'sprite'>, at: { x: number; y: number; scale?: number | undefined }, aspect?: SpriteAspect): Box => {
   const s = at.scale ?? 1;
   const hw = propHalfWidth(p, aspect) * s;
   const hh = (p.height * s) / 2;
@@ -117,7 +117,7 @@ const propBox = (p: Pick<StageProp, 'height' | 'sprite'>, at: { x: number; y: nu
 };
 
 /** The pose an actor shows at a time, drawn at its share of the actor's height, its feet where they stand. */
-function figureAt(a: StageActor, ms: number, aspect?: SpriteAspect): Box {
+export function figureAt(a: StageActor, ms: number, aspect?: SpriteAspect): Box {
   const pose = a.poses[poseIndexAt(a.poses, ms)]!;
   const h = a.height * (pose.scale ?? 1);
   const shape = aspect?.(pose.sprite);

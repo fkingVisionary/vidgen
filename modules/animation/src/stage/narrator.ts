@@ -82,6 +82,7 @@ import {
 } from '@docengine/render';
 import sharp from 'sharp';
 import { clearCaptionBand } from './captions.ts';
+import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
@@ -1647,6 +1648,8 @@ export interface NarrateInput {
   large?: ReadonlySet<string>;
   /** The guide's caption look (visual.captionLook, SW-041): his modes keep clear of its block whether the captions are on this spec or burned over the episode's cut. */
   captionLook?: CaptionLook | null;
+  /** His drawing and the sets' pictures (KI-743): with them, the cameras and his corner are moved a little to keep the sets' lines off his antennae and head (lines.ts). */
+  lines?: LinesInput | null;
 }
 
 export interface Narrated {
@@ -1661,6 +1664,8 @@ export interface Narrated {
   notes: string[];
   /** His modes as planned (SW-042), when the profile has them. */
   modes?: ModePlan;
+  /** The sets' lines kept off him (KI-743), where the check ran: the frames scored, the shots whose camera moved, his places, the score over its limits before and after the cameras. */
+  lines?: { scored: number; cameras: number; places: number; before: number; after: number };
 }
 
 /**
@@ -1720,6 +1725,9 @@ export function narrate(a: NarrateInput): Narrated {
   // eased) to make room for him, and the track holding each moment's and each action's pose.
   const byId = new Map(scenes.map((s) => [s.id, s]));
   const cornerZone = narratorZone(a.narrator, spec.width / spec.height).reserved;
+  // The band of the captions over him: the channel's caption look's block, drawn on this spec or burned over the
+  // episode's cut later (a story inside an episode has none on its spec), else the spec's own.
+  const band = a.captionLook ? captionBandFor(a.captionLook) : captionBandOf(spec);
   const modePlan = M
     ? planModes({
         modes: M,
@@ -1733,9 +1741,7 @@ export function narrate(a: NarrateInput): Narrated {
         fps: spec.fps,
         durationMs: spec.durationMs,
         ...(a.aspect ? { aspect: a.aspect } : {}),
-        // The band of the captions over him: the channel's caption look's block, drawn on this spec or burned over the
-        // episode's cut later (a story inside an episode has none on its spec), else the spec's own.
-        band: a.captionLook ? captionBandFor(a.captionLook) : captionBandOf(spec),
+        band,
         room: (i, fromMs, toMs) => {
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
@@ -1776,7 +1782,25 @@ export function narrate(a: NarrateInput): Narrated {
     ...(living ? { motion: { sentenceEndsMs: sentenceEnds(sentences) } } : {}),
     ...(modePlan ? { modes: modePlan.modes } : {}),
   };
-  const assembled = a.assemble(staged, narrator);
+  let assembled = a.assemble(staged, narrator);
+  // The sets' lines kept off him (KI-743): a few runs of shots' cameras moved a little, then his corner, shot by shot.
+  let final = staged;
+  let lines: Narrated['lines'];
+  if (a.lines && !spec.layout && windows.length) {
+    const moved = keepLinesOff(assembled.spec, a.lines, { band, ...(a.aspect ? { aspect: a.aspect } : {}) });
+    for (const [id, ns] of moved.notes) a.reports.find((r) => r.id === id)?.notes.push(...ns);
+    if (moved.cameras.size || moved.places.length) {
+      final = staged.map((s) => {
+        const keys = moved.cameras.get(s.id);
+        const p = keys ? RenderStageParams.safeParse(s.params) : null;
+        return p?.success ? { ...s, params: { ...p.data, camera: { ...p.data.camera, keys } } } : s;
+      });
+      if (moved.places.length) narrator.places = moved.places;
+      assembled = a.assemble(final, narrator);
+    }
+    lines = { scored: moved.scored, cameras: moved.cameras.size, places: moved.places.length, before: Math.round(moved.before * 10) / 10, after: Math.round(moved.after * 10) / 10 };
+    if (moved.scored) notes.push(`the sets' lines kept off the narrator (KI-743): ${moved.scored} frames scored; ${moved.cameras.size} shots' cameras moved (the score over its limits ${Math.round(moved.before)} → ${Math.round(moved.after)}); ${moved.places.length ? `he stands in ${moved.places.length} places in his corner` : 'his corner unmoved'}`);
+  }
   const corner = narratorZone(a.narrator, assembled.spec.width / assembled.spec.height).reserved;
   // His corner's frames, and each mode's own (KI-534).
   const overlaps =
@@ -1785,5 +1809,5 @@ export function narrate(a: NarrateInput): Narrated {
   const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps), modePlan?.tally);
   const check = presenterCheck(report, assembled.spec.scenes, plan, M);
   if (plan.taken.length) notes.push(`the narrator steps aside for ${plan.taken.map((t) => `${t.sceneId} (${t.reason})`).join(', ')} to land near his target of ${pct(a.narrator.targetCoverage)}`);
-  return { final: staged, assembled, plan: modePlan ? { ...plan, track: modePlan.track } : plan, report, check, mouth: levels, notes, ...(modePlan ? { modes: modePlan } : {}) };
+  return { final, assembled, plan: modePlan ? { ...plan, track: modePlan.track } : plan, report, check, mouth: levels, notes, ...(modePlan ? { modes: modePlan } : {}), ...(lines ? { lines } : {}) };
 }

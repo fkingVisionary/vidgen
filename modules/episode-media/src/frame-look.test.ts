@@ -71,6 +71,10 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * KI-743 (the narrator's places): narrator-modes.ts and narrator-overlay.tsx move a story narrator's corner a little at
  * a cut, to a place his spec gives (narrator.places, held inside his reserved corner). A connective segment's narrator
  * has no places (coldOpenNarrator gives none), so every frame is drawn where it was. A new digest, the same version.
+ * KI-743 (the set's lines kept off the narrator): his timeline (narratorTimeline, narratorLife, settleAtEntries,
+ * CHANGE_FRAMES) moved word for word from narrator-overlay.tsx into narrator-timeline.ts, which the overlay imports and
+ * which joined SOURCES, so the line check draws him from the very timeline the overlay does. The same frames: a new
+ * digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -78,6 +82,7 @@ const SOURCES = [
   '../../../packages/render/src/compositions/presenter.tsx',
   '../../../packages/render/src/compositions/clip.tsx',
   '../../../packages/render/src/compositions/narrator-overlay.tsx',
+  '../../../packages/render/src/compositions/narrator-timeline.ts',
   '../../../packages/render/src/compositions/narrator-motion.ts',
   '../../../packages/render/src/compositions/narrator-modes.ts',
   '../../../packages/render/src/compositions/episode.tsx',
@@ -110,7 +115,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.6', digest: '082063d004c49ab42ef5838b2b3ee58a08547f583d86690f9f767d7fa30c5571' };
+const RECORDED = { version: 'episode-frame.6', digest: '5766faaef4875685873b4fc5cf2bd228a1d748acc914c4b2d49d7d5e700cbe72' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

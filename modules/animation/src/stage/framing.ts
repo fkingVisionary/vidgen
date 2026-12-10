@@ -1,5 +1,5 @@
 import type { RenderStageParams } from '@docengine/core';
-import { cameraAt } from '@docengine/render';
+import { cameraAt, type CameraPose } from '@docengine/render';
 
 /**
  * No jump at a cut within one place (CUT-5, KI-734).
@@ -19,6 +19,13 @@ export const FRAMING_CUT = {
   /** Under this (zoom factor less 1, and share of the frame) the framing is already the same. */
   same: 0.01,
 } as const;
+
+/** A cut between two framings of one place that changes them plainly: at least `minRatio` wider or tighter, or aimed `minShift` of the frame elsewhere. */
+export const plainChange = (a: CameraPose, b: CameraPose): boolean => {
+  const ratio = Math.max(a.zoom, b.zoom) / Math.min(a.zoom, b.zoom);
+  const shift = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) * Math.max(a.zoom, b.zoom);
+  return ratio >= FRAMING_CUT.minRatio || shift >= FRAMING_CUT.minShift;
+};
 
 /** Where a shot of a place left the camera: the place (its set's picture) and the camera at the shot's last moment. */
 export interface LastFraming {
@@ -45,10 +52,9 @@ export function framingAfter(p: RenderStageParams, sceneMs: number): LastFraming
 export function continuousFraming(p: RenderStageParams, last: LastFraming | null): { params: RenderStageParams; notes: string[] } {
   const first = p.camera.keys[0];
   if (!last || !first || p.set.background !== last.place) return { params: p, notes: [] };
+  if (plainChange(first, last)) return { params: p, notes: [] };
   const ratio = Math.max(first.zoom, last.zoom) / Math.min(first.zoom, last.zoom);
-  const zoom = Math.max(first.zoom, last.zoom);
-  const shift = Math.max(Math.abs(first.x - last.x), Math.abs(first.y - last.y)) * zoom;
-  if (ratio >= FRAMING_CUT.minRatio || shift >= FRAMING_CUT.minShift) return { params: p, notes: [] };
+  const shift = Math.max(Math.abs(first.x - last.x), Math.abs(first.y - last.y)) * Math.max(first.zoom, last.zoom);
   if (ratio - 1 < FRAMING_CUT.same && shift < FRAMING_CUT.same) return { params: p, notes: [] };
   const keys = [{ ...first, zoom: last.zoom, x: last.x, y: last.y }, ...p.camera.keys.slice(1)];
   const pct = (n: number) => `${Math.round(n * 100)}%`;

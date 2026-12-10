@@ -61,7 +61,24 @@ export {
   type MusicRole,
   type Span,
 } from './loudness.ts';
-export { FIGURE_BOX, HALO, needsHalo } from './compositions/mascot-rig.ts';
+export {
+  FIGURE_BOX,
+  HALO,
+  isElement,
+  MASCOT_CANVAS,
+  needsHalo,
+  parseSvg,
+  presenterFrame,
+  readPivots,
+  RIG_MOVING_IDS,
+  rigTransforms,
+  type PresenterTimeline,
+  type RigPivots,
+  type SvgElement,
+  type SvgNode,
+} from './compositions/mascot-rig.ts';
+export { bodyLimits, type BodyLimits, type LivingTimeline, narratorBody } from './compositions/narrator-motion.ts';
+export { narratorLife, narratorTimeline } from './compositions/narrator-timeline.ts';
 export {
   ALL_POSES,
   artRightBelow,
@@ -75,9 +92,12 @@ export {
   modeFrames,
   modeShares,
   momentFrames,
+  modeLimits,
   narratorBox,
   narratorWindowFrames,
   PEEK_PLACE,
+  placedCorner,
+  placedCorners,
   placeLean,
   posesOver,
   punchedBox,
@@ -89,7 +109,7 @@ export {
   type NarratorCanvas,
   type NarratorWindowFrames,
 } from './compositions/narrator-modes.ts';
-export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
+export { cameraAt, longestStillMs, poseIndexAt, propAt, rotationAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
 export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFrames, type SceneTiming } from './compositions/timing.ts';
 export { frameEnergies, LIVELY_MOUTH_RULE, MOUTH_RULE, mouthLevels, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthRule, type MouthTimings, type SyllableRule } from './mouth.ts';
 export { meterFrames } from './meter.ts';

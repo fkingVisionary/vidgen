@@ -3344,6 +3344,44 @@ now code or prompt (SW-052):
   and `DIRECTOR_RULES` (choreography 2.8), the look judge's re-staging
   (1.8). People channels only. KI-697.
 
+### The sets' lines kept off the narrator (KI-743)
+
+Story 1's cut showed that a set's lines (a table edge, a parapet, a door
+frame) ending on the narrator's antenna balls or running along the top of
+his head read as a fault. Staging keeps them off him as the cut did by
+hand, once his windows and corner actions are planned (`narrate`,
+`stage/narrator.ts`, calling `keepLinesOff` in `stage/lines.ts`):
+- His outline, frame by frame, is drawn from his own vector files as the
+  renderer composes him (`stage/figure.ts`: `narratorFigure`,
+  `figureState`, `figureMask`; the overlay's timeline is shared from
+  `packages/render/src/compositions/narrator-timeline.ts`). The job reads
+  his drawing once and each set's picture once per stored file
+  (`readLines`, `readSetPictures`, `stage/job.ts`).
+- The score (`stage/tangents.ts`): on a 960x540 working screen, the set's
+  edges as the shot's camera shows them, counted where they meet his
+  antennae, run along his outline or cross his crown, against limits per
+  100 px of his head's width. Every tenth frame he is on screen in counts.
+- The camera: the shots of one place joined by cuts that do not plainly
+  change the framing (`plainChange`, `stage/framing.ts`) move as one run,
+  by the smallest move (at most 4.5% of the frame, or a little closer)
+  that brings the score down most. A move never cuts a person or a thing
+  more at the frame's edge, puts a head or hands into the captions band,
+  brings anyone nearer him or further behind him, or makes a cut within a
+  place a jump (the later of two runs that would is left as it was).
+- His corner: each run of shots (a dissolve joins one too) has him stand
+  where the score is lowest, up to 1.2% of the width right and from 1% up
+  to 4% down (`narrator.places`), at a price for moving at all and for a
+  jump at a cut while he is on screen.
+- A render builds its scenes several times: what each run came to is kept
+  for the render (`LinesMemo`) and used again while its shots, their
+  timing, the framing either side and his drawing at every frame scored
+  are unchanged.
+- Each moved shot's notes say what moved and why; the job's narrator
+  progress line gives the totals (frames scored, shots' cameras moved,
+  the score before and after, his places). Without his drawing the check
+  is off, and without a set's picture its shots are not scored; either is
+  a warning in the log, never a failed render.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |
