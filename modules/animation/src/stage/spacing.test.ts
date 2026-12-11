@@ -2,7 +2,7 @@ import { RenderStageParams, type StageActor, type StageProp } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { actorHalfWidth } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
-import { BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, obstaclesOf, spaceActors, spacingFaults } from './spacing.ts';
+import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, NEAR_SPOT_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
 
 /**
  * Story 1's fourth render (STAGE-1b): people overlapped each other and stood in front of the helicopter they looked
@@ -161,3 +161,157 @@ describe('people beside a vehicle painted in the set', () => {
     expect(spaceActors(p, aspect, large, []).params).toBe(p);
   });
 });
+
+describe('only people on stage together are kept apart (KI-771)', () => {
+  const pose = (sprite: string) => ({ atMs: 0, sprite: `cast/characters/crew-1/${sprite}.png` });
+  // Arms flung out: as wide as tall, so four side by side need more than the frame.
+  const wide = (id: string, x: number, o: Partial<StageActor> = {}) => actor(id, 'crew-1', x, { poses: [pose('base'), { ...pose('arms-out'), atMs: 600 }], ...o });
+  const gone = { enter: { atMs: 320, from: 'none' as const }, exit: { atMs: 1227, to: 'none' as const } };
+
+  it('two people never on together may stand on one spot: no fault, and nothing moves', () => {
+    const p = scene([actor('a1', 'crew-1', 0.5, { exit: { atMs: 1000, to: 'none' } }), actor('a2', 'crew-2', 0.52, { enter: { atMs: 1500, from: 'none' } })]);
+    expect(spacingFaults(p, aspect).overlaps).toBe(0);
+    expect(spaceActors(p, aspect).params).toBe(p);
+  });
+
+  it('someone going off stands about their spot a moment longer; someone walking on is not at theirs at once', () => {
+    const leaving = { enter: { atMs: 0, from: 'none' as const }, exit: { atMs: 1000, to: 'left' as const } };
+    expect(onTogether(leaving, { enter: { atMs: 1000 + NEAR_SPOT_MS - 1, from: 'none' } })).toBe(true);
+    expect(onTogether(leaving, { enter: { atMs: 1000 + NEAR_SPOT_MS, from: 'none' } })).toBe(false);
+    expect(onTogether(leaving, { enter: { atMs: 999, from: 'right' } })).toBe(true);
+    expect(onTogether(leaving, { enter: { atMs: 1000, from: 'right' } })).toBe(false);
+    // Whoever does not go off is on to the end.
+    expect(onTogether({ enter: { atMs: 0, from: 'here' } }, { enter: { atMs: 60_000, from: 'left' } })).toBe(true);
+  });
+
+  it("two robbers who leave before a second member of staff comes in are spaced from the first, not from the second (render 4's SH058)", () => {
+    const people = [wide('s1', 0.3), wide('r1', 0.35, gone), wide('r2', 0.6, gone), wide('s2', 0.85, { enter: { atMs: 1480, from: 'none' } })];
+    const hw = halfOf(people[0]!);
+    const rule = 2 * hw - 2 * MAX_OVERLAP * hw;
+    // All four on at once would need more than the frame's floor; any three fit.
+    expect(2 * hw + 3 * rule).toBeGreaterThan(0.92);
+    expect(2 * hw + 2 * rule).toBeLessThan(0.92);
+    const p = scene(people);
+    expect(spacingFaults(p, aspect).overlaps).toBe(2);
+    const r = spaceActors(p, aspect);
+    expect(r.notes.join(' ')).toMatch(/real widths/);
+    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    const at = Object.fromEntries(r.params.actors.map((a) => [a.id, a.x]));
+    for (const [a, b] of [['s1', 'r1'], ['r1', 'r2'], ['s1', 's2']] as const) expect(at[b]! - at[a]!).toBeGreaterThanOrEqual(rule - 0.002);
+    // The second member of staff, never on with the robbers, stands right of them as staged, in frame, nearer than
+    // the rule would keep two people on together.
+    expect(at.s2! - at.r2!).toBeGreaterThanOrEqual(0);
+    expect(at.s2! - at.r2!).toBeLessThan(rule);
+    expect(at.s2! + hw).toBeLessThanOrEqual(0.96 + 1e-9);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it('with everyone on together, the layout is the one chain of gaps as before', () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    for (let t = 0; t < 200; t++) {
+      const n = 2 + Math.floor(rnd() * 3);
+      const want = Array.from({ length: n }, () => 0.1 + rnd() * 0.8).sort((a, b) => a - b);
+      const weight = want.map(() => (rnd() < 0.3 ? 100 : 1));
+      const gap = want.slice(1).map(() => 0.1 + rnd() * 0.2);
+      const [lo, hi] = [0.05 + rnd() * 0.1, 0.85 + rnd() * 0.1];
+      const chain = nearest(want, gap, lo, hi, weight);
+      const pairs: Apart[] = gap.map((g, i) => ({ i, j: i + 1, gap: g }));
+      const apart = nearestApart(want, weight, want.map(() => lo), want.map(() => hi), pairs);
+      if (!chain) {
+        expect(apart).toBeNull();
+        continue;
+      }
+      chain.forEach((x, k) => expect(apart![k]).toBeCloseTo(x, 9));
+    }
+  });
+
+  it('the layout of people on at different times is the nearest that keeps every gap and each in their room', () => {
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    let solved = 0;
+    for (let t = 0; t < 150; t++) {
+      const n = 2 + Math.floor(rnd() * 3);
+      const want = Array.from({ length: n }, () => 0.1 + rnd() * 0.8).sort((a, b) => a - b);
+      const weight = want.map(() => (rnd() < 0.3 ? 100 : 1));
+      const half = want.map(() => 0.05 + rnd() * 0.1);
+      const lo = half.map((h) => 0.04 + h);
+      const hi = half.map((h) => 0.96 - h);
+      const pairs: Apart[] = [];
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (rnd() < 0.6) pairs.push({ i, j, gap: 0.1 + rnd() * 0.25 });
+      const got = nearestApart(want, weight, lo, hi, pairs);
+      const best = nearestByEveryActiveSet(want, weight, lo, hi, pairs);
+      if (!best) {
+        expect(got).toBeNull();
+        continue;
+      }
+      expect(got).not.toBeNull();
+      solved++;
+      const cost = (x: readonly number[]) => x.reduce((c, v, k) => c + weight[k]! * (v - want[k]!) ** 2, 0);
+      expect(cost(got!)).toBeLessThanOrEqual(best.cost + 1e-9);
+      got!.forEach((x, k) => {
+        expect(x).toBeGreaterThanOrEqual(lo[k]! - 1e-9);
+        expect(x).toBeLessThanOrEqual(hi[k]! + 1e-9);
+        if (k) expect(x).toBeGreaterThanOrEqual(got![k - 1]! - 1e-9);
+      });
+      for (const q of pairs) expect(got![q.j]! - got![q.i]!).toBeGreaterThanOrEqual(q.gap - 1e-9);
+    }
+    expect(solved).toBeGreaterThan(50);
+  });
+});
+
+/**
+ * The exact nearest layout by brute force, for the tests: the optimum is the nearest point of some set of at most n of
+ * the conditions held as equalities that keeps all the others, so every such set is tried.
+ */
+function nearestByEveryActiveSet(want: readonly number[], weight: readonly number[], lo: readonly number[], hi: readonly number[], pairs: readonly Apart[]): { x: number[]; cost: number } | null {
+  const n = want.length;
+  const rows: { a: number[]; b: number }[] = [];
+  const row = (terms: [number, number][], b: number) => {
+    const a = new Array<number>(n).fill(0);
+    for (const [k, c] of terms) a[k] = c;
+    rows.push({ a, b });
+  };
+  for (let k = 0; k + 1 < n; k++) row([[k, -1], [k + 1, 1]], 0);
+  for (const q of pairs) row([[q.i, -1], [q.j, 1]], q.gap);
+  for (let k = 0; k < n; k++) {
+    row([[k, 1]], lo[k]!);
+    row([[k, -1]], -hi[k]!);
+  }
+  let best: { x: number[]; cost: number } | null = null;
+  const tryRows = (set: readonly number[]) => {
+    // x = want + W⁻¹Aᵀλ with (A W⁻¹ Aᵀ) λ = b − A·want.
+    const m = set.map((r) => set.map((s) => rows[r]!.a.reduce((t, c, k) => t + (c * rows[s]!.a[k]!) / weight[k]!, 0)));
+    const rhs = set.map((r) => rows[r]!.b - rows[r]!.a.reduce((t, c, k) => t + c * want[k]!, 0));
+    const lam = gauss(m, rhs);
+    if (!lam) return;
+    const x = want.map((v, k) => v + set.reduce((t, r, i) => t + (rows[r]!.a[k]! * lam[i]!) / weight[k]!, 0));
+    if (rows.some((r) => r.a.reduce((t, c, k) => t + c * x[k]!, 0) < r.b - 1e-9)) return;
+    const cost = x.reduce((c, v, k) => c + weight[k]! * (v - want[k]!) ** 2, 0);
+    if (!best || cost < best.cost) best = { x, cost };
+  };
+  const walk = (from: number, set: number[]) => {
+    tryRows(set);
+    if (set.length === n) return;
+    for (let r = from; r < rows.length; r++) walk(r + 1, [...set, r]);
+  };
+  walk(0, []);
+  return best;
+}
+
+function gauss(m: readonly (readonly number[])[], b: readonly number[]): number[] | null {
+  const n = b.length;
+  const a = m.map((r, i) => [...r, b[i]!]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(a[r]![c]!) > Math.abs(a[piv]![c]!)) piv = r;
+    if (Math.abs(a[piv]![c]!) < 1e-12) return null;
+    [a[c], a[piv]] = [a[piv]!, a[c]!];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = a[r]![c]! / a[c]![c]!;
+      for (let k = c; k <= n; k++) a[r]![k] = a[r]![k]! - f * a[c]![k]!;
+    }
+  }
+  return a.map((r, i) => r[n]! / r[i]!);
+}

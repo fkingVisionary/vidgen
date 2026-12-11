@@ -3402,7 +3402,7 @@ and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut).
 
-### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-769)
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-771)
 
 With the narrator on, render 4 rebuilt from its own drawings still had 91
 faults at cuts within one place among the people the check can tell apart
@@ -3530,6 +3530,23 @@ its excess even on both sides, so a turn is never further into anyone
 than either end would be. It goes twice over the shot's people, so two
 who turn see where the other ended.
 
+Only people on stage together are kept apart (KI-771, `onTogether` and
+`nearestApart` in `stage/spacing.ts`): the spacing used to space
+everyone in a shot as if all were on at once, so render 4's SH058, where
+two robbers leave the vault before a member of staff comes in, needed
+more room than the frame had and no one was spaced (a robber stood 9.3%
+of the frame past the overlap rule into the member of staff beside
+them). Each person is at their spot from their entrance (`NEAR_SPOT_MS`,
+200 ms, after it for a walk-on from a side) to that long after they set
+off to leave; two people meet if those times overlap, and only those
+who meet are kept apart. The overlap count takes neighbours who meet
+with no one between who meets both. Where everyone in a free stretch
+meets everyone, the layout is the chain solve as before (`nearest`);
+otherwise it is the same weighted least squares with each meeting pair's
+gap and each person's own bounds, solved exactly by an active-set method
+(`nearestApart`), which gives the chain's answer when everyone meets.
+Two who never meet may stand on one spot.
+
 Render 4 rebuilt with all of these and its 5 presenter beats (no spend):
 138 faults before, 20 after (10 VANISH, 9 MOVE, 1 POSE), all but 4 among
 copies; among people the check can tell apart 4, the two moves 1.7% and
@@ -3540,9 +3557,15 @@ rule as drawn go from 5 to 4: SH103's gone, one of SH044's 8.9% to 4.9%,
 SH044's other and SH058's where there is no room for everyone, and
 SH068's, which the narrator corner's clearing made by spreading people
 by a standing figure's width (KI-769, now 0.3%: the spacing's overlap
-share of a reach that includes a pose's sideways move, KI-770). What is
-left: heads that move under `MOVE_MIN`, that share (KI-770), a place's
-light at such cuts (KI-765) and its props (KI-766).
+share of a reach that includes a pose's sideways move, KI-770). With only
+people on stage together kept apart (KI-771), SH058's 9.3% is gone and
+the faults go from 20 to 21 (a copy's head moves 1.6% at one cut), and
+SH058's two robbers, crouching face to face, are 1.5% past the rule
+(KI-770, and keeping people in frame by a standing figure's width,
+KI-773). What is left: heads that move under `MOVE_MIN`, that share
+(KI-770), the frame's measure (KI-773), walk-off sides picked before the
+spacing (KI-772), a place's light at such cuts (KI-765) and its props
+(KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 

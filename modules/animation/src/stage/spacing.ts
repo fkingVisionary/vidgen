@@ -28,6 +28,11 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  * either (KI-760): the choreographer is told to keep it clear, and a person whose drawing reaches into it is laid out
  * again with the rest, the free floor starting at its edge. Clearing the corner later, shot by shot, moved the same
  * person by a different amount in each shot of a place, so they jumped at the cuts.
+ *
+ * Only people on stage at the same time are kept apart (KI-771): two who are never on together (one gone before the
+ * other comes on) may stand on the same spot. Spacing everyone as if all were on at once left no room in a shot where
+ * two robbers leave a basement before a member of staff comes in (render 4's SH058), so none of them was spaced and a
+ * robber stood 9% of the frame further into the staff member beside him than the overlap rule allows.
  */
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
@@ -91,6 +96,44 @@ function merge(spans: [number, number][]): [number, number][] {
 /** The nearest two people may stand, centre to centre, so neither covers more than MAX_OVERLAP of the narrower. */
 const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
 
+/**
+ * How long after setting off someone walking on is most of the way to their spot, and someone going off most of the
+ * way gone (ms): the arrive and exit springs are nearly two thirds of the way or more by then, calm or not
+ * (stage-motion.ts), and someone shrinking away is a third of their size or less.
+ */
+export const NEAR_SPOT_MS = 200;
+
+/** When a person stands at (or about) their spot: from coming on, once there if they walk on, until a little after they set off. */
+const atSpot = (a: Pick<StageActor, 'enter' | 'exit'>): [number, number] => [
+  a.enter.atMs + (a.enter.from === 'none' || a.enter.from === 'here' ? 0 : NEAR_SPOT_MS),
+  a.exit ? a.exit.atMs + NEAR_SPOT_MS : Number.POSITIVE_INFINITY,
+];
+
+/** Whether two people are ever on stage together, each at their spot (KI-771): one gone before the other comes on are not. */
+export function onTogether(a: Pick<StageActor, 'enter' | 'exit'>, b: Pick<StageActor, 'enter' | 'exit'>): boolean {
+  const [a0, a1] = atSpot(a);
+  const [b0, b1] = atSpot(b);
+  return Math.max(a0, b0) < Math.min(a1, b1);
+}
+
+/**
+ * The pairs (left, right: indices into `order`, by where they stand) the overlap rule holds between: those on stage
+ * together with no one between them who is on with both (that one keeps them apart: the rule beside each of them is
+ * wider than between the two). With everyone on together, each person and the next, as before KI-771.
+ */
+function neighbours(order: readonly Pick<StageActor, 'enter' | 'exit'>[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let j = 1; j < order.length; j++) {
+    for (let i = j - 1; i >= 0; i--) {
+      if (!onTogether(order[i]!, order[j]!)) continue;
+      let between = false;
+      for (let m = i + 1; m < j && !between; m++) between = onTogether(order[m]!, order[i]!) && onTogether(order[m]!, order[j]!);
+      if (!between) out.push([i, j]);
+    }
+  }
+  return out;
+}
+
 /** The poses each actor takes in the later shots of their place while they stay there (actor id → poses, KI-764: places.ts's posesAhead). */
 export type LaterPoses = ReadonlyMap<string, readonly StagePose[]>;
 
@@ -123,8 +166,9 @@ const cornerHalfWidths = (actors: readonly StageActor[], aspect: SpriteAspect, h
   actors.map((a, i) => Math.max(hw[i]!, actorHalfWidth({ height: a.height, poses: [...allPoses(a, later)] }, aspect)));
 
 /**
- * What is wrong with where the people stand: overlapping pairs, people in front of a large object's middle, people in
- * the narrator's corner (left of `corner`), with the poses they take later in the place (`later`, KI-764) as well.
+ * What is wrong with where the people stand: overlapping pairs (of people on stage together, KI-771), people in front
+ * of a large object's middle, people in the narrator's corner (left of `corner`), with the poses they take later in
+ * the place (`later`, KI-764) as well.
  */
 export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses): { overlaps: number; inFront: number; inCorner: number } {
   const order = [...p.actors].sort((a, b) => a.x - b.x);
@@ -132,7 +176,7 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
   const reach = cornerHalfWidths(order, aspect, hw, later);
   const inCorner = corner === undefined ? 0 : order.filter((a, i) => a.x - reach[i]! < corner - 1e-6).length;
   let overlaps = 0;
-  for (let i = 1; i < order.length; i++) if (order[i]!.x - order[i - 1]!.x < apart(hw[i - 1]!, hw[i]!) - 0.002) overlaps++;
+  for (const [i, j] of neighbours(order)) if (order[j]!.x - order[i]!.x < apart(hw[i]!, hw[j]!) - 0.002) overlaps++;
   const middles = obstaclesOf(p, aspect, large, painted);
   let inFront = 0;
   for (const [i, a] of order.entries()) {
@@ -165,7 +209,8 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   }
   if (from < 1 - EDGE) free.push([from, 1 - EDGE]);
   const edge = { at: left, hw: cornerHalfWidths(order, aspect, hw, later) };
-  const placed = bestLayout(order.map((a) => a.x), hw, free, order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1)), edge);
+  const together = order.map((a) => order.map((b) => onTogether(a, b)));
+  const placed = bestLayout(order.map((a) => a.x), hw, free, order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1)), edge, (i, j) => together[i]![j]!);
   if (!placed) {
     const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null, faults.inCorner ? `${faults.inCorner} in the narrator's corner` : null].filter(Boolean).join(', ');
     return { params: p, notes: [`people not spaced again: no room for them all beside each other (${what})`] };
@@ -292,7 +337,7 @@ export function turnsKeptClear(p: RenderStageParams, aspect: SpriteAspect): { pa
  * who stood in the middle of the room go one each side of him, where both to his right would have pushed him across
  * the room. The order as given wins a tie.
  */
-function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[], edge: LeftEdge): number[] | null {
+function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[], edge: LeftEdge, together: Together): number[] | null {
   const n = xs.length;
   let best: { xs: number[]; cost: number } | null = null;
   for (const order of mergedOrders(weight.map((w) => w > 1))) {
@@ -300,10 +345,11 @@ function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly
     const oh = order.map((i) => hw[i]!);
     const ow = order.map((i) => weight[i]!);
     const oe = { at: edge.at, hw: order.map((i) => edge.hw[i]!) };
+    const on = (i: number, j: number) => together(order[i]!, order[j]!);
     // Every non-decreasing assignment of people to stretches (n ≤ 4 and a few stretches: a handful of ways).
     const assign = (i: number, from: number, picks: number[]) => {
       if (i === n) {
-        const out = layoutIn(ox, oh, free, picks, ow, oe);
+        const out = layoutIn(ox, oh, free, picks, ow, oe, on);
         if (!out) return;
         const cost = out.reduce((c, x, k) => c + ow[k]! * Math.abs(x - ox[k]!), 0);
         if (best && cost >= best.cost - 1e-9) return;
@@ -350,7 +396,10 @@ interface LeftEdge {
   hw: readonly number[];
 }
 
-function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[], edge: LeftEdge): number[] | null {
+/** Whether two people (indices into those being laid out) are ever on stage together (KI-771). */
+type Together = (i: number, j: number) => boolean;
+
+function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[], edge: LeftEdge, together: Together): number[] | null {
   const out = new Array<number>(xs.length);
   for (let s = 0; s < free.length; s++) {
     const idx = picks.flatMap((p, i) => (p === s ? [i] : []));
@@ -360,8 +409,10 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
     // the frame's edge, none.
     const lean = (end: number, atEdge: boolean) => (atEdge ? 1 : 1 - BODY_IN_FRONT) * hw[end]!;
     // At the narrator's corner, a person's whole reach stays out of it.
-    const lo = Math.abs(l - edge.at) < 1e-9 && edge.at > EDGE ? l + edge.hw[idx[0]!]! : l + lean(idx[0]!, l <= EDGE + 1e-9);
-    const hi = r - lean(idx[idx.length - 1]!, r >= 1 - EDGE - 1e-9);
+    const loOf = (i: number) => (Math.abs(l - edge.at) < 1e-9 && edge.at > EDGE ? l + edge.hw[i]! : l + lean(i, l <= EDGE + 1e-9));
+    const hiOf = (i: number) => r - lean(i, r >= 1 - EDGE - 1e-9);
+    const lo = loOf(idx[0]!);
+    const hi = hiOf(idx[idx.length - 1]!);
     // Neighbours side by side with a little air where the stretch allows it, else as close as the overlap rule allows.
     // Two people held at the cut stand no further apart than they do where they do not overlap (KI-764), and where
     // they do, only as far apart as the overlap rule asks and that little air (a turn the staging adds later moves a
@@ -376,18 +427,27 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
       return stand >= least ? Math.min(gap, stand) : Math.min(gap, least + AIR);
     };
     const held = (i: number) => weight[i]! > 1;
-    const gaps = (tight: (j: number, i: number) => boolean) => idx.slice(1).map((i, k) => gapOf(idx[k]!, i, tight(idx[k]!, i)));
-    let gap = gaps(() => false);
-    if (gap.reduce((n, g) => n + g, 0) > hi - lo + 1e-9) gap = gaps(() => true);
     const want = idx.map((i) => xs[i]!);
     const weights = idx.map((i) => weight[i]!);
-    let placed = nearest(want, gap, lo, hi, weights);
+    // Laid out with the air where the stretch allows (`tight` says which pairs go without it): with everyone on stage
+    // together at some time, each by the gap to the one before; else (KI-771) each pair on together by its gap, in
+    // the order given, and each person within the stretch by their own reach (one may stand where another stood).
+    const allOn = idx.every((i, a) => idx.every((j, b) => b <= a || together(i, j)));
+    const solve = (tight: (j: number, i: number) => boolean): number[] | null => {
+      if (allOn) return nearest(want, idx.slice(1).map((i, k) => gapOf(idx[k]!, i, tight(idx[k]!, i))), lo, hi, weights);
+      const pairs: Apart[] = [];
+      idx.forEach((j, a) => idx.forEach((i, b) => {
+        if (b > a && together(j, i)) pairs.push({ i: a, j: b, gap: gapOf(j, i, tight(j, i)) });
+      }));
+      return nearestApart(want, weights, idx.map(loOf), idx.map(hiOf), pairs);
+    };
+    let placed = solve(() => false) ?? solve(() => true);
     if (!placed) return null;
     // A newcomer's air beside someone held at the cut is given up where it would move them (KI-767): render 4's officer
     // stepped 3% of the frame aside at a cut for a second helicopter crewman coming on between him and the first.
     const heldMoved = (at: readonly number[]) => at.reduce((n, x, k) => n + (held(idx[k]!) ? Math.abs(x - want[k]!) : 0), 0);
     if (heldMoved(placed) > 1e-6) {
-      const near = nearest(want, gaps((j, i) => held(j) !== held(i)), lo, hi, weights);
+      const near = solve((j, i) => held(j) !== held(i));
       if (near && heldMoved(near) < heldMoved(placed) - 1e-6) placed = near;
     }
     idx.forEach((i, k) => (out[i] = placed![k]!));
@@ -421,4 +481,108 @@ export function nearest(want: readonly number[], gap: readonly number[], lo: num
   }
   const y = blocks.flatMap((b) => Array<number>(b.n).fill(b.sum / b.w));
   return y.map((v, k) => Math.min(hi - span, Math.max(lo, v)) + before[k]!);
+}
+
+/** Two people (indices into those being laid out, left before right) kept at least `gap` apart, centre to centre. */
+export interface Apart {
+  i: number;
+  j: number;
+  gap: number;
+}
+
+/**
+ * Positions as near the wanted ones as can be (least squares, each miss counted by its weight), in the order given,
+ * each within its own [lo, hi], and each pair in `pairs` at least its gap apart; null where they do not fit (KI-771).
+ * Where some people are never on stage together their gaps no longer make one chain (`nearest`): two robbers who
+ * leave before a member of staff comes in are kept apart from each other and from the staff member who stays, not from
+ * the one who comes in, who may stand where a robber stood. Found by a small active-set search (Nocedal and Wright,
+ * 16.3: a handful of steps for the four people a shot has at most), from the leftmost layout that keeps every gap.
+ */
+export function nearestApart(want: readonly number[], weight: readonly number[], lo: readonly number[], hi: readonly number[], pairs: readonly Apart[]): number[] | null {
+  const n = want.length;
+  // Each condition as a row: a · x ≥ b. The order (a pair side by side given its gap where it has one), the other
+  // pairs, then each person's own room.
+  const rows: { a: number[]; b: number }[] = [];
+  const row = (terms: [number, number][], b: number) => {
+    const a = new Array<number>(n).fill(0);
+    for (const [k, c] of terms) a[k] = c;
+    rows.push({ a, b });
+  };
+  const next = new Array<number>(Math.max(0, n - 1)).fill(0);
+  for (const q of pairs) if (q.j === q.i + 1) next[q.i] = Math.max(next[q.i]!, q.gap);
+  next.forEach((g, k) => row([[k, -1], [k + 1, 1]], g));
+  for (const q of pairs) if (q.j > q.i + 1) row([[q.i, -1], [q.j, 1]], q.gap);
+  for (let k = 0; k < n; k++) {
+    row([[k, 1]], lo[k]!);
+    row([[k, -1]], -hi[k]!);
+  }
+  // The leftmost layout that keeps every gap: where it leaves someone past their room, nothing fits.
+  const x = new Array<number>(n);
+  for (let k = 0; k < n; k++) {
+    let at = Math.max(lo[k]!, k ? x[k - 1]! + next[k - 1]! : Number.NEGATIVE_INFINITY);
+    for (const q of pairs) if (q.j === k) at = Math.max(at, x[q.i]! + q.gap);
+    if (at > hi[k]! + 1e-9) return null;
+    x[k] = at;
+  }
+  const dot = (a: readonly number[], v: readonly number[]) => a.reduce((t, c, k) => t + c * v[k]!, 0);
+  // The conditions held as equalities (the working set): independent of each other, as each joins only when the step
+  // it blocks moves along all the others.
+  const work: number[] = [];
+  for (let step = 0; step < 100; step++) {
+    const grad = x.map((v, k) => weight[k]! * (v - want[k]!));
+    // The best move keeping the working set: p = W⁻¹(Aᵀμ − grad), with (A W⁻¹ Aᵀ) μ = A W⁻¹ grad.
+    const m = work.map((r) => work.map((t) => rows[r]!.a.reduce((sum, c, k) => sum + (c * rows[t]!.a[k]!) / weight[k]!, 0)));
+    const mu = solveLinear(m, work.map((r) => rows[r]!.a.reduce((sum, c, k) => sum + (c * grad[k]!) / weight[k]!, 0)));
+    if (!mu) break;
+    const p = x.map((_, k) => (work.reduce((sum, r, t) => sum + rows[r]!.a[k]! * mu[t]!, 0) - grad[k]!) / weight[k]!);
+    if (p.every((v) => Math.abs(v) < 1e-12)) {
+      // Nowhere better along the working set: done unless one of them pulls the wrong way, which is let go.
+      let worst = -1;
+      mu.forEach((v, t) => {
+        if (v < -1e-12 && (worst < 0 || v < mu[worst]!)) worst = t;
+      });
+      if (worst < 0) break;
+      work.splice(worst, 1);
+      continue;
+    }
+    // As far along the move as no other condition stops it; the one that stops it joins the working set.
+    let len = 1;
+    let stop = -1;
+    rows.forEach((rw, r) => {
+      if (work.includes(r)) return;
+      const ap = dot(rw.a, p);
+      if (ap >= -1e-15) return;
+      const t = Math.max(0, (rw.b - dot(rw.a, x)) / ap);
+      if (t < len) {
+        len = t;
+        stop = r;
+      }
+    });
+    for (let k = 0; k < n; k++) x[k] = x[k]! + len * p[k]!;
+    if (stop >= 0) work.push(stop);
+  }
+  return x;
+}
+
+/** The solution of a small square system (Gaussian elimination with partial pivoting); null where it is singular. */
+function solveLinear(m: readonly (readonly number[])[], b: readonly number[]): number[] | null {
+  const n = b.length;
+  const a = m.map((r, i) => [...r, b[i]!]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(a[r]![c]!) > Math.abs(a[piv]![c]!)) piv = r;
+    if (Math.abs(a[piv]![c]!) < 1e-14) return null;
+    [a[c], a[piv]] = [a[piv]!, a[c]!];
+    for (let r = c + 1; r < n; r++) {
+      const f = a[r]![c]! / a[c]![c]!;
+      for (let k = c; k <= n; k++) a[r]![k] = a[r]![k]! - f * a[c]![k]!;
+    }
+  }
+  const out = new Array<number>(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) {
+    let v = a[r]![n]!;
+    for (let k = r + 1; k < n; k++) v -= a[r]![k]! * out[k]!;
+    out[r] = v / a[r]![r]!;
+  }
+  return out;
 }
