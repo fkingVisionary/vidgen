@@ -2112,7 +2112,7 @@ channel); asking the vision model now (a paid call per drawing, not approved).
 
 Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service; it lowers the
 channel's legal and reputational exposure, follows the hand-made cut of story 1 the owner took as the reference, and
-changes no approved look, mascot or drawing). The owner can lift it. Built as KI-728 (fixed in code).
+changes no approved look, mascot or drawing). The owner can lift it. Built as KI-728 (LIVE at `119def8`, 2026-12-11).
 
 - **The problem.** Story 1's fourth render drew its getaway pilot in 22 scenes: masked at the controls, ordering
   coffee, in training, standing in the dock. He is a private man, convicted at the trial, whose face was never
