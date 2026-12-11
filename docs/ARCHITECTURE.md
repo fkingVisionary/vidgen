@@ -3402,7 +3402,7 @@ and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut).
 
-### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767, KI-768)
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-769)
 
 With the narrator on, render 4 rebuilt from its own drawings still had 91
 faults at cuts within one place among the people the check can tell apart
@@ -3424,7 +3424,12 @@ scene builder now keeps a place's picture and people as they were:
   params as they are. `spaceActors` takes the corner's right edge and
   keeps each person's whole reach out of it, by the corner's own measure
   (`actorHalfWidth`: the picture unscaled, never narrower than a standing
-  figure), so the clearing seldom moves anyone.
+  figure), so the clearing seldom moves anyone. Whoever it does move
+  pushes the people to their right on, each no closer than they stood
+  (less `PUSH_SLACK`, 0.002) nor than the overlap rule by the drawings'
+  widths where they stood further apart, and no one else moves (KI-769: it
+  spread everyone by a standing figure's width, undoing the spacing, and
+  moved people in five of render 4's shots who were not in the corner).
 - The join (KI-760, `joinCut` in `build.ts`): where keeping everyone in
   the frame or the corner clear eased a carried framing again at a
   straight cut within one place, the shot opens on the last one's framing
@@ -3533,10 +3538,11 @@ spot; 107 corners clear and none blocked. With the turns kept clear
 (KI-768) the faults stay at 20, and the pairs reaching past the overlap
 rule as drawn go from 5 to 4: SH103's gone, one of SH044's 8.9% to 4.9%,
 SH044's other and SH058's where there is no room for everyone, and
-SH068's, which the narrator corner's clearing makes by spreading people
-by a standing figure's width (KI-769). What is left: heads that move
-under `MOVE_MIN`, the corner's clearing (KI-769), a place's light at such
-cuts (KI-765) and its props (KI-766).
+SH068's, which the narrator corner's clearing made by spreading people
+by a standing figure's width (KI-769, now 0.3%: the spacing's overlap
+share of a reach that includes a pose's sideways move, KI-770). What is
+left: heads that move under `MOVE_MIN`, that share (KI-770), a place's
+light at such cuts (KI-765) and its props (KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 

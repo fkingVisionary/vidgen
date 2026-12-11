@@ -48,7 +48,7 @@ import {
   type NarratorScene,
 } from './narrator.ts';
 import { planScenes } from './plan.ts';
-import { halfWidth } from './rules.ts';
+import { halfWidth, MAX_OVERLAP } from './rules.ts';
 import { assembleSpec, type SpecScene } from './spec.ts';
 import type { CastIndex, ShotInput } from './types.ts';
 
@@ -439,17 +439,53 @@ describe('the corner cleared with a zooming camera', () => {
     expect(clearNarratorZone(p, 5000, corner, { fps: FPS })).toEqual({ params: p, cleared: true, changed: false, notes: [] });
   });
 
-  it('four actors at the tallest still fit right of the corner, spread apart', () => {
+  it('four actors at the tallest still fit right of the corner, as close together as they stood (KI-769)', () => {
     const p = scene({ actors: [0.08, 0.14, 0.2, 0.26].map((x, i) => actor(`a${i}`, x, 0.65)) });
     const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
     expect(c.cleared).toBe(true);
     const xs = c.params.actors.map((a) => a.x);
     expect(Math.min(...xs)).toBeGreaterThanOrEqual(corner.x1 + halfWidth({ height: 0.65 }) - 1e-9);
     expect(Math.max(...xs) + halfWidth({ height: 0.65 })).toBeLessThanOrEqual(1);
+    // In their order, each pushed on no closer than they stood (0.06; the spacing's slack and rounding aside), no further.
+    xs.slice(1).forEach((x, k) => {
+      expect(x - xs[k]!).toBeGreaterThanOrEqual(0.06 - 0.003 - 1e-9);
+      expect(x - xs[k]!).toBeLessThanOrEqual(0.06 + 0.001 + 1e-9);
+    });
+  });
+
+  it('whoever stands right of the corner stays where they stood, however close the spacing set them (KI-769)', () => {
+    // A cry in the corner has it cleared. The two people right of it stand 0.12 apart, closer than two standing figures
+    // (fine for their narrow drawings): they were spread by a standing figure's width, undoing the spacing.
+    const p = scene({
+      actors: [actor('a', 0.4), actor('b', 0.52), actor('c', 0.75)],
+      pops: [{ atMs: 1000, untilMs: 4000, x: 0.12, y: 0.8, text: 'HELP!', size: 90, colour: '#ffffff', rotation: 0 }],
+    });
+    const c = clearNarratorZone(p, 5000, corner, { fps: FPS, aspect: () => 0.3 });
+    expect(c.cleared).toBe(true);
+    expect(c.params.pops[0]!.x).toBeGreaterThan(corner.x1);
+    expect(c.params.actors.map((a) => a.x)).toEqual([0.4, 0.52, 0.75]);
+    expect(c.notes.join('; ')).not.toMatch(/actor\(s\) moved/);
+  });
+
+  it('whoever it moves out of the corner pushes the next one on to the overlap rule, no further, and no one beyond (KI-769)', () => {
+    const p = scene({ actors: [actor('a', 0.15), actor('b', 0.42), actor('c', 0.7)] });
+    const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
+    expect(c.cleared).toBe(true);
+    const [a, b, far] = c.params.actors.map((x) => x.x) as [number, number, number];
+    const hw = halfWidth({ height: 0.58 });
+    expect(a).toBeGreaterThanOrEqual(corner.x1 + hw - 1e-9);
+    // b stood 0.27 from a, further than the rule asks: pushed on to the rule's least (its slack and rounding aside).
+    const rule = 2 * hw - MAX_OVERLAP * 2 * hw;
+    expect(b).toBeGreaterThan(0.42);
+    expect(b - a).toBeGreaterThanOrEqual(rule - 0.003 - 1e-9);
+    expect(b - a).toBeLessThanOrEqual(rule + 0.001 + 1e-9);
+    // c, far enough on, stays.
+    expect(far).toBe(0.7);
+    expect(c.notes.join('; ')).toMatch(/2 actor\(s\) moved right of the narrator's corner/);
   });
 
   it('a camera that shows the whole set throughout is left as it is, and no note says it was eased', () => {
-    // Spread out to the frame's right edge, where no look of a closer camera would hold them: the camera stays at 1.
+    // The camera already shows the whole set: it stays at 1, and only the people moved are noted.
     const p = scene({ actors: [0.08, 0.14, 0.2, 0.26].map((x, i) => actor(`a${i}`, x, 0.65)) });
     const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
     expect(c.params.camera.keys).toEqual(p.camera.keys);

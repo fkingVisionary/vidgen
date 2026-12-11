@@ -282,26 +282,41 @@ export interface ClearedCorner {
   notes: string[];
 }
 
-/** Actors clear of the corner on the set: a centre at x ≥ the corner's edge plus its half width, spread out again (in their order) where that crowds them. */
+/** How much closer than they stood two people may end when the corner's clearing pushes one on (the spacing's slack). */
+const PUSH_SLACK = 0.002;
+
+/**
+ * Actors clear of the corner on the set: a centre at x ≥ the corner's edge plus its half width. Whoever that moves pushes
+ * the people to their right on, each kept from the one before no closer than they stood (within PUSH_SLACK, so a sliver
+ * of a move pushes no one), nor closer than the overlap rule allows by the two drawings' widths where they stood further
+ * apart; no one else moves (KI-769: everyone was spread by a standing figure's width, undoing the spacing, which had
+ * measured each drawing as drawn: render 4's SH068 moved a seated member of the depot's staff 0.7% of the frame into
+ * the next with no one in the corner).
+ */
 function clearActors(actors: readonly StageActor[], corner: NarratorBox, aspect?: SpriteAspect): { actors: StageActor[]; moved: number; fits: boolean } {
   if (!actors.length) return { actors: [], moved: 0, fits: true };
   const order = actors.map((a, i) => ({ a, i })).sort((p, q) => p.a.x - q.a.x || p.i - q.i);
-  const xs = order.map(({ a }) => Math.max(a.x, corner.x1 + actorHalfWidth(a, aspect)));
-  // No two boxes overlapping by more than the staging rule's share (the standing figures rules.ts spreads by).
-  const gap = (l: StageActor, r: StageActor) => halfWidth(l) + halfWidth(r) - MAX_OVERLAP * 2 * Math.min(halfWidth(l), halfWidth(r));
-  for (let k = 1; k < xs.length; k++) xs[k] = Math.max(xs[k]!, xs[k - 1]! + gap(order[k - 1]!.a, order[k]!.a));
-  // Too far right now: the group slides back left, never into the corner.
+  const hw = order.map(({ a }) => actorHalfWidth(a, aspect));
+  const xs = order.map(({ a }, k) => Math.max(a.x, corner.x1 + hw[k]!));
+  for (let k = 1; k < xs.length; k++) {
+    if (xs[k - 1]! - order[k - 1]!.a.x < 1e-9) continue;
+    const stood = order[k]!.a.x - order[k - 1]!.a.x;
+    const rule = hw[k - 1]! + hw[k]! - MAX_OVERLAP * 2 * Math.min(hw[k - 1]!, hw[k]!);
+    xs[k] = Math.max(xs[k]!, xs[k - 1]! + Math.min(stood, rule) - PUSH_SLACK);
+  }
+  // Too far right now: the group slides back left as far as the push took the last one, never into the corner.
   const last = order.length - 1;
-  const over = xs[last]! + actorHalfWidth(order[last]!.a, aspect) + FRAME_MARGIN - 1;
+  const over = Math.min(xs[last]! - order[last]!.a.x, xs[last]! + hw[last]! + FRAME_MARGIN - 1);
   if (over > 0) {
-    const room = Math.min(...xs.map((x, k) => x - (corner.x1 + actorHalfWidth(order[k]!.a, aspect))));
+    const room = Math.min(...xs.map((x, k) => x - (corner.x1 + hw[k]!)));
     const back = Math.min(over, Math.max(0, room));
     for (let k = 0; k < xs.length; k++) xs[k] = xs[k]! - back;
   }
-  const fits = xs.every((x, k) => x + actorHalfWidth(order[k]!.a, aspect) <= 1 + 1e-9);
+  const fits = xs.every((x, k) => x + hw[k]! <= 1 + 1e-9);
   const out = [...actors];
   let moved = 0;
   order.forEach(({ a, i }, k) => {
+    if (Math.abs(xs[k]! - a.x) < 1e-9) return;
     const x = Math.ceil(xs[k]! * 1000) / 1000;
     if (Math.abs(x - a.x) < 1e-9) return;
     moved++;
