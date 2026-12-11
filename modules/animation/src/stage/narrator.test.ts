@@ -551,12 +551,17 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
   const build = () => buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold, motion: 'cartoon', narrator: { height: NARRATOR.height } });
   const assemble = (scenes: readonly SpecScene[], narrator?: RenderNarrator) => assembleSpec({ scenes, shots: f.shots, words: f.words, title: f.title, width: 1280, height: 720, titleMs: 1000, ...(narrator ? { narrator } : {}) });
 
-  it('without a narrator the build is what it was: no corners, the same scenes', () => {
+  it('without a narrator the build has no corners; with him, each shot is built with his corner clear (KI-760)', () => {
     const plain = buildScenes({ planned: planned.scenes, has: (path) => all.has(path), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold, motion: 'cartoon' });
     const withCorners = build();
     expect(plain.corners).toBeUndefined();
-    expect(withCorners.final).toEqual(plain.final);
+    expect(withCorners.final.map((s) => [s.id, s.startMs, s.endMs, s.template])).toEqual(plain.final.map((s) => [s.id, s.startMs, s.endMs, s.template]));
     expect(withCorners.corners!.size).toBe(planned.scenes.filter((s) => s.template === 'stage').length);
+    // The shot built is the one cleared, so the next shot of a place carries on from the cleared one.
+    for (const s of withCorners.final) {
+      const c = withCorners.corners!.get(s.id);
+      if (c?.cleared) expect(s.params).toEqual(c.params);
+    }
   });
 
   it('spec.narrator on the spec: windows at the cuts, the mouth one level a frame, no overlaps, the report and the check', () => {

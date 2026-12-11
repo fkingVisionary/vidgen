@@ -199,7 +199,7 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
 
   it('finds nothing at a clean cut', () => {
     expect(pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { flip: true })], [here(actor('b1', 'crew-1', 0.3)), here(actor('b2', 'crew-2', 0.7, { flip: true }))])).toEqual([]);
-    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, turns round, vanishes or appears at a cut within one place, and no camera jumps there' });
+    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, and no camera jumps there' });
   });
 
   it('VANISH: gone at the cut (back later in the shot, or not in it); APPEAR: there from the first frame, not there before', () => {

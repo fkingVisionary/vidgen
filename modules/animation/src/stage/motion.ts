@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose } from '@docengine/core';
-import { STAGE_MOTION, cameraAt, longestStillMs, poseShiftOf } from '@docengine/render';
+import { STAGE_MOTION, cameraAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import { needOfPath, spritePath } from './types.ts';
@@ -206,12 +206,13 @@ export type SpriteAspect = (path: string) => number | null | undefined;
  * in place (KI-735) reaches as much further out.
  */
 export function actorHalfWidth(a: Pick<StageActor, 'height' | 'poses'>, aspect?: SpriteAspect): number {
-  const standing = halfWidth(a);
-  const moved = (p: Pick<StagePose, 'dx'>) => (Math.abs(p.dx ?? 0) * a.height) / FRAME_ASPECT;
-  return Math.max(standing, ...a.poses.map((p) => {
-    const shape = aspect?.(p.sprite);
-    return (shape ? (a.height * shape) / FRAME_ASPECT / 2 : standing) + moved(p);
-  }));
+  return Math.max(halfWidth(a), ...a.poses.map((p) => poseHalfWidth(a, p, aspect)));
+}
+
+/** Half of the width one pose of an actor takes across the frame (see actorHalfWidth). */
+function poseHalfWidth(a: Pick<StageActor, 'height'>, p: Pick<StagePose, 'sprite' | 'dx'>, aspect?: SpriteAspect): number {
+  const shape = aspect?.(p.sprite);
+  return (shape ? (a.height * shape) / FRAME_ASPECT / 2 : halfWidth(a)) + (Math.abs(p.dx ?? 0) * a.height) / FRAME_ASPECT;
 }
 
 /**
@@ -224,6 +225,29 @@ export const poseShift = (a: Pick<StageActor, 'height' | 'flip'>, pose: Pick<Sta
 const topOf = (a: StageActor): number => a.y - a.height * (1 + (a.hops.length ? STAGE_MOTION.hopLift : 0)) - (a.label ? LABEL_ROOM : 0);
 /** The top of a pop's text: its size is in px of a 1080-line frame, its y its middle (a little more for its outline and wobble). */
 const popTop = (p: StagePop): number => p.y - (p.size / 1080) * 0.6;
+
+/**
+ * Whether the camera at a moment holds whoever is on stage then the way keepActorsInFrame holds everyone at its keys
+ * (KI-760): each figure on (the pose it shows then, from its head, hops and label down to its feet), and the pops and
+ * thought bubbles shown over them, inside the picture with the same margins (up to the set's edge where the set ends
+ * sooner). Someone coming on or going off counts from where they stand.
+ */
+export function holdsEveryoneAt(p: RenderStageParams, ms: number, aspect?: SpriteAspect): boolean {
+  const on = p.actors.filter((a) => ms >= a.enter.atMs && !(a.exit && ms >= a.exit.atMs));
+  if (!on.length) return true;
+  const shown = (x: { atMs: number; untilMs?: number | undefined }) => ms >= x.atMs && ms <= (x.untilMs ?? Infinity);
+  const hw = (a: StageActor) => Math.max(halfWidth(a), poseHalfWidth(a, a.poses[poseIndexAt(a.poses, ms)]!, aspect));
+  const lo = Math.max(0, Math.min(...on.map((a) => a.x - hw(a))) - FRAME_MARGIN);
+  const hi = Math.min(1, Math.max(...on.map((a) => a.x + hw(a))) + FRAME_MARGIN);
+  const overhead = [...p.pops.filter(shown).map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble' && shown(sh)).map((sh) => sh.y - sh.h / 2)];
+  const top = Math.max(0, Math.min(...on.map(topOf), ...overhead) - FRAME_MARGIN_Y);
+  const bottom = Math.min(1, Math.max(...on.map((a) => a.y)) + FRAME_MARGIN_Y);
+  const c = cameraAt(p.camera.keys, ms);
+  const half = 0.5 / c.zoom;
+  // keepActorsInFrame rounds a window's centre to three decimals, toward the middle.
+  const tol = 0.002;
+  return 0.5 + c.x - half <= lo + tol && 0.5 + c.x + half >= hi - tol && 0.5 + c.y - half <= top + tol && 0.5 + c.y + half >= bottom - tol;
+}
 
 /**
  * Nobody is cut off (figures clipped at the frame edge in every render so far; in the second live look test a

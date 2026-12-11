@@ -15,6 +15,9 @@ import { personOf, type HeadPlace } from './places.ts';
  *
  * - MOVE: someone there on both sides of the cut has their head elsewhere in the place, by at least MOVE_MIN of the
  *   frame's width in the new shot (three times that where the zoom changes plainly);
+ * - SIZE: they are drawn taller or shorter, by at least SIZE_MIN of their height (KI-763: everyone stands on one floor
+ *   line, so that is growing or shrinking);
+ * - POSE: they are in another pose (KI-762);
  * - TURN: they face the other way;
  * - VANISH: someone standing there when the first shot ends is not there when the second opens, though where they
  *   stood is in its frame (after a cutaway, only someone who comes back later in the shot: a cutaway covers someone
@@ -29,8 +32,10 @@ import { personOf, type HeadPlace } from './places.ts';
 export const MAX_CUTAWAYS = 2;
 /** A head moved by at least this share of the frame's width at a cut is a jump (24 px of a 1920 px frame). */
 export const MOVE_MIN = 0.0125;
+/** A person drawn this share of their height taller or shorter at a cut has grown or shrunk (13 px of a 1080-line frame's 0.6-tall person). */
+export const SIZE_MIN = 0.02;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'MOVE' | 'TURN' | 'REFRAME';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'MOVE' | 'SIZE' | 'POSE' | 'TURN' | 'REFRAME';
 
 export interface ContinuityFlag {
   kind: ContinuityKind;
@@ -41,7 +46,7 @@ export interface ContinuityFlag {
   cutaways: number;
   /** The person (absent for REFRAME). */
   who?: string;
-  /** How far: a MOVE's head move and a REFRAME's picture move, shares of the frame. */
+  /** How far: a MOVE's head move and a REFRAME's picture move, shares of the frame; a SIZE's change, a share of their height. */
   size?: number;
   detail: string;
 }
@@ -83,7 +88,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite) };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'MOVE', 'REFRAME', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'MOVE', 'SIZE', 'REFRAME', 'POSE', 'TURN'];
 
 /** What is left of continuity at the cuts within one place, the most visible first (see above). */
 export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift): ContinuityFlag[] {
@@ -128,6 +133,9 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       const q = after[m]!;
       const moved = (q.x - p.x) * camB.zoom;
       if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', who: p.who, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} ${p.who}: head ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot (${p.pose} → ${q.pose})` });
+      const grown = q.actor.height / p.actor.height - 1;
+      if (Math.abs(grown) >= SIZE_MIN) flag({ kind: 'SIZE', who: p.who, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id}${via} ${p.who}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'taller' : 'shorter'} (${p.actor.height} → ${q.actor.height} of the frame)` });
+      if (p.pose !== q.pose) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
       if (p.flip !== q.flip) flag({ kind: 'TURN', who: p.who, detail: `TURN ${a.id}→${b.id}${via} ${p.who}: faces the other way (${p.pose} → ${q.pose})` });
     }
     before.forEach((p, i) => {
@@ -149,7 +157,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, turns round, vanishes or appears at a cut within one place, and no camera jumps there' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, and no camera jumps there' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)

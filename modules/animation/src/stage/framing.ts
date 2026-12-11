@@ -1,5 +1,5 @@
-import type { RenderStageParams } from '@docengine/core';
-import { cameraAt, type CameraPose } from '@docengine/render';
+import type { RenderStageParams, StageCameraKey, StagePose } from '@docengine/core';
+import { cameraAt, STAGE_MOTION, type CameraPose } from '@docengine/render';
 
 /**
  * No jump at a cut within one place (CUT-5, KI-734).
@@ -62,4 +62,57 @@ export function continuousFraming(p: RenderStageParams, last: LastFraming | null
     params: { ...p, camera: { ...p.camera, keys } },
     notes: [`opens on the last shot's framing of this place: a cut to the same place that changed the zoom by ${pct(ratio - 1)} and the aim by ${pct(shift)} of the frame reads as a jump (KI-734)`],
   };
+}
+
+// ── How a shot opens (KI-761) ─────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The camera a shot opens on: a key that lands before a snap could arrive (`STAGE_MOTION.snapMs` after the first) is
+ * the framing the shot opens on, not a move. A beat on the shot's first word, a few frames in, once made a key that
+ * soon after a wide first key: one frame of the wide picture at the cut, then the jump to the beat's framing (45 of
+ * render 4's shots). The first key takes the last such key's framing (keeping its own time), and those keys go.
+ */
+export function openingFolded<K extends StageCameraKey>(keys: readonly K[]): K[] {
+  const first = keys[0];
+  if (!first) return [];
+  let n = 1;
+  while (n < keys.length && keys[n]!.atMs - first.atMs < STAGE_MOTION.snapMs) n++;
+  if (n === 1) return [...keys];
+  const opening = keys[n - 1]!;
+  return [{ ...first, zoom: opening.zoom, x: opening.x, y: opening.y }, ...keys.slice(n)];
+}
+
+/**
+ * The pose a person comes on in: a pose that lands before a snap could arrive after they come on (at the cut for
+ * someone already there) is the one they come on in, not a swap a few frames later. A pose on their first word once
+ * came after the drawing's base pose at 0: a few frames of a standing figure, then the pose (97 people in render 4,
+ * seated people standing up for a frame among them). The pose shown when they come on takes the last such pose (its
+ * drawing, sideways move and size; its own time kept), and those poses go.
+ */
+export function posesFolded<P extends Pick<StagePose, 'atMs'>>(poses: readonly P[], onMs: number): P[] {
+  let k = 0;
+  for (let i = 1; i < poses.length; i++) if (poses[i]!.atMs <= onMs) k = i;
+  let n = k + 1;
+  while (n < poses.length && poses[n]!.atMs - onMs < STAGE_MOTION.snapMs) n++;
+  if (n === k + 1) return [...poses];
+  return [...poses.slice(0, k), { ...poses[n - 1]!, atMs: poses[k]!.atMs }, ...poses.slice(n)];
+}
+
+/** A shot with its camera and its people's poses opening on their first beats (see openingFolded and posesFolded). */
+export function openingsFolded(p: RenderStageParams): { params: RenderStageParams; notes: string[] } {
+  const keys = openingFolded(p.camera.keys);
+  let posed = 0;
+  const actors = p.actors.map((a) => {
+    const poses = posesFolded(a.poses, a.enter.from === 'here' ? 0 : a.enter.atMs);
+    if (poses.length === a.poses.length) return a;
+    posed++;
+    return { ...a, poses };
+  });
+  const framed = keys.length !== p.camera.keys.length;
+  if (!framed && !posed) return { params: p, notes: [] };
+  const notes = [
+    ...(framed ? [`opens on its first camera beat's framing: a key within ${STAGE_MOTION.snapMs} ms of the start made a jump one or a few frames in (KI-761)`] : []),
+    ...(posed ? [`${posed} person(s) come on in their first pose: a pose within ${STAGE_MOTION.snapMs} ms of coming on made a swap a few frames in (KI-761)`] : []),
+  ];
+  return { params: { ...p, camera: { ...p.camera, keys }, actors }, notes };
 }

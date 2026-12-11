@@ -250,22 +250,23 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     expect(lines!.after).toBeLessThanOrEqual(lines!.before);
     expect(first.narratorLine!.message).toMatch(/; the sets' lines kept off him: \d+ frame\(s\) scored, \d+ shot\(s\)' cameras moved \(over its limits [\d.]+ → [\d.]+\), \d+ place\(s\) in his corner$/);
 
-    // The trader the choreographer stood at x 0.16 stands right of the corner in the scenes he is on screen in; a scene he
-    // steps aside for (here the opening WIDE shot, to land near the target) plays as it was staged.
+    // The trader the choreographer stood at x 0.16 stands right of the corner in both shots of the quay, the opening WIDE
+    // shot the narrator steps aside for (to land near the target) too: each shot is built with his corner clear, so his
+    // coming on at the cut to the next shot of the place moves no one (KI-760). The first shot moved him; the next keeps
+    // him where he stood.
     const on = (x: { startMs: number; endMs: number }) => narrator.windows.some((w) => w.fromMs <= x.startMs && w.toMs >= x.endMs);
     const stages = spec.scenes.filter((x) => x.template === 'stage');
     expect(stages.some(on)).toBe(true);
-    for (const x of stages) {
-      const [trader] = RenderStageParams.parse(x.params).actors;
-      const notes = report.scenes.list.find((r) => r.id === x.id)!.notes.join('; ');
-      if (on(x)) {
-        expect(trader!.x, x.id).toBeGreaterThanOrEqual(0.266);
-        expect(notes).toMatch(/actor\(s\) moved right of the narrator's corner/);
-      } else {
-        expect(trader!.x, x.id).toBe(0.16);
-        expect(notes).toMatch(/the narrator steps aside/);
-      }
+    expect(stages.some((x) => !on(x))).toBe(true);
+    const notesOf = (id: string) => report.scenes.list.find((r) => r.id === id)!.notes.join('; ');
+    const traders = stages.map((x) => RenderStageParams.parse(x.params).actors[0]!);
+    for (const [i, x] of stages.entries()) {
+      expect(traders[i]!.x, x.id).toBeGreaterThanOrEqual(0.266);
+      if (!on(x)) expect(notesOf(x.id)).toMatch(/the narrator steps aside/);
     }
+    expect(new Set(traders.map((t) => t.x)).size).toBe(1);
+    expect(notesOf(stages[0]!.id)).toMatch(/actor\(s\) moved right of the narrator's corner/);
+    expect(notesOf(stages[1]!.id)).toMatch(/kept where they stood when the story was last in this place/);
 
     // The public files: every picture the spec names and the narrator's whole vector set, each with the key it was read from.
     const files = new Map(report.publicFiles!.map((f) => [f.path, f.storageKey]));

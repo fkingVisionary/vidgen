@@ -1,10 +1,10 @@
-import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageMotion } from '@docengine/core';
-import { longestStillMs } from '@docengine/render';
-import { clearCaptionBand } from './captions.ts';
-import { continuousFraming, framingAfter, type LastFraming } from './framing.ts';
-import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
-import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, leaveBeforeCut, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type StandingByPlace } from './places.ts';
+import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageCameraKey, type StageMotion } from '@docengine/core';
+import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
+import { captionHits, clearCaptionBand } from './captions.ts';
+import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
+import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
+import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
+import { alreadyHere, blockingAfter, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { spaceActors } from './spacing.ts';
@@ -55,11 +55,17 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  * scene and noted (a camera key rounded 0.0001 past the set once failed a
  * whole video).
  *
- * With `narrator` (the channel's narrator on screen), each stage scene is also
- * staged with his corner clear (clearNarratorZone), in `corners`: the final
- * scenes keep their own staging, and the narrator's planner takes the cleared
- * one for the scenes he is on screen in (a scene he steps aside for plays as
- * the choreographer staged it). Without it nothing here changes.
+ * With `narrator` (the channel's narrator on screen), each stage scene is
+ * staged with his corner clear (KI-760): the spacing keeps people out of it
+ * (as the choreographer is told), and once the camera is final the corner is
+ * cleared of what is left (clearNarratorZone: props, pops, the camera eased),
+ * before the place remembers where its people stood and where the camera
+ * was, so the next shot of the place starts from the cleared one. Clearing it
+ * later, only in the shots he is on screen in and each on its own, moved a
+ * person or the camera at the cuts within a place. `corners` says, per stage
+ * scene, whether the corner is clear: one it could not be cleared in keeps
+ * its own staging, and he steps aside for it ('zone'). Without it nothing
+ * here changes.
  */
 export interface BuiltScenes {
   final: SpecScene[];
@@ -71,7 +77,10 @@ export interface BuiltScenes {
   notes: string[];
   /** What the prop precheck caught and did about it, per scene (empty: every object sits on something, at a plausible size). */
   caught: { id: string; shotKey: string | null; notes: string[] }[];
-  /** With `narrator`: each stage scene staged with his corner clear, or why it cannot be (absent without one). */
+  /**
+   * With `narrator`: whether each stage scene's corner is clear (its final params, nothing left to move), or why it
+   * cannot be (absent without one).
+   */
   corners?: Map<string, ClearedCorner>;
 }
 
@@ -122,17 +131,39 @@ export function buildScenes(a: {
   // Background path → where each person last stood in it, and the way they faced (places only).
   const blocking = new Map<string, Blocking>();
   const facings = new Map<string, Facing>();
+  // Background path → the pose each person was last seen in there (places only, KI-762).
+  const posings = new Map<string, Posing>();
+  // Background path → how tall each person is drawn there (places only, KI-763).
+  const sizings = new Map<string, Sizing>();
   // Who was still standing in each place when the story last left it (places only; a cutaway forgets no one, CUT-4).
   let standing: StandingByPlace = new Map();
   // Where the shot before left the camera, when it was staged (places only; a cut within one place carries it on, CUT-5).
   let lastFraming: LastFraming | null = null;
+  // The shot before, while the next can be joined to it at the cut (KI-760), and shots whose end was moved to do so.
+  let lastStage: { index: number; params: RenderStageParams; sceneMs: number } | null = null;
+  const rejoined = new Map<number, { params: RenderStageParams; note: string }>();
   // Where a pose's head is drawn from its actor's spot: a place remembers its people by their heads (KI-735).
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
-  // Each stage scene with the sprites the run has, ahead of the loop: a scene looks at the next one's (KI-740).
-  const finals = dressed.scenes.map((x) => (x.template === 'stage' ? finalizeStage(x, has) : null));
+  // Each stage scene with the sprites the run has, ahead of the loop: a scene looks at the next one's (KI-740). Its
+  // camera and its people's poses open on their first beats, never a jump a few frames in (KI-761).
+  const finals = dressed.scenes.map((x) => {
+    if (x.template !== 'stage') return null;
+    const f = finalizeStage(x, has);
+    const o = openingsFolded(f.params);
+    const ok = o.notes.length ? RenderStageParams.safeParse(o.params) : null;
+    return ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
+  });
+  // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
+  // spaced with room for the poses they take in its later shots (KI-764).
+  const prepared = (p: RenderStageParams): RenderStageParams => {
+    const scaled = a.poseScale ? withPoseScales(p, a.poseScale) : p;
+    return a.poseHead ? withHeadsKept(scaled, a.poseHead) : scaled;
+  };
+  const ahead = a.places && a.spriteAspect ? finals.map((f) => (f ? prepared(f.params) : null)) : [];
   const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
       lastFraming = null;
+      lastStage = null;
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
     }
@@ -184,14 +215,26 @@ export function buildScenes(a: {
     const facingOn = hold.size ? keepFacing(left.params, hold, facings.get(bg)) : null;
     const faced = facingOn ? guarded(left.params, 'keeping the way people face at the cut', facingOn) : { params: left.params, notes: [] };
     if (facingOn && faced.params === facingOn.params) f.notes.push(...facingOn.notes);
-    // Whoever was in this place before stands where they stood (CUT-2): a cut back to a place never moves its people
-    // (their heads where they were, facing as they now do).
-    const holding = a.places && bg ? keepBlocking(faced.params, blocking.get(bg), headAt) : null;
-    const held = holding ? guarded(faced.params, 'keeping people where they stood', holding) : { params: faced.params, notes: [] };
+    // ...and comes on in the pose they were last seen in here (KI-762), each pose drawn at its size, the head kept.
+    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(bg)) : null;
+    const posing = posingOn && posingOn.params !== faced.params ? { ...posingOn, params: a.poseHead ? withHeadsKept(a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params, a.poseHead) : a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params } : null;
+    const posed = posing ? guarded(faced.params, 'keeping the pose people had at the cut', posing) : { params: faced.params, notes: [] };
+    if (posing && posed.params === posing.params) f.notes.push(...posing.notes);
+    // Whoever was in this place before is drawn at their size there (KI-763), whoever is new to it scaled with them...
+    const sizing = a.places && bg ? keepSizes(posed.params, sizings.get(bg)) : null;
+    const atSize = sizing ? guarded(posed.params, 'keeping people at their size', sizing) : { params: posed.params, notes: [] };
+    if (sizing && atSize.params === sizing.params) f.notes.push(...sizing.notes);
+    // ...and stands where they stood (CUT-2): a cut back to a place never moves its people (their heads where they were,
+    // facing as they now do).
+    const holding = a.places && bg ? keepBlocking(atSize.params, blocking.get(bg), headAt) : null;
+    const held = holding ? guarded(atSize.params, 'keeping people where they stood', holding) : { params: atSize.params, notes: [] };
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
     // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
-    const spacing = a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold) : null;
+    // With the narrator on screen, no one stands in his corner (KI-760).
+    // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
+    const later = a.places ? posesAhead(held.params, ahead.slice(i + 1)) : undefined;
+    const spacing = a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, corner?.x1, later) : null;
     const spaced = spacing ? guarded(held.params, 'spacing the people', spacing) : { params: held.params, notes: [] };
     if (spacing && spaced.params === spacing.params) f.notes.push(...spacing.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
@@ -214,20 +257,189 @@ export function buildScenes(a: {
     const banding = a.captions ? clearCaptionBand(post.params, sceneMs, a.captions, { surfaces: where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), avoid: corner }) : null;
     const banded = banding?.moved ? guarded(post.params, 'clearing the captions band', banding) : { params: post.params, notes: [] };
     if (banding?.moved && banded.params === banding.params) f.notes.push(...banding.notes);
-    const framed = { params: banded.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
-    const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
+    // His corner kept clear here, once the camera is final and before the place remembers anything (KI-760): whatever
+    // still meets it (a prop, a pop, a camera key showing a person in it) moved, in every shot alike, so the next shot of
+    // the place carries on from the cleared one.
+    const clearing = corner ? clearedFor(banded.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null }) : null;
+    const cornered = clearing?.cleared && clearing.changed ? guarded(banded.params, "keeping the narrator's corner clear", clearing) : { params: banded.params, notes: [] };
+    const clearedHere = !!clearing?.cleared && clearing.changed && cornered.params === clearing.params;
+    if (clearedHere) f.notes.push(...clearing!.notes);
+    const framed = { params: cornered.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
+    const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
+    // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
+    // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
+    // one's opening framing.
+    const opening = turned.camera.keys[0];
+    const joining = a.places && lastStage && lastFraming && opening && turned.set.background === lastFraming.place && !plainChange(opening, lastFraming) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
+    if (joining?.b) f.notes.push(joining.b.note);
+    if (joining?.a) rejoined.set(lastStage!.index, joining.a);
+    const m = joining?.b ? { ...built, params: joining.b.params, longestStillMs: longestStillMs(joining.b.params, sceneMs, motion) } : built;
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
     lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
+    lastStage = a.places ? { index: i, params: m.params, sceneMs } : null;
     if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background), headAt));
     if (a.places && m.params.set.background) facings.set(m.params.set.background, facingAfter(m.params, facings.get(m.params.set.background)));
+    if (a.places && m.params.set.background) posings.set(m.params.set.background, posingAfter(m.params, posings.get(m.params.set.background)));
+    if (a.places && m.params.set.background) sizings.set(m.params.set.background, sizingAfter(m.params, sizings.get(m.params.set.background)));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
-    if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null }));
+    if (corners && clearing) {
+      const clear = clearing.cleared && (!clearing.changed || clearedHere);
+      corners.set(x.id, clear ? { params: m.params, cleared: true, changed: false, notes: [] } : { params: m.params, cleared: false, changed: false, notes: clearing.cleared ? ["keeping the narrator's corner clear would have made the scene invalid"] : clearing.notes });
+    }
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
     return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
   });
+  // The shots whose end moved onto the next one's opening framing (KI-760).
+  for (const [i, r] of rejoined) {
+    const x = final[i]!;
+    final[i] = { ...x, params: r.params };
+    const still = stills.find((s) => s.id === x.id);
+    if (still) {
+      still.longestStillMs = longestStillMs(r.params as RenderStageParams, x.endMs - x.startMs, motion);
+      still.ok = still.longestStillMs <= maxHold;
+    }
+    reports.find((s) => s.id === x.id)?.notes.push(r.note);
+    const c = corners?.get(x.id);
+    if (c) corners!.set(x.id, { ...c, params: r.params as RenderStageParams });
+  }
   return { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) };
+}
+
+/** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */
+const JOIN_EASES_MS = [800, STAGE_MOTION.snapMs] as const;
+
+const framesOf = (sceneMs: number) => Math.max(1, msToFrame(sceneMs, RENDER_LIMITS.fps));
+const frameMs = (frame: number) => (frame * 1000) / RENDER_LIMITS.fps;
+
+/** Two framings that read as one at a cut: under `FRAMING_CUT.same` apart in zoom and in aim (as the continuity check has it). */
+function sameFraming(a: CameraPose, b: CameraPose): boolean {
+  const ratio = Math.max(a.zoom, b.zoom) / Math.min(a.zoom, b.zoom);
+  const shift = Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) * Math.max(a.zoom, b.zoom);
+  return ratio - 1 < FRAMING_CUT.same && shift < FRAMING_CUT.same;
+}
+
+export interface JoinOpts {
+  corner: NarratorBox | null;
+  /** The band the channel's captions are burned over (KI-739; absent or null: none). */
+  band?: NarratorBox | null;
+  aspect?: SpriteAspect;
+  /** The large objects' sprites (a vehicle): not checked against the captions. */
+  large?: ReadonlySet<string>;
+  maxHold: number;
+  motion: StageMotion;
+}
+
+/**
+ * `after` (a scene's camera changed from `fromMs` to `toMs`) when it is as good as `before`: valid, nothing in the
+ * narrator's corner in a frame where nothing was, no one cut off in a frame where no one was, nothing under the
+ * captions that was not (KI-739: a prop, a face or hands, by the cut's check), still for no longer.
+ */
+function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, o: JoinOpts): RenderStageParams | null {
+  const parsed = RenderStageParams.safeParse(after);
+  if (!parsed.success || stageIssues(parsed.data, sceneMs).length) return null;
+  const q = parsed.data;
+  if (o.corner) {
+    const was = new Set(cornerFrames(before, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect));
+    if (cornerFrames(q, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect).some((frame) => !was.has(frame))) return null;
+  }
+  for (let frame = 0; frame < framesOf(sceneMs); frame++) {
+    const ms = frameMs(frame);
+    if (ms >= fromMs && ms <= toMs && !holdsEveryoneAt(q, ms, o.aspect) && holdsEveryoneAt(before, ms, o.aspect)) return null;
+  }
+  if (o.band) {
+    const look = { ...(o.aspect ? { aspect: o.aspect } : {}), ...(o.large ? { large: o.large } : {}) };
+    const under = (p: RenderStageParams) => captionHits(p, sceneMs, o.band!, look).map((h) => `${h.kind} ${h.id}`);
+    const was = new Set(under(before));
+    if (under(q).some((h) => !was.has(h))) return null;
+  }
+  return longestStillMs(q, sceneMs, o.motion) > Math.max(o.maxHold, longestStillMs(before, sceneMs, o.motion)) ? null : q;
+}
+
+/**
+ * A shot opening on `from`, then on to its own camera: its next key's move starting from there (when that is not
+ * faster than a snap), or an eased move into its own first framing first.
+ */
+function openingsOn(keys: readonly StageCameraKey[], from: CameraPose): { keys: StageCameraKey[]; toMs: number; how: string }[] {
+  const first = keys[0]!;
+  const next = keys[1];
+  const on = { ...first, zoom: from.zoom, x: from.x, y: from.y };
+  const out: { keys: StageCameraKey[]; toMs: number; how: string }[] = [];
+  if (!next || next.atMs - first.atMs >= STAGE_MOTION.snapMs) out.push({ keys: [on, ...keys.slice(1)], toMs: next?.atMs ?? Infinity, how: 'its own camera moves on from there' });
+  for (const ease of JOIN_EASES_MS) {
+    const at = first.atMs + ease;
+    if (next && next.atMs - at < STAGE_MOTION.snapMs) continue;
+    out.push({ keys: [on, { ...first, atMs: at, ease: 'smooth' }, ...keys.slice(1)], toMs: at, how: `the camera eases into its own framing over ${ease} ms` });
+  }
+  return out;
+}
+
+/** A shot ending on `to`: its camera, at rest after its last key, moving there over its last moments. */
+function closingsOn(keys: readonly StageCameraKey[], to: CameraPose, sceneMs: number): { keys: StageCameraKey[]; fromMs: number; how: string }[] {
+  const last = keys[keys.length - 1]!;
+  const end = Math.floor(frameMs(framesOf(sceneMs) - 1));
+  const out: { keys: StageCameraKey[]; fromMs: number; how: string }[] = [];
+  for (const ease of JOIN_EASES_MS) {
+    const at = end - ease;
+    if (at < last.atMs) continue;
+    const hold = at > last.atMs ? [{ ...last, atMs: at }] : [];
+    out.push({ keys: [...keys, ...hold, { ...last, atMs: end, zoom: to.zoom, x: to.x, y: to.y, ease: 'smooth' }], fromMs: at, how: `the camera moves there over its last ${ease} ms` });
+  }
+  return out;
+}
+
+/**
+ * Where both shots meet when neither can take the other's framing (KI-760): between the two, the middle first; then,
+ * where the one keeps the corner clear only by aiming one way and the other holds everyone only by aiming the other,
+ * wider, halfway out from the middle and then the whole set (which holds everyone clear of the corner: spaceActors).
+ */
+const MEETS = [0.5, 0.25, 0.75] as const;
+const WIDER = [0.5, 1] as const;
+const WHOLE_SET: CameraPose = { zoom: 1, x: 0, y: 0 };
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const between = (a: CameraPose, b: CameraPose, t: number): CameraPose => ({ zoom: round3(a.zoom + (b.zoom - a.zoom) * t), x: round3(a.x + (b.x - a.x) * t), y: round3(a.y + (b.y - a.y) * t) });
+
+/**
+ * A straight cut within one place joined (KI-760). The framing is carried on at such a cut (continuousFraming), but
+ * keeping everyone in frame and the narrator's corner clear (both reckoned over the whole shot) could ease the carried
+ * first key again, for someone who only comes on later or a corner that only fills later: the picture moved at the cut.
+ * Now the shot opens on the last one's framing all the same and moves on to its own; or, where that does not hold, the
+ * last shot ends on this one's opening framing, moving there over its last moments; or, where neither holds (the last
+ * framing shows the corner filled in this shot, this one cuts off someone at the end of the last), both meet on a
+ * framing between the two. Each is checked frame by frame (see asGood: the corner, everyone held, the captions, the
+ * stillness) and the first that holds is kept; when none does, the cut stays as it was (the continuity check names it).
+ */
+export function joinCut(a: { params: RenderStageParams; sceneMs: number }, b: { params: RenderStageParams; sceneMs: number }, o: JoinOpts): { b?: { params: RenderStageParams; note: string }; a?: { params: RenderStageParams; note: string } } | null {
+  const end = cameraAt(a.params.camera.keys, Math.max(0, a.sceneMs - 1));
+  const start = cameraAt(b.params.camera.keys, 0);
+  if (!b.params.camera.keys.length || !a.params.camera.keys.length || sameFraming(end, start)) return null;
+  for (const c of openingsOn(b.params.camera.keys, end)) {
+    const q = asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o);
+    if (q) return { b: { params: q, note: `opens on the last shot's framing of this place and ${c.how} (KI-760)` } };
+  }
+  for (const c of closingsOn(a.params.camera.keys, start, a.sceneMs)) {
+    const q = asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, o);
+    if (q) return { a: { params: q, note: `ends on the next shot's framing of this place: ${c.how} (KI-760)` } };
+  }
+  const middle = between(end, start, 0.5);
+  const meets = [...MEETS.map((t) => ({ meet: between(end, start, t), how: 'between the two' })), ...WIDER.map((t) => ({ meet: between(middle, WHOLE_SET, t), how: 'wider than either' }))];
+  for (const { meet, how } of meets) {
+    const closing = closingsOn(a.params.camera.keys, meet, a.sceneMs)
+      .map((c) => ({ c, q: asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, o) }))
+      .find((r) => r.q);
+    if (!closing) continue;
+    const opening = openingsOn(b.params.camera.keys, meet)
+      .map((c) => ({ c, q: asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o) }))
+      .find((r) => r.q);
+    if (!opening) continue;
+    return {
+      a: { params: closing.q!, note: `ends on a framing ${how} (its own and the next shot's of this place), which that shot opens on: ${closing.c.how} (KI-760)` },
+      b: { params: opening.q!, note: `opens on the framing the last shot of this place ends on, ${how} (that one's and its own), and ${opening.c.how} (KI-760)` },
+    };
+  }
+  return null;
 }
 
 /**

@@ -1,0 +1,504 @@
+import { RENDER_LIMITS, RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StagePose, type StageProp } from '@docengine/core';
+import { STAGE_MOTION } from '@docengine/render';
+import { describe, expect, it } from 'vitest';
+import { buildScenes, joinCut, type JoinOpts } from './build.ts';
+import { captionHits } from './captions.ts';
+import { SIZE_MIN, continuityFlags, type ContinuityScene } from './continuity.ts';
+import { openingFolded, openingsFolded, posesFolded } from './framing.ts';
+import { actorHalfWidth, holdsEveryoneAt } from './motion.ts';
+import { keepPosing, keepSizes, posesAhead, posingAfter, sizingAfter } from './places.ts';
+import type { PlannedScene } from './plan.ts';
+import { ACTOR_HEIGHT, FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
+import { spaceActors, spacingFaults } from './spacing.ts';
+
+/**
+ * KI-760 to KI-764: a cut within one place keeps the picture, and its people's poses, sizes and spots, as they were.
+ * Story 1's render 4, rebuilt with the narrator's corner, still jumped the camera at 4 such cuts, drew 11 of the 48
+ * people standing through one at another size (by up to 19%), stood a seated judge up for the first frames of the next
+ * shot of the court, and moved people whom a wider pose a few shots on had pushed aside; 45 of its shots opened on a
+ * frame or a few of a framing or pose they left at once.
+ */
+
+const COURT = 'cast/sets/set-the-district-court.png';
+const OFFICE = 'cast/sets/set-the-police-office.png';
+const sprite = (who: string, name = 'base') => `cast/characters/${who}/${name}.png`;
+const pose = (atMs: number, who: string, name = 'base', o: Partial<StagePose> = {}): StagePose => ({ atMs, sprite: sprite(who, name), ...o });
+const actor = (id: string, who: string, x: number, o: Partial<StageActor> = {}): StageActor => ({
+  id,
+  poses: [pose(0, who)],
+  x,
+  y: 0.95,
+  height: 0.5,
+  enter: { atMs: 0, from: 'none' },
+  hops: [],
+  talk: [],
+  zIndex: 10,
+  ...o,
+});
+const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
+const key = (atMs: number, zoom = 1, x = 0, y = 0): StageCameraKey => ({ atMs, zoom, x, y, ease: 'smooth' });
+const scene = (background: string, actors: StageActor[], keys: StageCameraKey[] = [key(0)], pops: StagePop[] = []) =>
+  RenderStageParams.parse({ set: { background, colour: '#ffffff' }, actors, props: [], pops, shapes: [], camera: { keys }, effects: [] });
+/** Each shot's length. */
+const MS = 4000;
+const { snapMs } = STAGE_MOTION;
+
+describe('a shot opens on its first beats, never a jump a few frames in (KI-761)', () => {
+  it('a camera key within a snap of the first is the framing the shot opens on: the first key takes it, keeping its own time and ease', () => {
+    const keys = [key(0), key(120, 1.2), key(300, 1.5, 0.1, 0.05), key(2000, 1.2)];
+    expect(openingFolded(keys)).toEqual([key(0, 1.5, 0.1, 0.05), key(2000, 1.2)]);
+    // A key a snap or more after the first is a move.
+    const moving = [key(0), key(snapMs, 1.5)];
+    expect(openingFolded(moving)).toEqual(moving);
+    expect(openingFolded([])).toEqual([]);
+  });
+
+  it('a pose within a snap of coming on is the one they come on in: its drawing, sideways move and size, at the time of the pose it replaces', () => {
+    expect(posesFolded([pose(0, 'clerk'), pose(100, 'clerk', 'point', { dx: 0.1, scale: 0.9 }), pose(2000, 'clerk', 'seated')], 0)).toEqual([pose(0, 'clerk', 'point', { dx: 0.1, scale: 0.9 }), pose(2000, 'clerk', 'seated')]);
+    // Coming on later (walking on at 1000 ms): the pose shown then is the one replaced.
+    expect(posesFolded([pose(0, 'clerk'), pose(500, 'clerk', 'kneeling'), pose(1200, 'clerk', 'point')], 1000)).toEqual([pose(0, 'clerk'), pose(500, 'clerk', 'point')]);
+    const calm = [pose(0, 'clerk'), pose(snapMs, 'clerk', 'point')];
+    expect(posesFolded(calm, 0)).toEqual(calm);
+  });
+
+  it('a scene is folded as a whole, each person from when they come on; a scene that opens cleanly is left as it is', () => {
+    const p = scene(
+      COURT,
+      [
+        here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge'), pose(150, 'judge', 'seated'), pose(2400, 'judge', 'gavel')] })),
+        actor('c', 'clerk', 0.3, { enter: { atMs: 1000, from: 'left' }, poses: [pose(0, 'clerk'), pose(1200, 'clerk', 'holding-paper')] }),
+      ],
+      [key(0), key(120, 1.4, 0.1, 0.05), key(2000, 1.2)],
+    );
+    const r = openingsFolded(p);
+    expect(r.params.camera.keys).toEqual([key(0, 1.4, 0.1, 0.05), key(2000, 1.2)]);
+    expect(r.params.actors.map((a) => a.poses)).toEqual([
+      [pose(0, 'judge', 'seated'), pose(2400, 'judge', 'gavel')],
+      [pose(0, 'clerk', 'holding-paper')],
+    ]);
+    expect(r.notes).toEqual([
+      `opens on its first camera beat's framing: a key within ${snapMs} ms of the start made a jump one or a few frames in (KI-761)`,
+      `2 person(s) come on in their first pose: a pose within ${snapMs} ms of coming on made a swap a few frames in (KI-761)`,
+    ]);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    const clean = scene(COURT, [actor('j', 'judge', 0.5)], [key(0), key(1500, 1.3)]);
+    expect(openingsFolded(clean)).toEqual({ params: clean, notes: [] });
+    expect(openingsFolded(clean).params).toBe(clean);
+  });
+});
+
+describe('whoever is already standing here at the cut comes on in the pose they were last seen in here (KI-762)', () => {
+  it('a place remembers the pose each person ends a shot in; a person drawn twice is forgotten (which pose is whose cannot be told)', () => {
+    const p = scene(COURT, [
+      actor('j', 'judge', 0.5, { poses: [pose(0, 'judge'), pose(2000, 'judge', 'seated')] }),
+      actor('c1', 'clerk', 0.3),
+      actor('c2', 'clerk', 0.7, { poses: [pose(0, 'clerk', 'holding-paper')] }),
+    ]);
+    const before = new Map([
+      ['clerk', sprite('clerk', 'writing')],
+      ['usher', sprite('usher', 'standing')],
+    ]);
+    expect([...posingAfter(p, before)]).toEqual([
+      ['usher', sprite('usher', 'standing')],
+      ['judge', sprite('judge', 'seated')],
+    ]);
+    expect([...posingAfter(p, undefined)]).toEqual([['judge', sprite('judge', 'seated')]]);
+  });
+
+  it("the drawing's base pose at the cut (the plan's placeholder) becomes the last pose seen; a pose of the shot's own follows a snap after the cut", () => {
+    const before = new Map([
+      ['judge', sprite('judge', 'seated')],
+      ['clerk', sprite('clerk', 'writing')],
+    ]);
+    const p = scene(COURT, [
+      here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge', 'base', { dx: 0.05, scale: 1 }), pose(2400, 'judge', 'gavel')] })),
+      here(actor('c', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'holding-paper'), pose(3000, 'clerk', 'point')] })),
+      actor('n', 'usher', 0.8),
+    ]);
+    const r = keepPosing(p, new Set(['j', 'c']), before);
+    expect(r.params.actors.map((a) => a.poses)).toEqual([
+      // The kept pose's size and sideways move are set again for its own picture (withPoseScales, withHeadsKept).
+      [pose(0, 'judge', 'seated'), pose(2400, 'judge', 'gavel')],
+      [pose(0, 'clerk', 'writing'), pose(snapMs, 'clerk', 'holding-paper'), pose(3000, 'clerk', 'point')],
+      [pose(0, 'usher')],
+    ]);
+    expect(r.params.actors[2]).toBe(p.actors[2]);
+    expect(r.notes).toEqual([`2 person(s) already here come on in the pose they were last seen in here (1 of them taking this shot's first pose ${snapMs} ms after the cut) (KI-762)`]);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it('no room before their next pose, already in that pose, drawn twice, or no one held: the shot keeps its own poses', () => {
+    const before = new Map([
+      ['clerk', sprite('clerk', 'writing')],
+      ['judge', sprite('judge', 'seated')],
+    ]);
+    // Their next pose comes less than half a snap after the moved one would.
+    const soon = here(actor('c', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'holding-paper'), pose(snapMs + snapMs / 2 - 1, 'clerk', 'point')] }));
+    const seated = here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated'), pose(2400, 'judge', 'gavel')] }));
+    const p = scene(COURT, [soon, seated]);
+    expect(keepPosing(p, new Set(['c', 'j']), before)).toEqual({ params: p, notes: [] });
+    const twice = scene(COURT, [here(actor('c1', 'clerk', 0.3)), here(actor('c2', 'clerk', 0.7))]);
+    expect(keepPosing(twice, new Set(['c1', 'c2']), before).params).toBe(twice);
+    expect(keepPosing(p, new Set(), before).params).toBe(p);
+    // An opening pose a few frames in is still folded first (KI-761): they are on from the cut.
+    const folding = scene(COURT, [here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge'), pose(150, 'judge', 'seated')] }))]);
+    const r = keepPosing(folding, new Set(['j']), before);
+    expect(r.params.actors[0]!.poses).toEqual([pose(0, 'judge', 'seated')]);
+    expect(r.notes).toEqual([]);
+  });
+});
+
+describe('a person is drawn at their size in a place (KI-763)', () => {
+  it('a place remembers how tall each person ends a shot; one drawn twice at two heights is forgotten, at one height kept', () => {
+    const p = scene(COURT, [
+      actor('j', 'judge', 0.5, { height: 0.6 }),
+      actor('c1', 'clerk', 0.3, { height: 0.5 }),
+      actor('c2', 'clerk', 0.7, { height: 0.55 }),
+      actor('g1', 'guard', 0.15, { height: 0.52 }),
+      actor('g2', 'guard', 0.85, { height: 0.52 }),
+    ]);
+    expect([...sizingAfter(p, new Map([['clerk', 0.48], ['usher', 0.5]]))]).toEqual([
+      ['usher', 0.5],
+      ['judge', 0.6],
+      ['guard', 0.52],
+    ]);
+  });
+
+  it('whoever was here before is as tall as they were; whoever is new to the place is scaled as they were (the median change)', () => {
+    const before = new Map([
+      ['judge', 0.6],
+      ['clerk', 0.5],
+    ]);
+    const p = scene(COURT, [actor('j', 'judge', 0.5, { height: 0.5 }), actor('c', 'clerk', 0.3, { height: 0.5 }), actor('n', 'prosecutor', 0.75, { height: 0.5 })]);
+    const r = keepSizes(p, before);
+    // The judge is drawn 1.2 times as tall as staged, the clerk as staged: the median of the two is 1.1.
+    expect(r.params.actors.map((a) => a.height)).toEqual([0.6, 0.5, 0.55]);
+    expect(r.params.actors[1]).toBe(p.actors[1]);
+    expect(r.notes).toEqual(['2 person(s) drawn at their size in this place: 1 as tall as they were here before, 1 new to it scaled with them (KI-763)']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it("a newcomer stays within the staging rules' heights, unless staged outside them (a size gag); every copy of a person drawn twice takes their height", () => {
+    const before = new Map([['judge', 0.6]]);
+    const p = scene(COURT, [
+      actor('j1', 'judge', 0.3, { height: 0.5 }),
+      actor('j2', 'judge', 0.7, { height: 0.52 }),
+      actor('n', 'prosecutor', 0.5, { height: 0.6 }),
+      actor('g', 'giant', 0.9, { height: 0.9 }),
+      actor('t', 'tiny', 0.1, { height: 0.2 }),
+    ]);
+    const r = keepSizes(p, before);
+    // Changes 1.2 and 1.154 (a median of 1.177): the prosecutor would be 0.706 tall, the giant 1.06.
+    expect(r.params.actors.map((a) => a.height)).toEqual([0.6, 0.6, ACTOR_HEIGHT.max, 0.9, 0.235]);
+    expect(r.notes).toEqual(['4 person(s) drawn at their size in this place: 2 as tall as they were here before, 2 new to it scaled with them (KI-763)']);
+  });
+
+  it('a place not seen before, or no one in it seen before: as staged', () => {
+    const p = scene(COURT, [actor('j', 'judge', 0.5)]);
+    expect(keepSizes(p, undefined).params).toBe(p);
+    expect(keepSizes(p, new Map()).params).toBe(p);
+    expect(keepSizes(p, new Map([['clerk', 0.6]]))).toEqual({ params: p, notes: [] });
+    expect(keepSizes(p, new Map([['judge', 0.5]])).params).toBe(p);
+  });
+});
+
+describe('the continuity check names a change of size or pose at a cut within one place (KI-762, KI-763)', () => {
+  const shot = (id: string, i: number, p: RenderStageParams): ContinuityScene => ({ id, template: 'stage', startMs: i * MS, endMs: (i + 1) * MS, params: p });
+  const pair = (a: StageActor[], b: StageActor[]) => continuityFlags([shot('SH001', 0, scene(COURT, a)), shot('SH002', 1, scene(COURT, b))]);
+
+  it(`SIZE: drawn ${SIZE_MIN * 100}% taller or shorter or more; POSE: another pose at the cut`, () => {
+    const flags = pair(
+      [actor('a1', 'judge', 0.5, { height: 0.5, poses: [pose(0, 'judge'), pose(2000, 'judge', 'seated')] }), actor('a2', 'clerk', 0.3, { height: 0.5 })],
+      [here(actor('b1', 'judge', 0.5, { height: 0.55 })), here(actor('b2', 'clerk', 0.3, { height: 0.5 * (1 + SIZE_MIN / 2) }))],
+    );
+    expect(flags.map((f) => f.detail)).toEqual(['SIZE SH001→SH002 judge: drawn 10.0% taller (0.5 → 0.55 of the frame)', 'POSE SH001→SH002 judge: seated → base at the cut']);
+    expect(flags[0]!.size).toBeCloseTo(0.1, 9);
+    expect(pair([actor('a1', 'judge', 0.5, { height: 0.6 })], [here(actor('b1', 'judge', 0.5, { height: 0.5 }))]).map((f) => f.detail)).toEqual(['SIZE SH001→SH002 judge: drawn 16.7% shorter (0.6 → 0.5 of the frame)']);
+    expect(pair([actor('a1', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated')] })], [here(actor('b1', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated')] }))])).toEqual([]);
+  });
+});
+
+describe('a place is spaced once, with room for the poses its people take in its later shots (KI-764)', () => {
+  const aspects = new Map<string, number>([
+    [sprite('judge'), 0.45],
+    [sprite('judge', 'arms-out'), 1],
+    [sprite('clerk'), 0.45],
+    [sprite('usher'), 0.45],
+    [sprite('guard'), 0.45],
+    [sprite('thin'), 0.3],
+    [sprite('slim'), 0.3],
+  ]);
+  const aspect = (path: string) => aspects.get(path) ?? null;
+  const half = (shape: number, height = 0.5) => (height * shape) / FRAME_ASPECT / 2;
+  const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
+
+  it('follows each person through the later shots of the place, cutaways included, while they stay there and are drawn once', () => {
+    const p = scene(COURT, [actor('j', 'judge', 0.5), actor('c', 'clerk', 0.3), actor('u1', 'usher', 0.1), actor('u2', 'usher', 0.9), actor('g', 'guard', 0.7)]);
+    const later = [
+      scene(COURT, [actor('x1', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated')] }), actor('x2', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'writing')] }), actor('x3', 'guard', 0.7)]),
+      scene(OFFICE, [actor('y1', 'judge', 0.5, { poses: [pose(0, 'judge', 'phone')] })]),
+      null,
+      scene(COURT, [actor('z1', 'judge', 0.5, { poses: [pose(0, 'judge', 'arms-out')] }), actor('z2', 'guard', 0.6), actor('z3', 'guard', 0.8)]),
+      scene(COURT, [actor('w1', 'judge', 0.5, { poses: [pose(0, 'judge', 'gavel')] }), actor('w2', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'point')] }), actor('w3', 'guard', 0.7, { poses: [pose(0, 'guard', 'salute')] })]),
+    ];
+    expect(Object.fromEntries(posesAhead(p, later))).toEqual({
+      // The office in between is a cutaway: the judge's pose there is not the court's.
+      j: [pose(0, 'judge', 'seated'), pose(0, 'judge', 'arms-out'), pose(0, 'judge', 'gavel')],
+      // Not in the third shot of the court: followed no further.
+      c: [pose(0, 'clerk', 'writing')],
+      // Drawn twice in the third: which is whose cannot be told.
+      g: [pose(0, 'guard')],
+    });
+    // Drawn twice in this shot (the ushers): not followed. No place: nothing.
+    expect(posesAhead({ ...p, set: { colour: '#ffffff' } }, later).size).toBe(0);
+  });
+
+  it('two people with room for this shot but not for a wider pose to come are spread now, so that shot does not move them', () => {
+    const p = scene(COURT, [actor('j', 'judge', 0.4), actor('c', 'clerk', 0.52)]);
+    const later = posesAhead(p, [scene(COURT, [actor('x1', 'judge', 0.4, { poses: [pose(0, 'judge', 'arms-out')] }), actor('x2', 'clerk', 0.52)])]);
+    expect(0.12).toBeGreaterThan(apart(half(0.45), half(0.45)));
+    expect(spacingFaults(p, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(p, aspect, new Set(), [], undefined, later).overlaps).toBe(1);
+    expect(spaceActors(p, aspect).params).toBe(p);
+    const r = spaceActors(p, aspect, new Set(), [], new Set(), undefined, later);
+    const [j, c] = r.params.actors;
+    expect(c!.x - j!.x).toBeGreaterThanOrEqual(apart(half(1), half(0.45)) - 1e-3);
+    const there = scene(COURT, [actor('x1', 'judge', j!.x, { poses: [pose(0, 'judge', 'arms-out')] }), actor('x2', 'clerk', c!.x)]);
+    expect(spacingFaults(there, aspect).overlaps).toBe(0);
+    expect(r.notes).toEqual(['people spread by their drawings’ real widths']);
+  });
+
+  it("a narrow drawing is measured as drawn: no standing figure's width is assumed for it", () => {
+    const p = scene(COURT, [actor('a', 'thin', 0.45, { height: 0.55 }), actor('b', 'slim', 0.55, { height: 0.55 })]);
+    const nominal = actorHalfWidth({ height: 0.55, poses: [] });
+    expect(0.1).toBeLessThan(apart(nominal, nominal));
+    expect(0.1).toBeGreaterThan(apart(half(0.3, 0.55), half(0.3, 0.55)));
+    expect(spacingFaults(p, aspect).overlaps).toBe(0);
+    expect(spaceActors(p, aspect).params).toBe(p);
+  });
+
+  it('two people held at the cut who do not overlap keep their spots: the air is for those being placed; held people who overlap are still spread', () => {
+    const held = new Set(['h1', 'h2']);
+    const hw = half(0.45);
+    // Further apart than the overlap rule needs, nearer than side by side with air.
+    expect(0.12).toBeGreaterThan(apart(hw, hw));
+    expect(0.12).toBeLessThan(2 * hw + 0.015);
+    const p = scene(COURT, [actor('n1', 'usher', 0.15), actor('n2', 'guard', 0.18), here(actor('h1', 'judge', 0.5)), here(actor('h2', 'clerk', 0.62))]);
+    const r = spaceActors(p, aspect, new Set(), [], held);
+    expect(r.params.actors.map((a) => a.x).slice(2)).toEqual([0.5, 0.62]);
+    expect(spacingFaults(r.params, aspect).overlaps).toBe(0);
+    expect(r.notes).toEqual(['people spread by their drawings’ real widths (the 2 already standing here at the cut kept their spot where the room allowed)']);
+    // Drawn on top of each other (two copies of one drawing in render 4), they are spread all the same.
+    const stacked = scene(COURT, [here(actor('h1', 'judge', 0.5)), here(actor('h2', 'clerk', 0.52))]);
+    expect(spacingFaults(spaceActors(stacked, aspect, new Set(), [], held).params, aspect).overlaps).toBe(0);
+  });
+
+  it("no one stands in the narrator's corner: whoever reaches into it is set beside it, their widest pose to come included", () => {
+    const corner = 0.25;
+    const p = scene(COURT, [actor('j', 'judge', 0.35), actor('c', 'clerk', 0.6)]);
+    const later = posesAhead(p, [scene(COURT, [actor('x1', 'judge', 0.35, { poses: [pose(0, 'judge', 'arms-out')] }), actor('x2', 'clerk', 0.6)])]);
+    // Clear of it as drawn now (the corner reckons a figure at least a standing figure's width), not with arms out.
+    expect(0.35 - actorHalfWidth({ height: 0.5, poses: [] })).toBeGreaterThan(corner);
+    expect(0.35 - half(1)).toBeLessThan(corner);
+    expect(spacingFaults(p, aspect, new Set(), [], corner)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(p, aspect, new Set(), [], corner, later).inCorner).toBe(1);
+    const r = spaceActors(p, aspect, new Set(), [], new Set(), corner, later);
+    const j = r.params.actors[0]!;
+    expect(j.x - half(1)).toBeGreaterThanOrEqual(corner - 1e-3);
+    expect(spacingFaults(r.params, aspect, new Set(), [], corner, later)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(r.notes).toEqual(['people kept clear of the narrator’s corner']);
+  });
+
+  it("a pose to come drawn smaller is reckoned at the corner as the corner's own clearing reckons it: its picture's full width", () => {
+    const corner = 0.25;
+    // Arms out on a seat, drawn at 0.7 of the judge's height: 0.098 of the frame each side as drawn, 0.141 as the
+    // corner's clearing (narrator.ts) reckons it.
+    const seated = pose(0, 'judge', 'arms-out', { scale: 0.7 });
+    const p = scene(COURT, [actor('j', 'judge', 0.36)]);
+    const later = posesAhead(p, [scene(COURT, [actor('x1', 'judge', 0.36, { poses: [seated] })])]);
+    expect(0.36 - half(1) * 0.7).toBeGreaterThan(corner);
+    expect(0.36 - actorHalfWidth({ height: 0.5, poses: [seated] }, aspect)).toBeLessThan(corner);
+    expect(spacingFaults(p, aspect, new Set(), [], corner, later).inCorner).toBe(1);
+    const j = spaceActors(p, aspect, new Set(), [], new Set(), corner, later).params.actors[0]!;
+    expect(j.x - actorHalfWidth({ height: 0.5, poses: [seated] }, aspect)).toBeGreaterThanOrEqual(corner - 1e-3);
+  });
+});
+
+describe('whether a camera holds everyone on stage at a moment (KI-760)', () => {
+  const p = (keys: StageCameraKey[], pops: StagePop[] = []) => scene(COURT, [actor('j', 'judge', 0.5, { enter: { atMs: 1000, from: 'left' }, exit: { atMs: 3000, to: 'right' } })], keys, pops);
+  const pop: StagePop = { atMs: 1500, x: 0.5, y: 0.2, text: 'Guilty!', size: 80, colour: '#000000', rotation: 0 };
+
+  it('everyone on, from head to feet with the margins, and what is drawn over them', () => {
+    expect(holdsEveryoneAt(p([key(0)]), 2000)).toBe(true);
+    // Aimed past them.
+    expect(holdsEveryoneAt(p([key(0, 2, 0.25)]), 2000)).toBe(false);
+    // Before they come on and after they go, no one is on.
+    expect(holdsEveryoneAt(p([key(0, 2, 0.25)]), 500)).toBe(true);
+    expect(holdsEveryoneAt(p([key(0, 2, 0.25)]), 3500)).toBe(true);
+    // Looking down on them: their pop over their heads is cut off while it shows.
+    const down = [key(0, 1.4, 0, 0.14)];
+    expect(holdsEveryoneAt(p(down), 2000)).toBe(true);
+    expect(holdsEveryoneAt(p(down, [pop]), 1200)).toBe(true);
+    expect(holdsEveryoneAt(p(down, [pop]), 2000)).toBe(false);
+  });
+});
+
+describe('a straight cut within one place is joined (KI-760)', () => {
+  const opts: JoinOpts = { corner: null, maxHold: 60_000, motion: 'calm' };
+  const shotOf = (p: RenderStageParams) => ({ params: p, sceneMs: MS });
+  const at = (p: RenderStageParams, keys: StageCameraKey[]) => ({ ...p, camera: { keys } });
+
+  it('the same framing on both sides: nothing to join', () => {
+    const a = scene(COURT, [actor('j', 'judge', 0.5)], [key(0, 1.2, 0.05)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.2, 0.055)]);
+    expect(joinCut(shotOf(a), shotOf(b), opts)).toBeNull();
+  });
+
+  it('the next shot opens on the framing the last one ends on, and its own camera moves on from there', () => {
+    const a = scene(COURT, [actor('j', 'judge', 0.5)], [key(0, 1.2, 0.05)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.1), key(2000, 1.3, 0.05)]);
+    const r = joinCut(shotOf(a), shotOf(b), opts)!;
+    expect(r.a).toBeUndefined();
+    expect(r.b!.params.camera.keys).toEqual([key(0, 1.2, 0.05), key(2000, 1.3, 0.05)]);
+    expect(r.b!.note).toBe("opens on the last shot's framing of this place and its own camera moves on from there (KI-760)");
+  });
+
+  it('where that would cut off someone in the next shot, the last shot ends on its opening framing, moving there over its last moments', () => {
+    const a = scene(COURT, [actor('j', 'judge', 0.3)], [key(0, 1.5, -0.15, 0.15)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.3)), here(actor('c', 'clerk', 0.85))], [key(0)]);
+    expect(holdsEveryoneAt(at(b, a.camera.keys), 0)).toBe(false);
+    const r = joinCut(shotOf(a), shotOf(b), opts)!;
+    expect(r.b).toBeUndefined();
+    // The last frame's time (the camera is checked there: the continuity check compares the frame before the cut).
+    const end = Math.floor((((MS / 1000) * RENDER_LIMITS.fps - 1) * 1000) / RENDER_LIMITS.fps);
+    expect(r.a!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(end - 800, 1.5, -0.15, 0.15), key(end, 1, 0, 0)]);
+    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
+  });
+
+  it('where neither holds, both meet on a framing between the two, or wider than either', () => {
+    // The last shot looks left at its one person, the next right at its own.
+    const a = scene(COURT, [actor('j', 'judge', 0.22)], [key(0, 1.5, -0.16, 0.15)]);
+    const b = scene(COURT, [actor('c', 'clerk', 0.78)], [key(0, 1.5, 0.16, 0.15)]);
+    expect(holdsEveryoneAt(at(b, a.camera.keys), 0)).toBe(false);
+    expect(holdsEveryoneAt(at(a, b.camera.keys), MS - 1)).toBe(false);
+    // Halfway between (and a quarter of the way from either), one or the other is cut off; halfway out from there to
+    // the whole set, both are held.
+    expect(holdsEveryoneAt(at(a, [key(0, 1.5, 0, 0.15)]), MS - 1)).toBe(false);
+    expect(holdsEveryoneAt(at(b, [key(0, 1.5, -0.08, 0.15)]), 0)).toBe(false);
+    expect(holdsEveryoneAt(at(a, [key(0, 1.5, 0.08, 0.15)]), MS - 1)).toBe(false);
+    expect(holdsEveryoneAt(at(a, [key(0, 1.25, 0, 0.075)]), MS - 1)).toBe(true);
+    expect(holdsEveryoneAt(at(b, [key(0, 1.25, 0, 0.075)]), 0)).toBe(true);
+    const r = joinCut(shotOf(a), shotOf(b), opts)!;
+    const last = r.a!.params.camera.keys.at(-1)!;
+    expect([last.zoom, last.x, last.y]).toEqual([1.25, 0, 0.075]);
+    expect(r.b!.params.camera.keys[0]).toEqual(key(0, 1.25, 0, 0.075));
+    expect(r.a!.note).toBe("ends on a framing wider than either (its own and the next shot's of this place), which that shot opens on: the camera moves there over its last 800 ms (KI-760)");
+    expect(r.b!.note).toBe("opens on the framing the last shot of this place ends on, wider than either (that one's and its own), and its own camera moves on from there (KI-760)");
+    expect(continuityFlags([
+      { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: r.a!.params },
+      { id: 'SH002', template: 'stage', startMs: MS, endMs: 2 * MS, params: r.b!.params },
+    ]).filter((f) => f.kind === 'REFRAME')).toEqual([]);
+  });
+
+  it('a way that puts something under the captions for longer is not taken (KI-739)', () => {
+    // Say What?'s captions band, and a paper on the floor left of it as the next shot frames the court: the last shot's
+    // framing, closer and aimed left, brings it under the band.
+    const band = { x0: 0.25, x1: 0.75, y0: 0.7135, y1: 0.9253 };
+    const paper: StageProp = { id: 'paper', sprite: 'cast/props/paper.png', height: 0.1, keys: [{ atMs: 0, x: 0.2, y: 0.85 }], arc: 0, zIndex: 5 };
+    const a = scene(COURT, [actor('j', 'judge', 0.3)], [key(0, 1.5, -0.15, 0.15)]);
+    const b = RenderStageParams.parse({ ...scene(COURT, [here(actor('j', 'judge', 0.3))], [key(0)]), props: [paper] });
+    expect(captionHits(b, MS, band)).toEqual([]);
+    expect(captionHits(at(b, a.camera.keys), MS, band)).toEqual([{ kind: 'prop', id: 'paper', share: 1 }]);
+    // Without the captions, the next shot opens on the last one's framing and holds it.
+    expect(joinCut(shotOf(a), shotOf(b), opts)!.b!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15)]);
+    // With them, it opens there and eases into its own framing: the paper is under the band for less than a quarter of
+    // its time on screen, as the cut's check has it.
+    const r = joinCut(shotOf(a), shotOf(b), { ...opts, band })!;
+    expect(r.b!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(800, 1, 0, 0)]);
+    expect(r.b!.note).toBe("opens on the last shot's framing of this place and the camera eases into its own framing over 800 ms (KI-760)");
+    expect(captionHits(r.b!.params, MS, band)).toEqual([]);
+  });
+});
+
+describe('the scene builder: a place keeps its people as they were through its cuts, cutaways included (KI-761 to KI-764)', () => {
+  const aspects = new Map<string, number>([
+    [sprite('judge'), 0.45],
+    [sprite('judge', 'seated'), 0.6],
+    [sprite('judge', 'arms-out'), 1],
+    [sprite('clerk'), 0.45],
+    [sprite('clerk', 'writing'), 0.5],
+    [sprite('officer'), 0.45],
+    [sprite('prosecutor'), 0.45],
+  ]);
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  // As the choreographer stages each shot on its own: the judge drawn smaller in the second shot of the court and
+  // standing up again (the drawing's base pose), the clerk's first pose a few frames in, the prosecutor at the
+  // standard height, and the judge flinging his arms out in the third, where the clerk and he stood too close for it.
+  const scenes = [
+    planned('SH001', 0, scene(COURT, [actor('j', 'judge', 0.45, { height: 0.6, poses: [pose(0, 'judge'), pose(2000, 'judge', 'seated')] }), actor('c', 'clerk', 0.6)])),
+    planned('SH002', 1, scene(OFFICE, [actor('o', 'officer', 0.5)])),
+    planned(
+      'SH003',
+      2,
+      scene(
+        COURT,
+        [actor('j', 'judge', 0.45), actor('c', 'clerk', 0.6, { poses: [pose(0, 'clerk'), pose(150, 'clerk', 'writing')] }), actor('p', 'prosecutor', 0.8, { enter: { atMs: 1500, from: 'right' } })],
+        [key(0), key(100, 1.1, 0.02, 0.02)],
+      ),
+    ),
+    planned('SH004', 3, scene(COURT, [actor('j', 'judge', 0.45, { poses: [pose(0, 'judge'), pose(1200, 'judge', 'arms-out')] }), actor('c', 'clerk', 0.6), actor('p', 'prosecutor', 0.8)])),
+  ];
+  const built = buildScenes({
+    planned: scenes,
+    has: () => true,
+    anchorPath: null,
+    ambient: new Map(),
+    surfaces: new Map(),
+    maxHold: 60_000,
+    motion: 'calm',
+    spriteAspect: (path) => aspects.get(path) ?? null,
+    places: { rooms: new Map(), vehicles: new Map() },
+  });
+  const [first, , second, third] = built.final.map((s) => s.params as RenderStageParams);
+  const court = [first!, second!, third!];
+  const of = (p: RenderStageParams, id: string) => p.actors.find((a) => a.id === id)!;
+
+  it('the first shot of the court leaves room for the arms flung out two shots on: no later shot moves anyone', () => {
+    expect(of(first!, 'c').x - of(first!, 'j').x).toBeGreaterThan(0.15);
+    for (const id of ['j', 'c']) expect(new Set(court.map((p) => of(p, id).x)).size).toBe(1);
+    expect(of(third!, 'p').x).toBe(of(second!, 'p').x);
+    expect(built.reports[0]!.notes).toEqual(['people spread by their drawings’ real widths']);
+  });
+
+  it('each person is drawn at their size in the court; the prosecutor, new to it, scaled with the others (the median of 1.2 and 1)', () => {
+    expect(court.map((p) => of(p, 'j').height)).toEqual([0.6, 0.6, 0.6]);
+    expect(court.map((p) => of(p, 'c').height)).toEqual([0.5, 0.5, 0.5]);
+    expect([of(second!, 'p').height, of(third!, 'p').height]).toEqual([0.55, 0.55]);
+  });
+
+  it('whoever is already there comes on in the pose they were last seen in; a pose of the shot’s own follows a snap in', () => {
+    expect(of(second!, 'j').poses.map((q) => q.sprite)).toEqual([sprite('judge', 'seated')]);
+    expect(of(second!, 'c').poses.map((q) => [q.atMs, q.sprite])).toEqual([
+      [0, sprite('clerk')],
+      [snapMs, sprite('clerk', 'writing')],
+    ]);
+    expect(of(third!, 'j').poses.map((q) => [q.atMs, q.sprite])).toEqual([
+      [0, sprite('judge', 'seated')],
+      [1200, sprite('judge', 'arms-out')],
+    ]);
+    expect(of(third!, 'c').poses.map((q) => q.sprite)).toEqual([sprite('clerk', 'writing')]);
+  });
+
+  it('the camera opens on its first beat, and the next shot of the place on that framing; the continuity check finds nothing', () => {
+    expect(second!.camera.keys).toEqual([key(0, 1.1, 0.02, 0.02)]);
+    expect(third!.camera.keys[0]).toEqual(key(0, 1.1, 0.02, 0.02));
+    expect(built.reports[2]!.notes).toEqual(
+      expect.arrayContaining([
+        `opens on its first camera beat's framing: a key within ${snapMs} ms of the start made a jump one or a few frames in (KI-761)`,
+        `2 person(s) already here come on in the pose they were last seen in here (1 of them taking this shot's first pose ${snapMs} ms after the cut) (KI-762)`,
+        '2 person(s) drawn at their size in this place: 1 as tall as they were here before, 1 new to it scaled with them (KI-763)',
+      ]),
+    );
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+});

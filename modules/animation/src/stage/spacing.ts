@@ -1,4 +1,4 @@
-import type { RenderStageParams, StageActor, StageProp } from '@docengine/core';
+import type { RenderStageParams, StageActor, StagePose, StageProp } from '@docengine/core';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
 
@@ -22,6 +22,11 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  * keep their spot and the way they face, and the newcomers make room (KI-740): moving them all alike moved a person who
  * stood still across the cut, so render 4's phone analyst jumped a third of the frame when two robbers came on beside
  * him, and turning one round moved his head by the width of his face.
+ *
+ * With the channel's narrator on screen (`corner`: his reserved corner's right edge), no one stands in his corner
+ * either (KI-760): the choreographer is told to keep it clear, and a person whose drawing reaches into it is laid out
+ * again with the rest, the free floor starting at its edge. Clearing the corner later, shot by shot, moved the same
+ * person by a different amount in each shot of a place, so they jumped at the cuts.
  */
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
@@ -85,21 +90,46 @@ function merge(spans: [number, number][]): [number, number][] {
 /** The nearest two people may stand, centre to centre, so neither covers more than MAX_OVERLAP of the narrower. */
 const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
 
-/** Each actor's half width by its widest pose, drawn at that pose's scale and as far again as it is moved sideways (KI-735). */
-function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect): number[] {
+/** The poses each actor takes in the later shots of their place while they stay there (actor id → poses, KI-764: places.ts's posesAhead). */
+export type LaterPoses = ReadonlyMap<string, readonly StagePose[]>;
+
+/** An actor's poses in this shot and in the later shots of the place (KI-764). */
+const allPoses = (a: StageActor, later: LaterPoses | undefined): readonly StagePose[] => {
+  const more = later?.get(a.id);
+  return more?.length ? [...a.poses, ...more] : a.poses;
+};
+
+/**
+ * Each actor's half width by its widest pose, here or later in the place (KI-764), drawn at that pose's scale and as
+ * far again as it is moved sideways (KI-735): the drawing's own width, a standing figure's nominal one only for a
+ * picture whose shape is not known.
+ */
+function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect, later?: LaterPoses): number[] {
   return actors.map((a) => {
     const standing = actorHalfWidth({ height: a.height, poses: [] });
-    return Math.max(standing, ...a.poses.map((p) => {
+    return Math.max(0, ...allPoses(a, later).map((p) => {
       const shape = aspect(p.sprite);
       return (shape ? (a.height * shape * (p.scale ?? 1)) / FRAME_ASPECT / 2 : standing) + (Math.abs(p.dx ?? 0) * a.height) / FRAME_ASPECT;
     }));
   });
 }
 
-/** What is wrong with where the people stand: overlapping pairs, people in front of a large object's middle. */
-export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = []): { overlaps: number; inFront: number } {
+/**
+ * How far a person's drawing reaches to the left of where they stand, for the narrator's corner: the wider of the
+ * spacing's measure and the corner's own (narrator.ts clears the corner by actorHalfWidth), here or later in the place.
+ */
+const cornerHalfWidths = (actors: readonly StageActor[], aspect: SpriteAspect, hw: readonly number[], later?: LaterPoses): number[] =>
+  actors.map((a, i) => Math.max(hw[i]!, actorHalfWidth({ height: a.height, poses: [...allPoses(a, later)] }, aspect)));
+
+/**
+ * What is wrong with where the people stand: overlapping pairs, people in front of a large object's middle, people in
+ * the narrator's corner (left of `corner`), with the poses they take later in the place (`later`, KI-764) as well.
+ */
+export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses): { overlaps: number; inFront: number; inCorner: number } {
   const order = [...p.actors].sort((a, b) => a.x - b.x);
-  const hw = halfWidths(order, aspect);
+  const hw = halfWidths(order, aspect, later);
+  const reach = cornerHalfWidths(order, aspect, hw, later);
+  const inCorner = corner === undefined ? 0 : order.filter((a, i) => a.x - reach[i]! < corner - 1e-6).length;
   let overlaps = 0;
   for (let i = 1; i < order.length; i++) if (order[i]!.x - order[i - 1]!.x < apart(hw[i - 1]!, hw[i]!) - 0.002) overlaps++;
   const middles = obstaclesOf(p, aspect, large, painted);
@@ -109,31 +139,34 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
     const covered = middles.reduce((n, [l, r]) => n + Math.max(0, Math.min(r, a.x + w) - Math.max(l, a.x - w)), 0);
     if (covered > BODY_IN_FRONT * 2 * w) inFront++;
   }
-  return { overlaps, inFront };
+  return { overlaps, inFront, inCorner };
 }
 
 /**
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
-  const faults = spacingFaults(p, aspect, large, painted);
-  if (!faults.overlaps && !faults.inFront) return { params: p, notes: [] };
+  const faults = spacingFaults(p, aspect, large, painted, corner, later);
+  if (!faults.overlaps && !faults.inFront && !faults.inCorner) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
-  const hw = halfWidths(order, aspect);
-  // The free stretches of floor: the frame without the large objects' middles (a person may lean BODY_IN_FRONT in).
+  const hw = halfWidths(order, aspect, later);
+  // The free stretches of floor: the frame without the large objects' middles (a person may lean BODY_IN_FRONT in),
+  // from the narrator's corner where he is on screen (no one leans into it: the stretch starts at its edge).
   const middles = obstaclesOf(p, aspect, large, painted);
   const free: [number, number][] = [];
-  let from = EDGE;
+  const left = corner === undefined ? EDGE : Math.max(EDGE, corner);
+  let from = left;
   for (const [l, r] of middles) {
     if (l > from) free.push([from, l]);
     from = Math.max(from, r);
   }
   if (from < 1 - EDGE) free.push([from, 1 - EDGE]);
-  const placed = bestLayout(order.map((a) => a.x), hw, free, order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1)));
+  const edge = { at: left, hw: cornerHalfWidths(order, aspect, hw, later) };
+  const placed = bestLayout(order.map((a) => a.x), hw, free, order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1)), edge);
   if (!placed) {
-    const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null].filter(Boolean).join(', ');
+    const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null, faults.inCorner ? `${faults.inCorner} in the narrator's corner` : null].filter(Boolean).join(', ');
     return { params: p, notes: [`people not spaced again: no room for them all beside each other (${what})`] };
   }
   const moved = new Map(order.map((a, i) => [a.id, round3(placed[i]!)]));
@@ -145,7 +178,7 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     const { flip: _flip, ...rest } = a;
     return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
   });
-  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null].filter(Boolean).join(' and ');
+  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null].filter(Boolean).join(' and ');
   const kept = order.filter((a) => hold.has(a.id)).length;
   return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`] };
 }
@@ -159,17 +192,18 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
  * who stood in the middle of the room go one each side of him, where both to his right would have pushed him across
  * the room. The order as given wins a tie.
  */
-function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[]): number[] | null {
+function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[], edge: LeftEdge): number[] | null {
   const n = xs.length;
   let best: { xs: number[]; cost: number } | null = null;
   for (const order of mergedOrders(weight.map((w) => w > 1))) {
     const ox = order.map((i) => xs[i]!);
     const oh = order.map((i) => hw[i]!);
     const ow = order.map((i) => weight[i]!);
+    const oe = { at: edge.at, hw: order.map((i) => edge.hw[i]!) };
     // Every non-decreasing assignment of people to stretches (n ≤ 4 and a few stretches: a handful of ways).
     const assign = (i: number, from: number, picks: number[]) => {
       if (i === n) {
-        const out = layoutIn(ox, oh, free, picks, ow);
+        const out = layoutIn(ox, oh, free, picks, ow, oe);
         if (!out) return;
         const cost = out.reduce((c, x, k) => c + ow[k]! * Math.abs(x - ox[k]!), 0);
         if (best && cost >= best.cost - 1e-9) return;
@@ -210,7 +244,13 @@ function mergedOrders(held: readonly boolean[]): number[][] {
 /** The air left between two neighbours where the floor allows it (a share of the frame's width). */
 export const AIR = 0.015;
 
-function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[]): number[] | null {
+/** Where the free floor starts on the left (the frame's edge, or the narrator's corner's), and each person's reach to their left there. */
+interface LeftEdge {
+  at: number;
+  hw: readonly number[];
+}
+
+function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[], edge: LeftEdge): number[] | null {
   const out = new Array<number>(xs.length);
   for (let s = 0; s < free.length; s++) {
     const idx = picks.flatMap((p, i) => (p === s ? [i] : []));
@@ -218,11 +258,20 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
     const [l, r] = free[s]!;
     // At an end that is a large object's middle a person may lean half of BODY_IN_FRONT of their width into it; at
     // the frame's edge, none.
-    const lean = (end: number, edge: boolean) => (edge ? 1 : 1 - BODY_IN_FRONT) * hw[end]!;
-    const lo = l + lean(idx[0]!, l <= EDGE + 1e-9);
+    const lean = (end: number, atEdge: boolean) => (atEdge ? 1 : 1 - BODY_IN_FRONT) * hw[end]!;
+    // At the narrator's corner, a person's whole reach stays out of it.
+    const lo = Math.abs(l - edge.at) < 1e-9 && edge.at > EDGE ? l + edge.hw[idx[0]!]! : l + lean(idx[0]!, l <= EDGE + 1e-9);
     const hi = r - lean(idx[idx.length - 1]!, r >= 1 - EDGE - 1e-9);
-    // Neighbours side by side with a little air where the stretch allows it, else as close as the overlap rule allows.
-    const gaps = (tight: boolean) => idx.slice(1).map((i, k) => (tight ? apart(hw[idx[k]!]!, hw[i]!) : hw[idx[k]!]! + hw[i]! + AIR));
+    // Neighbours side by side with a little air where the stretch allows it, else as close as the overlap rule allows;
+    // two people held at the cut who do not overlap no further apart than they stand (KI-764): the air is for the
+    // people being placed, and adding it moved a person who stood still across the cut.
+    const gapOf = (j: number, i: number, tight: boolean) => {
+      const least = apart(hw[j]!, hw[i]!);
+      const gap = tight ? least : hw[j]! + hw[i]! + AIR;
+      const stand = xs[i]! - xs[j]!;
+      return weight[j]! > 1 && weight[i]! > 1 && stand >= least ? Math.min(gap, stand) : gap;
+    };
+    const gaps = (tight: boolean) => idx.slice(1).map((i, k) => gapOf(idx[k]!, i, tight));
     let gap = gaps(false);
     if (gap.reduce((n, g) => n + g, 0) > hi - lo + 1e-9) gap = gaps(true);
     const placed = nearest(idx.map((i) => xs[i]!), gap, lo, hi, idx.map((i) => weight[i]!));

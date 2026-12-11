@@ -132,11 +132,14 @@ describe('never blank: the shots a run cannot show', () => {
   });
 
   it('a MOCK placeholder picture is never shown by a run that paints for real, on every channel', () => {
-    const shots = sayWhat.check(sayWhat.build((p) => sayWhat.all.has(p)), { mockPictures: new Set(['cast/characters/the-physician/base.png', 'cast/characters/the-pamphlet-seller/base.png']) });
+    // The pictures the two come on in (a pose a beat in is the first one shown, KI-761).
+    const shots = sayWhat.check(sayWhat.build((p) => sayWhat.all.has(p)), { mockPictures: new Set(['cast/characters/the-physician/holding-paper.png', 'cast/characters/the-pamphlet-seller/telling-tale.png']) });
     expect(shots.map((s) => [s.id, s.why])).toEqual([
-      ['SH002', 'it would show MOCK placeholder picture(s) painted by an earlier mock run (cast/characters/the-pamphlet-seller/base.png): retire them so they are painted for real'],
-      ['SH004', 'it would show MOCK placeholder picture(s) painted by an earlier mock run (cast/characters/the-physician/base.png): retire them so they are painted for real'],
+      ['SH002', 'it would show MOCK placeholder picture(s) painted by an earlier mock run (cast/characters/the-pamphlet-seller/telling-tale.png): retire them so they are painted for real'],
+      ['SH004', 'it would show MOCK placeholder picture(s) painted by an earlier mock run (cast/characters/the-physician/holding-paper.png): retire them so they are painted for real'],
     ]);
+    // A base drawing no frame shows is no reason to hold a shot back.
+    expect(sayWhat.check(sayWhat.build((p) => sayWhat.all.has(p)), { mockPictures: new Set(['cast/characters/the-physician/base.png']) })).toEqual([]);
     const anySprite = [...history.all].find((p) => needOfPath(p)?.kind === 'character')!;
     expect(history.check(history.build((p) => history.all.has(p)), { mockPictures: new Set([anySprite]) }).length).toBeGreaterThan(0);
   });

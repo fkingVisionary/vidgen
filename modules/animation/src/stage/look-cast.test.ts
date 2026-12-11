@@ -48,9 +48,10 @@ describe('the judge is told which cast pictures are on screen', () => {
       ['pose the-shrine-priest/holding-out-shoes', 'pose the-dancers-of-strasbourg-1/worn-out', 'pose the-dancers-of-strasbourg-2/worn-out', 'pose the-dancers-of-strasbourg-3/worn-out'],
       ['pose the-shrine-priest/holding-out-shoes', 'pose the-dancers-of-strasbourg-1/taking-shoes', 'pose the-dancers-of-strasbourg-2/worn-out', 'pose the-dancers-of-strasbourg-3/worn-out'],
     ]);
-    // At the scene's start he still stands as his base drawing (the paper comes up a beat in): the item is the character.
+    // At the scene's start he already holds up his paper: a pose a beat in is the one he comes on in (KI-761), never his
+    // base drawing for a few frames first.
     const study = scene('SH004');
-    expect(castOnScreen(study, study.startMs)).toEqual(['character the-physician']);
+    expect(castOnScreen(study, study.startMs)).toEqual(['pose the-physician/holding-paper']);
     // An actor who has not entered yet, or has left, and an object that has not appeared, are not on screen; a set is never listed.
     const late = {
       template: 'stage',

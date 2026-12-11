@@ -1,6 +1,8 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StagePose } from '@docengine/core';
 import { STAGE_MOTION, facingAt, poseIndexAt } from '@docengine/render';
+import { posesFolded } from './framing.ts';
 import { poseShift } from './motion.ts';
+import { ACTOR_HEIGHT } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
 
@@ -351,6 +353,187 @@ export function keepFacing(p: RenderStageParams, held: ReadonlySet<string>, befo
     return facingFrom(a, was, a.turns ?? []);
   });
   return kept ? { params: { ...p, actors }, notes: [`${kept} person(s) face the way they faced when the story last left this place`] } : { params: p, notes: [] };
+}
+
+// ── A person's size in a place (KI-763) ─────────────────────────────────────────────────────────────────────────────
+
+/** How tall each person is drawn in a place (person → their height, a share of the frame's), as the story last left it. */
+export type Sizing = ReadonlyMap<string, number>;
+
+/** Two heights closer than this are one (the staging rounds them to three places). */
+const SAME_HEIGHT = 0.0005;
+
+/**
+ * The heights people end a scene at, added to what their place remembered (KI-763). A person drawn twice at two
+ * heights is forgotten: which is whose cannot be told.
+ */
+export function sizingAfter(p: RenderStageParams, before: Sizing | undefined): Sizing {
+  const next = new Map(before ?? []);
+  const heights = new Map<string, number[]>();
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who !== null) heights.set(who, [...(heights.get(who) ?? []), a.height]);
+  }
+  for (const [who, hs] of heights) {
+    if (hs.every((h) => Math.abs(h - hs[0]!) < SAME_HEIGHT)) next.set(who, hs[0]!);
+    else next.delete(who);
+  }
+  return next;
+}
+
+/**
+ * Whoever was seen in this place before is drawn at the height they had there (KI-763), and whoever is new to it is
+ * scaled as the people kept were (the median of their changes), within the staging rules' heights unless staged outside
+ * them (a size gag): everyone stands on one floor line, so a height is a size, not a distance, and someone drawn taller
+ * at a cut back to the place grew. The staging sets each shot's heights alone; story 1's render 4 changed 11 of the 48
+ * people standing through a cut within one place, by up to 19%. Every copy of a person drawn twice takes their height.
+ * Unknown places change nothing.
+ */
+export function keepSizes(p: RenderStageParams, before: Sizing | undefined): { params: RenderStageParams; notes: string[] } {
+  if (!before?.size) return { params: p, notes: [] };
+  const known = (a: StageActor): number | undefined => {
+    const who = personOf(a);
+    return who === null ? undefined : before.get(who);
+  };
+  const changes = p.actors.flatMap((a) => {
+    const h = known(a);
+    return h === undefined ? [] : [h / a.height];
+  });
+  if (!changes.length) return { params: p, notes: [] };
+  const sorted = [...changes].sort((x, y) => x - y);
+  const mid = Math.floor(sorted.length / 2);
+  const scale = sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  let kept = 0;
+  let scaled = 0;
+  const actors = p.actors.map((a) => {
+    const h = known(a);
+    const height = h ?? Math.min(Math.max(a.height, ACTOR_HEIGHT.max), Math.max(Math.min(a.height, ACTOR_HEIGHT.min), Math.round(a.height * scale * 1000) / 1000));
+    if (Math.abs(height - a.height) < SAME_HEIGHT) return a;
+    if (h === undefined) scaled++;
+    else kept++;
+    return { ...a, height };
+  });
+  if (!kept && !scaled) return { params: p, notes: [] };
+  const notes = [`${kept + scaled} person(s) drawn at their size in this place${kept ? `: ${kept} as tall as they were here before` : ''}${scaled ? `${kept ? ', ' : ': '}${scaled} new to it scaled with them` : ''} (KI-763)`];
+  return { params: { ...p, actors }, notes };
+}
+
+// ── Room for the poses to come (KI-764) ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The poses each person of a scene takes in the later shots of its place while they stay there (actor id → poses,
+ * KI-764), for the spacing: a place's people keep their spots at its cuts (keepBlocking), so a spot is chosen once,
+ * with room for every pose they take there. Laid out shot by shot, a wider pose a few shots on (a judge nodding, an
+ * officer sliding a paper across a desk) spread people who stood still across the cut: they jumped. `after` is the
+ * scenes after this one, in order (null: not a stage scene); the shots of other places between are cutaways, which
+ * forget no one. A person not in a later shot of the place, or drawn twice in one or in this one (which is whose cannot
+ * be told), is followed no further.
+ */
+export function posesAhead(p: RenderStageParams, after: readonly (RenderStageParams | null)[]): Map<string, StagePose[]> {
+  const out = new Map<string, StagePose[]>();
+  const place = p.set.background;
+  if (!place) return out;
+  const twice = drawnTwice(p);
+  const follow = new Map<string, string>();
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who !== null && !twice.has(who)) follow.set(who, a.id);
+  }
+  for (const q of after) {
+    if (!follow.size) break;
+    if (!q || q.set.background !== place) continue;
+    const there = drawnTwice(q);
+    for (const [who, id] of [...follow]) {
+      const mine = there.has(who) ? undefined : q.actors.find((a) => personOf(a) === who);
+      if (!mine) {
+        follow.delete(who);
+        continue;
+      }
+      out.set(id, [...(out.get(id) ?? []), ...mine.poses]);
+    }
+  }
+  return out;
+}
+
+// ── The pose kept at a cut (KI-762) ────────────────────────────────────────────────────────────────────────────────
+
+/** Each person's last pose in a place (person → the pose's picture), as the story last left it. */
+export type Posing = ReadonlyMap<string, string>;
+
+/**
+ * The poses people end a scene in, added to what their place remembered (KI-762). A person drawn twice in it (two of
+ * a crew from one drawing) is forgotten: which pose is whose cannot be told.
+ */
+export function posingAfter(p: RenderStageParams, before: Posing | undefined): Posing {
+  const next = new Map(before ?? []);
+  const twice = drawnTwice(p);
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who === null) continue;
+    if (twice.has(who)) next.delete(who);
+    else next.set(who, a.poses[a.poses.length - 1]!.sprite);
+  }
+  return next;
+}
+
+/** The people a scene draws more than once (two of a crew from one drawing). */
+function drawnTwice(p: RenderStageParams): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who === null) continue;
+    if (seen.has(who)) twice.add(who);
+    seen.add(who);
+  }
+  return twice;
+}
+
+/** The least time a pose moved after the cut (see keepPosing) shows before the person's next pose. */
+const MOVED_POSE_MS = STAGE_MOTION.snapMs / 2;
+
+/**
+ * Whoever is already standing here at the cut (`held`: heldAtCut) comes on in the pose they were last seen in here
+ * (KI-762), not in their drawing's base pose: the plan's placeholder until a shot's first pose, it stood a seated judge
+ * up for the opening frames of the next shot of the court, and back down a moment later. A pose of their own that this
+ * shot opens them on follows a snap's time after the cut (`STAGE_MOTION.snapMs`), where their next pose leaves room: a
+ * change seen happening rather than a jump at the cut. Their opening poses are folded first (posesFolded, KI-761):
+ * they are on from the cut. A person drawn twice keeps the shot's own poses (which was which cannot be told).
+ */
+export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, before: Posing | undefined): { params: RenderStageParams; notes: string[] } {
+  if (!held.size) return { params: p, notes: [] };
+  let kept = 0;
+  let moved = 0;
+  let changed = false;
+  const twice = drawnTwice(p);
+  const actors = p.actors.map((a) => {
+    if (!held.has(a.id)) return a;
+    const poses = posesFolded(a.poses, 0);
+    const out = (next: StagePose[]) => {
+      changed = true;
+      return { ...a, poses: next };
+    };
+    const folded = () => (poses.length === a.poses.length ? a : out(poses));
+    const who = personOf(a);
+    const last = who === null || twice.has(who) ? undefined : before?.get(who);
+    const [first, next] = poses as [StagePose, StagePose | undefined];
+    if (!last || first.sprite === last) return folded();
+    // The pose's own size and sideways move are set again for the picture it now shows (withPoseScales, withHeadsKept).
+    const { dx: _dx, scale: _scale, ...plain } = first;
+    const lastPose = { ...plain, sprite: last };
+    if (first.sprite === spritePath.base(who!)) {
+      kept++;
+      return out([lastPose, ...poses.slice(1)]);
+    }
+    const at = first.atMs + STAGE_MOTION.snapMs;
+    if (next && next.atMs - at < MOVED_POSE_MS) return folded();
+    kept++;
+    moved++;
+    return out([lastPose, { ...first, atMs: at }, ...poses.slice(1)]);
+  });
+  if (!changed) return { params: p, notes: [] };
+  const notes = kept ? [`${kept} person(s) already here come on in the pose they were last seen in here${moved ? ` (${moved} of them taking this shot's first pose ${STAGE_MOTION.snapMs} ms after the cut)` : ''} (KI-762)`] : [];
+  return { params: { ...p, actors }, notes };
 }
 
 /** Someone already standing here at the cut turns to the group no sooner than this after the cut, or after the newcomer they turn to sets off. */

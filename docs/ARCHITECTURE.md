@@ -3398,9 +3398,71 @@ moved `MOVE_MIN`, 1.25% of the frame's width, or three times that where
 the zoom changes plainly), TURN and REFRAME (a straight cut only). Each
 fault goes on its scene's row and into the 'continuity' check, which is
 information only (`INFORMATION_CHECKS`: it never counts in `checksPassed`,
-and the judge shows it as INFO). The narrator's corner, cleared shot by
-shot after this, can still move people and the camera at such a cut:
-KI-760.
+and the judge shows it as INFO). Since KI-762 and KI-763 it also names
+SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
+and POSE (another pose at the cut).
+
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764)
+
+With the narrator on, render 4 rebuilt from its own drawings still had 91
+faults at cuts within one place among the people the check can tell apart
+(22 camera jumps, 15 changes of size, 43 of pose, 10 moves, 1 vanish). The
+scene builder now keeps a place's picture and people as they were:
+- The opening (KI-761, `openingsFolded` in `stage/framing.ts`, as each
+  stage scene is finalized, before the rest of its staging and before the
+  scene before it looks at it): a camera key within a snap
+  (`STAGE_MOTION.snapMs`, 400 ms) of the first is the framing the shot
+  opens on (`openingFolded`: the first key takes it, keeping its own time
+  and ease), and a pose within a snap of a person's coming on is the pose
+  they come on in (`posesFolded`). Render 4 jumped a frame or a few in at
+  45 shots and swapped 97 people's poses there.
+- The narrator's corner (KI-760): with a narrator, every stage shot is
+  built with his corner clear (`clearedFor`, after the camera is final and
+  the captions band clear, before the place remembers anything), whether
+  or not he ends up on screen in it, so the next shot of the place starts
+  from the cleared one; `BuiltScenes.corners` holds each shot's final
+  params as they are. `spaceActors` takes the corner's right edge and
+  keeps each person's whole reach out of it, by the corner's own measure
+  (`actorHalfWidth`: the picture unscaled, never narrower than a standing
+  figure), so the clearing seldom moves anyone.
+- The join (KI-760, `joinCut` in `build.ts`): where keeping everyone in
+  the frame or the corner clear eased a carried framing again at a
+  straight cut within one place, the shot opens on the last one's framing
+  and moves on to its own (its next key, or an eased move over 800 or
+  400 ms); else the last shot ends on this one's opening framing over its
+  last 800 or 400 ms; else both meet on a framing between the two (half,
+  a quarter, three quarters of the way) or wider (halfway out to the whole
+  set, then the whole set). Each is kept only if it is as good as before,
+  frame by frame (`asGood`: valid, nothing in his corner and no one cut
+  off where nothing was, `holdsEveryoneAt` in `motion.ts`; nothing under
+  the captions that was not, by the cut's own check, `captionHits`; never
+  still for longer). The last shot's change is applied after the loop.
+- The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
+  a place remembers the pose each person ends a shot in; whoever is
+  already there at the cut comes on in it, in place of the drawing's base
+  pose (the plan's placeholder), or, where the shot opens them on a pose
+  of its own, that pose follows a snap after the cut when their next pose
+  leaves half a snap; each pose then drawn at its size, the head kept.
+- The size (KI-763, `keepSizes` and `sizingAfter`): a place remembers how
+  tall each person is drawn there; whoever was there is drawn as tall as
+  they were, and a newcomer is scaled as they were (the median of their
+  changes) within `ACTOR_HEIGHT` unless staged outside it (a size gag).
+  Everyone stands on one floor line, so a height is a size, not a depth.
+- The room (KI-764, `posesAhead` and `spaceActors`' `later`): a place's
+  people are spaced once, with room for every pose they take in its later
+  shots while they stay there (followed through cutaways, not when drawn
+  twice), since `keepBlocking` keeps their spots at its cuts. The spacing
+  measures each drawing as drawn (the standing figure's width only for a
+  picture whose shape is unknown), and two people held at the cut who do
+  not overlap keep their distance: the air is for those being placed.
+
+A person drawn twice in a shot (render 4's two of a crew from one drawing,
+which KI-690 ended for new renders) keeps the shot's own poses and is not
+followed: which is whose cannot be told. Render 4 rebuilt with these: 4
+faults, all in such shots; 107 corners clear and none blocked, as before.
+What is left: the narrator's presenter beats (the whole shot staged into
+his room) at such cuts, and heads that move under `MOVE_MIN` (at most 1%
+of the frame at three cuts).
 
 ### The sets' lines kept off the narrator (KI-743)
 

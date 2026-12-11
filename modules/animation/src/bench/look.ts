@@ -22,10 +22,10 @@ import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/never-blank.ts';
 import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeSprites } from '../stage/scale.ts';
-import { placesOf } from '../stage/places.ts';
+import { personOf, placesOf } from '../stage/places.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
-import { needOfPath, type CastNeed } from '../stage/types.ts';
+import { needOfPath, spritePath, type CastNeed } from '../stage/types.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { surfacesFor } from '../stage/staging.ts';
 import { benchCap, type BenchCap } from './cap.ts';
@@ -696,7 +696,7 @@ export interface BenchStaging {
   source: string;
   /** The set's cast key, "insert card" (an object on a sunburst), or null: none (never in a run that is not a mock). */
   set: string | null;
-  /** Each person: who, the poses they change to (in order), where they stand and how many hops. */
+  /** Each person: who, the poses they are shown in (in order, from the one they come on in unless it is their base drawing), where they stand and how many hops. */
   actors: { character: string; poses: string[]; x: number; hops: number }[];
   /** Each object, its height as a share of the frame, and where its centre comes to rest. */
   props: { prop: string; height: number; x: number; y: number; placement: string }[];
@@ -716,8 +716,14 @@ function stagingOf(built: ReturnType<typeof buildScenes>): BenchStaging[] {
         shot: s.shotKey ?? s.id,
         source: report?.source ?? 'unknown',
         set: p.data.set.background ? key(p.data.set.background) : p.data.set.pattern === 'sunburst' && p.data.props.length ? 'insert card' : null,
-        // The drawings each person changes to, in order: a drawing started again where they turn round (KI-740) is no change.
-        actors: p.data.actors.map((a) => ({ character: key(a.poses[0]!.sprite), poses: a.poses.filter((x, i) => i > 0 && x.sprite !== a.poses[i - 1]!.sprite).map((x) => key(x.sprite).split('/')[1] ?? key(x.sprite)), x: a.x, hops: a.hops.length })),
+        // The drawings each person is shown in, in order: the pose they come on in unless it is their base drawing (KI-761:
+        // a first pose on their first word is the one they come on in), then each change; a drawing started again where
+        // they turn round (KI-740) is no change.
+        actors: p.data.actors.map((a) => {
+          const who = personOf(a);
+          const shown = a.poses.filter((x, i) => (i === 0 ? who === null || x.sprite !== spritePath.base(who) : x.sprite !== a.poses[i - 1]!.sprite));
+          return { character: who ?? key(a.poses[0]!.sprite), poses: shown.map((x) => key(x.sprite).split('/')[1] ?? key(x.sprite)), x: a.x, hops: a.hops.length };
+        }),
         props: p.data.props.map((x) => ({ prop: key(x.sprite), height: x.height, x: x.keys.at(-1)!.x, y: x.keys.at(-1)!.y, placement: x.placement ?? 'rests' })),
         pops: p.data.pops.map((x) => x.text),
         shapes: p.data.shapes.map((x) => x.kind),
