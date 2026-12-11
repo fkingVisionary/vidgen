@@ -2030,6 +2030,44 @@ memory, for pictures the scaling already gives); an ask in the intro (the owner 
 ask in the conclusion (outside the first 30% the owner asked for); a fixed line written by code (the owner's
 presenter speaks in his own words everywhere else; the checks hold the line to one short ask in T1).
 
+## SW-056: Furniture in front of people is cut from the set's own picture, by free local models in the server's image
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service, nothing the
+owner approved changed), so that a shot's people can stand behind a set's dock, counter or table as the hand-made cut
+of story 1 stood them: SW-053's pieces of the set, made in the pipeline. Built as KI-787 (KI-708 fixed; KI-788 found
+and fixed with it).
+
+- **What is cut.** A solid thing the set's reading names (KI-709) whose front meets its floor in front of the floor's
+  feet line, by more than 8% of a standing adult's height there, is cut from the set's own picture as a piece: the
+  things joined to its foot, no further back than the nearest depth at which it is a thing of its own. Two local
+  models read the picture: a cut-out mask (BiRefNet_lite, MIT) and a depth map (Depth Anything V2 Small, Apache-2.0).
+  A desk whose front is at the feet line is not cut: someone at it stands in front of it.
+- **When it is not cut**, the set is staged as before (its people kept clear of the thing, KI-709) and the render's
+  progress line says why: a picture the mask reads as mostly things (story 1's depot drawn cut open, 74%), a thing it
+  does not see at its foot, one joined to what is beside or behind it at every depth, or one so tall it would hide
+  most of a person behind it. A piece is never guessed.
+- **How it is drawn.** Exactly where it is in the picture, at its size, with no shadow and in the set's own grade (the
+  cast's light and shade are the cast's), over the people standing behind it and the props ending on the floor behind
+  it, under what rests on it or stands in front of it. A crouching person or a small bag it would mostly hide stays
+  drawn over it. A solid thing with a piece is no longer kept clear: people may stand behind it.
+- **Cut once.** The pieces' pictures are kept in the channel's library with a note of the cut, named from the set's
+  picture, its reading and the cut's version: the next render of the same set reads the note and runs no model; a set
+  painted again or read again, or a change to the cut, is cut again.
+- **The models run on the server, free.** They are files in the server's image (about 250 MB), fetched from Hugging
+  Face when the image is built and checked against their sha256 (a failed download fails the build, and production
+  keeps the version it runs), and run on the CPU by onnxruntime-node, whose CUDA libraries (about 270 MB) are no longer
+  downloaded. Their memory is let go after each render's cuts.
+- **A set painted again is read again** (KI-788): a set's reading records the picture it was read from and is reused
+  only for that picture.
+
+Costs: nothing paid per render. The first render of a set with such a thing spends a few seconds of the server's CPU
+cutting it; the image carries the models.
+
+Alternatives not taken: asking the paid vision model for each thing's outline (a call per set, and an outline it
+draws is not exact to the picture's pixels); painting the furniture as a drawing of its own (a paid drawing per set
+that need not match the set); keeping everyone clear of every thing (KI-709: a shot can stage more people than the
+free floor holds, and a defendant belongs in the dock).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

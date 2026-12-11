@@ -13,9 +13,23 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g pnpm@10.28.0 \
  && npm cache clean --force
+# onnxruntime-node (the local vision models, KI-787) runs on the CPU: its install step would otherwise download the
+# CUDA libraries (~270 MB) from NuGet.
 ENV CHECKPOINT_DISABLE=1 \
-    PRISMA_HIDE_UPDATE_MESSAGE=1
+    PRISMA_HIDE_UPDATE_MESSAGE=1 \
+    ONNXRUNTIME_NODE_INSTALL=skip
 WORKDIR /app
+
+# ── vision: the local vision models (free, run on the CPU), fetched and checked against their sha256 ──────────
+# The render job cuts furniture at people's feet out of a set's picture with them (set pieces, KI-787): BiRefNet_lite
+# (MIT) for what is in front, Depth Anything V2 Small (Apache-2.0) for how far. A failed download or a wrong sha256
+# fails the build. Its own stage, so the download is cached until the script changes.
+FROM base AS vision
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-vision-models.sh scripts/
+RUN VISION_MODELS_DIR=/app/models/vision sh scripts/fetch-vision-models.sh
 
 # ── build: install everything, generate the Prisma client, build web + api ──
 FROM base AS build
@@ -72,8 +86,17 @@ COPY --from=build /app/modules/storyboard/package.json modules/storyboard/
 COPY --from=build /app/modules/voice/package.json modules/voice/
 COPY --from=build /app/modules/writing/package.json modules/writing/
 # Runtime deps of the API and its workspace packages (includes the prisma CLI for migrations).
+# onnxruntime-node ships its libraries for every system: only Linux's are kept.
 RUN pnpm install --frozen-lockfile --prod --filter "@docengine/api..." \
- && pnpm store prune
+ && pnpm store prune \
+ && rm -rf node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/darwin \
+           node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/win32
+# The local vision models (see the vision stage), where the API reads them. The build fails if the API cannot open
+# both with onnxruntime-node.
+COPY --from=vision /app/models/vision models/vision
+ENV VISION_MODELS_DIR=/app/models/vision
+RUN cd apps/api \
+ && node --input-type=module -e "const { InferenceSession } = await import('onnxruntime-node'); for (const m of ['depth-anything-v2-small', 'birefnet-lite']) await (await InferenceSession.create(process.env.VISION_MODELS_DIR + '/' + m + '.onnx')).release();"
 COPY --from=build /app/apps/api/dist apps/api/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 COPY --from=build /app/packages/database/prisma packages/database/prisma

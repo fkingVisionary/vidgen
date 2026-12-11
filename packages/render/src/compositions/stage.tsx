@@ -146,7 +146,7 @@ const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
 
 // ── Actors ───────────────────────────────────────────────────────────────────
 
-const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
+const Actor: FC<{ actor: StageActor; seed: string; filter?: string }> = ({ actor, seed, filter }) => {
   const { frame, fps, ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
   const enterFrame = msToFrame(actor.enter.atMs, fps);
@@ -183,6 +183,8 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
         zIndex: actor.zIndex,
         transform: `translate(-50%, -100%) rotate(${+bob.tilt.toFixed(3)}deg) scale(${+(scale * squash).toFixed(5)}, ${+(scale / squash).toFixed(5)})`,
         transformOrigin: '50% 100%',
+        // The set's light on the person (and their name tag), as on the whole cast.
+        ...(filter ? { filter } : {}),
       }}
     >
       <Img src={assetSrc(pose.sprite)} style={{ height: ph, display: 'block', transform: flip ? 'scaleX(-1)' : undefined, filter: shadow(u) }} />
@@ -214,7 +216,7 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
 
 // ── Props ────────────────────────────────────────────────────────────────────
 
-const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[] }> = ({ prop, shapes }) => {
+const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string }> = ({ prop, shapes, filter }) => {
   const { ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
   const st = propAt(prop, ms, stageMotionOf(style));
@@ -239,8 +241,9 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[] }> = ({ prop, sh
         height: h,
         zIndex: prop.zIndex,
         transform: `translate(-50%, -50%) rotate(${+rotation.toFixed(3)}deg) scale(${+(st.scale * st.squash).toFixed(5)}, ${+(st.scale / st.squash).toFixed(5)})`,
-        // a piece of the set (cut from it) casts no shadow, or its cut edges would show on the set
-        filter: prop.piece ? undefined : shadow(u, false),
+        // A piece of the set (cut from it) casts no shadow, or its cut edges would show on the set; its filter is the
+        // set's grade (KI-787). Anything else casts its shadow, then takes the cast's light.
+        filter: (prop.piece ? filter : [shadow(u, false), filter].filter(Boolean).join(' ')) || undefined,
       }}
     />
   );
@@ -296,6 +299,11 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
   const grade = params.set.tint?.keepPops ? castGradeOf(params.set.tint) : null;
   const gradeId = `grade-${String(seed).replace(/[^A-Za-z0-9_-]/g, '')}`;
   const castFilter = [amb ? `url(#${ambientId})` : null, grade ? `url(#${gradeId})` : null].filter(Boolean).join(' ');
+  // A piece of the set (KI-787) is the set's own picture: none of the cast's light, the set's grade in full (the
+  // multiply it is laid with, as a matrix: 1 - o + o·c), so it is the picture round it.
+  const pieceGrade = params.set.tint?.keepPops && params.props.some((p) => p.piece) ? castGradeOf(params.set.tint, 1) : null;
+  const pieceGradeId = `piece-${String(seed).replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const pieceFilter = pieceGrade ? `url(#${pieceGradeId})` : undefined;
   // A time-of-day grade, and an effect over the frame, covers the picture and the foot it carries down (KI-783).
   const footPx = Math.ceil((params.set.foot ?? 0) * height);
   const graded = { position: 'absolute', left: 0, top: 0, width, height: height + footPx } as const;
@@ -311,6 +319,11 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
           {grade && (
             <filter id={gradeId} colorInterpolationFilters="sRGB">
               <feColorMatrix type="matrix" values={`${grade.r} 0 0 0 0  0 ${grade.g} 0 0 0  0 0 ${grade.b} 0 0  0 0 0 1 0`} />
+            </filter>
+          )}
+          {pieceGrade && (
+            <filter id={pieceGradeId} colorInterpolationFilters="sRGB">
+              <feColorMatrix type="matrix" values={`${pieceGrade.r} 0 0 0 0  0 ${pieceGrade.g} 0 0 0  0 0 ${pieceGrade.b} 0 0  0 0 0 1 0`} />
             </filter>
           )}
         </svg>
@@ -329,15 +342,17 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
             {params.shapes.map((s) => (
               <Shape key={s.id} shape={s} />
             ))}
-            {/* The cast graded to the set's own light (one colour matrix over every sprite), ordered inside by zIndex. */}
-            {/* A filter makes the cast its own stacking context: it sits where its actors would (above the shapes, under the pops). */}
-            <div style={{ position: 'absolute', inset: 0, ...(castFilter ? { filter: castFilter, zIndex: 10 } : {}) }}>
+            {/* The cast graded to the set's own light (one colour matrix on each sprite; a piece of the set takes the set's */}
+            {/* grade instead, KI-787), ordered inside by zIndex. Graded, the cast is its own stacking context, as it always */}
+            {/* was: it sits where its actors would (above the shapes, under the pops). */}
+            <div style={{ position: 'absolute', inset: 0, ...(castFilter ? { zIndex: 10 } : {}) }}>
               {params.actors.map((a) => (
-                <Actor key={a.id} actor={a} seed={seed} />
+                <Actor key={a.id} actor={a} seed={seed} {...(castFilter ? { filter: castFilter } : {})} />
               ))}
-              {params.props.map((p) => (
-                <Prop key={p.id} prop={p} shapes={params.shapes} />
-              ))}
+              {params.props.map((p) => {
+                const filter = p.piece ? pieceFilter : castFilter || undefined;
+                return <Prop key={p.id} prop={p} shapes={params.shapes} {...(filter ? { filter } : {})} />;
+              })}
             </div>
             {params.pops.map((p, i) => (
               <Pop key={i} pop={p} />

@@ -3434,7 +3434,52 @@ real widths (`stagedClearOfSolids`; one someone already stands in,
 camera eases, else the planner tries another line. Left: the
 choreographer is not told the
 free floor, so a shot with more people than it holds leaves some in a
-solid thing (KI-787); doors and windows (KI-727).
+solid thing with no piece (KI-787); doors and windows (KI-727).
+
+Pieces of the set (KI-708, KI-787, SW-056). A solid thing whose front
+meets its floor in front of the floor's feet line (`pieceSolids`,
+`stage/pieces.ts`: by more than `PIECE_BEHIND`, 8% of a standing adult's
+height there) is cut from the set's own picture as a piece: the things
+joined to its foot, no further back than the nearest depth at which it
+is a thing of its own (`cutPiece`), read by two local models
+(`@docengine/providers/vision`: a cut-out mask, BiRefNet_lite, and a
+depth map, Depth Anything V2 Small; onnxruntime-node on the CPU, no call
+to pay for). It is not cut where the mask reads the picture as mostly
+things (`OBJECTS_MOST`, half), does not see the thing at its foot, or
+joins it to what is beside or behind it at every depth, nor where it
+would hide most of a person behind it (`PIECE_HIDES`); the set is then
+staged as before (KI-709) and the progress line says why.
+`setPiecesOf` (`stage/set-pieces.ts`) cuts a picture once: the pieces'
+PNGs and a note of the cut are kept in the channel's library
+(`library/channels/{id}/pieces/`), the note named from the picture's
+storage key, the frame's aspect, the solid things and `PIECES_VERSION`,
+so the next render reads the note and runs no model. The render
+(`job.ts`, `readPieces`) cuts after the sets are read and lets the
+models' memory go (`releaseVision`), stages with readings that carry
+their pieces (`stagedSurfaces`; `solidsAtFeet` leaves a thing with a
+piece out, so people may stand behind it), downloads the pieces'
+pictures with the cast's, and after the narrator's beats adds each
+scene's (`piecesDrawn`, `withPieces`): a prop marked `piece`, where it
+is in the picture at its size, over the people standing behind it and
+the props ending on the floor behind it, under what rests on it or
+stands in front of it (a crouching person or a small bag it would
+mostly hide, `PERSON_SHOWN_LEAST`, `PROP_HIDDEN_MOST`, stays over it); a
+scene nobody stands behind it in has none, and a Short's band none. The
+renderer (`compositions/stage.tsx`) grades each person and prop with the
+cast's light and a piece with the set's grade only (`castGradeOf(tint,
+1)` under a kept tint, no ambient, no shadow), so a piece is the set's
+picture where it stands, by day and at night. The models are files in
+the server's image (the Dockerfile's `vision` stage runs
+`scripts/fetch-vision-models.sh`, which checks each against its sha256;
+`VISION_MODELS_DIR=/app/models/vision`; `onnxruntime-node` is a
+dependency of the API, its CUDA libraries never downloaded,
+`ONNXRUNTIME_NODE_INSTALL=skip`).
+
+A set painted again (KI-788). A set's reading records the picture it
+was read from (`from`, its storage key): `storedSurfaces` reuses it only
+for that picture, and within a render a set whose picture changes (the
+cast review's redraws) has its light, feet, corner and reading measured
+again (`readSurfaces`).
 
 A plain picture foot carried down (KI-783). A floor drawn at the foot of
 its picture (story 1's depot basement, feet at 0.93 of it) stands its

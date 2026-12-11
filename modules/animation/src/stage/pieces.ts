@@ -68,6 +68,8 @@ const SEED_PIXELS = 150;
 const SPREAD = 0.1;
 /** …from its foot up to this far above it. */
 const MAX_UP = 0.75;
+/** The cut's version: a stored cut (set-pieces.ts) made by other code is made again. */
+export const PIECES_VERSION = 1;
 /** How far behind the near quarter of its foot (in the depth map's 0–255) the piece reaches, from the whole thing to its nearest part. */
 export const PIECE_STEPS = [256, 96, 64, 48, 32, 20, 10] as const;
 /** A cut whose edge runs through another thing along at most this share of it comes out whole. */
@@ -526,6 +528,34 @@ export function withPieces(p: RenderStageParams, pieces: readonly SetPiece[], st
   }));
   for (const [i, { piece, behind }] of used.entries()) notes.push(`set piece (KI-787): ${piece.solid.label} (${added[i]!.id}) drawn over ${behind.join(', ')} behind it`);
   return { params: { ...p, actors, props: [...props, ...added] }, notes };
+}
+
+/**
+ * Each stage scene's set pieces (KI-787) drawn over whoever stands behind them (withPieces): the pieces of the floor its
+ * people stand on (KI-781), from its set's reading (`surfaces`, by background path, each with the pieces cut from its
+ * picture). A scene of a set without pieces, an insert card and a Short's band (its painting drawn elsewhere in the
+ * frame) are as they were; `notes` by scene.
+ */
+export function piecesDrawn<S extends { id: string; template: string; params: unknown }>(
+  scenes: readonly S[],
+  surfaces: ReadonlyMap<string, SetSurfaces | null>,
+  aspect?: SpriteAspect,
+): { scenes: S[]; changed: boolean; notes: Map<string, string[]> } {
+  const notes = new Map<string, string[]>();
+  let changed = false;
+  const out = scenes.map((sc) => {
+    if (sc.template !== 'stage') return sc;
+    const p = sc.params as RenderStageParams;
+    if (!p.set.background || p.set.band) return sc;
+    const view = onFloor(surfaces.get(p.set.background) ?? null, p.set.floor);
+    if (!view?.stand || !view.pieces?.length) return sc;
+    const r = withPieces(p, view.pieces, view.stand, aspect);
+    if (r.notes.length) notes.set(sc.id, r.notes);
+    if (r.params === p) return sc;
+    changed = true;
+    return { ...sc, params: r.params };
+  });
+  return { scenes: out, changed, notes };
 }
 
 /** A piece's picture name: the solid thing's label, safe in a path. */

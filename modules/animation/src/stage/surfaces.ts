@@ -166,6 +166,11 @@ export interface SetSurfaces {
    * from the picture the set has. Absent: none.
    */
   pieces?: SetPiece[];
+  /**
+   * The stored picture it was read from (its storage key, KI-788): a set painted again since is read again, never staged
+   * by the reading of the picture it had. Absent: read before this was kept (read again once).
+   */
+  from?: string;
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -301,16 +306,19 @@ export const SetSurfacesSchema = z.object({
   stand: z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number(), label: z.string().optional() }).nullable().optional(),
   floors: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() })).optional(),
   solids: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })).optional(),
+  from: z.string().optional(),
 });
 
 /**
  * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it, where
  * its people stand, its other floors and its solid things, KI-694, KI-781 and KI-709: a set read before is read again
- * once).
+ * once) of the picture it has (`picture`, its storage key: a set painted again since it was read is read again, KI-788;
+ * absent: not asked).
  */
-export const storedSurfaces = (stored: unknown, keepClear: boolean): SetSurfaces | null => {
+export const storedSurfaces = (stored: unknown, keepClear: boolean, picture?: string): SetSurfaces | null => {
   const r = SetSurfacesSchema.safeParse(stored ?? null);
-  return r.success && (!keepClear || (r.data.keepClear && r.data.stand !== undefined && r.data.floors !== undefined && r.data.solids !== undefined)) ? r.data : null;
+  if (!r.success || (picture !== undefined && r.data.from !== picture)) return null;
+  return !keepClear || (r.data.keepClear && r.data.stand !== undefined && r.data.floors !== undefined && r.data.solids !== undefined) ? r.data : null;
 };
 
 /** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */

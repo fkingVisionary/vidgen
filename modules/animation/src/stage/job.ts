@@ -29,6 +29,7 @@ import {
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
+import { releaseVision } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
@@ -77,6 +78,8 @@ import { setPictureOf, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { pieceSolids, piecesDrawn } from './pieces.ts';
+import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { headPlaceOf, measurePoses, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
@@ -432,6 +435,8 @@ class RenderRun {
     if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
     // Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
+    // The furniture at people's feet cut from each set's picture (KI-787), so they may stand behind it.
+    await this.timed('pieces', () => this.readPieces(lib, cast));
     let built = this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects);
     const specHashOf = (spec: unknown) => sha(spec);
 
@@ -470,7 +475,9 @@ class RenderRun {
       const publicFiles = new Map<string, string>();
       // True where the line check's set pictures changed (a set drawn or drawn again): the scenes are built again.
       const fetchFiles = async (): Promise<boolean> => {
-        for (const [path, key] of cast.files) {
+        // With each set's picture, the pieces cut from it (KI-787).
+        const pieces = [...this.pieces.values()].flatMap((p) => [...(p.got?.files ?? [])]);
+        for (const [path, key] of [...cast.files, ...pieces]) {
           if (fetched.has(`${path}\u0000${key}`)) continue;
           await this.download(key, join(pub, path));
           fetched.add(`${path}\u0000${key}`);
@@ -863,6 +870,18 @@ class RenderRun {
   private extras: CastPlanCharacter[] = [];
   /** Background path → where objects can rest in it (null: unknown, props rest on the floor). */
   private readonly surfaces = new Map<string, SetSurfaces | null>();
+  /**
+   * Background path → the picture its light and surfaces were read from (KI-788: a cast set's storage key): a set
+   * painted again is read again.
+   */
+  private readonly readFrom = new Map<string, string>();
+  /**
+   * Set path → its pieces (KI-787, set-pieces.ts) and the picture they were cut from (its storage key); `got` null: none
+   * (no solid thing worth one, or the cut could not be made).
+   */
+  private readonly pieces = new Map<string, { from: string; got: SetPieces | null }>();
+  /** The cast's public-dir paths → storage keys (the render's, read live): whose pictures the pieces are of. */
+  private castFiles: ReadonlyMap<string, string> = new Map();
   /** Background path → the light its sprites are graded with (null: none). */
   private readonly ambient = new Map<string, Ambient | null>();
   /** Background path → the colour of its picture's foot where it is plain (null: not plain), measured with its light (KI-783). */
@@ -994,14 +1013,22 @@ class RenderRun {
 
   /**
    * The surfaces of every set this render may show (and the set anchor): kept on the set row once read (a vision
-   * call per set, ever), read for the anchor each render. A call that cannot be made leaves the floor.
+   * call per set picture, ever: a set painted again is read again, KI-788), read for the anchor each render. A call
+   * that cannot be made leaves the floor.
    */
   private async readSurfaces(lib: CastLibrary, cast: CastState): Promise<void> {
     const { ctx, cfg } = this;
+    this.castFiles = cast.files;
     const paths = [...cast.files.keys()].filter((p) => needOfPath(p)?.kind === 'set');
     if (this.lastResortSet) paths.push(ANCHOR_SET_PATH);
     const narrator = this.guideContent ? narratorOf(this.guideContent.profile) : null;
     for (const path of paths) {
+      // What is read is the picture the set has now (KI-788): one painted again since is measured and read again.
+      const from = path === ANCHOR_SET_PATH ? `anchor:${this.lastResortSet!.assetId}` : cast.files.get(path)!;
+      if (this.readFrom.has(path) && this.readFrom.get(path) !== from) {
+        for (const m of [this.ambient, this.feet, this.cornerLuma, this.surfaces]) m.delete(path);
+      }
+      this.readFrom.set(path, from);
       // With a narrator, the light of his corner in the set too (his halo where it is near-black).
       const corner = narrator && !this.cornerLuma.has(path) ? cornerOf(narrator, cfg.width, cfg.height) : null;
       if (!this.ambient.has(path) || corner) {
@@ -1028,7 +1055,7 @@ class RenderRun {
       const row = key ? await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key } }, select: { id: true, surfaces: true } }) : null;
       // The cut-out cartoon also maps the large vehicles painted in a set, so people are not stood in front of them (STAGE-1b).
       const keepClear = !!this.guideContent && cartoonWithoutGuide(visualPolicy(this.guideContent.profile));
-      const stored = storedSurfaces(row?.surfaces, keepClear);
+      const stored = storedSurfaces(row?.surfaces, keepClear, row ? from : undefined);
       if (stored) {
         this.surfaces.set(path, stored);
         continue;
@@ -1066,7 +1093,8 @@ class RenderRun {
         // empty list, no stand: never "not asked").
         const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [], solids: r.object.solids ?? [] } : r.object);
         this.surfaces.set(path, clean);
-        if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
+        // Kept with the picture it was read from (KI-788).
+        if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: { ...clean, from } as unknown as Prisma.InputJsonValue } });
       } catch (err) {
         // Surfaces are an aid, never a reason to fail the render: unknown → props rest on the floor.
         ctx.signal.throwIfAborted();
@@ -1075,6 +1103,69 @@ class RenderRun {
       }
     }
   }
+
+  /**
+   * Each set's pieces (KI-787, set-pieces.ts) for the picture it has: read from the note of an earlier cut of it (no
+   * model run), or cut now by the local vision models where its reading names a solid thing at its people's feet.
+   * Staging polish, never the render's: a set that cannot be cut keeps its people clear of its solid things (KI-709),
+   * said in the log. The models' memory is let go of before anything else runs.
+   */
+  private async readPieces(lib: CastLibrary, cast: CastState): Promise<void> {
+    const { ctx, cfg } = this;
+    this.castFiles = cast.files;
+    // A MOCK picture is not the set's picture: nothing is cut from it.
+    if (ctx.providers.image.info.mock) return;
+    const cut: string[] = [];
+    const stored: string[] = [];
+    const failed: string[] = [];
+    const notes: string[] = [];
+    let pieces = 0;
+    let tried = false;
+    try {
+      for (const [path, key] of cast.files) {
+        const need = needOfPath(path);
+        if (need?.kind !== 'set' || this.pieces.get(path)?.from === key) continue;
+        // Cut by the reading of this picture only (KI-788).
+        const surfaces = this.readFrom.get(path) === key ? (this.surfaces.get(path) ?? null) : null;
+        if (!pieceSolids(surfaces).length) {
+          this.pieces.set(path, { from: key, got: null });
+          continue;
+        }
+        tried = true;
+        try {
+          const got = await setPiecesOf({ channelId: lib.channelId, set: need.key, pictureKey: key, picture: () => ctx.providers.storage.get(key), surfaces, storage: ctx.providers.storage, aspect: cfg.width / cfg.height });
+          this.pieces.set(path, { from: key, got });
+          pieces += got.pieces.length;
+          (got.stored ? stored : cut).push(`${need.key} (${got.pieces.length})`);
+          notes.push(...got.notes.map((n) => `${need.key}: ${n}`));
+        } catch (err) {
+          ctx.signal.throwIfAborted();
+          ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's pieces could not be cut: its people are kept clear of its solid things");
+          this.pieces.set(path, { from: key, got: null });
+          failed.push(need.key);
+        }
+      }
+    } finally {
+      if (tried) await releaseVision();
+    }
+    if (!cut.length && !stored.length && !failed.length) return;
+    const parts = [cut.length ? `cut now from ${cut.join(', ')}` : null, stored.length ? `from earlier cuts of ${stored.join(', ')}` : null, failed.length ? `${failed.join(', ')} could not be cut (their people are kept clear of their furniture)` : null].filter(Boolean);
+    await ctx.progress(`Set pieces: ${pieces} piece(s) of furniture at people's feet, drawn over whoever stands behind them: ${parts.join('; ')}`, { step: 'pieces', pieces, cut, stored, failed, notes });
+  }
+
+  /**
+   * The sets' surfaces as this render stages on them: as the channel grounds its props (SW-031), each set's with the
+   * pieces cut from the picture it has (KI-787): its people may stand behind those (spacing.ts), drawn under them.
+   */
+  private stagedSurfaces(rules: ReturnType<typeof stagingRules>): Map<string, SetSurfaces | null> {
+    const out = new Map(surfacesFor(this.surfaces, rules));
+    for (const [path, s] of out) {
+      const p = this.pieces.get(path);
+      if (s && p?.got?.pieces.length && p.from === this.castFiles.get(path)) out.set(path, { ...s, pieces: p.got.pieces });
+    }
+    return out;
+  }
+
   private readonly silentKeys: string[] = [];
 
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
@@ -1096,8 +1187,9 @@ class RenderRun {
     // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
     const narrator = narratorOf(inputs.guide.content.profile);
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
-    // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops.
-    const surfaces = surfacesFor(this.surfaces, stagingRules(inputs.guide.content.profile));
+    // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops; its
+    // people may stand behind the pieces cut from it (KI-787).
+    const surfaces = this.stagedSurfaces(stagingRules(inputs.guide.content.profile));
     const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
@@ -1149,8 +1241,12 @@ class RenderRun {
           ...(sized.places ? { rebuild: (rooms: ReadonlyMap<string, NarratorBox>) => buildScenes({ ...args, rooms }) } : {}),
         })
       : null;
-    const final = narrated ? narrated.final : built.final;
-    const assembled = narrated ? narrated.assembled : assemble(final);
+    // Each set's pieces (KI-787) drawn over the people and things standing behind them, where the scenes have put them
+    // (after his corner is cleared: what is cut from the set never moves); the spec assembled again where any is.
+    const pieced = piecesDrawn(narrated ? narrated.final : built.final, surfaces, spriteAspect);
+    for (const [id, ns] of pieced.notes) reports.find((r) => r.id === id)?.notes.push(...ns);
+    const final = pieced.scenes;
+    const assembled = !pieced.changed ? (narrated ? narrated.assembled : assemble(final)) : assemble(final, narrated?.assembled.spec.narrator);
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
       r.startMs = sc.startMs;
@@ -1457,7 +1553,7 @@ class RenderRun {
     // The captions rule (KI-739) where the channel's look burns captions, the drawings measured by their own shapes.
     const band = captionsBandOf(inputs.guide.content);
     const aspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
-    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: surfacesFor(this.surfaces, rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}) });
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: this.stagedSurfaces(rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}) });
   }
 
   /**
@@ -2087,6 +2183,7 @@ class RenderRun {
     this.extras = replan.extras ?? this.extras;
     await this.ensureCast(lib, replan.scenes, cast);
     await this.readSurfaces(lib, cast);
+    await this.readPieces(lib, cast);
     let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
     let next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
     // Never blank: a re-staged scene that could not be shown (its new set failed the QA) keeps the staging it had.

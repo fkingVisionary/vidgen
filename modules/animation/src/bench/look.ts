@@ -542,9 +542,11 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       ambient.set(path, await ambientOf(bytes).catch(() => null));
       // Whether its picture's foot is plain, as the render reads it (KI-783).
       feet.set(path, await footOf(bytes).catch(() => null));
-      // Where objects can rest in the set: kept on the set once read (one vision call per set, ever), under the cap.
-      const row = key ? await db.castSet.findUnique({ where: { channelId_key: { channelId, key } }, select: { id: true, surfaces: true } }) : null;
-      const stored = storedSurfaces(row?.surfaces, keepClear);
+      // Where objects can rest in the set: kept on the set once read (one vision call per set picture, ever: a set
+      // painted again is read again, KI-788), under the cap.
+      const row = key ? await db.castSet.findUnique({ where: { channelId_key: { channelId, key } }, select: { id: true, surfaces: true, imageAsset: { select: { storageKey: true } } } }) : null;
+      const from = row?.imageAsset.storageKey;
+      const stored = storedSurfaces(row?.surfaces, keepClear, from);
       if (stored) {
         surfaces.set(path, stored);
         continue;
@@ -577,7 +579,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         );
         const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [], solids: r.object.solids ?? [] } : r.object);
         surfaces.set(path, clean);
-        if (row) await db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
+        if (row) await db.castSet.update({ where: { id: row.id }, data: { surfaces: { ...clean, from } as unknown as Prisma.InputJsonValue } });
       } catch (err) {
         // Surfaces are an aid: unknown, objects rest on the floor line.
         if (!(err instanceof ProviderError)) throw err;

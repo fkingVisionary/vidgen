@@ -17,8 +17,9 @@ export { KeyoutEmptyError, keyoutWhite, type KeyoutBox, type KeyoutOptions, type
  * The models are files, never fetched at runtime: VISION_MODELS_DIR
  * (default <repo>/models/vision) holds them under the names below;
  * scripts/fetch-vision-models.sh downloads and verifies them. Each model's
- * session is created once and reused; inference runs one call at a time
- * (CPU-bound — running two at once would only slow both).
+ * session is created once and reused until releaseVision lets it go;
+ * inference runs one call at a time (CPU-bound — running two at once would
+ * only slow both).
  *
  * onnxruntime itself is loaded at the first call, never on import: a process
  * that imports these tools and never runs a model (the API serving a page)
@@ -101,6 +102,25 @@ function serialised<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * Lets go of the models' sessions once the runs asked for before it end (it waits its turn with them): a process done
+ * with them (a render, before its video) frees their memory, about the size of the model files. A run asked for after
+ * it loads its model again.
+ */
+export function releaseVision(): Promise<void> {
+  return serialised(async () => {
+    const open = [...sessions.values()];
+    sessions.clear();
+    for (const s of open) {
+      try {
+        await (await s).release();
+      } catch {
+        // A session that never loaded has nothing to let go of.
+      }
+    }
+  });
+}
+
 /** The image as a normalised NCHW float tensor of size × size (stretched to fill). */
 async function inputTensor(image: Uint8Array, size: number): Promise<Ort.Tensor> {
   const rgb = await sharp(image).removeAlpha().toColourspace('srgb').resize(size, size, { fit: 'fill' }).raw().toBuffer();
@@ -123,8 +143,9 @@ async function imageSize(image: Uint8Array): Promise<{ width: number; height: nu
 }
 
 async function run(model: VisionModel, input: Ort.Tensor, opts: VisionOptions): Promise<{ data: Float32Array; dims: readonly number[] }> {
-  const s = await session(model, opts);
+  // The session is taken in turn, so a release asked for before this run never lets go of it under it.
   return serialised(async () => {
+    const s = await session(model, opts);
     const out = (await s.run({ [s.inputNames[0]!]: input }))[s.outputNames[0]!]!;
     return { data: out.data as Float32Array, dims: out.dims };
   });

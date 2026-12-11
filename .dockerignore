@@ -9,3 +9,4 @@ packages/database/src/generated
 *.log
 .data
 coverage
+models

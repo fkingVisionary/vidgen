@@ -263,4 +263,63 @@ describe('stage template render', () => {
     expect(rPicture).toBeLessThan(picture.mean - 5);
     expect(Math.abs(rows(rain, H * 0.85, H).mean - rPicture)).toBeLessThan(6);
   });
+
+  it("a piece of the set is the set's own picture over the person behind it, by day and under a grade (KI-787)", { timeout: 300_000 }, async () => {
+    // The dock: a 200×130 piece cut from the set's picture (the test pattern) where it is, x 0–200, y 170–300.
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-i', join(dir, 'bg.png'), '-vf', 'crop=200:130:0:170,format=rgba', join(dir, 'dock.png')]);
+    const dock = { id: 'sp1', sprite: 'dock.png', height: 130 / H, keys: [{ atMs: 0, x: 100 / W, y: 235 / H }], arc: 0, zIndex: 12, piece: true };
+    // Someone standing behind it: their head over it, their body behind it.
+    const behind = { id: 'clerk', poses: [{ atMs: 0, sprite: 'actor.png' }], x: 0.15, y: 0.75, height: 0.55, enter: { atMs: 0, from: 'here' as const }, hops: [], talk: [], zIndex: 10 };
+    const night = { ambient: { r: 0.6, g: 0.7, b: 0.9 }, tint: { colour: '#3d4f9e', opacity: 0.6, keepPops: true } };
+    const scene = (id: string, i: number, o: { actor?: boolean; piece?: boolean; night?: boolean }): RenderSpec['scenes'][number] => ({
+      id,
+      shotKey: `SH00${i + 1}`,
+      startMs: i * 1000,
+      endMs: (i + 1) * 1000,
+      transitionIn: 'cut',
+      transitionOut: 'cut',
+      template: 'stage',
+      params: {
+        set: { background: 'bg.png', colour: '#f2d9a6', pattern: 'none', ...(o.night ? night : {}) },
+        actors: o.actor ? [behind] : [],
+        props: o.piece ? [dock] : [],
+        pops: [],
+        shapes: [],
+        camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] },
+        effects: [],
+      },
+    });
+    const pieced: RenderSpec = {
+      ...spec,
+      durationMs: 6000,
+      scenes: [
+        scene('bare', 0, {}),
+        scene('aligned', 1, { piece: true }),
+        scene('behind', 2, { actor: true, piece: true }),
+        scene('front', 3, { actor: true }),
+        scene('night-bare', 4, { night: true }),
+        scene('night', 5, { actor: true, piece: true, night: true }),
+      ],
+      captions: { style: 'bold', words: [] },
+    };
+    const video = join(dir, 'pieced.mp4');
+    const rendered = await renderVideo(pieced, { outFile: video, publicDir: dir, browserExecutable, concurrency: 2 });
+    expect(rendered).toMatchObject({ width: W, height: H, frames: 180 });
+    const [bare, aligned, behindIt, front, nightBare, nightIt] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5].map((sec) => grab(video, sec)) as [Buffer, Buffer, Buffer, Buffer, Buffer, Buffer];
+    // Nobody behind it: the frame is the set as it was, the piece lined up with the picture it was cut from.
+    expect(diff(aligned, bare, 0, 0, W, H)).toBeLessThan(0.6);
+    expect(diff(aligned, bare, 0, 160, 210, 310)).toBeLessThan(1);
+    // Their body behind the dock is hidden by it (in front of it, it shows); their head over it still shows.
+    const body = [82, 180, 110, 260] as const;
+    const head = [85, 95, 105, 130] as const;
+    expect(diff(front, bare, ...body)).toBeGreaterThan(15);
+    expect(diff(behindIt, bare, ...body)).toBeLessThan(1.5);
+    expect(diff(behindIt, bare, ...head)).toBeGreaterThan(12);
+    expect(diff(behindIt, front, ...head)).toBeLessThan(1.5);
+    // Under a grade with the set's light: the dock takes the grade the set takes, not the cast's light and share.
+    expect(diff(nightBare, bare, 0, 170, 200, 300)).toBeGreaterThan(15);
+    expect(diff(nightIt, nightBare, 0, 170, 200, 300)).toBeLessThan(1.5);
+    // The person is graded as the cast is: their head is not drawn as by day.
+    expect(diff(nightIt, behindIt, ...head)).toBeGreaterThan(10);
+  });
 });

@@ -101,4 +101,15 @@ describe('the vehicles painted in a set are mapped, so people are not stood in f
     expect(storedSurfaces({ ...before, keepClear: [], stand: null, floors: [], solids: [] }, true)).toEqual({ ...before, keepClear: [], stand: null, floors: [], solids: [] });
     expect(storedSurfaces(null, false)).toBeNull();
   });
+
+  it('a set painted again is read again: a reading is reused only for the picture it was read from (KI-788)', () => {
+    const read = { floorY: 0.9, surfaces: [], keepClear: [], stand: null, floors: [], solids: [] };
+    const key = 'library/channels/c1/sets/court-v2.png';
+    expect(storedSurfaces({ ...read, from: key }, true, key)).toEqual({ ...read, from: key });
+    // Read from the picture it had before, or before the picture was kept with it: read again.
+    expect(storedSurfaces({ ...read, from: 'library/channels/c1/sets/court-v1.png' }, true, key)).toBeNull();
+    expect(storedSurfaces(read, true, key)).toBeNull();
+    // Not asked (the set anchor, read each render): as it was.
+    expect(storedSurfaces({ ...read, from: 'library/channels/c1/sets/court-v1.png' }, true)).toEqual({ ...read, from: 'library/channels/c1/sets/court-v1.png' });
+  });
 });

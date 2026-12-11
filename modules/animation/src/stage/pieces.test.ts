@@ -2,7 +2,7 @@ import { RenderStageParams, type StageActor, type StageProp } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { continuityFlags, type ContinuityScene } from './continuity.ts';
 import { onFloor } from './floors.ts';
-import { OBJECTS_MOST, PERSON_SHOWN_LEAST, PIECE_BEHIND, PIECE_HIDES, cutPiece, cutPieces, floorDepth, objectShare, pieceName, pieceSolids, pictureToFrame, withPieces, type SetRaster } from './pieces.ts';
+import { OBJECTS_MOST, PERSON_SHOWN_LEAST, PIECE_BEHIND, PIECE_HIDES, cutPiece, cutPieces, floorDepth, objectShare, pieceName, pieceSolids, piecesDrawn, pictureToFrame, withPieces, type SetRaster } from './pieces.ts';
 import { solidsAtFeet } from './spacing.ts';
 import { propIssues, type Floor, type SetPiece, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
@@ -310,5 +310,35 @@ describe('a piece is drawn over the people and things behind it (KI-787)', () =>
     const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
     // The shot before had nobody behind the dock (no piece); this one has.
     expect(continuityFlags([shot('SH001', 0, stage([actor('a1', 0.15)])), shot('SH002', 1, { ...p, actors: p.actors.map(here) })])).toEqual([]);
+  });
+
+  it('each scene by the pieces of the floor its people stand on; a Short’s band, a set without pieces and another template as they were', () => {
+    const lectern: Solid = { label: 'the lectern', y: 0.6, x0: 0.45, x1: 0.55 };
+    const LECTERN_PIECE: SetPiece = { ...piece(lectern, { x0: 0.44, y0: 0.4, x1: 0.56, y1: 0.62 }), floor: BENCH.label };
+    const surfaces = new Map<string, SetSurfaces | null>([
+      ['cast/sets/court.png', { ...court, pieces: [DOCK_PIECE, LECTERN_PIECE] }],
+      ['cast/sets/office.png', null],
+    ]);
+    const sc = (id: string, params: unknown, template = 'stage') => ({ id, template, params });
+    const floor = stage([actor('a1', 0.15)]);
+    const judged = stage([actor('judge', 0.5, { y: BENCH.y, height: BENCH.person })]);
+    const bench = { ...judged, set: { ...judged.set, floor: BENCH.label } };
+    const band = { ...floor, set: { ...floor.set, band: { x: -100, y: 0, scale: 1 } } };
+    const office = { ...floor, set: { ...floor.set, background: 'cast/sets/office.png' } };
+    const scenes = [sc('s1', floor), sc('s2', bench), sc('s3', band), sc('s4', office), sc('title', {}, 'motion')];
+    const got = piecesDrawn(scenes, surfaces, aspect);
+    expect(got.changed).toBe(true);
+    const sprites = (i: number) => (got.scenes[i]!.params as RenderStageParams).props.map((x) => x.sprite);
+    expect(sprites(0)).toEqual([DOCK_PIECE.sprite]);
+    // The judge behind the lectern on the bench: the bench's own piece over them (the dock is the courtroom floor's).
+    expect(sprites(1)).toEqual([LECTERN_PIECE.sprite]);
+    for (const i of [2, 3, 4]) expect(got.scenes[i]).toBe(scenes[i]);
+    expect([...got.notes]).toEqual([
+      ['s1', ['set piece (KI-787): the dock (sp1) drawn over a1 behind it']],
+      ['s2', ['set piece (KI-787): the lectern (sp1) drawn over judge behind it']],
+    ]);
+    // Nobody behind any piece: the same scenes.
+    const none = piecesDrawn([sc('s1', stage([actor('a1', 0.5)]))], surfaces, aspect);
+    expect(none.changed).toBe(false);
   });
 });
