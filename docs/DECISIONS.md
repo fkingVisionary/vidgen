@@ -2156,8 +2156,8 @@ from the prosecutor); masking him or drawing him from behind (render 4 did: he s
 
 Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no new service, about a cent once per
 set with painted vehicles; it follows the hand-made cut of story 1 the owner took as the reference, and changes no
-approved look, mascot or drawing). The owner can change the limits. Built as KI-748, with KI-750 narrowed (fixed in
-code on staging, for the next deploy).
+approved look, mascot or drawing). The owner can change the limits. Built as KI-748, with KI-750 narrowed (LIVE at
+`686d458`, 2026-12-11).
 
 - **The problem.** A thing the frame's edge cuts to a sliver reads as a mistake. Story 1's reviewers marked a
   helicopter's nose and the tip of its blade at a hangar shot's edge, the top of a bag at the frame's foot and a strip
