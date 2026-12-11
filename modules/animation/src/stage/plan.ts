@@ -32,6 +32,7 @@ import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { SceneLight } from './light.ts';
+import { FLOOR_LABEL_MAX } from './place.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
@@ -1256,8 +1257,10 @@ export function stageFromChoreography(
   const label = sceneLabel(shot, document && !shot.sourcedImage, honestyLabelsOf(ctx.guide?.profile) === 'spoken');
   // Dramatic light is drawn into the set: no tint over the stage. The cartoon without a guide grades the scene (a tint seen at a glance).
   const tint = dramaticLight(v) ? null : shotTint(shot, cartoonWithoutGuide(v));
+  // The floor of the set its people stand on, as the staging named it (KI-781): the scene builder finds which it is.
+  const floor = background ? scene.floor?.replace(/\s+/g, ' ').trim().slice(0, FLOOR_LABEL_MAX).trim() : undefined;
   const params = {
-    set: insert ? { colour: hex(scene.colour, INSERT_CARD.colour), pattern: 'sunburst' as const } : { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
+    set: insert ? { colour: hex(scene.colour, INSERT_CARD.colour), pattern: 'sunburst' as const } : { ...(background ? { background } : {}), ...(floor ? { floor } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
     actors,
     props,
     pops: pops.slice(0, RENDER_LIMITS.stage.maxPops),

@@ -24,7 +24,7 @@ import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeSprites } from '../stage/scale.ts';
 import { personOf, placesOf } from '../stage/places.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
-import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
+import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, spritePath, type CastNeed } from '../stage/types.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { surfacesFor } from '../stage/staging.ts';
@@ -512,8 +512,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   }
   // One head size per person whatever the pose (STAGE-1): each pose drawn at its share of the actor's height, as a render draws it.
   const { scales, heads } = await measurePoses(files.keys(), async (path) => files.get(path) ?? null);
-  const build = (light: ReadonlyMap<string, Ambient | null>, rests: ReadonlyMap<string, SetSurfaces | null>) =>
-    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, poseScale: (path) => scales.get(path), poseHead: (path) => heads.get(path), ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: largeSprites(plan), maxHeight: MAX_LARGE_PROP_HEIGHT }, places: placesOf(plan) } : {}) });
+  const build = (light: ReadonlyMap<string, Ambient | null>, rests: ReadonlyMap<string, SetSurfaces | null>, feet?: ReadonlyMap<string, string | null>) =>
+    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, ...(feet ? { feet } : {}), surfaces: surfacesFor(rests, stagingRules(guide.content.profile)), maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, poseScale: (path) => scales.get(path), poseHead: (path) => heads.get(path), ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: largeSprites(plan), maxHeight: MAX_LARGE_PROP_HEIGHT }, places: placesOf(plan) } : {}) });
   // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
   // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
   // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are
@@ -529,6 +529,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     notes.push(...unshowable.map((u) => `${u.shotKey ?? u.id}: in a run that is not a mock this shot would fail and nothing would be rendered: ${u.why}`));
   }
   const ambient = new Map<string, Ambient | null>();
+  const feet = new Map<string, string | null>();
   const surfaces = new Map<string, SetSurfaces | null>();
   await timed('surfaces', async () => {
     // The cut-out cartoon also maps the large vehicles painted in a set (STAGE-1b), as the render does.
@@ -539,6 +540,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       if (key === undefined) continue;
       signal?.throwIfAborted();
       ambient.set(path, await ambientOf(bytes).catch(() => null));
+      // Whether its picture's foot is plain, as the render reads it (KI-783).
+      feet.set(path, await footOf(bytes).catch(() => null));
       // Where objects can rest in the set: kept on the set once read (one vision call per set, ever), under the cap.
       const row = key ? await db.castSet.findUnique({ where: { channelId_key: { channelId, key } }, select: { id: true, surfaces: true } }) : null;
       const stored = storedSurfaces(row?.surfaces, keepClear);
@@ -570,9 +573,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
               ...(o.qaModel ? { model: o.qaModel } : {}),
               ...(signal ? { signal } : {}),
             }),
-          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none' }) },
+          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none', floors: x.object.floors?.length ?? null }) },
         );
-        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null } : r.object);
+        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [] } : r.object);
         surfaces.set(path, clean);
         if (row) await db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {
@@ -582,7 +585,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       }
     }
   });
-  const built = build(ambient, surfaces);
+  const built = build(ambient, surfaces, feet);
   notes.push(...built.notes);
   // The prop precheck: what would have hung in mid-air over a place, or been too large, and what was done about it.
   notes.push(...built.caught.flatMap((c) => c.notes.map((n) => `${c.shotKey ?? c.id}: ${n}`)));

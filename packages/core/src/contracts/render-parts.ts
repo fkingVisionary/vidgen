@@ -40,6 +40,8 @@ export const RENDER_LIMITS = {
     maxArcPx: 1080,
     popSize: { min: 16, max: 400 },
     maxStrokePx: 40,
+    /** How far below its picture a set's plain foot may be carried down (StageSet.foot), a share of the frame's height. */
+    maxFoot: 0.2,
   },
   /** Presenter template (the mascot in front of an illustrated backdrop). */
   presenter: {

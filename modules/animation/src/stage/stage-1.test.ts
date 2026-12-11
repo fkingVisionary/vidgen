@@ -102,7 +102,7 @@ describe('never the same drawing twice in a scene', () => {
     expect(choreographySystemPrompt(sayWhat)).toContain(`The pose "neutral" is every character's base drawing${EMPTY_HANDED_BASE}; core poses:`);
     expect(EMPTY_HANDED_BASE).toBe(', standing empty-handed (a person who holds, carries or uses something in a shot needs a pose drawn with it)');
     expect(choreographySystemPrompt(historyEconomicsGuide('2026-12-01T00:00:00.000Z'))).not.toContain('empty-handed');
-    expect(STAGING_PROMPT_VERSION).toBe('staging-5');
+    expect(STAGING_PROMPT_VERSION).toBe('staging-6');
   });
 });
 

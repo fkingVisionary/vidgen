@@ -1,5 +1,6 @@
 import type { RenderStageParams, StageCameraKey, StagePose } from '@docengine/core';
 import { cameraAt, STAGE_MOTION, type CameraPose } from '@docengine/render';
+import { placeOfSet } from './place.ts';
 import { PROP_OPENING_MS, propsFolded } from './prop-cuts.ts';
 
 /**
@@ -28,7 +29,7 @@ export const plainChange = (a: CameraPose, b: CameraPose): boolean => {
   return ratio >= FRAMING_CUT.minRatio || shift >= FRAMING_CUT.minShift;
 };
 
-/** Where a shot of a place left the camera: the place (its set's picture) and the camera at the shot's last moment. */
+/** Where a shot of a place left the camera: the place (its set's picture, and its floor: placeOfSet) and the camera at the shot's last moment. */
 export interface LastFraming {
   place: string;
   zoom: number;
@@ -38,7 +39,7 @@ export interface LastFraming {
 
 /** The framing a scene ends on, for the next shot of the same place (null: a scene with no set picture). */
 export function framingAfter(p: RenderStageParams, sceneMs: number): LastFraming | null {
-  const place = p.set.background;
+  const place = placeOfSet(p.set);
   if (!place || !p.camera.keys.length) return null;
   const c = cameraAt(p.camera.keys, Math.max(0, sceneMs - 1));
   return { place, zoom: c.zoom, x: c.x, y: c.y };
@@ -52,7 +53,7 @@ export function framingAfter(p: RenderStageParams, sceneMs: number): LastFraming
  */
 export function continuousFraming(p: RenderStageParams, last: LastFraming | null): { params: RenderStageParams; notes: string[] } {
   const first = p.camera.keys[0];
-  if (!last || !first || p.set.background !== last.place) return { params: p, notes: [] };
+  if (!last || !first || placeOfSet(p.set) !== last.place) return { params: p, notes: [] };
   if (plainChange(first, last)) return { params: p, notes: [] };
   const ratio = Math.max(first.zoom, last.zoom) / Math.min(first.zoom, last.zoom);
   const shift = Math.max(Math.abs(first.x - last.x), Math.abs(first.y - last.y)) * Math.max(first.zoom, last.zoom);

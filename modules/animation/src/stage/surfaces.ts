@@ -2,6 +2,7 @@ import type { RenderStageParams, StageProp } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
+import { FLOOR_LABEL_MAX } from './place.ts';
 import { FLOOR_Y, isInsertCard } from './rules.ts';
 import { onTheFloor, type LargeProps } from './scale.ts';
 
@@ -25,18 +26,28 @@ import { onTheFloor, type LargeProps } from './scale.ts';
  *   their feet line, the stretch of floor they can use and how tall a standing
  *   adult is drawn there. The floor line is then that feet line, so what is set
  *   down on the floor stands where the people do (set-scale.ts draws them there).
+ * - It also names the picture's OTHER floors its people could stand on (KI-781:
+ *   a building drawn cut open, its upper floor and its basement; a raised
+ *   bench), each a stand of its own. A scene's people stand on the floor its
+ *   staging names, and its props rest there (floors.ts).
  */
 
 export const SURFACES_TASK = 'animation.set-surfaces';
 export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
 /** The call that also maps the large vehicles painted in a set (keepClear, STAGE-1b): the cut-out cartoon's. */
-export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.1-2026-12-11';
+export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.2-2026-12-11';
 
 /** A large vehicle or machine painted in a set: the stretch across the picture it takes. */
 const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.number(), x1: z.number() }).strict();
 
-/** Where the story's people stand in a set (KI-694): their feet line, the stretch of it they can use, a standing adult's height there. */
-const StandOutput = z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).strict();
+/**
+ * Where the story's people stand in a set (KI-694): their feet line, the stretch of it they can use, a standing adult's
+ * height there; and what that floor is (KI-781), by what is drawn on it.
+ */
+const StandOutput = z.object({ label: z.string().trim().max(120).optional(), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).strict();
+
+/** Another floor or raised level of a set its people could stand on (KI-781): what it is, and where and how tall, as a stand. */
+const FloorOutput = z.object({ label: z.string().trim().max(120), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).strict();
 
 export const SurfacesOutput = z
   .object({
@@ -59,6 +70,8 @@ export const SurfacesOutput = z
     keepClear: z.array(KeepClearSpan).max(4).optional(),
     /** Where the story's people stand, null where nobody could (asked only with keepClear, KI-694). */
     stand: StandOutput.nullable().optional(),
+    /** The picture's other floors its people could stand on (asked only with keepClear, KI-781). */
+    floors: z.array(FloorOutput).max(6).optional(),
   })
   .strict();
 export type SurfacesOutput = z.infer<typeof SurfacesOutput>;
@@ -78,6 +91,16 @@ export interface Stand {
   x0: number;
   x1: number;
   person: number;
+  /** What the floor is, by what is drawn on it (KI-781: "the counting room with the tables"); absent: not said. */
+  label?: string;
+}
+/**
+ * Another floor of a set its people can stand on (KI-781): an upper floor or a basement of a building drawn cut open, a
+ * raised bench. Its label names it by what is drawn on it ("the basement with the vault door"); a scene's floor is
+ * matched to it by that name (floors.ts).
+ */
+export interface Floor extends Stand {
+  label: string;
 }
 export interface SetSurfaces {
   floorY: number;
@@ -92,6 +115,11 @@ export interface SetSurfaces {
    * feet line. Null: asked, and nobody could stand in it (a map, an object close up). Absent: never asked of this set.
    */
   stand?: Stand | null;
+  /**
+   * Its other floors its people can stand on (KI-781), each a stand of its own; its surfaces stand on whichever floor is
+   * under them (floors.ts). Empty: the stand is its only floor. Absent: never asked of this set.
+   */
+  floors?: Floor[];
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -111,15 +139,30 @@ export const KEEP_CLEAR_LINE =
  * story's people stand, and how tall one is drawn there, judged against what is painted beside it.
  */
 export const STAND_LINE =
-  "- stand: where the story's people would stand in this picture: the floor they walk on (a room's, a hangar's or a roof's; in a building drawn cut open, its main floor). y: where a standing adult's feet touch it, near the front of it; x0–x1: the stretch of it a person can stand on; person: how tall a standing adult would be drawn standing there, as a share of the picture's height. Judge the person from what is drawn beside them: a door is about 1.15 people tall, a table top about half a person, a car about 0.85, a light helicopter to the top of its rotor about 1.7, a stair step about 0.1, a railing about 0.6. null when nobody could stand anywhere in the picture (a map, an object seen close up).";
+  "- stand: where the story's people would stand in this picture: the floor they walk on (a room's, a hangar's or a roof's; in a building drawn cut open, its main floor). label: what it is, by what is drawn on it (\"the hangar floor\", \"the counting room with the tables\"); y: where a standing adult's feet touch it, near the front of it; x0–x1: the stretch of it a person can stand on; person: how tall a standing adult would be drawn standing there, as a share of the picture's height. Judge the person from what is drawn beside them: a door is about 1.15 people tall, a table top about half a person, a car about 0.85, a light helicopter to the top of its rotor about 1.7, a stair step about 0.1, a railing about 0.6. null when nobody could stand anywhere in the picture (a map, an object seen close up).";
 
-/** The surfaces call's system prompt with the keepClear and stand lines (the cut-out cartoon, whose large objects and people stand on its floor). */
-export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}`;
+/**
+ * What the keepClear call also asks (KI-781: story 1's depot is drawn cut open, its cash cages on the upper floor, its
+ * vault in the basement, and at least ten of its twenty shots there happen on a floor other than the counting room's):
+ * the picture's other floors its people could stand on, each as a stand, named by what is drawn on it.
+ */
+export const FLOORS_LINE =
+  '- floors: the OTHER floors or raised levels in this picture the story\'s people could also stand on, up to 3: in a building drawn cut open, the floors above and below the stand\'s (an upper floor, a basement); a raised bench, a stage, a gallery. One for each stretch a person could walk along: an upper floor drawn in two parts with a room between them is two. For each: label: what it is, by where it is and what is drawn on it ("the upper floor with the cash cages", "the basement with the vault door", "the judge\'s raised bench"), no two alike; y, x0–x1 and person as for stand. Leave out stairs, ladders, roofs, shelves and table tops, and anything nobody could stand on. An empty list when there are none (most pictures).';
+
+/** The surfaces call's system prompt with the keepClear, stand and floors lines (the cut-out cartoon, whose large objects and people stand on its floors). */
+export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}\n${FLOORS_LINE}`;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /** What a plausible stand is (KI-694): its feet line on the picture, its stretch of floor, a standing adult's height there. */
 export const STAND_LIMITS = { y: [0.25, 0.99], minWidth: 0.15, person: [0.05, 0.9] } as const;
+
+/** Up to this many other floors of a set are kept (KI-781). */
+export const MAX_FLOORS = 3;
+/** A floor this near another's feet line (a share of the picture) and over most of the same stretch is the same floor read twice. */
+const SAME_FLOOR_Y = 0.03;
+
+const cleanLabel = (label: string | undefined): string => (label ?? '').replace(/\s+/g, ' ').trim().slice(0, FLOOR_LABEL_MAX).trim();
 
 /** A stand made safe: plausible numbers only (an adult drawn there fits under the top of the picture), else none. */
 function cleanStand(s: SurfacesOutput['stand']): Stand | null {
@@ -129,12 +172,37 @@ function cleanStand(s: SurfacesOutput['stand']): Stand | null {
   const y = round3(s.y);
   const person = round3(s.person);
   const plausible = y >= STAND_LIMITS.y[0] && y <= STAND_LIMITS.y[1] && x1 - x0 >= STAND_LIMITS.minWidth && person >= STAND_LIMITS.person[0] && person <= STAND_LIMITS.person[1] && person <= y;
-  return plausible ? { y, x0, x1, person } : null;
+  const label = cleanLabel(s.label);
+  return plausible ? { y, x0, x1, person, ...(label ? { label } : {}) } : null;
+}
+
+/** Two readings of one floor: their feet lines this near, and most of the narrower stretch shared. */
+const sameFloor = (a: Stand, b: Stand): boolean => Math.abs(a.y - b.y) < SAME_FLOOR_Y && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.x1 - a.x0, b.x1 - b.x0) / 2;
+
+/**
+ * A set's other floors made safe (KI-781): each a plausible stand with a name, never the stand read again nor one read
+ * twice, at most MAX_FLOORS. None without a stand: a floor is only ever another than the people's main one.
+ */
+function cleanFloors(floors: NonNullable<SurfacesOutput['floors']>, stand: Stand | null): Floor[] {
+  if (!stand) return [];
+  const out: Floor[] = [];
+  for (const f of floors) {
+    const s = cleanStand(f);
+    const label = cleanLabel(f.label);
+    if (!s || !label) continue;
+    const floor: Floor = { ...s, label };
+    if (sameFloor(floor, stand) || out.some((o) => sameFloor(o, floor) || o.label === label)) continue;
+    out.push(floor);
+    if (out.length === MAX_FLOORS) break;
+  }
+  return out;
 }
 
 /** The model's answer made safe: plausible numbers only, widest first; with a stand, the floor is its feet line (KI-694). */
 export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
   const stand = out.stand === undefined ? undefined : cleanStand(out.stand);
+  // Asked of a set (KI-781): its other floors, none where it has no stand.
+  const floored = out.floors === undefined ? {} : { floors: cleanFloors(out.floors, stand ?? null) };
   const floorY = stand ? stand.y : out.floorY >= 0.6 && out.floorY <= 1 ? round3(out.floorY) : FLOOR_Y;
   const surfaces = out.surfaces
     .map((s) => ({ label: s.label, y: round3(s.y), x0: round3(Math.max(0, Math.min(s.x0, s.x1))), x1: round3(Math.min(1, Math.max(s.x0, s.x1))) }))
@@ -142,29 +210,30 @@ export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
     .sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0))
     .slice(0, 6);
   const standing = stand === undefined ? {} : { stand };
-  if (!out.keepClear) return { floorY, surfaces, ...standing };
+  if (!out.keepClear) return { floorY, surfaces, ...standing, ...floored };
   // A span over most of the picture is the place itself, not something in it.
   const keepClear = out.keepClear
     .map((k) => ({ label: k.label, x0: round3(Math.max(0, Math.min(k.x0, k.x1))), x1: round3(Math.min(1, Math.max(k.x0, k.x1))) }))
     .filter((k) => k.x1 - k.x0 >= 0.06 && k.x1 - k.x0 <= 0.8)
     .slice(0, 4);
-  return { floorY, surfaces, keepClear, ...standing };
+  return { floorY, surfaces, keepClear, ...standing, ...floored };
 }
 
 export const SetSurfacesSchema = z.object({
   floorY: z.number(),
   surfaces: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })),
   keepClear: z.array(z.object({ label: z.string(), x0: z.number(), x1: z.number() })).optional(),
-  stand: z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).nullable().optional(),
+  stand: z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number(), label: z.string().optional() }).nullable().optional(),
+  floors: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() })).optional(),
 });
 
 /**
- * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it and
- * where its people stand, KI-694: a set read before is read again once).
+ * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it, where
+ * its people stand and its other floors, KI-694 and KI-781: a set read before is read again once).
  */
 export const storedSurfaces = (stored: unknown, keepClear: boolean): SetSurfaces | null => {
   const r = SetSurfacesSchema.safeParse(stored ?? null);
-  return r.success && (!keepClear || (r.data.keepClear && r.data.stand !== undefined)) ? r.data : null;
+  return r.success && (!keepClear || (r.data.keepClear && r.data.stand !== undefined && r.data.floors !== undefined)) ? r.data : null;
 };
 
 /** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */
@@ -423,15 +492,82 @@ export function ambientFromMean(mean: { r: number; g: number; b: number }): Ambi
   return Math.max(Math.abs(1 - a.r), Math.abs(1 - a.g), Math.abs(1 - a.b)) < 0.04 ? null : a;
 }
 
-/** A background's light: the mean colour of where the characters stand (its lower two thirds). */
-export async function ambientOf(bytes: Uint8Array): Promise<Ambient | null> {
-  const img = sharp(bytes);
-  const meta = await img.metadata();
-  const w = meta.width ?? 0;
-  const h = meta.height ?? 0;
-  if (!w || !h) return null;
-  const top = Math.floor(h / 3);
-  const stats = await sharp(bytes).extract({ left: 0, top, width: w, height: h - top }).removeAlpha().stats();
-  const [r, g, b] = stats.channels.map((c) => c.mean / 255);
+/** How wide a set's picture is read for its light and its foot (its rows are read whole, at the frame's shape). */
+const MEASURE_WIDTH = 960;
+
+/** A set's picture as the stage shows it with a still camera: cover-fitted to a frame of `aspect`, MEASURE_WIDTH wide. */
+interface Shown {
+  data: Buffer;
+  width: number;
+  height: number;
+  channels: number;
+}
+
+const shownOf = async (bytes: Uint8Array, aspect: number): Promise<Shown> => {
+  const width = MEASURE_WIDTH;
+  const height = Math.max(1, Math.round(width / aspect));
+  const { data, info } = await sharp(bytes).resize(width, height, { fit: 'cover', position: 'centre' }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { data, width, height, channels: info.channels };
+};
+
+/** Per channel (0..255), the mean and standard deviation of a band of rows of a picture. */
+export interface RowsStats {
+  mean: [number, number, number];
+  sd: [number, number, number];
+}
+
+/**
+ * The rows from `top` to `bottom` (shares of its height, at least one row) of a picture as shown.
+ *
+ * Read from the pixels themselves: sharp's stats() reads the whole picture whatever was cut from it, so a set's light
+ * was once the whole picture's, not its floor's (KI-784).
+ */
+function rowsStats(img: Shown, top: number, bottom: number): RowsStats {
+  const { data, width, height, channels: c } = img;
+  const y0 = Math.max(0, Math.min(height - 1, Math.floor(top * height + 1e-9)));
+  const y1 = Math.max(y0 + 1, Math.min(height, Math.ceil(bottom * height - 1e-9)));
+  const sum = [0, 0, 0];
+  const sq = [0, 0, 0];
+  for (let y = y0; y < y1; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * c;
+      for (let k = 0; k < 3; k++) {
+        const v = data[i + Math.min(k, c - 1)]!;
+        sum[k]! += v;
+        sq[k]! += v * v;
+      }
+    }
+  }
+  const n = (y1 - y0) * width;
+  const mean = sum.map((v) => v / n) as [number, number, number];
+  const sd = sq.map((v, k) => Math.sqrt(Math.max(0, v / n - mean[k]! ** 2))) as [number, number, number];
+  return { mean, sd };
+}
+
+/** A background's light: the mean colour of where the characters stand (its lower two thirds, as the stage shows it). */
+export async function ambientOf(bytes: Uint8Array, aspect = 16 / 9): Promise<Ambient | null> {
+  const [r, g, b] = rowsStats(await shownOf(bytes, aspect), 1 / 3, 1).mean.map((v) => v / 255);
   return ambientFromMean({ r: r!, g: g!, b: b! });
+}
+
+/** The share of a picture's height at its foot that footOf reads, and the share at its very edge whose colour it gives. */
+export const FOOT_STRIP = 0.02;
+const FOOT_EDGE = 0.005;
+/**
+ * At most this standard deviation, in any channel (0..255), across the strip at a picture's foot for it to be plain.
+ * Story 1's depot drawn cut open on white paper reads 1.4 there; its courtroom's floor 2.3, its offices' 2.5–3.1, its
+ * hangars' 2.8–5.5, and a road, a roof or a forest drawn to the edge 7 and up: a floor carried down shows a seam.
+ */
+export const FOOT_PLAIN = 2;
+
+/**
+ * The colour of a set picture's foot where it is plain (KI-783): the strip at its foot as the stage shows it is one
+ * flat colour (story 1's depot is drawn cut open on white paper), and the colour is its very edge's; null where
+ * something is drawn to the picture's edge (a floor, a road, a forest). A plain foot can be carried down under the
+ * picture, so that the camera may look below it at a floor drawn near its foot.
+ */
+export async function footOf(bytes: Uint8Array, aspect = 16 / 9): Promise<string | null> {
+  const img = await shownOf(bytes, aspect);
+  if (Math.max(...rowsStats(img, 1 - FOOT_STRIP, 1).sd) > FOOT_PLAIN) return null;
+  return `#${rowsStats(img, 1 - FOOT_EDGE, 1).mean.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
 }

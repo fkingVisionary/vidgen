@@ -76,7 +76,7 @@ import type { LinesMemo } from './lines.ts';
 import { setPictureOf, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
-import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { headPlaceOf, measurePoses, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
@@ -865,6 +865,8 @@ class RenderRun {
   private readonly surfaces = new Map<string, SetSurfaces | null>();
   /** Background path → the light its sprites are graded with (null: none). */
   private readonly ambient = new Map<string, Ambient | null>();
+  /** Background path → the colour of its picture's foot where it is plain (null: not plain), measured with its light (KI-783). */
+  private readonly feet = new Map<string, string | null>();
   /** Pose sprite → its share of the actor's height (STAGE-1, pose-scale.ts), measured once the sprites are downloaded. */
   private poseScale = new Map<string, number>();
   /** Character sprite → where its head is across its picture (KI-735, pose-scale.ts), measured with the scales. */
@@ -1003,16 +1005,21 @@ class RenderRun {
       // With a narrator, the light of his corner in the set too (his halo where it is near-black).
       const corner = narrator && !this.cornerLuma.has(path) ? cornerOf(narrator, cfg.width, cfg.height) : null;
       if (!this.ambient.has(path) || corner) {
-        // The set's own light, measured from its picture (no model call): the cast is graded to it.
+        // The set's own light, measured from its picture (no model call): the cast is graded to it. With it, whether
+        // its picture's foot is plain, so a floor drawn near the foot can be framed above the captions (KI-783).
         const lit = this.ambient.has(path);
         try {
           const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
-          if (!lit) this.ambient.set(path, await ambientOf(bytes));
+          if (!lit) {
+            this.ambient.set(path, await ambientOf(bytes, cfg.width / cfg.height));
+            this.feet.set(path, await footOf(bytes, cfg.width / cfg.height));
+          }
           if (corner) this.cornerLuma.set(path, await cornerLumaOf(bytes, corner, cfg.width / cfg.height));
         } catch (err) {
           ctx.signal.throwIfAborted();
           ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set light could not be measured');
           if (!this.ambient.has(path)) this.ambient.set(path, null);
+          if (!this.feet.has(path)) this.feet.set(path, null);
           if (corner) this.cornerLuma.set(path, null);
         }
       }
@@ -1053,11 +1060,11 @@ class RenderRun {
               ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none' }) },
+          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none', floors: x.object.floors?.length ?? null }) },
         );
-        // Asked for its vehicles and where its people stand, a set whose answer names none has none (an empty list, no
-        // stand: never "not asked").
-        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null } : r.object);
+        // Asked for its vehicles, where its people stand and its other floors, a set whose answer names none has none (an
+        // empty list, no stand: never "not asked").
+        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [] } : r.object);
         this.surfaces.set(path, clean);
         if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {
@@ -1095,7 +1102,7 @@ class RenderRun {
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
     const captions = captionsBandOf(inputs.guide.content);
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>

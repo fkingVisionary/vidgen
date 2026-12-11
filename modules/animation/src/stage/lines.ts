@@ -5,6 +5,7 @@ import { figureAt, propBox } from './captions.ts';
 import { figureClock, figureMask, figureState, type FigureClock, type FigureState, type NarratorFigure } from './figure.ts';
 import { plainChange } from './framing.ts';
 import type { SpriteAspect } from './motion.ts';
+import { placeOfSet } from './place.ts';
 import { contactOf, countIn, edgeField, type EdgeField, LINES, maskSums, type MaskSums, nearIn, type NarratorOutline, outlineOf, overOf, type PxBox, type SetPicture } from './tangents.ts';
 
 /**
@@ -119,8 +120,11 @@ export interface LinesMoved {
 
 // ── The camera's moves ─────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A shot's camera keys moved, or null where a key would pass the render's zoom or show past the set's edges. */
-export function shiftKeys(keys: readonly StageCameraKey[], n: CameraNudge): StageCameraKey[] | null {
+/**
+ * A shot's camera keys moved, or null where a key would pass the render's zoom or show past the set's edges (below
+ * its picture: past the `foot` its set carries down, KI-783).
+ */
+export function shiftKeys(keys: readonly StageCameraKey[], n: CameraNudge, foot = 0): StageCameraKey[] | null {
   const out: StageCameraKey[] = [];
   for (const k of keys) {
     const zoom = k.zoom * n.zf;
@@ -128,7 +132,7 @@ export function shiftKeys(keys: readonly StageCameraKey[], n: CameraNudge): Stag
     const lim = 0.5 - 0.5 / zoom;
     const x = k.x + n.dx;
     const y = k.y + n.dy;
-    if (Math.abs(x) > lim + 1e-9 || Math.abs(y) > lim + 1e-9) return null;
+    if (Math.abs(x) > lim + 1e-9 || y < -lim - 1e-9 || y > lim + foot + 1e-9) return null;
     out.push({ ...k, zoom: n.zf === 1 ? k.zoom : zoom, x, y });
   }
   return out;
@@ -398,7 +402,8 @@ interface Context {
 }
 
 const stageOf = (s: RenderScene): RenderStageParams | null => (s.template === 'stage' ? s.params : null);
-const placeOf = (s: RenderScene): string | null => stageOf(s)?.set.background ?? null;
+/** A stage scene's place: its set's picture, and its floor where the picture has several (KI-781). */
+const placeOf = (s: RenderScene): string | null => placeOfSet(stageOf(s)?.set);
 const samePlace = (a: RenderScene, b: RenderScene) => {
   const p = placeOf(a);
   return p !== null && p === placeOf(b);
@@ -520,7 +525,7 @@ function solveRun(c: Context, run: readonly number[], samples: Sample[], left: C
     if (Math.max(Math.abs(n.dx), Math.abs(n.dy)) * zmax > N.cap + 1e-9) continue;
     const cost = N.price * (Math.hypot(n.dx, n.dy) * zmax + 0.5 * (n.zf - 1));
     if (cost >= best.obj) continue;
-    const keys = params.map((p) => shiftKeys(p.camera.keys, n));
+    const keys = params.map((p) => shiftKeys(p.camera.keys, n, p.set.foot ?? 0));
     if (keys.some((k) => k === null)) continue;
     // The cuts at either end of the run stay plain changes of framing (no new jump cut).
     if (left && !plainChange(left, cameraAt(keys[0]!, firstMs))) continue;
@@ -681,7 +686,7 @@ export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: Mod
   const keysOf = (i: number): StageCameraKey[] | null => {
     const n = solved.get(runOf.get(i)!);
     const p = stageOf(spec.scenes[i]!);
-    return n && p ? shiftKeys(p.camera.keys, n.nudge) : null;
+    return n && p ? shiftKeys(p.camera.keys, n.nudge, p.set.foot ?? 0) : null;
   };
   for (let again = true; again; ) {
     again = false;

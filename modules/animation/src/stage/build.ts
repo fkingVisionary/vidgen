@@ -2,10 +2,12 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS } from './continuity.ts';
+import { floorNamed, onFloor, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
 import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { toSetScale } from './set-scale.ts';
@@ -111,6 +113,11 @@ export function buildScenes(a: {
   ambient: ReadonlyMap<string, Ambient | null>;
   /** Background path → where objects can rest in it (unknown: the floor). */
   surfaces: ReadonlyMap<string, SetSurfaces | null>;
+  /**
+   * Background path → the colour of its picture's foot where it is plain (surfaces.ts footOf, KI-783); absent or null:
+   * nothing is carried down under the picture.
+   */
+  feet?: ReadonlyMap<string, string | null>;
   maxHold: number;
   motion: StageMotion;
   /** The tallest a prop in a place may be (a share of the frame); absent: sizes are not checked. */
@@ -167,6 +174,70 @@ export function buildScenes(a: {
 const SPOT_PASSES = 3;
 
 /**
+ * A scene on the floor of its set its staging named (KI-781): its set keeps that floor's own label, or none on the main
+ * floor, with a note where the staging's name was not the label or meant no floor of the set.
+ */
+function onItsFloor<T extends { params: RenderStageParams; notes: string[] }>(f: T, read: SetSurfaces | null): T {
+  const asked = f.params.set.floor;
+  if (asked === undefined) return f;
+  const named = floorNamed(read, asked);
+  const label = named && named !== 'main' ? named.label : undefined;
+  if (label === asked) return f;
+  const { floor: _named, ...set } = f.params.set;
+  const params = { ...f.params, set: label ? { ...set, floor: label } : set };
+  const note = label
+    ? `on the set's floor "${label}", which the staging named "${asked}" (KI-781)`
+    : named === 'main'
+      ? `on the set's main floor, which the staging named "${asked}" (KI-781)`
+      : `on the set's main floor: none of its floors is the staging's "${asked}" (KI-781)`;
+  return { ...f, params, notes: [...f.notes, note] };
+}
+
+/**
+ * How much more of a picture's plain foot a place carries down than its shots looked past it at their sets' own scale:
+ * room for a camera moved after (to frame everyone, to clear the narrator's corner) to look as far (KI-783).
+ */
+const FOOT_SPARE = 0.02;
+/** Less than this past a picture's foot is not looking past it (a camera key's aim is kept to three decimals). */
+const FOOT_NEED = 0.005;
+
+/** A stage scene on its floor, before it is drawn at its set's own scale: what feetOf and atSetScale need of it. */
+interface Floored<T> {
+  f: T;
+  stand: Stand | null | undefined;
+  sceneMs: number;
+}
+
+/**
+ * How far each place carries its picture's plain foot down, and in what colour (KI-783): a place whose shots would
+ * look below its picture's foot to show their people as composed, at their sets' own scale, where that foot is plain
+ * (story 1's depot drawn cut open on white paper, its basement on the picture's bottom edge). Every shot of the place
+ * carries it alike: a cut within a place carries the camera on as it was (framing.ts).
+ */
+export function feetOf<T extends { params: RenderStageParams }>(scenes: readonly (Floored<T> | null)[], plain: ReadonlyMap<string, string | null> | undefined): Map<string, { foot: number; colour: string }> {
+  const out = new Map<string, { foot: number; colour: string }>();
+  if (!plain?.size) return out;
+  for (const g of scenes) {
+    const colour = g?.stand ? plain.get(g.f.params.set.background ?? '') : null;
+    if (!g?.stand || !colour) continue;
+    const past = toSetScale(g.f.params, g.stand).past;
+    if (past < FOOT_NEED) continue;
+    const place = placeOfSet(g.f.params.set)!;
+    const foot = Math.min(RENDER_LIMITS.stage.maxFoot, Math.ceil((past + FOOT_SPARE) * 100) / 100);
+    out.set(place, { foot: Math.max(out.get(place)?.foot ?? 0, foot), colour });
+  }
+  return out;
+}
+
+/** A stage scene whose place carries its picture's foot down (feetOf), carrying it, drawn in the foot's colour (KI-783). */
+function withFoot<T extends { params: RenderStageParams; notes: string[] }>(f: T, feet: ReadonlyMap<string, { foot: number; colour: string }>): T {
+  const carried = feet.get(placeOfSet(f.params.set) ?? '');
+  if (!carried) return f;
+  const set = { ...f.params.set, foot: carried.foot, colour: carried.colour };
+  return { ...f, params: { ...f.params, set }, notes: [...f.notes, `the picture's plain foot carried ${carried.foot} of the frame down under it, so the camera can look below the picture at this floor and frame its people above the captions (KI-783)`] };
+}
+
+/**
  * A finalized stage scene laid on its set's floor at the set's own scale (KI-694, set-scale.ts), where its set says
  * where its people stand; as it was where that would make it invalid (and a note says so).
  */
@@ -200,16 +271,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const dressed = { scenes: lit.scenes, notes: [...sets.notes, ...lit.notes] };
   const corner = a.narrator ? narratorZone(a.narrator, a.narrator.aspect).reserved : null;
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;
-  // Background path → where its objects came to rest so far (grounded only).
+  // Each map below is by place: a set's picture, and its floor where the picture has several (placeOfSet, KI-781).
+  // Place → where its objects came to rest so far (grounded only).
   const placed = new Map<string, Placed>();
-  // Background path → the last shot of it, as built: the objects it left there (places only, KI-766).
+  // Place → the last shot of it, as built: the objects it left there (places only, KI-766).
   const lastShots = new Map<string, { index: number; params: RenderStageParams; sceneMs: number }>();
-  // Background path → where each person last stood in it, and the way they faced (places only).
+  // Place → where each person last stood in it, and the way they faced (places only).
   const blocking = new Map<string, Blocking>();
   const facings = new Map<string, Facing>();
-  // Background path → the pose each person was last seen in there (places only, KI-762).
+  // Place → the pose each person was last seen in there (places only, KI-762).
   const posings = new Map<string, Posing>();
-  // Background path → how tall each person is drawn there (places only, KI-763).
+  // Place → how tall each person is drawn there (places only, KI-763).
   const sizings = new Map<string, Sizing>();
   // Who was still standing in each place when the story last left it (places only; a cutaway forgets no one, CUT-4).
   let standing: StandingByPlace = new Map();
@@ -222,15 +294,20 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
   // Each stage scene with the sprites the run has, ahead of the loop: a scene looks at the next one's (KI-740). Its
   // camera and its people's poses open on their first beats, never a jump a few frames in (KI-761).
-  // Each at its set's own scale where the set says where its people stand (KI-694).
-  const finals = dressed.scenes.map((x) => {
+  // Each at its set's own scale where the set says where its people stand (KI-694), on the floor of it the staging named
+  // where the set has several (KI-781), its picture's plain foot carried down where its place's shots need it (KI-783).
+  const floored = dressed.scenes.map((x): Floored<ReturnType<typeof finalizeStage>> | null => {
     if (x.template !== 'stage') return null;
     const f = finalizeStage(x, has);
     const o = openingsFolded(f.params);
     const ok = o.notes.length ? RenderStageParams.safeParse(o.params) : null;
     const opened = ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
-    return atSetScale(opened, a.surfaces.get(opened.params.set.background ?? '')?.stand, x.endMs - x.startMs);
+    const read = a.surfaces.get(opened.params.set.background ?? '') ?? null;
+    const on = onItsFloor(opened, read);
+    return { f: on, stand: onFloor(read, on.params.set.floor)?.stand, sceneMs: x.endMs - x.startMs };
   });
+  const feet = feetOf(floored, a.feet);
+  const finals = floored.map((g) => (g ? atSetScale(withFoot(g.f, feet), g.stand, g.sceneMs) : null));
   // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
   // spaced with room for the poses they take in its later shots (KI-764).
   const prepared = (p: RenderStageParams): RenderStageParams => {
@@ -240,7 +317,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const ahead = a.places && a.spriteAspect ? finals.map((f) => (f ? prepared(f.params) : null)) : [];
   // What each stage scene keeps clear for the narrator: his corner, and the room for a presenter beat of his in its visit to
   // the place (KI-760); and what it did keep clear, once staged (his corner only where the room could not be).
-  const boxes = corner ? visitBoxes(dressed.scenes.map((x) => x.id), finals.map((f) => (f ? (f.params.set.background ?? '') : null)), corner, a.rooms) : [];
+  const boxes = corner ? visitBoxes(dressed.scenes.map((x) => x.id), finals.map((f) => (f ? (placeOfSet(f.params.set) ?? '') : null)), corner, a.rooms) : [];
   const keptBoxes: (NarratorBox | null)[] = [];
   const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
@@ -274,19 +351,23 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const light = a.ambient.get(sized.set.background ?? '') ?? null;
     const graded = guarded(sized, 'grading the cast to the set', { params: light ? { ...sized, set: { ...sized.set, ambient: light } } : sized });
     // An object set down in this place before is where it was put (grounded).
-    const kept = a.grounded ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(graded.params.set.background ?? ''))) : { params: graded.params, notes: [] };
+    const kept = a.grounded ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(placeOfSet(graded.params.set) ?? ''))) : { params: graded.params, notes: [] };
     if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);
     // A vehicle only where one can be: never in a room, never a second of a kind the set has painted in (CUT-2).
     const bg = kept.params.set.background ?? '';
+    // The place: the set's picture, and its floor where the picture has several (KI-781): who stood where, the objects
+    // left lying, the camera carried on at a cut are each a floor's.
+    const place = placeOfSet(kept.params.set) ?? '';
     const fitting = a.places ? vehiclesThatFit(kept.params, { room: a.places.rooms.get(bg), painted: (a.surfaces.get(bg)?.keepClear ?? []).map((k) => k.label), vehicles: a.places.vehicles }) : null;
     const fit = fitting ? guarded(kept.params, 'keeping vehicles where they fit', fitting) : { params: kept.params, notes: [] };
     if (fitting && fit.params === fitting.params) f.notes.push(...fitting.notes);
     const lit = { params: fit.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
-    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null, a.grounded, a.large));
+    // On the floor of the set its people stand on (KI-781): its own floor line and the tables standing on it.
+    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, surfacesAt(a.surfaces, lit.params.set), a.grounded, a.large));
     // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
     // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
-    const where = a.surfaces.get(lit.params.set.background ?? '') ?? null;
+    const where = surfacesAt(a.surfaces, lit.params.set);
     const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded, a.large));
     if (grounded.notes.length && grounded.params !== settled.params) {
       f.notes.push(...grounded.notes);
@@ -295,8 +376,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // Someone still standing here when the story last left this place is already here at the cut, not popping up
     // again (CUT-3), after a cutaway as well (CUT-4), and faces the way they faced (KI-740).
     // A copy of a person this shot draws more often than the place remembers them is new to it (KI-767).
-    const fresh = a.places && bg ? copiesNew(grounded.params, blocking.get(bg)) : new Set<string>();
-    const staying = a.places && bg ? alreadyHere(grounded.params, standingIn(standing, bg), bg, fresh) : null;
+    const fresh = a.places && place ? copiesNew(grounded.params, blocking.get(place)) : new Set<string>();
+    const staying = a.places && place ? alreadyHere(grounded.params, standingIn(standing, place), place, fresh) : null;
     const stayed = staying ? guarded(grounded.params, 'keeping people on at the cut', staying) : { params: grounded.params, notes: [] };
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
     // No one vanishes at a straight cut within one place (KI-736, KI-740): whoever the next shot of it does not open on
@@ -304,12 +385,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, dressed.scenes[i + 1]?.transitionIn === 'dip' ? null : (finals[i + 1]?.params ?? null), { has, poseScale: a.poseScale, calm: motion === 'calm' }) : null;
     const left = leaving ? guarded(stayed.params, 'walking off before the cut', leaving) : { params: stayed.params, notes: [] };
     if (leaving && left.params === leaving.params) f.notes.push(...leaving.notes);
-    const hold = a.places && bg ? heldAtCut(left.params, standingIn(standing, bg), bg, fresh) : new Set<string>();
-    const facingOn = hold.size ? keepFacing(left.params, hold, facings.get(bg)) : null;
+    const hold = a.places && place ? heldAtCut(left.params, standingIn(standing, place), place, fresh) : new Set<string>();
+    const facingOn = hold.size ? keepFacing(left.params, hold, facings.get(place)) : null;
     const faced = facingOn ? guarded(left.params, 'keeping the way people face at the cut', facingOn) : { params: left.params, notes: [] };
     if (facingOn && faced.params === facingOn.params) f.notes.push(...facingOn.notes);
     // ...and comes on in the pose they were last seen in here (KI-762), each pose drawn at its size, the head kept.
-    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(bg)) : null;
+    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(place)) : null;
     const posing = posingOn && posingOn.params !== faced.params ? { ...posingOn, params: a.poseHead ? withHeadsKept(a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params, a.poseHead) : a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params } : null;
     const posed = posing ? guarded(faced.params, 'keeping the pose people had at the cut', posing) : { params: faced.params, notes: [] };
     if (posing && posed.params === posing.params) f.notes.push(...posing.notes);
@@ -317,22 +398,22 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // here at the cut, in the pose they had): one where it was left is there from the first frame, and at a straight cut
     // one this shot does not stage is carried on where it was (where it passes the precheck here), before anyone is
     // spaced beside it.
-    const lastShot = a.places && bg ? lastShots.get(bg) : undefined;
+    const lastShot = a.places && place ? lastShots.get(place) : undefined;
     const rests = a.grounded ? (prop: StageProp) => !propIssues({ ...posed.params, props: [prop] }, where, a.maxPropHeight, true, a.large).length : undefined;
     const keeping = lastShot ? objectsKept(posed.params, lastShot, lastShot.index === i - 1, { ...(rests ? { rests } : {}), ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) }) : null;
     const objects = keeping ? guarded(posed.params, 'keeping the objects left here', keeping) : { params: posed.params, notes: [] };
     if (keeping && objects.params === keeping.params) f.notes.push(...keeping.notes);
     // Whoever was in this place before is drawn at their size there (KI-763), whoever is new to it scaled with them...
-    const sizing = a.places && bg ? keepSizes(objects.params, sizings.get(bg)) : null;
+    const sizing = a.places && place ? keepSizes(objects.params, sizings.get(place)) : null;
     const atSize = sizing ? guarded(objects.params, 'keeping people at their size', sizing) : { params: objects.params, notes: [] };
     if (sizing && atSize.params === sizing.params) f.notes.push(...sizing.notes);
     // ...and stands where they stood (CUT-2): a cut back to a place never moves its people (their heads where they were,
     // facing as they now do).
-    const holding = a.places && bg ? keepBlocking(atSize.params, blocking.get(bg), headAt) : null;
+    const holding = a.places && place ? keepBlocking(atSize.params, blocking.get(place), headAt) : null;
     const held = holding ? guarded(atSize.params, 'keeping people where they stood', holding) : { params: atSize.params, notes: [] };
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
     // Someone new to this place stands where a later shot of it needs them (KI-774), so that shot does not move them.
-    const spotting = a.places && bg && spots.get(bg)?.size ? standWhereNeeded(held.params, blocking.get(bg), spots.get(bg)!, headAt) : null;
+    const spotting = a.places && place && spots.get(place)?.size ? standWhereNeeded(held.params, blocking.get(place), spots.get(place)!, headAt) : null;
     const spotted = spotting ? guarded(held.params, 'putting people where a later shot of the place needs them', spotting) : { params: held.params, notes: [] };
     if (spotting && spotted.params === spotting.params) f.notes.push(...spotting.notes);
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
@@ -419,32 +500,32 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
     // one's opening framing.
     const opening = turned.camera.keys[0];
-    const joining = a.places && lastStage && lastFraming && opening && turned.set.background === lastFraming.place && !plainChange(opening, lastFraming) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
+    const joining = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && !plainChange(opening, lastFraming) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
     if (joining?.b) f.notes.push(joining.b.note);
     if (joining?.a) rejoined.set(lastStage!.index, joining.a);
     const m = joining?.b ? { ...built, params: joining.b.params, longestStillMs: longestStillMs(joining.b.params, sceneMs, motion) } : built;
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
-    if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
+    const here = placeOfSet(m.params.set);
+    if (a.places && here) standing = standingByPlaceAfter(standing, m.params, here);
     lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
     lastStage = a.places ? { index: i, params: m.params, sceneMs } : null;
     // Whoever was standing here at the cut and this shot moved (KI-774): the next build has them stand there from their
     // first shot of the place.
-    if (a.places && m.params.set.background) {
-      const place = m.params.set.background;
-      const remembered = blocking.get(place);
+    if (a.places && here) {
+      const remembered = blocking.get(here);
       for (const [who, head] of movedHere(m.params, remembered, hold, headAt)) {
         jumps += Math.abs(head - remembered!.get(who)![0]!.head);
-        const need = needs.get(place) ?? new Map<string, number>();
+        const need = needs.get(here) ?? new Map<string, number>();
         if (!need.has(who)) need.set(who, head);
-        needs.set(place, need);
+        needs.set(here, need);
       }
     }
-    if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background), headAt));
-    if (a.places && m.params.set.background) facings.set(m.params.set.background, facingAfter(m.params, facings.get(m.params.set.background)));
-    if (a.places && m.params.set.background) posings.set(m.params.set.background, posingAfter(m.params, posings.get(m.params.set.background)));
-    if (a.places && m.params.set.background) sizings.set(m.params.set.background, sizingAfter(m.params, sizings.get(m.params.set.background)));
-    if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
-    if (a.places && m.params.set.background) lastShots.set(m.params.set.background, { index: i, params: m.params, sceneMs });
+    if (a.places && here) blocking.set(here, blockingAfter(m.params, blocking.get(here), headAt));
+    if (a.places && here) facings.set(here, facingAfter(m.params, facings.get(here)));
+    if (a.places && here) posings.set(here, posingAfter(m.params, posings.get(here)));
+    if (a.places && here) sizings.set(here, sizingAfter(m.params, sizings.get(here)));
+    if (a.grounded && here) placed.set(here, placedAfter(m.params, placed.get(here)));
+    if (a.places && here) lastShots.set(here, { index: i, params: m.params, sceneMs });
     if (corners && clearing) {
       const clear = clearing.cleared && (!clearing.changed || clearedHere);
       corners.set(x.id, clear ? { params: m.params, cleared: true, changed: false, notes: [] } : { params: m.params, cleared: false, changed: false, notes: clearing.cleared ? ["keeping the narrator's corner clear would have made the scene invalid"] : clearing.notes });

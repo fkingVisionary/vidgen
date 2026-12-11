@@ -198,4 +198,69 @@ describe('stage template render', () => {
     expect(brightest(under, ...tag)).toBeGreaterThan(200);
     expect(mean(under, ...tag)).toBeLessThan(150);
   });
+
+  it("a set's plain foot carried down: the camera looks below the picture, and the grade and the rain cover the foot too (KI-783)", { timeout: 300_000 }, async () => {
+    // A picture drawn dark above a plain light foot (its lowest 30%), its foot carried 0.1 of the frame down; the camera
+    // at zoom 2 looking as far down as that lets it: the picture's plain foot fills the frame's rows 20%–80% and the
+    // carried-down foot the rest below.
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x303030:s=${W}x${H}`, '-frames:v', '1', '-vf', `drawbox=x=0:y=${H * 0.7}:w=${W}:h=${H}:color=0xe8e8e8:t=fill`, join(dir, 'paper.png')]);
+    const scene = (id: string, shotKey: string, startMs: number, extra: { tint?: { colour: string; opacity: number; keepPops: boolean }; rain?: boolean }): RenderSpec['scenes'][number] => ({
+      id,
+      shotKey,
+      startMs,
+      endMs: startMs + 1000,
+      transitionIn: 'cut',
+      transitionOut: 'cut',
+      template: 'stage',
+      params: {
+        set: { background: 'paper.png', colour: '#e8e8e8', pattern: 'none', foot: 0.1, ...(extra.tint ? { tint: extra.tint } : {}) },
+        actors: [],
+        props: [],
+        pops: [],
+        shapes: [],
+        camera: { keys: [{ atMs: 0, zoom: 2, x: 0, y: 0.35, ease: 'snap' }] },
+        effects: extra.rain ? [{ kind: 'rain', intensity: 1 }] : [],
+      },
+    });
+    const footed: RenderSpec = {
+      ...spec,
+      durationMs: 3000,
+      scenes: [scene('plain', 'SH001', 0, {}), scene('graded', 'SH002', 1000, { tint: { colour: '#3d4f9e', opacity: 0.8, keepPops: true } }), scene('rain', 'SH003', 2000, { rain: true })],
+      captions: { style: 'bold', words: [] },
+    };
+    const video = join(dir, 'footed.mp4');
+    const rendered = await renderVideo(footed, { outFile: video, publicDir: dir, browserExecutable, concurrency: 2 });
+    expect(rendered).toMatchObject({ width: W, height: H, frames: 90 });
+    const rows = (f: Buffer, y0: number, y1: number) => {
+      let sum = 0;
+      let min = 255;
+      let max = 0;
+      for (let y = y0; y < y1; y++)
+        for (let x = 0; x < W; x++) {
+          const v = f[y * W + x]!;
+          sum += v;
+          min = Math.min(min, v);
+          max = Math.max(max, v);
+        }
+      return { mean: sum / ((y1 - y0) * W), min, max };
+    };
+    const [plain, graded, rain] = [0.5, 1.5, 2.5].map((sec) => grab(video, sec)) as [Buffer, Buffer, Buffer];
+    // The picture's own foot and the foot carried down under it: one plain colour, no seam where they meet (row 288).
+    const picture = rows(plain, H * 0.3, H * 0.75);
+    const below = rows(plain, H * 0.85, H);
+    expect(picture.mean).toBeGreaterThan(220);
+    expect(Math.abs(below.mean - picture.mean)).toBeLessThan(2);
+    const seam = rows(plain, H * 0.8 - 6, H * 0.8 + 6);
+    expect(seam.max - seam.min).toBeLessThan(10);
+    // The dark of the picture above it is still in the frame's top rows (the camera did not move up into the picture).
+    expect(rows(plain, 0, H * 0.15).mean).toBeLessThan(80);
+    // A grade darkens the foot as it darkens the picture's own.
+    const gPicture = rows(graded, H * 0.3, H * 0.75).mean;
+    expect(gPicture).toBeLessThan(picture.mean - 40);
+    expect(Math.abs(rows(graded, H * 0.85, H).mean - gPicture)).toBeLessThan(3);
+    // Rain's wash and its drops fall over the foot as over the picture.
+    const rPicture = rows(rain, H * 0.3, H * 0.75).mean;
+    expect(rPicture).toBeLessThan(picture.mean - 5);
+    expect(Math.abs(rows(rain, H * 0.85, H).mean - rPicture)).toBeLessThan(6);
+  });
 });

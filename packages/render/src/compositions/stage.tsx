@@ -56,7 +56,17 @@ const shadow = (u: number, big = true) => (big ? `drop-shadow(0 ${8 * u}px ${6 *
 const Backdrop: FC<{ set: StageSet }> = ({ set }) => {
   const { ms } = useSceneMs();
   const { width, height } = useTheme();
-  if (set.background) return <Img src={assetSrc(set.background)} style={{ position: 'absolute', left: 0, top: 0, width, height, objectFit: 'cover' }} />;
+  if (set.background) {
+    const picture = <Img src={assetSrc(set.background)} style={{ position: 'absolute', left: 0, top: 0, width, height, objectFit: 'cover' }} />;
+    if (!set.foot) return picture;
+    // The picture's plain foot carried down under it (KI-783), a pixel into it so no seam shows.
+    return (
+      <>
+        <div style={{ position: 'absolute', left: 0, top: height - 1, width, height: Math.ceil(set.foot * height) + 1, background: set.colour }} />
+        {picture}
+      </>
+    );
+  }
   if (set.pattern !== 'sunburst') return null;
   const side = Math.hypot(width, height) * 1.05;
   const light = mixColour(set.colour, '#ffffff', 0.3);
@@ -286,6 +296,9 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
   const grade = params.set.tint?.keepPops ? castGradeOf(params.set.tint) : null;
   const gradeId = `grade-${String(seed).replace(/[^A-Za-z0-9_-]/g, '')}`;
   const castFilter = [amb ? `url(#${ambientId})` : null, grade ? `url(#${gradeId})` : null].filter(Boolean).join(' ');
+  // A time-of-day grade, and an effect over the frame, covers the picture and the foot it carries down (KI-783).
+  const footPx = Math.ceil((params.set.foot ?? 0) * height);
+  const graded = { position: 'absolute', left: 0, top: 0, width, height: height + footPx } as const;
   return (
     <AbsoluteFill style={{ background: params.set.colour, overflow: 'hidden' }}>
       {(amb || grade) && (
@@ -310,7 +323,7 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
               <Backdrop set={params.set} />
               {params.set.tint?.keepPops && (
                 // The time-of-day grade on the set in full (the cast takes a share of it through its filter; comic text none).
-                <div style={{ position: 'absolute', inset: 0, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
+                <div style={{ ...graded, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
               )}
             </div>
             {params.shapes.map((s) => (
@@ -332,10 +345,10 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
           </div>
           {params.set.tint && !params.set.tint.keepPops && (
             // Time of day (night, dusk, candlelight) over the whole stage: sprites are always drawn in flat even light.
-            <div style={{ position: 'absolute', inset: 0, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
+            <div style={{ ...graded, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
           )}
           {params.effects.map((e, i) => (
-            <Effect key={`${e.kind}${i}`} effect={e} seed={`${seed}:${i}`} />
+            <Effect key={`${e.kind}${i}`} effect={e} seed={`${seed}:${i}`} foot={footPx} />
           ))}
         </div>
       )}

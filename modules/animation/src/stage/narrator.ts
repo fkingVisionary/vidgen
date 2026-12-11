@@ -82,8 +82,10 @@ import {
 } from '@docengine/render';
 import sharp from 'sharp';
 import { clearCaptionBand } from './captions.ts';
+import { surfacesAt } from './floors.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
+import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
@@ -373,12 +375,13 @@ function clearPops(pops: readonly StagePop[], corner: NarratorBox): { pops: Stag
 /**
  * A camera key that shows nothing in the corner: looking far enough left that every box low enough to meet it stays
  * right of it on screen, while the frame still holds the actors on the right; where it cannot, zoomed out toward 1
- * (at 1 the camera shows the set as it is, and the set is clear).
+ * (at 1 the camera shows the set as it is, and the set is clear). It looks down as far as the set's carried-down
+ * `foot` lets it (KI-783).
  */
-function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corner: NarratorBox, below = Infinity): StageCameraKey {
+function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corner: NarratorBox, below = Infinity, foot = 0): StageCameraKey {
   const fits = (zoom: number): StageCameraKey | null => {
     const room = Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000);
-    const y = clamp(k.y, -room, room);
+    const y = clamp(k.y, -room, Math.max(0, Math.floor((0.5 - 0.5 / zoom + foot) * 1000) / 1000));
     let hi = room;
     for (const b of boxes) {
       // Low enough on screen to meet the corner at this zoom and height.
@@ -424,7 +427,8 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
   // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors.
   const boxes: Box[] = [...params.actors.map((a) => actorBox(a, aspect)), ...params.pops.map(popBox), ...params.props.filter((p) => p.attachTo === undefined).flatMap((p) => p.keys.filter((k, i) => !propMoving(p, k.atMs) || i === p.keys.length - 1).map((k) => propBox(p, k, aspect)))];
   const right = params.actors.length ? Math.min(1, Math.max(...params.actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN) : 0;
-  const keys = params.camera.keys.map((k) => clearKey(k, boxes, right, corner));
+  const foot = params.set.foot ?? 0;
+  const keys = params.camera.keys.map((k) => clearKey(k, boxes, right, corner, Infinity, foot));
   // Between two keys of different zooms the camera can still pass the corner (zoom and look move together): the
   // closer of the two keys around the first frame that meets it is eased further toward 1, until none does.
   for (let guard = 0; guard < 400; guard++) {
@@ -434,7 +438,7 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
     const i = Math.max(0, keys.findLastIndex((k) => k.atMs <= ms));
     const j = [i, i + 1].filter((n) => n < keys.length).sort((a, b) => keys[b]!.zoom - keys[a]!.zoom)[0]!;
     if (keys[j]!.zoom <= 1) break;
-    keys[j] = clearKey(keys[j]!, boxes, right, corner, keys[j]!.zoom);
+    keys[j] = clearKey(keys[j]!, boxes, right, corner, keys[j]!.zoom, foot);
   }
   const eased = keys.filter((k, i) => k !== params.camera.keys[i]).length;
   params = { ...params, camera: { keys } };
@@ -579,11 +583,10 @@ interface Run {
   on: boolean;
 }
 
-/** The place a scene shows: a stage scene's set picture (null: not a stage scene, or no set picture). */
+/** The place a scene shows: a stage scene's set picture, and its floor where it names one (KI-781; null: not a stage scene, or no set picture). */
 function placeOf(s: NarratorScene): string | null {
   if (s.template !== 'stage') return null;
-  const set = (s.params as { set?: { background?: unknown } } | null | undefined)?.set;
-  return typeof set?.background === 'string' && set.background ? set.background : null;
+  return placeOfSet((s.params as { set?: { background?: unknown; floor?: unknown } } | null | undefined)?.set);
 }
 
 /** Maximal runs of scenes all on screen or all away. */
@@ -1039,7 +1042,8 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
   for (let zoom = Math.max(1.02, Math.ceil(round3(own) * 50) / 50); zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
     const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
     const cam = cameraAt(keys, fromMs);
-    const eased: StageCameraKey = { atMs: Math.round(fromMs), zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom), ease: 'smooth' };
+    // Looking down as far as the set's carried-down foot lets it (KI-783).
+    const eased: StageCameraKey = { atMs: Math.round(fromMs), zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + (input.set.foot ?? 0)), ease: 'smooth' };
     const next: StageCameraKey[] = [
       ...keys.filter((k) => k.atMs < a),
       ...(fromMs > 0 ? [hold(a)] : []),
@@ -1810,7 +1814,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
           // A prop moved right of his room is set down clear of the captions too (KI-739), where the channel's look burns them.
-          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: a.surfaces?.get(p.data.set.background ?? '') ?? null, ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}) }) : null;
+          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: surfacesAt(a.surfaces, p.data.set), ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}) }) : null;
         },
       })
     : null;

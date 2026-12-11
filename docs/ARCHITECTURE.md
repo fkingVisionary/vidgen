@@ -3367,8 +3367,55 @@ spacing keeps people on the stand's stretch (`spaceActors`, `floor`);
 than 0.02 under the feet line and measures a table top's rise against the
 set's adult (`tableRiseOf`); a presenter beat's camera fallback starts at
 the shot's own zoom (`presenterRoom`), so it never eases a shot wider.
-Left: one floor per set (KI-781); clearing the narrator's corner may still
-ease a shot toward zoom 1 (KI-782).
+Left: clearing the narrator's corner may still ease a shot toward zoom 1
+(KI-782).
+
+A set's floors (KI-781). The same reading names up to 3 other floors or
+raised levels a person can stand on (`FLOORS_LINE`, prompt
+`animation-set-surfaces-clear-1.2-2026-12-11`): in a building drawn cut
+open the floors above and below the stand's; a raised bench, a stage, a
+gallery. Each is a stand of its own (its feet line, its stretch, an
+adult's height there) with a label saying where it is and what is drawn
+on it (`cleanFloors`: plausible, never the main stand again, no two
+alike, none on a set with no stand). The staging names the floor each
+scene's people stand on as the set's description names it (the scene's
+`floor`, `FLOOR_STAGING_RULE`, `staging-6`, choreography 2.10; the brief
+gives `SET_BRIEF_CHARS`, 320 characters, of each set's description).
+Code finds the floor a name means (`stage/floors.ts`, `floorNamed`): the
+label itself; else, where the name says above or below, the floors drawn
+above or below the main one; then the label sharing the most of the
+name's words, a word few labels share counting for more; a name that
+means none of them is the main floor. The scene's set keeps that floor's
+label (`StageSet.floor`, `onItsFloor` in `build.ts`) and the scene is
+laid on it as on a set of its own (`onFloor`: that floor's feet line and
+stand, only the surfaces standing on it) at its scale (`toSetScale`). A
+floor is a place of its own (`stage/place.ts`, `placeOfSet`: the
+picture's path and the floor's label): who stood where, the camera
+carried on at a cut, the objects left lying and the narrator's corner
+kept on are each a floor's, as they are a room's; the light and the
+sound stay the picture's. A shot with people on two floors at once still
+stands them all on one.
+
+A plain picture foot carried down (KI-783). A floor drawn at the foot of
+its picture (story 1's depot basement, feet at 0.93 of it) stands its
+people low on screen, and no camera looked below its picture. Where the
+picture ends in plain paper (`footOf`, `stage/surfaces.ts`: its bottom 2%
+as the stage shows it, cover-fitted to the frame, one colour with no
+channel spreading more than 2 of 255; the colour of its very edge),
+read with the set's light (`job.ts`; the look bench the same), the scene
+builder works out per place how far its scenes' cameras would look below
+the picture to frame their people where the staging put them (`feetOf`
+in `build.ts`, from `toSetScale`'s `past`); from 0.005 on, it carries the
+foot down that far and 0.02 more, at most 0.2 of the frame
+(`RENDER_LIMITS.stage.maxFoot`), on every scene of the place
+(`StageSet.foot`, in the paper's colour as `set.colour`). The renderer
+draws it under the picture, and the grade and the frame-wide effects
+over it (`compositions/stage.tsx`, `effects.tsx`); the render-spec check
+(`cameraRoomOf`) lets a camera look that far down and no further, never
+sideways or up; every later camera move (keeping everyone in view,
+punch-ins, the narrator's corner, `presenterRoom`, the line shifts) may
+look as far. The same read measures the set's light from the lower
+two-thirds' own pixels as shown (`ambientOf`, KI-784).
 
 ### Directing rules from story 1's hand-made cut (CUT-2)
 

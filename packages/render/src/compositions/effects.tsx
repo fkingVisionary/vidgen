@@ -1,5 +1,5 @@
 import type { RenderEffect } from '@docengine/core';
-import type { FC } from 'react';
+import type { CSSProperties, FC, ReactNode } from 'react';
 import { AbsoluteFill, random, useCurrentFrame } from 'remotion';
 import { useTheme } from './theme.tsx';
 
@@ -7,7 +7,21 @@ import { useTheme } from './theme.tsx';
  * Living layers over a painting. All motion is a function of the frame and a
  * seed (the scene and layer), so every frame renders the same every time and
  * in any order. Counts scale with the frame's area, sizes with `u`.
+ *
+ * A stage set may carry its picture's plain foot down below the frame's box
+ * (StageSet.foot, KI-783; `foot`, px): a layer over the whole frame covers it
+ * too, so the camera looking down there shows no seam at the picture's edge.
  */
+
+/** What a layer over the whole frame covers: the frame, and the foot its set carries down below it (px). */
+const Cover: FC<{ foot: number; style: CSSProperties; children?: ReactNode }> = ({ foot, style, children }) => {
+  const { width, height } = useTheme();
+  if (foot <= 0) return <AbsoluteFill style={style}>{children}</AbsoluteFill>;
+  return <div style={{ position: 'absolute', left: 0, top: 0, width, height: height + foot, ...style }}>{children}</div>;
+};
+
+/** A point's height in the frame (a share) as a share of the frame and its carried-down foot (px). */
+const withinCover = (y: number, height: number, foot: number) => (foot > 0 ? (y * height) / (height + foot) : y);
 
 type ParticleKind = 'dust' | 'snow' | 'embers';
 
@@ -20,14 +34,14 @@ const PARTICLES: Record<ParticleKind, { base: number; per: number; colour: strin
 const wrap = (v: number, span: number) => ((v % span) + span) % span;
 
 /** Cartoon snow: flat white flakes with a thin dark outline, no blur (the stage look). */
-const CartoonSnow: FC<{ intensity: number; seed: string }> = ({ intensity, seed }) => {
+const CartoonSnow: FC<{ intensity: number; seed: string; foot: number }> = ({ intensity, seed, foot }) => {
   const f = useCurrentFrame();
   const { width, height, u } = useTheme();
   const n = Math.round((30 + 120 * intensity) * ((width * height) / (1920 * 1080)) ** 0.5);
   const spanX = width + 40 * u;
-  const spanY = height + 40 * u;
+  const spanY = height + foot + 40 * u;
   return (
-    <AbsoluteFill style={{ pointerEvents: 'none' }}>
+    <Cover foot={foot} style={{ pointerEvents: 'none' }}>
       {Array.from({ length: n }, (_, i) => {
         const r = (k: string) => random(`${seed}:csnow:${k}:${i}`);
         const size = (7 + r('s') * 5) * u;
@@ -40,30 +54,32 @@ const CartoonSnow: FC<{ intensity: number; seed: string }> = ({ intensity, seed 
           />
         );
       })}
-    </AbsoluteFill>
+    </Cover>
   );
 };
 
 /** Cartoon candlelight: a flat warm glow added on top (screen), never darkening the set. */
-const CartoonGlow: FC<{ intensity: number; x: number; y: number }> = ({ intensity, x, y }) => {
+const CartoonGlow: FC<{ intensity: number; x: number; y: number; foot: number }> = ({ intensity, x, y, foot }) => {
   const f = useCurrentFrame();
+  const { height } = useTheme();
   const o = (0.25 + 0.1 * Math.sin(f / 2.7) + 0.06 * Math.sin(f / 1.3)) * (0.5 + intensity);
   return (
-    <AbsoluteFill
-      style={{ pointerEvents: 'none', mixBlendMode: 'screen', background: `radial-gradient(circle at ${x * 100}% ${y * 100}%, rgba(255,200,120,${+o.toFixed(4)}), rgba(0,0,0,0) 45%)` }}
+    <Cover
+      foot={foot}
+      style={{ pointerEvents: 'none', mixBlendMode: 'screen', background: `radial-gradient(circle at ${x * 100}% ${withinCover(y, height, foot) * 100}%, rgba(255,200,120,${+o.toFixed(4)}), rgba(0,0,0,0) 45%)` }}
     />
   );
 };
 
-const Particles: FC<{ kind: ParticleKind; intensity: number; seed: string }> = ({ kind, intensity, seed }) => {
+const Particles: FC<{ kind: ParticleKind; intensity: number; seed: string; foot: number }> = ({ kind, intensity, seed, foot }) => {
   const f = useCurrentFrame();
   const { width, height, u } = useTheme();
   const spec = PARTICLES[kind];
   const n = Math.round((spec.base + spec.per * intensity) * ((width * height) / (1920 * 1080)) ** 0.5);
   const spanX = width + 80 * u;
-  const spanY = height + 100 * u;
+  const spanY = height + foot + 100 * u;
   return (
-    <AbsoluteFill style={{ pointerEvents: 'none' }}>
+    <Cover foot={foot} style={{ pointerEvents: 'none' }}>
       {Array.from({ length: n }, (_, i) => {
         const r = (k: string) => random(`${seed}:${kind}:${k}:${i}`);
         const size = (kind === 'snow' ? 2 + r('s') * 4 : 1.5 + r('s') * 2.5) * u;
@@ -84,22 +100,22 @@ const Particles: FC<{ kind: ParticleKind; intensity: number; seed: string }> = (
           />
         );
       })}
-    </AbsoluteFill>
+    </Cover>
   );
 };
 
-const Rain: FC<{ intensity: number; seed: string }> = ({ intensity, seed }) => {
+const Rain: FC<{ intensity: number; seed: string; foot: number }> = ({ intensity, seed, foot }) => {
   const f = useCurrentFrame();
   const { width, height, u } = useTheme();
   const n = Math.round((60 + 240 * intensity) * ((width * height) / (1920 * 1080)) ** 0.5);
   return (
-    <AbsoluteFill style={{ pointerEvents: 'none', background: `rgba(40,50,60,${0.12 * intensity})` }}>
+    <Cover foot={foot} style={{ pointerEvents: 'none', background: `rgba(40,50,60,${0.12 * intensity})` }}>
       {Array.from({ length: n }, (_, i) => {
         const r = (k: string) => random(`${seed}:rain:${k}:${i}`);
         const len = (30 + r('l') * 40) * u;
         const speed = (28 + r('v') * 18) * u;
         const x = wrap(r('x') * (width + 200 * u) - f * speed * 0.2, width + 200 * u) - 100 * u;
-        const y = wrap(r('y') * (height + len) + f * speed, height + len) - len;
+        const y = wrap(r('y') * (height + foot + len) + f * speed, height + foot + len) - len;
         return (
           <div
             key={i}
@@ -107,7 +123,7 @@ const Rain: FC<{ intensity: number; seed: string }> = ({ intensity, seed }) => {
           />
         );
       })}
-    </AbsoluteFill>
+    </Cover>
   );
 };
 
@@ -144,29 +160,31 @@ const Haze: FC<{ kind: 'fog' | 'smoke'; intensity: number; seed: string }> = ({ 
 };
 
 /** Candlelight: warm light that breathes and flickers around a point. */
-const Candle: FC<{ intensity: number; x: number; y: number; seed: string }> = ({ intensity, x, y, seed }) => {
+const Candle: FC<{ intensity: number; x: number; y: number; seed: string; foot: number }> = ({ intensity, x, y, seed, foot }) => {
   const f = useCurrentFrame();
+  const { height } = useTheme();
   const flick = 0.75 + 0.12 * Math.sin(f / 3.1) + 0.08 * Math.sin(f / 1.7 + 1) + 0.05 * (random(`${seed}:candle:${Math.floor(f / 2)}`) - 0.5);
   return (
-    <AbsoluteFill
+    <Cover
+      foot={foot}
       style={{
         mixBlendMode: 'soft-light',
         pointerEvents: 'none',
         opacity: flick * (0.4 + 0.6 * intensity),
-        background: `radial-gradient(circle at ${x * 100}% ${y * 100}%, rgba(255,190,110,0.9), rgba(255,140,60,0.25) 25%, rgba(0,0,0,0.35) 70%)`,
+        background: `radial-gradient(circle at ${x * 100}% ${withinCover(y, height, foot) * 100}%, rgba(255,190,110,0.9), rgba(255,140,60,0.25) 25%, rgba(0,0,0,0.35) 70%)`,
       }}
     />
   );
 };
 
 /** Water: light streaks shimmering below the waterline. */
-const Water: FC<{ intensity: number; waterline: number; seed: string }> = ({ intensity, waterline, seed }) => {
+const Water: FC<{ intensity: number; waterline: number; seed: string; foot: number }> = ({ intensity, waterline, seed, foot }) => {
   const f = useCurrentFrame();
   const { width, height, u } = useTheme();
   const top = height * waterline;
   const n = Math.round(18 + 40 * intensity);
   return (
-    <div style={{ position: 'absolute', left: 0, right: 0, top, bottom: 0, mixBlendMode: 'screen', pointerEvents: 'none', overflow: 'hidden' }}>
+    <div style={{ position: 'absolute', left: 0, right: 0, top, bottom: -foot, mixBlendMode: 'screen', pointerEvents: 'none', overflow: 'hidden' }}>
       {Array.from({ length: n }, (_, i) => {
         const r = (k: string) => random(`${seed}:water:${k}:${i}`);
         const depth = r('y');
@@ -184,24 +202,26 @@ const Water: FC<{ intensity: number; waterline: number; seed: string }> = ({ int
   );
 };
 
-export const Effect: FC<{ effect: RenderEffect; seed: string }> = ({ effect, seed }) => {
+/** An effect over the frame; `foot` (px): how far below the frame's box its set's picture is carried down (KI-783). */
+export const Effect: FC<{ effect: RenderEffect; seed: string; foot?: number }> = ({ effect, seed, foot = 0 }) => {
   const { kind, intensity, position } = effect;
   const cartoon = effect.variant === 'cartoon';
   switch (kind) {
     case 'snow':
-      return cartoon ? <CartoonSnow intensity={intensity} seed={seed} /> : <Particles kind={kind} intensity={intensity} seed={seed} />;
+      return cartoon ? <CartoonSnow intensity={intensity} seed={seed} foot={foot} /> : <Particles kind={kind} intensity={intensity} seed={seed} foot={foot} />;
     case 'dust':
     case 'embers':
-      return <Particles kind={kind} intensity={intensity} seed={seed} />;
+      return <Particles kind={kind} intensity={intensity} seed={seed} foot={foot} />;
     case 'rain':
-      return <Rain intensity={intensity} seed={seed} />;
+      return <Rain intensity={intensity} seed={seed} foot={foot} />;
     case 'fog':
     case 'smoke':
+      // Its drifting bands are drawn whole wherever they reach, below the frame's box too.
       return <Haze kind={kind} intensity={intensity} seed={seed} />;
     case 'candle':
-      if (cartoon) return <CartoonGlow intensity={intensity} x={position?.x ?? 0.5} y={position?.y ?? 0.45} />;
-      return <Candle intensity={intensity} x={position?.x ?? 0.5} y={position?.y ?? 0.45} seed={seed} />;
+      if (cartoon) return <CartoonGlow intensity={intensity} x={position?.x ?? 0.5} y={position?.y ?? 0.45} foot={foot} />;
+      return <Candle intensity={intensity} x={position?.x ?? 0.5} y={position?.y ?? 0.45} seed={seed} foot={foot} />;
     case 'water':
-      return <Water intensity={intensity} waterline={position?.y ?? 0.62} seed={seed} />;
+      return <Water intensity={intensity} waterline={position?.y ?? 0.62} seed={seed} foot={foot} />;
   }
 };

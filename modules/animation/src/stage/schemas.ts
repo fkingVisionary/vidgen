@@ -107,6 +107,11 @@ export const SceneOutput = z
     shapes: z.array(ShapeOutput).max(24),
     /** Camera beats (cuts, punch-ins, pans) on words; none: a still camera. */
     camera: z.array(CameraOutput).max(40),
+    /**
+     * KI-781: in a set drawn with several floors (a building cut open, a raised bench), the one the scene's people stand
+     * on, named as the set's description names it ("the vault"); null or absent: a set with one floor.
+     */
+    floor: z.string().trim().max(120).nullable().optional(),
   })
   .strict();
 export type SceneOutput = z.infer<typeof SceneOutput>;

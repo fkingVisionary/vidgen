@@ -2,6 +2,7 @@ import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StagePose 
 import { STAGE_MOTION, facingAt, poseIndexAt } from '@docengine/render';
 import { posesFolded } from './framing.ts';
 import { poseShift } from './motion.ts';
+import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
@@ -447,7 +448,9 @@ export function leaveBeforeCut(
   next: RenderStageParams | null,
   o: { has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined; calm?: boolean },
 ): { params: RenderStageParams; notes: string[] } {
-  if (!next || !p.set.background || next.set.background !== p.set.background) return { params: p, notes: [] };
+  // The next shot of the same place (a floor of a picture drawn with several is a place of its own, KI-781).
+  const place = placeOfSet(p.set);
+  if (!next || !place || placeOfSet(next.set) !== place) return { params: p, notes: [] };
   // Who of this shot the next one opens on: each of its people there from its first frame, matched to this shot's copies.
   const here = new Map([...copiesOf(p)].map(([who, as]) => [who, as.map((a) => ({ x: a.x, id: a.id }))]));
   const opens = new Set<string>();
@@ -629,14 +632,14 @@ export function keepSizes(p: RenderStageParams, before: Sizing | undefined): { p
  */
 export function posesAhead(p: RenderStageParams, after: readonly (RenderStageParams | null)[]): Map<string, StagePose[]> {
   const out = new Map<string, StagePose[]>();
-  const place = p.set.background;
+  const place = placeOfSet(p.set);
   if (!place) return out;
   // Each person's copies followed (left to right): the spot each keeps, and the actor of this scene it is.
   let follow = new Map<string, { x: number; id: string }[]>();
   for (const [who, as] of copiesOf(p)) follow.set(who, as.map((a) => ({ x: a.x, id: a.id })));
   for (const q of after) {
     if (!follow.size) break;
-    if (!q || q.set.background !== place) continue;
+    if (!q || placeOfSet(q.set) !== place) continue;
     const match = copiesMatched(q, follow);
     const next = new Map<string, { x: number; id: string }[]>();
     for (const a of [...q.actors].sort((s, t) => s.x - t.x)) {

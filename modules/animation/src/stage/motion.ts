@@ -57,8 +57,11 @@ export function withoutMissing(p: RenderStageParams, has: (path: string) => bool
 
 const SNAP_GAP_MS = 450;
 
-/** Camera punch-ins every `step` ms where no camera key is near, toggling the zoom about the camera's pose there (snapped on the beat, or eased slowly into it). */
-function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number, ease: StageCameraEase = 'snap'): StageCameraKey[] {
+/**
+ * Camera punch-ins every `step` ms where no camera key is near, toggling the zoom about the camera's pose there (snapped
+ * on the beat, or eased slowly into it); looking down as far as the set's carried-down `foot` lets it (KI-783).
+ */
+function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number, ease: StageCameraEase = 'snap', foot = 0): StageCameraKey[] {
   const out = [...keys];
   let n = 0;
   for (let t = step; t < sceneMs - 100; t += step) {
@@ -66,7 +69,7 @@ function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number
     const pose = cameraAt(out.slice().sort((a, b) => a.atMs - b.atMs), t);
     const zoom = Math.round((pose.zoom >= 1.5 ? pose.zoom - 0.07 : n % 2 === 0 ? pose.zoom + 0.07 : Math.max(1, pose.zoom - 0.07)) * 1000) / 1000;
     const room = Math.max(0, 0.5 - 0.5 / zoom - 0.001);
-    out.push({ atMs: Math.round(t), zoom, x: Math.max(-room, Math.min(room, pose.x)), y: Math.max(-room, Math.min(room, pose.y)), ease });
+    out.push({ atMs: Math.round(t), zoom, x: Math.max(-room, Math.min(room, pose.x)), y: Math.max(-room, Math.min(room + foot, pose.y)), ease });
     n++;
   }
   return out.sort((a, b) => a.atMs - b.atMs);
@@ -87,7 +90,7 @@ export function ensureMotion(input: RenderStageParams, sceneMs: number, maxHoldM
   if (longest <= maxHoldMs) return { params, longestStillMs: longest, fixed: false };
   for (const fraction of [0.75, 0.5, 0.35]) {
     const step = Math.max(500, Math.floor(maxHoldMs * fraction));
-    const keys = punchIns(params.camera.keys, sceneMs, step, calm ? 'smooth' : 'snap');
+    const keys = punchIns(params.camera.keys, sceneMs, step, calm ? 'smooth' : 'snap', params.set.foot ?? 0);
     let next: RenderStageParams = { ...params, camera: { keys } };
     if (keys.length > RENDER_LIMITS.stage.maxKeys && params.actors.length && !calm) {
       // No room for more camera keys: idle hops of the first actor on stage instead.
@@ -241,7 +244,7 @@ export function holdsEveryoneAt(p: RenderStageParams, ms: number, aspect?: Sprit
   const hi = Math.min(1, Math.max(...on.map((a) => a.x + hw(a))) + FRAME_MARGIN);
   const overhead = [...p.pops.filter(shown).map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble' && shown(sh)).map((sh) => sh.y - sh.h / 2)];
   const top = Math.max(0, Math.min(...on.map(topOf), ...overhead) - FRAME_MARGIN_Y);
-  const bottom = Math.min(1, Math.max(...on.map((a) => a.y)) + FRAME_MARGIN_Y);
+  const bottom = Math.min(1 + (p.set.foot ?? 0), Math.max(...on.map((a) => a.y)) + FRAME_MARGIN_Y);
   const c = cameraAt(p.camera.keys, ms);
   const half = 0.5 / c.zoom;
   // keepActorsInFrame rounds a window's centre to three decimals, toward the middle.
@@ -279,17 +282,24 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
   const lo = Math.max(0, Math.min(...actors.map((a) => a.x - actorHalfWidth(a, aspect))) - FRAME_MARGIN);
   const hi = Math.min(1, Math.max(...actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN);
   const overhead = [...p.pops.map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble').map((sh) => sh.y - sh.h / 2)];
+  // The set's foot carried down under its picture: the window may look that far below it (KI-783).
+  const foot = p.set.foot ?? 0;
   const top = Math.max(0, Math.min(...actors.map(topOf), ...overhead) - FRAME_MARGIN_Y);
-  const bottom = Math.min(1, Math.max(...actors.map((a) => a.y)) + FRAME_MARGIN_Y);
+  const bottom = Math.min(1 + foot, Math.max(...actors.map((a) => a.y)) + FRAME_MARGIN_Y);
   let changed = 0;
-  /** A window's centre along one axis: slid to cover [from, to], kept inside the set; then as the key's offset inside the room its zoom leaves. */
-  const slide = (offset: number, from: number, to: number, half: number, room: number): number => {
+  /**
+   * A window's centre along one axis: slid to cover [from, to], kept inside the set (`beyond` past its far edge: the
+   * carried-down foot, down); then as the key's offset inside the room its zoom leaves.
+   */
+  const slide = (offset: number, from: number, to: number, half: number, room: number, beyond = 0): number => {
     let centre = 0.5 + offset;
     centre = Math.min(centre, from + half);
     centre = Math.max(centre, to - half);
-    centre = Math.max(half, Math.min(1 - half, centre));
-    // Rounded toward the centre, inside the room the zoom leaves (rounding up once looked 0.0001 past the set).
-    return Math.max(-room, Math.min(room, Math.trunc((centre - 0.5) * 1000) / 1000));
+    centre = Math.max(half, Math.min(1 + beyond - half, centre));
+    // Rounded toward the centre, inside the room the zoom leaves (rounding up once looked 0.0001 past the set); a hair
+    // of floating-point error is not rounded away (0.5 + 0.299 − 0.5 is 0.29899…, once moving a key that held everyone: KI-785).
+    const v = (centre - 0.5) * 1000;
+    return Math.max(-room, Math.min(room + beyond, Math.trunc(v + Math.sign(v) * 1e-6) / 1000));
   };
   const keys = p.camera.keys.map((k) => {
     const zoom = Math.max(1, Math.min(k.zoom, 1 / Math.max(hi - lo, 1e-6), 1 / Math.max(bottom - top, 1e-6)));
@@ -297,7 +307,7 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
     const z = Math.round(zoom * 1000) / 1000;
     const room = Math.max(0, Math.floor((0.5 - 0.5 / z) * 1000) / 1000);
     const x = slide(k.x, lo, hi, half, room);
-    const y = slide(k.y, top, bottom, half, room);
+    const y = slide(k.y, top, bottom, half, room, foot);
     if (z === k.zoom && x === k.x && y === k.y) return k;
     changed++;
     return { ...k, zoom: z, x, y };

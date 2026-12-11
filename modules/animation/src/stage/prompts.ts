@@ -16,7 +16,7 @@ import { soundSection } from '../sfx/prompt.ts';
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.9-2026-12-09';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.10-2026-12-11';
 
 /**
  * Added to the render's checkpoint version when the channel has staging rules (SW-031): its prompts, its answer
@@ -26,9 +26,10 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.9-2026-12-0
  * character of the same answer (any other key is dropped with its person), a re-staging is told the people the render
  * added and how many more it may add, and the checks before the render include the cast check. 4 (STAGE-1): never the
  * same character twice in a scene (ONE_DRAWING_RULE). 5 (KI-701): where people are drawn alone (the anchors are style
- * only), the base drawing is said to be empty-handed (EMPTY_HANDED_BASE).
+ * only), the base drawing is said to be empty-handed (EMPTY_HANDED_BASE). 6 (KI-781): the cut-out cartoon without a guide
+ * names the floor of a set with several that each scene's people stand on (FLOOR_STAGING_RULE).
  */
-export const STAGING_PROMPT_VERSION = 'staging-5';
+export const STAGING_PROMPT_VERSION = 'staging-6';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -220,6 +221,15 @@ export const LARGE_STAGING_RULE =
   '- A VEHICLE OR A LARGE OBJECT (marked LARGE in the cast) stands on the floor or the ground at its real size (a car comes up to an adult\'s chest or shoulder): give it placement "rests", or "moves" along the floor (never an arc), and an x behind or beside the people, never in front of a face. Nobody holds, carries or throws it; code sets it on the floor, behind the actors.';
 
 /**
+ * KI-781, the cut-out cartoon without a guide: a set drawn with several floors (story 1's depot cut open, its cash cages
+ * upstairs and its vault in the basement) has each scene's people on one of them, named by the staging; code stands
+ * them on it (floors.ts). Named in every scene of such a set, so that no scene is left to a "main" floor the staging
+ * and the set's reading might not agree on.
+ */
+export const FLOOR_STAGING_RULE =
+  '- A SET WITH SEVERAL FLOORS (a building drawn cut open with an upper floor or a basement, a courtroom with a raised bench, a hall with a stage, as its description says): in each scene its people stand on ONE of them. Name it in the scene\'s "floor" in a few words, by where it is and what is there as the set\'s description says ("the upper floor with the cash cages", "the underground vault", "the counting centre", "the judge\'s raised bench"), in every scene in that set, and stage the people on the floor line as always: code stands them on that floor at its size, and a scene on another floor of the set is another place. Leave floor null in a set with one floor.';
+
+/**
  * PILOT-FIX-5a, a channel that stages its maps (stagesMaps): a map shot is a scene in its painted map set with its
  * people, never a schematic. A render under such a guide records STAGED_MAPS_SUFFIX.
  */
@@ -271,7 +281,8 @@ ${captionsRule(band)}` : ''}
 - COUNT AS THE NARRATION DOES: show as many of an object as the words say (two boxes are two, never four), and an object a person holds in their pose is never also a prop in that shot.${s.grounded ? ' An object set down stays where it was put: in the next shots in the same set it rests at the same x until someone picks it up (code keeps a resting prop at its spot from shot to shot in one place).' : ''}${mode === 'none' ? `
 - A TRANSITION SHOT IS A TURN IN THE STORY, NEVER A CARD: stage it in the set of the shot before it, with the people of that scene doing the turn (a freeze mid-step, a double take, walking backwards for a rewind, a glance at the clock), and let the camera carry it (a quick pan, a punch-in, a slow push).` : ''}
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.${cartoonWithoutGuide(v) ? `
-${LARGE_STAGING_RULE}` : ''}${stagesMaps(guide) ? `
+${LARGE_STAGING_RULE}
+${FLOOR_STAGING_RULE}` : ''}${stagesMaps(guide) ? `
 ${MAP_STAGING_RULE}` : ''}${stagesCharts(guide) ? `
 ${CHART_STAGING_RULE}` : ''}
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
@@ -301,6 +312,12 @@ ${soundSection(guide)}Return one scene per shot given (shotKey as given), and th
 const line = (label: string, value: string | null | undefined) => (value?.trim() ? `${label}: ${value.trim()}` : null);
 
 /**
+ * How much of a set's description the brief gives (KI-781): enough to say its floors. Story 1's depot cut open lost its
+ * underground vault to a cut at 160 characters, after its cages and its counting centre.
+ */
+export const SET_BRIEF_CHARS = 320;
+
+/**
  * The art director's cast as the brief lists it (the choreographer stages with it only). A re-staging where the
  * choreographer may add people (`extras`, PILOT-FIX-6) also lists the people the render added before it, by key, and
  * how many more it may add: without them a re-staging could only ask again for a clerk it already had, under a new
@@ -313,7 +330,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
     ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? '; LARGE: it stands on the floor behind or beside the people, never held' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
-    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, 160)} (shots ${x.shots.join(', ')})`),
+    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})`),
     ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
   ].join('\n');
 }
@@ -322,7 +339,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
 export function castBrief(cast: CastIndex): string {
   const chars = cast.characters.map((c) => `- character ${c.key} — ${c.name} [${c.basis}${c.nameLabel ? ', name label' : ''}]: ${c.description.slice(0, 200)}; poses: neutral${c.poses.length ? `, ${c.poses.join(', ')}` : ''}`);
   const props = cast.props.map((p) => `- prop ${p.key} — ${p.name}: ${p.description.slice(0, 160)}`);
-  const sets = cast.sets.map((s) => `- set ${s.key} — ${s.name}: ${s.description.slice(0, 160)}`);
+  const sets = cast.sets.map((s) => `- set ${s.key} — ${s.name}: ${s.description.slice(0, SET_BRIEF_CHARS)}`);
   return [
     'CAST LIBRARY INDEX (already drawn: free to use)',
     ...(chars.length ? chars : ['- no characters yet']),

@@ -2,6 +2,7 @@ import type { AnimationCheck, RenderStageParams, StageActor } from '@docengine/c
 import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { poseShift } from './motion.ts';
+import { placeOfSet } from './place.ts';
 import { personOf, type HeadPlace } from './places.ts';
 import { SAME_SPOT } from './prop-cuts.ts';
 import { isInsertCard } from './rules.ts';
@@ -122,7 +123,8 @@ const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'MOVE', 'SIZE', 'R
 /** What is left of continuity at the cuts within one place, the most visible first (see above). */
 export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift): ContinuityFlag[] {
   const out: ContinuityFlag[] = [];
-  const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? ((s.params as RenderStageParams).set.background ?? null) : null);
+  // A floor of a picture drawn with several is a place of its own (KI-781).
+  const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
   scenes.forEach((b, j) => {
     const place = placeOf(b);
     if (!place) return;

@@ -6,7 +6,7 @@ import { FLOOR_Y } from './rules.ts';
 import { SET_SCALE_STILL, STAGED_ADULT, setScaleOf, stagedAdult, toSetScale } from './set-scale.ts';
 import { spaceActors } from './spacing.ts';
 import { MAX_TABLE_RISE, groundedSurfaces, tableRiseOf } from './staging.ts';
-import { KEEP_CLEAR_LINE, STAND_LINE, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type SetSurfaces, type Stand } from './surfaces.ts';
+import { FLOORS_LINE, KEEP_CLEAR_LINE, STAND_LINE, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type SetSurfaces, type Stand } from './surfaces.ts';
 
 /**
  * KI-694: people at the set's own scale. Story 1's fourth render stood its people 0.55 of the frame tall on every set:
@@ -191,13 +191,14 @@ describe('the staging laid on the set at its own scale (KI-694)', () => {
 
 describe("the set's reading says where its people stand (KI-694)", () => {
   it('the cut-out cartoon asks it in one more line, and a set read before is read again once', () => {
-    expect(surfacesClearSystemPrompt()).toBe(`${surfacesSystemPrompt()}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}`);
+    expect(surfacesClearSystemPrompt()).toBe(`${surfacesSystemPrompt()}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}\n${FLOORS_LINE}`);
     expect(surfacesSystemPrompt()).not.toContain('stand:');
     expect(STAND_LINE).toMatch(/door is about 1\.15 people tall/);
     expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [], keepClear: [], stand: { y: 0.76, x0: 0.14, x1: 0.86, person: 0.13 } }).success).toBe(true);
     expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [], keepClear: [], stand: null }).success).toBe(true);
-    const mapped = { floorY: 0.9, surfaces: [], keepClear: [] };
-    expect(storedSurfaces(mapped, true)).toBeNull();
+    // (and its other floors, KI-781: a set read where its people stand but not its floors is read again once)
+    const mapped = { floorY: 0.9, surfaces: [], keepClear: [], floors: [] };
+    expect(storedSurfaces({ floorY: 0.9, surfaces: [], keepClear: [] }, true)).toBeNull();
     expect(storedSurfaces({ ...mapped, stand: null }, true)).toEqual({ ...mapped, stand: null });
     expect(storedSurfaces({ ...mapped, stand: HANGAR_STAND }, true)).toEqual({ ...mapped, stand: HANGAR_STAND });
     expect(storedSurfaces({ floorY: 0.9, surfaces: [] }, false)).toEqual({ floorY: 0.9, surfaces: [] });

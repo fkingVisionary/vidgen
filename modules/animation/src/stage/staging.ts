@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { stagingRules, visualPolicy, type StagingRules } from '../visual-policy.ts';
 import { captionHits, captionsReason } from './captions.ts';
+import { UNDER_FLOOR, floorUnder, surfacesAt } from './floors.ts';
 import type { SpriteAspect } from './motion.ts';
 import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
@@ -64,19 +65,24 @@ const NOT_GROUND = /\b(sills?|window\w*|ledges?|shel(f|ves)|mantel\w*|mantlepiec
  * is a seventh of the frame, and a shelf a third of the frame over the floor is two people up).
  */
 export const tableRiseOf = (s: Pick<SetSurfaces, 'stand'>): number => MAX_TABLE_RISE * Math.min(1, (s.stand?.person ?? STAGED_ADULT) / STAGED_ADULT);
-/** How far under the floor line a table top may be read (its own rounding) before it is on a floor below (KI-694: a building drawn cut open). */
-const UNDER_FLOOR = 0.02;
 
 /**
  * A set's surfaces with only the floor and the table tops (SW-031): the clog on the window ledge never again. Where the
  * set says where its people stand (KI-694), a surface under their feet line is on another floor (a building drawn cut
- * open), and the rise is to their scale. What else the reading holds is kept: dropping it (KI-780) lost the vehicles
- * painted in a set whenever one of its surfaces was left out, and people were stood in front of them again.
+ * open), and the rise is to their scale. Where it names its other floors (KI-781), a table top is kept on whichever
+ * floor it stands on, within the rise of that floor's people. What else the reading holds is kept: dropping it (KI-780)
+ * lost the vehicles painted in a set whenever one of its surfaces was left out, and people were stood in front of them
+ * again.
  */
 export function groundedSurfaces(s: SetSurfaces | null): SetSurfaces | null {
   if (!s) return s;
   const rise = tableRiseOf(s);
-  const keep = (x: Surface) => !NOT_GROUND.test(x.label) && x.y >= s.floorY - rise && (!s.stand || x.y <= s.floorY + UNDER_FLOOR);
+  const onItsFloor = (x: Surface) => {
+    const i = floorUnder(x, s);
+    const floor = i === null ? null : i < 0 ? s.stand! : s.floors![i]!;
+    return !!floor && x.y >= floor.y - tableRiseOf({ stand: floor });
+  };
+  const keep = s.stand && s.floors?.length ? (x: Surface) => !NOT_GROUND.test(x.label) && onItsFloor(x) : (x: Surface) => !NOT_GROUND.test(x.label) && x.y >= s.floorY - rise && (!s.stand || x.y <= s.floorY + UNDER_FLOOR);
   const surfaces = s.surfaces.filter(keep);
   return surfaces.length === s.surfaces.length ? s : { ...s, surfaces };
 }
@@ -219,7 +225,7 @@ export function stagingProblems(a: {
   shots: readonly ShotInput[];
   answered?: ReadonlyMap<string, { pops?: readonly { text: string }[] }>;
   caught?: readonly { id: string; shotKey: string | null; notes: readonly string[] }[];
-  /** Background path → its surfaces as the props are grounded on them. */
+  /** Background path → its surfaces as the props are grounded on them (each scene's on its own floor, KI-781). */
   surfaces?: ReadonlyMap<string, SetSurfaces | null>;
   /** The large objects (PILOT-FIX-5a): grounded only with every key on the floor (never on a table, carried or flying). */
   large?: LargeProps;
@@ -259,7 +265,8 @@ export function stagingProblems(a: {
       }
     }
     if (a.rules.grounded) {
-      const where = a.surfaces?.get(p.set.background ?? '') ?? null;
+      // On the floor of the set its people stand on (KI-781): a prop down in the basement is on its floor there.
+      const where = surfacesAt(a.surfaces, p.set);
       const floating = propIssues(p, where, undefined, true, a.large).filter((i) => i.kind === 'floats');
       const left = (a.caught ?? []).filter((c) => c.id === scene.id).flatMap((c) => c.notes.filter((n) => /left out/.test(n)));
       if (floating.length || left.length) {

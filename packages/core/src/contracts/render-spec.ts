@@ -356,8 +356,32 @@ export const StageSet = z.object({
    * under a wobbly `kerb` line (the cut-out look's outline); above it, if a gap is left, `top` (else `colour`).
    */
   extend: z.object({ colour: Colour, kerb: Colour, top: Colour.optional() }).optional(),
+  /**
+   * KI-781: which of the background's floors the scene's people stand on, where the picture shows several (a building
+   * drawn cut open: its upper floor, its basement; a raised bench), named as the scene builder's reading of the set
+   * names it. The renderer draws nothing from it: the builder stands the people on that floor, and a floor is a place
+   * of its own for what carries over a cut. Absent: the background's main floor.
+   */
+  floor: z.string().min(1).max(80).optional(),
+  /**
+   * KI-783: how far below its bottom edge the background's plain foot is carried down, a share of the picture's height
+   * (drawn in `colour`, under the set's grade as the picture is): the camera may look that far past the picture's foot.
+   * A floor drawn at the very foot of its picture (a building drawn cut open, its basement on the picture's bottom edge)
+   * would otherwise be framed with its people's hands under the burned captions; the hand-made cut drew that building
+   * higher, on a plain ground. Absent: the camera never looks past the picture.
+   */
+  foot: z.number().min(0).max(RENDER_LIMITS.stage.maxFoot).optional(),
 });
 export type StageSet = z.infer<typeof StageSet>;
+
+/**
+ * How far off the set's middle a camera key at `zoom` may look without showing past the picture: `room` sideways and
+ * up, `down` downward (`room` and the set's carried-down foot, KI-783).
+ */
+export const cameraRoomOf = (zoom: number, set?: { foot?: number | undefined } | null): { room: number; down: number } => {
+  const room = Math.max(0, 0.5 - 0.5 / zoom);
+  return { room, down: room + (set?.foot ?? 0) };
+};
 
 export const StagePose = z.object({
   atMs: Ms,
@@ -491,7 +515,10 @@ export const StageShape = z.object({
 });
 export type StageShape = z.infer<typeof StageShape>;
 
-/** Where the camera looks: zoom ≥ 1 about the view centre (0.5 + x, 0.5 + y) of the set; it never shows past the set's edge. */
+/**
+ * Where the camera looks: zoom ≥ 1 about the view centre (0.5 + x, 0.5 + y) of the set; it never shows past the set's
+ * edge (below it, past the foot the set carries down: StageSet.foot).
+ */
 export const StageCameraKey = z.object({
   atMs: Ms,
   zoom: z.number().min(1).max(RENDER_LIMITS.maxZoom),
@@ -563,9 +590,10 @@ const stageShapeIssues = (p: z.infer<typeof StageParamsObject>): StageIssue[] =>
   const keys = p.camera.keys;
   if (!ascending(keys.map((k) => k.atMs), true)) out.push({ path: ['camera', 'keys'], message: 'Camera keys are out of time order' });
   keys.forEach((k, i) => {
-    const room = 0.5 - 0.5 / k.zoom + 1e-6;
-    if (Math.abs(k.x) > room || Math.abs(k.y) > room) {
-      out.push({ path: ['camera', 'keys', i], message: `At zoom ${k.zoom} the camera can look at most ${(room - 1e-6).toFixed(3)} off centre (it would show past the set)` });
+    const { room, down } = cameraRoomOf(k.zoom, p.set);
+    if (Math.abs(k.x) > room + 1e-6 || k.y < -room - 1e-6 || k.y > down + 1e-6) {
+      const below = down > room ? ` (${down.toFixed(3)} down, past the set's carried-down foot)` : '';
+      out.push({ path: ['camera', 'keys', i], message: `At zoom ${k.zoom} the camera can look at most ${room.toFixed(3)} off centre${below} (it would show past the set)` });
     }
   });
   return out;

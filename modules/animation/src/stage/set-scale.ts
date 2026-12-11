@@ -28,8 +28,9 @@ import type { Stand } from './surfaces.ts';
  *   it keeps its zoom (an establishing shot shows the whole place).
  *
  * Everything after (the spacing, keeping people where they stood in a place, the narrator's corner, the captions)
- * works on the staging at the set's scale. The people's floor is not yet per person: a judge at a raised bench or a
- * robber on a cut-open building's upper floor stands on the set's one floor line (KI-781).
+ * works on the staging at the set's scale. A set with several floors (a building drawn cut open, a raised bench) lays
+ * each scene on the floor its staging named, at that floor's scale (floors.ts, KI-781). Within a scene everyone stands
+ * on that one floor: a judge at a raised bench with the clerk below them is not yet staged (KI-781's rest).
  */
 
 /** A standing adult as the staging draws one where it has nobody to go by (the middle of ACTOR_HEIGHT). */
@@ -84,12 +85,17 @@ export function setScaleOf(p: Pick<RenderStageParams, 'actors' | 'camera'>, stan
 /**
  * The scene's staging laid on its set's floor at the set's own scale (see above), with a note saying so; as it was
  * where it stands there already, on an insert card and where nothing is staged.
+ *
+ * The camera looks down as far as the set's carried-down foot allows (StageSet.foot, KI-783). `past`: how far below
+ * its picture's foot the camera would have looked to show the staging as composed (0: never), whatever the set
+ * carries down: a floor drawn near the foot of its picture (a basement drawn cut open) needs it, or its people are
+ * framed low, under the captions.
  */
-export function toSetScale(p: RenderStageParams, stand: Stand): { params: RenderStageParams; notes: string[] } {
-  if (isInsertCard(p)) return { params: p, notes: [] };
+export function toSetScale(p: RenderStageParams, stand: Stand): { params: RenderStageParams; notes: string[]; past: number } {
+  if (isInsertCard(p)) return { params: p, notes: [], past: 0 };
   const staged = p.actors.length || p.props.some((x) => !x.piece) || p.pops.length || p.shapes.length;
   const s = staged ? setScaleOf(p, stand) : null;
-  if (!s) return { params: p, notes: [] };
+  if (!s) return { params: p, notes: [], past: 0 };
   const k = s.scale;
   const X = (x: number) => s.to.x + (x - s.from.x) * k;
   const Y = (y: number) => s.to.y + (y - s.from.y) * k;
@@ -118,15 +124,20 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
     ...(shrunk && x.strokeWidth !== 0 ? { strokeWidth: Math.max(1, Math.round((x.strokeWidth ?? 6) * k * 10) / 10) } : {}),
     ...(x.tail ? { tail: { x: round3(offX(x.tail.x)), y: round3(offY(x.tail.y)) } } : {}),
   }));
+  let past = 0;
   const keys = p.camera.keys.map((c): StageCameraKey => {
     const zoom = round3(Math.min(RENDER_LIMITS.maxZoom, c.zoom * s.zoom));
-    // Inside the room the zoom leaves, rounded toward the middle (rounding out once looked 0.0001 past the set).
+    // Inside the room the zoom leaves, rounded toward the middle (rounding out once looked 0.0001 past the set), and
+    // down as far as the set's foot is carried (KI-783).
     const room = Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000);
-    const aim = (v: number) => clamp(Math.trunc(v * 1000) / 1000, -room, room);
-    return { ...c, zoom, x: aim(X(0.5 + c.x) - 0.5), y: aim(Y(0.5 + c.y) - 0.5) };
+    const down = Math.max(0, Math.floor((0.5 - 0.5 / zoom + (p.set.foot ?? 0)) * 1000) / 1000);
+    const x = clamp(Math.trunc((X(0.5 + c.x) - 0.5) * 1000) / 1000, -room, room);
+    const y = Math.trunc((Y(0.5 + c.y) - 0.5) * 1000) / 1000;
+    past = Math.max(past, y - room);
+    return { ...c, zoom, x, y: clamp(y, -room, down) };
   });
   const people = p.actors.length ? `a standing adult is drawn ${round2(stand.person)} of the frame tall here, the staging drew ${round2(stagedAdult(p.actors))}: ` : '';
   const how = shrunk ? `the staging shrunk to ${Math.round(k * 100)}% and stood on the set's floor (feet at ${round2(stand.y)})` : `the people stood on the set's floor (feet at ${round2(stand.y)})`;
   const camera = s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
-  return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes: [`at the set's own scale (KI-694): ${people}${how}${camera}`] };
+  return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes: [`at the set's own scale (KI-694): ${people}${how}${camera}`], past: round3(Math.max(0, past)) };
 }

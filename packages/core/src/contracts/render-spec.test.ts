@@ -485,4 +485,32 @@ describe('the Short layout (docs/design/SHORTS.md)', () => {
     expect(set({ band: { x: -420, y: 120, scale: 2 } })).toBe(false);
     expect(set({ extend: { colour: 'brown', kerb: '#3b2f25' } })).toBe(false);
   });
+
+  it("a stage set's floor is an optional name that survives a parse (KI-781)", () => {
+    const parsed = renderSpec.StageSet.safeParse({ colour: '#f6e3b4', floor: 'the basement with the vault door' });
+    expect(parsed.success && parsed.data.floor).toBe('the basement with the vault door');
+    expect(renderSpec.StageSet.safeParse({ colour: '#f6e3b4', floor: '' }).success).toBe(false);
+    expect(renderSpec.StageSet.safeParse({ colour: '#f6e3b4', floor: 'x'.repeat(81) }).success).toBe(false);
+  });
+
+  it("the camera may look past the picture's foot only as far as the set carries it down, and only down (KI-783)", () => {
+    expect(renderSpec.cameraRoomOf(2)).toEqual({ room: 0.25, down: 0.25 });
+    expect(renderSpec.cameraRoomOf(2, { foot: 0.1 })).toEqual({ room: 0.25, down: 0.35 });
+    expect(renderSpec.cameraRoomOf(1, { foot: 0.1 })).toEqual({ room: 0, down: 0.1 });
+    expect(renderSpec.StageSet.safeParse({ colour: '#ffffff', foot: 0.1 }).success).toBe(true);
+    expect(renderSpec.StageSet.safeParse({ colour: '#ffffff', foot: 0.21 }).success).toBe(false);
+    expect(renderSpec.StageSet.safeParse({ colour: '#ffffff', foot: -0.01 }).success).toBe(false);
+    const at = (y: number, x = 0, foot?: number) => {
+      const p = stageParams({ camera: { keys: [{ atMs: 0, zoom: 2, x, y, ease: 'snap' }] } });
+      return RenderStageParams.safeParse({ ...p, set: { ...p.set, ...(foot === undefined ? {} : { foot }) } });
+    };
+    expect(at(0.25).success).toBe(true);
+    expect(at(0.3).success).toBe(false);
+    expect(at(0.3, 0, 0.1).success).toBe(true);
+    expect(at(0.35, 0, 0.1).success).toBe(true);
+    expect(at(0.36, 0, 0.1).success).toBe(false);
+    // Never up or sideways past the picture.
+    expect(at(-0.3, 0, 0.1).success).toBe(false);
+    expect(at(0, 0.3, 0.1).success).toBe(false);
+  });
 });
