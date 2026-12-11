@@ -3402,7 +3402,7 @@ and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut).
 
-### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764)
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767)
 
 With the narrator on, render 4 rebuilt from its own drawings still had 91
 faults at cuts within one place among the people the check can tell apart
@@ -3450,11 +3450,14 @@ scene builder now keeps a place's picture and people as they were:
   Everyone stands on one floor line, so a height is a size, not a depth.
 - The room (KI-764, `posesAhead` and `spaceActors`' `later`): a place's
   people are spaced once, with room for every pose they take in its later
-  shots while they stay there (followed through cutaways, not when drawn
-  twice), since `keepBlocking` keeps their spots at its cuts. The spacing
-  measures each drawing as drawn (the standing figure's width only for a
-  picture whose shape is unknown), and two people held at the cut who do
-  not overlap keep their distance: the air is for those being placed.
+  shots while they stay there (followed through cutaways; a person drawn
+  more than once copy by copy, KI-767), since `keepBlocking` keeps their
+  spots at its cuts. The spacing measures each drawing as drawn (the
+  standing figure's width only for a picture whose shape is unknown), and
+  two people held at the cut who do not overlap keep their distance: the
+  air is for those being placed. Where there is no room for everyone with
+  the poses to come, the shot is spaced by its own poses (`build.ts`, with
+  a note): a later shot may move them, but no one stands on anyone.
 - The presenter beat's room (KI-760, `narrate` in `stage/narrator.ts`,
   `visitBoxes` in `build.ts`): a presenter beat sets him beside the action,
   and where its shot had to be staged to make room for him
@@ -3474,14 +3477,47 @@ scene builder now keeps a place's picture and people as they were:
   join, the shot cut from is held to what it keeps clear itself
   (`JoinOpts.lastCorner`).
 
-A person drawn twice in a shot (render 4's two of a crew from one drawing,
-which KI-690 ended for new renders) keeps the shot's own poses and is not
-followed: which is whose cannot be told. Render 4 rebuilt with these: 4
-faults, all in such shots; 107 corners clear and none blocked, as before.
-With its 5 presenter beats staged shot by shot, 8; with their rooms kept
-through their visits, the same 4. What is left: heads that move under
-`MOVE_MIN` (at most 1% of the frame at three cuts), a place's light at
-such cuts (KI-765) and its props (KI-766).
+Render 4 rebuilt with these: 4 faults among the people the check can tell
+apart; 107 corners clear and none blocked, as before. With its 5
+presenter beats staged shot by shot, 8; with their rooms kept through
+their visits, the same 4.
+
+Copies of one drawing (KI-767, `copiesMatched`, `copiesNew` in
+`stage/places.ts`): two or more people drawn from one drawing in a shot
+(render 4's masked men, G4S staff and helicopter crews; KI-690 ended this
+for new renders) are told apart by where they stand.
+- The place's memories hold a list per person, one entry per copy, left
+  to right (`Blocking`: spot and head; `Facing`; `Posing`), of the copies
+  still there at the shot's end (one who walks off has left).
+- A shot's copies are matched to the remembered ones left to right, the
+  order-keeping way that moves them least (`matchInOrder`, a small
+  dynamic programme; an earlier spot wins a tie; one copy and one spot
+  always match). `keepBlocking`, `keepFacing` and `keepPosing` put each
+  copy where, facing and in the pose the copy it is was.
+- A copy left over is new to the place (`copiesNew`): it keeps its
+  entrance (`alreadyHere`) and is not held (`heldAtCut`), so the spacing
+  moves it rather than the people kept. Of a shot's copies, those the
+  next shot of the place does not open on, by the same matching, walk off
+  before the cut (`leaveBeforeCut`), and `posesAhead` follows each copy
+  into the place's later shots the same way.
+
+The spacing around people held at the cut (KI-767, `layoutIn` in
+`stage/spacing.ts`): two held people who overlap are moved apart only to
+the overlap rule's least and `AIR` (all the air moved render 4's pilot in
+the dock 3% of the frame for a judge's gavel a few shots on), and where a
+newcomer's air beside someone held would move them, the layout is tried
+again without that air and kept if it moves the held less (a second
+helicopter crewman coming on between an officer and the first moved the
+officer 3%).
+
+Render 4 rebuilt with all of these and its 5 presenter beats (no spend):
+138 faults before, 20 after (10 VANISH, 9 MOVE, 1 POSE), all but 4 among
+copies; among people the check can tell apart 4, the two moves 1.7% and
+1.4% of the frame, where they were 18.5% and 11.4%; no one stacked on one
+spot; 107 corners clear and none blocked. What is left: heads that move
+under `MOVE_MIN`, a turn added after the spacing widening a drawing into
+its neighbour (KI-768), a place's light at such cuts (KI-765) and its
+props (KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 

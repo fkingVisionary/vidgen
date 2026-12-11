@@ -95,8 +95,82 @@ export const personOf = (a: RenderStageParams['actors'][number]): string | null 
   return need.kind === 'character' ? need.key : need.key.split('/')[0]!;
 };
 
-/** Where each person stood in a place (person → x), as the story last left it. */
-export type Blocking = ReadonlyMap<string, number>;
+/** Where one of a person's copies stood in a place: its spot, and where its head was (KI-735). */
+export interface Spot {
+  x: number;
+  head: number;
+}
+
+/**
+ * Where each person stood in a place, as the story last left it (person → a spot for each copy of their drawing in the
+ * shot that left it, left to right: one for a person drawn once).
+ */
+export type Blocking = ReadonlyMap<string, readonly Spot[]>;
+
+/**
+ * Which of a shot's copies of each person is which of those a place remembers (KI-767): the copies of one drawing (two
+ * of a crew drawn alike: render 4's masked men, its G4S staff) are told apart by where they stand. A person's copies,
+ * left to right as staged, are matched to the place's spots for them, left to right, the order-keeping way that moves
+ * them least (actor id → the index of its spot); a copy left over is new to the place, and a spot left over was left by
+ * one who is not in the shot. One copy and one spot always match.
+ */
+export function copiesMatched(p: RenderStageParams, before: ReadonlyMap<string, readonly { x: number }[]> | undefined): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!before?.size) return out;
+  const copies = new Map<string, StageActor[]>();
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who !== null && before.get(who)?.length) copies.set(who, [...(copies.get(who) ?? []), a]);
+  }
+  for (const [who, as] of copies) {
+    const order = [...as].sort((a, b) => a.x - b.x);
+    matchInOrder(
+      order.map((a) => a.x),
+      before.get(who)!.map((s) => s.x),
+    ).forEach((j, i) => {
+      if (j !== null) out.set(order[i]!.id, j);
+    });
+  }
+  return out;
+}
+
+/**
+ * Each of `xs` (in order) matched to one of `ys` (in order) or to none: as many pairs as the shorter list has, the
+ * order kept, the sum of the distances the least (an earlier `ys` wins a tie).
+ */
+function matchInOrder(xs: readonly number[], ys: readonly number[]): (number | null)[] {
+  const swap = xs.length > ys.length;
+  const [a, b] = swap ? [ys, xs] : [xs, ys];
+  // least[i][j]: the least cost of a's first i matched into b's first j.
+  const least = a.map(() => new Array<number>(b.length + 1).fill(Number.POSITIVE_INFINITY));
+  least.unshift(new Array<number>(b.length + 1).fill(0));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = i; j <= b.length; j++) least[i]![j] = Math.min(least[i]![j - 1]!, least[i - 1]![j - 1]! + Math.abs(a[i - 1]! - b[j - 1]!));
+  }
+  const pairs: [number, number][] = [];
+  for (let i = a.length, j = b.length; i > 0; j--) {
+    if (j > i && least[i]![j] === least[i]![j - 1]) continue;
+    pairs.push([i - 1, j - 1]);
+    i--;
+  }
+  const out: (number | null)[] = xs.map(() => null);
+  for (const [i, j] of pairs) {
+    if (swap) out[j] = i;
+    else out[i] = j;
+  }
+  return out;
+}
+
+/**
+ * The copies of a person that a shot draws more often than the place remembers them (KI-767): new to the place,
+ * whoever else of their drawing stood there. They come on as newcomers do (alreadyHere, heldAtCut), so the spacing
+ * moves them rather than the people kept.
+ */
+export function copiesNew(p: RenderStageParams, before: ReadonlyMap<string, readonly { x: number }[]> | undefined): ReadonlySet<string> {
+  if (!before?.size) return new Set();
+  const matched = copiesMatched(p, before);
+  return new Set(p.actors.filter((a) => before.get(personOf(a) ?? '')?.length && !matched.has(a.id)).map((a) => a.id));
+}
 
 /**
  * Where a pose's head is drawn from the spot its actor stands on, a share of the frame's width (KI-735: pose-scale.ts's
@@ -107,15 +181,18 @@ export type HeadPlace = (a: Pick<StageActor, 'height' | 'flip'>, pose: Pick<Stag
 /**
  * The people already seen in this place stand where they stood, so a cut back to a place never moves them: each
  * person's first pose is put with its head where their head was when the story last left the place (KI-735; their x,
- * where no pose moved). A newcomer keeps the spot staged for them, and the spacing that follows makes room. Unknown
- * places change nothing.
+ * where no pose moved). A newcomer keeps the spot staged for them, and the spacing that follows makes room. Each copy
+ * of a person drawn more than once goes to the spot of the copy it is (copiesMatched): put on one spot, render 4's two
+ * G4S staff stood on top of each other (KI-767). Unknown places change nothing.
  */
 export function keepBlocking(p: RenderStageParams, before: Blocking | undefined, headAt: HeadPlace = poseShift): { params: RenderStageParams; notes: string[] } {
   if (!before?.size) return { params: p, notes: [] };
   let moved = 0;
+  const match = copiesMatched(p, before);
   const actors = p.actors.map((a) => {
     const who = personOf(a);
-    const head = who === null ? undefined : before.get(who);
+    const j = match.get(a.id);
+    const head = who === null || j === undefined ? undefined : before.get(who)![j]!.head;
     // The way they face at the cut (KI-740: keepFacing sets it first for whoever stood here when the shot before ended).
     const x = head === undefined ? undefined : head - headAt({ height: a.height, flip: facingAt(a, 0) }, a.poses[0]!);
     if (x === undefined || Math.abs(x - a.x) < 0.005) return a;
@@ -129,15 +206,29 @@ export function keepBlocking(p: RenderStageParams, before: Blocking | undefined,
  * The place's blocking after a scene: everyone in it where they now stand, the people not in it where they were. A
  * person is remembered by where their head is in their last pose (KI-735), facing the way they face at the end
  * (KI-740): every shot opens on the person's base drawing, so the next shot of the place puts that drawing's head where
- * this one left it, whatever pose they ended in.
+ * this one left it, whatever pose they ended in. A person drawn more than once is remembered by every copy (KI-767).
  */
 export function blockingAfter(p: RenderStageParams, before: Blocking | undefined, headAt: HeadPlace = poseShift): Blocking {
   const next = new Map(before ?? []);
-  for (const a of p.actors) {
-    const who = personOf(a);
-    if (who !== null) next.set(who, a.x + headAt({ height: a.height, flip: facingAt(a, Number.POSITIVE_INFINITY) }, a.poses[a.poses.length - 1]!));
-  }
+  for (const [who, as] of copiesOf(p)) next.set(who, as.map((a) => ({ x: a.x, head: a.x + headAt({ height: a.height, flip: facingAt(a, Number.POSITIVE_INFINITY) }, a.poses[a.poses.length - 1]!) })));
   return next;
+}
+
+/**
+ * A scene's people (person → their copies, left to right). Of a person drawn more than once, only the copies still
+ * there at its end, where any is: one who walks off has left, and the place keeps no spot for them (KI-767).
+ */
+function copiesOf(p: RenderStageParams): Map<string, StageActor[]> {
+  const out = new Map<string, StageActor[]>();
+  for (const a of [...p.actors].sort((s, t) => s.x - t.x)) {
+    const who = personOf(a);
+    if (who !== null) out.set(who, [...(out.get(who) ?? []), a]);
+  }
+  for (const [who, as] of out) {
+    const staying = as.filter((a) => !a.exit);
+    if (staying.length && staying.length < as.length) out.set(who, staying);
+  }
+  return out;
 }
 
 /** Who is still standing in a place when its scene ends (no exit): the people the next shot of that place cuts to. */
@@ -189,14 +280,15 @@ const opensOn = (a: StageActor): boolean => a.enter.from === 'here' || a.enter.f
  * jumping. A pop-up later in the shot is one too, and so is an entrance from a side at the cut (KI-740): the
  * choreographer times an entrance by a word, so render 4's people blinked out at the cut and popped back, or walked
  * on again, at the shot's first word, 40 to 360 ms in. A walk-on later in the shot keeps its entrance (they walk off
- * before the cut in the shot before: leaveBeforeCut).
+ * before the cut in the shot before: leaveBeforeCut). A copy of a person new to the place (`fresh`: copiesNew) keeps
+ * its entrance, as a newcomer does.
  */
-export function alreadyHere(p: RenderStageParams, before: Standing | null, place: string): { params: RenderStageParams; notes: string[] } {
+export function alreadyHere(p: RenderStageParams, before: Standing | null, place: string, fresh: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[] } {
   if (!before || before.place !== place || !before.people.size) return { params: p, notes: [] };
   let kept = 0;
   const actors = p.actors.map((a) => {
     const who = personOf(a);
-    if (who === null || !before.people.has(who) || a.enter.from === 'here' || !opensOn(a)) return a;
+    if (who === null || !before.people.has(who) || fresh.has(a.id) || a.enter.from === 'here' || !opensOn(a)) return a;
     kept += 1;
     return { ...a, enter: { atMs: 0, from: 'here' as const } };
   });
@@ -205,11 +297,12 @@ export function alreadyHere(p: RenderStageParams, before: Standing | null, place
 
 /**
  * The actors already standing here at the cut (KI-740): there from the first frame, people who were still standing in
- * this place when the story last left it. The spacing keeps them where they stand and moves the newcomers.
+ * this place when the story last left it. The spacing keeps them where they stand and moves the newcomers, a copy of a
+ * person new to the place among them (`fresh`: copiesNew, KI-767).
  */
-export function heldAtCut(p: RenderStageParams, before: Standing | null, place: string): ReadonlySet<string> {
+export function heldAtCut(p: RenderStageParams, before: Standing | null, place: string, fresh: ReadonlySet<string> = new Set()): ReadonlySet<string> {
   if (!before || before.place !== place || !before.people.size) return new Set();
-  return new Set(p.actors.filter((a) => a.enter.atMs === 0 && a.enter.from === 'here' && before.people.has(personOf(a) ?? '')).map((a) => a.id));
+  return new Set(p.actors.filter((a) => a.enter.atMs === 0 && a.enter.from === 'here' && !fresh.has(a.id) && before.people.has(personOf(a) ?? '')).map((a) => a.id));
 }
 
 // ── No one vanishes or turns round at a cut (KI-740) ──────────────────────────────────────────────────────────────
@@ -274,7 +367,9 @@ function sideOut(a: StageActor, all: readonly StageActor[], ms: number): 'left' 
  * (their base drawing, where the render has it). Render 4 cut from a room with someone in it to the same room without
  * them 19 times. An exit the choreographer timed too late to be over by the cut is brought forward the same way
  * (KI-729). Someone with no time to walk off stays, and a note says so. `next` is the next scene's staging when it is a
- * stage (null: anything else follows); on a calm stage hops and lines are not drawn, so they do not hold anyone.
+ * stage (null: anything else follows); on a calm stage hops and lines are not drawn, so they do not hold anyone. Of a
+ * person drawn more than once, the copies the next shot does not open on (by where they stand, copiesMatched) walk off
+ * (KI-767).
  */
 export function leaveBeforeCut(
   p: RenderStageParams,
@@ -283,14 +378,20 @@ export function leaveBeforeCut(
   o: { has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined; calm?: boolean },
 ): { params: RenderStageParams; notes: string[] } {
   if (!next || !p.set.background || next.set.background !== p.set.background) return { params: p, notes: [] };
-  const opening = openingPeople(next);
+  // Who of this shot the next one opens on: each of its people there from its first frame, matched to this shot's copies.
+  const here = new Map([...copiesOf(p)].map(([who, as]) => [who, as.map((a) => ({ x: a.x, id: a.id }))]));
+  const opens = new Set<string>();
+  for (const [id, j] of copiesMatched({ ...next, actors: next.actors.filter(opensOn) }, here)) {
+    const who = personOf(next.actors.find((a) => a.id === id)!);
+    if (who !== null) opens.add(here.get(who)![j]!.id);
+  }
   const latest = sceneMs - LEAVE_MIN_MS;
   const notes: string[] = [];
   let left = 0;
   let early = 0;
   const actors = p.actors.map((a) => {
     const who = personOf(a);
-    if (who === null || opening.has(who)) return a;
+    if (who === null || opens.has(a.id)) return a;
     const late = !!a.exit && (a.exit.to === 'left' || a.exit.to === 'right') && a.exit.atMs > latest;
     if (a.exit && !late) return a;
     const at = Math.max(sceneMs - LEAVE_MS, lastActionOf(a, !!o.calm) + SEEN_MS);
@@ -318,16 +419,19 @@ export function leaveBeforeCut(
   return { params: { ...p, actors }, notes: [...said, ...notes] };
 }
 
-/** Which way each person faced in a place when the story last left it (person → mirrored). */
-export type Facing = ReadonlyMap<string, boolean>;
+/**
+ * Which way each person faced in a place when the story last left it (person → for each copy of their drawing, left to
+ * right, its spot and whether it was mirrored: one for a person drawn once).
+ */
+export type Facing = ReadonlyMap<string, readonly { x: number; flip: boolean }[]>;
 
-/** The place's facings after a scene: everyone in it the way they face at its end, the people not in it as they were. */
+/**
+ * The place's facings after a scene: everyone in it the way they face at its end (every copy of a person drawn more
+ * than once, KI-767), the people not in it as they were.
+ */
 export function facingAfter(p: RenderStageParams, before: Facing | undefined): Facing {
   const next = new Map(before ?? []);
-  for (const a of p.actors) {
-    const who = personOf(a);
-    if (who !== null) next.set(who, facingAt(a, Number.POSITIVE_INFINITY));
-  }
+  for (const [who, as] of copiesOf(p)) next.set(who, as.map((a) => ({ x: a.x, flip: facingAt(a, Number.POSITIVE_INFINITY) })));
   return next;
 }
 
@@ -340,14 +444,17 @@ function facingFrom(a: StageActor, flip: boolean, turns: readonly number[]): Sta
 /**
  * Whoever is already standing here at the cut (`held`: heldAtCut) faces the way they faced when the story last left
  * the place (KI-740): the plan faces each person by where they stand in the group, so someone coming on beside them
- * turned them round at the cut. faceTheAction turns them to the group a moment later.
+ * turned them round at the cut. faceTheAction turns them to the group a moment later. Each copy of a person drawn more
+ * than once faces the way the copy it is faced (copiesMatched, KI-767).
  */
 export function keepFacing(p: RenderStageParams, held: ReadonlySet<string>, before: Facing | undefined): { params: RenderStageParams; notes: string[] } {
   if (!held.size || !before?.size) return { params: p, notes: [] };
   let kept = 0;
+  const match = copiesMatched(p, before);
   const actors = p.actors.map((a) => {
     const who = held.has(a.id) ? personOf(a) : null;
-    const was = who === null ? undefined : before.get(who);
+    const j = match.get(a.id);
+    const was = who === null || j === undefined ? undefined : before.get(who)![j]!.flip;
     if (was === undefined || was === facingAt(a, 0)) return a;
     kept += 1;
     return facingFrom(a, was, a.turns ?? []);
@@ -426,67 +533,50 @@ export function keepSizes(p: RenderStageParams, before: Sizing | undefined): { p
  * with room for every pose they take there. Laid out shot by shot, a wider pose a few shots on (a judge nodding, an
  * officer sliding a paper across a desk) spread people who stood still across the cut: they jumped. `after` is the
  * scenes after this one, in order (null: not a stage scene); the shots of other places between are cutaways, which
- * forget no one. A person not in a later shot of the place, or drawn twice in one or in this one (which is whose cannot
- * be told), is followed no further.
+ * forget no one. A person not in a later shot of the place is followed no further; each copy of a person drawn more
+ * than once is followed by where it stands, as the place keeps it (copiesMatched, KI-767).
  */
 export function posesAhead(p: RenderStageParams, after: readonly (RenderStageParams | null)[]): Map<string, StagePose[]> {
   const out = new Map<string, StagePose[]>();
   const place = p.set.background;
   if (!place) return out;
-  const twice = drawnTwice(p);
-  const follow = new Map<string, string>();
-  for (const a of p.actors) {
-    const who = personOf(a);
-    if (who !== null && !twice.has(who)) follow.set(who, a.id);
-  }
+  // Each person's copies followed (left to right): the spot each keeps, and the actor of this scene it is.
+  let follow = new Map<string, { x: number; id: string }[]>();
+  for (const [who, as] of copiesOf(p)) follow.set(who, as.map((a) => ({ x: a.x, id: a.id })));
   for (const q of after) {
     if (!follow.size) break;
     if (!q || q.set.background !== place) continue;
-    const there = drawnTwice(q);
-    for (const [who, id] of [...follow]) {
-      const mine = there.has(who) ? undefined : q.actors.find((a) => personOf(a) === who);
-      if (!mine) {
-        follow.delete(who);
-        continue;
-      }
-      out.set(id, [...(out.get(id) ?? []), ...mine.poses]);
+    const match = copiesMatched(q, follow);
+    const next = new Map<string, { x: number; id: string }[]>();
+    for (const a of [...q.actors].sort((s, t) => s.x - t.x)) {
+      const who = personOf(a);
+      const j = match.get(a.id);
+      if (who === null || j === undefined) continue;
+      const copy = follow.get(who)![j]!;
+      out.set(copy.id, [...(out.get(copy.id) ?? []), ...a.poses]);
+      next.set(who, [...(next.get(who) ?? []), copy]);
     }
+    follow = next;
   }
   return out;
 }
 
 // ── The pose kept at a cut (KI-762) ────────────────────────────────────────────────────────────────────────────────
 
-/** Each person's last pose in a place (person → the pose's picture), as the story last left it. */
-export type Posing = ReadonlyMap<string, string>;
+/**
+ * Each person's last pose in a place, as the story last left it (person → for each copy of their drawing, left to
+ * right, its spot and the picture of its last pose: one for a person drawn once).
+ */
+export type Posing = ReadonlyMap<string, readonly { x: number; sprite: string }[]>;
 
 /**
- * The poses people end a scene in, added to what their place remembered (KI-762). A person drawn twice in it (two of
- * a crew from one drawing) is forgotten: which pose is whose cannot be told.
+ * The poses people end a scene in, added to what their place remembered (KI-762): every copy of a person drawn more
+ * than once, by where it stands (KI-767).
  */
 export function posingAfter(p: RenderStageParams, before: Posing | undefined): Posing {
   const next = new Map(before ?? []);
-  const twice = drawnTwice(p);
-  for (const a of p.actors) {
-    const who = personOf(a);
-    if (who === null) continue;
-    if (twice.has(who)) next.delete(who);
-    else next.set(who, a.poses[a.poses.length - 1]!.sprite);
-  }
+  for (const [who, as] of copiesOf(p)) next.set(who, as.map((a) => ({ x: a.x, sprite: a.poses[a.poses.length - 1]!.sprite })));
   return next;
-}
-
-/** The people a scene draws more than once (two of a crew from one drawing). */
-function drawnTwice(p: RenderStageParams): ReadonlySet<string> {
-  const seen = new Set<string>();
-  const twice = new Set<string>();
-  for (const a of p.actors) {
-    const who = personOf(a);
-    if (who === null) continue;
-    if (seen.has(who)) twice.add(who);
-    seen.add(who);
-  }
-  return twice;
 }
 
 /** The least time a pose moved after the cut (see keepPosing) shows before the person's next pose. */
@@ -498,14 +588,15 @@ const MOVED_POSE_MS = STAGE_MOTION.snapMs / 2;
  * up for the opening frames of the next shot of the court, and back down a moment later. A pose of their own that this
  * shot opens them on follows a snap's time after the cut (`STAGE_MOTION.snapMs`), where their next pose leaves room: a
  * change seen happening rather than a jump at the cut. Their opening poses are folded first (posesFolded, KI-761):
- * they are on from the cut. A person drawn twice keeps the shot's own poses (which was which cannot be told).
+ * they are on from the cut. Each copy of a person drawn more than once comes on in the pose of the copy it is
+ * (copiesMatched, KI-767).
  */
 export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, before: Posing | undefined): { params: RenderStageParams; notes: string[] } {
   if (!held.size) return { params: p, notes: [] };
   let kept = 0;
   let moved = 0;
   let changed = false;
-  const twice = drawnTwice(p);
+  const match = copiesMatched(p, before);
   const actors = p.actors.map((a) => {
     if (!held.has(a.id)) return a;
     const poses = posesFolded(a.poses, 0);
@@ -515,7 +606,8 @@ export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, befo
     };
     const folded = () => (poses.length === a.poses.length ? a : out(poses));
     const who = personOf(a);
-    const last = who === null || twice.has(who) ? undefined : before?.get(who);
+    const j = match.get(a.id);
+    const last = who === null || j === undefined ? undefined : before!.get(who)![j]!.sprite;
     const [first, next] = poses as [StagePose, StagePose | undefined];
     if (!last || first.sprite === last) return folded();
     // The pose's own size and sideways move are set again for the picture it now shows (withPoseScales, withHeadsKept).

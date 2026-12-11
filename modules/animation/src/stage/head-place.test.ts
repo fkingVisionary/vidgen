@@ -163,16 +163,16 @@ describe('a moved pose is boxed, spaced and remembered where it is drawn', () =>
     const headAt = headPlaceOf(headOf);
     // The swing moved 0.16 so its head is where the base's is (on the actor's spot): the place remembers that head.
     const after = blockingAfter(scene([moved]), undefined, headAt);
-    expect(after.get('robber')).toBeCloseTo(0.5, 9);
+    expect(after.get('robber')![0]!.head).toBeCloseTo(0.5, 9);
     // The next shot opens on the base drawing (every shot does): it stands on the same spot.
     expect(keepBlocking(scene([actor('b1', [pose(0, 'base')], 0.3)]), after, headAt).params.actors[0]!.x).toBeCloseTo(0.5, 9);
     // Opening on the swing instead: it stands where the swing was drawn, its head on the same place.
     expect(keepBlocking(scene([actor('b1', [pose(0, 'swing')], 0.3)]), after, headAt).params.actors[0]!.x).toBeCloseTo(0.5 + (0.16 * 0.5) / FRAME_ASPECT, 9);
     // Flipped, the head offsets mirror: the base drawing's head (on the middle) is still on the spot.
-    expect(blockingAfter(scene([{ ...moved, flip: true }]), undefined, headAt).get('robber')).toBeCloseTo(0.5, 9);
+    expect(blockingAfter(scene([{ ...moved, flip: true }]), undefined, headAt).get('robber')![0]!.head).toBeCloseTo(0.5, 9);
     // Without the head measures: the picture's middle, moved with its pose; unmoved, the actor's x exactly (as before).
-    expect(blockingAfter(scene([moved]), undefined).get('robber')).toBeCloseTo(0.5 + (0.16 * 0.5) / FRAME_ASPECT, 9);
-    expect(blockingAfter(scene([actor('a1', [pose(0, 'base')], 0.42)]), undefined).get('robber')).toBe(0.42);
+    expect(blockingAfter(scene([moved]), undefined).get('robber')![0]!.head).toBeCloseTo(0.5 + (0.16 * 0.5) / FRAME_ASPECT, 9);
+    expect(blockingAfter(scene([actor('a1', [pose(0, 'base')], 0.42)]), undefined).get('robber')).toEqual([{ x: 0.42, head: 0.42 }]);
     expect(headAt({ height: 0.5, flip: false }, { sprite: 'cast/characters/ghost/base.png' })).toBe(0);
     expect(headAt({ height: 0.5, flip: false }, { sprite: ROBBER('lying'), dx: 0 })).toBe(0);
   });

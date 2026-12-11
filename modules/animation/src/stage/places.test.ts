@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { AT_THE_CUT_MS, VEHICLE_KINDS, alreadyHere, blockingAfter, isRoom, keepBlocking, placesOf, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
+import { AT_THE_CUT_MS, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, heldAtCut, isRoom, keepBlocking, placesOf, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -104,12 +104,81 @@ describe('people keep their spot in a place', () => {
       ['bomb-tech', 0.8],
     ]);
     expect(r.notes).toEqual(['2 person(s) kept where they stood when the story was last in this place']);
-    expect(blockingAfter(r.params, before).get('bomb-tech')).toBe(0.8);
+    expect(blockingAfter(r.params, before).get('bomb-tech')).toEqual([{ x: 0.8, head: 0.8 }]);
   });
 
   it('changes nothing in a place seen for the first time', () => {
     const p = scene(HANGAR, [actor('a1', 'crews-1', 0.3)]);
     expect(keepBlocking(p, undefined)).toEqual({ params: p, notes: [] });
+  });
+});
+
+describe('two of one drawing keep their own spots (KI-767)', () => {
+  const spots = (...xs: number[]) => xs.map((x) => ({ x }));
+  const match = (copies: number[], at: number[]) => {
+    const p = scene(HANGAR, copies.map((x, i) => actor(`m${i}`, 'masked-man', x)));
+    const m = copiesMatched(p, new Map([['masked-man', spots(...at)]]));
+    return copies.map((_, i) => m.get(`m${i}`) ?? null);
+  };
+
+  it('matches each copy to the spot of the copy it is: in order, the least moved; one copy and one spot always', () => {
+    expect(match([0.9], [0.1])).toEqual([0]);
+    expect(match([0.75, 0.25], [0.3, 0.7])).toEqual([1, 0]);
+    // One more than stood here: the one furthest from both spots is new. One fewer: the spot nearer is theirs.
+    expect(match([0.1, 0.32, 0.68], [0.3, 0.7])).toEqual([null, 0, 1]);
+    expect(match([0.6], [0.3, 0.7])).toEqual([1]);
+    // No spots for them, or none of them: nothing.
+    expect(copiesMatched(scene(HANGAR, [actor('c1', 'crews-1', 0.5)]), new Map([['masked-man', spots(0.3)]])).size).toBe(0);
+    expect(copiesMatched(scene(HANGAR, [actor('c1', 'crews-1', 0.5)]), undefined).size).toBe(0);
+  });
+
+  it("a cut back to the place stands each copy where it stood, not both on one spot (render 4's SH040 and SH058)", () => {
+    const first = scene(HANGAR, [actor('m1', 'masked-man', 0.3), actor('m2', 'masked-man', 0.7), actor('c1', 'crews-1', 0.5)]);
+    const before = blockingAfter(first, undefined);
+    expect(before.get('masked-man')).toEqual([
+      { x: 0.3, head: 0.3 },
+      { x: 0.7, head: 0.7 },
+    ]);
+    const again = scene(HANGAR, [actor('n1', 'masked-man', 0.75), actor('n2', 'masked-man', 0.25), actor('n3', 'crews-1', 0.45)]);
+    const r = keepBlocking(again, before);
+    expect(r.params.actors.map((a) => a.x)).toEqual([0.7, 0.3, 0.5]);
+    expect(r.notes).toEqual(['3 person(s) kept where they stood when the story was last in this place']);
+    // A third masked man is new to the place: he keeps the spot staged for him, and comes on as a newcomer does.
+    const three = scene(HANGAR, [
+      { ...actor('n1', 'masked-man', 0.1), enter: { atMs: 200, from: 'none' } },
+      { ...actor('n2', 'masked-man', 0.32), enter: { atMs: 200, from: 'none' } },
+      { ...actor('n3', 'masked-man', 0.68), enter: { atMs: 200, from: 'none' } },
+    ]);
+    expect(keepBlocking(three, before).params.actors.map((a) => a.x)).toEqual([0.1, 0.3, 0.7]);
+    const fresh = copiesNew(three, before);
+    expect([...fresh]).toEqual(['n1']);
+    const standing = standingIn(standingByPlaceAfter(new Map(), first, HANGAR), HANGAR);
+    const stayed = alreadyHere(three, standing, HANGAR, fresh);
+    expect(stayed.params.actors.map((a) => a.enter)).toEqual([
+      { atMs: 200, from: 'none' },
+      { atMs: 0, from: 'here' },
+      { atMs: 0, from: 'here' },
+    ]);
+    expect([...heldAtCut(stayed.params, standing, HANGAR, fresh)]).toEqual(['n2', 'n3']);
+  });
+
+  it('the scene builder: back on the roof, the two masked men each on his own spot, not both on one beside the pilot (render 4, SH031 to SH040)', () => {
+    const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + 3000, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const scenes = [
+      planned('SH030', 0, scene(ROOF, [actor('a1', 'the-pilot', 0.66), actor('a2', 'masked-man', 0.85)])),
+      planned('SH031', 3000, scene(ROOF, [actor('b1', 'masked-man', 0.38), actor('b2', 'masked-man', 0.58), actor('b3', 'the-pilot', 0.8)])),
+      planned('SH040', 6000, scene(ROOF, [actor('c1', 'masked-man', 0.38), actor('c2', 'masked-man', 0.53), actor('c3', 'the-pilot', 0.82)])),
+    ];
+    const all = new Set(scenes.flatMap((s) => [(s.params as RenderStageParams).set.background!, ...(s.params as RenderStageParams).actors.map((a) => a.poses[0]!.sprite)]));
+    const built = buildScenes({ planned: scenes, has: (p) => all.has(p), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', places: { rooms: new Map([[ROOF, false]]), vehicles: new Map() } });
+    const at = (i: number) => (built.final[i]!.params as RenderStageParams).actors.map((a) => [a.poses[0]!.sprite.split('/')[2], a.x]).sort((u, v) => (u[1] as number) - (v[1] as number));
+    // The one masked man of SH030 is the one nearer his spot; the other is new to the roof and keeps his own.
+    expect(at(1)).toEqual([
+      ['masked-man', 0.38],
+      ['the-pilot', 0.66],
+      ['masked-man', 0.85],
+    ]);
+    expect(at(2)).toEqual(at(1));
   });
 });
 

@@ -104,6 +104,14 @@ describe('no one vanishes at a straight cut: whoever the next shot of the place 
     expect(leaveBeforeCut(p, MS, null, { has })).toEqual({ params: p, notes: [] });
   });
 
+  it('of two copies of one drawing, the one the next shot does not open on walks off (KI-767)', () => {
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-1', 0.7)]);
+    const r = leaveBeforeCut(p, MS, scene(HANGAR, [actor('n1', 'crew-1', 0.65)]), { has });
+    expect(r.params.actors.map((a) => a.exit ?? null)).toEqual([{ atMs: MS - LEAVE_MS, to: 'left' }, null]);
+    // Both there in the next shot: no one walks off.
+    expect(leaveBeforeCut(p, MS, scene(HANGAR, [actor('n1', 'crew-1', 0.2), actor('n2', 'crew-1', 0.9)]), { has }).params).toBe(p);
+  });
+
   it('on a calm stage hops and lines are not drawn, so they hold no one back', () => {
     const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { hops: [MS - 700], talk: [[MS - 1500, MS - 400]] })]);
     expect(leaveBeforeCut(p, MS, next('crew-1'), { has }).params).toBe(p);
@@ -112,24 +120,42 @@ describe('no one vanishes at a straight cut: whoever the next shot of the place 
 });
 
 describe('the way people face is kept across the cut, then turned to the action (KI-740)', () => {
+  /** A place's facings: one person drawn once each, the way they faced (their spot does not matter). */
+  const facings = (...people: [string, boolean][]) => new Map(people.map(([who, flip]) => [who, [{ x: 0.5, flip }]]));
+
   it('a place remembers the way each person faced at the end of its shot, turns and all', () => {
     const p = scene(HANGAR, [actor('a1', 'crew-1', 0.7, { flip: true }), actor('a2', 'crew-2', 0.3, { turns: [1000] })]);
-    expect([...facingAfter(p, new Map([['crew-1', false], ['crew-3', true]]))]).toEqual([
-      ['crew-1', true],
-      ['crew-3', true],
-      ['crew-2', true],
+    expect([...facingAfter(p, facings(['crew-1', false], ['crew-3', true]))]).toEqual([
+      ['crew-1', [{ x: 0.7, flip: true }]],
+      ['crew-3', [{ x: 0.5, flip: true }]],
+      ['crew-2', [{ x: 0.3, flip: true }]],
     ]);
   });
 
   it('whoever stood here at the cut faces the way they faced; anyone else as staged', () => {
     const p = scene(HANGAR, [actor('b1', 'crew-1', 0.3, { turns: [2000] }), actor('b2', 'crew-2', 0.7)]);
-    const r = keepFacing(p, new Set(['b1']), new Map([['crew-1', true], ['crew-2', true]]));
+    const r = keepFacing(p, new Set(['b1']), facings(['crew-1', true], ['crew-2', true]));
     expect([facingAt(r.params.actors[0]!, 0), facingAt(r.params.actors[0]!, 2000)]).toEqual([true, false]);
     expect(r.params.actors[1]).toBe(p.actors[1]);
     expect(r.notes).toEqual(['1 person(s) face the way they faced when the story last left this place']);
-    expect(keepFacing(p, new Set(['b1']), new Map([['crew-1', false]]))).toEqual({ params: p, notes: [] });
-    expect(keepFacing(p, new Set(), new Map([['crew-1', true]]))).toEqual({ params: p, notes: [] });
+    expect(keepFacing(p, new Set(['b1']), facings(['crew-1', false]))).toEqual({ params: p, notes: [] });
+    expect(keepFacing(p, new Set(), facings(['crew-1', true]))).toEqual({ params: p, notes: [] });
     expect(keepFacing(p, new Set(['b1']), undefined)).toEqual({ params: p, notes: [] });
+  });
+
+  it('each copy of one drawing faces the way the copy it is faced (KI-767)', () => {
+    const p = scene(HANGAR, [actor('b1', 'crew-1', 0.25), actor('b2', 'crew-1', 0.75)]);
+    const before = new Map([['crew-1', [{ x: 0.3, flip: false }, { x: 0.7, flip: true }]]]);
+    expect(keepFacing(p, new Set(['b1', 'b2']), before).params.actors.map((a) => facingAt(a, 0))).toEqual([false, true]);
+    expect([...facingAfter(scene(HANGAR, [actor('a2', 'crew-1', 0.7, { flip: true }), actor('a1', 'crew-1', 0.3)]), undefined)]).toEqual([
+      [
+        'crew-1',
+        [
+          { x: 0.3, flip: false },
+          { x: 0.7, flip: true },
+        ],
+      ],
+    ]);
   });
 
   it('anyone else faces the group from the first frame', () => {

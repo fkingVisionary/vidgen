@@ -262,21 +262,35 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
     // At the narrator's corner, a person's whole reach stays out of it.
     const lo = Math.abs(l - edge.at) < 1e-9 && edge.at > EDGE ? l + edge.hw[idx[0]!]! : l + lean(idx[0]!, l <= EDGE + 1e-9);
     const hi = r - lean(idx[idx.length - 1]!, r >= 1 - EDGE - 1e-9);
-    // Neighbours side by side with a little air where the stretch allows it, else as close as the overlap rule allows;
-    // two people held at the cut who do not overlap no further apart than they stand (KI-764): the air is for the
-    // people being placed, and adding it moved a person who stood still across the cut.
+    // Neighbours side by side with a little air where the stretch allows it, else as close as the overlap rule allows.
+    // Two people held at the cut stand no further apart than they do where they do not overlap (KI-764), and where
+    // they do, only as far apart as the overlap rule asks and that little air (a turn the staging adds later moves a
+    // drawing to keep its head in place): the air is for the people being placed, and adding all of it moved a person
+    // who stood still across the cut (KI-767: render 4's pilot in the dock, 3% of the frame, for a judge's gavel a few
+    // shots on).
     const gapOf = (j: number, i: number, tight: boolean) => {
       const least = apart(hw[j]!, hw[i]!);
       const gap = tight ? least : hw[j]! + hw[i]! + AIR;
+      if (weight[j]! <= 1 || weight[i]! <= 1) return gap;
       const stand = xs[i]! - xs[j]!;
-      return weight[j]! > 1 && weight[i]! > 1 && stand >= least ? Math.min(gap, stand) : gap;
+      return stand >= least ? Math.min(gap, stand) : Math.min(gap, least + AIR);
     };
-    const gaps = (tight: boolean) => idx.slice(1).map((i, k) => gapOf(idx[k]!, i, tight));
-    let gap = gaps(false);
-    if (gap.reduce((n, g) => n + g, 0) > hi - lo + 1e-9) gap = gaps(true);
-    const placed = nearest(idx.map((i) => xs[i]!), gap, lo, hi, idx.map((i) => weight[i]!));
+    const held = (i: number) => weight[i]! > 1;
+    const gaps = (tight: (j: number, i: number) => boolean) => idx.slice(1).map((i, k) => gapOf(idx[k]!, i, tight(idx[k]!, i)));
+    let gap = gaps(() => false);
+    if (gap.reduce((n, g) => n + g, 0) > hi - lo + 1e-9) gap = gaps(() => true);
+    const want = idx.map((i) => xs[i]!);
+    const weights = idx.map((i) => weight[i]!);
+    let placed = nearest(want, gap, lo, hi, weights);
     if (!placed) return null;
-    idx.forEach((i, k) => (out[i] = placed[k]!));
+    // A newcomer's air beside someone held at the cut is given up where it would move them (KI-767): render 4's officer
+    // stepped 3% of the frame aside at a cut for a second helicopter crewman coming on between him and the first.
+    const heldMoved = (at: readonly number[]) => at.reduce((n, x, k) => n + (held(idx[k]!) ? Math.abs(x - want[k]!) : 0), 0);
+    if (heldMoved(placed) > 1e-6) {
+      const near = nearest(want, gaps((j, i) => held(j) !== held(i)), lo, hi, weights);
+      if (near && heldMoved(near) < heldMoved(placed) - 1e-6) placed = near;
+    }
+    idx.forEach((i, k) => (out[i] = placed![k]!));
   }
   return out;
 }

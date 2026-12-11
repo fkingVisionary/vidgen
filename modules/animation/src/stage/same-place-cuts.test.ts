@@ -10,7 +10,7 @@ import { PRESENTER_ROOM, cornerFrames, presenterRoom } from './narrator.ts';
 import { keepPosing, keepSizes, posesAhead, posingAfter, sizingAfter } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
-import { spaceActors, spacingFaults } from './spacing.ts';
+import { AIR, spaceActors, spacingFaults } from './spacing.ts';
 
 /**
  * KI-760 to KI-764: a cut within one place keeps the picture, and its people's poses, sizes and spots, as they were.
@@ -89,28 +89,29 @@ describe('a shot opens on its first beats, never a jump a few frames in (KI-761)
 });
 
 describe('whoever is already standing here at the cut comes on in the pose they were last seen in here (KI-762)', () => {
-  it('a place remembers the pose each person ends a shot in; a person drawn twice is forgotten (which pose is whose cannot be told)', () => {
+  /** A place's poses: one person drawn once each, the pose they were last seen in (where: their spot, 0.5 if not given). */
+  const posings = (...people: [string, string, number?][]) => new Map(people.map(([who, as, x]) => [who, [{ x: x ?? 0.5, sprite: sprite(who, as) }]]));
+
+  it('a place remembers the pose each person ends a shot in, each copy of a person drawn twice by where it stands (KI-767)', () => {
     const p = scene(COURT, [
       actor('j', 'judge', 0.5, { poses: [pose(0, 'judge'), pose(2000, 'judge', 'seated')] }),
-      actor('c1', 'clerk', 0.3),
       actor('c2', 'clerk', 0.7, { poses: [pose(0, 'clerk', 'holding-paper')] }),
+      actor('c1', 'clerk', 0.3),
     ]);
-    const before = new Map([
-      ['clerk', sprite('clerk', 'writing')],
-      ['usher', sprite('usher', 'standing')],
-    ]);
+    const before = posings(['clerk', 'writing'], ['usher', 'standing']);
     expect([...posingAfter(p, before)]).toEqual([
-      ['usher', sprite('usher', 'standing')],
-      ['judge', sprite('judge', 'seated')],
+      ['clerk', [{ x: 0.3, sprite: sprite('clerk', 'base') }, { x: 0.7, sprite: sprite('clerk', 'holding-paper') }]],
+      ['usher', [{ x: 0.5, sprite: sprite('usher', 'standing') }]],
+      ['judge', [{ x: 0.5, sprite: sprite('judge', 'seated') }]],
     ]);
-    expect([...posingAfter(p, undefined)]).toEqual([['judge', sprite('judge', 'seated')]]);
+    expect([...posingAfter(p, undefined)].map(([who, as]) => [who, as.length])).toEqual([
+      ['clerk', 2],
+      ['judge', 1],
+    ]);
   });
 
   it("the drawing's base pose at the cut (the plan's placeholder) becomes the last pose seen; a pose of the shot's own follows a snap after the cut", () => {
-    const before = new Map([
-      ['judge', sprite('judge', 'seated')],
-      ['clerk', sprite('clerk', 'writing')],
-    ]);
+    const before = posings(['judge', 'seated'], ['clerk', 'writing']);
     const p = scene(COURT, [
       here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge', 'base', { dx: 0.05, scale: 1 }), pose(2400, 'judge', 'gavel')] })),
       here(actor('c', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'holding-paper'), pose(3000, 'clerk', 'point')] })),
@@ -128,24 +129,29 @@ describe('whoever is already standing here at the cut comes on in the pose they 
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
   });
 
-  it('no room before their next pose, already in that pose, drawn twice, or no one held: the shot keeps its own poses', () => {
-    const before = new Map([
-      ['clerk', sprite('clerk', 'writing')],
-      ['judge', sprite('judge', 'seated')],
-    ]);
+  it('no room before their next pose, already in that pose, or no one held: the shot keeps its own poses', () => {
+    const before = posings(['clerk', 'writing'], ['judge', 'seated']);
     // Their next pose comes less than half a snap after the moved one would.
     const soon = here(actor('c', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'holding-paper'), pose(snapMs + snapMs / 2 - 1, 'clerk', 'point')] }));
     const seated = here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated'), pose(2400, 'judge', 'gavel')] }));
     const p = scene(COURT, [soon, seated]);
     expect(keepPosing(p, new Set(['c', 'j']), before)).toEqual({ params: p, notes: [] });
-    const twice = scene(COURT, [here(actor('c1', 'clerk', 0.3)), here(actor('c2', 'clerk', 0.7))]);
-    expect(keepPosing(twice, new Set(['c1', 'c2']), before).params).toBe(twice);
     expect(keepPosing(p, new Set(), before).params).toBe(p);
     // An opening pose a few frames in is still folded first (KI-761): they are on from the cut.
     const folding = scene(COURT, [here(actor('j', 'judge', 0.5, { poses: [pose(0, 'judge'), pose(150, 'judge', 'seated')] }))]);
     const r = keepPosing(folding, new Set(['j']), before);
     expect(r.params.actors[0]!.poses).toEqual([pose(0, 'judge', 'seated')]);
     expect(r.notes).toEqual([]);
+  });
+
+  it('two of one drawing: each comes on in the pose of the one that stood where it stands; one more than stood here is new (KI-767)', () => {
+    const twice = scene(COURT, [here(actor('c1', 'clerk', 0.3)), here(actor('c2', 'clerk', 0.7))]);
+    const both = new Map([['clerk', [{ x: 0.32, sprite: sprite('clerk', 'writing') }, { x: 0.71, sprite: sprite('clerk', 'holding-paper') }]]]);
+    expect(keepPosing(twice, new Set(['c1', 'c2']), both).params.actors.map((a) => a.poses[0]!.sprite)).toEqual([sprite('clerk', 'writing'), sprite('clerk', 'holding-paper')]);
+    // One clerk stood here, by where the second now stands: the first is new to the place and keeps the shot's pose.
+    const one = keepPosing(twice, new Set(['c1', 'c2']), posings(['clerk', 'writing', 0.75]));
+    expect(one.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([sprite('clerk', 'base'), sprite('clerk', 'writing')]);
+    expect(one.notes).toEqual(['1 person(s) already here come on in the pose they were last seen in here (KI-762)']);
   });
 });
 
@@ -233,10 +239,10 @@ describe('a place is spaced once, with room for the poses its people take in its
   const half = (shape: number, height = 0.5) => (height * shape) / FRAME_ASPECT / 2;
   const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
 
-  it('follows each person through the later shots of the place, cutaways included, while they stay there and are drawn once', () => {
+  it('follows each person through the later shots of the place, cutaways included, while they stay there; each copy of one drawn twice by where it stands (KI-767)', () => {
     const p = scene(COURT, [actor('j', 'judge', 0.5), actor('c', 'clerk', 0.3), actor('u1', 'usher', 0.1), actor('u2', 'usher', 0.9), actor('g', 'guard', 0.7)]);
     const later = [
-      scene(COURT, [actor('x1', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated')] }), actor('x2', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'writing')] }), actor('x3', 'guard', 0.7)]),
+      scene(COURT, [actor('x1', 'judge', 0.5, { poses: [pose(0, 'judge', 'seated')] }), actor('x2', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'writing')] }), actor('x3', 'guard', 0.7), actor('x4', 'usher', 0.85, { poses: [pose(0, 'usher', 'bow')] })]),
       scene(OFFICE, [actor('y1', 'judge', 0.5, { poses: [pose(0, 'judge', 'phone')] })]),
       null,
       scene(COURT, [actor('z1', 'judge', 0.5, { poses: [pose(0, 'judge', 'arms-out')] }), actor('z2', 'guard', 0.6), actor('z3', 'guard', 0.8)]),
@@ -247,10 +253,12 @@ describe('a place is spaced once, with room for the poses its people take in its
       j: [pose(0, 'judge', 'seated'), pose(0, 'judge', 'arms-out'), pose(0, 'judge', 'gavel')],
       // Not in the third shot of the court: followed no further.
       c: [pose(0, 'clerk', 'writing')],
-      // Drawn twice in the third: which is whose cannot be told.
-      g: [pose(0, 'guard')],
+      // Drawn twice in the third: the guard nearer where he stands (0.6, the first where both are as near) is him.
+      g: [pose(0, 'guard'), pose(0, 'guard'), pose(0, 'guard', 'salute')],
+      // Two ushers here, one in the next shot: the one by where he stands (0.9); the other is followed no further.
+      u2: [pose(0, 'usher', 'bow')],
     });
-    // Drawn twice in this shot (the ushers): not followed. No place: nothing.
+    // No place: nothing.
     expect(posesAhead({ ...p, set: { colour: '#ffffff' } }, later).size).toBe(0);
   });
 
@@ -267,6 +275,20 @@ describe('a place is spaced once, with room for the poses its people take in its
     const there = scene(COURT, [actor('x1', 'judge', j!.x, { poses: [pose(0, 'judge', 'arms-out')] }), actor('x2', 'clerk', c!.x)]);
     expect(spacingFaults(there, aspect).overlaps).toBe(0);
     expect(r.notes).toEqual(['people spread by their drawings’ real widths']);
+  });
+
+  it("with no room for them all and a wider pose to come, they are spaced by this shot's own poses: no one stands on anyone in it", () => {
+    const who = ['judge', 'clerk', 'usher', 'guard'];
+    const wide = new Map<string, number>(who.flatMap((w): [string, number][] => [[sprite(w), 0.45], [sprite(w, 'arms-out'), 1]]));
+    const shapes = (path: string) => wide.get(path) ?? null;
+    const at = (i: number, p: RenderStageParams): PlannedScene => ({ id: `SH00${i + 1}`, shotKey: `SH00${i + 1}`, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const first = scene(COURT, who.map((w, i) => actor(`a${i}`, w, 0.45 + 0.05 * i)));
+    const next = scene(COURT, who.map((w, i) => actor(`b${i}`, w, 0.45 + 0.05 * i, { poses: [pose(0, w, 'arms-out')] })));
+    // Four abreast with their arms out do not fit in the frame; as they stand in the first shot, they do.
+    expect(spaceActors(first, shapes, new Set(), [], new Set(), undefined, posesAhead(first, [next])).notes).toEqual(['people not spaced again: no room for them all beside each other (3 overlapping pair(s))']);
+    const built = buildScenes({ planned: [at(0, first), at(1, next)], has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: shapes, places: { rooms: new Map(), vehicles: new Map() } });
+    expect(spacingFaults(built.final[0]!.params as RenderStageParams, shapes).overlaps).toBe(0);
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(["no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)", 'people spread by their drawings’ real widths']));
   });
 
   it("a narrow drawing is measured as drawn: no standing figure's width is assumed for it", () => {
@@ -292,6 +314,31 @@ describe('a place is spaced once, with room for the poses its people take in its
     // Drawn on top of each other (two copies of one drawing in render 4), they are spread all the same.
     const stacked = scene(COURT, [here(actor('h1', 'judge', 0.5)), here(actor('h2', 'clerk', 0.52))]);
     expect(spacingFaults(spaceActors(stacked, aspect, new Set(), [], held).params, aspect).overlaps).toBe(0);
+  });
+
+  it('two people held at the cut who overlap are moved apart only as far as the overlap rule asks and a little air, not side by side (KI-767)', () => {
+    const hw = half(0.45);
+    const stacked = scene(COURT, [here(actor('h1', 'judge', 0.5)), here(actor('h2', 'clerk', 0.52))]);
+    const [a, b] = spaceActors(stacked, aspect, new Set(), [], new Set(['h1', 'h2'])).params.actors.map((x) => x.x);
+    expect(b! - a!).toBeCloseTo(apart(hw, hw) + AIR, 2);
+    expect(b! - a!).toBeLessThan(2 * hw + AIR - 0.015);
+    // Each moved half the way.
+    expect((a! + b!) / 2).toBeCloseTo(0.51, 3);
+  });
+
+  it('a newcomer between two people held at the cut stands as close as the overlap rule allows rather than move them for air (KI-767)', () => {
+    const hw = half(0.45);
+    // Room between them for the newcomer by the overlap rule, not with air on both sides.
+    expect(0.22).toBeGreaterThan(2 * apart(hw, hw));
+    expect(0.22).toBeLessThan(2 * (2 * hw + AIR));
+    const p = scene(COURT, [here(actor('h1', 'judge', 0.4)), actor('n', 'usher', 0.5), here(actor('h2', 'clerk', 0.62))]);
+    const r = spaceActors(p, aspect, new Set(), [], new Set(['h1', 'h2']));
+    const x = Object.fromEntries(r.params.actors.map((a) => [a.id, a.x]));
+    expect([x.h1, x.h2]).toEqual([0.4, 0.62]);
+    expect(x.n).toBeGreaterThan(0.4);
+    expect(x.n).toBeLessThan(0.62);
+    expect(spacingFaults(r.params, aspect).overlaps).toBe(0);
+    expect(r.notes).toEqual(['people spread by their drawings’ real widths (the 2 already standing here at the cut kept their spot where the room allowed)']);
   });
 
   it("no one stands in the narrator's corner: whoever reaches into it is set beside it, their widest pose to come included", () => {

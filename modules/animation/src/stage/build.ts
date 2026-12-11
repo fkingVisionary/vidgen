@@ -5,7 +5,7 @@ import { MAX_CUTAWAYS } from './continuity.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
+import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { spaceActors } from './spacing.ts';
@@ -222,7 +222,9 @@ export function buildScenes(a: {
     }
     // Someone still standing here when the story last left this place is already here at the cut, not popping up
     // again (CUT-3), after a cutaway as well (CUT-4), and faces the way they faced (KI-740).
-    const staying = a.places && bg ? alreadyHere(grounded.params, standingIn(standing, bg), bg) : null;
+    // A copy of a person this shot draws more often than the place remembers them is new to it (KI-767).
+    const fresh = a.places && bg ? copiesNew(grounded.params, blocking.get(bg)) : new Set<string>();
+    const staying = a.places && bg ? alreadyHere(grounded.params, standingIn(standing, bg), bg, fresh) : null;
     const stayed = staying ? guarded(grounded.params, 'keeping people on at the cut', staying) : { params: grounded.params, notes: [] };
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
     // No one vanishes at a straight cut within one place (KI-736, KI-740): whoever the next shot of it does not open on
@@ -230,7 +232,7 @@ export function buildScenes(a: {
     const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, finals[i + 1]?.params ?? null, { has, poseScale: a.poseScale, calm: motion === 'calm' }) : null;
     const left = leaving ? guarded(stayed.params, 'walking off before the cut', leaving) : { params: stayed.params, notes: [] };
     if (leaving && left.params === leaving.params) f.notes.push(...leaving.notes);
-    const hold = a.places && bg ? heldAtCut(left.params, standingIn(standing, bg), bg) : new Set<string>();
+    const hold = a.places && bg ? heldAtCut(left.params, standingIn(standing, bg), bg, fresh) : new Set<string>();
     const facingOn = hold.size ? keepFacing(left.params, hold, facings.get(bg)) : null;
     const faced = facingOn ? guarded(left.params, 'keeping the way people face at the cut', facingOn) : { params: left.params, notes: [] };
     if (facingOn && faced.params === facingOn.params) f.notes.push(...facingOn.notes);
@@ -253,14 +255,25 @@ export function buildScenes(a: {
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
     // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
     const later = a.places ? posesAhead(held.params, ahead.slice(i + 1)) : undefined;
-    const spaceFrom = (edge: number | undefined) => (a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, later) : null);
+    const spaceFrom = (edge: number | undefined, withLater = true) => (a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined) : null);
+    // The spacing found no room for them all: it says so and moves no one.
+    const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === held.params;
     const roomSpacing = spaceFrom(box?.x1);
     // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its people
     // are spaced beside that.
-    const crowded = roomy && !!roomSpacing && roomSpacing.notes.length > 0 && roomSpacing.params === held.params;
-    const spacing = crowded ? spaceFrom(corner!.x1) : roomSpacing;
+    const crowded = roomy && noRoom(roomSpacing);
+    const edge = crowded ? corner!.x1 : box?.x1;
+    const spacedAhead = crowded ? spaceFrom(edge) : roomSpacing;
+    // No room for them all with the poses they take in the place's later shots as well: spaced by this shot's own poses,
+    // so that no one stands on anyone here (a later shot of the place may move them): render 4's pilot and two masked men
+    // back on the roof (SH040) were left overlapping.
+    const ownPoses = later?.size && noRoom(spacedAhead) ? spaceFrom(edge, false) : null;
+    const spacing = ownPoses && !noRoom(ownPoses) ? ownPoses : spacedAhead;
     const spaced = spacing ? guarded(held.params, 'spacing the people', spacing) : { params: held.params, notes: [] };
-    if (spacing && spaced.params === spacing.params) f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
+    if (spacing && spaced.params === spacing.params) {
+      if (spacing === ownPoses) f.notes.push("no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)");
+      f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
+    }
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
     const turning = a.places ? faceTheAction(spaced.params, sceneMs, hold) : null;
