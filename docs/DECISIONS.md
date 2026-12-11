@@ -1956,7 +1956,7 @@ KI-725 to KI-742 hold what the cut placed by hand and the system does not do yet
   through whatever the set draws above them, and one from the bottom through the floor (the cut had two robbers drop
   through a cage onto a balcony). A person comes on and goes off at the nearer side; things are still thrown or
   dropped in, as props. `applyStagingRules`, with a note.
-- **Never through someone** (added 2026-12-11, KI-749). A walk on or off is one drawing sliding between the frame's edge
+- **Never through someone** (added 2026-12-11, KI-749; LIVE at `b311542`). A walk on or off is one drawing sliding between the frame's edge
   and the walker's spot, over or under whoever stands on its way: render 4's young officer walked off through the man
   beside him, his legs between the other man's, and story 1 rebuilt from render 4's drawings had 12 of its 46 walks
   off and 5 of its 19 walks on cross someone in the frame (a man walked on through the seated man in the police
