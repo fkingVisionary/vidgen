@@ -82,6 +82,7 @@ import {
 } from '@docengine/render';
 import sharp from 'sharp';
 import { clearCaptionBand } from './captions.ts';
+import { setThings } from './edges.ts';
 import { surfacesAt } from './floors.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
@@ -1891,7 +1892,8 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
   let final = staged;
   let lines: Narrated['lines'];
   if (a.lines && !spec.layout && windows.length) {
-    const moved = keepLinesOff(assembled.spec, a.lines, { band, ...(a.aspect ? { aspect: a.aspect } : {}) });
+    // None of its moves leaves a thing of a set or a prop at rest barely in the frame that was not (KI-750, edges.ts).
+    const moved = keepLinesOff(assembled.spec, a.lines, { band, ...(a.aspect ? { aspect: a.aspect } : {}), things: (p) => setThings(a.surfaces?.get(p.set.background ?? '')) });
     for (const [id, ns] of moved.notes) a.reports.find((r) => r.id === id)?.notes.push(...ns);
     if (moved.cameras.size || moved.places.length) {
       final = staged.map((s) => {

@@ -3336,8 +3336,9 @@ STAGE-1b: the scene builder spaces people by their drawings' real widths
 (`stage/spacing.ts`, `spaceActors`, after the prop precheck): two people
 who overlap by more than the rule allows, or one in front of the middle
 half of a large prop that stands still or of a vehicle painted in the set
-(the set-surfaces call's `keepClear`), go to the free stretch nearest where
-they stood, order kept, least movement. KI-696.
+(the set-surfaces call's `keepClear`: the stretch its body takes, KI-748),
+go to the free stretch nearest where they stood, order kept, least
+movement. KI-696.
 
 People at their set's own scale (KI-694). The cut-out cartoon's set
 reading (`stage/surfaces.ts`, the surfaces call that maps `keepClear`,
@@ -3985,6 +3986,64 @@ hand, once his windows and corner actions are planned (`narrate`,
   the score before and after, his places). Without his drawing the check
   is off, and without a set's picture its shots are not scored; either is
   a warning in the log, never a failed render.
+
+### Nothing barely in the frame (KI-748, KI-750)
+
+Story 1's reviewers marked things the frame's edge cut to a sliver: a
+helicopter's nose and the tip of its blade at a hangar shot's edge, the top
+of a bag at the frame's foot, a strip of the court's dock. Render 4 rebuilt
+showed the roof's painted helicopter as a sliver at the top right of three
+shots. Once every camera is final, the scene builder brings each such thing
+in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
+- The rule (`EDGE`): a thing is at least a fifth inside the frame, across
+  the edge that cuts it (a fifth of the frame for a thing bigger than the
+  frame), or wholly out of it, whenever it is so for at least half a
+  second (a thing the camera passes on its way is not counted). A shot is
+  looked at every 50 ms.
+- What counts (`setThings`): the set's own pictures of things as its
+  reading has them (the vehicles painted in it, the solid things where its
+  people stand, by their foot since their top is not read, and the pieces
+  cut from it), and the props at rest (not riding a shape, not cut from the
+  set, not on their way across: a throw or a walk crosses the edge as it
+  should). People are kept whole already (`keepActorsInFrame`).
+- A painted vehicle is read twice over (prompt
+  `animation-set-surfaces-clear-1.4-2026-12-11`): `x0`-`x1` is the stretch
+  of its body (its blades, wings and anything sticking out of it left out),
+  `box` all of it as drawn. It is in by its body (`seen`): with any of it
+  in the frame, a fifth of its body is, so a blade's tip alone at the edge
+  is barely in. A box that is a speck or does not hold the body (within
+  0.05) falls back to the body's stretch and the picture's whole height
+  (`vehicleBox`). A set with vehicles read before 1.4 is read again once
+  (`storedSurfaces`).
+- The fix: the camera of the run of shots the thing is in (the shots of one
+  place joined by cuts that keep the framing; the cuts stay as they were)
+  aims a little to one side (up to 7.5% of the set) or up or down (up to
+  3%), comes up to 8% closer or draws up to a sixth back, over the whole
+  run or over the camera keys around the thing barely in, never turning
+  back where it did not. No move is more than 15% of the frame at the
+  run's closest zoom (a zoom's change counts half). Of the moves that leave
+  nothing else barely in, the one leaving least barely in is taken, then
+  the one leaving least short of a quarter in (or out), then the smallest;
+  at most 1000 are checked shot by shot.
+- Each moved shot is checked as moved (`asGood`, `stage/build.ts`): no one
+  cut off, nothing in the narrator's corner (and his presenter beat's room
+  where it was kept) or under the captions band that was not, still for no
+  longer, never past the set's edges, and a cut within one place that
+  plainly changed the framing still does. Where no move does, the shot
+  stays as it was, with a note saying what is barely in.
+- The corner first (KI-750): the edge pass comes after the corner's
+  clearing and keeps the corner as cleared. The sets' lines kept off the
+  narrator (`keepLinesOff`, KI-743) move cameras after it: none of their
+  moves leaves a thing barely in that was not, or longer (`things`,
+  `stage/lines.ts`).
+- Story 1 rebuilt from render 4's drawings (no spend): 94.5 s of things
+  barely in over 36 shots before, 10.8 s over 6 after (two blade tips for
+  about a second, two helicopters a sixth in, a desk behind the narrator
+  and a strip of the dock for 0.6 s). The build takes about 3 s longer, and
+  a render builds up to three times.
+- Left (KI-750): the room the presenter beat makes (`presenterRoom`,
+  `stage/narrator.ts`) is not checked against the rule, in its staging or
+  in its camera fallback.
 
 ## 20. Decisions
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { RENDER_LIMITS, type RenderNarratorPlace, type RenderScene, type RenderSpec, type RenderStageParams, type StageCameraKey, type StageProp, type StageShape } from '@docengine/core';
+import { type RenderNarratorPlace, type RenderScene, type RenderSpec, type RenderStageParams, type StageCameraKey, type StageProp, type StageShape } from '@docengine/core';
 import { cameraAt, type CameraPose, type ModeBand, narratorBox, placedCorner, propAt, type PropState, rotationAt, sceneTimings } from '@docengine/render';
 import { figureAt, propBox } from './captions.ts';
 import { figureClock, figureMask, figureState, type FigureClock, type FigureState, type NarratorFigure } from './figure.ts';
@@ -7,6 +7,9 @@ import { plainChange } from './framing.ts';
 import type { SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { contactOf, countIn, edgeField, type EdgeField, LINES, maskSums, type MaskSums, nearIn, type NarratorOutline, outlineOf, overOf, type PxBox, type SetPicture } from './tangents.ts';
+import { EDGE, edgeTrack, nudged, shiftKeys, sliversOf, type CameraNudge, type EdgeThing } from './edges.ts';
+
+export { shiftKeys, type CameraNudge };
 
 /**
  * The set's lines kept off the narrator in staging (KI-743): the camera moved a little, then his corner.
@@ -16,8 +19,9 @@ import { contactOf, countIn, edgeField, type EdgeField, LINES, maskSums, type Ma
  * - the camera: the shots of one place joined by cuts that do not plainly change the framing (a run, which moves as
  *   one so its cuts stay as they were) take the smallest move of their camera (a few per cent of the frame; a little
  *   closer where it cannot move) that brings the score down most, never cutting a person or a thing at the frame's
- *   edge more, putting a head or hands into the captions' band, bringing anyone nearer him or further behind him, or
- *   making a cut to the same place a jump (the moves of two runs that would are undone, the later one's);
+ *   edge more, leaving a thing barely in the frame that was not (edges.ts, KI-750), putting a head or hands into the
+ *   captions' band, bringing anyone nearer him or further behind him, or making a cut to the same place a jump (the
+ *   moves of two runs that would are undone, the later one's);
  * - his corner: each run of shots (a dissolve joins one too) has him stand where the score is lowest, a little right
  *   or lower (narrator.places), at a small price for moving at all and for a jump at a cut while he is on screen.
  * Only the frames he is on screen count, each tenth one; his corner's place only those he stands in his corner. Each
@@ -78,13 +82,6 @@ interface Box {
   y1: number;
 }
 
-/** A camera's moves: by (dx, dy) of the set, and `zf` times closer. */
-export interface CameraNudge {
-  dx: number;
-  dy: number;
-  zf: number;
-}
-
 export interface LinesInput {
   /** His drawing in pieces (figure.ts), from the channel's vector set. */
   figure: NarratorFigure;
@@ -118,28 +115,7 @@ export interface LinesMoved {
   after: number;
 }
 
-// ── The camera's moves ─────────────────────────────────────────────────────────────────────────────────────────────
-
-/**
- * A shot's camera keys moved, or null where a key would pass the render's zoom or show past the set's edges (below
- * its picture: past the `foot` its set carries down, KI-783).
- */
-export function shiftKeys(keys: readonly StageCameraKey[], n: CameraNudge, foot = 0): StageCameraKey[] | null {
-  const out: StageCameraKey[] = [];
-  for (const k of keys) {
-    const zoom = k.zoom * n.zf;
-    if (zoom > RENDER_LIMITS.maxZoom + 1e-9) return null;
-    const lim = 0.5 - 0.5 / zoom;
-    const x = k.x + n.dx;
-    const y = k.y + n.dy;
-    if (Math.abs(x) > lim + 1e-9 || y < -lim - 1e-9 || y > lim + foot + 1e-9) return null;
-    out.push({ ...k, zoom: n.zf === 1 ? k.zoom : zoom, x, y });
-  }
-  return out;
-}
-
-/** The camera at a moment with a nudge: the keys' values are moved alike, so the pose is too. */
-const nudged = (cam: CameraPose, n: CameraNudge | null): CameraPose => (n ? { zoom: cam.zoom * n.zf, x: cam.x + n.dx, y: cam.y + n.dy } : cam);
+// ── The camera's moves (edges.ts: shiftKeys, nudged) ──────────────────────────────────────────────────────────────
 
 /** The moves tried, smallest first (a zoom counts a quarter of its factor). */
 const CANDIDATES: CameraNudge[] = (() => {
@@ -395,6 +371,8 @@ interface Context {
   input: LinesInput;
   clock: FigureClock;
   aspect: SpriteAspect | undefined;
+  /** The things of a scene's set picture (edges.ts setThings), kept from becoming barely in the frame (KI-750); absent: not looked at. */
+  things: ((p: RenderStageParams) => readonly EdgeThing[]) | undefined;
   band: PxBox;
   timings: ReturnType<typeof sceneTimings>;
   /** Each frame's scenes (how many draw it: more than one is a dissolve). */
@@ -518,6 +496,16 @@ function solveRun(c: Context, run: readonly number[], samples: Sample[], left: C
   );
   const order = samples.map((s, k) => ({ s, x: excess[k]!, views: viewsOf(s.now, s.cam, c.band, { sums: s.sums, dx: 0, dy: 0 }) })).sort((a, b) => b.x - a.x);
   const zmax = Math.max(...params.flatMap((p) => p.camera.keys.map((k) => k.zoom)));
+  // No move leaves a thing barely in the frame that was not, or longer (KI-750): each shot of the run whole, its set's
+  // things and its props at rest (edges.ts).
+  const edges = c.things ? run.map((i, k) => edgeTrack(params[k]!, sceneMs(c.spec.scenes[i]!), c.things!(params[k]!), c.aspect)) : [];
+  const was = edges.map((t) => sliversOf(t));
+  const wasKeys = was.map((w) => new Set(w.map((s) => s.key)));
+  const wasMs = was.flat().reduce((a, s) => a + s.ms, 0);
+  const edgesWorse = (n: CameraNudge): boolean => {
+    const now = edges.map((t) => sliversOf(t, n));
+    return now.some((x, k) => x.some((s) => !wasKeys[k]!.has(s.key))) || now.flat().reduce((a, s) => a + s.ms, 0) > wasMs;
+  };
   const firstMs = 0;
   const lastMs = sceneMs(c.spec.scenes[run[run.length - 1]!]!);
   let best = { obj: before, nudge: null as CameraNudge | null, after: before };
@@ -531,6 +519,7 @@ function solveRun(c: Context, run: readonly number[], samples: Sample[], left: C
     if (left && !plainChange(left, cameraAt(keys[0]!, firstMs))) continue;
     if (right && !plainChange(cameraAt(keys[keys.length - 1]!, Math.max(0, lastMs - 1)), right)) continue;
     if (guards.some((g) => worse(g.views, g.now, nudged(g.cam, n), c.band, null))) continue;
+    if (edges.length && edgesWorse(n)) continue;
     let tot = 0;
     let ok = true;
     for (const o of order) {
@@ -626,14 +615,14 @@ const nudgeWords = (n: CameraNudge): string => {
  * his windows (and modes) planned. `band`: the captions' band his modes keep clear of (frame shares), which no head or
  * hands may newly enter.
  */
-export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: ModeBand; aspect?: SpriteAspect }): LinesMoved {
+export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: ModeBand; aspect?: SpriteAspect; things?: (p: RenderStageParams) => readonly EdgeThing[] }): LinesMoved {
   const out: LinesMoved = { cameras: new Map(), places: [], notes: new Map(), scored: 0, before: 0, after: 0 };
   const clock = figureClock(spec);
   if (!clock || !spec.narrator) return out;
   const timings = sceneTimings(spec);
   const cover = new Uint8Array(clock.frames);
   for (const t of timings) for (let f = Math.max(0, t.from); f < Math.min(clock.frames, t.from + t.durationInFrames); f++) cover[f] = Math.min(255, cover[f]! + 1);
-  const c: Context = { spec, input, clock, aspect: o.aspect, band: { x0: o.band.x0 * SW, x1: o.band.x1 * SW, y0: o.band.y0 * SH, y1: o.band.y1 * SH }, timings, cover };
+  const c: Context = { spec, input, clock, aspect: o.aspect, things: o.things, band: { x0: o.band.x0 * SW, x1: o.band.x1 * SW, y0: o.band.y0 * SH, y1: o.band.y1 * SH }, timings, cover };
   const note = (i: number, text: string) => {
     const id = spec.scenes[i]!.id;
     out.notes.set(id, [...(out.notes.get(id) ?? []), text]);
@@ -648,7 +637,7 @@ export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: Mod
     }),
   );
   const home = PLACES.findIndex((p) => p.x === 0 && p.y === 0);
-  const all = JSON.stringify([idOf(input.figure), c.band, PLACES, LINE_MOVES, LINES]);
+  const all = JSON.stringify([idOf(input.figure), c.band, PLACES, LINE_MOVES, LINES, o.things ? EDGE : null]);
 
   // The camera: run by run (and, while its frames are drawn, every place's cost in them), then the moves that would
   // make a cut to the same place a jump undone.

@@ -1,6 +1,6 @@
 import type { RenderStageParams } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { FLOORS_LINE, KEEP_CLEAR_LINE, SOLIDS_LINE, STAND_LINE, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
+import { FLOORS_LINE, KEEP_CLEAR_LINE, SOLIDS_LINE, STAND_LINE, SURFACES_CLEAR_PROMPT_VERSION, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
 import { popRange } from './plan.ts';
 import { FIXTURE } from './direction.ts';
 
@@ -84,9 +84,31 @@ describe('the vehicles painted in a set are mapped, so people are not stood in f
     expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [], keepClear: [{ label: 'helicopter', x0: 0.1, x1: 0.4 }] }).success).toBe(true);
   });
 
+  it('each one by its body across and all of it as drawn, its blades and wings included (KI-748: a blade tip barely in a frame)', () => {
+    expect(KEEP_CLEAR_LINE).toContain('x0–x1 of its body across (its rotor blades, wings and anything else sticking out of it left out), and box: x0, y0, x1, y1 around all of it as drawn, its rotor blades, wings and anything else sticking out of it included.');
+    expect(SURFACES_CLEAR_PROMPT_VERSION).toMatch(/-1\.4-/);
+    const heli = { label: 'helicopter', x0: 0.183, x1: 0.36, box: { x0: 0.15, y0: 0.505, x1: 0.418, y1: 0.75 } };
+    expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [], keepClear: [heli] }).success).toBe(true);
+    expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [], keepClear: [{ ...heli, box: { x0: 0.15, x1: 0.418 } }] }).success).toBe(false);
+    const clean = (box: { x0: number; y0: number; x1: number; y1: number }, x0 = 0.183, x1 = 0.36) => cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [{ label: 'helicopter', x0, x1, box }] }).keepClear![0]!.box;
+    expect(clean(heli.box)).toEqual(heli.box);
+    // Inside the picture and ordered.
+    expect(clean({ x0: 0.418, y0: 0.75, x1: -0.1, y1: 0.505 })).toEqual({ x0: 0, y0: 0.505, x1: 0.418, y1: 0.75 });
+    // A little short of its body (within 0.05): it holds the body all the same.
+    expect(clean({ x0: 0.2, y0: 0.5, x1: 0.4, y1: 0.75 })).toEqual({ x0: 0.183, y0: 0.5, x1: 0.4, y1: 0.75 });
+    // Not around its body, or a speck: its body's stretch and the picture's whole height.
+    expect(clean({ x0: 0.5, y0: 0.5, x1: 0.7, y1: 0.75 })).toEqual({ x0: 0.183, y0: 0, x1: 0.36, y1: 1 });
+    expect(clean({ x0: 0.15, y0: 0.5, x1: 0.418, y1: 0.51 })).toEqual({ x0: 0.183, y0: 0, x1: 0.36, y1: 1 });
+    // Not given: the same.
+    expect(cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [{ label: 'van', x0: 0.6, x1: 0.9 }] }).keepClear).toEqual([{ label: 'van', x0: 0.6, x1: 0.9, box: { x0: 0.6, y0: 0, x1: 0.9, y1: 1 } }]);
+  });
+
   it('keeps plausible spans only: inside the picture, ordered, neither a speck nor the whole place', () => {
     const c = cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [{ label: 'helicopter', x0: 0.45, x1: -0.05 }, { label: 'bolt', x0: 0.5, x1: 0.52 }, { label: 'hangar', x0: 0, x1: 1 }, { label: 'van', x0: 0.6, x1: 0.9 }] });
-    expect(c.keepClear).toEqual([{ label: 'helicopter', x0: 0, x1: 0.45 }, { label: 'van', x0: 0.6, x1: 0.9 }]);
+    expect(c.keepClear).toEqual([
+      { label: 'helicopter', x0: 0, x1: 0.45, box: { x0: 0, y0: 0, x1: 0.45, y1: 1 } },
+      { label: 'van', x0: 0.6, x1: 0.9, box: { x0: 0.6, y0: 0, x1: 0.9, y1: 1 } },
+    ]);
     expect(cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [] }).keepClear).toEqual([]);
     expect('keepClear' in cleanSurfaces({ floorY: 0.9, surfaces: [] })).toBe(false);
   });
@@ -100,6 +122,11 @@ describe('the vehicles painted in a set are mapped, so people are not stood in f
     expect(storedSurfaces({ ...before, keepClear: [], stand: null, floors: [] }, true)).toBeNull();
     expect(storedSurfaces({ ...before, keepClear: [], stand: null, floors: [], solids: [] }, true)).toEqual({ ...before, keepClear: [], stand: null, floors: [], solids: [] });
     expect(storedSurfaces(null, false)).toBeNull();
+    // A vehicle mapped before all of it was asked (KI-748): read again once.
+    const all = { ...before, stand: null, floors: [], solids: [] };
+    expect(storedSurfaces({ ...all, keepClear: [{ label: 'van', x0: 0.6, x1: 0.9 }] }, true)).toBeNull();
+    const van = { label: 'van', x0: 0.6, x1: 0.9, box: { x0: 0.58, y0: 0.5, x1: 0.92, y1: 0.8 } };
+    expect(storedSurfaces({ ...all, keepClear: [van] }, true)).toEqual({ ...all, keepClear: [van] });
   });
 
   it('a set painted again is read again: a reading is reused only for the picture it was read from (KI-788)', () => {

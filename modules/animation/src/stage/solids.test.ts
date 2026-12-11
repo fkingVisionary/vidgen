@@ -42,7 +42,8 @@ describe("the set's reading names its solid things (KI-709)", () => {
     expect(surfacesClearSystemPrompt().endsWith(`\n${SOLIDS_LINE}`)).toBe(true);
     expect(SOLIDS_LINE).toMatch(/^- solids: the SOLID things standing on a floor the story's people stand on/);
     expect(SOLIDS_LINE).toContain('"the stairs down"');
-    expect(SURFACES_CLEAR_PROMPT_VERSION).toMatch(/-1\.3-/);
+    // Asked from 1.3 on (sets read before are read again once).
+    expect(SURFACES_CLEAR_PROMPT_VERSION).toMatch(/-1\.[3-9]-/);
     expect(surfacesSystemPrompt()).not.toContain('solids:');
     const answer = { floorY: 0.9, surfaces: [], keepClear: [], stand: MAIN, floors: [], solids: [CRATES] };
     expect(SurfacesOutput.safeParse(answer).success).toBe(true);

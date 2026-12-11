@@ -2,6 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS } from './continuity.ts';
+import { keepEdges, setThings } from './edges.ts';
 import { floorNamed, onFloor, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
@@ -591,6 +592,34 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     reports.find((s) => s.id === x.id)?.notes.push(r.note);
     const c = corners?.get(x.id);
     if (c) corners!.set(x.id, { ...c, params: r.params as RenderStageParams });
+  }
+  // Nothing barely in the frame (KI-748), once every camera is final: a run of shots of one place joined at their cuts,
+  // with a thing of its set or a prop at rest a sliver at the frame's edge, moved as one by the smallest move that brings
+  // it in or out, each shot of it as good as before in all else (asGood: the narrator's corner as it keeps it, the
+  // captions, everyone held, the stillness).
+  if (a.places) {
+    const look = { ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const edges = keepEdges({
+      scenes: final,
+      thingsOf: (p) => setThings(a.surfaces.get(p.set.background ?? '')),
+      ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
+      ok: (i, before, after) => {
+        const sceneMs = final[i]!.endMs - final[i]!.startMs;
+        return asGood(before, after, sceneMs, 0, sceneMs, { corner: keptBoxes[i] ?? null, band: a.captions ?? null, maxHold, motion, ...look });
+      },
+    });
+    for (const [i, params] of edges.moved) {
+      const x = final[i]!;
+      final[i] = { ...x, params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(params, x.endMs - x.startMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params });
+    }
+    for (const [i, ns] of edges.notes) reports.find((s) => s.id === final[i]!.id)?.notes.push(...ns);
   }
   return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) }, needs, jumps };
 }

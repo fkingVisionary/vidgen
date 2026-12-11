@@ -2152,6 +2152,51 @@ Alternatives not taken: a "never shown" mark in the research or the storyboard (
 for what one call per render already reads); a rule from the storyboard's cast kind alone (it cannot tell the pilot
 from the prosecutor); masking him or drawing him from behind (render 4 did: he still reads as him).
 
+## SW-059: Nothing is left barely in the frame, and the camera may draw back up to a sixth to bring a thing in
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no new service, about a cent once per
+set with painted vehicles; it follows the hand-made cut of story 1 the owner took as the reference, and changes no
+approved look, mascot or drawing). The owner can change the limits. Built as KI-748, with KI-750 narrowed (fixed in
+code on staging, for the next deploy).
+
+- **The problem.** A thing the frame's edge cuts to a sliver reads as a mistake. Story 1's reviewers marked a
+  helicopter's nose and the tip of its blade at a hangar shot's edge, the top of a bag at the frame's foot and a strip
+  of the court's dock, and the hand-made cut moved each in or out by hand. Story 1 rebuilt from render 4's drawings
+  had 94.5 s of such slivers over 36 shots: the roof's painted helicopter at the top right of three shots, the tip of
+  a blade alone at the left edge of the hangar's, the court's dock and table at its edges.
+- **The rule.** A thing is at least a fifth inside the frame or wholly out of it, whenever it is so for at least half
+  a second; a fix aims for a quarter in, or wholly out. What counts: the vehicles painted in a set, its solid things
+  where people stand, the pieces cut from it, and props at rest. People were kept whole already.
+- **A vehicle is in by its body.** The set reading now gives a painted vehicle's body across (its blades and wings
+  left out) as well as all of it as drawn; with any of it in the frame, a fifth of its body must be. Measured by all
+  of it as drawn, a quarter of a helicopter in at the hangar's left edge was all blade, and the shot still showed a
+  blade's line and nothing else.
+- **The fix.** The camera of the run of shots the thing is in (one place, joined by cuts that keep the framing) aims
+  a little aside, up or down, comes a little closer or draws back, over the whole run or around the moment; of the
+  moves that leave nothing else barely in, the one leaving least barely in is taken, then the one leaving least short
+  of a quarter, then the smallest. Each moved shot is checked frame by frame: no one cut off, nothing new in the
+  narrator's corner or under the captions, still for no longer, the set's edges kept, a plain change of framing at a
+  cut kept plain. Where no move does, the shot stays as it was, with a note. The pass comes after the narrator's
+  corner is cleared and keeps it as cleared, and the later pass that keeps the sets' lines off him refuses any move
+  that leaves a thing barely in (KI-750).
+- **Drawing back up to a sixth.** In the hangar, the people stand by the right helicopter while the left one's blade
+  sits at the frame's left edge; bringing a quarter of its body in takes drawing back about a sixth, so the people
+  are about 16% smaller in those shots. A limit of a tenth left 31.3 s barely in over 12 shots; a sixth leaves 10.8 s
+  over 6. Before-and-after stills of the moved shots were looked at: the hangar shows the left helicopter's nose and
+  cockpit instead of a blade's line, the court's table and dock are shown properly, the roof's helicopter is wholly in.
+- **Left.** Those six shots (two blade tips for about a second, two helicopters about a sixth in, a desk behind the
+  narrator, a strip of the dock for 0.6 s), each with a note. The room the presenter beat makes is not checked against
+  the rule yet, in its staging or in its camera fallback (KI-750 stays open for it).
+
+Costs: a set with painted vehicles that was read before is read again once for their bodies (one call per set, about
+US$0.01; the set reading's prompt is now 1.4). The scene build takes about 3 s longer, and a render builds up to three
+times.
+
+Alternatives not taken: shifting the set under the people (the hand-made cut did, and it slid set pieces behind
+people and brought new slivers in: KI-750); measuring a vehicle by all of it as drawn (a blade's line counts as in); a
+limit of a tenth on the move (31.3 s left); passes repeated until nothing changes (each one moves the camera further,
+with no bound).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

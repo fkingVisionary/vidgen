@@ -38,10 +38,13 @@ import { onTheFloor, type LargeProps } from './scale.ts';
 export const SURFACES_TASK = 'animation.set-surfaces';
 export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
 /** The call that also maps the large vehicles painted in a set (keepClear, STAGE-1b): the cut-out cartoon's. */
-export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.3-2026-12-11';
+export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.4-2026-12-11';
 
-/** A large vehicle or machine painted in a set: the stretch across the picture it takes. */
-const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.number(), x1: z.number() }).strict();
+/** All of a painted vehicle as drawn, its blades, wings and anything sticking out of it included (KI-748). */
+const VehicleBox = z.object({ x0: z.number(), y0: z.number(), x1: z.number(), y1: z.number() }).strict();
+
+/** A large vehicle or machine painted in a set: the stretch across the picture its body takes, and all of it as drawn (KI-748). */
+const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.number(), x1: z.number(), box: VehicleBox.optional() }).strict();
 
 /**
  * Where the story's people stand in a set (KI-694): their feet line, the stretch of it they can use, a standing adult's
@@ -140,10 +143,12 @@ export interface SetSurfaces {
   floorY: number;
   surfaces: Surface[];
   /**
-   * The stretches of the picture its large painted vehicles and machines take (STAGE-1b): people are not stood in
-   * front of their middles (spacing.ts). Absent: never asked of this set.
+   * The stretches of the picture its large painted vehicles and machines take (STAGE-1b; their bodies, KI-748): people
+   * are not stood in front of their middles (spacing.ts). Each with all of it as drawn, its blades and wings included
+   * (KI-748: none is left barely in a frame, edges.ts); its stretch across and the picture's whole height where that was
+   * not read. Absent: never asked of this set.
    */
-  keepClear?: { label: string; x0: number; x1: number }[];
+  keepClear?: { label: string; x0: number; x1: number; box?: { x0: number; y0: number; x1: number; y1: number } }[];
   /**
    * Where its people stand and how tall they are drawn there (KI-694, set-scale.ts); its floorY is then the stand's
    * feet line. Null: asked, and nobody could stand in it (a map, an object close up). Absent: never asked of this set.
@@ -182,7 +187,7 @@ Give, as fractions of the picture (x 0 left … 1 right, y 0 top … 1 bottom):
 
 /** What the keepClear call adds to the surfaces call (STAGE-1b: story 1's crew stood in front of the hangar's painted helicopters). */
 export const KEEP_CLEAR_LINE =
-  '- keepClear: the large VEHICLES and MACHINES painted in the picture that a person standing in front of them would hide: cars, vans, lorries, helicopters, aircraft, boats, a big machine. For each: a short label and x0–x1 of its width. Leave out buildings, walls, doors, windows, furniture, desks, benches and anything small. None is a valid answer.';
+  '- keepClear: the large VEHICLES and MACHINES painted in the picture that a person standing in front of them would hide: cars, vans, lorries, helicopters, aircraft, boats, a big machine. For each: a short label, x0–x1 of its body across (its rotor blades, wings and anything else sticking out of it left out), and box: x0, y0, x1, y1 around all of it as drawn, its rotor blades, wings and anything else sticking out of it included. Leave out buildings, walls, doors, windows, furniture, desks, benches and anything small. None is a valid answer.';
 
 /**
  * What the keepClear call also asks (KI-694: story 1's fourth render stood its people half the frame tall in a hangar
@@ -276,6 +281,23 @@ function cleanSolids(solids: NonNullable<SurfacesOutput['solids']>, stand: Stand
     .slice(0, MAX_SOLIDS);
 }
 
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/**
+ * All of a painted vehicle as drawn (KI-748), made safe: inside the picture, ordered, more than a speck, and holding its
+ * stretch across (within a little); else its stretch across and the picture's whole height (its height not read).
+ */
+function vehicleBox(b: z.infer<typeof VehicleBox> | undefined, x0: number, x1: number): { x0: number; y0: number; x1: number; y1: number } {
+  if (b) {
+    const bx0 = round3(clamp01(Math.min(b.x0, b.x1)));
+    const bx1 = round3(clamp01(Math.max(b.x0, b.x1)));
+    const by0 = round3(clamp01(Math.min(b.y0, b.y1)));
+    const by1 = round3(clamp01(Math.max(b.y0, b.y1)));
+    if (bx1 - bx0 >= 0.02 && by1 - by0 >= 0.02 && bx0 <= x0 + 0.05 && bx1 >= x1 - 0.05) return { x0: Math.min(bx0, x0), y0: by0, x1: Math.max(bx1, x1), y1: by1 };
+  }
+  return { x0, y0: 0, x1, y1: 1 };
+}
+
 /** The model's answer made safe: plausible numbers only, widest first; with a stand, the floor is its feet line (KI-694). */
 export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
   const stand = out.stand === undefined ? undefined : cleanStand(out.stand);
@@ -293,7 +315,11 @@ export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
   if (!out.keepClear) return { floorY, surfaces, ...standing, ...floored, ...solid };
   // A span over most of the picture is the place itself, not something in it.
   const keepClear = out.keepClear
-    .map((k) => ({ label: k.label, x0: round3(Math.max(0, Math.min(k.x0, k.x1))), x1: round3(Math.min(1, Math.max(k.x0, k.x1))) }))
+    .map((k) => {
+      const x0 = round3(Math.max(0, Math.min(k.x0, k.x1)));
+      const x1 = round3(Math.min(1, Math.max(k.x0, k.x1)));
+      return { label: k.label, x0, x1, box: vehicleBox(k.box, x0, x1) };
+    })
     .filter((k) => k.x1 - k.x0 >= 0.06 && k.x1 - k.x0 <= 0.8)
     .slice(0, 4);
   return { floorY, surfaces, keepClear, ...standing, ...floored, ...solid };
@@ -302,7 +328,7 @@ export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
 export const SetSurfacesSchema = z.object({
   floorY: z.number(),
   surfaces: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })),
-  keepClear: z.array(z.object({ label: z.string(), x0: z.number(), x1: z.number() })).optional(),
+  keepClear: z.array(z.object({ label: z.string(), x0: z.number(), x1: z.number(), box: z.object({ x0: z.number(), y0: z.number(), x1: z.number(), y1: z.number() }).optional() })).optional(),
   stand: z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number(), label: z.string().optional() }).nullable().optional(),
   floors: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() })).optional(),
   solids: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })).optional(),
@@ -310,15 +336,15 @@ export const SetSurfacesSchema = z.object({
 });
 
 /**
- * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it, where
- * its people stand, its other floors and its solid things, KI-694, KI-781 and KI-709: a set read before is read again
- * once) of the picture it has (`picture`, its storage key: a set painted again since it was read is read again, KI-788;
- * absent: not asked).
+ * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it, all of
+ * each of its vehicles, where its people stand, its other floors and its solid things, KI-694, KI-748, KI-781 and
+ * KI-709: a set read before is read again once) of the picture it has (`picture`, its storage key: a set painted again
+ * since it was read is read again, KI-788; absent: not asked).
  */
 export const storedSurfaces = (stored: unknown, keepClear: boolean, picture?: string): SetSurfaces | null => {
   const r = SetSurfacesSchema.safeParse(stored ?? null);
   if (!r.success || (picture !== undefined && r.data.from !== picture)) return null;
-  return !keepClear || (r.data.keepClear && r.data.stand !== undefined && r.data.floors !== undefined && r.data.solids !== undefined) ? r.data : null;
+  return !keepClear || (r.data.keepClear && r.data.keepClear.every((k) => k.box) && r.data.stand !== undefined && r.data.floors !== undefined && r.data.solids !== undefined) ? r.data : null;
 };
 
 /** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */
