@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { borrowedPose, checkNewCast, choreographed, otherMemberOf, stageFromChoreography } from './plan.ts';
 import { HEAD_BAND, POSE_SCALE, basePathOf, figureSizeOf, headShareOfAlpha, measurePoseScales, poseScaleOf, withPoseScales } from './pose-scale.ts';
-import { ONE_DRAWING_RULE, choreographySystemPrompt } from './prompts.ts';
+import { EMPTY_HANDED_BASE, ONE_DRAWING_RULE, STAGING_PROMPT_VERSION, choreographySystemPrompt } from './prompts.ts';
 import type { SceneOutput } from './schemas.ts';
 import { spritePath, type CastIndex } from './types.ts';
 
@@ -96,6 +96,13 @@ describe('never the same drawing twice in a scene', () => {
   it('the staging prompt tells the choreographer the rule', () => {
     expect(choreographySystemPrompt(sayWhat)).toContain(ONE_DRAWING_RULE);
     expect(ONE_DRAWING_RULE).toMatch(/NEVER THE SAME CHARACTER TWICE IN A SCENE/);
+  });
+
+  it('where people are drawn alone, the choreographer is told a base drawing holds nothing, so a held thing is asked for as a pose (KI-701)', () => {
+    expect(choreographySystemPrompt(sayWhat)).toContain(`The pose "neutral" is every character's base drawing${EMPTY_HANDED_BASE}; core poses:`);
+    expect(EMPTY_HANDED_BASE).toBe(', standing empty-handed (a person who holds, carries or uses something in a shot needs a pose drawn with it)');
+    expect(choreographySystemPrompt(historyEconomicsGuide('2026-12-01T00:00:00.000Z'))).not.toContain('empty-handed');
+    expect(STAGING_PROMPT_VERSION).toBe('staging-5');
   });
 });
 

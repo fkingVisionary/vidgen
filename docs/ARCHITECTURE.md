@@ -3130,7 +3130,8 @@ shared build's and applies to every channel.
   Before a render uses them, approved people are checked again alone, four
   to a sheet (`CastLibrary.recheck`, `RECHECK_VERSION`, task
   `animation.cast-recheck`): a failure is drawn again on the spot, and a
-  person whose redraw fails is left out. The render job then judges
+  person whose redraw fails is left out (one marked only for what its base
+  drawing holds keeps the picture it had, KI-701). The render job then judges
   stills, not the video: `stillFrames` (`stage/stills.ts`) renders each
   scene's two sample frames as pictures (`renderStills`, scaled to the
   judge's width) for `look.1`. A cast defect named there goes to
@@ -3354,7 +3355,14 @@ now code or prompt (SW-052):
 - The drawing prompts (`cast/prompts.ts`): a base drawing carries nothing
   (`EMPTY_HANDED`); a pose that sits or works at furniture is drawn with
   it (`furnitureOf`). QA 1.10 and re-check 1.1 name a person on air.
-  KI-699, KI-701.
+  KI-699, KI-701. Re-check 1.3 asks an approved base drawing what it holds
+  or carries (`carries`; reasons `CARRIES_PREFIX`); its retry is told only
+  that the hands are empty (`CARRIES_RETRY`, `carryReason`: the asset QA's
+  "carries two boxes" too); a pose checked under 1.2 is not asked again
+  (`RECHECK_POSES_SAME`, `recheckOwed` by kind); a base drawing marked
+  only for what it holds whose redraw fails keeps its picture
+  (`carryRedraw`). The staging prompt (staging-5) says the base drawing
+  stands empty-handed (`EMPTY_HANDED_BASE`), so a held thing is a pose.
 - The prompts: one set per place of the action (art direction 1.5,
   `PLACE_FOLLOWS_ACTION_RULE`), the event staged with the story's people
   and `DIRECTOR_RULES` (choreography 2.8), the look judge's re-staging

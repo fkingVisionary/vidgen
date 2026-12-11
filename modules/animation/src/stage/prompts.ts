@@ -5,7 +5,7 @@ import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, w
 import { captionsBandOf } from './spec.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
-import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, onScreenTextOf, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules, type VisualPolicy } from '../visual-policy.ts';
 import { soundSection } from '../sfx/prompt.ts';
 
 /**
@@ -25,9 +25,18 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.9-2026-12-0
  * (PILOT-FIX-6, KI-649): the choreographer is told that an actor's character is a key of the cast list or a newCast
  * character of the same answer (any other key is dropped with its person), a re-staging is told the people the render
  * added and how many more it may add, and the checks before the render include the cast check. 4 (STAGE-1): never the
- * same character twice in a scene (ONE_DRAWING_RULE).
+ * same character twice in a scene (ONE_DRAWING_RULE). 5 (KI-701): where people are drawn alone (the anchors are style
+ * only), the base drawing is said to be empty-handed (EMPTY_HANDED_BASE).
  */
-export const STAGING_PROMPT_VERSION = 'staging-4';
+export const STAGING_PROMPT_VERSION = 'staging-5';
+
+/**
+ * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
+ * drawn before), so a shot that has someone hold, carry or use a thing asks for a pose drawn with it. Story 1's fourth
+ * render showed its judge, its radio listener and its couriers in their base drawings, which then held the gavel, the
+ * radio and the cases.
+ */
+export const EMPTY_HANDED_BASE = ', standing empty-handed (a person who holds, carries or uses something in a shot needs a pose drawn with it)';
 
 /**
  * PILOT-FIX-6 (KI-649), a channel with staging rules: story 1's third render wrote its judges, its clerk and its
@@ -270,7 +279,7 @@ ${CHART_STAGING_RULE}` : ''}
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
 
 THE CAST
-- The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing; core poses: ${CAST_POSE_KEYS.join(', ')}.
+- The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing${anchorIsStyleOnly(v) ? EMPTY_HANDED_BASE : ''}; core poses: ${CAST_POSE_KEYS.join(', ')}.
 ${KNOWN_CAST_RULE}
 ${ONE_DRAWING_RULE}
 - In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).

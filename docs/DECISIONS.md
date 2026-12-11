@@ -1911,6 +1911,10 @@ seat or desk is drawn. What the cut did by hand is now the system's rule:
 - **Same place, same spots.** A person on stage in a place the story was in before stands where they stood then (the
   scene builder carries each place's blocking forward). KI-700.
 - **A character's base drawing carries nothing**; what they carry comes with the poses that use it. KI-701.
+  Since 2026-12-11 (the re-check 1.3) the base drawings approved before this are asked too and drawn again
+  empty-handed, their poses with them. One whose redraw does not pass keeps the picture it had when it was marked only
+  for what it holds: a thing in the hands is better than the person missing from every shot. SW-049's rule that a
+  person whose redraw fails is left out stays for every other defect.
 
 Alternatives not taken: re-render story 1 with new drawings (spend, and the faults were in the staging, not the
 pictures); ask the look judge to catch these after the video (SW-049: fixed where they arise, so the video is rendered

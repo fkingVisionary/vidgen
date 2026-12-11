@@ -473,7 +473,7 @@ class NarratorRunAI extends FakeStoryboardAI {
     if (req.task === 'animation.cast-recheck') {
       this.rechecks.push(user);
       const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
-      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
+      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], carries: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
     }
     if (req.task === 'animation.look-judge') {
       const first = this.looks++ === 0 && this.defect;

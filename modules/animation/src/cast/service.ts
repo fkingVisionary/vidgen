@@ -30,12 +30,14 @@ import {
   QA_PROMPT_VERSION,
   QA_TASK,
   RECHECK_LABELS,
+  RECHECK_POSES_SAME,
   RECHECK_SHEET,
   RECHECK_TASK,
   RECHECK_VERSION,
   RecheckAnswer,
   STYLE_MISMATCH_REASON,
   bodyCloseUp,
+  carryReason,
   checksFigures,
   faceCloseUp,
   forVision,
@@ -172,9 +174,13 @@ export function recheckMarks(reasons: readonly string[]): string[] {
   return [...new Set(reasons.map((r) => (r.startsWith(DEFECT_PREFIX) ? r.slice(DEFECT_PREFIX.length) : r)))].slice(0, 8);
 }
 
-/** The approved picture's re-check is owed: never checked under the current version, or marked since. */
-export function recheckOwed(qa: unknown): boolean {
-  const done = (qa as { recheck?: { version?: unknown } } | null)?.recheck?.version === RECHECK_VERSION;
+/**
+ * The approved picture's re-check is owed: never checked under the current version, or marked since. A pose checked
+ * under an earlier version that asked a pose all the current one does (RECHECK_POSES_SAME) owes nothing new.
+ */
+export function recheckOwed(qa: unknown, kind: RecheckItem['kind'] = 'character'): boolean {
+  const version = (qa as { recheck?: { version?: unknown } } | null)?.recheck?.version;
+  const done = version === RECHECK_VERSION || (kind === 'pose' && typeof version === 'string' && RECHECK_POSES_SAME.includes(version));
   return !done || markedDefects(qa).length > 0;
 }
 
@@ -480,7 +486,8 @@ export class CastLibrary {
     const description = characterBrief(spec, styleOnly);
     // Without the anchor: the look in words (the style pack and the figure's build), the clothes said first, no reference.
     // Not for the review's forced redraw of an approved person (a failed one keeps it, nobody is lost); the redraw of a
-    // marked defect gets it, since a failed one leaves the person rejected (FIX-AT-SOURCE, SW-049).
+    // marked defect gets it, since a failed one leaves the person rejected (FIX-AT-SOURCE, SW-049), or, marked only for
+    // what it holds or carries, with the picture it had (KI-701).
     const withoutReference = anchor && styleOnly && (existing?.status !== 'APPROVED' || marks.length > 0) ? { prompt: withNotes(characterPrompt(promptStyleOf(guide, false), spec, { clothesFirst: true }), notes), references: [] } : null;
     // An approved picture painted again only because it was drawn with another image model (MODEL-2, SW-050).
     const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
@@ -507,6 +514,15 @@ export class CastLibrary {
     // marked defect (found in the drawing itself by the re-check, FIX-AT-SOURCE, SW-049) that fails is stored as it
     // came out, REJECTED: a picture that failed a check is never used again, so the person is left out of the render.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
+    // Marked only for what it holds or carries (KI-701: the re-check's question of a base drawing, or the look judge's
+    // "holds a phone"), a failed redraw keeps the approved picture: a thing in the hands, which every render before had,
+    // is better than the person missing from every shot. Its marks are cleared and the failure kept (carryRedraw), so
+    // it is not drawn again for them under this re-check; its poses stay.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && marks.every(carryReason)) {
+      const base = (unmarked(existing.qa) ?? {}) as Record<string, unknown>;
+      const item = await db.castCharacter.update({ where: { id: existing.id }, data: { qa: json({ ...base, carryRedraw: { version: RECHECK_VERSION, at: new Date().toISOString(), passed: false, marks } }) } });
+      return { item, created: false, qa: done.qa };
+    }
     const stored = await this.keyed(done, `character:${spec.key}`);
     const data = {
       name: spec.name,
@@ -863,7 +879,7 @@ export class CastLibrary {
                 .then((p) => p && { id: p.id, status: p.status, qa: p.qa, storageKey: p.spriteAsset.storageKey })
             : null;
       const claims = [...new Set([...markedDefects(row?.qa), ...(opts.claims?.get(it.key) ?? [])].map((x) => x.trim()).filter(Boolean))].slice(0, 6);
-      if (!row || row.status !== 'APPROVED' || (!recheckOwed(row.qa) && !claims.length)) {
+      if (!row || row.status !== 'APPROVED' || (!recheckOwed(row.qa, it.kind) && !claims.length)) {
         skip(it);
         continue;
       }
@@ -927,7 +943,7 @@ export class CastLibrary {
           unchecked([r]);
           continue;
         }
-        const reasons = recheckReasons(d, r.claims);
+        const reasons = recheckReasons(d, r.claims, r.item.kind);
         await store(r, reasons.length === 0, reasons);
       }
     };

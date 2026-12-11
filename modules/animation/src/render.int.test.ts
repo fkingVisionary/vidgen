@@ -88,7 +88,7 @@ class FakeRenderAI extends FakeStoryboardAI {
     // The re-check of approved people (FIX-AT-SOURCE): every drawing clean, and a claim made of one plainly in it.
     if (req.task === 'animation.cast-recheck') {
       const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
-      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
+      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], carries: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
     }
     if (req.task === 'animation.cast-review') {
       const bulb = this.reviewFlags ? Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0) : 0;

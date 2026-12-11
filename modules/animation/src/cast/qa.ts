@@ -451,6 +451,17 @@ export const NOT_ALONE_PREFIX = 'not alone in the picture: ';
  * helicopter beside the head" would draw it again), only that the person is drawn alone.
  */
 export const NOT_ALONE_RETRY = 'something besides the person was drawn in the picture: draw only the person, alone on plain white, with nothing beside, behind or around them';
+/** How a thing a base drawing holds or carries reads among a re-check's reasons (KI-701): asked of a BASE drawing only. */
+export const CARRIES_PREFIX = 'holds or carries: ';
+/**
+ * How a base drawing's retry is told about a thing it held or carried (KI-701): never by name, which draws it again
+ * ("Fix: carries two boxes" gave the masked man his boxes back), only that the hands are empty.
+ */
+export const CARRIES_RETRY = 'the person was drawn holding or carrying something: draw them with both hands empty, holding and carrying nothing';
+/** A base drawing's reason about a thing it holds or carries: the re-check's (CARRIES_PREFIX) or the asset QA's ("carries two boxes"). */
+const CARRY_WORDS = /^(?:drawing defect: )?(?:carr(?:y|ies|ying)|hold(?:s|ing)?)\b/i;
+/** A reason that is about a thing the base drawing holds or carries (told as CARRIES_RETRY, kept rather than lost on a failed redraw). */
+export const carryReason = (r: string): boolean => r.startsWith(CARRIES_PREFIX) || CARRY_WORDS.test(r);
 
 /** How a retry is told about blood, wounds or drips it was not asked for (QA 1.12): never by name, which draws them again. */
 export const GORE_RETRY = 'marks of injury or mess were drawn that the description does not ask for: draw everything clean and whole, exactly as described';
@@ -463,12 +474,21 @@ const PAPER_WORDS = /\b(?:paper|margins?)\b|\bwhite (?:borders?|edges?|space)\b/
  * An attempt's reasons (or a redraw's notes) as the image model is told them, for a picture of this kind: the image
  * model draws every thing it is told of. For a person, a thing drawn besides the person, and any reason that names a
  * vehicle, an aircraft or a hangar ("a helicopter floats beside the face"), becomes NOT_ALONE_RETRY (never for a prop
- * or a set, which may be that very thing: a helicopter prop's retry was told to draw a person). Blood or drips not
- * asked for become GORE_RETRY, and a set's blank paper PAPER_RETRY (QA 1.12, CUT-4).
+ * or a set, which may be that very thing: a helicopter prop's retry was told to draw a person). A thing a base drawing
+ * holds or carries, whatever it is, becomes CARRIES_RETRY (KI-701; never for a pose, which may hold what its action
+ * needs). Blood or drips not asked for become GORE_RETRY, and a set's blank paper PAPER_RETRY (QA 1.12, CUT-4).
  */
 export function toldReasons(reasons: readonly string[], kind: QaKind = 'character'): string[] {
   const told = (r: string): string =>
-    isFigure(kind) && (r.startsWith(NOT_ALONE_PREFIX) || namesSceneThing(r)) ? NOT_ALONE_RETRY : GORE_WORDS.test(r) ? GORE_RETRY : kind === 'set' && PAPER_WORDS.test(r) ? PAPER_RETRY : r;
+    kind === 'character' && carryReason(r)
+      ? CARRIES_RETRY
+      : isFigure(kind) && (r.startsWith(NOT_ALONE_PREFIX) || namesSceneThing(r))
+        ? NOT_ALONE_RETRY
+        : GORE_WORDS.test(r)
+          ? GORE_RETRY
+          : kind === 'set' && PAPER_WORDS.test(r)
+            ? PAPER_RETRY
+            : r;
   return [...new Set(reasons.map(told))];
 }
 /** How a picture not in the style anchor's drawing style reads (advisory, except for a picture painted without the anchor as its reference). */
@@ -510,8 +530,13 @@ export { CastQaVision };
  * checks that catch them existed (QA 1.9). Only what those checks look for is asked: the person alone, the parts
  * counted arm by arm, the drawing defects; never the style, the brief or the build, which the picture passed already.
  * A picture painted and passed under QA 1.9 or later is stamped with the current version and not checked again.
+ * 1.1 asked for a seat under a seated person (KI-699), 1.2 for a caricature (KI-705). 1.3 (KI-701) asks a BASE drawing
+ * what it holds or carries: story 1's masked man was drawn before CUT-2 holding the two decoy boxes, and every pose
+ * drawn from him held them, on the roof and down the ladder; a pose is asked nothing new (RECHECK_POSES_SAME).
  */
-export const RECHECK_VERSION = 'animation-cast-recheck-1.2-2026-12-09';
+export const RECHECK_VERSION = 'animation-cast-recheck-1.3-2026-12-11';
+/** Earlier versions that asked a pose all the current one does: a pose checked under one of them is not checked again. */
+export const RECHECK_POSES_SAME: readonly string[] = ['animation-cast-recheck-1.2-2026-12-09'];
 export const RECHECK_TASK = 'animation.cast-recheck';
 /** Drawings judged in one re-check call: a call costs about a cent, so a render of a hundred people pays about a quarter of a dollar at the cheap rates. */
 export const RECHECK_SHEET = 4;
@@ -523,6 +548,8 @@ const RecheckDrawing = z.object({
   otherThings: z.array(z.string().trim().min(1).max(200)).max(6),
   parts: FigureParts,
   drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8),
+  /** A BASE drawing only (else []): each thing in its hands or carried on it (KI-701). */
+  carries: z.array(z.string().trim().min(1).max(200)).max(6),
   /** Only where a CLAIM is given for the drawing: whether it is plainly in the drawing itself (else null). */
   seen: z.boolean().nullable(),
 });
@@ -533,29 +560,38 @@ export type RecheckAnswer = z.infer<typeof RecheckAnswer>;
 /** The re-check's system prompt (the same rules QA 1.9 paints by, for pictures that were approved before them). */
 export function recheckSystemPrompt(guide: Pick<ChannelStyleGuideContent, 'profile'>): string {
   const v = visualPolicy(guide.profile);
-  return `You are the art QA of ${withArticle(v.descriptor)}. Each DRAWING shown is one person's cut-out picture, approved for the cast library earlier under older checks. Check each drawing again, on its own, for these things only; never judge its style, its clothes or its build.
+  return `You are the art QA of ${withArticle(v.descriptor)}. Each DRAWING shown is one person's cut-out picture, approved for the cast library earlier under older checks: a BASE drawing (the person as first drawn, which every pose of them is drawn from) or a POSE (the person doing something). Check each drawing again, on its own, for these things only; never judge its style, its clothes or its build.
 - otherThings: everything drawn in the picture that is neither the person nor something they wear or hold, each in a few words with where it is ("a small blue helicopter beside the head", "a car cut off at the right edge", "a building behind the legs"); [] when the person stands alone on the white. Look at every edge and corner and around the head: a small, faint or half-hidden thing counts. Something the person plainly sits on, leans on or holds is not an entry.
 - parts: COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). Count the hands arm by arm: trace each arm from its shoulder to its end, where its hand is; then look for any other hand anywhere (on a hip, at the side, behind the back, beside the head, resting on a folded arm): a hand that is not at the end of one of the two arms counts too, so folded arms with a hand also on the hip are three hands. One person has one head and at most two of each of the others.
 - drawingDefects: every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "a leg left white and unfinished", "the cup floats beside the hand"); [] when the drawing is clean. Check: two arms, two legs and two hands, no extra or stray limbs, no extra head, no doubled or merged features, no broken, open or melted outlines, no part left unfinished or uncoloured where the rest is coloured, and anything held or worn touches the hand or body it belongs to. A person sitting, or bent over a desk, a table, a bench or a counter, has that seat or that furniture drawn under or before them: one sitting on air with no chair, or stamping on a table that is not there, is a defect ("sits on air with no chair"); sitting on the floor or the ground needs nothing. ${CARICATURE_RULE}. The style's own simplifications are never defects (giant round heads, dot eyes, a face with no nose, mitten hands, arms and legs as thin as sticks), and a part the pose hides is not missing. List only what you can plainly see: a guess is not a defect.
+- carries (only for a BASE drawing, else []): a BASE drawing holds and carries nothing, because whatever it holds stays in every pose drawn from it. List each thing in its hands or carried on it, each in a few words with where it is ("two boxes in the arms", "a briefcase in the right hand", "papers under the left arm", "a stopwatch hanging from the hand"); [] when both hands are empty and it carries nothing. A thing a BASE drawing holds is listed here and nowhere else (not under drawingDefects). What the person wears is not an entry: their clothes, a hat, a helmet, a mask, glasses, gloves, a badge, a belt and what is clipped or holstered on it, a bag or a pack worn on the back or over a shoulder. A POSE may hold what its action needs: [] for every POSE.
 - seen (only for a drawing given a CLAIM, else null): the look judge saw the claim on screen, where other people and things stood around this figure; true only when the claim is plainly in THIS drawing on its own, false when it is not.
 Judge real defects strictly: a missed one puts the drawing into every later video. Answer for every DRAWING, by its letter.`;
 }
 
-/** The re-check's request: the drawings by letter, each with the look judge's claims about it, if any. */
+/** The re-check's request: the drawings by letter, which are BASE drawings and which POSES, each with the look judge's claims about it, if any. */
 export function recheckPrompt(drawings: readonly { label: string; kind: 'character' | 'pose'; claims: readonly string[] }[]): string {
+  const of = (kind: 'character' | 'pose') => drawings.filter((d) => d.kind === kind).map((d) => `DRAWING ${d.label}`);
   return [
     `Images: ${drawings.map((d) => `DRAWING ${d.label}`).join(', ')}, each one cut-out person shown on white.`,
+    ...(of('character').length ? [`BASE drawings: ${of('character').join(', ')}.`] : []),
+    ...(of('pose').length ? [`POSES: ${of('pose').join(', ')}.`] : []),
     ...drawings.flatMap((d) => (d.claims.length ? [`CLAIM for DRAWING ${d.label}: ${d.claims.join('; ')}`] : [])),
     `Return one entry for each of ${drawings.map((d) => d.label).join(', ')}.`,
   ].join('\n');
 }
 
-/** What a re-checked drawing was found with (empty: it passed). A claim counts only where `seen` says it is in the drawing. */
-export function recheckReasons(d: RecheckDrawing, claims: readonly string[] = []): string[] {
+/**
+ * What a re-checked drawing was found with (empty: it passed). A claim counts only where `seen` says it is in the
+ * drawing; what it holds or carries only for a base drawing (`kind` 'character', KI-701): a pose may hold what its
+ * action needs.
+ */
+export function recheckReasons(d: RecheckDrawing, claims: readonly string[] = [], kind: 'character' | 'pose' = 'pose'): string[] {
   return [
     ...d.otherThings.map((x) => `${NOT_ALONE_PREFIX}${x}`),
     ...extraParts(d.parts).map((x) => `${DEFECT_PREFIX}${x}`),
     ...d.drawingDefects.map((x) => `${DEFECT_PREFIX}${x}`),
+    ...(kind === 'character' ? d.carries.map((x) => `${CARRIES_PREFIX}${x}`) : []),
     ...(claims.length && d.seen === true ? claims.map((x) => `${DEFECT_PREFIX}${x}`) : []),
   ];
 }
