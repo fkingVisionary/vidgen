@@ -1,7 +1,7 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
 import { captionsRule } from './captions.ts';
 import { clearOfCornerX } from './narrator.ts';
-import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
+import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, unseenOf, wordsOver } from './plan.ts';
 import { captionsBandOf } from './spec.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -16,7 +16,7 @@ import { soundSection } from '../sfx/prompt.ts';
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.10-2026-12-11';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-11';
 
 /**
  * Added to the render's checkpoint version when the channel has staging rules (SW-031): its prompts, its answer
@@ -53,6 +53,14 @@ export const KNOWN_CAST_RULE =
  */
 export const ONE_DRAWING_RULE =
   '- NEVER THE SAME CHARACTER TWICE IN A SCENE: two crew members are two characters of the cast (its "-1" and "-2"), never one character twice (two copies of one drawing read as clones). Where the cast has only one of a kind and the shot needs two (two robbers), ask for the second as ONE new person in newCast.characters with a visibly different build, height or shade of clothes, else stage one. Code plays a repeat by another member of its group, or leaves it out.';
+
+/**
+ * KI-728 (SW-058): how a shot about a person the video never shows is staged, as the plan brief and the shot briefs say
+ * it. Story 1's fourth render showed its helicopter pilot, a private man whose face was never published, masked at the
+ * controls, in the dock and in training in 22 scenes.
+ */
+export const NEVER_SHOWN_STAGING =
+  'No character plays them, not masked, not from behind, and no one stands where viewers would take them for that person (in their seat, in the dock, at the controls): stage what they did and where (the empty dock, the helicopter in the sky, the car left behind) and the people around them.';
 
 /** The people a render added before a re-staging (PILOT-FIX-6), and how many more it may add. */
 export interface BriefExtras {
@@ -321,7 +329,8 @@ export const SET_BRIEF_CHARS = 320;
  * The art director's cast as the brief lists it (the choreographer stages with it only). A re-staging where the
  * choreographer may add people (`extras`, PILOT-FIX-6) also lists the people the render added before it, by key, and
  * how many more it may add: without them a re-staging could only ask again for a clerk it already had, under a new
- * key, counted again.
+ * key, counted again. A person the video never shows (KI-728, SW-058) is listed as such, with what a shot about them
+ * shows instead.
  */
 export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras | null = null): string {
   const poses = (key: string) => cast.characters.find((c) => c.key === key)?.poses ?? [];
@@ -329,6 +338,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
     `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
     ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
+    ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? '; LARGE: it stands on the floor behind or beside the people, never held' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})`),
     ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
@@ -349,17 +359,20 @@ export function castBrief(cast: CastIndex): string {
   ].join('\n');
 }
 
-function subjectLine(s: SubjectInput, detail: ShotInput['subjects'][number]['detail']): string {
+function subjectLine(s: SubjectInput, detail: ShotInput['subjects'][number]['detail'], unseen = false): string {
   const kind = s.spec.castKind === 'REAL_PERSON' ? 'REAL PERSON' : s.spec.castKind === 'REAL_GROUP' || s.spec.castKind === 'REAL_ROLE' ? 'real group/role' : s.spec.basis === 'FICTION' || s.spec.castKind === 'POV_PROXY' || s.spec.castKind === 'FICTIONAL_COMPOSITE' ? 'FICTION' : s.spec.basis.toLowerCase();
   const interactions = detail.interactions.filter((i) => i.kind !== 'NONE').map((i) => `${i.kind.toLowerCase()} ${i.withSubjectKey}`);
-  return `  - ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${kind}; ${detail.role.toLowerCase()}; likeness ${detail.likeness}): does "${detail.action}"${interactions.length ? `; ${interactions.join(', ')}` : ''}${s.spec.rules.length ? `; rules: ${s.spec.rules.join('; ')}` : ''}`;
+  return `  - ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${kind}; ${detail.role.toLowerCase()}; likeness ${detail.likeness}): does "${detail.action}"${interactions.length ? `; ${interactions.join(', ')}` : ''}${s.spec.rules.length ? `; rules: ${s.spec.rules.join('; ')}` : ''}${unseen ? ` — NEVER SHOWN: ${NEVER_SHOWN_STAGING}` : ''}`;
 }
 
-/** One shot as the brief describes it, with the words heard over it and their ids. */
-export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects: ReadonlyMap<string, SubjectInput>, people = false): string {
+/**
+ * One shot as the brief describes it, with the words heard over it and their ids. A subject the video never shows
+ * (KI-728, `unseen`) is marked as such.
+ */
+export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects: ReadonlyMap<string, SubjectInput>, people = false, unseen: ReadonlySet<string> = new Set()): string {
   const spec = shot.spec;
   const heard = wordsOver(words, shot);
-  const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail) : null)).filter((x): x is string => x !== null);
+  const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail, unseen.has(x.subjectKey)) : null)).filter((x): x is string => x !== null);
   const document = routeOf(shot.treatment) === 'document';
   return [
     `SHOT ${shot.key} — ${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s, ${shot.treatment ?? 'unplanned'}${document ? ' (DOCUMENT)' : ''}${shot.cards === false && shot.treatment === 'TRANSITION' ? ' (a turn in the story: staged in the current scene with its people, never a card)' : ''}${stagedMap(shot) ? ' (a MAP: a scene in its painted map set, its people pointing out the places)' : ''}${stagedChart(shot) ? ` (a ${chartMarkOf(shot)}: a scene in its set, its people acting out what it shows)` : ''}, class ${shot.infoClass ?? 'unknown'}${spec.uncertaintyDevice !== 'NONE' ? `, uncertainty device ${spec.uncertaintyDevice}${spec.uncertaintyDevice === 'ABSENCE' ? (people ? ' (told through the people around it)' : ' (NO PEOPLE)') : ''}` : ''}`,
@@ -406,6 +419,6 @@ export function choreographyPrompt(a: {
     '',
     a.plan ? planBrief(a.plan, a.cast, a.extras ?? null) : `${castBrief(a.cast)}\n(no cast plan: new characters may be requested, one person each with a costume and features)`,
     '',
-    ...a.shots.map((s) => shotBrief(s, a.words, subjects, stagingRules(a.guide.profile)?.people ?? false)),
+    ...a.shots.map((s) => shotBrief(s, a.words, subjects, stagingRules(a.guide.profile)?.people ?? false, unseenOf(a.plan).subjects)),
   ].join('\n');
 }

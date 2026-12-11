@@ -2108,6 +2108,50 @@ once.
 Alternatives not taken: the depth reading alone (44 wrong of 241); clearing by hand per story (it does not scale to a
 channel); asking the vision model now (a paid call per drawing, not approved).
 
+## SW-058: A real private person whose face was never published is never drawn
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service; it lowers the
+channel's legal and reputational exposure, follows the hand-made cut of story 1 the owner took as the reference, and
+changes no approved look, mascot or drawing). The owner can lift it. Built as KI-728 (fixed in code).
+
+- **The problem.** Story 1's fourth render drew its getaway pilot in 22 scenes: masked at the controls, ordering
+  coffee, in training, standing in the dock. He is a private man, convicted at the trial, whose face was never
+  published. Any face drawn for such a person is taken for theirs, and a masked figure in the dock is still him. The
+  hand-made cut never showed him (0 of its 122 scenes): his shots showed the empty dock, the helicopter in the sky,
+  the counter he ordered at and the people around him, and no one stood where viewers would take them for him.
+- **Who is never shown.** A real private person of the last hundred years whom the story picks out as one particular
+  person, by name or as the one who did something (the pilot, the gang's leader, a suspect, someone accused or
+  convicted, a victim, a witness), and whose face was never published. Never: a public figure in their public role
+  (an official, a politician, a famous person, drawn as before as a labelled generic figure), a group, a role
+  standing for many (police officers, staff, reporters), or someone the record cannot identify ("a masked man", drawn
+  as the record shows them).
+- **Who decides.** The art director, in the call each render already makes (`unseen`: the subject and why); the
+  call's saved answer is the record. Code ignores what cannot be one particular real person: a subject that does not
+  exist, fiction, the presenter, an object, a group. No field of the research or the storyboard tells a private
+  convicted man from a role standing for many (story 1's pilot is a role in its storyboard, like its prosecutor), so
+  this reading is the model's, as the cast is.
+- **What code holds to.** No character is cast for them: one given them anyway is refused, and none is derived. The
+  library's drawings of them, by the key their name gives or by their name (story 1's "the-pilot", 22 poses), are
+  kept off screen. A scene drops an actor playing them or wearing one of those drawings; the choreographer cannot ask
+  for them again, under their old key or for their subject; the staging code falls back on never casts them, and the
+  story people it borrows skip them. A shot whose only person is never shown shows its object, as a shot without
+  people does (the helicopter in the sky).
+- **Who is told.** The choreographer: once in the cast, and on each shot about them, with what to stage instead (what
+  they did and where, and the people around them; no one in their seat, in the dock or at the controls). The picture
+  judge: someone viewers would take for them is a "WHO:" defect, 4 at most. The rule is in every channel's art
+  director prompt (a story of more than a hundred years ago is not concerned).
+- **Left.** Someone else drawn where viewers would take them for the person (a new extra at the controls) is caught
+  by the prompts and the judge, not by code. A render whose art director call fails stages everyone as before (said
+  on its progress line). KI-706 (a disguise in every pose) stays open for the people who are drawn.
+
+Costs: nothing per render beyond a few hundred words more in three prompts (about US$0.001 on the estimate). The
+prompt versions move (art direction 1.6, choreography 2.11, look judge 1.11), so a render's saved steps from before
+are not reused.
+
+Alternatives not taken: a "never shown" mark in the research or the storyboard (a schema change across three stages
+for what one call per render already reads); a rule from the storyboard's cast kind alone (it cannot tell the pilot
+from the prosecutor); masking him or drawing him from behind (render 4 did: he still reads as him).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

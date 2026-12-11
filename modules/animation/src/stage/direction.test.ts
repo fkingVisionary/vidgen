@@ -52,6 +52,7 @@ const answer = (o: Partial<ArtDirectionOutput> = {}): ArtDirectionOutput => ({
   ],
   props: [{ key: 'price-sign', name: 'Sign', description: 'a sign with prices written on it', reuse: false, sizeVsPerson: 0.12 }, { key: 'clay-pipe', name: 'Pipe', description: 'a long white clay pipe', reuse: false, sizeVsPerson: 0.12 }],
   sets: [{ key: 'back-room', name: 'Back room', description: 'a tavern back room with a long table', reuse: false, shots: ['SH001', 'SH999'] }],
+  unseen: [],
   notes: [],
   ...o,
 });

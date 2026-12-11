@@ -307,7 +307,10 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(sets).toHaveLength(5);
     expect(sets.every((p) => p.references === 1 && p.prompt.includes('The reference image is a DIFFERENT place, given ONLY for its drawing style'))).toBe(true);
     expect(ai.calls.some((c) => c.task === 'animation.cast-qa' && c.system.includes('- rightPlace (SETS ONLY, else null)'))).toBe(true);
-    expect((await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-chapel-of-a-saint-s-shrine' } })).surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }], keepClear: [] }); // the cartoon's reading also maps painted vehicles (STAGE-1b): none here
+    // The reading records the picture it was read from (KI-788) and what else the scripted answer gave: no stretch of
+    // floor for its people (KI-694), no other floors (KI-781), no solid things (KI-709).
+    const chapel = await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-chapel-of-a-saint-s-shrine' }, include: { imageAsset: true } });
+    expect(chapel.surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }], keepClear: [], floors: [], solids: [], stand: null, from: chapel.imageAsset.storageKey }); // the cartoon's reading also maps painted vehicles (STAGE-1b): none here
 
     // Every paid call went through the ledger, tagged with the run: the sets first, then people, poses and objects.
     const calls = await ledgerOf('run-1');
@@ -463,6 +466,7 @@ class NarratorRunAI extends FakeStoryboardAI {
         characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null }],
         props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 }],
         sets: [{ key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
+        unseen: [],
         notes: [],
       });
     }

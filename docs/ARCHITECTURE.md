@@ -3505,6 +3505,29 @@ picture), draws the cleared copy, says on its progress line what was
 cleared (`paperGapsNote`, step `gaps`) and lets the model's memory go; a
 drawing that cannot be read is drawn as it is.
 
+Who is never shown (KI-728, SW-058). The art director's answer
+(`ArtDirectionOutput.unseen`, `direction.ts`) lists the story's real
+private people whom the story picks out as one particular person and
+whose faces were never published, each with its reason (`UNSEEN_RULE`,
+in every channel's art direction prompt). `checkCastPlan` keeps those
+that can be one (a CHARACTER subject that is not fiction, not the
+presenter and not a REAL_GROUP) as the plan's `unseen`
+(`UnseenPerson`: the subject, its name, the reason, and the cast keys
+kept off screen for them: a character the art director gave them anyway,
+refused, and the library's drawings of them, by the key their name gives
+or by their name); it derives no character for them, and a shot whose
+only people are unseen gets its object prop as a shot without people
+does. `unseenOf(plan)` (`plan.ts`) gives the subjects and the keys:
+`stageFromChoreography` drops an actor playing one of them or wearing
+one of the keys, `checkNewCast` refuses a new character under such a key
+or for such a subject, and `simpleStaging` and `storyPeople` never cast
+them. The choreographer's brief lists them once (`planBrief`, a `NEVER
+SHOWN` line with `NEVER_SHOWN_STAGING`) and marks them on each shot about
+them (`shotBrief`); the look judge's batch prompt names them, a figure
+viewers would take for one of them a `WHO:` defect (`unseenLookLine`).
+A derived plan (no art director call) has none. Every decision is a note
+of the plan, so the render's report carries it.
+
 A set painted again (KI-788). A set's reading records the picture it
 was read from (`from`, its storage key): `storedSurfaces` reuses it only
 for that picture, and within a render a set whose picture changes (the

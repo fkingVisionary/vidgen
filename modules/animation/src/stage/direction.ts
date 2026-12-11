@@ -3,9 +3,10 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
+import { isFictional } from '@docengine/storyboard';
 import { splitGroup } from './rules.ts';
 import { largeKindOf } from './scale.ts';
-import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
+import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
 
 /**
  * The art director (Revision 2): before any cast is generated, one AI call
@@ -29,7 +30,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.5-2026-12-08';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.6-2026-12-11';
 
 /**
  * Where a shot happens (CUT-2, SW-052). "Few sets, reused" made story 1's render 4 cut back to one office with two
@@ -80,6 +81,16 @@ export const CHART_SET_RULE =
  */
 export const GROUP_MEMBERS_RULE = "- A GROUP'S MEMBERS STAY THE GROUP: each member wears the group's costume, the same garments (only their shade may vary), and differs in face, build, age and hair. Say in each member's description whether they are a man or a woman: as the group's words or clothes say, and where they leave it open, choose and say it. Keep the face and the clothes in agreement: facial hair only on a man, a skirt, bodice or bonnet only where the costume names one.";
 export const MEMBERS_PROMPT_SUFFIX = 'members-1';
+
+/**
+ * Who a video never shows (KI-728, SW-058). Story 1's fourth render drew its convicted getaway pilot, whose face was
+ * never published, in 22 scenes (masked even while he ordered coffee and stood in the dock, KI-706); the hand-made cut
+ * never showed him: his shots showed the empty dock, the helicopter in the sky, the counter he ordered at, and no one
+ * stood where viewers would take them for him. A face drawn for such a person would be taken for theirs. Every
+ * channel's art director is told this (a historical person of more than a hundred years ago is not concerned).
+ */
+export const UNSEEN_RULE =
+  '- NEVER SHOWN: a real PRIVATE person of the last hundred years whom the story picks out as one particular person, by name or as the one who did something ("the pilot", "the gang\'s leader", a suspect, someone accused or convicted, a victim, a witness), and whose face was never published, is never drawn: any face drawn for them would be taken for theirs. List each such subject in unseen (its subjectKey and why) and cast NO character for them, not masked, not from behind. A shot about them shows what they did and where (the empty dock, the helicopter in the sky, the car left behind) and the people around them: cast those people (onlookers, staff, police, officials), and never anyone viewers would take for the unseen person (no one in their seat, in the dock or at the controls). Never unseen: a public figure in their public role (an official, a politician, a famous person: as REAL PERSON above), a group, a role standing for many (police officers, staff, reporters), or someone the record cannot identify ("a masked man": a generic figure as the record shows them). unseen is empty when the story has no such person.';
 export const ART_DIRECTION_MAX_TOKENS = 12_000;
 /** The most the art director's call is budgeted, thinking included. */
 export const ART_DIRECTION_MAX_TOKENS_CAP = 32_000;
@@ -123,6 +134,8 @@ export const ArtDirectionOutput = z
       .max(16),
     props: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), sizeVsPerson: z.number() }).strict()).max(16),
     sets: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), shots: z.array(Ref).max(60) }).strict()).max(12),
+    /** The real people the video never shows (UNSEEN_RULE): no character is cast for them. */
+    unseen: z.array(z.object({ subjectKey: Ref, why: Text(300) }).strict()).max(12),
     notes: z.array(Text(300)).max(10),
   })
   .strict();
@@ -199,6 +212,7 @@ RULES
 - ${costume} and DISTINGUISHING FEATURES (build, age, beard or hair, one signature colour or object) so no two characters can be confused. Never a bare, unclothed figure.
 - ${drawn}
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic ${v.periodCostume ? 'period ' : ''}figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
+${UNSEEN_RULE}
 - Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
 - Props: single PHYSICAL objects a character can hold, carry or put on a table (${examples ? 'a jug, a pipe, a coin purse, a slate, a bulb' : 'a cup, a lamp, a book, a tool, a box'}), each with sizeVsPerson: its height as a share of a standing person's (${examples ? 'a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4' : 'a coin 0.04, a cup 0.1, a lamp 0.2, a chest 0.4'}). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
 - ${sets}${devices}${large}${maps}
@@ -282,6 +296,35 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
   const notes: string[] = [...out.notes];
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  // Who the video never shows (KI-728, SW-058): a subject the art director names that is a person who may be real
+  // (never fiction, never the presenter, never a group). A character given them anyway is refused, and none is derived
+  // for them. Whether a real person is one the story picks out (story 1's pilot, a role in the storyboard) is the art
+  // director's reading; code only refuses what cannot be one.
+  const unseen: UnseenPerson[] = [];
+  // An answer from before the rule (a test's literal) has none.
+  for (const u of out.unseen ?? []) {
+    const subject = subjects.get(u.subjectKey);
+    if (!subject) notes.push(`unseen "${u.subjectKey}" ignored: no such subject`);
+    else if (subject.spec.kind !== 'CHARACTER' || isFictional(subject.spec) || presenterSubject(v, subject)) notes.push(`unseen ${subject.key} (${subject.spec.name}) ignored: not a real person`);
+    // A group is never one particular person: hiding it would leave a story without its people (story 1's robbers).
+    else if (subject.spec.castKind === 'REAL_GROUP') notes.push(`unseen ${subject.key} (${subject.spec.name}) ignored: a group is never unseen`);
+    else if (!unseen.some((x) => x.subjectKey === subject.key)) {
+      unseen.push({ subjectKey: subject.key, name: subject.spec.name, why: u.why, characters: [] });
+      notes.push(`never shown: ${subject.key} ${subject.spec.name} (${u.why})`);
+    }
+  }
+  // A drawing the library already has of them is kept off screen too: by the key their name gives, or by their name
+  // (story 1's fourth render left "the-pilot", 22 poses, in the channel's library).
+  for (const u of unseen) {
+    const key = castKeyOf(u.name);
+    const name = u.name.trim().toLowerCase();
+    for (const c of ctx.cast.characters) {
+      if ((c.key !== key && c.name.trim().toLowerCase() !== name) || u.characters.includes(c.key)) continue;
+      u.characters.push(c.key);
+      notes.push(`library character "${c.key}" kept off screen: ${u.name} (${u.subjectKey}) is never shown`);
+    }
+  }
+  const unseenSubject = (subjectKey: string | null) => (subjectKey ? unseen.find((x) => x.subjectKey === subjectKey) : undefined);
   const characters: CastPlanCharacter[] = [];
   const taken = new Set<string>();
   const keyOf = (raw: string, name: string) => {
@@ -293,6 +336,13 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   for (const c of out.characters) {
     if (isPresenter(v, c.key, c.name) || presenterSubject(v, c.subjectKey ? subjects.get(c.subjectKey) : undefined)) {
       notes.push(`character "${c.key}" refused: ${PRESENTER_NEVER_PAINTED}`);
+      continue;
+    }
+    // A character for them, or one of the drawings kept off screen for them (whatever subject it was given), is refused.
+    const hidden = unseenSubject(c.subjectKey) ?? unseen.find((u) => u.characters.includes(c.key));
+    if (hidden) {
+      if (!hidden.characters.includes(c.key)) hidden.characters.push(c.key);
+      notes.push(`character "${c.key}" refused: ${hidden.name} (${hidden.subjectKey}) is never shown`);
       continue;
     }
     const approved = c.reuse ? ctx.cast.characters.find((x) => x.key === c.key) : undefined;
@@ -327,7 +377,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (shot.spec.uncertaintyDevice === 'ABSENCE' && !ctx.people) continue;
     for (const x of shot.subjects) {
       const subject = subjects.get(x.subjectKey);
-      if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || characters.some((c) => c.subjectKey === subject.key)) continue;
+      if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || unseenSubject(subject.key) || characters.some((c) => c.subjectKey === subject.key)) continue;
       if (presenterSubject(v, subject)) {
         const note = `the channel's presenter (subject ${subject.key}) is never cast in a story scene: ${PRESENTER_NEVER_PAINTED}`;
         if (!notes.includes(note)) notes.push(note);
@@ -460,7 +510,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   }
   // A shot without people shows its object: a prop for it when the plan has none.
   for (const shot of ctx.shots.filter(choreographed)) {
-    const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER');
+    // A shot whose only people are never shown (KI-728) shows its object too (the helicopter in the sky).
+    const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER' && !unseenSubject(x.subjectKey));
     const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXTY.test(n) && !NOT_AN_OBJECT.test(n));
     if (!peopleless || !name) continue;
     const key = castKeyOf(name);
@@ -468,12 +519,12 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (FIXTURE.test(name)) continue;
     props.push(sized({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE }));
   }
-  return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), props, sets, notes };
+  return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), unseen, props, sets, notes };
 }
 
 /** The plan code derives from the continuity specs when the art director cannot be asked. */
 export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy; people?: boolean }): CastPlan {
-  const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], notes: [] }, ctx);
+  const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], unseen: [], notes: [] }, ctx);
   for (const c of plan.characters) if (ctx.cast.characters.some((x) => x.key === c.key)) c.reuse = true;
   return { ...plan, source: 'derived', notes: ['derived from the storyboard continuity specs (no art director call)', ...plan.notes.filter((n) => !n.startsWith('subject '))] };
 }

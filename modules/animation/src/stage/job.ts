@@ -1444,7 +1444,7 @@ class RenderRun {
               ...(cfg.model ? { model: cfg.model } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: ART_DIRECTION_TASK, promptVersion: ART_DIRECTION_PROMPT_VERSION, images: images.length }, summarize: (x) => ({ characters: x.object.characters.length, props: x.object.props.length, sets: x.object.sets.length }) },
+          { request: { task: ART_DIRECTION_TASK, promptVersion: ART_DIRECTION_PROMPT_VERSION, images: images.length }, summarize: (x) => ({ characters: x.object.characters.length, props: x.object.props.length, sets: x.object.sets.length, unseen: x.object.unseen.length }) },
         );
         return { output: r.object, note: null };
       } catch (err) {
@@ -2154,7 +2154,7 @@ class RenderRun {
       const notes: string[] = [];
       const defects: LookCastDefect[] = [];
       for (const batch of batches(scenes)) {
-        const content = lookPrompt(batch);
+        const content = lookPrompt(batch, this.castPlan?.unseen ?? []);
         const images = lookImages(batch, frames, anchor);
         if (!(await this.fitsVision(images.length, system.length + content.length))) {
           notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (the call would pass the render's ceiling)`);

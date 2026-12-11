@@ -601,7 +601,7 @@ describe('the staging under another visual policy', () => {
     expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([spritePath.base('pieter-graanhout')]);
     expect(r.notes.join('\n')).toMatch(/presenter removed/);
     // The art director's plan never lists it either.
-    const plan = checkCastPlan({ period: 'today', characters: [{ ...presenter, reuse: false }], props: [], sets: [], notes: [] }, { shots: [shot()], subjects: [], cast, visual: visualPolicy(illustrated.profile) });
+    const plan = checkCastPlan({ period: 'today', characters: [{ ...presenter, reuse: false }], props: [], sets: [], unseen: [], notes: [] }, { shots: [shot()], subjects: [], cast, visual: visualPolicy(illustrated.profile) });
     expect(plan.characters).toEqual([]);
     expect(plan.notes.join('\n')).toContain(PRESENTER_NEVER_PAINTED);
   });
@@ -630,7 +630,7 @@ describe("the channel's presenter in the story scenes, by any name", () => {
   const withPresenter: CastIndex = { ...cast, characters: [libraryPresenter, ...cast.characters] };
 
   it('derives no character for a storyboard subject that is the presenter, and the estimate does not price one', () => {
-    const plan = checkCastPlan({ period: 'today', characters: [], props: [], sets: [], notes: [] }, { shots: [hosted], subjects, cast: none, visual: v });
+    const plan = checkCastPlan({ period: 'today', characters: [], props: [], sets: [], unseen: [], notes: [] }, { shots: [hosted], subjects, cast: none, visual: v });
     expect(plan.characters.map((c) => c.key)).toEqual(['pieter-graanhout']);
     expect(plan.notes).toEqual(expect.arrayContaining([expect.stringMatching(/^the channel's presenter \(subject CS09\) is never cast in a story scene/), expect.stringMatching(/^the channel's presenter \(subject CS10\) is never cast in a story scene/)]));
     const derived = derivedCastPlan({ shots: [hosted], subjects, cast: none, period: 'today', visual: v });
@@ -666,7 +666,7 @@ describe("the channel's presenter in the story scenes, by any name", () => {
     expect(req.characters.size).toBe(0);
     expect(notes).toEqual(variants.map((c) => `new character "${c.key}" refused: ${PRESENTER_NEVER_PAINTED}`));
 
-    const plan = checkCastPlan({ period: 'today', characters: variants.map((c) => ({ ...c, reuse: false })), props: [], sets: [], notes: [] }, { shots: [plain], subjects, cast: none, visual: v });
+    const plan = checkCastPlan({ period: 'today', characters: variants.map((c) => ({ ...c, reuse: false })), props: [], sets: [], unseen: [], notes: [] }, { shots: [plain], subjects, cast: none, visual: v });
     expect(plan.characters.map((c) => c.key)).toEqual(['pieter-graanhout']);
     expect(plan.notes.filter((n) => n.includes(PRESENTER_NEVER_PAINTED))).toHaveLength(variants.length);
 

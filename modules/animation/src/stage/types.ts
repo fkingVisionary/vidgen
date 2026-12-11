@@ -93,10 +93,30 @@ export interface CastPlanCharacter {
   group: string | null;
 }
 
+/**
+ * A real person the video never shows (KI-728, SW-058): a private person of recent times the story identifies (by
+ * name, or as the one who did something: "the pilot"), whose face was never published, so any face drawn for them
+ * would be taken for theirs. No character plays them; their shots show what they did and the people around them.
+ */
+export interface UnseenPerson {
+  /** The storyboard subject. */
+  subjectKey: string;
+  name: string;
+  /** The art director's reason, as given. */
+  why: string;
+  /**
+   * The cast keys kept off screen for them: those the art director gave them anyway (refused) and the library's drawings
+   * of them (by the key their name gives, or by their name). A scene that stages one drops it.
+   */
+  characters: string[];
+}
+
 export interface CastPlan {
   source: 'ai' | 'derived';
   period: string;
   characters: CastPlanCharacter[];
+  /** The people the video never shows (KI-728, SW-058); absent or empty: everyone may be shown as before. */
+  unseen?: UnseenPerson[];
   /**
    * sizeVsPerson: the object's height as a share of a standing person's (a pipe 0.12, a jug 0.2, a chest 0.35). large: a
    * vehicle or another large object (PILOT-FIX-5a, the cut-out cartoon without a guide): its size is its kind's (a car

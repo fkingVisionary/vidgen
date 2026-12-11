@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { lightOfTint } from '../cast/prompts.ts';
-import { needOfPath, type ShotInput } from './types.ts';
+import { needOfPath, type ShotInput, type UnseenPerson } from './types.ts';
 
 /**
  * The look judge (Revision 2, Q5): after the silent render, two frames per
@@ -30,7 +30,7 @@ import { needOfPath, type ShotInput } from './types.ts';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.10-2026-12-11';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.11-2026-12-11';
 
 /**
  * SW-039: the corner-label line of a channel whose honesty labels are spoken (visual.honestyLabels 'spoken'): only a
@@ -336,8 +336,18 @@ function castLine(cast: LookScene['cast']): string {
   return ` | cast on screen, left to right: ${same ? `both frames: ${list(cast[0])}` : `frame 1: ${list(cast[0])}; frame 2: ${list(cast[1])}`}`;
 }
 
-export function lookPrompt(scenes: readonly LookScene[]): string {
-  return ['SCENES (two frames each, in this order):', ...scenes.map((s) => `- ${s.id}${s.shotKey ? ` (shot ${s.shotKey})` : ''}: ${s.brief.slice(0, 400)}${s.light ? ` | time of day: ${s.light} (a colour grade over the scene)` : ''}${castLine(s.cast)}`), 'Score every scene by its id.'].join('\n');
+/**
+ * KI-728 (SW-058): the judge is told who the video never shows (a real private person whose face was never published),
+ * so that a figure viewers would take for them, in their seat, in the dock or at the controls, is a WHO: defect.
+ */
+export function unseenLookLine(unseen: readonly Pick<UnseenPerson, 'name' | 'why'>[]): string | null {
+  if (!unseen.length) return null;
+  return `NEVER SHOWN in this video (real people whose faces were never published): ${unseen.map((u) => `${u.name} (${u.why})`).join('; ')}. A figure viewers would take for one of them (in their seat, in the dock, at the controls, doing what the story says they did) is a defect: 4 at most on onBrief, written starting with 'WHO:' and naming the figure to take out.`;
+}
+
+export function lookPrompt(scenes: readonly LookScene[], unseen: readonly Pick<UnseenPerson, 'name' | 'why'>[] = []): string {
+  const never = unseenLookLine(unseen);
+  return ['SCENES (two frames each, in this order):', ...scenes.map((s) => `- ${s.id}${s.shotKey ? ` (shot ${s.shotKey})` : ''}: ${s.brief.slice(0, 400)}${s.light ? ` | time of day: ${s.light} (a colour grade over the scene)` : ''}${castLine(s.cast)}`), ...(never ? [never] : []), 'Score every scene by its id.'].join('\n');
 }
 
 /** The images of one batch: the anchor (if any), then each scene's two frames, labelled. */

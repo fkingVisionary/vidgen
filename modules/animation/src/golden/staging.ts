@@ -118,6 +118,7 @@ const direction: ArtDirectionOutput = {
     { key: 'set-tavern', name: 'Tavern', description: 'a smoky tavern at night', reuse: false, shots: ['SH001', 'SH003', 'SH999'] },
     { key: 'set-page-scan', name: 'Page scan', description: 'a scan of a page', reuse: false, shots: ['SH002'] },
   ],
+  unseen: [],
   notes: ['golden note'],
 };
 

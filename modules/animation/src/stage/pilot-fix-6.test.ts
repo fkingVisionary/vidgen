@@ -394,7 +394,7 @@ describe('KI-646: a chart, a diagram or a timeline on a channel that draws no wo
   const timelineShot = shots[4]!;
   const h = HISTORY_ECONOMICS_FIXTURE;
   const hShots = h.shots.map((s, i) => (i === 1 ? as(s, 'DATA_VISUALIZATION', CHART) : i === 2 ? as(s, 'TIMELINE', TIMELINE) : s));
-  const ad = (sets: ArtDirectionOutput['sets'], over: readonly ShotInput[] = shots): CastPlan => checkCastPlan({ period: 'Strasbourg, 1518', characters: [], props: [], sets, notes: [] }, { shots: over, subjects: fx.subjects, cast: empty, visual: sw, people: true });
+  const ad = (sets: ArtDirectionOutput['sets'], over: readonly ShotInput[] = shots): CastPlan => checkCastPlan({ period: 'Strasbourg, 1518', characters: [], props: [], sets, unseen: [], notes: [] }, { shots: over, subjects: fx.subjects, cast: empty, visual: sw, people: true });
 
   it('Say What? stages its charts, infographics, diagrams and timelines; History & Economics and Say What? before its scenes keep their templates', () => {
     expect(stagesCharts(sayWhat)).toBe(true);

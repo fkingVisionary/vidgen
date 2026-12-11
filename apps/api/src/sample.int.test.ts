@@ -73,6 +73,7 @@ class SampleAI implements AIProvider {
         characters: [{ key: 'dancer', name: 'A dancing woman', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a thin woman in her thirties', costume: 'a plain grey kirtle, a white apron and a linen coif', features: 'a long nose and wide tired eyes', role: 'the first dancer', genericFigure: null }],
         props: [{ key: 'red-shoes', name: 'Red shoes', description: 'a pair of plain red leather shoes', reuse: false, sizeVsPerson: 0.1 }],
         sets: [{ key: 'strasbourg-street', name: 'Street', description: 'a narrow street of timber-framed houses', reuse: false, shots: [first] }],
+        unseen: [],
         notes: [],
       });
     }

@@ -34,7 +34,7 @@ const sw = visualPolicy(sayWhat.profile);
 const fx = SAY_WHAT_FIXTURE;
 const empty: CastIndex = { characters: [], props: [], sets: [] };
 const anchored = { character: true, set: true };
-const ad = (props: ArtDirectionOutput['props'], sets: ArtDirectionOutput['sets'] = []): ArtDirectionOutput => ({ period: 'today', characters: [], props, sets, notes: [] });
+const ad = (props: ArtDirectionOutput['props'], sets: ArtDirectionOutput['sets'] = []): ArtDirectionOutput => ({ period: 'today', characters: [], props, sets, unseen: [], notes: [] });
 const swPlan = (out: ArtDirectionOutput, cast: CastIndex = empty, shots: readonly ShotInput[] = fx.shots) => checkCastPlan(out, { shots, subjects: fx.subjects, cast, visual: sw, people: true });
 
 describe('a vehicle or another large object is known by its name and sized against an adult', () => {

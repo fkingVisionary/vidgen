@@ -544,12 +544,14 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
   // People in every shot (SW-031): an absence is told through the people around it, never by an empty set.
   const withPeople = !!stagingRules(ctx.guide?.profile)?.people && !guideInEveryScene(v);
+  // A person the video never shows (KI-728) is never cast: the shot is told through the others, or the story's people.
+  const hidden = unseenOf(ctx.plan).subjects;
   const people = absence && !withPeople
     ? []
     : shot.subjects
         .map((x) => ({ detail: x.detail, subject: subjects.get(x.subjectKey) }))
         // The channel's presenter is never cast in a story scene.
-        .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND' && !presenterSubject(v, x.subject))
+        .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND' && !presenterSubject(v, x.subject) && !hidden.has(x.subject.key))
         .sort((a, b) => (a.detail.role === 'PRIMARY' ? 0 : 1) - (b.detail.role === 'PRIMARY' ? 0 : 1));
   // Each subject's characters: the plan's (a split group: several), else derived; a shot with nobody of its own takes
   // the story's people where every shot shows people (storyPeople).
@@ -639,6 +641,16 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
 }
 
 /**
+ * Who a video never shows (KI-728, SW-058): the subjects its cast plan names unseen, and the cast keys kept off screen
+ * for them (those the art director gave them anyway, and the library's drawings of them). A scene never stages them, a
+ * simple staging never casts them, and no one is derived for them.
+ */
+export function unseenOf(plan: Pick<CastPlan, 'unseen'> | null | undefined): { subjects: ReadonlySet<string>; characters: ReadonlySet<string> } {
+  const people = plan?.unseen ?? [];
+  return { subjects: new Set(people.map((u) => u.subjectKey)), characters: new Set(people.flatMap((u) => u.characters)) };
+}
+
+/**
  * The story's people for a shot that names nobody, where every shot shows people (SW-031): the art director's extras
  * (characters for no subject: a teller, an onlooker, a clerk), else the members of a group or a role of the story (the
  * townsfolk), else any person of it; never the channel's presenter, never a real person's labelled figure standing in
@@ -649,7 +661,8 @@ export function storyPeople(ctx: Pick<PlanContext, 'subjects' | 'plan'>, v: Visu
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const extras = (ctx.plan?.characters ?? []).filter((c) => c.subjectKey === null && ok(c)).map((c) => ({ c, subject: undefined }));
   if (extras.length) return extras.slice(0, 2);
-  const characters = ctx.subjects.filter((s) => s.spec.kind === 'CHARACTER' && !presenterSubject(v, s));
+  const hidden = unseenOf(ctx.plan).subjects;
+  const characters = ctx.subjects.filter((s) => s.spec.kind === 'CHARACTER' && !presenterSubject(v, s) && !hidden.has(s.key));
   const ranked = [...characters.filter((s) => s.spec.castKind === 'REAL_GROUP' || s.spec.castKind === 'REAL_ROLE'), ...characters.filter((s) => s.spec.castKind !== 'REAL_GROUP' && s.spec.castKind !== 'REAL_ROLE')];
   const out: { c: CastPlanCharacter; subject: SubjectInput | undefined }[] = [];
   for (const s of ranked) {
@@ -769,7 +782,16 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       }
     }
     const asked = new Set<string>();
+    // A person the video never shows (KI-728, SW-058) is never added back as someone new, under the key the art director
+    // had given them or for their subject: such a drawing would be taken for them.
+    const hidden = unseenOf(ctx.plan);
     for (const one of out.characters) {
+      if (hidden.characters.has(one.key) || (one.subjectKey && hidden.subjects.has(one.subjectKey))) {
+        const who = ctx.plan.unseen?.find((u) => u.characters.includes(one.key) || u.subjectKey === one.subjectKey);
+        if (!asked.has(one.key)) refuse(`character "${one.key}"`, `${who ? `${who.name} (${who.subjectKey})` : 'this person'} is never shown in this video`);
+        asked.add(one.key);
+        continue;
+      }
       if (planned('characters', one.key) || (extras && (req.characters.has(one.key) || asked.has(one.key)))) continue;
       asked.add(one.key);
       const plain = plainCharacter(one);
@@ -996,7 +1018,14 @@ export function stageFromChoreography(
   // with no other member it is left out (noted).
   const cast_ = new Set<string>();
   const knownKey = (key: string) => !!indexChar(key) || requested.characters.has(key);
+  // A person the video never shows (KI-728, SW-058): an actor playing them, or wearing a drawing kept off screen for them.
+  const hidden = unseenOf(ctx.plan);
   for (const [i, staged] of expanded.entries()) {
+    if ((staged.subjectKey && hidden.subjects.has(staged.subjectKey)) || hidden.characters.has(staged.character)) {
+      const who = ctx.plan?.unseen?.find((u) => u.subjectKey === staged.subjectKey || u.characters.includes(staged.character));
+      notes.push(`actor "${staged.id}": ${who ? `${who.name} (${who.subjectKey})` : `"${staged.character}"`} is never shown in this video; dropped`);
+      continue;
+    }
     let a = staged;
     let borrowedFrom: string | null = null;
     if (cast_.has(a.character)) {
