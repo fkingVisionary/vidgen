@@ -260,6 +260,17 @@ describe("a presenter beat's room: staging first, the camera only as the fallbac
     // A face too far left for the largest ease: no room, and no beat.
     expect(presenterRoom(stage([actor('a', 0.22), actor('b', 0.7)]), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })).toBeNull();
   });
+
+  it('never eases a shot wider than it is: one already in close (drawn at its set’s scale, KI-694) has no beat rather than its people shown smaller', () => {
+    const at = (zoom: number) => [{ atMs: 0, zoom, x: 0, y: 0, ease: 'smooth' as const }];
+    const people = [actor('a', 0.44), actor('b', 0.7)];
+    // In close at zoom 1.8: the fallback would have eased it out to 1.02–1.16 for the beat.
+    expect(presenterRoom(stage(people, at(1.8)), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })).toBeNull();
+    // At 1.1 it may still ease in a little, never out.
+    const r = presenterRoom(stage(people, at(1.1)), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })!;
+    expect(r.how).toBe('camera');
+    expect(r.params.camera.keys.map((k) => k.zoom).every((z) => z >= 1.1 && z <= PRESENTER_CAMERA.maxZoom)).toBe(true);
+  });
 });
 
 describe("narrate with Say What?'s modes (SW-042) on a stand-in story", () => {

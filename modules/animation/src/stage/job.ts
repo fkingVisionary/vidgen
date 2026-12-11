@@ -1053,10 +1053,11 @@ class RenderRun {
               ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null }) },
+          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none' }) },
         );
-        // Asked for its vehicles, a set whose answer names none has none (an empty list, never "not asked").
-        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [] } : r.object);
+        // Asked for its vehicles and where its people stand, a set whose answer names none has none (an empty list, no
+        // stand: never "not asked").
+        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null } : r.object);
         this.surfaces.set(path, clean);
         if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {

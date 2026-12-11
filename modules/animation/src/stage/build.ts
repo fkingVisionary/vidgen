@@ -8,12 +8,13 @@ import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.
 import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
+import { toSetScale } from './set-scale.ts';
 import { spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
 import { objectsKept } from './prop-cuts.ts';
 import { lightsKept } from './light.ts';
-import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
+import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Stand } from './surfaces.ts';
 
 /**
  * The planned scenes as they are rendered, once the cast is known: the one
@@ -25,6 +26,10 @@ import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Am
  *   object stays as it is.
  * - A scene keeps only the sprites the run has (its simple staging when its
  *   own actors cannot be had).
+ * - Where its set says where its people stand (the cut-out cartoon's reading,
+ *   KI-694), the scene is laid on that floor at the set's own scale, the camera
+ *   as much closer as the zoom allows (set-scale.ts), before anything else here:
+ *   the spacing keeps its people on that stretch of floor.
  * - The cast is graded to its set's own light; no prop floats (each rests on
  *   a surface of its set, or lands on one, or leaves the frame); no actor is
  *   cut off, across or from head to feet, by the set's edge or the camera
@@ -162,6 +167,19 @@ export function buildScenes(a: {
 const SPOT_PASSES = 3;
 
 /**
+ * A finalized stage scene laid on its set's floor at the set's own scale (KI-694, set-scale.ts), where its set says
+ * where its people stand; as it was where that would make it invalid (and a note says so).
+ */
+function atSetScale<T extends { params: RenderStageParams; notes: string[] }>(f: T, stand: Stand | null | undefined, sceneMs: number): T {
+  if (!stand) return f;
+  const s = toSetScale(f.params, stand);
+  if (s.params === f.params) return f;
+  const ok = RenderStageParams.safeParse(s.params);
+  if (!ok.success || stageIssues(ok.data, sceneMs).length) return { ...f, notes: [...f.notes, "drawing the scene at its set's own scale skipped: it would have made the scene invalid"] };
+  return { ...f, params: ok.data, notes: [...f.notes, ...s.notes] };
+}
+
+/**
  * One build of the story (buildScenes), with people new to a place standing where `spots` says a later shot of it needs
  * them (KI-774). Also what it found: where a shot moved someone already seen in its place at its cut (`needs`: place →
  * person → their head there, the first shot to move them deciding) and by how much in all (`jumps`, a share of the
@@ -204,12 +222,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
   // Each stage scene with the sprites the run has, ahead of the loop: a scene looks at the next one's (KI-740). Its
   // camera and its people's poses open on their first beats, never a jump a few frames in (KI-761).
+  // Each at its set's own scale where the set says where its people stand (KI-694).
   const finals = dressed.scenes.map((x) => {
     if (x.template !== 'stage') return null;
     const f = finalizeStage(x, has);
     const o = openingsFolded(f.params);
     const ok = o.notes.length ? RenderStageParams.safeParse(o.params) : null;
-    return ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
+    const opened = ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
+    return atSetScale(opened, a.surfaces.get(opened.params.set.background ?? '')?.stand, x.endMs - x.startMs);
   });
   // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
   // spaced with room for the poses they take in its later shots (KI-764).
@@ -320,7 +340,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
     // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
     const later = a.places ? posesAhead(spotted.params, ahead.slice(i + 1)) : undefined;
-    const spaceFrom = (edge: number | undefined, withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze) : null);
+    // On the stretch of floor the set's people can stand on, where it says (KI-694).
+    const floor = where?.stand ? ([where.stand.x0, where.stand.x1] as const) : undefined;
+    const spaceFrom = (edge: number | undefined, withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor) : null);
     // The spacing found no room for them all: it says so and moves no one.
     const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === spotted.params;
     const roomSpacing = spaceFrom(box?.x1);

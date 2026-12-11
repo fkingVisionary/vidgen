@@ -1,0 +1,132 @@
+import { RENDER_LIMITS, type RenderStageParams, type StageCameraKey } from '@docengine/core';
+import { ACTOR_HEIGHT, FLOOR_Y, halfWidth, isInsertCard } from './rules.ts';
+import type { Stand } from './surfaces.ts';
+
+/**
+ * People at the set's own scale (KI-694).
+ *
+ * The choreographer stages every shot alike whatever its set: everyone on one floor line near the bottom of the frame
+ * (FLOOR_Y), about half the frame tall (ACTOR_HEIGHT). That suits a room seen from the front; on a wide set it draws
+ * giants. Story 1's fourth render stood its people 0.55 of the frame tall in a hangar whose painted helicopters are
+ * about a third of it, on a depot's roof seen from high above and in the depot drawn cut open, where a person is drawn
+ * about a seventh of the frame tall. The hand-made cut drew them at each set's own scale and took the camera in:
+ * about 0.15 of the frame at zoom 2 in the cut-open depot, 0.13 at zoom 1.3–1.6 in the hangar, 0.14–0.19 at 1.2–1.9
+ * on the roof, 0.3–0.4 at 1–2 in the courtroom.
+ *
+ * - The set's reading (surfaces.ts, the cut-out cartoon's) says where its people stand: their feet line, the stretch
+ *   of floor they can use, and how tall a standing adult is drawn there (judged against a door, a table, a car, a
+ *   helicopter painted beside them).
+ * - The staging as a whole (its people, objects, pops and shapes) is laid on that floor at that scale: shrunk about
+ *   the middle of its people by the set's adult over the staging's own (the median of its people's heights, leaving
+ *   out a size gag; never grown), its feet line on the set's, its people's middle moved only as far as keeps them all
+ *   on the stretch of floor. A piece of the set (cut from it) stays where it is; a key off the frame (a throw or a drop
+ *   coming in) stays off it. On a set drawn at the staging's own scale it only stands the people on the set's floor
+ *   line.
+ * - The camera shows the staging as it was composed: as much closer as the staging shrank, as far as the zoom allows
+ *   (RENDER_LIMITS.maxZoom, its zooms in proportion), looking where the staging went, inside the set. Where the zoom
+ *   runs out, the people are drawn smaller than composed and nearer the middle of the picture. A shot with nobody in
+ *   it keeps its zoom (an establishing shot shows the whole place).
+ *
+ * Everything after (the spacing, keeping people where they stood in a place, the narrator's corner, the captions)
+ * works on the staging at the set's scale. The people's floor is not yet per person: a judge at a raised bench or a
+ * robber on a cut-open building's upper floor stands on the set's one floor line (KI-781).
+ */
+
+/** A standing adult as the staging draws one where it has nobody to go by (the middle of ACTOR_HEIGHT). */
+export const STAGED_ADULT = (ACTOR_HEIGHT.min + ACTOR_HEIGHT.max) / 2;
+
+/** Less than this is no change: a scale this near 1 with the feet line and the people's middle this near (shares of the frame). */
+export const SET_SCALE_STILL = { scale: 0.98, move: 0.005 } as const;
+
+const L = RENDER_LIMITS.stage;
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const median = (xs: readonly number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
+};
+
+/**
+ * How tall the staging draws a standing adult: the middle of its people's heights within the staging's range
+ * (ACTOR_HEIGHT; a size gag, a child drawn smaller than it, is not one, so a child alone in a shot is not drawn an
+ * adult's size); nobody in it: STAGED_ADULT.
+ */
+export function stagedAdult(actors: readonly { height: number }[]): number {
+  const adults = actors.map((a) => a.height).filter((h) => h >= ACTOR_HEIGHT.min - 1e-6 && h <= ACTOR_HEIGHT.max + 1e-6);
+  return adults.length ? median(adults) : STAGED_ADULT;
+}
+
+/** How a staging is laid on its set (toSetScale): x ↦ to.x + (x − from.x)·scale, y alike; the camera `zoom` times closer. */
+export interface SetScale {
+  scale: number;
+  zoom: number;
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+}
+
+/** How a staging is laid on its set's floor at its scale (see above); null: it stands there already. */
+export function setScaleOf(p: Pick<RenderStageParams, 'actors' | 'camera'>, stand: Stand): SetScale | null {
+  const staged = stagedAdult(p.actors);
+  const scale = Math.min(1, stand.person / staged);
+  const from = { x: p.actors.length ? p.actors.reduce((n, a) => n + a.x, 0) / p.actors.length : 0.5, y: FLOOR_Y };
+  // The people's half-width at the set's scale: how far the outermost stands from their middle, and half of a person.
+  const reach = p.actors.length ? Math.max(...p.actors.map((a) => Math.abs(a.x - from.x))) * scale + halfWidth({ height: stand.person }) : 0;
+  const x = stand.x1 - stand.x0 >= 2 * reach ? clamp(from.x, stand.x0 + reach, stand.x1 - reach) : (stand.x0 + stand.x1) / 2;
+  const to = { x, y: stand.y };
+  if (scale >= SET_SCALE_STILL.scale && Math.abs(to.y - from.y) < SET_SCALE_STILL.move && Math.abs(to.x - from.x) < SET_SCALE_STILL.move) return null;
+  // As much closer as the staging shrank, as far as the zoom allows, every key in proportion; nobody in it: no closer.
+  const zoom = p.actors.length ? Math.max(1, Math.min(1 / scale, RENDER_LIMITS.maxZoom / Math.max(...p.camera.keys.map((k) => k.zoom)))) : 1;
+  return { scale, zoom, from, to };
+}
+
+/**
+ * The scene's staging laid on its set's floor at the set's own scale (see above), with a note saying so; as it was
+ * where it stands there already, on an insert card and where nothing is staged.
+ */
+export function toSetScale(p: RenderStageParams, stand: Stand): { params: RenderStageParams; notes: string[] } {
+  if (isInsertCard(p)) return { params: p, notes: [] };
+  const staged = p.actors.length || p.props.some((x) => !x.piece) || p.pops.length || p.shapes.length;
+  const s = staged ? setScaleOf(p, stand) : null;
+  if (!s) return { params: p, notes: [] };
+  const k = s.scale;
+  const X = (x: number) => s.to.x + (x - s.from.x) * k;
+  const Y = (y: number) => s.to.y + (y - s.from.y) * k;
+  // A key off the frame (a throw or a drop coming in, a walk out) stays off it along that axis.
+  const offX = (x: number) => (x < 0 || x > 1 ? x : clamp(X(x), -L.offFrame, 1 + L.offFrame));
+  const offY = (y: number) => (y < 0 || y > 1 ? y : clamp(Y(y), -L.offFrame, 1 + L.offFrame));
+  const unit = (v: number) => clamp(v, 0, 1);
+  const actors = p.actors.map((a) => ({
+    ...a,
+    x: round3(unit(X(a.x))),
+    y: round3(clamp(Y(a.y), L.actorY.min, L.actorY.max)),
+    height: round3(clamp(a.height * k, L.actorHeight.min, L.actorHeight.max)),
+  }));
+  const props = p.props.map((x) =>
+    // A piece of the set is cut from it where it is: it stays there, at its size.
+    x.piece ? x : { ...x, height: round3(Math.max(0.02, x.height * k)), arc: Math.round(x.arc * k), keys: x.keys.map((key) => ({ ...key, x: round3(offX(key.x)), y: round3(offY(key.y)) })) },
+  );
+  const pops = p.pops.map((x) => ({ ...x, x: round3(unit(X(x.x))), y: round3(unit(Y(x.y))), size: Math.max(L.popSize.min, Math.round(x.size * k)) }));
+  const shrunk = k < SET_SCALE_STILL.scale;
+  const shapes = p.shapes.map((x) => ({
+    ...x,
+    x: round3(offX(x.x)),
+    y: round3(offY(x.y)),
+    w: round3(x.w * k),
+    h: round3(x.h * k),
+    ...(shrunk && x.strokeWidth !== 0 ? { strokeWidth: Math.max(1, Math.round((x.strokeWidth ?? 6) * k * 10) / 10) } : {}),
+    ...(x.tail ? { tail: { x: round3(offX(x.tail.x)), y: round3(offY(x.tail.y)) } } : {}),
+  }));
+  const keys = p.camera.keys.map((c): StageCameraKey => {
+    const zoom = round3(Math.min(RENDER_LIMITS.maxZoom, c.zoom * s.zoom));
+    // Inside the room the zoom leaves, rounded toward the middle (rounding out once looked 0.0001 past the set).
+    const room = Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000);
+    const aim = (v: number) => clamp(Math.trunc(v * 1000) / 1000, -room, room);
+    return { ...c, zoom, x: aim(X(0.5 + c.x) - 0.5), y: aim(Y(0.5 + c.y) - 0.5) };
+  });
+  const people = p.actors.length ? `a standing adult is drawn ${round2(stand.person)} of the frame tall here, the staging drew ${round2(stagedAdult(p.actors))}: ` : '';
+  const how = shrunk ? `the staging shrunk to ${Math.round(k * 100)}% and stood on the set's floor (feet at ${round2(stand.y)})` : `the people stood on the set's floor (feet at ${round2(stand.y)})`;
+  const camera = s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
+  return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes: [`at the set's own scale (KI-694): ${people}${how}${camera}`] };
+}

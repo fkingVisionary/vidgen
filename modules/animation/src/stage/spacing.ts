@@ -35,6 +35,9 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  * other comes on) may stand on the same spot. Spacing everyone as if all were on at once left no room in a shot where
  * two robbers leave a basement before a member of staff comes in (render 4's SH058), so none of them was spaced and a
  * robber stood 9% of the frame further into the staff member beside him than the overlap rule allows.
+ *
+ * Where the set says which stretch of its floor people can stand on (`floor`, KI-694: a depot drawn cut open has
+ * walls either side of its main floor), the free floor is within it.
  */
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
@@ -201,23 +204,25 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number]): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
   const faults = spacingFaults(p, aspect, large, painted, corner, later);
   if (!faults.overlaps && !faults.inFront && !faults.inCorner) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const hw = halfWidths(order, aspect, later);
-  // The free stretches of floor: the frame without the large objects' middles (a person may lean BODY_IN_FRONT in),
-  // from the narrator's corner where he is on screen (no one leans into it: the stretch starts at its edge).
+  // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles (a person
+  // may lean BODY_IN_FRONT in), from the narrator's corner where he is on screen (no one leans into it: the stretch
+  // starts at its edge).
   const middles = obstaclesOf(p, aspect, large, painted);
   const free: [number, number][] = [];
-  const left = corner === undefined ? EDGE : Math.max(EDGE, corner);
+  const left = Math.max(EDGE, corner ?? EDGE, floor?.[0] ?? EDGE);
+  const right = floor ? Math.min(1 - EDGE, floor[1]) : 1 - EDGE;
   let from = left;
   for (const [l, r] of middles) {
-    if (l > from) free.push([from, l]);
+    if (l > from && (!floor || from < right)) free.push([from, floor ? Math.min(l, right) : l]);
     from = Math.max(from, r);
   }
-  if (from < 1 - EDGE) free.push([from, 1 - EDGE]);
+  if (from < right) free.push([from, right]);
   const edge = { at: left, hw: cornerHalfWidths(order, aspect, hw, later) };
   const together = order.map((a) => order.map((b) => onTogether(a, b)));
   const xs = order.map((a) => a.x);

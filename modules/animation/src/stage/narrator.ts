@@ -1016,8 +1016,9 @@ export interface PresenterRoom {
 /**
  * Room for a presenter beat in a stage scene (SW-042): staging first (clearNarratorZone with PRESENTER_ROOM: the
  * people, props and pops right of it for the whole shot); where they do not fit, the fallback, the camera eased a
- * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left) so
- * no face, pop or label is in the room while he stands there, his corner still clear while it eases. Null: neither.
+ * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left, and
+ * never wider than the shot already is) so no face, pop or label is in the room while he stands there, his corner
+ * still clear while it eases. Null: neither.
  */
 export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null }): PresenterRoom | null {
   const fps = opts.fps;
@@ -1032,7 +1033,10 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
   const keys = input.camera.keys;
   const hold = (ms: number): StageCameraKey => ({ atMs: Math.round(ms), ...cameraAt(keys, ms), ease: 'smooth' });
   const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
-  for (let zoom = 1.02; zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
+  // Never wider than the shot is at the beat: a shot drawn at its set's own scale is already close in (KI-694), and
+  // easing it out would show its people a fraction of their size while he speaks.
+  const own = cameraAt(keys, fromMs).zoom;
+  for (let zoom = Math.max(1.02, Math.ceil(round3(own) * 50) / 50); zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
     const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
     const cam = cameraAt(keys, fromMs);
     const eased: StageCameraKey = { atMs: Math.round(fromMs), zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom), ease: 'smooth' };

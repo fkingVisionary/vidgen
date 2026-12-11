@@ -21,15 +21,22 @@ import { onTheFloor, type LargeProps } from './scale.ts';
  * - A large object (a vehicle, a big piece of furniture: LargeProps, PILOT-FIX-5a)
  *   stands on the floor, never on a table: every key of it on the floor line,
  *   behind the actors, under its own size cap.
+ * - The cut-out cartoon's reading also says where the set's people STAND (KI-694):
+ *   their feet line, the stretch of floor they can use and how tall a standing
+ *   adult is drawn there. The floor line is then that feet line, so what is set
+ *   down on the floor stands where the people do (set-scale.ts draws them there).
  */
 
 export const SURFACES_TASK = 'animation.set-surfaces';
 export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
 /** The call that also maps the large vehicles painted in a set (keepClear, STAGE-1b): the cut-out cartoon's. */
-export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.0-2026-12-08';
+export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.1-2026-12-11';
 
 /** A large vehicle or machine painted in a set: the stretch across the picture it takes. */
 const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.number(), x1: z.number() }).strict();
+
+/** Where the story's people stand in a set (KI-694): their feet line, the stretch of it they can use, a standing adult's height there. */
+const StandOutput = z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).strict();
 
 export const SurfacesOutput = z
   .object({
@@ -50,6 +57,8 @@ export const SurfacesOutput = z
       .max(8),
     /** The large vehicles and machines painted in the picture (asked only with keepClear, STAGE-1b). */
     keepClear: z.array(KeepClearSpan).max(4).optional(),
+    /** Where the story's people stand, null where nobody could (asked only with keepClear, KI-694). */
+    stand: StandOutput.nullable().optional(),
   })
   .strict();
 export type SurfacesOutput = z.infer<typeof SurfacesOutput>;
@@ -60,6 +69,16 @@ export interface Surface {
   x0: number;
   x1: number;
 }
+/**
+ * Where a set's people stand (KI-694), as shares of the picture: `y` their feet line, `x0`–`x1` the stretch of floor
+ * they can stand on, `person` how tall a standing adult is drawn there (of the picture's height).
+ */
+export interface Stand {
+  y: number;
+  x0: number;
+  x1: number;
+  person: number;
+}
 export interface SetSurfaces {
   floorY: number;
   surfaces: Surface[];
@@ -68,6 +87,11 @@ export interface SetSurfaces {
    * front of their middles (spacing.ts). Absent: never asked of this set.
    */
   keepClear?: { label: string; x0: number; x1: number }[];
+  /**
+   * Where its people stand and how tall they are drawn there (KI-694, set-scale.ts); its floorY is then the stand's
+   * feet line. Null: asked, and nobody could stand in it (a map, an object close up). Absent: never asked of this set.
+   */
+  stand?: Stand | null;
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -81,38 +105,66 @@ Give, as fractions of the picture (x 0 left … 1 right, y 0 top … 1 bottom):
 export const KEEP_CLEAR_LINE =
   '- keepClear: the large VEHICLES and MACHINES painted in the picture that a person standing in front of them would hide: cars, vans, lorries, helicopters, aircraft, boats, a big machine. For each: a short label and x0–x1 of its width. Leave out buildings, walls, doors, windows, furniture, desks, benches and anything small. None is a valid answer.';
 
-/** The surfaces call's system prompt with the keepClear line (the cut-out cartoon, whose large objects stand on its floor). */
-export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}`;
+/**
+ * What the keepClear call also asks (KI-694: story 1's fourth render stood its people half the frame tall in a hangar
+ * whose helicopters were drawn a third of it, on a roof seen from high above and in a depot drawn cut open): where the
+ * story's people stand, and how tall one is drawn there, judged against what is painted beside it.
+ */
+export const STAND_LINE =
+  "- stand: where the story's people would stand in this picture: the floor they walk on (a room's, a hangar's or a roof's; in a building drawn cut open, its main floor). y: where a standing adult's feet touch it, near the front of it; x0–x1: the stretch of it a person can stand on; person: how tall a standing adult would be drawn standing there, as a share of the picture's height. Judge the person from what is drawn beside them: a door is about 1.15 people tall, a table top about half a person, a car about 0.85, a light helicopter to the top of its rotor about 1.7, a stair step about 0.1, a railing about 0.6. null when nobody could stand anywhere in the picture (a map, an object seen close up).";
+
+/** The surfaces call's system prompt with the keepClear and stand lines (the cut-out cartoon, whose large objects and people stand on its floor). */
+export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}`;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
-/** The model's answer made safe: plausible numbers only, widest first. */
+/** What a plausible stand is (KI-694): its feet line on the picture, its stretch of floor, a standing adult's height there. */
+export const STAND_LIMITS = { y: [0.25, 0.99], minWidth: 0.15, person: [0.05, 0.9] } as const;
+
+/** A stand made safe: plausible numbers only (an adult drawn there fits under the top of the picture), else none. */
+function cleanStand(s: SurfacesOutput['stand']): Stand | null {
+  if (!s) return null;
+  const x0 = round3(Math.max(0, Math.min(s.x0, s.x1)));
+  const x1 = round3(Math.min(1, Math.max(s.x0, s.x1)));
+  const y = round3(s.y);
+  const person = round3(s.person);
+  const plausible = y >= STAND_LIMITS.y[0] && y <= STAND_LIMITS.y[1] && x1 - x0 >= STAND_LIMITS.minWidth && person >= STAND_LIMITS.person[0] && person <= STAND_LIMITS.person[1] && person <= y;
+  return plausible ? { y, x0, x1, person } : null;
+}
+
+/** The model's answer made safe: plausible numbers only, widest first; with a stand, the floor is its feet line (KI-694). */
 export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
-  const floorY = out.floorY >= 0.6 && out.floorY <= 1 ? round3(out.floorY) : FLOOR_Y;
+  const stand = out.stand === undefined ? undefined : cleanStand(out.stand);
+  const floorY = stand ? stand.y : out.floorY >= 0.6 && out.floorY <= 1 ? round3(out.floorY) : FLOOR_Y;
   const surfaces = out.surfaces
     .map((s) => ({ label: s.label, y: round3(s.y), x0: round3(Math.max(0, Math.min(s.x0, s.x1))), x1: round3(Math.min(1, Math.max(s.x0, s.x1))) }))
     .filter((s) => s.y >= 0.3 && s.y <= 0.95 && s.x1 - s.x0 >= 0.06)
     .sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0))
     .slice(0, 6);
-  if (!out.keepClear) return { floorY, surfaces };
+  const standing = stand === undefined ? {} : { stand };
+  if (!out.keepClear) return { floorY, surfaces, ...standing };
   // A span over most of the picture is the place itself, not something in it.
   const keepClear = out.keepClear
     .map((k) => ({ label: k.label, x0: round3(Math.max(0, Math.min(k.x0, k.x1))), x1: round3(Math.min(1, Math.max(k.x0, k.x1))) }))
     .filter((k) => k.x1 - k.x0 >= 0.06 && k.x1 - k.x0 <= 0.8)
     .slice(0, 4);
-  return { floorY, surfaces, keepClear };
+  return { floorY, surfaces, keepClear, ...standing };
 }
 
 export const SetSurfacesSchema = z.object({
   floorY: z.number(),
   surfaces: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })),
   keepClear: z.array(z.object({ label: z.string(), x0: z.number(), x1: z.number() })).optional(),
+  stand: z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).nullable().optional(),
 });
 
-/** A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it). */
+/**
+ * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it and
+ * where its people stand, KI-694: a set read before is read again once).
+ */
 export const storedSurfaces = (stored: unknown, keepClear: boolean): SetSurfaces | null => {
   const r = SetSurfacesSchema.safeParse(stored ?? null);
-  return r.success && (!keepClear || r.data.keepClear) ? r.data : null;
+  return r.success && (!keepClear || (r.data.keepClear && r.data.stand !== undefined)) ? r.data : null;
 };
 
 /** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */

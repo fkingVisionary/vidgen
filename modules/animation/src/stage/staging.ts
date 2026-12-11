@@ -8,6 +8,7 @@ import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedSce
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { LargeProps } from './scale.ts';
 import { propIssues, type SetSurfaces, type Surface } from './surfaces.ts';
+import { STAGED_ADULT } from './set-scale.ts';
 import type { CastPlan, ExtraPeople, ShotInput } from './types.ts';
 
 /**
@@ -57,12 +58,27 @@ export const MAX_TABLE_RISE = 0.3;
 /** A surface no prop rests on where props are grounded: part of a wall or a window, or a shelf above the floor. */
 const NOT_GROUND = /\b(sills?|window\w*|ledges?|shel(f|ves)|mantel\w*|mantlepiece|walls?|roofs?|balcon\w*|beams?|rafters?|niches?|alcoves?|brackets?|racks?|hooks?|signs?|awnings?|eaves|gutters?|lintels?|cornices?)\b/i;
 
-/** A set's surfaces with only the floor and the table tops (SW-031): the clog on the window ledge never again. */
+/**
+ * How high a table top may stand above a set's floor line: MAX_TABLE_RISE where its people are drawn about as tall as
+ * the staging's (STAGED_ADULT, 0.55 of the frame), less where they are drawn smaller (KI-694: on a wide set a person
+ * is a seventh of the frame, and a shelf a third of the frame over the floor is two people up).
+ */
+export const tableRiseOf = (s: Pick<SetSurfaces, 'stand'>): number => MAX_TABLE_RISE * Math.min(1, (s.stand?.person ?? STAGED_ADULT) / STAGED_ADULT);
+/** How far under the floor line a table top may be read (its own rounding) before it is on a floor below (KI-694: a building drawn cut open). */
+const UNDER_FLOOR = 0.02;
+
+/**
+ * A set's surfaces with only the floor and the table tops (SW-031): the clog on the window ledge never again. Where the
+ * set says where its people stand (KI-694), a surface under their feet line is on another floor (a building drawn cut
+ * open), and the rise is to their scale. What else the reading holds is kept: dropping it (KI-780) lost the vehicles
+ * painted in a set whenever one of its surfaces was left out, and people were stood in front of them again.
+ */
 export function groundedSurfaces(s: SetSurfaces | null): SetSurfaces | null {
   if (!s) return s;
-  const keep = (x: Surface) => !NOT_GROUND.test(x.label) && x.y >= s.floorY - MAX_TABLE_RISE;
+  const rise = tableRiseOf(s);
+  const keep = (x: Surface) => !NOT_GROUND.test(x.label) && x.y >= s.floorY - rise && (!s.stand || x.y <= s.floorY + UNDER_FLOOR);
   const surfaces = s.surfaces.filter(keep);
-  return surfaces.length === s.surfaces.length ? s : { floorY: s.floorY, surfaces };
+  return surfaces.length === s.surfaces.length ? s : { ...s, surfaces };
 }
 
 /** Where props rest on the channel: every set's surfaces as read, or only the grounded ones (null map entries stay null). */

@@ -3339,6 +3339,37 @@ half of a large prop that stands still or of a vehicle painted in the set
 (the set-surfaces call's `keepClear`), go to the free stretch nearest where
 they stood, order kept, least movement. KI-696.
 
+People at their set's own scale (KI-694). The cut-out cartoon's set
+reading (`stage/surfaces.ts`, the surfaces call that maps `keepClear`,
+prompt `animation-set-surfaces-clear-1.1-2026-12-11`) also asks where the
+set's people stand (`STAND_LINE`): the feet line of the floor near its
+front, the stretch of it a person can stand on, and how tall a standing
+adult is drawn there, judged against what is drawn beside them. Only a
+plausible stand is kept (`cleanStand`: feet 0.25 to 0.99 down the frame, a
+stretch at least 0.15 wide, a person 0.05 to 0.9 tall whose head is in
+the picture); its feet line is the set's `floorY`; a set with
+nowhere to stand (a map) has none; a set read before without one is read
+again once (`storedSurfaces`). The scene builder lays each stage scene on
+that floor at that scale straight after the openings fold (`build.ts`,
+`atSetScale`; `stage/set-scale.ts`, `toSetScale`): the scale is the set's
+adult over the staging's (`stagedAdult`: the median height of its people
+within `ACTOR_HEIGHT`, so a size gag is left out), never above 1; people,
+objects, pops and shapes shrink about the middle of the people, their feet
+go to the stand's feet line and the group stays on its stretch; the camera
+comes in by the inverse of the scale as far as the zoom limit of 2 allows
+for the scene's closest key, every key in proportion, its aim mapped and
+kept inside the set. A piece of the set, a key off the frame and a shot
+with nobody in it keep their place or zoom; a change under
+`SET_SCALE_STILL` is no change; a scene it would make invalid is left as
+it was, with a note. Everything after works at the set's scale: the
+spacing keeps people on the stand's stretch (`spaceActors`, `floor`);
+`groundedSurfaces` keeps the reading whole (KI-780), drops a surface more
+than 0.02 under the feet line and measures a table top's rise against the
+set's adult (`tableRiseOf`); a presenter beat's camera fallback starts at
+the shot's own zoom (`presenterRoom`), so it never eases a shot wider.
+Left: one floor per set (KI-781); clearing the narrator's corner may still
+ease a shot toward zoom 1 (KI-782).
+
 ### Directing rules from story 1's hand-made cut (CUT-2)
 
 CUT-1 re-directed story 1 by hand from render 4's drawings; what it kept is
