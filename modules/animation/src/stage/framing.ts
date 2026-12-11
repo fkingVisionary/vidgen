@@ -1,5 +1,6 @@
 import type { RenderStageParams, StageCameraKey, StagePose } from '@docengine/core';
 import { cameraAt, STAGE_MOTION, type CameraPose } from '@docengine/render';
+import { PROP_OPENING_MS, propsFolded } from './prop-cuts.ts';
 
 /**
  * No jump at a cut within one place (CUT-5, KI-734).
@@ -98,7 +99,10 @@ export function posesFolded<P extends Pick<StagePose, 'atMs'>>(poses: readonly P
   return [...poses.slice(0, k), { ...poses[n - 1]!, atMs: poses[k]!.atMs }, ...poses.slice(n)];
 }
 
-/** A shot with its camera and its people's poses opening on their first beats (see openingFolded and posesFolded). */
+/**
+ * A shot with its camera and its people's poses opening on their first beats (see openingFolded and posesFolded), and
+ * its props there from its first frame (propsFolded, KI-776).
+ */
 export function openingsFolded(p: RenderStageParams): { params: RenderStageParams; notes: string[] } {
   const keys = openingFolded(p.camera.keys);
   let posed = 0;
@@ -109,10 +113,12 @@ export function openingsFolded(p: RenderStageParams): { params: RenderStageParam
     return { ...a, poses };
   });
   const framed = keys.length !== p.camera.keys.length;
-  if (!framed && !posed) return { params: p, notes: [] };
+  const { params: withProps, folded } = propsFolded(p);
+  if (!framed && !posed && !folded) return { params: p, notes: [] };
   const notes = [
     ...(framed ? [`opens on its first camera beat's framing: a key within ${STAGE_MOTION.snapMs} ms of the start made a jump one or a few frames in (KI-761)`] : []),
     ...(posed ? [`${posed} person(s) come on in their first pose: a pose within ${STAGE_MOTION.snapMs} ms of coming on made a swap a few frames in (KI-761)`] : []),
+    ...(folded ? [`${folded} prop(s) there from the first frame: a first key within ${PROP_OPENING_MS} ms of the start made them pop in a few frames after the cut (KI-776)`] : []),
   ];
-  return { params: { ...p, camera: { ...p.camera, keys }, actors }, notes };
+  return { params: { ...p, camera: { ...p.camera, keys }, actors, props: withProps.props }, notes };
 }

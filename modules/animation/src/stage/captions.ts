@@ -1,6 +1,7 @@
 import type { NarratorBox, RenderStageParams, StageActor, StageProp } from '@docengine/core';
 import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
+import { isKept } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import type { SetSurfaces } from './surfaces.ts';
 
@@ -143,7 +144,8 @@ const momentsOf = (sceneMs: number): number[] => {
 };
 
 /** Whether a prop is one the captions must leave clear: not riding a shape, not a piece of the set, not a large object. */
-const isChecked = (prop: StageProp, large?: ReadonlySet<string>) => prop.attachTo === undefined && !prop.piece && !large?.has(prop.sprite);
+// Not an object carried on from the shot before (KI-766): the place's, not the shot's, and where it was left.
+const isChecked = (prop: StageProp, large?: ReadonlySet<string>) => prop.attachTo === undefined && !prop.piece && !large?.has(prop.sprite) && !isKept(prop);
 
 export interface CaptionOptions {
   /** A sprite's width against its height (absent: a standing figure's, a prop about as wide as tall). */
@@ -254,8 +256,12 @@ function clearSpot(prop: StageProp, others: readonly StageProp[], p: RenderStage
   const own = lineUnder(lines, prop, landing);
   const bottom = landing.y + hh;
   // Where the people stand, at their widest pose (a resting prop stands behind them); the other props where they rest.
+  // An object carried on from the shot before (drawn behind the shot's own props, KI-766) is in the way only while a
+  // spot clear of it is left: render 4's robbers' helicopter, carried onto the roof, filled the floor right of the band.
   const people = p.actors.map((a) => widestFigure(a, o.aspect));
-  const theirs = others.filter((x) => x.attachTo === undefined && !x.piece).flatMap((x) => x.keys.map((k) => propBox(x, k, o.aspect)));
+  const boxesOf = (xs: readonly StageProp[]) => xs.filter((x) => x.attachTo === undefined && !x.piece).flatMap((x) => x.keys.map((k) => propBox(x, k, o.aspect)));
+  const theirs = boxesOf(others.filter((x) => !isKept(x)));
+  const kept = boxesOf(others.filter(isKept));
   // A resting prop may go to any line (along its own or onto a table top); a slide or a drop only along its own.
   const candidates: { line: Line; x: number; cost: number }[] = [];
   const along = resting && level ? lines : own ? [own] : [];
@@ -273,6 +279,8 @@ function clearSpot(prop: StageProp, others: readonly StageProp[], p: RenderStage
   candidates.sort((a, b) => a.cost - b.cost || a.x - b.x);
   // Inside the frame from when it is on its line (a drop: once it has landed).
   const settledFrom = level ? first.atMs : landing.atMs;
+  const onAny = (bs: readonly Box[], ts: readonly Box[]) => bs.some((b) => ts.some((t) => area(inter(b, t)) > C.onProps * Math.min(area(b), area(t))));
+  let inFront: Spot | null = null;
   for (const c of candidates) {
     const dx = c.x - landing.x;
     // Along its own line every key keeps its height (a drop still falls); onto another line it rests on that one.
@@ -280,10 +288,12 @@ function clearSpot(prop: StageProp, others: readonly StageProp[], p: RenderStage
     if (!clearAt(moved, views, band, settledFrom, o)) continue;
     const boxes = moved.keys.map((k) => propBox(moved, k, o.aspect));
     if (boxes.some((b) => people.some((f) => area(inter(b, f)) > C.behindPeople * area(b)))) continue;
-    if (boxes.some((b) => theirs.some((t) => area(inter(b, t)) > C.onProps * Math.min(area(b), area(t))))) continue;
-    return { prop: moved, on: c.line.on, along: c.line === own };
+    if (onAny(boxes, theirs)) continue;
+    const spot = { prop: moved, on: c.line.on, along: c.line === own };
+    if (!onAny(boxes, kept)) return spot;
+    inFront ??= spot;
   }
-  return null;
+  return inFront;
 }
 
 /**

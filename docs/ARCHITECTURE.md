@@ -3602,8 +3602,66 @@ squeezed evenly (its two pairs 0.9% of the frame past the rule, were
 narrator's presenter beat in SH043 keeps him right of its room and the
 two masked men need him left of it (KI-775).
 What is left: heads that move under `MOVE_MIN`, that share (KI-770), the
-frame's measure (KI-773), a presenter beat's room (KI-775), a place's
-light at such cuts (KI-765) and its props (KI-766).
+frame's measure (KI-773), a presenter beat's room (KI-775) and a place's
+light at such cuts (KI-765). Its objects are followed since (below).
+
+### A place's objects at a cut (KI-766, KI-776)
+
+`stage/prop-cuts.ts`. The choreographer times a prop's keys by words,
+and a prop is hidden before its first key, so a prop keyed on a shot's
+first word came on a few frames after the cut (render 4: 58 of 63 props,
+26 to 385 ms in). `propsFolded`, run in `openingsFolded` with the
+camera and the first poses (KI-761), brings a prop whose first key comes
+within `PROP_OPENING_MS` (a snap, 400 ms) of the start to the first
+frame, where that key has it; one that moves on waits there until its
+first key. Not one riding a shape, one in a shape that comes on later,
+one someone is drawn holding until then (`heldBetween`: a pose named for
+it, as "carrying two boxes"), nor one thrown in from outside the frame.
+
+Each shot's props were staged on their own, so an object left in a place
+was gone in its next shot of it unless the choreographer staged it again.
+The scene builder remembers each place's last shot as built
+(`lastShots`); `objectsLeft` is what it leaves there: every prop on the
+stage at its last moment inside the picture, not riding a shape nor in an
+open one, nor shrunk away (an insert card leaves nothing). In the place's
+next shot, once the people at the cut are posed, `objectsKept`:
+
+- a prop of the shot within `SAME_SPOT` (5% of the frame) of where an
+  object of its drawing was left is that object: there from the first
+  frame however late its first key, unless someone holds it until then
+  or it comes with a shape;
+- at a straight cut, an object the shot does not stage at all is carried
+  on where it was left (`kept1`, `kept2`…), from the first frame to the
+  last, unless someone in the shot takes it up (`taken`: a pose named for
+  it that they neither came on with nor held when the last shot ended),
+  the shot stages one like it elsewhere (it may have been moved: the
+  shot decides), it is a part of the set (`piece`), it would not rest
+  there (`propIssues`, where the channel grounds its props) or the
+  stage's props are full. After a cutaway nothing is carried: someone
+  may have taken it meanwhile, as people may have left.
+
+An object carried on is the place's, not the shot's. It is appended after
+the shot's own props (a place remembers its resting props by their order,
+`keepInPlace`) and drawn behind them, except in front of one much larger
+set down over it (`drawnAt`, `MUCH_LARGER` 1.5 times its drawn area:
+render 4's water cannon, set down where the decoy boxes were left), and
+never in front of the people (no further forward than a resting prop).
+The captions' check does not count it (`isChecked`: the shot did not
+stage it, and staging the shot again could not move it, so it never
+raises the paid 'captions' re-stage), and a prop of the shot's moved out
+from under the captions avoids it only while a spot clear of it is left.
+The continuity check (`stage/continuity.ts`) also compares objects at a
+cut within one place: VANISH (not in the new shot, or gone at the cut and
+back later), APPEAR (there from the first frame, not there when the shot
+before ended) and MOVE, information only like the rest.
+
+Render 4 rebuilt (no spend): 40 objects in 24 shots carried on (the
+boxes at the hangar door, the helicopter and the bag on the roof, the
+sacks of cash left in the counting centre, the calendar on the desk);
+objects vanishing at cuts within one place 33 to 4; 58 props in 34 shots
+from the first frame; people, captions and corners unchanged. A prop has
+no end time, so an object taken up, broken or carried off during a shot
+stays until the cut (KI-777).
 
 ### The sets' lines kept off the narrator (KI-743)
 

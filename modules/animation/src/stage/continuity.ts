@@ -1,8 +1,10 @@
 import type { AnimationCheck, RenderStageParams, StageActor } from '@docengine/core';
-import { cameraAt, facingAt, poseIndexAt, type CameraPose } from '@docengine/render';
+import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { poseShift } from './motion.ts';
 import { personOf, type HeadPlace } from './places.ts';
+import { SAME_SPOT } from './prop-cuts.ts';
+import { isInsertCard } from './rules.ts';
 
 /**
  * Continuity at the cuts within one place (KI-740), measured on the scenes as they are rendered: each stage scene
@@ -25,6 +27,12 @@ import { personOf, type HeadPlace } from './places.ts';
  * - APPEAR: someone there from the second shot's first frame was not standing there when the first ended, though
  *   where they stand was in its frame;
  * - REFRAME (a straight cut only): the camera changed a little, neither the same framing nor a plain change (KI-734).
+ * And the objects in the place (KI-766), each drawing's copies matched nearest first:
+ * - VANISH: an object there when the first shot ends is not there when the second opens, though where it was is in its
+ *   frame (after a cutaway, only one that comes back later in the shot: someone may have taken it meanwhile);
+ * - APPEAR: an object there from the second shot's first frame was not there when the first ended, though where it is
+ *   was in its frame;
+ * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width.
  * A dissolve between the two is time passing: it is not checked.
  */
 
@@ -44,8 +52,10 @@ export interface ContinuityFlag {
   from: string;
   /** Shots of other places between the two (0: a straight cut). */
   cutaways: number;
-  /** The person (absent for REFRAME). */
+  /** The person (absent for REFRAME and for an object). */
   who?: string;
+  /** The object: its drawing's name (absent for a person and for REFRAME). */
+  object?: string;
   /** How far: a MOVE's head move and a REFRAME's picture move, shares of the frame; a SIZE's change, a share of their height. */
   size?: number;
   detail: string;
@@ -78,6 +88,25 @@ const inFrame = (cam: CameraPose, s: Seen) => {
   return p.x >= -0.02 && p.x <= 1.02 && p.y >= 0 && p.y <= 1;
 };
 const poseName = (sprite: string) => sprite.split('/').pop()!.replace(/\.png$/, '');
+/** An object as seen at a moment: its drawing and where it is in the set. */
+interface SeenObject {
+  sprite: string;
+  x: number;
+  y: number;
+}
+/** The objects on the stage at a moment (a prop riding on a shape goes with the shape, and an insert card is not the place). */
+const objectsAt = (p: RenderStageParams, ms: number): SeenObject[] =>
+  isInsertCard(p)
+    ? []
+    : p.props.flatMap((prop) => {
+        if (prop.attachTo !== undefined) return [];
+        const s = propAt(prop, ms, 'calm');
+        return s ? [{ sprite: prop.sprite, x: s.x, y: s.y }] : [];
+      });
+const seenIn = (cam: CameraPose, x: number, y: number) => {
+  const p = onScreen(cam, x, y);
+  return p.x >= -0.02 && p.x <= 1.02 && p.y >= 0 && p.y <= 1;
+};
 const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 
 function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
@@ -148,6 +177,34 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       if (metB.has(m) || !inFrame(camA, q)) return;
       flag({ kind: 'APPEAR', who: q.who, detail: `APPEAR ${a.id}→${b.id}${via} ${q.who} (${q.pose}): there from the first frame, not there when the shot before ended` });
     });
+    // The objects (KI-766): those left when the first shot ends against those there from the second's first frame, each
+    // drawing's copies nearest first.
+    const left = objectsAt(A, tA - 1);
+    const opening = objectsAt(B, 0);
+    const twins = left.flatMap((p, i) => opening.flatMap((q, m) => (p.sprite === q.sprite ? [{ i, m, d: Math.hypot(q.x - p.x, q.y - p.y) }] : []))).sort((u, v) => u.d - v.d);
+    const gotA = new Set<number>();
+    const gotB = new Set<number>();
+    for (const { i, m } of twins) {
+      if (gotA.has(i) || gotB.has(m)) continue;
+      gotA.add(i);
+      gotB.add(m);
+      const moved = (opening[m]!.x - left[i]!.x) * camB.zoom;
+      const name = poseName(left[i]!.sprite);
+      if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', object: name, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} object ${name}: ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot` });
+    }
+    left.forEach((p, i) => {
+      if (gotA.has(i) || !seenIn(camB, p.x, p.y)) return;
+      // Back later in the shot where it was (a first key late: it blinked out at the cut).
+      const back = B.props.find((x) => x.sprite === p.sprite && x.attachTo === undefined && x.keys[0]!.atMs > 0 && Math.abs(x.keys[0]!.x - p.x) <= SAME_SPOT);
+      if (!back && cutaways) return;
+      const name = poseName(p.sprite);
+      flag({ kind: 'VANISH', object: name, detail: `VANISH ${a.id}→${b.id}${via} object ${name}${back ? `: gone at the cut, back at ${back.keys[0]!.atMs} ms` : ': not in the new shot'}` });
+    });
+    opening.forEach((q, m) => {
+      if (gotB.has(m) || !seenIn(camA, q.x, q.y)) return;
+      const name = poseName(q.sprite);
+      flag({ kind: 'APPEAR', object: name, detail: `APPEAR ${a.id}→${b.id}${via} object ${name}: there from the first frame, not there when the shot before ended` });
+    });
   });
   return out.sort((u, v) => ORDER.indexOf(u.kind) - ORDER.indexOf(v.kind) || (v.size ?? 0) - (u.size ?? 0));
 }
@@ -157,7 +214,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, and no camera jumps there' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, and no camera jumps there' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)
