@@ -102,11 +102,11 @@ const emptyCast: CastIndex = { characters: [], props: [], sets: [] };
 const direction: ArtDirectionOutput = {
   period: 'Haarlem, 1637',
   characters: [
-    { key: 'pieter-graanhout', name: 'Pieter Graanhout', subjectKey: 'CS01', basis: 'FICTION', reuse: true, description: 'a plump trader', costume: 'a brown coat', features: 'a red nose', role: 'the guide', genericFigure: null },
-    { key: 'jacob-cats', name: 'Jacob Cats', subjectKey: 'CS02', basis: 'REAL_LABELLED', reuse: false, description: 'the poet', costume: 'a black coat', features: 'a grey beard', role: 'the moralist', genericFigure: 'Jacob Cats in a black coat' },
-    { key: 'the-florists', name: 'The florists', subjectKey: 'CS03', basis: 'GENERIC', reuse: false, description: 'a group of bulb traders', costume: 'plain wool coats', features: 'caps', role: 'traders', genericFigure: null },
-    { key: 'old-notary', name: 'Old notary', subjectKey: 'CS04', basis: 'GENERIC', reuse: true, description: 'a notary', costume: 'a black gown', features: 'spectacles', role: 'the notary', genericFigure: null },
-    { key: 'sign-painter', name: 'Sign painter', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a painter of signs with lettering', costume: 'an apron', features: 'a brush', role: 'extra', genericFigure: null },
+    { key: 'pieter-graanhout', name: 'Pieter Graanhout', subjectKey: 'CS01', alsoPlays: [], basis: 'FICTION', reuse: true, description: 'a plump trader', costume: 'a brown coat', features: 'a red nose', role: 'the guide', genericFigure: null },
+    { key: 'jacob-cats', name: 'Jacob Cats', subjectKey: 'CS02', alsoPlays: [], basis: 'REAL_LABELLED', reuse: false, description: 'the poet', costume: 'a black coat', features: 'a grey beard', role: 'the moralist', genericFigure: 'Jacob Cats in a black coat' },
+    { key: 'the-florists', name: 'The florists', subjectKey: 'CS03', alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a group of bulb traders', costume: 'plain wool coats', features: 'caps', role: 'traders', genericFigure: null },
+    { key: 'old-notary', name: 'Old notary', subjectKey: 'CS04', alsoPlays: [], basis: 'GENERIC', reuse: true, description: 'a notary', costume: 'a black gown', features: 'spectacles', role: 'the notary', genericFigure: null },
+    { key: 'sign-painter', name: 'Sign painter', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a painter of signs with lettering', costume: 'an apron', features: 'a brush', role: 'extra', genericFigure: null },
   ],
   props: [
     { key: 'clay-pipe', name: 'Clay pipe', description: 'a long clay pipe', reuse: false, sizeVsPerson: 0.12 },

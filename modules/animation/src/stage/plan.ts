@@ -269,10 +269,16 @@ export interface PlannedScene {
   transitionIn?: 'dip';
 }
 
-/** An actor of an answer whose character no one has (KI-649): its id in the answer and the key it was given. */
+/**
+ * An actor of an answer dropped for its character: one no one has (KI-649), or one of the cast that plays none of its
+ * shot's people (KI-793). Its id in the answer, the key it was given and, for the latter, the subjects that character
+ * plays.
+ */
 export interface UnknownActor {
   actor: string;
   character: string;
+  /** KI-793: the cast's character plays these subjects, none of them a person of the shot. */
+  plays?: string[];
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -557,7 +563,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   // the story's people where every shot shows people (storyPeople).
   const own = people
     .flatMap((p) => {
-      const planned = ctx.plan?.characters.filter((c) => c.subjectKey === p.subject.key) ?? [];
+      const planned = playersOf(ctx.plan, p.subject.key);
       return (planned.length ? planned : planCharactersOf(p.subject, v)).map((c): { c: CastPlanCharacter; subject: SubjectInput | undefined } => ({ c, subject: p.subject }));
     })
     .filter(({ c }) => !isPresenter(v, c.key, c.name));
@@ -650,6 +656,46 @@ export function unseenOf(plan: Pick<CastPlan, 'unseen'> | null | undefined): { s
   return { subjects: new Set(people.map((u) => u.subjectKey)), characters: new Set(people.flatMap((u) => u.characters)) };
 }
 
+/** The subjects a character of the plan plays (KI-793): its own, then those it also plays; empty for an extra. */
+export function subjectsPlayed(c: Pick<CastPlanCharacter, 'subjectKey' | 'alsoPlays'>): string[] {
+  return [...new Set([...(c.subjectKey ? [c.subjectKey] : []), ...(c.alsoPlays ?? [])])];
+}
+
+/**
+ * The plan's characters who play a subject (KI-793): those cast for it, else those who also play it (story 1's masked
+ * man as the robbers), so a shot of it stages them before code derives anyone new for it.
+ */
+export function playersOf(plan: Pick<CastPlan, 'characters'> | null | undefined, subjectKey: string): CastPlanCharacter[] {
+  const own = (plan?.characters ?? []).filter((c) => c.subjectKey === subjectKey);
+  return own.length ? own : (plan?.characters ?? []).filter((c) => c.alsoPlays?.includes(subjectKey));
+}
+
+/**
+ * The people a shot is about, for the cast check (KI-793): its character subjects the video shows (the channel's
+ * presenter is no person of a story scene). Null where any person of the story may stand in it: an ABSENCE shot (told
+ * through the people around it), or one with no shown person of its own (a legend, a record, a shot about someone
+ * never shown: told through whoever is there).
+ */
+export function shotPeopleOf(shot: Pick<ShotInput, 'subjects' | 'spec'>, subjects: ReadonlyMap<string, SubjectInput>, plan: Pick<CastPlan, 'unseen'> | null | undefined, v?: Pick<VisualPolicy, 'presenter'>): ReadonlySet<string> | null {
+  if (shot.spec.uncertaintyDevice === 'ABSENCE') return null;
+  const hidden = unseenOf(plan).subjects;
+  const own = shot.subjects.map((x) => x.subjectKey).filter((k) => subjects.get(k)?.spec.kind === 'CHARACTER' && !hidden.has(k) && !(v && presenterSubject(v, subjects.get(k))));
+  return own.length ? new Set(own) : null;
+}
+
+/**
+ * Of the plan's characters, the subjects one plays where none of them is a person of the shot (KI-793), else null: an
+ * extra (it plays no subject), a character the plan does not hold (the library's, a request) and a shot any person may
+ * stand in (shotPeopleOf null) are never strangers. Story 1's fourth render stood its newspaper reader among the
+ * robbers on the roof and in the depot, among the depot staff and the bomb technicians, and in the radar room.
+ */
+export function strangerTo(people: ReadonlySet<string> | null, plan: Pick<CastPlan, 'characters'> | null | undefined, character: string): string[] | null {
+  if (!people) return null;
+  const c = plan?.characters.find((x) => x.key === character);
+  const plays = c ? subjectsPlayed(c) : [];
+  return plays.length && !plays.some((k) => people.has(k)) ? plays : null;
+}
+
 /**
  * The story's people for a shot that names nobody, where every shot shows people (SW-031): the art director's extras
  * (characters for no subject: a teller, an onlooker, a clerk), else the members of a group or a role of the story (the
@@ -666,7 +712,7 @@ export function storyPeople(ctx: Pick<PlanContext, 'subjects' | 'plan'>, v: Visu
   const ranked = [...characters.filter((s) => s.spec.castKind === 'REAL_GROUP' || s.spec.castKind === 'REAL_ROLE'), ...characters.filter((s) => s.spec.castKind !== 'REAL_GROUP' && s.spec.castKind !== 'REAL_ROLE')];
   const out: { c: CastPlanCharacter; subject: SubjectInput | undefined }[] = [];
   for (const s of ranked) {
-    const planned = ctx.plan?.characters.filter((c) => c.subjectKey === s.key) ?? [];
+    const planned = playersOf(ctx.plan, s.key);
     for (const c of planned.length ? planned : planCharactersOf(s, v)) if (ok(c) && out.length < 2) out.push({ c, subject: subjects.get(s.key) });
     if (out.length >= 2) break;
   }
@@ -902,15 +948,16 @@ export const CAST_KEYS_SHOWN = 6;
 
 /**
  * The cast keys a shot may give its actors, for the cast check's reason (PILOT-FIX-6, KI-649): the plan's people who
- * play the shot's own subjects first, then its people for no subject and the render's extra people (the onlookers,
- * tellers and clerks a shot may use). Never the presenter, never another subject's person (a robber does not sit as a
- * judge), never one the render could not draw (`missing`: story 1's own court people had failed the asset QA, so
- * naming them would only send the shot back to nobody); at most CAST_KEYS_SHOWN.
+ * play the shot's own subjects first (those cast for them, then those who also play them: KI-793), then its people
+ * for no subject and the render's extra people (the onlookers, tellers and clerks a shot may use). Never the
+ * presenter, never another subject's person (a robber does not sit as a judge), never one the render could not draw
+ * (`missing`: story 1's own court people had failed the asset QA, so naming them would only send the shot back to
+ * nobody); at most CAST_KEYS_SHOWN.
  */
 export function castKeysFor(shot: Pick<ShotInput, 'subjects'> | undefined, plan: CastPlan | null | undefined, extras: readonly CastPlanCharacter[], missing: ReadonlySet<string>, v: Pick<VisualPolicy, 'presenter'>): string[] {
   const own = new Set((shot?.subjects ?? []).map((x) => x.subjectKey));
   const people = [...(plan?.characters ?? []), ...extras].filter((c) => !missing.has(c.key) && !isPresenter(v, c.key, c.name));
-  const ranked = [...people.filter((c) => c.subjectKey !== null && own.has(c.subjectKey)), ...people.filter((c) => c.subjectKey === null)];
+  const ranked = [...people.filter((c) => c.subjectKey !== null && own.has(c.subjectKey)), ...people.filter((c) => c.alsoPlays?.some((k) => own.has(k))), ...people.filter((c) => !subjectsPlayed(c).length)];
   return [...new Set(ranked.map((c) => c.key))].slice(0, CAST_KEYS_SHOWN);
 }
 
@@ -1020,10 +1067,20 @@ export function stageFromChoreography(
   const knownKey = (key: string) => !!indexChar(key) || requested.characters.has(key);
   // A person the video never shows (KI-728, SW-058): an actor playing them, or wearing a drawing kept off screen for them.
   const hidden = unseenOf(ctx.plan);
+  // A person of the cast stands only in the shots of the subjects they play (KI-793): one who plays none of the shot's
+  // people is dropped, and the cast check sends the shot back with the keys it may use. A channel without staging
+  // rules keeps its scenes as they were.
+  const people = rules ? shotPeopleOf(shot, subjects, ctx.plan, v) : null;
   for (const [i, staged] of expanded.entries()) {
     if ((staged.subjectKey && hidden.subjects.has(staged.subjectKey)) || hidden.characters.has(staged.character)) {
       const who = ctx.plan?.unseen?.find((u) => u.subjectKey === staged.subjectKey || u.characters.includes(staged.character));
       notes.push(`actor "${staged.id}": ${who ? `${who.name} (${who.subjectKey})` : `"${staged.character}"`} is never shown in this video; dropped`);
+      continue;
+    }
+    const stranger = strangerTo(people, ctx.plan, staged.character);
+    if (stranger) {
+      notes.push(`actor "${staged.id}": "${staged.character}" plays ${stranger.join(', ')}, none of ${shot.key}'s people (${[...people!].join(', ')}); dropped`);
+      unknown.push({ actor: staged.id, character: staged.character, plays: stranger });
       continue;
     }
     let a = staged;

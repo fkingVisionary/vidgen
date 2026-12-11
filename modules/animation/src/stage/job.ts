@@ -2385,7 +2385,7 @@ function planReport(plan: CastPlan, notes: readonly string[]): CastPlanReport {
   return {
     source: plan.source,
     period: plan.period,
-    characters: plan.characters.map((c) => ({ key: c.key, name: c.name, reuse: c.reuse, basis: c.basis, subjectKey: c.subjectKey, costume: c.costume, features: c.features, description: c.description })),
+    characters: plan.characters.map((c) => ({ key: c.key, name: c.name, reuse: c.reuse, basis: c.basis, subjectKey: c.subjectKey, ...(c.alsoPlays?.length ? { alsoPlays: c.alsoPlays } : {}), costume: c.costume, features: c.features, description: c.description })),
     props: plan.props.map((p) => ({ key: p.key, reuse: p.reuse, description: p.description })),
     sets: plan.sets.map((x) => ({ key: x.key, reuse: x.reuse, description: x.description, tint: null })),
     notes: [...plan.notes, ...notes],

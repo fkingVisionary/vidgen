@@ -176,7 +176,7 @@ describe('people: every staged shot shows people for most of it', () => {
       ['people', 'SH003'],
     ]);
     expect(problems[0]!.reason).toBe(
-      "nobody is on screen of its 4.0 s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through a clerk or a reader)",
+      "nobody is on screen of its 4.0 s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through the event it tells of, by the story's own people where it happened)",
     );
     expect(problems[1]!.reason).toMatch(/^people are on screen for only 1\.0 s of its 4\.0 s: /);
     // Another template, a scene with no shot, or a shot the choreographer does not stage: not a scene with people.

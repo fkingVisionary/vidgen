@@ -27,9 +27,10 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * added and how many more it may add, and the checks before the render include the cast check. 4 (STAGE-1): never the
  * same character twice in a scene (ONE_DRAWING_RULE). 5 (KI-701): where people are drawn alone (the anchors are style
  * only), the base drawing is said to be empty-handed (EMPTY_HANDED_BASE). 6 (KI-781): the cut-out cartoon without a guide
- * names the floor of a set with several that each scene's people stand on (FLOOR_STAGING_RULE).
+ * names the floor of a set with several that each scene's people stand on (FLOOR_STAGING_RULE). 7 (KI-793): a character
+ * is staged only in the shots of the subjects it plays (OWN_SHOTS_RULE), and the cast list says whom each also plays.
  */
-export const STAGING_PROMPT_VERSION = 'staging-6';
+export const STAGING_PROMPT_VERSION = 'staging-7';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -55,12 +56,28 @@ export const ONE_DRAWING_RULE =
   '- NEVER THE SAME CHARACTER TWICE IN A SCENE: two crew members are two characters of the cast (its "-1" and "-2"), never one character twice (two copies of one drawing read as clones). Where the cast has only one of a kind and the shot needs two (two robbers), ask for the second as ONE new person in newCast.characters with a visibly different build, height or shade of clothes, else stage one. Code plays a repeat by another member of its group, or leaves it out.';
 
 /**
+ * KI-793, a channel with staging rules: story 1's fourth render stood its newspaper reader among the robbers on the roof
+ * and in the depot, among the depot staff and the bomb technicians (27 times outside the shots of the reporters it
+ * plays), and two masked men in the phone analyst's office. Code drops a character of the cast from a shot whose
+ * people it does not play (stageFromChoreography), and the cast check sends the shot back.
+ */
+export const OWN_SHOTS_RULE =
+  "- EACH CHARACTER ONLY IN ITS OWN SHOTS: a character plays the subjects the cast list says (\"plays\"), and stands only in shots of those subjects; a shot's people are the characters of its subjects, and generic people it needs (a character that plays no subject, or one asked for in newCast). Never a character of another subject standing in (a reader among the robbers, a crew member as a bomb technician): code drops them and the shot loses that person. An ABSENCE shot, and one with no person of its own, may take anyone of the story who would be there.";
+
+/**
  * KI-728 (SW-058): how a shot about a person the video never shows is staged, as the plan brief and the shot briefs say
  * it. Story 1's fourth render showed its helicopter pilot, a private man whose face was never published, masked at the
  * controls, in the dock and in training in 22 scenes.
  */
 export const NEVER_SHOWN_STAGING =
   'No character plays them, not masked, not from behind, and no one stands where viewers would take them for that person (in their seat, in the dock, at the controls): stage what they did and where (the empty dock, the helicopter in the sky, the car left behind) and the people around them.';
+
+/** Whom a character of the cast list plays (KI-793): its subject, then the others it also plays. */
+function playsNote(c: Pick<CastPlanCharacter, 'subjectKey' | 'alsoPlays'>): string {
+  const also = (c.alsoPlays ?? []).filter((k) => k !== c.subjectKey);
+  if (c.subjectKey) return also.length ? ` (plays ${c.subjectKey}; also ${also.join(', ')})` : ` (plays ${c.subjectKey})`;
+  return also.length ? ` (plays ${also.join(', ')})` : '';
+}
 
 /** The people a render added before a re-staging (PILOT-FIX-6), and how many more it may add. */
 export interface BriefExtras {
@@ -301,6 +318,7 @@ THE CAST
 - The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing${anchorIsStyleOnly(v) ? EMPTY_HANDED_BASE : ''}; core poses: ${CAST_POSE_KEYS.join(', ')}.
 ${KNOWN_CAST_RULE}
 ${ONE_DRAWING_RULE}
+${OWN_SHOTS_RULE}
 - In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. ${s.pops ? 'Words on screen are pops (or the captions), added in the edit.' : 'The only words on screen are the captions.'}
 
@@ -336,7 +354,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
   const poses = (key: string) => cast.characters.find((c) => c.key === key)?.poses ?? [];
   return [
     `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
-    ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
+    ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${playsNote(c)} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
     ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
     ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? '; LARGE: it stands on the floor behind or beside the people, never held' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),

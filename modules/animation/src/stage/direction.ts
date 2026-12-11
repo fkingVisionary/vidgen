@@ -30,7 +30,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.6-2026-12-11';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.7-2026-12-11';
 
 /**
  * Where a shot happens (CUT-2, SW-052). "Few sets, reused" made story 1's render 4 cut back to one office with two
@@ -101,6 +101,15 @@ export const ART_DIRECTION_MAX_TOKENS_CAP = 32_000;
 export const artDirectionMaxTokens = (shots: number): number => Math.min(ART_DIRECTION_MAX_TOKENS_CAP, Math.max(ART_DIRECTION_MAX_TOKENS, shots * 300));
 export const MAX_PLAN_CHARACTERS = 12;
 
+/**
+ * KI-793: who plays whom, as data. Story 1's fourth render wrote in prose that its masked man also played the robbers and
+ * its judge the appeal judges, and had a newspaper reader "carry" the radar room and the cashier: nothing in the
+ * plan said which shots each person belongs in, so the reader stood among the robbers on the roof. A character is now
+ * staged only in the shots of the subjects it plays (code drops it from any other), and the cast plan holds at most
+ * MAX_PLAN_CHARACTERS people (a group's members each count).
+ */
+export const ALSO_PLAYS_RULE = `WHO PLAYS WHOM: a character is staged ONLY in the shots of the subjects it plays: its subjectKey and its alsoPlays (the keys of other subjects this one person also plays, where the same drawing passes for them: the masked man as the robbers, a judge as the appeal judges, a clerk as the couriers; never a person of another kind, place or station: a reader is never a robber, a radar operator or a bomb technician). Every person a staged shot shows (not BACKGROUND) is played by some character, within ${MAX_PLAN_CHARACTERS} characters in all (each member of a group counts); a subject left to no one is staged with a generic person the shot needs, or without people.`;
+
 const Ref = z.string().trim().min(1).max(64);
 const Text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -116,6 +125,8 @@ export const ArtDirectionOutput = z
             name: Text(120),
             /** The storyboard subject it plays (null: an extra the shots need). */
             subjectKey: Ref.nullable(),
+            /** The other storyboard subjects this one person also plays (KI-793): it is staged only in shots of its subjects. */
+            alsoPlays: z.array(Ref).max(12),
             basis: z.enum(CAST_BASES),
             /** An APPROVED library character used as it is (its key from the index). */
             reuse: z.boolean(),
@@ -172,6 +183,8 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     : `Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.`;
   // People in every shot (SW-031): the cast holds the people an absence, a legend or a record is told through.
   const people = !!stagingRules(guide.profile)?.people && v.presence !== 'every-scene';
+  // Who plays whom (KI-793), where code keeps each character to its own shots: a channel with staging rules.
+  const staged = stagingRules(guide.profile) !== null;
   // Few sets made story 1 cut back to one office (CUT-2): with people on stage, the sets follow the action instead.
   const reuse = people
     ? 'One set for each place the action happens, and the same set each time the story comes back to it.'
@@ -217,7 +230,7 @@ ${UNSEEN_RULE}
 - Props: single PHYSICAL objects a character can hold, carry or put on a table (${examples ? 'a jug, a pipe, a coin purse, a slate, a bulb' : 'a cup, a lamp, a book, a tool, a box'}), each with sizeVsPerson: its height as a share of a standing person's (${examples ? 'a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4' : 'a coin 0.04, a cup 0.1, a lamp 0.2, a chest 0.4'}). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
 - ${sets}${devices}${large}${maps}
 - ${presence}
-- Keep the cast small: only what the shots need.
+${staged ? `- ${ALSO_PLAYS_RULE}\n` : ''}- Keep the cast small: only what the shots need.
 
 THE CHANNEL'S VISUAL RULES
 ${rules || '- (none)'}`;
@@ -325,6 +338,19 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     }
   }
   const unseenSubject = (subjectKey: string | null) => (subjectKey ? unseen.find((x) => x.subjectKey === subjectKey) : undefined);
+  // Who else a character plays (KI-793): only the storyboard's people the video shows, never its own subject again,
+  // never the presenter. An answer from before the field (a test's literal) has none.
+  const playedToo = (c: ArtDirectionOutput['characters'][number], own: string | null): string[] => {
+    const out: string[] = [];
+    for (const k of c.alsoPlays ?? []) {
+      const s = subjects.get(k);
+      if (k === own || out.includes(k)) continue;
+      if (!s || s.spec.kind !== 'CHARACTER') notes.push(`character "${c.key}" also plays "${k}": ignored, no person of the storyboard`);
+      else if (unseenSubject(k) || presenterSubject(v, s)) notes.push(`character "${c.key}" also plays ${k} (${s.spec.name}): ignored, never shown`);
+      else out.push(k);
+    }
+    return out;
+  };
   const characters: CastPlanCharacter[] = [];
   const taken = new Set<string>();
   const keyOf = (raw: string, name: string) => {
@@ -352,14 +378,16 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const plain = approved ? { character: c, stripped: false } : plainCharacter(c);
     if (plain.stripped) notes.push(`character "${c.key}": what would put text into the picture was taken out of its description`);
     const w = plain.character;
-    const base: CastPlanCharacter = { key: approved ? c.key : keyOf(c.key, c.name), name: c.name, subjectKey: subject ? c.subjectKey : null, basis: c.basis, reuse: !!approved, description: w.description, costume: w.costume, features: w.features, role: c.role, genericFigure: w.genericFigure, group: null };
+    const alsoPlays = playedToo(c, subject?.key ?? null);
+    const base: CastPlanCharacter = { key: approved ? c.key : keyOf(c.key, c.name), name: c.name, subjectKey: subject ? c.subjectKey : null, ...(alsoPlays.length ? { alsoPlays } : {}), basis: c.basis, reuse: !!approved, description: w.description, costume: w.costume, features: w.features, role: c.role, genericFigure: w.genericFigure, group: null };
     if (approved) {
       taken.add(c.key);
       characters.push(base);
       continue;
     }
     // The guide (FICTION) is one person by definition: splitting "the viewer's companion" made three different Thijses.
-    const members = c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(base, 3, v.periodCostume, coherentGroups(v)) : [base];
+    // Each member plays what the group plays (KI-793).
+    const members = (c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(base, 3, v.periodCostume, coherentGroups(v)) : [base]).map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
     if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
     for (const m of members) {
       const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
@@ -377,7 +405,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (shot.spec.uncertaintyDevice === 'ABSENCE' && !ctx.people) continue;
     for (const x of shot.subjects) {
       const subject = subjects.get(x.subjectKey);
-      if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || unseenSubject(subject.key) || characters.some((c) => c.subjectKey === subject.key)) continue;
+      if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || unseenSubject(subject.key) || characters.some((c) => c.subjectKey === subject.key || c.alsoPlays?.includes(subject.key))) continue;
       if (presenterSubject(v, subject)) {
         const note = `the channel's presenter (subject ${subject.key}) is never cast in a story scene: ${PRESENTER_NEVER_PAINTED}`;
         if (!notes.includes(note)) notes.push(note);
@@ -519,6 +547,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (FIXTURE.test(name)) continue;
     props.push(sized({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE }));
   }
+  // The cast's cap (KI-793): story 1's fourth render lost the eleven people code derived for its unplayed subjects (the
+  // robbers, the couriers, the appeal judges) without a word, and its choreographer stood others in for them.
+  const over = characters.slice(MAX_PLAN_CHARACTERS);
+  if (over.length) notes.push(`${over.length} character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: ${over.map((c) => `${c.key}${c.subjectKey ? ` (${c.subjectKey})` : ''}`).join(', ')}`);
   return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), unseen, props, sets, notes };
 }
 

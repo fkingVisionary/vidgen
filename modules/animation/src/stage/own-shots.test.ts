@@ -1,0 +1,267 @@
+import { sayWhatGuide } from '@docengine/channel';
+import { ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide, type ShotSpec } from '@docengine/core';
+import { subject } from '@docengine/storyboard/testing';
+import { describe, expect, it } from 'vitest';
+import { stagingRules, visualPolicy } from '../visual-policy.ts';
+import { ALSO_PLAYS_RULE, ArtDirectionOutput, MAX_PLAN_CHARACTERS, artDirectionSystemPrompt, checkCastPlan } from './direction.ts';
+import { castKeysFor, checkNewCast, playersOf, shotPeopleOf, simpleStaging, stageFromChoreography, strangerTo, subjectsPlayed } from './plan.ts';
+import { OWN_SHOTS_RULE, choreographySystemPrompt, planBrief } from './prompts.ts';
+import type { SceneOutput } from './schemas.ts';
+import { castReason, stagingChecks, type StagingProblem } from './staging.ts';
+import { spritePath, type CastIndex, type ShotInput, type StageWord } from './types.ts';
+
+/**
+ * KI-793. Story 1's fourth render stood its newspaper reader among the robbers on the roof and in the depot, among
+ * the depot staff, in the radar room and among the bomb technicians (27 times outside the shots of the reporters it
+ * plays), and two masked men in the phone analyst's office. Who played whom was prose in the cast plan ("also
+ * plays the robbers"), the choreographer's brief never showed it, and no code checked a shot's people. The art director
+ * now lists whom each character also plays, the brief shows it, and code drops a character of the cast from a shot
+ * whose people it plays none of: the cast check sends the shot back with the keys it may use.
+ */
+
+const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+const history = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+const v = visualPolicy(sayWhat.profile);
+
+function spec(o: Partial<ShotSpec> = {}): ShotSpec {
+  return {
+    purpose: 'p',
+    description: 'A shot of the depot robbery (test).',
+    composition: 'c',
+    shotType: 'WIDE',
+    camera: { angle: 'eye level', lens: null },
+    movement: { motion: null, intensity: 'LOW', note: '' },
+    environment: { subjectKey: null, description: 'A flat depot roof with a glass pyramid' },
+    objects: [],
+    lighting: 'night',
+    mood: 'm',
+    transitionIn: 'CUT',
+    transitionOut: 'CUT',
+    continuity: { subjectKeys: [], notes: [] },
+    mustShow: [],
+    mustAvoid: [],
+    specifics: [],
+    overlays: [],
+    uncertaintyDevice: 'NONE',
+    dataSpec: null,
+    depiction: 'RECONSTRUCTED',
+    styleOverrides: {},
+    notes: [],
+    ...o,
+  };
+}
+const detail = (role: 'PRIMARY' | 'SECONDARY', action: string) => ({ role, action, interactions: [], likeness: 'PERIOD_GENERIC' as const, speaks: null });
+
+const MASKED = subject('S-MASKED', { name: 'a masked man', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
+const ROBBERS = subject('S-ROBBERS', { name: 'the robbers', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+const REPORTERS = subject('S-REPORTERS', { name: 'first-day reporters', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+const STAFF = subject('S-STAFF', { name: 'the depot staff', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+const COURIERS = subject('S-COURIERS', { name: 'the couriers', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+const TECHS = subject('S-TECHS', { name: 'the bomb technicians', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+const PILOT = subject('S-PILOT', { name: 'the pilot', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
+const HELI = subject('S-HELI', { name: 'The stolen helicopter', kind: 'VEHICLE', basis: 'RECONSTRUCTION' });
+const subjects = [MASKED, ROBBERS, REPORTERS, STAFF, COURIERS, TECHS, PILOT, HELI];
+const byKey = new Map(subjects.map((s) => [s.key, s]));
+
+const words: StageWord[] = Array.from({ length: 4 }, (_, i) => ({ id: `w${i + 1}`, text: `word${i + 1}`, startMs: i * 1000 + 100, endMs: i * 1000 + 800 }));
+const shot = (key: string, subjectKeys: readonly string[], o: Partial<ShotInput> = {}): ShotInput => ({
+  key,
+  sectionKey: 'SC01',
+  startMs: 0,
+  endMs: 4000,
+  treatment: 'CINEMATIC_RECONSTRUCTION',
+  infoClass: 'RECONSTRUCTION',
+  spec: spec(),
+  subjects: subjectKeys.map((k) => ({ subjectKey: k, detail: detail('PRIMARY', 'acts') })),
+  beatFunctions: [],
+  beatTitle: null,
+  sourcedImage: null,
+  ...o,
+});
+const ROOF = shot('SH001', ['S-ROBBERS']);
+const GATE = shot('SH002', ['S-COURIERS']);
+const BOMB = shot('SH003', ['S-TECHS']);
+const EMPTY_VAULT = shot('SH004', ['S-STAFF'], { spec: spec({ uncertaintyDevice: 'ABSENCE' }) });
+const COCKPIT = shot('SH005', ['S-PILOT']);
+const SKY = shot('SH006', ['S-HELI']);
+const NEWSROOM = shot('SH007', ['S-REPORTERS']);
+const shots = [ROOF, GATE, BOMB, EMPTY_VAULT, COCKPIT, SKY, NEWSROOM];
+
+const person = (key: string, name: string) => ({ key, name, description: name, basis: 'GENERIC' as const, nameLabel: false, poses: [] });
+const library: CastIndex = {
+  characters: [person('masked-man', 'Masked man'), person('reader', 'Source reader'), person('staff-member', 'Depot staff member'), person('onlooker', 'Onlooker'), person('police-officer', 'Police officer')],
+  props: [],
+  sets: [{ key: 'depot-roof', name: 'Depot roof', description: 'a flat depot roof with a glass pyramid' }],
+};
+type AnswerCharacter = ArtDirectionOutput['characters'][number];
+const character = (key: string, subjectKey: string | null, alsoPlays: string[], o: Partial<AnswerCharacter> = {}): AnswerCharacter => ({ key, name: key, subjectKey, alsoPlays, basis: 'GENERIC', reuse: true, description: 'a man', costume: 'a grey coat, black trousers, black shoes', features: 'short dark hair', role: key, genericFigure: null, ...o });
+const answer = (o: Partial<ArtDirectionOutput> = {}): ArtDirectionOutput => ({
+  period: 'Stockholm, 2009',
+  characters: [
+    character('masked-man', 'S-MASKED', ['S-ROBBERS', 'S-MASKED', 'S-ROBBERS']),
+    character('reader', 'S-REPORTERS', []),
+    character('staff-member', 'S-STAFF', ['S-COURIERS', 'S-NOBODY', 'S-HELI', 'S-PILOT']),
+    character('onlooker', null, []),
+  ],
+  props: [],
+  sets: [{ key: 'depot-roof', name: 'Depot roof', description: 'a flat depot roof with a glass pyramid', reuse: true, shots: shots.map((s) => s.key) }],
+  unseen: [{ subjectKey: 'S-PILOT', why: 'a private man convicted as the getaway pilot; his face was never published' }],
+  notes: [],
+  ...o,
+});
+const ctx = { shots, subjects, cast: library, visual: v, people: true };
+const plan = checkCastPlan(answer(), ctx);
+const sctx = { subjects, words, cast: library, guide: sayWhat, plan };
+const actor = (id: string, character: string, x: number): SceneOutput['actors'][number] => ({ id, character, subjectKey: null, x, height: 0.6, flip: false, enter: { at: 'w1', from: 'left' }, exit: null, poses: [], talk: [], hops: [], sizeGag: false });
+const scene = (s: ShotInput, actors: SceneOutput['actors']): SceneOutput => ({ shotKey: s.key, set: 'depot-roof', colour: null, actors, props: [], pops: [], shapes: [], camera: [] });
+const staged = (s: ShotInput, characters: readonly string[], c: typeof sctx = sctx) => {
+  const r = stageFromChoreography(scene(s, characters.map((k, i) => actor(`a${i + 1}`, k, 0.2 + i * 0.2))), s, c, checkNewCast({ characters: [], poses: [], props: [], sets: [] }, { ...c, shots }, []));
+  if (!r.ok) throw new Error(r.reasons.join('; '));
+  return { on: r.params.actors.map((a) => a.poses[0]!.sprite.split('/').at(-2)!), unknown: r.unknown, notes: r.notes };
+};
+
+describe('KI-793: the cast plan says whom each character plays', () => {
+  it('keeps the people of the storyboard it also plays, once, never its own subject again, nothing else and no one never shown', () => {
+    const of = (key: string) => plan.characters.find((c) => c.key === key)!;
+    expect(of('masked-man').alsoPlays).toEqual(['S-ROBBERS']);
+    expect(of('staff-member').alsoPlays).toEqual(['S-COURIERS']);
+    // None to add: the plan keeps the character as it was (a plan of the archived channel is byte for byte the same).
+    expect(of('reader')).not.toHaveProperty('alsoPlays');
+    expect(plan.notes).toEqual(
+      expect.arrayContaining([
+        'character "staff-member" also plays "S-NOBODY": ignored, no person of the storyboard',
+        'character "staff-member" also plays "S-HELI": ignored, no person of the storyboard',
+        'character "staff-member" also plays S-PILOT (the pilot): ignored, never shown',
+      ]),
+    );
+    expect(subjectsPlayed(of('masked-man'))).toEqual(['S-MASKED', 'S-ROBBERS']);
+    expect(subjectsPlayed(of('onlooker'))).toEqual([]);
+  });
+
+  it('derives nobody for a subject a character also plays; derives one for a subject nobody plays', () => {
+    expect(plan.notes).not.toContain('subject S-COURIERS had no character in the plan: derived from its continuity spec');
+    expect(plan.notes).not.toContain('subject S-ROBBERS had no character in the plan: derived from its continuity spec');
+    expect(plan.notes).toContain('subject S-TECHS had no character in the plan: derived from its continuity spec');
+    expect(playersOf(plan, 'S-ROBBERS').map((c) => c.key)).toEqual(['masked-man']);
+    expect(playersOf(plan, 'S-COURIERS').map((c) => c.key)).toEqual(['staff-member']);
+    expect(playersOf(plan, 'S-STAFF').map((c) => c.key)).toEqual(['staff-member']);
+    expect(playersOf(plan, 'S-PILOT')).toEqual([]);
+  });
+
+  it("a group's members each play what the group plays", () => {
+    const grouped = checkCastPlan(answer({ characters: [character('robbers', 'S-ROBBERS', ['S-MASKED'], { name: 'The robbers', reuse: false })] }), { ...ctx, shots: [ROOF] });
+    const members = grouped.characters.filter((c) => c.subjectKey === 'S-ROBBERS');
+    expect(grouped.notes).toContain('"The robbers" is a group: cast as Robber 1, Robber 2, Robber 3 (one person per character)');
+    expect(members.length).toBe(3);
+    for (const m of members) expect(m.alsoPlays).toEqual(['S-MASKED']);
+  });
+
+  it('says which characters the cast cap leaves out (story 1 lost eleven derived people without a word)', () => {
+    const many = Array.from({ length: MAX_PLAN_CHARACTERS + 2 }, (_, i) => `extra-${i + 1}`);
+    const crowd = checkCastPlan(answer({ characters: many.map((k) => character(k, null, [])) }), { ...ctx, cast: { ...library, characters: many.map((k) => person(k, k)) }, shots: [] });
+    expect(crowd.characters).toHaveLength(MAX_PLAN_CHARACTERS);
+    expect(crowd.notes).toContain(`2 character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: extra-13, extra-14`);
+  });
+
+  it('the art director must answer it, and is told the rule where code keeps characters to their shots', () => {
+    const { alsoPlays: _, ...bare } = answer().characters[0]!;
+    expect(ArtDirectionOutput.safeParse({ ...answer(), characters: [bare] }).success).toBe(false);
+    expect(artDirectionSystemPrompt(sayWhat, { character: false, set: false })).toContain(`- ${ALSO_PLAYS_RULE}\n- Keep the cast small`);
+    expect(artDirectionSystemPrompt(history, { character: false, set: false })).not.toContain('WHO PLAYS WHOM');
+    expect(ALSO_PLAYS_RULE).toContain(`within ${MAX_PLAN_CHARACTERS} characters in all`);
+  });
+});
+
+describe('KI-793: the choreographer is told whom each character plays', () => {
+  it('the cast list says it, and the rule is in the system prompt where code enforces it', () => {
+    const brief = planBrief(plan, library);
+    expect(brief).toContain('- character masked-man — masked-man (plays S-MASKED; also S-ROBBERS) [GENERIC]');
+    expect(brief).toContain('- character reader — reader (plays S-REPORTERS) [GENERIC]');
+    expect(brief).toContain('- character onlooker — onlooker [GENERIC]');
+    expect(choreographySystemPrompt(sayWhat)).toContain(OWN_SHOTS_RULE);
+    expect(choreographySystemPrompt(history)).not.toContain('EACH CHARACTER ONLY IN ITS OWN SHOTS');
+  });
+
+  it("the cast check's keys name who also plays the shot's people before the extras, and never another subject's person", () => {
+    const keys = castKeysFor(ROOF, plan, [], new Set(), v);
+    expect(keys.indexOf('masked-man')).toBeGreaterThanOrEqual(0);
+    expect(keys.indexOf('masked-man')).toBeLessThan(keys.indexOf('onlooker'));
+    expect(keys).not.toContain('reader');
+    expect(keys).not.toContain('staff-member');
+    expect(castKeysFor(GATE, plan, [], new Set(), v)[0]).toBe('staff-member');
+  });
+
+  it('the staging code falls back on casts the one who also plays a subject, rather than deriving someone new', () => {
+    const r = simpleStaging(GATE, sctx);
+    expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toContain(spritePath.base('staff-member'));
+    expect(r.needs.filter((n) => n.kind === 'character')).toEqual([]);
+  });
+});
+
+describe("KI-793: code keeps each character of the cast to its own shots", () => {
+  it('drops one who plays none of the shot\'s people and says whom it plays; keeps who also plays them, and the extras', () => {
+    const r = staged(ROOF, ['masked-man', 'reader', 'staff-member', 'onlooker']);
+    expect(r.on).toEqual(['masked-man', 'onlooker']);
+    expect(r.unknown).toEqual([
+      { actor: 'a2', character: 'reader', plays: ['S-REPORTERS'] },
+      { actor: 'a3', character: 'staff-member', plays: ['S-STAFF', 'S-COURIERS'] },
+    ]);
+    expect(r.notes).toEqual(expect.arrayContaining(['actor "a2": "reader" plays S-REPORTERS, none of SH001\'s people (S-ROBBERS); dropped']));
+    // A character of the library the plan does not hold is the choreographer's call, as before.
+    expect(staged(ROOF, ['masked-man', 'police-officer']).on).toEqual(['masked-man', 'police-officer']);
+    // Its own shots: the reader among the reporters, the staff member as a courier.
+    expect(staged(NEWSROOM, ['reader']).on).toEqual(['reader']);
+    expect(staged(GATE, ['staff-member']).on).toEqual(['staff-member']);
+    // A subject nobody plays: whoever stands in is dropped (the bomb technicians are not the reader).
+    expect(staged(BOMB, ['reader']).unknown).toEqual([{ actor: 'a1', character: 'reader', plays: ['S-REPORTERS'] }]);
+  });
+
+  it('any person of the story may stand in an ABSENCE shot, a shot about someone never shown, or one with no person of its own', () => {
+    for (const s of [EMPTY_VAULT, COCKPIT, SKY]) {
+      expect(shotPeopleOf(s, byKey, plan)).toBeNull();
+      expect(staged(s, ['reader']).on).toEqual(['reader']);
+    }
+    expect([...shotPeopleOf(ROOF, byKey, plan)!]).toEqual(['S-ROBBERS']);
+    expect(strangerTo(shotPeopleOf(ROOF, byKey, plan), plan, 'reader')).toEqual(['S-REPORTERS']);
+    expect(strangerTo(shotPeopleOf(ROOF, byKey, plan), plan, 'onlooker')).toBeNull();
+    expect(strangerTo(null, plan, 'reader')).toBeNull();
+    // The channel's presenter is no person of a story scene: a shot of it alone is one any person may stand in.
+    const NARRATOR = subject('S-NARRATOR', { name: v.presenter!.name, kind: 'CHARACTER', castKind: null, basis: 'FICTION' });
+    const withNarrator = new Map([...byKey, [NARRATOR.key, NARRATOR]]);
+    expect(shotPeopleOf(shot('SH008', ['S-NARRATOR']), withNarrator, plan, v)).toBeNull();
+    expect([...shotPeopleOf(shot('SH008', ['S-NARRATOR', 'S-ROBBERS']), withNarrator, plan, v)!]).toEqual(['S-ROBBERS']);
+  });
+
+  it('a channel without staging rules keeps its scenes as they were', () => {
+    expect(stagingRules(history.profile)).toBeNull();
+    expect(staged(ROOF, ['masked-man', 'reader'], { ...sctx, guide: history }).on).toEqual(['masked-man', 'reader']);
+  });
+});
+
+describe("KI-793: the cast check's reason and count", () => {
+  const extras = { limit: 4, left: 2 };
+  it('names whom the dropped character plays, before the keys the shot may use', () => {
+    const reason = castReason([{ actor: 'a2', character: 'reader', plays: ['S-REPORTERS'] }], ['masked-man', 'onlooker'], extras);
+    expect(reason).toBe(
+      '1 actor(s) dropped ("a2"): "reader" plays S-REPORTERS, none of this shot\'s people: give each of them a key of the cast this shot may use (masked-man, onlooker), or ask newCast.characters for one generic person the shot needs, under the key its actor uses (subjectKey null, basis GENERIC; 2 of the render\'s 4 extra people left)',
+    );
+    const both = castReason([{ actor: 'a1', character: 'court-judge' }, { actor: 'a2', character: 'reader', plays: ['S-REPORTERS'] }, { actor: 'a3', character: 'reader', plays: ['S-REPORTERS'] }], [], null);
+    expect(both).toBe('3 actor(s) dropped ("a1", "a2", "a3"): no character "court-judge" in the cast; "reader" plays S-REPORTERS, none of this shot\'s people: stage the shot with the cast it has');
+    // The unknown-cast reason is unchanged.
+    expect(castReason([{ actor: 'a1', character: 'court-judge' }], [], null)).toBe('1 actor(s) dropped ("a1"): no character "court-judge" in the cast: stage the shot with the cast it has');
+  });
+
+  it("the render's cast check counts them apart from unknown cast", () => {
+    const rules = stagingRules(sayWhat.profile)!;
+    const problem = (shotKey: string, dropped: StagingProblem['dropped']): StagingProblem => ({ check: 'cast', sceneId: shotKey, shotKey, reason: castReason(dropped!, [], null), dropped });
+    const left = [problem('SH001', [{ actor: 'a2', character: 'reader', plays: ['S-REPORTERS'] }, { actor: 'a3', character: 'court-judge' }])];
+    const cast = (ps: StagingProblem[], first: StagingProblem[] = []) => stagingChecks(rules, ps, [], first).find((c) => c.name === 'cast')!;
+    expect(cast(left).detail).toBe('1 actor(s) dropped as unknown cast and 1 as people of other shots; 1 shot(s) still break it after the re-staging: SH001 (2 actor(s) dropped ("a2", "a3"))');
+    expect(cast([problem('SH003', [{ actor: 'a1', character: 'reader', plays: ['S-REPORTERS'] }])]).detail).toMatch(/^1 actor\(s\) dropped as people of other shots; /);
+    expect(cast([], [problem('SH003', [{ actor: 'a1', character: 'reader', plays: ['S-REPORTERS'] }])])).toEqual({
+      name: 'cast',
+      ok: true,
+      detail: "every actor is a character of the cast (the first staging dropped 1 actor(s) as people of other shots in SH003; staged again with the cast's keys)",
+    });
+  });
+});

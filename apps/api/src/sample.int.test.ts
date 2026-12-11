@@ -70,7 +70,7 @@ class SampleAI implements AIProvider {
       const first = /^- (SH\d+):/m.exec(user)![1]!;
       return answer({
         period: 'Strasbourg, 1518',
-        characters: [{ key: 'dancer', name: 'A dancing woman', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a thin woman in her thirties', costume: 'a plain grey kirtle, a white apron and a linen coif', features: 'a long nose and wide tired eyes', role: 'the first dancer', genericFigure: null }],
+        characters: [{ key: 'dancer', name: 'A dancing woman', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a thin woman in her thirties', costume: 'a plain grey kirtle, a white apron and a linen coif', features: 'a long nose and wide tired eyes', role: 'the first dancer', genericFigure: null }],
         props: [{ key: 'red-shoes', name: 'Red shoes', description: 'a pair of plain red leather shoes', reuse: false, sizeVsPerson: 0.1 }],
         sets: [{ key: 'strasbourg-street', name: 'Street', description: 'a narrow street of timber-framed houses', reuse: false, shots: [first] }],
         unseen: [],

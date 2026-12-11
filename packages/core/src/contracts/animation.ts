@@ -79,6 +79,8 @@ export const CastPlanCharacter = z.object({
   reuse: z.boolean(),
   basis: z.string(),
   subjectKey: z.string().nullable(),
+  /** The other storyboard subjects this one person plays (KI-793); absent on a report from before it. */
+  alsoPlays: z.array(z.string()).optional(),
   costume: z.string(),
   features: z.string(),
   description: z.string(),

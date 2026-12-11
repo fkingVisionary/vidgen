@@ -283,8 +283,8 @@ export class ScriptedAI extends FakeStudioAI {
       return {
         period: 'The story’s own time and place',
         characters: [
-          { key: `townsman-${n}`, name: 'A townsman', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a stout man in his forties', costume: 'a plain brown coat, a waistcoat and a flat cap', features: 'a round face and bushy eyebrows', role: 'an ordinary person of the story', genericFigure: null },
-          { key: `official-${n}`, name: 'An official', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a thin woman in her fifties', costume: 'a dark official coat with brass buttons', features: 'a sharp nose and small spectacles', role: 'the authority of the story', genericFigure: null },
+          { key: `townsman-${n}`, name: 'A townsman', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a stout man in his forties', costume: 'a plain brown coat, a waistcoat and a flat cap', features: 'a round face and bushy eyebrows', role: 'an ordinary person of the story', genericFigure: null },
+          { key: `official-${n}`, name: 'An official', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a thin woman in her fifties', costume: 'a dark official coat with brass buttons', features: 'a sharp nose and small spectacles', role: 'the authority of the story', genericFigure: null },
         ],
         props: [{ key: `coin-purse-${n}`, name: 'A purse of coins', description: 'a small leather purse full of coins', reuse: false, sizeVsPerson: 0.12 }],
         sets: [{ key: `market-${n}`, name: 'Market square', description: 'a busy market square with stalls', reuse: false, shots: shots.length ? shots : ['SH001'] }],

@@ -2218,6 +2218,52 @@ people and brought new slivers in: KI-750); measuring a vehicle by all of it as 
 limit of a tenth on the move (31.3 s left); passes repeated until nothing changes (each one moves the camera further,
 with no bound).
 
+## SW-060: A person of the cast stands only in the shots of the people it plays
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service; it follows
+the storyboard the owner approves and the hand-made cut of story 1 the owner took as the reference, and changes no
+approved look, mascot or drawing). Built as KI-793.
+
+- **The problem.** Story 1's fourth render stood its newspaper reader among the depot staff, the robbers, the bomb
+  technicians, the national police and in the radar room, and two masked men in the phone analyst's office: a
+  character of the cast in a shot whose people it plays none of, 75 times in that render's staging. The
+  art director's plan gave each character one subject of the storyboard; when one drawing stood for several of the
+  story's people (the masked man as the robbers, the judge as the appeal judges), only its notes said so. The
+  choreographer's cast list showed each character's own subject alone, and no code looked at a shot's people. The
+  plan's cap of 12 characters also cut, without a word, the 11 people derived for the subjects no one played.
+- **Who plays whom.** The art director lists, for each character, the other people of the storyboard it also plays
+  (`alsoPlays`): where the same drawing passes for them (the masked man as the robbers, a judge as the appeal judges, a
+  clerk as the couriers), never a person of another kind, place or station (a reader is never a robber, a radar
+  operator or a bomb technician). The call each render already makes answers it; its saved answer is the record.
+  Code keeps only people of the storyboard the video shows (not the character's own subject again, not the presenter,
+  not someone never shown, SW-058), and a group's members play what the group plays. No one is derived for a subject
+  someone also plays. A note names any character the cap of 12 leaves out.
+- **What code holds to.** On a channel with staging rules (Say What?), a scene drops a character of the cast that
+  stands in a shot whose people (its character subjects the video shows, the presenter aside) it plays none of. The
+  cast check sends the shot back to the choreographer once, saying whom the dropped one plays, with the keys the
+  shot may use: those who play its people first, then the extras, or one new generic person within the extras' limit.
+  Never checked: the extras (they play no one), the library's characters outside the plan and new ones asked for (the
+  choreographer's call, as before), an ABSENCE shot (told through the people around it) and a shot with no person of
+  its own (a legend, a record, a shot about someone never shown).
+- **Who is told.** The choreographer: its cast list says whom each character plays ("plays CS01; also CS08"), and its
+  prompt has the rule. The people check's reason no longer suggests telling a record "through a clerk or a reader": a
+  record is told through the event it tells of, by the story's own people where it happened (SW-052).
+- **Left.** Whether the art director lists who plays whom as its notes did is the model's reading, seen on the next
+  render. Render 4's staging of story 1, checked with its notes' who-plays-whom (no spend), loses 28 placements (the
+  newspaper reader 24 times, two masked men among the caltrop layers no one plays, a national police officer twice
+  as the investigator the analyst plays) from 24 shots, each sent back once to be staged again (3 of them left with no one
+  until then); 196 are kept. Told the rule and who plays whom, the choreographer should stand far fewer there at all.
+
+Costs: nothing per render beyond a few hundred words more in two prompts and a short list per character in the
+art director's answer (well under a cent on the estimate). The prompt versions move (art direction 1.7, staging 7),
+so a render's saved steps from before are not reused. A shot sent back costs one more staging call, as any shot the
+cast check sends back does.
+
+Alternatives not taken: a rule from the storyboard's cast kinds (it cannot tell the masked man passing for the
+robbers from the reader passing for them); allowing any character where a shot has a person no one plays (58 of
+story 1's 75 were in such shots); a change of the storyboard's schema to carry who plays whom (the
+cast is the art director's, and one call per render already reads it).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

@@ -103,7 +103,7 @@ class FakeRenderAI extends FakeStoryboardAI {
       const first = /^- (SH\d+):/m.exec(user)![1]!;
       return answer({
         period: 'Haarlem, 1637',
-        characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar and a tall black hat', features: 'a forked beard', role: 'an anonymous trader', genericFigure: null }],
+        characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar and a tall black hat', features: 'a forked beard', role: 'an anonymous trader', genericFigure: null }],
         props: [],
         sets: [{ key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
         unseen: [],

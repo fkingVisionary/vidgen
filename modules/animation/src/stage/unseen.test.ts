@@ -77,11 +77,11 @@ const library: CastIndex = {
 };
 
 const WHY = 'a private man convicted as the getaway pilot; his face was never published';
-const robber = (n: number): ArtDirectionOutput['characters'][number] => ({ key: `robber-${n}`, name: `Robber ${n}`, subjectKey: 'S-ROBBERS', basis: 'GENERIC', reuse: true, description: 'a masked robber', costume: 'a black balaclava, dark overalls, black boots', features: n === 1 ? 'tall and broad' : 'short and wiry', role: 'a robber', genericFigure: null });
+const robber = (n: number): ArtDirectionOutput['characters'][number] => ({ key: `robber-${n}`, name: `Robber ${n}`, subjectKey: 'S-ROBBERS', alsoPlays: [], basis: 'GENERIC', reuse: true, description: 'a masked robber', costume: 'a black balaclava, dark overalls, black boots', features: n === 1 ? 'tall and broad' : 'short and wiry', role: 'a robber', genericFigure: null });
 const answer = (o: Partial<ArtDirectionOutput> = {}): ArtDirectionOutput => ({
   period: 'Stockholm, 2009',
   characters: [
-    { key: 'the-pilot', name: 'the pilot', subjectKey: 'S-PILOT', basis: 'GENERIC', reuse: true, description: 'a masked figure', costume: 'a black balaclava, a dark jacket, dark trousers', features: 'a headset', role: 'the getaway pilot', genericFigure: null },
+    { key: 'the-pilot', name: 'the pilot', subjectKey: 'S-PILOT', alsoPlays: [], basis: 'GENERIC', reuse: true, description: 'a masked figure', costume: 'a black balaclava, a dark jacket, dark trousers', features: 'a headset', role: 'the getaway pilot', genericFigure: null },
     robber(1),
     robber(2),
   ],
@@ -173,11 +173,16 @@ describe('KI-728: no later step puts them back on screen', () => {
     expect(r.params.actors.map((a) => a.poses[0]!.sprite).sort()).toEqual([spritePath.base('police-officer'), spritePath.base('robber-2')]);
     expect(r.notes).toEqual(expect.arrayContaining(['actor "a": the pilot (S-PILOT) is never shown in this video; dropped', 'actor "b": the pilot (S-PILOT) is never shown in this video; dropped']));
     expect(r.needs.some((n) => n.key.startsWith('the-pilot'))).toBe(false);
-    // The same scene under a plan without unseen stages all four (the fourth render's behaviour).
+    // The same scene under a plan without unseen stages the pilot (the fourth render's behaviour); its robbers play
+    // the robbers, not this shot's pilot, so they are left out of it (KI-793), and the library's officer stays.
     const before = { ...sctx, plan: checkCastPlan(answer({ unseen: [] }), ctx) };
     const all = stageFromChoreography(scene([actor('a', 'robber-1', { subjectKey: 'S-PILOT' }), actor('b', 'the-pilot', { x: 0.45 }), actor('c', 'robber-2', { subjectKey: 'S-ROBBERS', x: 0.6 }), actor('d', 'police-officer', { x: 0.8 })]), SH1, before, checkNewCast({ characters: [], poses: [], props: [], sets: [] }, { ...before, shots }, []));
     if (!all.ok) throw new Error(all.reasons.join('; '));
-    expect(all.params.actors).toHaveLength(4);
+    expect(all.params.actors.map((a) => a.poses[0]!.sprite).sort()).toEqual([spritePath.base('police-officer'), spritePath.base('the-pilot')]);
+    expect(all.unknown).toEqual([
+      { actor: 'a', character: 'robber-1', plays: ['S-ROBBERS'] },
+      { actor: 'c', character: 'robber-2', plays: ['S-ROBBERS'] },
+    ]);
   });
 
   it('the staging code falls back on never casts them, and the story people it borrows skip them', () => {

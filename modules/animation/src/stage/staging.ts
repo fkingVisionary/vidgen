@@ -136,19 +136,24 @@ export interface CastHelp {
 }
 
 /**
- * Why a shot breaks the cast check (KI-649), the fix it is sent back with: which actors were dropped and the keys they
- * were given, the cast keys the shot may use instead and (where the choreographer may add people) that it may ask
- * newCast for one generic person the shot needs, with how many of the render's extra people are left. What an actor's
- * character may be is the system prompt's (KNOWN_CAST_RULE), not repeated here: the reason stays short enough to
- * reach a later render whole when the Judge sends it back (its fixes are cut at 500 characters). What is wrong comes
- * before the last ": " (the Judge's card names it), the fix after it.
+ * Why a shot breaks the cast check (KI-649, KI-793), the fix it is sent back with: which actors were dropped and the
+ * keys they were given (a key nobody has, or a character of the cast that plays none of the shot's people), the cast
+ * keys the shot may use instead and (where the choreographer may add people) that it may ask newCast for one generic
+ * person the shot needs, with how many of the render's extra people are left. What an actor's character may be is the
+ * system prompt's (KNOWN_CAST_RULE, OWN_SHOTS_RULE), not repeated here: the reason stays short enough to reach a later
+ * render whole when the Judge sends it back (its fixes are cut at 500 characters). What is wrong comes before the last
+ * ": " (the Judge's card names it), the fix after it.
  */
 export function castReason(dropped: readonly UnknownActor[], keys: readonly string[], extras: CastHelp['extras']): string {
-  const given = [...new Set(dropped.map((d) => d.character))].map((k) => `"${k}"`).join(', ');
+  const unknown = dropped.filter((d) => !d.plays);
+  const strangers = dropped.filter((d) => d.plays);
+  const given = [...new Set(unknown.map((d) => d.character))].map((k) => `"${k}"`).join(', ');
+  const playing = [...new Map(strangers.map((d) => [d.character, `"${d.character}" plays ${d.plays!.join(', ')}`])).values()].join(', ');
+  const wrong = [...(unknown.length ? [`no character ${given} in the cast`] : []), ...(strangers.length ? [`${playing}, none of this shot's people`] : [])].join('; ');
   const who = dropped.map((d) => `"${d.actor}"`).join(', ');
   const ask = extras && extras.left > 0 ? `ask newCast.characters for one generic person the shot needs, under the key its actor uses (subjectKey null, basis GENERIC; ${extras.left} of the render's ${extras.limit} extra people left)` : null;
   const use = keys.length ? `give each of them a key of the cast this shot may use (${keys.join(', ')})${ask ? `, or ${ask}` : extras ? ` (none of the render's ${extras.limit} extra people is left to ask for)` : ''}` : (ask ?? 'stage the shot with the cast it has');
-  return `${dropped.length} actor(s) dropped (${who}): no character ${given} in the cast: ${use}`;
+  return `${dropped.length} actor(s) dropped (${who}): ${wrong}: ${use}`;
 }
 
 /** Scene id → the actors its answer lost for a character nobody has (the planned scenes' unknownCast, KI-649). */
@@ -251,7 +256,7 @@ export function stagingProblems(a: {
         out.push({
           ...base,
           check: 'people',
-          reason: `${p.actors.length ? `people are on screen for only ${round1(share * sceneMs)} s` : 'nobody is on screen'} of its ${round1(sceneMs)} s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through a clerk or a reader)`,
+          reason: `${p.actors.length ? `people are on screen for only ${round1(share * sceneMs)} s` : 'nobody is on screen'} of its ${round1(sceneMs)} s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through the event it tells of, by the story's own people where it happened)`,
         });
       }
     }
@@ -301,17 +306,25 @@ export function stagingChecks(rules: StagingRules | null, problems: readonly Sta
   const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast', ...(o.captions ? ['captions' as const] : [])];
   const again = restaged.length ? ` (${restaged.join(', ')} re-staged before the render)` : '';
   const actors = (ps: readonly StagingProblem[]) => ps.reduce((n, p) => n + (p.dropped?.length ?? 1), 0);
+  // An actor of the cast dropped from a shot it plays nobody of (KI-793) is counted apart from unknown cast.
+  const strangers = (ps: readonly StagingProblem[]) => ps.reduce((n, p) => n + (p.dropped?.filter((d) => d.plays).length ?? 0), 0);
+  const dropped = (ps: readonly StagingProblem[]) => {
+    const out = strangers(ps);
+    const unknown = actors(ps) - out;
+    if (!out) return `${unknown} actor(s) dropped as unknown cast`;
+    return unknown ? `${unknown} actor(s) dropped as unknown cast and ${out} as people of other shots` : `${out} actor(s) dropped as people of other shots`;
+  };
   const before = first.filter((p) => p.check === 'cast');
   const ok: Record<StagingCheckName, string> = {
     people: `every staged shot shows people for most of it${again}`,
     'no-pops': `no words floating on the picture${again}`,
     'props-grounded': `every prop rests on the floor or a table, or is held${again}`,
-    cast: before.length ? `every actor is a character of the cast (the first staging dropped ${actors(before)} actor(s) as unknown cast in ${before.map((p) => p.shotKey).join(', ')}; staged again with the cast's keys)` : `every actor is a character of the cast (none dropped as unknown cast)${again}`,
+    cast: before.length ? `every actor is a character of the cast (the first staging dropped ${dropped(before).replace(/ actor\(s\) dropped as /, ' actor(s) as ')} in ${before.map((p) => p.shotKey).join(', ')}; staged again with the cast's keys)` : `every actor is a character of the cast (none dropped as unknown cast)${again}`,
     captions: `no object, face or hands of the story under the burned captions${again}`,
   };
   return wanted.map((name) => {
     const failing = problems.filter((p) => p.check === name);
-    const count = name === 'cast' ? `${actors(failing)} actor(s) dropped as unknown cast; ` : '';
+    const count = name === 'cast' ? `${dropped(failing)}; ` : '';
     return { name, ok: failing.length === 0, detail: failing.length ? `${count}${failing.length} shot(s) still break it after the re-staging: ${failing.map((p) => `${p.shotKey} (${p.reason.split(':')[0]})`).join('; ')}` : ok[name] };
   });
 }

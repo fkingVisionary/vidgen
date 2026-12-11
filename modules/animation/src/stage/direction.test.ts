@@ -46,9 +46,9 @@ const empty: CastIndex = { characters: [], props: [], sets: [] };
 const answer = (o: Partial<ArtDirectionOutput> = {}): ArtDirectionOutput => ({
   period: 'Haarlem, 1637',
   characters: [
-    { key: 'thijs', name: 'Thijs', subjectKey: 'CS01', basis: 'FICTION', reuse: false, description: 'a lanky young man', costume: 'a green doublet, white falling collar, brown breeches, a felt hat', features: 'a red nose', role: 'a florist', genericFigure: null },
-    { key: 'florists', name: 'The florists', subjectKey: 'CS02', basis: 'GENERIC', reuse: false, description: 'merchants', costume: 'black coats, white ruffs, black hats', features: 'clay pipes', role: 'traders', genericFigure: null },
-    { key: 'ghost', name: 'Ghost', subjectKey: null, basis: 'FICTION', reuse: true, description: 'a man', costume: 'a coat', features: 'a hat', role: 'x', genericFigure: null },
+    { key: 'thijs', name: 'Thijs', subjectKey: 'CS01', alsoPlays: [], basis: 'FICTION', reuse: false, description: 'a lanky young man', costume: 'a green doublet, white falling collar, brown breeches, a felt hat', features: 'a red nose', role: 'a florist', genericFigure: null },
+    { key: 'florists', name: 'The florists', subjectKey: 'CS02', alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'merchants', costume: 'black coats, white ruffs, black hats', features: 'clay pipes', role: 'traders', genericFigure: null },
+    { key: 'ghost', name: 'Ghost', subjectKey: null, alsoPlays: [], basis: 'FICTION', reuse: true, description: 'a man', costume: 'a coat', features: 'a hat', role: 'x', genericFigure: null },
   ],
   props: [{ key: 'price-sign', name: 'Sign', description: 'a sign with prices written on it', reuse: false, sizeVsPerson: 0.12 }, { key: 'clay-pipe', name: 'Pipe', description: 'a long white clay pipe', reuse: false, sizeVsPerson: 0.12 }],
   sets: [{ key: 'back-room', name: 'Back room', description: 'a tavern back room with a long table', reuse: false, shots: ['SH001', 'SH999'] }],
