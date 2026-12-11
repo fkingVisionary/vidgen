@@ -1,10 +1,11 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageMotion, type StagePose } from '@docengine/core';
-import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { posesFolded } from './framing.ts';
 import { poseShift, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth } from './rules.ts';
 import { largeKindOf } from './scale.ts';
+import { spacingFaults } from './spacing.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
 
 /**
@@ -492,6 +493,188 @@ export function leaveBeforeCut(
   return { params: { ...p, actors }, notes: [...said, ...notes] };
 }
 
+/** Someone still here at a straight cut whom the shot does not stage sets off within this long after it, at the latest. */
+export const LEAVE_AFTER_MS = 1000;
+/** The times such a walk off may set off at are tried this far apart, the first this long after the cut at the soonest (the cut is their cue: an exit comes after the entrance). */
+export const LEAVE_STEP_MS = 100;
+
+/**
+ * A walk off the build added just after a cut (leaveAfterCut): the soonest it may set off (SEEN_MS after the person's
+ * last action, LEAVE_STEP_MS after the cut at the soonest), the latest, and whether the person stands up as they set off.
+ */
+export type AfterCut = { readonly from: number; readonly until: number; readonly standsUp: boolean };
+
+/**
+ * The ways such a walk off may go, in the order they are tried: by the nearer side, then the other, each as soon as it
+ * may, then a beat later and later, to the latest. Not a turn or standing up at the cut, where it would read as a jump
+ * (KI-740, KI-762): those TURN_FROM after it at the soonest, as someone standing here at the cut turns to the group.
+ */
+export function afterCutWays(a: StageActor, w: AfterCut): { atMs: number; to: 'left' | 'right' }[] {
+  const near = a.x < 0.5 ? 'left' : 'right';
+  const faced = facingAt(a, 0) ? 'left' : 'right';
+  const out: { atMs: number; to: 'left' | 'right' }[] = [];
+  for (const to of [near, near === 'left' ? 'right' : 'left'] as const) {
+    for (let t = to === faced && !w.standsUp ? w.from : Math.max(w.from, TURN_FROM); t <= w.until; t += LEAVE_STEP_MS) out.push({ atMs: t, to });
+  }
+  return out;
+}
+
+/** A person's number of copies in a scene (person → how many actors play them), of those `on` if given. */
+const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => true): Map<string, number> => {
+  const out = new Map<string, number>();
+  for (const a of p.actors.filter(on)) {
+    const who = personOf(a);
+    if (who !== null) out.set(who, (out.get(who) ?? 0) + 1);
+  }
+  return out;
+};
+
+/**
+ * No one vanishes at a straight cut for want of time to walk off before it (SYS-1, KI-792): someone still standing in
+ * the place when the shot just before ended, for whom leaveBeforeCut found no time to walk off after their last action
+ * (a shrug or a hop on that shot's last words), and whom this shot does not stage at all, is still here at the cut as
+ * they were (where they stood, facing the way they faced, in the pose they ended in) and walks off just after it: as
+ * soon as they have been seen SEEN_MS after their last action (across the cut; a beat after it at the soonest), within
+ * LEAVE_AFTER_MS of it, standing up first from a seated, kneeling or crouching pose (their base drawing, where the
+ * render has it), turning to the way they go as they set off. Story 1 rebuilt from render 4's choreography cut from a
+ * room to the same room without someone this way 6 times.
+ *
+ * `p` is the shot as staged, its camera final: they are fitted in last and change nothing of it. Staged with the
+ * shot's own people, they had the spacing move those people away from them, the place's newcomers drawn at their size
+ * and the camera hold them at every key: story 1 rebuilt so lost the camera's push-in on the masked man in the hangar
+ * (SH002) and on the officers in the police office (SH015), and changed the people or the camera of 16 more shots.
+ *
+ * - Only where the shot shows them: their head inside the frame as it opens (as the continuity check has it). Out of
+ *   it, the shot's framing has left them, and no one is seen to vanish.
+ * - By the first of their ways that is clear (afterCutWays): standing no closer to anyone on with them than the overlap
+ *   rule allows (spacingFaults), their walk passing no one (passes), no one's walk on or off passing them, and clear of
+ *   what the shot keeps clear for the narrator (`clear`: his corner, the room for a presenter beat). One with no clear
+ *   way vanishes at the cut.
+ * - Not a person drawn more than once at the cut (copies of one drawing, which the plan no longer stages: STAGE-1), nor
+ *   one this shot draws at all (a walk off here would draw them twice in it), nor where this shot is too short for the
+ *   walk (over LEAVE_MIN_MS before its end) or already draws as many people as a stage can.
+ *
+ * `last` is the shot just before, when it is a stage of this place joined to this one by a straight cut (null:
+ * anything else); on a calm stage hops and lines are not drawn, so they are not actions. `dress` draws each pose at its
+ * size with the head kept in place (the build's), before the ways are measured.
+ */
+export function leaveAfterCut(
+  p: RenderStageParams,
+  sceneMs: number,
+  last: { params: RenderStageParams; sceneMs: number } | null,
+  o: {
+    has: (path: string) => boolean;
+    motion: StageMotion;
+    aspect?: SpriteAspect;
+    poseScale?: ((sprite: string) => number | undefined) | undefined;
+    dress?: (actors: StageActor[]) => StageActor[];
+    headAt?: HeadPlace;
+    clear?: (a: StageActor) => boolean;
+  },
+): { params: RenderStageParams; notes: string[] } {
+  const none = { params: p, notes: [] };
+  const place = placeOfSet(p.set);
+  if (!last || !place || placeOfSet(last.params.set) !== place) return none;
+  const end = last.sceneMs;
+  // On the stage at the cut: a copy of them that walked off before it has left (copiesOf).
+  const atCut = (a: StageActor) => a.enter.atMs < end && (!a.exit || a.exit.atMs >= end);
+  const before = countOf(last.params, atCut);
+  const here = countOf(p);
+  const staying = last.params.actors.filter((a) => {
+    const who = personOf(a);
+    return who !== null && atCut(a) && before.get(who) === 1 && !here.has(who);
+  });
+  if (!staying.length) return none;
+  // Shown as the shot opens: the head inside the frame, a little past its sides (continuity.ts's check).
+  const cam = cameraAt(p.camera.keys, 0);
+  const headAt = o.headAt ?? poseShift;
+  const shown = (a: StageActor): boolean => {
+    const pose = a.poses[poseIndexAt(a.poses, end)]!;
+    const x = 0.5 + cam.zoom * (a.x + headAt({ height: a.height, flip: facingAt(a, end) }, pose) - 0.5 - cam.x);
+    const y = 0.5 + cam.zoom * (a.y - a.height * (pose.scale ?? 1) * 0.8 - 0.5 - cam.y);
+    return x >= -0.02 && x <= 1.02 && y >= 0 && y <= 1;
+  };
+  const notes: string[] = [];
+  const unseen = staying.filter((a) => !shown(a)).length;
+  if (unseen) notes.push(`${unseen} person(s) still here at the cut not drawn: this shot opens framed away from where they stand`);
+  const until = Math.min(LEAVE_AFTER_MS, sceneMs - LEAVE_MIN_MS);
+  const timed = staying.filter(shown).map((a) => ({ a, from: Math.max(LEAVE_STEP_MS, lastActionOf(a, o.motion === 'calm') + SEEN_MS - end) }));
+  const short = timed.filter((t) => t.from > until).length;
+  if (short) notes.push(`${short} person(s) still here at the cut vanish at it: the shot before had no time for them to walk off, nor has this one`);
+  const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
+  const walksOn = (b: StageActor) => b.enter.from === 'left' || b.enter.from === 'right';
+  const walksOff = (b: StageActor) => b.exit?.to === 'left' || b.exit?.to === 'right';
+  // Clear of everyone on the stage: no one stood on (the spacing's rule), walked past, or walking past them.
+  const clearOf = (c: StageActor, all: readonly StageActor[]): boolean =>
+    (!o.clear || o.clear(c)) &&
+    all.every((b) => !(o.aspect && spacingFaults({ actors: [c, b], props: [] }, o.aspect).overlaps) && !passes(c, b, 'off', look) && !(walksOn(b) && passes(b, c, 'on', look)) && !(walksOff(b) && passes(b, c, 'off', look)));
+  const taken = new Set(p.actors.map((a) => a.id));
+  const fresh = (id: string): string => {
+    for (let k = 1; ; k++) {
+      const next = `${id}-out${k > 1 ? k : ''}`.slice(-64);
+      if (!taken.has(next)) {
+        taken.add(next);
+        return next;
+      }
+    }
+  };
+  const actors = [...p.actors];
+  let full = 0;
+  let blocked = 0;
+  for (const { a, from } of timed.filter((t) => t.from <= until)) {
+    if (actors.length >= RENDER_LIMITS.stage.maxActors) {
+      full++;
+      continue;
+    }
+    const who = personOf(a)!;
+    // The pose they ended in (drawn at its size, the head kept: `dress`).
+    const showing = a.poses[poseIndexAt(a.poses, end - 1)]!;
+    const base = spritePath.base(who);
+    const low = (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite));
+    // Standing up takes a moment after the cut (afterCutWays): in a shot too short for it, they walk off as they are.
+    const w: AfterCut = { from, until, standsUp: low && showing.sprite !== base && o.has(base) && Math.max(from, TURN_FROM) <= until };
+    const flip = facingAt(a, end);
+    const out: StageActor = {
+      id: fresh(a.id),
+      poses: [{ atMs: 0, sprite: showing.sprite }],
+      x: a.x,
+      y: a.y,
+      height: a.height,
+      enter: { atMs: 0, from: 'here' },
+      ...(flip ? { flip: true } : {}),
+      hops: [],
+      talk: [],
+      zIndex: a.zIndex,
+      ...(a.label ? { label: a.label } : {}),
+    };
+    // Setting off one way: standing up, and turning to the way they go, as they set off.
+    const setOff = (way: { atMs: number; to: 'left' | 'right' }): StageActor => {
+      let poses: StagePose[] = [...out.poses, ...(w.standsUp ? [{ atMs: way.atMs, sprite: base }] : [])];
+      const turns = (way.to === 'left') !== flip ? [way.atMs] : [];
+      for (const t of turns) poses = poseStartAt(poses, t) ?? poses;
+      const c: StageActor = { ...facingFrom({ ...out, poses }, flip, turns), exit: way };
+      return o.dress?.([c])[0] ?? c;
+    };
+    let gone: StageActor | null = null;
+    for (const way of afterCutWays(out, w)) {
+      const c = setOff(way);
+      if (!clearOf(c, actors)) continue;
+      gone = c;
+      break;
+    }
+    if (gone) actors.push(gone);
+    else blocked++;
+  }
+  if (full) notes.push(`${full} person(s) still here at the cut vanish at it: this shot already draws as many people as a stage can`);
+  if (blocked) notes.push(`${blocked} person(s) still here at the cut vanish at it: no way off just after it is clear of the people here${o.clear ? " and of the narrator's corner" : ''}`);
+  const going = actors.length - p.actors.length;
+  if (!going) return { params: p, notes };
+  return {
+    params: { ...p, actors },
+    notes: [`${going} person(s) still here at the cut walk off just after it: the shot before had no time for them to walk off before it, and this shot does not stage them (KI-792)`, ...notes],
+  };
+}
+
 /**
  * The walk-offs leaveBeforeCut added (`picked`: their actors' ids) go by the side picked again where everyone now
  * stands (KI-772): it picks the side before the spacing, which can then move someone past the people on that side.
@@ -553,28 +736,45 @@ const overlapOf = (p: { mid: number; half: number }, q: { mid: number; half: num
  * them in the picture whose drawing theirs overlaps, frame by frame as the stage draws the two (actorMotionAt: each
  * walk, pop and shrink on its spring, the other's as well), by more than PASSES of the narrower beyond what the two
  * overlap standing at their spots, inside the frame (the camera is not final when this is decided, and may show any of
- * it; story 1's final cameras showed every such pass the frame did). A walk is one drawing sliding over or under
- * whoever is on its way; two walking off by one side together slide to one place beyond the frame's edge, the one
- * behind into the one ahead.
+ * it; story 1's final cameras showed every such pass the frame did), or crossing their middle from one frame to the
+ * next. A walk is one drawing sliding over or under whoever is on its way; two walking off by one side together slide
+ * to one place beyond the frame's edge, the one behind into the one ahead.
  */
 export function passedBy(a: StageActor, all: readonly StageActor[], way: 'on' | 'off', o: { motion: StageMotion; aspect?: SpriteAspect }): StageActor[] {
+  return all.filter((b) => passes(a, b, way, o));
+}
+
+/** Whether someone's walk on or off passes one other person (passedBy). */
+function passes(a: StageActor, b: StageActor, way: 'on' | 'off', o: { motion: StageMotion; aspect?: SpriteAspect }): boolean {
   const fps = RENDER_LIMITS.fps;
   const startMs = way === 'on' ? a.enter.atMs : (a.exit?.atMs ?? 0);
-  const first = Math.round((startMs * fps) / 1000);
-  const last = first + Math.ceil(fps * EXIT_DRAWN_SEC);
-  return all.filter((b) => {
-    if (b === a || b.id === a.id || !atOneHeight(a, b, startMs)) return false;
-    const [sa, sb] = [standingSpan(a, startMs, o.aspect), standingSpan(b, startMs, o.aspect)];
-    const allowed = overlapOf(sa, sb) + PASSES * 2 * Math.min(sa.half, sb.half);
-    for (let f = first; f <= last; f++) {
-      const [ma, mb] = [actorMotionAt(a, f, fps, o.motion, FRAME_ASPECT, 1), actorMotionAt(b, f, fps, o.motion, FRAME_ASPECT, 1)];
-      if (!ma || !mb) continue;
-      const pa = { mid: sa.mid + ma.dx / FRAME_ASPECT, half: sa.half * ma.scale };
-      const pb = { mid: sb.mid + mb.dx / FRAME_ASPECT, half: sb.half * mb.scale };
-      if (overlapOf(pa, pb, 0, 1) > allowed + 1e-9) return true;
+  if (b === a || b.id === a.id || !atOneHeight(a, b, startMs)) return false;
+  const start = Math.round((startMs * fps) / 1000);
+  const last = start + Math.ceil(fps * EXIT_DRAWN_SEC);
+  const [sa, sb] = [standingSpan(a, startMs, o.aspect), standingSpan(b, startMs, o.aspect)];
+  const allowed = overlapOf(sa, sb) + PASSES * 2 * Math.min(sa.half, sb.half);
+  let before: { a: { mid: number; half: number }; b: { mid: number; half: number } } | null = null;
+  for (let f = start; f <= last; f++) {
+    const [ma, mb] = [actorMotionAt(a, f, fps, o.motion, FRAME_ASPECT, 1), actorMotionAt(b, f, fps, o.motion, FRAME_ASPECT, 1)];
+    if (!ma || !mb) {
+      before = null;
+      continue;
     }
-    return false;
-  });
+    const pa = { mid: sa.mid + ma.dx / FRAME_ASPECT, half: sa.half * ma.scale };
+    const pb = { mid: sb.mid + mb.dx / FRAME_ASPECT, half: sb.half * mb.scale };
+    if (overlapOf(pa, pb, 0, 1) > allowed + 1e-9) return true;
+    // A walk can move further from one frame to the next than two narrow drawings are wide (story 1 rebuilt: a staff
+    // member walking off past the reader in SH063, drawn a thirtieth of the frame wide): one whose middle crosses the
+    // other's between two frames passes over or under it all the same, where they cross inside the frame.
+    const [was, now] = [before ? before.a.mid - before.b.mid : 0, pa.mid - pb.mid];
+    if (before && was * now < 0) {
+      const at = before.a.mid + (pa.mid - before.a.mid) * (was / (was - now));
+      const crossed = overlapOf({ mid: at, half: Math.min(before.a.half, pa.half) }, { mid: at, half: Math.min(before.b.half, pb.half) }, 0, 1);
+      if (crossed > allowed + 1e-9) return true;
+    }
+    before = { a: pa, b: pb };
+  }
+  return false;
 }
 
 /**

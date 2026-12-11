@@ -3621,6 +3621,40 @@ now looks at the next scene's staging as it stages each one
   robbers. Whoever sets off at the same moment counts as in the way, so
   two who leave together go one each side; a side the choreographer
   chose stays.
+- `leaveAfterCut` (the last pass of `buildScenes`, after `keepEdges`,
+  KI-792): someone `leaveBeforeCut` found no time for (their last action,
+  a shrug or a hop, on the shot's last words), still there at a straight
+  cut, drawn once there and not staged by the next shot at all, is still
+  there as they were (spot, facing, the pose they ended in) and walks off
+  just after the cut, as an actor of their own (`<id>-out`, 'here' from
+  the first frame): `SEEN_MS` after their last action counted across the
+  cut, `LEAVE_STEP_MS` (100 ms) after it at the soonest, `LEAVE_AFTER_MS`
+  (1 s) at the latest and over `LEAVE_MIN_MS` before the shot's end;
+  standing up first from a seated, kneeling or crouching pose (their base
+  drawing, where the render has it) and turning to the way they go as
+  they set off, `TURN_FROM` after the cut at the soonest. Of their ways
+  (`afterCutWays`: the nearer side, then the other, each from its soonest
+  in 100 ms steps) the first that is clear is taken: no closer to anyone
+  on with them than the overlap rule (`spacingFaults`), their walk
+  passing no one and no one's walk on or off passing them (`passes`, as
+  `waysClear` plays a walk, which also catches two drawings swapping sides
+  between two frames), and clear of the narrator's corner and the room
+  kept for his presenter beat (`cornerFrames`, the shot's `keptBoxes`).
+  Only where the shot opens with their head in the frame (as the
+  continuity check has it): framed away, no one sees them go. With no
+  time, no clear way or the stage full (`maxActors`) they vanish at the
+  cut, and the scene's notes say why. They are fitted in last so they
+  change nothing else of the shot: staged with its own people (the first
+  try), they had the spacing move those people, the place's newcomers
+  drawn at their size and `keepActorsInFrame` hold them at every camera
+  key, which flattened SH002's and SH015's push-ins and changed 16 more of
+  story 1's shots. The shot with them is checked as a whole (the render
+  contract and `stageIssues`, else it stays as it was) and its longest
+  still is measured again. Story 1 rebuilt: 6 people walk off just after
+  a cut where they vanished, and nothing else changed. Not covered: a
+  person drawn more than once at the cut (copies of one drawing, which
+  the plan no longer stages, STAGE-1) and someone the next shot brings
+  on again later.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a

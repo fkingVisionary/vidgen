@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS } from './continuity.ts';
@@ -7,7 +7,7 @@ import { floorNamed, onFloor, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
@@ -649,6 +649,41 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       if (c) corners!.set(x.id, { ...c, params });
     }
     for (const [i, ns] of edges.notes) reports.find((s) => s.id === final[i]!.id)?.notes.push(...ns);
+  }
+  // No one vanishes at a straight cut for want of time to walk off before it (KI-792): whoever the shot just before
+  // left standing here, and this shot does not stage, is still here at the cut where it shows them and walks off just
+  // after it, by a way clear of everyone and of what it keeps clear for the narrator. Once every shot is final, so that
+  // they change nothing of it: not its people, its camera, nor what the place remembers.
+  if (a.places) {
+    for (let i = 1; i < final.length; i++) {
+      const x = final[i]!;
+      const w = final[i - 1]!;
+      if (x.template !== 'stage' || w.template !== 'stage' || x.transitionIn === 'dip') continue;
+      const p = x.params as RenderStageParams;
+      const sceneMs = x.endMs - x.startMs;
+      const box = keptBoxes[i] ?? null;
+      const clear = box ? (q: StageActor) => !cornerFrames({ ...p, actors: [q], props: [], pops: [] }, sceneMs, box, RENDER_LIMITS.fps, 'clear', a.spriteAspect).length : undefined;
+      const going = leaveAfterCut(p, sceneMs, { params: w.params as RenderStageParams, sceneMs: w.endMs - w.startMs }, { has, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), poseScale: a.poseScale, dress: (actors) => prepared({ ...p, actors }).actors, ...(headAt ? { headAt } : {}), ...(clear ? { clear } : {}) });
+      const report = reports.find((r) => r.id === x.id);
+      if (going.params === p) {
+        report?.notes.push(...going.notes);
+        continue;
+      }
+      const ok = RenderStageParams.safeParse(going.params);
+      if (!ok.success || stageIssues(ok.data, sceneMs).length) {
+        report?.notes.push('walking off just after the cut skipped: it would have made the scene invalid');
+        continue;
+      }
+      report?.notes.push(...going.notes);
+      final[i] = { ...x, params: going.params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(going.params, sceneMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params: going.params });
+    }
   }
   return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) }, needs, jumps };
 }

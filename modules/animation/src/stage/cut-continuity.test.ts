@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { buildScenes } from './build.ts';
 import { MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
-import { ARRIVE_MS, LEAVE_MIN_MS, LEAVE_MS, SEEN_MS, TURN_FROM, faceTheAction, facingAfter, keepFacing, leaveBeforeCut, openingPeople, passedBy, walkOffSides, waysClear } from './places.ts';
+import { ARRIVE_MS, LEAVE_AFTER_MS, LEAVE_MIN_MS, LEAVE_MS, LEAVE_STEP_MS, SEEN_MS, TURN_FROM, afterCutWays, faceTheAction, facingAfter, keepFacing, leaveAfterCut, leaveBeforeCut, openingPeople, passedBy, walkOffSides, waysClear } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -116,6 +116,158 @@ describe('no one vanishes at a straight cut: whoever the next shot of the place 
     const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { hops: [MS - 700], talk: [[MS - 1500, MS - 400]] })]);
     expect(leaveBeforeCut(p, MS, next('crew-1'), { has }).params).toBe(p);
     expect(leaveBeforeCut(p, MS, next('crew-1'), { has, calm: true }).params.actors[1]!.exit).toEqual({ atMs: MS - LEAVE_MS, to: 'right' });
+  });
+});
+
+describe('nor for want of time: someone with no time to walk off before the cut walks off just after it (KI-792)', () => {
+  const last = (actors: StageActor[], background = HANGAR) => ({ params: scene(background, actors), sceneMs: MS });
+  const calm = { has, motion: 'calm' as const };
+  // Render 4's SH122: the newspaper reader shrugs on the shot's last words, 665 ms before the cut, and SH015, the next
+  // shot of the office, does not stage him.
+  const shrug = actor('a2', 'reader', 0.62, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('reader', 'magazine') }, { atMs: MS - 665, sprite: sprite('reader', 'shrug') }], hops: [MS - 665], flip: true });
+  const stays = actor('a1', 'officer', 0.35, { enter: { atMs: 0, from: 'here' } });
+  const note = (n = 1) => `${n} person(s) still here at the cut walk off just after it: the shot before had no time for them to walk off before it, and this shot does not stage them (KI-792)`;
+  const vanish = '1 person(s) still here at the cut vanish at it: the shot before had no time for them to walk off, nor has this one';
+
+  it('is still there at the cut, where they stood, facing as they did, in the pose they ended in, and sets off as soon as they have been seen after their last action', () => {
+    const p = scene(HANGAR, [actor('n1', 'officer', 0.35, { enter: { atMs: 0, from: 'here' } }), actor('n2', 'crew-1', 0.8, { enter: { atMs: 900, from: 'right' } })]);
+    const r = leaveAfterCut(p, MS, last([stays, shrug]), calm);
+    expect(r.params.actors.slice(0, 2)).toEqual(p.actors);
+    expect(r.params.actors).toHaveLength(3);
+    // By the nearer side, the right; facing left, they turn to it as they set off, not at the cut but TURN_FROM after it.
+    const out = r.params.actors[2]!;
+    expect(out).toEqual({ id: 'a2-out', poses: [{ atMs: 0, sprite: sprite('reader', 'shrug') }, { atMs: TURN_FROM, sprite: sprite('reader', 'shrug') }], x: 0.62, y: 0.95, height: 0.5, enter: { atMs: 0, from: 'here' }, exit: { atMs: TURN_FROM, to: 'right' }, flip: true, turns: [TURN_FROM], hops: [], talk: [], zIndex: 10 });
+    expect([facingAt(out, 0), facingAt(out, TURN_FROM)]).toEqual([true, false]);
+    expect(r.notes).toEqual([note()]);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Seen 665 ms after the shrug by the cut, more than SEEN_MS: facing the way they go, they set off a beat after it.
+    const facing = leaveAfterCut(p, MS, last([stays, { ...shrug, flip: false }]), calm).params.actors[2]!;
+    expect([facing.exit, facing.turns]).toEqual([{ atMs: LEAVE_STEP_MS, to: 'right' }, undefined]);
+    // Where the stage draws hops, a hop landing 150 ms before the cut is their last action: SEEN_MS after it, 250 ms after the cut.
+    const hop = leaveAfterCut(p, MS, last([stays, { ...shrug, flip: false, hops: [MS - 500] }]), { has, motion: 'cartoon' });
+    expect(hop.params.actors[2]!.exit).toEqual({ atMs: 250, to: 'right' });
+  });
+
+  it('the ways they may go: by the nearer side, then the other, each as soon as it may, then later; standing up first from a seated, kneeling or crouching pose', () => {
+    const w = { from: LEAVE_STEP_MS, until: LEAVE_AFTER_MS, standsUp: false };
+    const ways = afterCutWays(actor('a2-out', 'reader', 0.62, { flip: true }), w);
+    const times = (to: 'left' | 'right') => ways.filter((x) => x.to === to).map((x) => x.atMs);
+    expect(ways.slice(0, 2)).toEqual([{ atMs: TURN_FROM, to: 'right' }, { atMs: TURN_FROM + LEAVE_STEP_MS, to: 'right' }]);
+    expect(times('right')).toEqual([300, 400, 500, 600, 700, 800, 900, 1000]);
+    expect(times('left')).toEqual([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+    expect(ways.findIndex((x) => x.to === 'left')).toBe(8);
+    // Standing up, not at the cut either.
+    expect(afterCutWays(actor('a2-out', 'reader', 0.62), { ...w, standsUp: true })[0]).toEqual({ atMs: TURN_FROM, to: 'right' });
+    const seated = actor('a2', 'reader', 0.3, { poses: [{ atMs: 0, sprite: sprite('reader') }, { atMs: 1000, sprite: sprite('reader', 'seated-at-desk') }] });
+    const up = leaveAfterCut(scene(HANGAR, []), MS, last([seated]), calm).params.actors[0]!;
+    expect(up.poses).toEqual([{ atMs: 0, sprite: sprite('reader', 'seated-at-desk') }, { atMs: TURN_FROM, sprite: sprite('reader') }]);
+    expect([up.exit, up.turns]).toEqual([{ atMs: TURN_FROM, to: 'left' }, [TURN_FROM]]);
+    // Without their base drawing they walk off as they are.
+    const as = leaveAfterCut(scene(HANGAR, []), MS, last([seated]), { ...calm, has: () => false }).params.actors[0]!;
+    expect(as.poses.map((x) => x.sprite)).toEqual([sprite('reader', 'seated-at-desk'), sprite('reader', 'seated-at-desk')]);
+  });
+
+  it('changes nothing for someone this shot stages (later as well), someone who left before the cut, a person drawn twice, another place, a shot too short for the walk, or a shot that opens framed away from them', () => {
+    const none = (p: RenderStageParams, l: ReturnType<typeof last> | null, sceneMs = MS) => {
+      const r = leaveAfterCut(p, sceneMs, l, calm);
+      expect(r.params).toBe(p);
+      return r.notes;
+    };
+    const empty = scene(HANGAR, []);
+    expect(none(scene(HANGAR, [actor('n1', 'reader', 0.62, { enter: { atMs: 2000, from: 'left' } })]), last([shrug]))).toEqual([]);
+    expect(none(empty, last([{ ...shrug, exit: { atMs: 2000, to: 'right' } }]))).toEqual([]);
+    expect(none(empty, last([shrug, { ...shrug, id: 'a3', x: 0.3 }]))).toEqual([]);
+    // A copy of them that walked off before the cut has left: the one still there walks off after it (render 4's SH122).
+    expect(leaveAfterCut(empty, MS, last([shrug, { ...shrug, id: 'a3', x: 0.3, exit: { atMs: 2000, to: 'left' } }]), calm).params.actors.map((a) => a.id)).toEqual(['a2-out']);
+    expect(none(empty, last([shrug], BASE))).toEqual([]);
+    expect(none(empty, null)).toEqual([]);
+    expect(none(empty, last([shrug]), LEAVE_MIN_MS - 1)).toEqual([vanish]);
+    expect(none(empty, last([shrug]), LEAVE_MIN_MS + LEAVE_STEP_MS - 1)).toEqual([vanish]);
+    // Just long enough: by the side they face, a beat after the cut (a turn has no time).
+    expect(leaveAfterCut(empty, LEAVE_MIN_MS + LEAVE_STEP_MS, last([shrug]), calm).params.actors[0]!.exit).toEqual({ atMs: LEAVE_STEP_MS, to: 'left' });
+    // Pushed in on the left half of the place as it opens: no one sees them there, and no one sees them go (SH002).
+    expect(none(scene(HANGAR, [], camera(2, -0.25)), last([shrug]))).toEqual(["1 person(s) still here at the cut not drawn: this shot opens framed away from where they stand"]);
+  });
+
+  it("take the first of their ways that is clear of the shot's people, who are staged as if they were not there", () => {
+    // Render 4's SH015: the reader, still at the desk at the cut, faces left; an officer pops up to his left and another
+    // walks on from the right as the shot's first word lands, 225 ms in. Off by the right, the nearer side, from TURN_FROM
+    // on, he passes the one walking on; off by the left a beat after the cut he is gone first.
+    const look = { ...calm, aspect: () => 0.5 };
+    const p = scene(HANGAR, [actor('a1', 'officer', 0.42, { enter: { atMs: 225, from: 'none' } }), actor('a2', 'crew-1', 0.781, { enter: { atMs: 225, from: 'right' } })]);
+    const r = leaveAfterCut(p, MS, last([{ ...shrug, x: 0.657 }]), look);
+    expect(r.params.actors.slice(0, 2)).toEqual(p.actors);
+    expect(r.params.actors[2]!.exit).toEqual({ atMs: LEAVE_STEP_MS, to: 'left' });
+    expect(passedBy(r.params.actors[2]!, r.params.actors, 'off', look)).toEqual([]);
+    expect(passedBy(r.params.actors[1]!, r.params.actors, 'on', look)).toEqual([]);
+    expect(r.notes).toEqual([note()]);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Someone of this shot standing where they stand: no way is clear, and they vanish at the cut as before.
+    const blocked = '1 person(s) still here at the cut vanish at it: no way off just after it is clear of the people here';
+    const on = scene(HANGAR, [actor('n1', 'crew-1', 0.66, { enter: { atMs: 0, from: 'here' } })]);
+    expect(leaveAfterCut(on, MS, last([{ ...shrug, x: 0.657 }]), look)).toEqual({ params: on, notes: [blocked] });
+    // Nor where the shot keeps clear for the narrator.
+    expect(leaveAfterCut(p, MS, last([{ ...shrug, x: 0.657 }]), { ...look, clear: () => false }).notes).toEqual([`${blocked} and of the narrator's corner`]);
+    // Standing up moves with the way: blocked to the left, they stand up and set off to the right.
+    const seated = actor('a2', 'reader', 0.3, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('reader', 'seated-at-desk') }] });
+    const up = leaveAfterCut(scene(HANGAR, [actor('a1', 'officer', 0.15, { enter: { atMs: 0, from: 'here' } })]), MS, last([seated]), look).params.actors[1]!;
+    expect([up.exit, up.turns]).toEqual([{ atMs: TURN_FROM, to: 'right' }, undefined]);
+    expect(up.poses).toEqual([{ atMs: 0, sprite: sprite('reader', 'seated-at-desk') }, { atMs: TURN_FROM, sprite: sprite('reader') }]);
+  });
+
+  it('two still here at the cut go one after the other: the one behind waits until the way is clear', () => {
+    // Render 4's SH063: the reader and a staff member, side by side in the basement, both nearer the right; two robbers
+    // pop up to their left 225 ms in. Walking off right together, the one behind slides into the one ahead.
+    const look = { ...calm, aspect: () => 0.5 };
+    const small = (id: string, who: string, x: number, o: Partial<StageActor> = {}) => actor(id, who, x, { height: 0.15, ...o });
+    const p = scene(HANGAR, [small('a1', 'robber-1', 0.385, { enter: { atMs: 225, from: 'none' } }), small('a2', 'robber-2', 0.48, { enter: { atMs: 225, from: 'none' } })]);
+    const r = leaveAfterCut(p, MS, last([small('a1', 'reader', 0.597, { enter: { atMs: 0, from: 'here' }, flip: true }), small('a2', 'staff', 0.524, { enter: { atMs: 0, from: 'here' } })]), look);
+    const [ahead, behind] = [r.params.actors[2]!, r.params.actors[3]!];
+    expect([ahead.id, ahead.exit]).toEqual(['a1-out', { atMs: TURN_FROM, to: 'right' }]);
+    expect([behind.id, behind.exit!.to]).toEqual(['a2-out', 'right']);
+    expect(behind.exit!.atMs).toBeGreaterThan(TURN_FROM);
+    expect(passedBy(behind, r.params.actors, 'off', look)).toEqual([]);
+    expect(passedBy(ahead, r.params.actors, 'off', look)).toEqual([]);
+    expect(r.notes).toEqual([note(2)]);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it('a walk passes someone it crosses between two frames, however narrow the two drawings', () => {
+    // Render 4's SH063 rebuilt: the staff member walking off past the reader, drawn a thirtieth of the frame wide, crossed
+    // him from one frame to the next without a frame of the two overlapping.
+    const look = { motion: 'cartoon' as const, aspect: () => 0.1 };
+    const walker = actor('a', 'staff', 0.5, { height: 0.15, enter: { atMs: 0, from: 'here' }, exit: { atMs: 300, to: 'right' } });
+    const standing = actor('b', 'reader', 0.56, { height: 0.15, enter: { atMs: 0, from: 'here' } });
+    expect(passedBy(walker, [walker, standing], 'off', look).map((a) => a.id)).toEqual(['b']);
+  });
+
+  it('in the scene builder: no one vanishes at the cut, the continuity check finds nothing there, and the shot is staged and framed as if they were not there', () => {
+    const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const shots = (cam: { keys: StageCameraKey[] }) => [
+      planned('SH001', 0, scene(HANGAR, [actor('a1', 'officer', 0.35), actor('a2', 'reader', 0.85, { poses: [{ atMs: 0, sprite: sprite('reader') }, { atMs: MS - 665, sprite: sprite('reader', 'shrug') }] })])),
+      planned('SH002', MS, scene(HANGAR, [actor('n1', 'officer', 0.35, { enter: { atMs: 200, from: 'none' } })], cam)),
+    ];
+    const build = (cam: { keys: StageCameraKey[] }) => buildScenes({ planned: shots(cam), has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() } });
+    // The camera pushes in on the officer: held in frame with him, the reader would have pulled it back to 1.4.
+    const built = build({ keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 2000, zoom: 1.5, x: -0.1, y: 0, ease: 'smooth' }] });
+    const [first, second] = built.final.map((x) => x.params as RenderStageParams);
+    expect(first!.actors.find((a) => a.id === 'a2')!.exit).toBeUndefined();
+    const out = second!.actors.find((a) => a.id === 'a2-out')!;
+    expect(out.poses[0]!.sprite).toBe(sprite('reader', 'shrug'));
+    expect(out.enter).toEqual({ atMs: 0, from: 'here' });
+    // Facing the officer at the cut, they turn to the nearer side, the right, TURN_FROM after it.
+    expect(facingAt(out, 0)).toBe(true);
+    expect(out.exit).toEqual({ atMs: TURN_FROM, to: 'right' });
+    expect(facingAt(out, TURN_FROM + 1)).toBe(false);
+    expect(second!.camera.keys[1]!.zoom).toBe(1.5);
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining([note()]));
+    const flags = (b: typeof built) => continuityFlags(b.final.map((x) => ({ id: x.id, template: x.template, startMs: x.startMs, endMs: x.endMs, params: x.params })));
+    expect(flags(built).filter((f) => f.kind === 'VANISH')).toEqual([]);
+    // Opening pushed in on the officer, away from the reader: no one sees them there, and no one is seen to vanish.
+    const away = build({ keys: [{ atMs: 0, zoom: 2, x: -0.2, y: 0.2, ease: 'smooth' }] });
+    expect((away.final[1]!.params as RenderStageParams).actors.map((a) => a.id)).toEqual(['n1']);
+    expect(away.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) still here at the cut not drawn: this shot opens framed away from where they stand']));
+    expect(flags(away).filter((f) => f.kind === 'VANISH')).toEqual([]);
   });
 });
 
