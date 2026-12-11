@@ -3630,9 +3630,13 @@ now looks at the next scene's staging as it stages each one
   leaving by one side together slide into each other at the edge and
   both pop (KI-789). A shrink away ('none') moves on the arrive spring
   (`exitSpring`): the cartoon's exit spring overshot past nothing and
-  drew the drawing upside down for a few frames. Story 1 rebuilt: 11
-  walks off and 5 walks on became pops, one walk off went by the other
-  side.
+  drew the drawing upside down for a few frames. `actorMotionAt` moves
+  on `springAt`, the stage springs as Remotion's `spring()` gives them
+  (a test holds the two equal on every stage spring, on and between
+  frames, at 12 to 60 fps): the API runs it in the staging checks and
+  does not install Remotion (its build refuses a runtime import it
+  cannot resolve). Story 1 rebuilt: 11 walks off and 5 walks on became
+  pops, one walk off went by the other side.
 - `heldAtCut` and `keepFacing`: whoever is still there at the cut faces
   the way they faced (the map of places to facings, `facingAfter`, is
   carried like the blocking) and keeps their spot: `spaceActors` weighs

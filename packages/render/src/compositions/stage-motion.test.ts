@@ -1,4 +1,5 @@
 import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, type StageCameraKey } from '@docengine/core';
+import { spring } from 'remotion';
 import { describe, expect, it } from 'vitest';
 import {
   CAST_GRADE_SHARE,
@@ -20,6 +21,7 @@ import {
   propAt,
   rotationAt,
   sideOffset,
+  springAt,
   entranceSpring,
   exitSpring,
   facingAt,
@@ -310,6 +312,14 @@ describe('a calm stage (an illustrated look)', () => {
     for (const to of ['left', 'right', 'top', 'bottom'] as const) expect(exitSpring(to, 'cartoon'), to).toEqual(STAGE_SPRINGS.cartoon.exit);
     // A calm stage is the same either way: its springs never overshoot.
     expect(exitSpring('none', 'calm')).toEqual(STAGE_SPRINGS.calm.exit);
+  });
+
+  it("moves on every stage spring as Remotion's spring() does, on a frame and between frames, at any frame rate", () => {
+    // The API's staging checks play walks with springAt and do not load Remotion; the renderer draws them with it too.
+    for (const motion of ['cartoon', 'calm'] as const)
+      for (const config of Object.values(STAGE_SPRINGS[motion]))
+        for (const fps of [30, 25, 60, 12])
+          for (let frame = -2; frame <= 3 * fps; frame += 0.25) expect(springAt(frame, fps, config), `${motion} ${JSON.stringify(config)} ${fps} fps frame ${frame}`).toBeCloseTo(spring({ frame, fps, config }), 9);
   });
 
   it('moves a person on and off as the stage draws them: a walk slides from and to beyond the edge, a pop grows and shrinks where they stand (KI-749)', () => {

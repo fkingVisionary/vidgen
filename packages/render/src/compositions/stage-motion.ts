@@ -1,5 +1,4 @@
 import type { RenderStageParams, RenderStylePack, StageActor, StageCameraEase, StageCameraKey, StageMotion, StagePose, StageProp, StageRotationKey } from '@docengine/core';
-import { spring } from 'remotion';
 import { msToFrame } from './timing.ts';
 
 /**
@@ -65,6 +64,25 @@ export const entranceSpring = (from: StageActor['enter']['from'], motion: StageM
  * and the drawing showed upside down, a fifteenth of its size, for a few frames.
  */
 export const exitSpring = (to: NonNullable<StageActor['exit']>['to'], motion: StageMotion): SpringConfig => STAGE_SPRINGS[motion][to === 'none' ? 'arrive' : 'exit'];
+
+/**
+ * A stage spring's value at a frame, from 0 to 1, as Remotion's spring() gives it for that config alone (mass 1, no
+ * duration, delay or clamping), without Remotion: actorMotionAt runs in the API's staging checks too, and the API
+ * does not install Remotion. A damped oscillator at rest at 0 on frame 0; a damping ratio of 1 or more moves as
+ * critically damped, as Remotion's does. Remotion steps it frame by frame, at most 64 ms of motion a step, each step
+ * the oscillator's exact motion, so this is the oscillator at the time those steps add up to. A test holds the two
+ * equal on every stage spring.
+ */
+export function springAt(frame: number, fps: number, config: SpringConfig): number {
+  const f = Math.max(0, frame);
+  const stepMs = 1000 / fps;
+  const t = (Math.floor(f) * Math.min(stepMs, 64) + Math.min((f % 1) * stepMs, 64)) / 1000;
+  const w0 = Math.sqrt(config.stiffness);
+  const zeta = config.damping / (2 * w0);
+  if (zeta >= 1) return 1 - Math.exp(-w0 * t) * (1 + w0 * t);
+  const w1 = w0 * Math.sqrt(1 - zeta * zeta);
+  return 1 - Math.exp(-zeta * w0 * t) * (Math.cos(w1 * t) + ((zeta * w0) / w1) * Math.sin(w1 * t));
+}
 
 /** A pop's wobble (degrees) at a frame; a calm stage's pops hold still. */
 export const popWobble = (frame: number, motion: StageMotion = 'cartoon'): number => (motion === 'calm' ? 0 : Math.sin(frame / 6) * 3);
@@ -216,8 +234,8 @@ export function actorMotionAt(actor: Pick<StageActor, 'x' | 'y' | 'height' | 'en
   const h = actor.height * height;
   const footX = actor.x * width;
   const footY = actor.y * height;
-  const enter = spring({ frame: frame - enterFrame, fps, config: entranceSpring(actor.enter.from, motion) });
-  const leave = exitFrame !== null && actor.exit ? spring({ frame: frame - exitFrame, fps, config: exitSpring(actor.exit.to, motion) }) : 0;
+  const enter = springAt(frame - enterFrame, fps, entranceSpring(actor.enter.from, motion));
+  const leave = exitFrame !== null && actor.exit ? springAt(frame - exitFrame, fps, exitSpring(actor.exit.to, motion)) : 0;
   const from = sideOffset(actor.enter.from, footX, footY, h, width, height);
   const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
   // A shrink away never passes nothing (KI-749: the cartoon's exit spring drew the drawing upside down).
