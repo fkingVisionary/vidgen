@@ -214,6 +214,70 @@ export function blockingAfter(p: RenderStageParams, before: Blocking | undefined
   return next;
 }
 
+// ── Standing where a later shot needs them (KI-774) ──────────────────────────────────────────────────────────────────
+
+/**
+ * Where a later shot of a place needs people to stand (KI-774): place → person → where their head is to be there. A
+ * shot that has to move someone already seen in its place (to make room for the people who join them, to keep them
+ * clear of the narrator's corner) moves them at its cut; standing there from their first shot of the place, they are
+ * never moved at all. Found by building the story once (buildScenes' first pass) and used in the next.
+ */
+export type Spots = ReadonlyMap<string, ReadonlyMap<string, number>>;
+
+/** A head moved by this share of the frame's width or more at a cut has moved (KI-774). */
+export const SPOT_MOVED = 0.002;
+
+/** The people a shot draws once (a person drawn more than once is told apart by where they stand, KI-767). */
+function drawnOnce(p: RenderStageParams): Set<string> {
+  const n = new Map<string, number>();
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who !== null) n.set(who, (n.get(who) ?? 0) + 1);
+  }
+  return new Set([...n].filter(([, k]) => k === 1).map(([who]) => who));
+}
+
+/**
+ * The people a shot of a place moved at its cut (KI-774): each person drawn once in it who was standing there when the
+ * shot opened (`held`: the actors heldAtCut found, by id) and whom the place remembers by one spot, whose first pose's
+ * head is SPOT_MOVED or more from where the place left it (person → where that head now is). Someone who walked off
+ * and comes back later may come back anywhere: no one saw them stand still.
+ */
+export function movedHere(p: RenderStageParams, before: Blocking | undefined, held: ReadonlySet<string>, headAt: HeadPlace = poseShift): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!before?.size || !held.size) return out;
+  const once = drawnOnce(p);
+  for (const a of p.actors) {
+    const who = personOf(a);
+    const spots = who === null ? undefined : before.get(who);
+    if (who === null || !held.has(a.id) || !once.has(who) || spots?.length !== 1) continue;
+    const head = a.x + headAt({ height: a.height, flip: facingAt(a, 0) }, a.poses[0]!);
+    if (Math.abs(head - spots[0]!.head) >= SPOT_MOVED) out.set(who, head);
+  }
+  return out;
+}
+
+/**
+ * Someone new to a place stands where a later shot of it needs them (KI-774: `need`, person → their head there), their
+ * first pose's head on that spot, so the later shot does not move them at its cut: render 4's phone analyst stood
+ * alone in the middle of his office for two shots, and the third, with two masked men walking on beside him, had no
+ * room for them. A person drawn more than once is left as staged.
+ */
+export function standWhereNeeded(p: RenderStageParams, before: Blocking | undefined, need: ReadonlyMap<string, number>, headAt: HeadPlace = poseShift): { params: RenderStageParams; notes: string[] } {
+  const once = drawnOnce(p);
+  let moved = 0;
+  const actors = p.actors.map((a) => {
+    const who = personOf(a);
+    const head = who === null || before?.has(who) || !once.has(who) ? undefined : need.get(who);
+    if (head === undefined) return a;
+    const x = head - headAt({ height: a.height, flip: facingAt(a, 0) }, a.poses[0]!);
+    if (Math.abs(x - a.x) < 1e-6) return a;
+    moved += 1;
+    return { ...a, x };
+  });
+  return moved ? { params: { ...p, actors }, notes: [`${moved} person(s) stand where a later shot of this place needs them, so it does not move them at its cut (KI-774)`] } : { params: p, notes: [] };
+}
+
 /**
  * A scene's people (person → their copies, left to right). Of a person drawn more than once, only the copies still
  * there at its end, where any is: one who walks off has left, and the place keeps no spot for them (KI-767).

@@ -3386,8 +3386,9 @@ now looks at the next scene's staging as it stages each one
 - `heldAtCut` and `keepFacing`: whoever is still there at the cut faces
   the way they faced (the map of places to facings, `facingAfter`, is
   carried like the blocking) and keeps their spot: `spaceActors` weighs
-  them `HOLD_WEIGHT` (100) times a newcomer and lets newcomers stand
-  either side of them.
+  them `HOLD_WEIGHT` (10,000 since KI-774; at 100 a newcomer far from
+  their own place dragged them by up to 1% of the frame) times a
+  newcomer and lets newcomers stand either side of them.
 - `faceTheAction`: everyone faces the group where they finally stand
   (alone, the frame's middle), turning round where that changes: walking
   on facing the way they walk and turning as they arrive, held people a
@@ -3408,7 +3409,7 @@ and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut).
 
-### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772)
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
 With the narrator on, render 4 rebuilt from its own drawings still had 91
 faults at cuts within one place among the people the check can tell apart
@@ -3553,6 +3554,28 @@ gap and each person's own bounds, solved exactly by an active-set method
 (`nearestApart`), which gives the chain's answer when everyone meets.
 Two who never meet may stand on one spot.
 
+Room for people who join later (KI-774, `buildScenes` in `build.ts`,
+`movedHere` and `standWhereNeeded` in `stage/places.ts`): a person's
+spot in a place is set in their first shot of it, where nothing knows
+who joins them later, so a later shot with newcomers and too little room
+beside them moved them at its cut. The scene builder builds the story
+once, notes each person a shot of a place moved at its cut (standing
+there when it opened, drawn once, remembered by one spot, the head moved
+`SPOT_MOVED`, 0.2% of the frame, or more), and builds it again with each
+of them standing from their first shot of the place where that shot
+needed them, their first pose's head on the spot (`standWhereNeeded`,
+after `keepBlocking`, with a note). A spot once found is kept (the first
+shot to need it decides), up to `SPOT_PASSES` (3) builds, each kept only
+if it moves people less at such cuts. Someone who walked off and comes
+back may come back anywhere: no one saw them stand still. Where there is
+no room for everyone within the overlap rule even with the shot's own
+poses, the spacing squeezes them evenly (`squeeze` in `spaceActors`):
+the least overlap past `MAX_OVERLAP` that lets everyone in, found to a
+quarter of a per cent of the narrower drawing and held alike by every
+pair, never past `MOST_OVERLAP` (35%), with a note naming how far; past
+that the shot is left as staged. Least overlap comes before least
+movement, so a squeeze can move someone held at the cut (KI-775).
+
 Render 4 rebuilt with all of these and its 5 presenter beats (no spend):
 138 faults before, 20 after (10 VANISH, 9 MOVE, 1 POSE), all but 4 among
 copies; among people the check can tell apart 4, the two moves 1.7% and
@@ -3570,9 +3593,17 @@ SH058's two robbers, crouching face to face, are 1.5% past the rule
 (KI-770, and keeping people in frame by a standing figure's width,
 KI-773). With the walk-off sides picked where everyone stands (KI-772)
 the system's walk-offs cross no one (8 did) and nothing else changes.
+With room for people who join later (KI-774), nine people in seven shots
+stand from their first shot where a later one needs them, SH044 is
+squeezed evenly (its two pairs 0.9% of the frame past the rule, were
+4.9% and 10.4%), a masked man's move at SH031 to SH123 goes from 7.0% to
+2.2% and the pilot's 1.7% at SH030 to SH031 is gone; the faults stay at
+21, one a 16.0% move of the phone analyst at SH043 to SH044, where the
+narrator's presenter beat in SH043 keeps him right of its room and the
+two masked men need him left of it (KI-775).
 What is left: heads that move under `MOVE_MIN`, that share (KI-770), the
-frame's measure (KI-773), a place's light at such cuts (KI-765) and its
-props (KI-766).
+frame's measure (KI-773), a presenter beat's room (KI-775), a place's
+light at such cuts (KI-765) and its props (KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 

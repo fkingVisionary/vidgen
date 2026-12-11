@@ -5,7 +5,7 @@ import { MAX_CUTAWAYS } from './continuity.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
+import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { spaceActors, turnsKeptClear } from './spacing.ts';
@@ -130,7 +130,45 @@ export function buildScenes(a: {
   /** With `narrator`: the room each of his presenter beats needs, by the id of the stage scene it is in (KI-760); absent: none. */
   rooms?: ReadonlyMap<string, NarratorBox>;
 }): BuiltScenes {
+  // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
+  // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
+  // less at those cuts, up to SPOT_PASSES builds. A spot found once is kept (the first shot to need it decides).
+  let run = buildPass(a, new Map());
+  let spots: Spots = new Map();
+  for (let pass = 1; pass < SPOT_PASSES && run.needs.size; pass++) {
+    const more = new Map<string, Map<string, number>>([...spots].map(([place, need]) => [place, new Map(need)]));
+    let added = 0;
+    for (const [place, need] of run.needs) {
+      const into = more.get(place) ?? new Map<string, number>();
+      for (const [who, head] of need) {
+        if (into.has(who)) continue;
+        into.set(who, head);
+        added += 1;
+      }
+      more.set(place, into);
+    }
+    if (!added) break;
+    const next = buildPass(a, more);
+    if (next.jumps >= run.jumps - 1e-9) break;
+    spots = more;
+    run = next;
+  }
+  return run.built;
+}
+
+/** How many times at most buildScenes builds the story to stand people where a later shot needs them (KI-774). */
+const SPOT_PASSES = 3;
+
+/**
+ * One build of the story (buildScenes), with people new to a place standing where `spots` says a later shot of it needs
+ * them (KI-774). Also what it found: where a shot moved someone already seen in its place at its cut (`needs`: place →
+ * person → their head there, the first shot to move them deciding) and by how much in all (`jumps`, a share of the
+ * frame's width).
+ */
+function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built: BuiltScenes; needs: Map<string, Map<string, number>>; jumps: number } {
   const { has, maxHold, motion } = a;
+  const needs = new Map<string, Map<string, number>>();
+  let jumps = 0;
   const stills: BuiltScenes['stills'] = [];
   const reports: BuiltScenes['reports'] = [];
   const fallbacks: BuiltScenes['fallbacks'] = [];
@@ -251,14 +289,18 @@ export function buildScenes(a: {
     const holding = a.places && bg ? keepBlocking(atSize.params, blocking.get(bg), headAt) : null;
     const held = holding ? guarded(atSize.params, 'keeping people where they stood', holding) : { params: atSize.params, notes: [] };
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
+    // Someone new to this place stands where a later shot of it needs them (KI-774), so that shot does not move them.
+    const spotting = a.places && bg && spots.get(bg)?.size ? standWhereNeeded(held.params, blocking.get(bg), spots.get(bg)!, headAt) : null;
+    const spotted = spotting ? guarded(held.params, 'putting people where a later shot of the place needs them', spotting) : { params: held.params, notes: [] };
+    if (spotting && spotted.params === spotting.params) f.notes.push(...spotting.notes);
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
     // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
     // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
-    const later = a.places ? posesAhead(held.params, ahead.slice(i + 1)) : undefined;
-    const spaceFrom = (edge: number | undefined, withLater = true) => (a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined) : null);
+    const later = a.places ? posesAhead(spotted.params, ahead.slice(i + 1)) : undefined;
+    const spaceFrom = (edge: number | undefined, withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze) : null);
     // The spacing found no room for them all: it says so and moves no one.
-    const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === held.params;
+    const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === spotted.params;
     const roomSpacing = spaceFrom(box?.x1);
     // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its people
     // are spaced beside that.
@@ -269,10 +311,15 @@ export function buildScenes(a: {
     // so that no one stands on anyone here (a later shot of the place may move them): render 4's pilot and two masked men
     // back on the roof (SH040) were left overlapping.
     const ownPoses = later?.size && noRoom(spacedAhead) ? spaceFrom(edge, false) : null;
-    const spacing = ownPoses && !noRoom(ownPoses) ? ownPoses : spacedAhead;
-    const spaced = spacing ? guarded(held.params, 'spacing the people', spacing) : { params: held.params, notes: [] };
+    const fitted = ownPoses && !noRoom(ownPoses) ? ownPoses : spacedAhead;
+    // Still no room for them all within the overlap rule: squeezed evenly a little past it, by this shot's own poses,
+    // rather than left where they stand (KI-774): render 4's SH044 left a phone analyst and two masked men walking on
+    // beside him 4.9% and 10.4% of the frame into each other.
+    const squeezing = noRoom(fitted) ? spaceFrom(edge, false, true) : null;
+    const spacing = squeezing && !noRoom(squeezing) ? squeezing : fitted;
+    const spaced = spacing ? guarded(spotted.params, 'spacing the people', spacing) : { params: spotted.params, notes: [] };
     if (spacing && spaced.params === spacing.params) {
-      if (spacing === ownPoses) f.notes.push("no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)");
+      if (spacing === ownPoses || (spacing === squeezing && later?.size)) f.notes.push("no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)");
       f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
     }
     // The walk-offs added before the cut go by the side with fewer people in the way where everyone now stands (KI-772):
@@ -336,6 +383,18 @@ export function buildScenes(a: {
     if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
     lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
     lastStage = a.places ? { index: i, params: m.params, sceneMs } : null;
+    // Whoever was standing here at the cut and this shot moved (KI-774): the next build has them stand there from their
+    // first shot of the place.
+    if (a.places && m.params.set.background) {
+      const place = m.params.set.background;
+      const remembered = blocking.get(place);
+      for (const [who, head] of movedHere(m.params, remembered, hold, headAt)) {
+        jumps += Math.abs(head - remembered!.get(who)![0]!.head);
+        const need = needs.get(place) ?? new Map<string, number>();
+        if (!need.has(who)) need.set(who, head);
+        needs.set(place, need);
+      }
+    }
     if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background), headAt));
     if (a.places && m.params.set.background) facings.set(m.params.set.background, facingAfter(m.params, facings.get(m.params.set.background)));
     if (a.places && m.params.set.background) posings.set(m.params.set.background, posingAfter(m.params, posings.get(m.params.set.background)));
@@ -362,7 +421,7 @@ export function buildScenes(a: {
     const c = corners?.get(x.id);
     if (c) corners!.set(x.id, { ...c, params: r.params as RenderStageParams });
   }
-  return { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) };
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) }, needs, jumps };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */

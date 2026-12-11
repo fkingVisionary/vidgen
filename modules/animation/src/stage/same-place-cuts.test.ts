@@ -288,7 +288,12 @@ describe('a place is spaced once, with room for the poses its people take in its
     expect(spaceActors(first, shapes, new Set(), [], new Set(), undefined, posesAhead(first, [next])).notes).toEqual(['people not spaced again: no room for them all beside each other (3 overlapping pair(s))']);
     const built = buildScenes({ planned: [at(0, first), at(1, next)], has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: shapes, places: { rooms: new Map(), vehicles: new Map() } });
     expect(spacingFaults(built.final[0]!.params as RenderStageParams, shapes).overlaps).toBe(0);
-    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(["no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)", 'people spread by their drawings’ real widths']));
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(["no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)"]));
+    // The second shot has room for them with their arms out only squeezed a little past the rule (KI-774), and the
+    // first stands them where it squeezes them: the cut moves no one.
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining([expect.stringMatching(/^no room for them all within the overlap rule: squeezed evenly/)]));
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['4 person(s) stand where a later shot of this place needs them, so it does not move them at its cut (KI-774)']));
+    expect(built.final.map((s) => (s.params as RenderStageParams).actors.map((a) => a.x))).toEqual([0, 1].map(() => (built.final[0]!.params as RenderStageParams).actors.map((a) => a.x)));
   });
 
   it("a narrow drawing is measured as drawn: no standing figure's width is assumed for it", () => {
@@ -646,5 +651,62 @@ describe("a presenter beat's room is kept clear through its visit to the place, 
       expect(cornerFrames(p, MS, corner, fps, 'clear')).toEqual([]);
     }
     expect(notesOf(b, 'SH001').join('; ')).toContain('people spread by their drawings’ real widths and kept clear of the narrator’s corner');
+  });
+});
+
+describe('someone stands from their first shot of a place where a later shot of it needs them, so that shot does not move them at its cut (KI-774)', () => {
+  // Render 4's office: a phone analyst alone in the middle of it for two shots; in the third, two masked men walk on
+  // beside him, and there was room for them all only with him further over. Built once, that shot moved him at its cut.
+  const shapes = (path: string) => (path.includes('/wide-') ? 1 : path.startsWith('cast/characters/') ? 0.9 : null);
+  const half = (0.5 * 0.9) / FRAME_ASPECT / 2;
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const walksOn = (id: string, who: string, x: number, atMs: number) => actor(id, who, x, { enter: { atMs, from: 'right' } });
+  const build = (shots: PlannedScene[]) => buildScenes({ planned: shots, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: shapes, places: { rooms: new Map(), vehicles: new Map() } });
+  const at = (p: RenderStageParams, id: string) => p.actors.find((a) => a.id === id)!.x;
+
+  it('the analyst stands from his first shot where the shot the robbers walk on in needs him: its cut moves no one, and no one stands on anyone', () => {
+    // Room for all four abreast within the overlap rule, not for three of them beside him where he was staged.
+    expect(2 * half + 3 * (2 - 2 * MAX_OVERLAP) * half).toBeLessThan(0.92);
+    expect(0.52 + 3 * (2 - 2 * MAX_OVERLAP) * half + half).toBeGreaterThan(0.96);
+    const shots = [
+      planned('SH001', 0, scene(OFFICE, [actor('a', 'analyst', 0.52)])),
+      planned('SH002', 1, scene(OFFICE, [actor('a', 'analyst', 0.52)])),
+      planned('SH003', 2, scene(OFFICE, [actor('a', 'analyst', 0.52), walksOn('r1', 'robber-1', 0.64, 1500), walksOn('r2', 'robber-2', 0.76, 1800), walksOn('r3', 'robber-3', 0.88, 2100)])),
+    ];
+    const built = build(shots);
+    const office = built.final.map((s) => s.params as RenderStageParams);
+    expect(Math.abs(at(office[0]!, 'a') - 0.52)).toBeGreaterThan(0.05);
+    expect(office.map((p) => at(p, 'a'))).toEqual([at(office[0]!, 'a'), at(office[0]!, 'a'), at(office[0]!, 'a')]);
+    expect(spacingFaults(office[2]!, shapes).overlaps).toBe(0);
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['1 person(s) stand where a later shot of this place needs them, so it does not move them at its cut (KI-774)']));
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+
+  it('someone who walked off and comes back later may come back anywhere: their first shot keeps the spot staged for them', () => {
+    // An officer stands by the door through the cut; the analyst walks off and comes back with two masked men, and
+    // there is room for them all only with him further over than he stood.
+    const shots = [
+      planned('SH001', 0, scene(OFFICE, [actor('o', 'officer', 0.17), actor('a', 'analyst', 0.52, { exit: { atMs: 2000, to: 'right' } })])),
+      planned('SH002', 1, scene(OFFICE, [actor('o', 'officer', 0.17), actor('a', 'analyst', 0.52, { enter: { atMs: 1000, from: 'right' } }), walksOn('r1', 'robber-1', 0.64, 1500), walksOn('r2', 'robber-2', 0.76, 1800)])),
+    ];
+    const built = build(shots);
+    const [first, second] = built.final.map((s) => s.params as RenderStageParams);
+    expect([at(first!, 'o'), at(second!, 'o')]).toEqual([0.17, 0.17]);
+    expect(0.52 - at(second!, 'a')).toBeGreaterThan(0.1);
+    expect(at(first!, 'a')).toBe(0.52);
+    expect(spacingFaults(second!, shapes).overlaps).toBe(0);
+    expect(built.reports[0]!.notes.join(' ')).not.toMatch(/KI-774/);
+  });
+
+  it('with no room for them all even with the poses of this shot alone, they are squeezed a little past the overlap rule, and the shot says so', () => {
+    const wide = (id: string, x: number) => actor(id, `wide-${id}`, x);
+    const built = build([planned('SH001', 0, scene(OFFICE, [wide('w1', 0.4), wide('w2', 0.5), wide('w3', 0.6), wide('w4', 0.7)]))]);
+    const p = built.final[0]!.params as RenderStageParams;
+    const xs = p.actors.map((a) => a.x).sort((u, v) => u - v);
+    const hw = 0.5 / FRAME_ASPECT / 2;
+    const overlaps = xs.slice(1).map((x, i) => (2 * hw - (x - xs[i]!)) / (2 * hw));
+    expect(Math.max(...overlaps)).toBeGreaterThan(MAX_OVERLAP);
+    expect(Math.max(...overlaps)).toBeLessThan(0.26);
+    expect(built.reports[0]!.notes.join(' ')).toMatch(/no room for them all within the overlap rule: squeezed evenly, two overlapping by up to 2\d% of the narrower drawing, not 15% \(KI-774\)/);
   });
 });

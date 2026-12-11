@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { AT_THE_CUT_MS, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, heldAtCut, isRoom, keepBlocking, placesOf, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
+import { AT_THE_CUT_MS, SPOT_MOVED, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, heldAtCut, isRoom, keepBlocking, movedHere, placesOf, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -110,6 +110,43 @@ describe('people keep their spot in a place', () => {
   it('changes nothing in a place seen for the first time', () => {
     const p = scene(HANGAR, [actor('a1', 'crews-1', 0.3)]);
     expect(keepBlocking(p, undefined)).toEqual({ params: p, notes: [] });
+  });
+});
+
+describe('someone stands from their first shot of a place where a later shot of it needs them (KI-774)', () => {
+  const OFFICE = 'cast/sets/set-simple-rkp-office-desk.png';
+  const before = blockingAfter(scene(OFFICE, [actor('a1', 'analyst', 0.5), actor('m1', 'masked-man', 0.2), actor('m2', 'masked-man', 0.8)]), undefined);
+
+  it('a shot moved someone standing here at the cut: whoever was held, drawn once and remembered by one spot', () => {
+    const next = scene(OFFICE, [actor('b1', 'analyst', 0.36), actor('b2', 'masked-man', 0.75), actor('b3', 'officer', 0.9)]);
+    expect([...movedHere(next, before, new Set(['b1', 'b3']))]).toEqual([['analyst', 0.36]]);
+    // Not standing here at the cut (walked off earlier, or on later in the shot): anywhere is theirs.
+    expect(movedHere(next, before, new Set(['b3'])).size).toBe(0);
+    expect(movedHere(next, before, new Set()).size).toBe(0);
+    // Moved by less than SPOT_MOVED: not moved.
+    expect(movedHere(scene(OFFICE, [actor('b1', 'analyst', 0.5 + SPOT_MOVED / 2)]), before, new Set(['b1'])).size).toBe(0);
+    // Two of one drawing remembered by two spots, or drawn twice now: told apart by where they stand (KI-767), never moved here.
+    const twice = scene(OFFICE, [actor('b1', 'analyst', 0.3), actor('b2', 'analyst', 0.6)]);
+    expect(movedHere(twice, before, new Set(['b1', 'b2'])).size).toBe(0);
+    expect(movedHere(scene(OFFICE, [actor('b2', 'masked-man', 0.6)]), before, new Set(['b2'])).size).toBe(0);
+    expect(movedHere(next, undefined, new Set(['b1'])).size).toBe(0);
+  });
+
+  it('someone new to the place has their first pose\'s head put on the spot; anyone seen here before, or drawn twice, as staged', () => {
+    const first = scene(OFFICE, [actor('a1', 'analyst', 0.5), actor('o1', 'officer', 0.8)]);
+    const r = standWhereNeeded(first, undefined, new Map([['analyst', 0.36]]));
+    expect(r.params.actors.map((a) => a.x)).toEqual([0.36, 0.8]);
+    expect(r.notes).toEqual(['1 person(s) stand where a later shot of this place needs them, so it does not move them at its cut (KI-774)']);
+    // The head, not the feet: a pose that moves the drawing sideways puts the feet that much the other way.
+    const shifted = scene(OFFICE, [{ ...actor('a1', 'analyst', 0.5), poses: [{ atMs: 0, sprite: 'cast/characters/analyst/base.png', dx: 0.1 }] }]);
+    const head = standWhereNeeded(shifted, undefined, new Map([['analyst', 0.36]]), (a, q) => ((q.dx ?? 0) * a.height) / 2);
+    expect(head.params.actors[0]!.x).toBeCloseTo(0.36 - 0.025, 9);
+    // Seen here before: keepBlocking stands them where they stood.
+    expect(standWhereNeeded(first, before, new Map([['analyst', 0.36]]))).toEqual({ params: first, notes: [] });
+    const twice = scene(OFFICE, [actor('a1', 'analyst', 0.3), actor('a2', 'analyst', 0.7)]);
+    expect(standWhereNeeded(twice, undefined, new Map([['analyst', 0.36]]))).toEqual({ params: twice, notes: [] });
+    // Already there: nothing to say.
+    expect(standWhereNeeded(scene(OFFICE, [actor('a1', 'analyst', 0.36)]), undefined, new Map([['analyst', 0.36]])).notes).toEqual([]);
   });
 });
 

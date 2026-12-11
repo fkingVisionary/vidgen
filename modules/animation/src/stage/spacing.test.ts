@@ -2,7 +2,7 @@ import { RenderStageParams, type StageActor, type StageProp } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { actorHalfWidth } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
-import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, NEAR_SPOT_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
+import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, MOST_OVERLAP, NEAR_SPOT_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
 
 /**
  * Story 1's fourth render (STAGE-1b): people overlapped each other and stood in front of the helicopter they looked
@@ -131,6 +131,54 @@ describe('people beside a large object, never in front of its middle', () => {
     const r = spaceActors(p, aspect, large);
     expect(r.params).toBe(p);
     expect(r.notes.join(' ')).toMatch(/no room/);
+  });
+});
+
+describe('with no room for them all within the overlap rule, people are squeezed evenly a little past it (KI-774)', () => {
+  // Four abreast with their arms out: within the rule they need 7.1 half-widths of floor, more than the frame has
+  // (0.92 between its edges); at MOST_OVERLAP, 5.9.
+  const wide = (n: number, height = 0.5) => Array.from({ length: n }, (_, i) => actor(`a${i + 1}`, 'crew-1', 0.35 + i * 0.1, { height, poses: [{ atMs: 0, sprite: 'cast/characters/crew-1/arms-out.png' }] }));
+  const hw = (height = 0.5) => (height * 1) / FRAME_ASPECT / 2;
+  /** The most any two neighbours overlap, as a share of the narrower drawing. */
+  const worst = (p: RenderStageParams) => {
+    const xs = p.actors.map((a) => a.x).sort((u, v) => u - v);
+    const h = hw();
+    return Math.max(...xs.slice(1).map((x, i) => (2 * h - (x - xs[i]!)) / (2 * h)));
+  };
+
+  it("render 4's office: the least overlap past the rule that lets them all in, every pair alike, and the scene says how far", () => {
+    expect(7.1 * hw()).toBeGreaterThan(0.92);
+    expect((8 - 6 * MOST_OVERLAP) * hw()).toBeLessThan(0.92);
+    // The least overlap that lets four in: (8 - 6s) half-widths in 0.92.
+    const least = (8 - 0.92 / hw()) / 6;
+    const p = scene(wide(4));
+    const plain = spaceActors(p, aspect);
+    expect(plain.params).toBe(p);
+    expect(plain.notes).toEqual(['people not spaced again: no room for them all beside each other (3 overlapping pair(s))']);
+    const r = spaceActors(p, aspect, new Set(), [], new Set(), undefined, undefined, true);
+    expect(worst(r.params)).toBeGreaterThan(MAX_OVERLAP);
+    expect(worst(r.params)).toBeLessThanOrEqual(least + 0.004);
+    expect(worst(r.params)).toBeGreaterThanOrEqual(least - 0.004);
+    // In the frame, left to right as they stood.
+    expect(r.params.actors.map((a) => a.id)).toEqual(['a1', 'a2', 'a3', 'a4']);
+    expect(r.params.actors[0]!.x - hw()).toBeGreaterThanOrEqual(0.04 - 1e-3);
+    expect(r.params.actors[3]!.x + hw()).toBeLessThanOrEqual(0.96 + 1e-3);
+    expect([...r.params.actors].sort((u, v) => u.x - v.x).map((a) => a.id)).toEqual(['a1', 'a2', 'a3', 'a4']);
+    expect(r.notes[0]).toBe('people spread by their drawings’ real widths');
+    const said = /^no room for them all within the overlap rule: squeezed evenly, two overlapping by up to (\d+)% of the narrower drawing, not 15% \(KI-774\)$/.exec(r.notes[1] ?? '');
+    expect(Math.abs(Number(said?.[1]) - least * 100)).toBeLessThanOrEqual(1);
+    expect(r.notes).toHaveLength(2);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it('where they fit within the rule the squeeze changes nothing; where not even MOST_OVERLAP lets them in, the scene is left as it was', () => {
+    const three = scene(wide(3));
+    expect(spaceActors(three, aspect, new Set(), [], new Set(), undefined, undefined, true)).toEqual(spaceActors(three, aspect));
+    const tall = scene(wide(4, 0.62));
+    expect((8 - 6 * MOST_OVERLAP) * hw(0.62)).toBeGreaterThan(0.92);
+    const r = spaceActors(tall, aspect, new Set(), [], new Set(), undefined, undefined, true);
+    expect(r.params).toBe(tall);
+    expect(r.notes.join(' ')).toMatch(/no room for them all/);
   });
 });
 

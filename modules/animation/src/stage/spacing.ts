@@ -16,8 +16,10 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  * stands still or of a vehicle painted in the set (its keepClear: most of render 4's helicopters were painted in the
  * hangar), is laid out again: each person goes to the free stretch of floor nearest to where the choreographer put
  * them (left to right order kept), as near where they stood as their real widths allow, with a little air between
- * them where there is room. Where there is not room for them
- * all, the scene is left as it was (a note says so). A vehicle driving across is not an obstacle: it passes.
+ * them where there is room. Where there is not room for them all, they are squeezed evenly a little past the rule
+ * (`squeeze`, KI-774: two may overlap up to the least share of the narrower that lets them all in, never more than
+ * MOST_OVERLAP); where even that leaves no room, the scene is left as it was (a note says so). A vehicle driving
+ * across is not an obstacle: it passes.
  *
  * The people already standing here at the cut (`hold`: still standing in this place when the shot before it ended)
  * keep their spot and the way they face, and the newcomers make room (KI-740): moving them all alike moved a person who
@@ -43,10 +45,11 @@ export const BODY_IN_FRONT = 0.2;
 const EDGE = 0.04;
 /**
  * How much more a person already standing here at the cut weighs against a newcomer when the people are spread
- * (KI-740): the layout moves the newcomer about this many times as far, and the person held only where the room
- * leaves nothing else.
+ * (KI-740): the layout moves the newcomers and leaves the person held where they stood unless the room leaves nothing
+ * else. A newcomer pulled far from their own place drags a held person by that distance over this weight (KI-774: at
+ * 100 that was up to a per cent of the frame, a jump at the cut; at this weight it is well under a pixel).
  */
-export const HOLD_WEIGHT = 100;
+export const HOLD_WEIGHT = 10_000;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -93,8 +96,15 @@ function merge(spans: [number, number][]): [number, number][] {
   return out;
 }
 
-/** The nearest two people may stand, centre to centre, so neither covers more than MAX_OVERLAP of the narrower. */
-const apart = (a: number, b: number) => a + b - 2 * MAX_OVERLAP * Math.min(a, b);
+/** The nearest two people may stand, centre to centre, so neither covers more than `overlap` (MAX_OVERLAP) of the narrower. */
+const apart = (a: number, b: number, overlap = MAX_OVERLAP) => a + b - 2 * overlap * Math.min(a, b);
+
+/**
+ * The most two people may overlap (a share of the narrower drawing's width) where there is no room for them all within
+ * MAX_OVERLAP and they are squeezed (KI-774): past it, the scene is too crowded for any layout to read, and its people
+ * are left where they stand.
+ */
+export const MOST_OVERLAP = 0.35;
 
 /**
  * How long after setting off someone walking on is most of the way to their spot, and someone going off most of the
@@ -191,7 +201,7 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
   const faults = spacingFaults(p, aspect, large, painted, corner, later);
   if (!faults.overlaps && !faults.inFront && !faults.inCorner) return { params: p, notes: [] };
@@ -210,7 +220,24 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   if (from < 1 - EDGE) free.push([from, 1 - EDGE]);
   const edge = { at: left, hw: cornerHalfWidths(order, aspect, hw, later) };
   const together = order.map((a) => order.map((b) => onTogether(a, b)));
-  const placed = bestLayout(order.map((a) => a.x), hw, free, order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1)), edge, (i, j) => together[i]![j]!);
+  const xs = order.map((a) => a.x);
+  const weights = order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1));
+  const on = (i: number, j: number) => together[i]![j]!;
+  // No room for them all within the overlap rule: with `squeeze`, the least overlap past it that lets them all in
+  // (to a quarter of a per cent of the narrower drawing), every pair held to that alike (KI-774).
+  let overlap = MAX_OVERLAP;
+  let placed = bestLayout(xs, hw, free, weights, edge, on);
+  if (!placed && squeeze && bestLayout(xs, hw, free, weights, edge, on, MOST_OVERLAP)) {
+    let lo = MAX_OVERLAP;
+    let hi = MOST_OVERLAP;
+    while (hi - lo > 0.0025) {
+      const mid = (lo + hi) / 2;
+      if (bestLayout(xs, hw, free, weights, edge, on, mid)) hi = mid;
+      else lo = mid;
+    }
+    overlap = hi;
+    placed = bestLayout(xs, hw, free, weights, edge, on, hi);
+  }
   if (!placed) {
     const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null, faults.inCorner ? `${faults.inCorner} in the narrator's corner` : null].filter(Boolean).join(', ');
     return { params: p, notes: [`people not spaced again: no room for them all beside each other (${what})`] };
@@ -226,7 +253,8 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   });
   const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null].filter(Boolean).join(' and ');
   const kept = order.filter((a) => hold.has(a.id)).length;
-  return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`] };
+  const squeezed = overlap > MAX_OVERLAP ? [`no room for them all within the overlap rule: squeezed evenly, two overlapping by up to ${Math.round(overlap * 100)}% of the narrower drawing, not ${Math.round(MAX_OVERLAP * 100)}% (KI-774)`] : [];
+  return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`, ...squeezed] };
 }
 
 /** A move of a head by less than this share of the frame's width is no move (a pose's sideways move is kept to 3 places). */
@@ -337,7 +365,7 @@ export function turnsKeptClear(p: RenderStageParams, aspect: SpriteAspect): { pa
  * who stood in the middle of the room go one each side of him, where both to his right would have pushed him across
  * the room. The order as given wins a tie.
  */
-function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[], edge: LeftEdge, together: Together): number[] | null {
+function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[], edge: LeftEdge, together: Together, overlap = MAX_OVERLAP): number[] | null {
   const n = xs.length;
   let best: { xs: number[]; cost: number } | null = null;
   for (const order of mergedOrders(weight.map((w) => w > 1))) {
@@ -349,7 +377,7 @@ function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly
     // Every non-decreasing assignment of people to stretches (n ≤ 4 and a few stretches: a handful of ways).
     const assign = (i: number, from: number, picks: number[]) => {
       if (i === n) {
-        const out = layoutIn(ox, oh, free, picks, ow, oe, on);
+        const out = layoutIn(ox, oh, free, picks, ow, oe, on, overlap);
         if (!out) return;
         const cost = out.reduce((c, x, k) => c + ow[k]! * Math.abs(x - ox[k]!), 0);
         if (best && cost >= best.cost - 1e-9) return;
@@ -399,7 +427,7 @@ interface LeftEdge {
 /** Whether two people (indices into those being laid out) are ever on stage together (KI-771). */
 type Together = (i: number, j: number) => boolean;
 
-function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[], edge: LeftEdge, together: Together): number[] | null {
+function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[], edge: LeftEdge, together: Together, overlap = MAX_OVERLAP): number[] | null {
   const out = new Array<number>(xs.length);
   for (let s = 0; s < free.length; s++) {
     const idx = picks.flatMap((p, i) => (p === s ? [i] : []));
@@ -420,7 +448,7 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
     // who stood still across the cut (KI-767: render 4's pilot in the dock, 3% of the frame, for a judge's gavel a few
     // shots on).
     const gapOf = (j: number, i: number, tight: boolean) => {
-      const least = apart(hw[j]!, hw[i]!);
+      const least = apart(hw[j]!, hw[i]!, overlap);
       const gap = tight ? least : hw[j]! + hw[i]! + AIR;
       if (weight[j]! <= 1 || weight[i]! <= 1) return gap;
       const stand = xs[i]! - xs[j]!;
