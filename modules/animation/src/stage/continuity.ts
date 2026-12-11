@@ -95,12 +95,12 @@ interface SeenObject {
   x: number;
   y: number;
 }
-/** The objects on the stage at a moment (a prop riding on a shape goes with the shape, and an insert card is not the place). */
+/** The objects on the stage at a moment (a prop riding on a shape goes with the shape, an insert card is not the place, and a piece of the set, KI-787, is the set). */
 const objectsAt = (p: RenderStageParams, ms: number): SeenObject[] =>
   isInsertCard(p)
     ? []
     : p.props.flatMap((prop) => {
-        if (prop.attachTo !== undefined) return [];
+        if (prop.attachTo !== undefined || prop.piece) return [];
         const s = propAt(prop, ms, 'calm');
         return s ? [{ sprite: prop.sprite, x: s.x, y: s.y }] : [];
       });

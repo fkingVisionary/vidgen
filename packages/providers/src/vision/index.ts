@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as ort from 'onnxruntime-node';
+import type * as Ort from 'onnxruntime-node';
 import sharp, { type Metadata } from 'sharp';
 
 export { KeyoutEmptyError, keyoutWhite, type KeyoutBox, type KeyoutOptions, type KeyoutResult } from './keyout.ts';
@@ -19,6 +19,12 @@ export { KeyoutEmptyError, keyoutWhite, type KeyoutBox, type KeyoutOptions, type
  * scripts/fetch-vision-models.sh downloads and verifies them. Each model's
  * session is created once and reused; inference runs one call at a time
  * (CPU-bound — running two at once would only slow both).
+ *
+ * onnxruntime itself is loaded at the first call, never on import: a process
+ * that imports these tools and never runs a model (the API serving a page)
+ * does not load the native library. Its sessions run without onnxruntime's
+ * memory arena and pattern: with them, one BiRefNet run on a 1920×1080 set held
+ * 8–13 GB; without, about 1.1 GB, as fast.
  */
 
 export const VISION_MODEL_FILES = {
@@ -61,14 +67,26 @@ export function visionModelsAvailable(opts: VisionOptions = {}): Record<VisionMo
   return { depth: existsSync(visionModelPath('depth', opts)), cutout: existsSync(visionModelPath('cutout', opts)) };
 }
 
-const sessions = new Map<string, Promise<ort.InferenceSession>>();
+let runtime: Promise<typeof Ort> | null = null;
+/** onnxruntime, loaded once at the first call (a failed load is tried again at the next). */
+function onnxRuntime(): Promise<typeof Ort> {
+  if (!runtime) {
+    runtime = import('onnxruntime-node');
+    runtime.catch(() => {
+      runtime = null;
+    });
+  }
+  return runtime;
+}
 
-function session(model: VisionModel, opts: VisionOptions): Promise<ort.InferenceSession> {
+const sessions = new Map<string, Promise<Ort.InferenceSession>>();
+
+function session(model: VisionModel, opts: VisionOptions): Promise<Ort.InferenceSession> {
   const path = visionModelPath(model, opts);
   let s = sessions.get(path);
   if (!s) {
     if (!existsSync(path)) return Promise.reject(new VisionModelMissingError(model, path));
-    s = ort.InferenceSession.create(path, { graphOptimizationLevel: 'all' });
+    s = onnxRuntime().then((ort) => ort.InferenceSession.create(path, { graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false }));
     s.catch(() => sessions.delete(path));
     sessions.set(path, s);
   }
@@ -84,11 +102,12 @@ function serialised<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** The image as a normalised NCHW float tensor of size × size (stretched to fill). */
-async function inputTensor(image: Uint8Array, size: number): Promise<ort.Tensor> {
+async function inputTensor(image: Uint8Array, size: number): Promise<Ort.Tensor> {
   const rgb = await sharp(image).removeAlpha().toColourspace('srgb').resize(size, size, { fit: 'fill' }).raw().toBuffer();
   const plane = size * size;
   const f = new Float32Array(3 * plane);
   for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) f[c * plane + i] = (rgb[i * 3 + c]! / 255 - MEAN[c]!) / STD[c]!;
+  const ort = await onnxRuntime();
   return new ort.Tensor('float32', f, [1, 3, size, size]);
 }
 
@@ -103,7 +122,7 @@ async function imageSize(image: Uint8Array): Promise<{ width: number; height: nu
   return { width: meta.width, height: meta.height };
 }
 
-async function run(model: VisionModel, input: ort.Tensor, opts: VisionOptions): Promise<{ data: Float32Array; dims: readonly number[] }> {
+async function run(model: VisionModel, input: Ort.Tensor, opts: VisionOptions): Promise<{ data: Float32Array; dims: readonly number[] }> {
   const s = await session(model, opts);
   return serialised(async () => {
     const out = (await s.run({ [s.inputNames[0]!]: input }))[s.outputNames[0]!]!;

@@ -78,13 +78,15 @@ export const SOLID_MOST = 0.6;
  * The solid things a scene's people are kept clear of (KI-709): of the floor they stand on (`s` as seen from it,
  * floors.ts), those whose front comes forward to within SOLID_BEHIND of a standing adult's height behind its feet line,
  * or in front of it, over its stretch of floor but no more than SOLID_MOST of it; the one standing furthest forward
- * first. None where the set says nothing of where its people stand.
+ * first. None where the set says nothing of where its people stand. One cut from the set as a piece (KI-787,
+ * pieces.ts) is not among them: it is drawn over whoever stands behind it, so they may.
  */
 export function solidsAtFeet(s: SetSurfaces | null | undefined): Solid[] {
   const stand = s?.stand;
   if (!stand || !s?.solids?.length) return [];
   const over = (x: Solid) => Math.min(x.x1, stand.x1) - Math.max(x.x0, stand.x0);
-  return s.solids.filter((x) => x.y >= stand.y - SOLID_BEHIND * stand.person - 1e-9 && over(x) > 0 && over(x) <= SOLID_MOST * (stand.x1 - stand.x0) + 1e-9).sort((a, b) => b.y - a.y);
+  const pieced = (x: Solid) => !!s.pieces?.some((k) => k.solid.label === x.label && k.solid.y === x.y && k.solid.x0 === x.x0 && k.solid.x1 === x.x1);
+  return s.solids.filter((x) => x.y >= stand.y - SOLID_BEHIND * stand.person - 1e-9 && over(x) > 0 && over(x) <= SOLID_MOST * (stand.x1 - stand.x0) + 1e-9 && !pieced(x)).sort((a, b) => b.y - a.y);
 }
 
 /**

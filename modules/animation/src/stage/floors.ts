@@ -110,9 +110,9 @@ export function floorOfSolid(x: Solid, s: SetSurfaces): number | null {
 }
 
 /**
- * A set's reading as seen from one of its floors (KI-781): that floor's feet line and stand, and only the surfaces and
- * solid things (KI-709) standing on it; the main floor where `floor` names none of its floors (or is absent). A set with
- * one floor is as read. The view names no floors of its own: a view of a view is the same view.
+ * A set's reading as seen from one of its floors (KI-781): that floor's feet line and stand, and only the surfaces,
+ * solid things (KI-709) and pieces (KI-787) standing on it; the main floor where `floor` names none of its floors (or is
+ * absent). A set with one floor is as read. The view names no floors of its own: a view of a view is the same view.
  */
 export function onFloor(s: SetSurfaces | null, floor: string | null | undefined): SetSurfaces | null {
   if (!s?.stand || !s.floors?.length) return s;
@@ -120,7 +120,9 @@ export function onFloor(s: SetSurfaces | null, floor: string | null | undefined)
   const f: Stand = i >= 0 ? s.floors[i]! : s.stand;
   const { floors: _floors, ...rest } = s;
   const solids = s.solids ? { solids: s.solids.filter((x) => floorOfSolid(x, s) === i) } : {};
-  return { ...rest, floorY: f.y, stand: f, surfaces: s.surfaces.filter((x) => floorUnder(x, s) === i), ...solids };
+  const label = i >= 0 ? s.floors[i]!.label : null;
+  const pieces = s.pieces ? { pieces: s.pieces.filter((k) => k.floor === label) } : {};
+  return { ...rest, floorY: f.y, stand: f, surfaces: s.surfaces.filter((x) => floorUnder(x, s) === i), ...solids, ...pieces };
 }
 
 /** The reading of the floor a scene's set stands its people on, from the readings by set picture (KI-781). */

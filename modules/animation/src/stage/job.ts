@@ -1472,7 +1472,7 @@ class RenderRun {
     return {
       scenes: spec.scenes.map((x) => {
         const shot = x.shotKey ? shots.get(x.shotKey) : undefined;
-        const staged = x.template === 'stage' ? [named(x.params.set.background), ...x.params.props.map((p) => named(p.sprite))] : [];
+        const staged = x.template === 'stage' ? [named(x.params.set.background), ...x.params.props.filter((p) => !p.piece).map((p) => named(p.sprite))] : [];
         const shown = shot ? [shot.spec.description, shot.spec.environment.description, ...shot.spec.objects.map((o) => o.name), ...shot.subjects.map((s) => s.detail.action)] : [];
         return {
           id: x.id,

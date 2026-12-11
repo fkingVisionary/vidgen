@@ -121,6 +121,21 @@ export interface Solid {
   x0: number;
   x1: number;
 }
+/**
+ * A piece of a set's picture (KI-787): a solid thing standing in front of its floor's feet line (a dock, a table),
+ * cut from the picture so it is drawn over the people standing behind it (pieces.ts). Never stored with the reading:
+ * it is cut from the picture the set has now.
+ */
+export interface SetPiece {
+  /** The solid thing it is, as the set's reading has it. */
+  solid: Solid;
+  /** The label of the floor it stands on (KI-781); null: the main floor. */
+  floor: string | null;
+  /** Where it is drawn, as shares of the frame (the set's picture covering it). */
+  box: { x0: number; y0: number; x1: number; y1: number };
+  /** Its picture: a path in the render's public directory. */
+  sprite: string;
+}
 export interface SetSurfaces {
   floorY: number;
   surfaces: Surface[];
@@ -145,6 +160,12 @@ export interface SetSurfaces {
    * stand). Absent: never asked of this set.
    */
   solids?: Solid[];
+  /**
+   * The pieces cut from its picture (KI-787), each a solid thing people stand behind and are drawn under (pieces.ts);
+   * such a thing is not kept clear (spacing.ts). Never stored (SetSurfacesSchema leaves it out): the render cuts them
+   * from the picture the set has. Absent: none.
+   */
+  pieces?: SetPiece[];
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -453,13 +474,15 @@ const REST_TOLERANCE = 0.012;
  * bubble or rides on a shape. An insert card has no floor: its one object is
  * shown large in the middle of the card, which is the other allowed way to
  * show a lone object. A large object (`large`, PILOT-FIX-5a) is held to its
- * own cap instead, and is in order only with every key on the floor line.
+ * own cap instead, and is in order only with every key on the floor line. A
+ * piece of the set (KI-787) is the set itself, where it is in the picture.
  */
 export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): PropIssue[] {
   if (isInsertCard(p)) return [];
   const floor = s?.floorY ?? FLOOR_Y;
   const issues: PropIssue[] = [];
   for (const prop of p.props) {
+    if (prop.piece) continue;
     if (large?.sprites.has(prop.sprite)) {
       if (prop.height > large.maxHeight + 1e-9) {
         issues.push({ prop: prop.id, kind: 'too-large', why: `it is ${round3(prop.height)} of the frame tall (a large object is at most ${large.maxHeight}; a standing person is about 0.55)` });
