@@ -3639,7 +3639,7 @@ now looks at the next scene's staging as it stages each one
   passing no one and no one's walk on or off passing them (`passes`, as
   `waysClear` plays a walk, which also catches two drawings swapping sides
   between two frames), and clear of the narrator's corner and the room
-  kept for his presenter beat (`cornerFrames`, the shot's `keptBoxes`).
+  kept for the narrator's presenter beat (`cornerFrames`, the shot's `keptBoxes`).
   Only where the shot opens with their head in the frame (as the
   continuity check has it): framed away, no one sees them go. With no
   time, no clear way or the stage full (`maxActors`) they vanish at the

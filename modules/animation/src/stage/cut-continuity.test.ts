@@ -123,7 +123,7 @@ describe('nor for want of time: someone with no time to walk off before the cut 
   const last = (actors: StageActor[], background = HANGAR) => ({ params: scene(background, actors), sceneMs: MS });
   const calm = { has, motion: 'calm' as const };
   // Render 4's SH122: the newspaper reader shrugs on the shot's last words, 665 ms before the cut, and SH015, the next
-  // shot of the office, does not stage him.
+  // shot of the office, does not stage them.
   const shrug = actor('a2', 'reader', 0.62, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('reader', 'magazine') }, { atMs: MS - 665, sprite: sprite('reader', 'shrug') }], hops: [MS - 665], flip: true });
   const stays = actor('a1', 'officer', 0.35, { enter: { atMs: 0, from: 'here' } });
   const note = (n = 1) => `${n} person(s) still here at the cut walk off just after it: the shot before had no time for them to walk off before it, and this shot does not stage them (KI-792)`;
@@ -190,9 +190,9 @@ describe('nor for want of time: someone with no time to walk off before the cut 
   });
 
   it("take the first of their ways that is clear of the shot's people, who are staged as if they were not there", () => {
-    // Render 4's SH015: the reader, still at the desk at the cut, faces left; an officer pops up to his left and another
+    // Render 4's SH015: the reader, still at the desk at the cut, faces left; an officer pops up to their left and another
     // walks on from the right as the shot's first word lands, 225 ms in. Off by the right, the nearer side, from TURN_FROM
-    // on, he passes the one walking on; off by the left a beat after the cut he is gone first.
+    // on, they pass the one walking on; off by the left a beat after the cut they are gone first.
     const look = { ...calm, aspect: () => 0.5 };
     const p = scene(HANGAR, [actor('a1', 'officer', 0.42, { enter: { atMs: 225, from: 'none' } }), actor('a2', 'crew-1', 0.781, { enter: { atMs: 225, from: 'right' } })]);
     const r = leaveAfterCut(p, MS, last([{ ...shrug, x: 0.657 }]), look);
@@ -234,7 +234,7 @@ describe('nor for want of time: someone with no time to walk off before the cut 
 
   it('a walk passes someone it crosses between two frames, however narrow the two drawings', () => {
     // Render 4's SH063 rebuilt: the staff member walking off past the reader, drawn a thirtieth of the frame wide, crossed
-    // him from one frame to the next without a frame of the two overlapping.
+    // them from one frame to the next without a frame of the two overlapping.
     const look = { motion: 'cartoon' as const, aspect: () => 0.1 };
     const walker = actor('a', 'staff', 0.5, { height: 0.15, enter: { atMs: 0, from: 'here' }, exit: { atMs: 300, to: 'right' } });
     const standing = actor('b', 'reader', 0.56, { height: 0.15, enter: { atMs: 0, from: 'here' } });
@@ -248,7 +248,7 @@ describe('nor for want of time: someone with no time to walk off before the cut 
       planned('SH002', MS, scene(HANGAR, [actor('n1', 'officer', 0.35, { enter: { atMs: 200, from: 'none' } })], cam)),
     ];
     const build = (cam: { keys: StageCameraKey[] }) => buildScenes({ planned: shots(cam), has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() } });
-    // The camera pushes in on the officer: held in frame with him, the reader would have pulled it back to 1.4.
+    // The camera pushes in on the officer: held in frame with them, the reader would have pulled it back to 1.4.
     const built = build({ keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 2000, zoom: 1.5, x: -0.1, y: 0, ease: 'smooth' }] });
     const [first, second] = built.final.map((x) => x.params as RenderStageParams);
     expect(first!.actors.find((a) => a.id === 'a2')!.exit).toBeUndefined();

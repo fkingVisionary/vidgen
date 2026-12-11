@@ -548,8 +548,8 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  *   it, the shot's framing has left them, and no one is seen to vanish.
  * - By the first of their ways that is clear (afterCutWays): standing no closer to anyone on with them than the overlap
  *   rule allows (spacingFaults), their walk passing no one (passes), no one's walk on or off passing them, and clear of
- *   what the shot keeps clear for the narrator (`clear`: his corner, the room for a presenter beat). One with no clear
- *   way vanishes at the cut.
+ *   what the shot keeps clear for the narrator (`clear`: the narrator's corner, the room for a presenter beat). One with
+ *   no clear way vanishes at the cut.
  * - Not a person drawn more than once at the cut (copies of one drawing, which the plan no longer stages: STAGE-1), nor
  *   one this shot draws at all (a walk off here would draw them twice in it), nor where this shot is too short for the
  *   walk (over LEAVE_MIN_MS before its end) or already draws as many people as a stage can.
