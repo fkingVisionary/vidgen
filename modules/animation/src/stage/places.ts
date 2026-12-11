@@ -284,7 +284,7 @@ export function standWhereNeeded(p: RenderStageParams, before: Blocking | undefi
  * A scene's people (person → their copies, left to right). Of a person drawn more than once, only the copies still
  * there at its end, where any is: one who walks off has left, and the place keeps no spot for them (KI-767).
  */
-function copiesOf(p: RenderStageParams): Map<string, StageActor[]> {
+export function copiesOf(p: RenderStageParams): Map<string, StageActor[]> {
   const out = new Map<string, StageActor[]>();
   for (const a of [...p.actors].sort((s, t) => s.x - t.x)) {
     const who = personOf(a);
@@ -384,6 +384,9 @@ export const SEATED = 0.9;
 /** A pose named for sitting, kneeling, crouching or lying (its key in the cast plan) is one too, whatever its size. */
 export const SEATED_POSE = /(?:^|[-_])(?:seated|sitting|sits?|kneel(?:s|ing)?|knelt|crouch(?:ed|es|ing)?|squat(?:s|ting)?|lying|lies|slumped|at-(?:the-)?controls|driving)(?:$|[-_])/;
 
+/** Whether an actor sits on a seat all through its shot (each of its poses seated, SYS-1g): it turns round no more. */
+export const sitsThrough = (a: Pick<StageActor, 'poses'>, seated: ((sprite: string) => boolean) | undefined): boolean => !!seated && a.poses.every((x) => seated(x.sprite));
+
 /** Whether an actor is on the stage at a time: on by then and not yet gone. */
 const onAt = (a: StageActor, ms: number): boolean => a.enter.atMs <= ms && (!a.exit || a.exit.atMs > ms);
 
@@ -436,7 +439,8 @@ function sideOut(a: StageActor, all: readonly StageActor[], ms: number): 'left' 
  * next shot of the same place does not open on (they are not in it, or walk on later), walks off before the cut:
  * LEAVE_MS before it, or as soon as SEEN_MS after their last action but at least LEAVE_MIN_MS before the cut, out the
  * side with fewer people in the way (else the nearer), standing up first from a seated, kneeling or crouching pose
- * (their base drawing, where the render has it). Render 4 cut from a room with someone in it to the same room without
+ * (their base drawing, where the render has it). Someone sitting on a seat (`seated`: its drawing has the chair) pops
+ * away where they sit instead (SYS-1g): standing up took the chair away. Render 4 cut from a room with someone in it to the same room without
  * them 19 times. An exit the choreographer timed too late to be over by the cut is brought forward the same way
  * (KI-729). Someone with no time to walk off stays, and a note says so. `next` is the next scene's staging when it is a
  * stage (null: anything else follows); on a calm stage hops and lines are not drawn, so they do not hold anyone. Of a
@@ -447,7 +451,7 @@ export function leaveBeforeCut(
   p: RenderStageParams,
   sceneMs: number,
   next: RenderStageParams | null,
-  o: { has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined; calm?: boolean },
+  o: { has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined; calm?: boolean; seated?: (sprite: string) => boolean },
 ): { params: RenderStageParams; notes: string[] } {
   // The next shot of the same place (a floor of a picture drawn with several is a place of its own, KI-781).
   const place = placeOfSet(p.set);
@@ -462,6 +466,7 @@ export function leaveBeforeCut(
   const latest = sceneMs - LEAVE_MIN_MS;
   const notes: string[] = [];
   let left = 0;
+  let popped = 0;
   let early = 0;
   const actors = p.actors.map((a) => {
     const who = personOf(a);
@@ -477,17 +482,22 @@ export function leaveBeforeCut(
       early += 1;
       return { ...a, exit: { atMs: at, to: a.exit!.to } };
     }
-    // Standing up first from a seated, kneeling or crouching pose.
+    // Standing up first from a seated, kneeling or crouching pose; popping away from a seat (SYS-1g).
     const showing = a.poses[poseIndexAt(a.poses, at)]!;
+    if (o.seated?.(showing.sprite)) {
+      popped += 1;
+      return { ...a, exit: { atMs: at, to: 'none' as const } };
+    }
     const base = spritePath.base(who);
     const low = (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite));
     const poses = low && showing.sprite !== base && o.has(base) ? poseStartAt(a.poses, at)?.map((x) => (x.atMs === at ? { atMs: at, sprite: base } : x)) : undefined;
     left += 1;
     return { ...a, ...(poses ? { poses } : {}), exit: { atMs: at, to: sideOut(a, p.actors, at) } };
   });
-  if (!left && !early) return { params: p, notes };
+  if (!left && !popped && !early) return { params: p, notes };
   const said = [
     left ? `${left} person(s) walk off before the cut: the next shot of this place opens without them` : null,
+    popped ? `${popped} person(s) seated pop away where they sit before the cut: the next shot of this place opens without them (SYS-1g)` : null,
     early ? `${early} exit(s) brought forward to be over by the cut: the next shot of this place opens without them` : null,
   ].filter((n): n is string => n !== null);
   return { params: { ...p, actors }, notes: [...said, ...notes] };
@@ -536,7 +546,8 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  * they were (where they stood, facing the way they faced, in the pose they ended in) and walks off just after it: as
  * soon as they have been seen SEEN_MS after their last action (across the cut; a beat after it at the soonest), within
  * LEAVE_AFTER_MS of it, standing up first from a seated, kneeling or crouching pose (their base drawing, where the
- * render has it), turning to the way they go as they set off. Story 1 rebuilt from render 4's choreography cut from a
+ * render has it), turning to the way they go as they set off; someone sitting on a seat (`seated`) pops away where
+ * they sit instead (SYS-1g). Story 1 rebuilt from render 4's choreography cut from a
  * room to the same room without someone this way 6 times.
  *
  * `p` is the shot as staged, its camera final: they are fitted in last and change nothing of it. Staged with the
@@ -567,6 +578,7 @@ export function leaveAfterCut(
     motion: StageMotion;
     aspect?: SpriteAspect;
     poseScale?: ((sprite: string) => number | undefined) | undefined;
+    seated?: (sprite: string) => boolean;
     dress?: (actors: StageActor[]) => StageActor[];
     headAt?: HeadPlace;
     clear?: (a: StageActor) => boolean;
@@ -656,8 +668,14 @@ export function leaveAfterCut(
       return o.dress?.([c])[0] ?? c;
     };
     let gone: StageActor | null = null;
-    for (const way of afterCutWays(out, w)) {
-      const c = setOff(way);
+    // From a seat, popping away where they sit (SYS-1g): as soon as they may, the chair with them.
+    const sits = !!o.seated?.(showing.sprite);
+    const popAway = (atMs: number): StageActor => {
+      const c: StageActor = { ...out, exit: { atMs, to: 'none' } };
+      return o.dress?.([c])[0] ?? c;
+    };
+    for (const way of sits ? [{ atMs: from, to: 'none' as const }] : afterCutWays(out, w)) {
+      const c = way.to === 'none' ? popAway(way.atMs) : setOff(way);
       if (!clearOf(c, actors)) continue;
       gone = c;
       break;
@@ -1003,7 +1021,7 @@ const MOVED_POSE_MS = STAGE_MOTION.snapMs / 2;
  * they are on from the cut. Each copy of a person drawn more than once comes on in the pose of the copy it is
  * (copiesMatched, KI-767).
  */
-export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, before: Posing | undefined): { params: RenderStageParams; notes: string[] } {
+export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, before: Posing | undefined, seated?: (sprite: string) => boolean): { params: RenderStageParams; notes: string[] } {
   if (!held.size) return { params: p, notes: [] };
   let kept = 0;
   let moved = 0;
@@ -1022,9 +1040,18 @@ export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, befo
     const last = who === null || j === undefined ? undefined : before!.get(who)![j]!.sprite;
     const [first, next] = poses as [StagePose, StagePose | undefined];
     if (!last || first.sprite === last) return folded();
+    // Seated then and standing now, or the other way round: they stood up or sat down while the story was away (SYS-1g),
+    // and their chair would come or go just after the cut.
+    if (seated && seated(last) !== seated(first.sprite)) return folded();
     // The pose's own size and sideways move are set again for the picture it now shows (withPoseScales, withHeadsKept).
     const { dx: _dx, scale: _scale, ...plain } = first;
     const lastPose = { ...plain, sprite: last };
+    // Seated then and seated all through this shot, in another drawing: they sit on in the one they sat in, the chair
+    // with them (SYS-1g).
+    if (seated?.(last) && sitsThrough(a, seated)) {
+      kept++;
+      return out([{ ...lastPose, atMs: 0 }]);
+    }
     if (first.sprite === spritePath.base(who!)) {
       kept++;
       return out([lastPose, ...poses.slice(1)]);
@@ -1086,7 +1113,7 @@ function turnTime(a: StageActor, from: number, until: number): number | null {
  * Each turn starts a pose (the one showing, again, where none starts there), so withHeadsKept keeps the head in its
  * place across it.
  */
-export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>): { params: RenderStageParams; notes: string[] } {
+export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>, seated?: (sprite: string) => boolean): { params: RenderStageParams; notes: string[] } {
   const all = p.actors;
   const until = sceneMs - TURN_GAP;
   const said = { held: 0, walkOn: 0, arrive: 0, walkOff: 0, faced: 0 };
@@ -1104,7 +1131,8 @@ export function faceTheAction(p: RenderStageParams, sceneMs: number, held: Reado
       if (start !== facingAt(a, 0)) said.walkOn += 1;
     } else if (held.has(a.id)) {
       start = facingAt(a, 0);
-      if (!alone && target !== start) turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
+      // Someone sitting on a seat all through the shot turns round no more (SYS-1g): the chair drawn with them would turn too.
+      if (!alone && target !== start && !sitsThrough(a, seated)) turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
     } else if (target !== facingAt(a, 0)) said.faced += 1;
     // Walking off: facing the way they go, turning as they set off (a turn to the group just before it is left out).
     const out = a.exit?.to === 'left' ? true : a.exit?.to === 'right' ? false : null;

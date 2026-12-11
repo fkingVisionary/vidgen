@@ -15,6 +15,7 @@ import { toSetScale } from './set-scale.ts';
 import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, type LargeProps } from './scale.ts';
+import { seatedThrough } from './seated.ts';
 import { objectsKept } from './prop-cuts.ts';
 import { lightsKept } from './light.ts';
 import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
@@ -139,6 +140,12 @@ export function buildScenes(a: {
   poseScale?: (sprite: string) => number | undefined;
   /** Where a pose sprite's head is across its picture (KI-735, pose-scale.ts; absent or undefined: the pose is drawn where its actor stands). */
   poseHead?: (sprite: string) => PoseHead | undefined;
+  /**
+   * Whether a pose sprite sits its person on a seat (SYS-1g: sitsOnASeat of the pose's words). With `places`, a person
+   * who sits in a place sits in one drawing all through their visit to it, and pops on and off rather than standing up
+   * (seated.ts); one who mostly stands there stands throughout. Absent: as before.
+   */
+  seated?: (sprite: string) => boolean;
   /** The plan's rooms and vehicles (CUT-2): vehicles only where they fit, people where they last stood in a place. Absent: as before. */
   places?: PlacesOf;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
@@ -260,6 +267,17 @@ function atSetScale<T extends { params: RenderStageParams; notes: string[] }>(f:
   return { ...f, params: ok.data, notes: [...f.notes, ...s.notes] };
 }
 
+/** Each scene seatedThrough changed, where it is still a valid scene; else the scene as it was, with a note saying so. */
+function seatedKept<T extends { params: RenderStageParams; notes: string[] }>(was: readonly (T | null)[], now: readonly (T | null)[], sceneMs: readonly number[]): (T | null)[] {
+  return now.map((f, i) => {
+    const before = was[i];
+    if (!f || !before || f.params === before.params) return f;
+    const ok = RenderStageParams.safeParse(f.params);
+    if (ok.success && !stageIssues(ok.data, sceneMs[i]!).length) return { ...f, params: ok.data };
+    return { ...before, notes: [...before.notes, 'keeping a seated person in one drawing through their visit skipped: it would have made the scene invalid'] };
+  });
+}
+
 /**
  * One build of the story (buildScenes), with people new to a place standing where `spots` says a later shot of it needs
  * them (KI-774). Also what it found: where a shot moved someone already seen in its place at its cut (`needs`: place →
@@ -317,7 +335,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     return { f: on, stand: onFloor(read, on.params.set.floor)?.stand, sceneMs: x.endMs - x.startMs };
   });
   const feet = feetOf(floored, a.feet);
-  const finals = floored.map((g) => (g ? atSetScale(withFoot(g.f, feet), g.stand, g.sceneMs) : null));
+  const scaled = floored.map((g) => (g ? atSetScale(withFoot(g.f, feet), g.stand, g.sceneMs) : null));
+  // A person who sits in a place sits in one drawing there, its chair with them, from the first frame of their visit to
+  // the last; one who mostly stands there stands throughout (SYS-1g, KI-714). A scene it would make invalid keeps its
+  // own staging, and says so.
+  const lengths = floored.map((g) => g?.sceneMs ?? 0);
+  const finals = a.places && a.seated ? seatedKept(scaled, seatedThrough(scaled, lengths, dressed.scenes.map((x) => x.transitionIn === 'dip'), { seated: a.seated, has, poseScale: a.poseScale }), lengths) : scaled;
   // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
   // spaced with room for the poses they take in its later shots (KI-764).
   const prepared = (p: RenderStageParams): RenderStageParams => {
@@ -399,7 +422,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
     // No one vanishes at a straight cut within one place (KI-736, KI-740): whoever the next shot of it does not open on
     // walks off before the cut.
-    const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, dressed.scenes[i + 1]?.transitionIn === 'dip' ? null : (finals[i + 1]?.params ?? null), { has, poseScale: a.poseScale, calm: motion === 'calm' }) : null;
+    const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, dressed.scenes[i + 1]?.transitionIn === 'dip' ? null : (finals[i + 1]?.params ?? null), { has, poseScale: a.poseScale, calm: motion === 'calm', ...(a.seated ? { seated: a.seated } : {}) }) : null;
     const left = leaving ? guarded(stayed.params, 'walking off before the cut', leaving) : { params: stayed.params, notes: [] };
     if (leaving && left.params === leaving.params) f.notes.push(...leaving.notes);
     const hold = a.places && place ? heldAtCut(left.params, standingIn(standing, place), place, fresh) : new Set<string>();
@@ -407,7 +430,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const faced = facingOn ? guarded(left.params, 'keeping the way people face at the cut', facingOn) : { params: left.params, notes: [] };
     if (facingOn && faced.params === facingOn.params) f.notes.push(...facingOn.notes);
     // ...and comes on in the pose they were last seen in here (KI-762), each pose drawn at its size, the head kept.
-    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(place)) : null;
+    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(place), a.seated) : null;
     const posing = posingOn && posingOn.params !== faced.params ? { ...posingOn, params: a.poseHead ? withHeadsKept(a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params, a.poseHead) : a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params } : null;
     const posed = posing ? guarded(faced.params, 'keeping the pose people had at the cut', posing) : { params: faced.params, notes: [] };
     if (posing && posed.params === posing.params) f.notes.push(...posing.notes);
@@ -530,7 +553,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
-    const turning = a.places ? faceTheAction(stood.params, sceneMs, hold) : null;
+    const turning = a.places ? faceTheAction(stood.params, sceneMs, hold, a.seated) : null;
     const turnedRaw = turning ? guarded(stood.params, 'facing the action', turning) : { params: stood.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
@@ -663,7 +686,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       const sceneMs = x.endMs - x.startMs;
       const box = keptBoxes[i] ?? null;
       const clear = box ? (q: StageActor) => !cornerFrames({ ...p, actors: [q], props: [], pops: [] }, sceneMs, box, RENDER_LIMITS.fps, 'clear', a.spriteAspect).length : undefined;
-      const going = leaveAfterCut(p, sceneMs, { params: w.params as RenderStageParams, sceneMs: w.endMs - w.startMs }, { has, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), poseScale: a.poseScale, dress: (actors) => prepared({ ...p, actors }).actors, ...(headAt ? { headAt } : {}), ...(clear ? { clear } : {}) });
+      const going = leaveAfterCut(p, sceneMs, { params: w.params as RenderStageParams, sceneMs: w.endMs - w.startMs }, { has, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), poseScale: a.poseScale, ...(a.seated ? { seated: a.seated } : {}), dress: (actors) => prepared({ ...p, actors }).actors, ...(headAt ? { headAt } : {}), ...(clear ? { clear } : {}) });
       const report = reports.find((r) => r.id === x.id);
       if (going.params === p) {
         report?.notes.push(...going.notes);

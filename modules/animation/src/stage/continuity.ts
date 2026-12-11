@@ -20,7 +20,8 @@ import { isInsertCard } from './rules.ts';
  *   frame's width in the new shot (three times that where the zoom changes plainly);
  * - SIZE: they are drawn taller or shorter, by at least SIZE_MIN of their height (KI-763: everyone stands on one floor
  *   line, so that is growing or shrinking);
- * - POSE: they are in another pose (KI-762);
+ * - POSE: they are in another pose (KI-762); after a cutaway, not one who sat down or stood up meanwhile (`seated`: a
+ *   pose drawn sitting on a seat, SYS-1g), which the staging lets them do while the story is away;
  * - TURN: they face the other way;
  * - VANISH: someone standing there when the first shot ends is not there when the second opens, though where they
  *   stood is in its frame (after a cutaway, only someone who comes back later in the shot: a cutaway covers someone
@@ -80,6 +81,8 @@ interface Seen {
   y: number;
   flip: boolean;
   pose: string;
+  /** The pose's drawing. */
+  sprite: string;
 }
 
 /** Where a point of the set is on screen through a camera (0..1 of the frame). */
@@ -115,13 +118,13 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   if (who === null) return null;
   const pose = a.poses[poseIndexAt(a.poses, ms)]!;
   const flip = facingAt(a, ms);
-  return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite) };
+  return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
 const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'MOVE', 'SIZE', 'REFRAME', 'POSE', 'TURN'];
 
 /** What is left of continuity at the cuts within one place, the most visible first (see above). */
-export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift): ContinuityFlag[] {
+export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean): ContinuityFlag[] {
   const out: ContinuityFlag[] = [];
   // A floor of a picture drawn with several is a place of its own (KI-781).
   const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
@@ -166,7 +169,8 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', who: p.who, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} ${p.who}: head ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot (${p.pose} → ${q.pose})` });
       const grown = q.actor.height / p.actor.height - 1;
       if (Math.abs(grown) >= SIZE_MIN) flag({ kind: 'SIZE', who: p.who, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id}${via} ${p.who}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'taller' : 'shorter'} (${p.actor.height} → ${q.actor.height} of the frame)` });
-      if (p.pose !== q.pose) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
+      const sat = cutaways > 0 && !!seated && seated(p.sprite) !== seated(q.sprite);
+      if (p.pose !== q.pose && !sat) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
       if (p.flip !== q.flip) flag({ kind: 'TURN', who: p.who, detail: `TURN ${a.id}→${b.id}${via} ${p.who}: faces the other way (${p.pose} → ${q.pose})` });
     }
     before.forEach((p, i) => {

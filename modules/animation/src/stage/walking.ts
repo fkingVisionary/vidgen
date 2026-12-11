@@ -48,7 +48,7 @@ export function movingAs(sprite: string): 'walk' | 'freeze' | null {
 export const onTheMove = (sprite: string): boolean => movingAs(sprite) === 'walk';
 
 /** Whether a pose is one a person stands in: not on the move, nor frozen mid-step, seated, crouching or kneeling. */
-function standingPose(sprite: string, poseScale?: (sprite: string) => number | undefined): boolean {
+export function standingPose(sprite: string, poseScale?: (sprite: string) => number | undefined): boolean {
   const words = wordsOf(sprite);
   if (!words.length || onTheMove(sprite) || words.some((w) => FROZEN_WORD.test(w)) || SEATED_POSE.test(keyOf(sprite))) return false;
   return (poseScale?.(sprite) ?? 1) >= SEATED;

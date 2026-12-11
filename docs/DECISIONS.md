@@ -2264,6 +2264,40 @@ robbers from the reader passing for them); allowing any character where a shot h
 story 1's 75 were in such shots); a change of the storyboard's schema to carry who plays whom (the
 cast is the art director's, and one call per render already reads it).
 
+## SW-061: A person who sits in a place sits in one drawing there, or stands there throughout
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service; it follows
+the hand-made cut of story 1 the owner took as the reference, where a seated person kept one pose (KI-714), and
+changes no approved look, mascot or drawing). Built as KI-794.
+
+- **The problem.** Each pose is a drawing of its own, and since KI-699 a seated pose is drawn with its own seat. Story
+  1's fourth render, rebuilt by the system, stood people up and sat them down within a shot 18 times and moved them
+  from one seated drawing to another 18 times: the chair appeared, vanished or changed with each pose, and a person sat
+  on air in the middle of a room where a drawing made before KI-699 had no chair.
+- **The rule.** On the cut-out cartoon without a guide (Say What?), a pose sits its person on a seat when its words
+  say so (a chair, a stool, a bench; not the floor, the ground or steps, not at a vehicle's controls or in a vehicle).
+  Through each visit to a place (its shots in a row; a dip or another scene between starts a new one), a person shown
+  seated for longer than standing sits in one seated drawing all through: the one they last sat in there, else the
+  one shown longest, a second copy of the same person another where the visit has one. Anyone else stands throughout,
+  each seated pose replaced by a standing one of theirs. A seated person pops on and off where they sit (they never walk
+  on or off with their chair), turns round no more, and pops away rather than stand up to leave at a cut.
+- **Who is told.** The choreographer (staging 8): one seated pose for a person's whole time in a place, or standing
+  throughout. Code holds to it either way, so a shot that misses it is corrected, not staged again.
+- **Left.** A seated person keeps one pose, so a seated action (a stamp brought down, a jolt of surprise) is not shown,
+  and the chair still comes and goes with the person: furniture as a piece of the set that stands before and after
+  them stays open (KI-714). A chair drawn into each seated pose can differ from one visit to the next for a person
+  drawn more than once.
+
+Costs: nothing per render (code, and a sentence more in the choreographer's prompt). The staging prompt version moves
+(staging 8), so a render's saved staging from before is not reused, as with staging 7. Fewer seated poses asked for
+means fewer drawn.
+
+Alternatives not taken: letting a person sit down or stand up once per visit (the chair still pops in or out on
+screen: story 1's judge would sit through five shots, then stand, the chair vanishing from under them);
+keeping every seated pose and drawing the chair as a prop under each (the drawings have their chairs in them, and
+their seat heights differ); a reader of the drawings to tell a seated drawing with a chair from one without (the
+re-check already draws a chairless one again, KI-699).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

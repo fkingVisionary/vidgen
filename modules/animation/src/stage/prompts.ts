@@ -28,9 +28,11 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * same character twice in a scene (ONE_DRAWING_RULE). 5 (KI-701): where people are drawn alone (the anchors are style
  * only), the base drawing is said to be empty-handed (EMPTY_HANDED_BASE). 6 (KI-781): the cut-out cartoon without a guide
  * names the floor of a set with several that each scene's people stand on (FLOOR_STAGING_RULE). 7 (KI-793): a character
- * is staged only in the shots of the subjects it plays (OWN_SHOTS_RULE), and the cast list says whom each also plays.
+ * is staged only in the shots of the subjects it plays (OWN_SHOTS_RULE), and the cast list says whom each also plays. 8
+ * (SYS-1g, KI-714): a person sits in one seated pose all through their time in a place, or stands there throughout
+ * (SEATS: each seated pose is drawn with its own chair, and code keeps the one shown longest, seated.ts).
  */
-export const STAGING_PROMPT_VERSION = 'staging-7';
+export const STAGING_PROMPT_VERSION = 'staging-8';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -158,7 +160,7 @@ export const DIRECTOR_RULES = [
   '- ONLY WHO IS THERE: a person is on stage only when they are there at that moment of the story: a crime done in secret has no onlookers (the staff, the guards and the police come after it), and a moment told again shows the same people as the first time.',
   '- THE STORY\'S OWN PEOPLE: the people a shot is about are the ones on stage, the story\'s protagonists in the shots about them; a passer-by, a reader or an official never stands in for them.',
   '- SAME PLACE, SAME SPOTS: whoever was in a place keeps their spot (their x) every time the story is there, and each role is always played by the same person (the same member of a group).',
-  '- SEATS: a person sits only on a seat: a pose that sits names the chair, stool or bench it sits on (it is drawn with them), or stands.',
+  '- SEATS: a person sits only on a seat: a pose that sits names the chair, stool or bench it sits on (it is drawn with them), or stands. Each seated pose is drawn with its own chair, so a person sits in ONE seated pose for their whole time in a place, or stands there throughout: never stand them up, sit them down or change their seated pose while the story is in that place (code keeps the pose shown longest).',
   '- VEHICLES WHERE THEY CAN BE: a vehicle stands only outdoors or where one is kept (a hangar, a garage, a yard, a road, a roof), never inside a room; a set that has a vehicle painted in it needs no prop of it; and a vehicle prop is the one vehicle its name says (the robbers\' helicopter is never the police\'s).',
 ].join('\n');
 

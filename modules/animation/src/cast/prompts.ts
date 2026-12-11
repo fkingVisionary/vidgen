@@ -145,6 +145,22 @@ export function furnitureOf(doing: string): string | null {
   if (at) parts.push(`the ${at[1]!.toLowerCase()} they use is drawn whole in front of them`);
   return parts.length ? `${parts.join('; ')}; this is the only thing drawn besides the person` : null;
 }
+/** A vehicle's seat: at its wheel or its controls, in its cockpit or saddle (the vehicle is drawn around the person). */
+const AT_THE_CONTROLS = /\b(?:wheel|steering|controls?|cockpit|joystick|saddle|handlebars?|reins)\b/i;
+/** A thing that sits somewhere ("a small tied sack of cash sitting on its ledge"): not the person. */
+const THING_SITS = /\b(?:sits|sitting)\s+(?:on|in|atop)\s+(?:its|top of)\b/gi;
+/** The scene things that are places, not vehicles (a person may sit in a hangar's office). */
+const PLACE_THING = /^(?:hangars?|garages?|runways?|airports?|airfields?|helipads?|heliports?)$/i;
+/**
+ * Whether a pose's words sit the person on a seat: a chair, a stool, a bench (SYS-1g). Not on the floor or the ground,
+ * nor in a vehicle or at its controls (the vehicle is drawn around them, and drives), nor a thing "sitting on its
+ * ledge". The stage keeps such a person in one seated drawing for their whole time in a place (seated.ts): each
+ * drawing has its own seat, or none, and a change of pose took the chair away or brought another (KI-714).
+ */
+export function sitsOnASeat(words: string): boolean {
+  const own = words.replace(THING_SITS, '');
+  return SITS.test(own) && !ON_THE_FLOOR.test(own) && !AT_THE_CONTROLS.test(own) && !sceneThings(own).some((m) => !PLACE_THING.test(m[0]));
+}
 /** The channels whose people are drawn with ALONE_AND_BLANK: anchors that are style only (Say What?). */
 const aloneAndBlank = (s: PromptStyle): boolean => anchorIsStyleOnly(policyOf(s));
 

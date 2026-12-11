@@ -34,6 +34,7 @@ import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVid
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
+import { sitsOnASeat } from '../cast/prompts.ts';
 import { RECHECK_VERSION, checksFigures, forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
@@ -903,6 +904,8 @@ class RenderRun {
   private poseScale = new Map<string, number>();
   /** Character sprite → where its head is across its picture (KI-735, pose-scale.ts), measured with the scales. */
   private poseHead = new Map<string, PoseHead>();
+  /** The cast's pose sprites drawn sitting on a seat (SYS-1g: the render's cast state's). */
+  private seated: ReadonlySet<string> = new Set();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
   private readonly cornerLuma = new Map<string, number | null>();
   /**
@@ -1228,6 +1231,10 @@ class RenderRun {
     // a hand-held object under the hand-held cap, a vehicle or another large object under its own, on the floor (PILOT-FIX-5a).
     // The same look keeps vehicles where they can be and people where they stood in a place (CUT-2, places.ts).
     const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT, large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT }, places: this.places } : {};
+    // Where it keeps people where they stood in a place, who sits on a seat there sits in one drawing all through their
+    // visit (SYS-1g).
+    const seats = this.seated;
+    const seated = sized.places && seats.size ? (sprite: string) => seats.has(sprite) : undefined;
     // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
     const narrator = narratorOf(inputs.guide.content.profile);
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
@@ -1238,7 +1245,7 @@ class RenderRun {
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
     const captions = captionsBandOf(inputs.guide.content);
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
@@ -1299,7 +1306,7 @@ class RenderRun {
     if (assembled.spec.scenes[0]!.id === 'title') reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
     // What is left of continuity at the cuts within one place, on the scenes as rendered (KI-740): each fault on its
     // scene's row and in the 'continuity' check, which is information only.
-    const continuity = sized.places ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined) : null;
+    const continuity = sized.places ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated) : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
     return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity };
   }
@@ -1693,7 +1700,8 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: ReadonlySet<string>): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set() };
+    this.seated = state.seated;
     const needs = new Map<string, CastNeed>();
     for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
     // The shots each person is in, these scenes' added to those an earlier staging of the render planned (a re-staging
@@ -1841,7 +1849,12 @@ class RenderRun {
         if (!characterId) continue;
         const description = requested?.kind === 'pose' && requested.description ? { description: requested.description } : {};
         const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
-        if (item) await put(path, item.spriteAssetId);
+        if (item) {
+          await put(path, item.spriteAssetId);
+          // Drawn sitting on a seat (its words say so): the stage keeps its person seated in it through a visit (SYS-1g).
+          if (sitsOnASeat(item.description)) state.seated.add(path);
+          else state.seated.delete(path);
+        }
       } else {
         const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const owed = !!found && !markedDefects(found.qa).length && (await lib.owesModel(found));
@@ -2321,6 +2334,8 @@ interface CastState {
   shots: Map<string, Set<string>>;
   /** FIX-AT-SOURCE (SW-049): the approved people checked again before use (recheckPeople); absent: none to check. */
   recheck?: NonNullable<AnimationRenderReport['castRecheck']>;
+  /** Public-dir paths of the poses drawn sitting on a seat (sitsOnASeat of their words, SYS-1g). */
+  seated: Set<string>;
   /** The people ("kind:key") this render checked again already: never checked twice in one render. */
   rechecked: Set<string>;
 }
