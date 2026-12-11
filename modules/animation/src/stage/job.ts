@@ -2100,7 +2100,7 @@ const choreographySummary = (x: ObjectGenerationResult<ChoreographyOutput>) => (
 export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json/i.test(err.message);
 
 /** The changes of pose moved sideways to keep a head in place (KI-735), over a spec's stage scenes. */
-function posesMoved(scenes: readonly SpecScene[]): number {
+function posesMoved(scenes: readonly Pick<SpecScene, 'template' | 'params'>[]): number {
   let n = 0;
   for (const s of scenes) if (s.template === 'stage') for (const a of (s.params as Pick<RenderStageParams, 'actors'>).actors) n += a.poses.filter((p) => p.dx).length;
   return n;

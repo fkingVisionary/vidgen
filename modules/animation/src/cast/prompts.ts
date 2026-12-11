@@ -435,14 +435,30 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
  * and the grade: the same thing strong enough to be seen at a glance. The second live look test rendered "night" and
  * "dusk" as plain daylight: the dusk tint multiplied the picture by about 0.85, which nobody reads as a time of day.
  * A grade multiplies it down to about 0.4 to 0.7 for night (deep blue) and 0.6 to 0.9 for dusk (a low red sun).
+ *
+ * Pre-dawn is the dark before sunrise (KI-765): story 1's storyboard asked for "a pre-dawn blue wash" over the robbery
+ * and got the warm dawn light, its words read as "dawn". Its grade is the one story 1's hand-made cut gave those
+ * scenes: the night's blue, lighter, so the people still read.
  */
 const LIGHTS = [
-  { light: 'night', words: /\b(night|midnight|moonlit|moonlight|darkness|in the dark)\b/, tint: { colour: '#1d2b5c', opacity: 0.42 }, grade: { colour: '#3d4f9e', opacity: 0.8 } },
-  { light: 'dusk', words: /\b(dusk|twilight|sunset|evening)\b/, tint: { colour: '#8a4f7d', opacity: 0.28 }, grade: { colour: '#d9705f', opacity: 0.62 } },
-  { light: 'candlelight', words: /\b(candle-?lit|candlelight|lamplight|torchlight|lantern|firelight)\b/, tint: { colour: '#ffb15e', opacity: 0.24 }, grade: { colour: '#e89a4a', opacity: 0.6 } },
-  { light: 'dawn', words: /\b(dawn|sunrise|early morning)\b/, tint: { colour: '#ffcfa3', opacity: 0.18 }, grade: { colour: '#ffc08f', opacity: 0.45 } },
+  { light: 'pre-dawn', words: /\b(pre-?dawn|before (?:dawn|sunrise|first light)|small hours|wee hours|early hours)\b/g, tint: { colour: '#1d2b5c', opacity: 0.3 }, grade: { colour: '#3d4f9e', opacity: 0.55 } },
+  { light: 'night', words: /\b(night|night-?time|midnight|moonlit|moonlight|darkness|in the dark)\b/g, tint: { colour: '#1d2b5c', opacity: 0.42 }, grade: { colour: '#3d4f9e', opacity: 0.8 } },
+  { light: 'dusk', words: /\b(dusk|twilight|sunset|evening|late[- ]day|late afternoon|golden hour)\b/g, tint: { colour: '#8a4f7d', opacity: 0.28 }, grade: { colour: '#d9705f', opacity: 0.62 } },
+  { light: 'candlelight', words: /\b(candle-?lit|candlelight|lamplight|torchlight|lanterns?|firelight)\b/g, tint: { colour: '#ffb15e', opacity: 0.24 }, grade: { colour: '#e89a4a', opacity: 0.6 } },
+  { light: 'dawn', words: /\b(dawn|sunrise|early[- ]morning)\b/g, tint: { colour: '#ffcfa3', opacity: 0.18 }, grade: { colour: '#ffc08f', opacity: 0.45 } },
 ] as const;
 export type TimeOfDayLight = (typeof LIGHTS)[number]['light'];
+/** A light a shot's words name: a time of day, or daylight named as such (midday, afternoon, a neutral daytime wash). */
+export type NamedLight = TimeOfDayLight | 'day';
+/**
+ * Daylight named (no tint): a shot that names it keeps it, never taking its place's other light (KI-765). A wash named
+ * by its colour alone ("a warm cream wash", "a muted cream wash") names no light: story 1's storyboard gives it to
+ * shots of every time, the counting centre's first shot before the pre-dawn robbery among them.
+ */
+const DAYLIGHT = /\b(midday|mid-day|noon|afternoon|day-?time|daylight|broad day|sunny|sunlit|morning|neutral (?:daytime )?(?:wash|light))\b/g;
+/** Where a light named is where a change of light starts ("shifts from night blue to", "dawn to midday"), not where it settles. */
+const FROM_BEFORE = /\bfrom\s+(?:[a-z-]+\s+)?$/;
+const TO_AFTER = /^(?:\s+[a-z-]+)?\s+to\b/;
 /** A set's time-of-day tint as the stage draws it. */
 export interface StageTint {
   colour: string;
@@ -451,10 +467,36 @@ export interface StageTint {
   keepPops?: boolean;
 }
 
+/**
+ * The light a shot's words name (null: none), from its lighting/environment/mood words, the first in LIGHTS' order and
+ * daylight last. Words inside a longer light's ("dawn" in "pre-dawn", "morning" in "early morning") are that light's.
+ * Where the words name a change of light, the light it starts from is passed over for the one it settles in ("the
+ * wash shifts from night blue to warm cream ... at sunrise": dawn; "a wash shifting dawn to midday": daylight), unless
+ * that is all they name.
+ */
+export function namedLight(text: string): NamedLight | null {
+  const t = text.toLowerCase();
+  const found: { light: NamedLight; from: number; to: number }[] = [];
+  for (const [light, words] of [...LIGHTS.map((l) => [l.light, l.words] as const), ['day', DAYLIGHT] as const]) {
+    for (const m of t.matchAll(words)) found.push({ light, from: m.index, to: m.index + m[0].length });
+  }
+  const own = found.filter((f) => !found.some((g) => g !== f && g.from <= f.from && g.to >= f.to && g.to - g.from > f.to - f.from));
+  const settled = own.filter((f) => !FROM_BEFORE.test(t.slice(0, f.from)) && !TO_AFTER.test(t.slice(f.to)));
+  const named = new Set((settled.length ? settled : own).map((f) => f.light));
+  return [...LIGHTS.map((l) => l.light), 'day' as const].find((l) => named.has(l)) ?? null;
+}
+
 /** The time-of-day light a shot's words name (null: daylight, none), from its lighting/environment/mood words. */
 export function lightOf(text: string): TimeOfDayLight | null {
-  const t = text.toLowerCase();
-  return LIGHTS.find((l) => l.words.test(t))?.light ?? null;
+  const light = namedLight(text);
+  return light === 'day' ? null : light;
+}
+
+/** A light's tint (null: daylight, none); `graded`: its grade (seen at a glance, under the pops). */
+export function tintOfLight(light: NamedLight | null, graded = false): StageTint | null {
+  const found = LIGHTS.find((l) => l.light === light);
+  if (!found) return null;
+  return graded ? { ...found.grade, keepPops: true } : { ...found.tint };
 }
 
 /**
@@ -462,10 +504,14 @@ export function lightOf(text: string): TimeOfDayLight | null {
  * grade instead (seen at a glance, under the pops); the plain tint is History & Economics', as it always was.
  */
 export function tintOf(text: string, graded = false): StageTint | null {
-  const light = lightOf(text);
-  const found = LIGHTS.find((l) => l.light === light);
-  if (!found) return null;
-  return graded ? { ...found.grade, keepPops: true } : { ...found.tint };
+  return tintOfLight(lightOf(text), graded);
+}
+
+/** The time of day a tint is the grade or the plain tint of (null: none of them). */
+export function lightOfTint(tint: { colour: string; opacity: number } | null | undefined): TimeOfDayLight | null {
+  if (!tint) return null;
+  const same = (a: { colour: string; opacity: number }) => a.colour.toLowerCase() === tint.colour.toLowerCase() && Math.abs(a.opacity - tint.opacity) < 1e-6;
+  return LIGHTS.find((l) => same(l.grade) || same(l.tint))?.light ?? null;
 }
 
 /** A stable seed per library item (same channel, item and pose → same seed), a positive 31-bit integer. */

@@ -79,6 +79,8 @@ export interface SpecScene {
   endMs: number;
   template: RenderTemplate;
   params: unknown;
+  /** 'dip': a move in time within one place starts here (KI-765), and the cut into it dips through black; absent: a cut. */
+  transitionIn?: 'dip';
 }
 
 export interface AssembledSpec {
@@ -211,9 +213,11 @@ export function assembleSpec(a: {
   a.scenes.forEach((s, i) => {
     const last = i === a.scenes.length - 1;
     const endMs = last ? Math.max(s.endMs + offsetMs, lastWordEnd) : s.endMs + offsetMs;
-    // Without a title card the first shot fades in from black (over the spec's transitionMs).
-    const transitionIn = i === 0 && titleMs === 0 ? 'fade' : 'cut';
-    scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn, transitionOut: last ? 'fade' : 'cut', template: s.template, params: s.params } as RenderScene);
+    // Without a title card the first shot fades in from black (over the spec's transitionMs). A move in time within one
+    // place dips through black at its cut (KI-765): the shot before it dips out, it dips in.
+    const transitionIn = i === 0 && titleMs === 0 ? 'fade' : (s.transitionIn ?? 'cut');
+    const transitionOut = last ? 'fade' : a.scenes[i + 1]!.transitionIn === 'dip' ? 'dip' : 'cut';
+    scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn, transitionOut, template: s.template, params: s.params } as RenderScene);
   });
   const durationMs = scenes[scenes.length - 1]!.endMs;
   const words = timelineCaptionWords(a.words, offsetMs, durationMs);

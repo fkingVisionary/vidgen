@@ -665,7 +665,7 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
   const narrated = { ...sayWhat, profile: { ...sayWhat.profile, visual: { ...sayWhat.profile.visual, narrator: NARRATOR } } };
 
   it('the look judge is told he is intended, and to start an issue about him with NARRATOR: (prompt version bumped)', () => {
-    expect(LOOK_PROMPT_VERSION).toBe('animation-look-judge-1.9-2026-12-09');
+    expect(LOOK_PROMPT_VERSION).toBe('animation-look-judge-1.10-2026-12-11');
     const p = lookSystemPrompt(narrated, true);
     expect(p).toContain(`- ${NARRATOR_LOOK_LINE}`);
     // His own red question mark is his art, never floating words (PILOT-FIX-6).

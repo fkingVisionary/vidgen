@@ -6,7 +6,7 @@ import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
-import { shotLight } from './rules.ts';
+import { lightOfTint } from '../cast/prompts.ts';
 import { needOfPath, type ShotInput } from './types.ts';
 
 /**
@@ -30,7 +30,7 @@ import { needOfPath, type ShotInput } from './types.ts';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.9-2026-12-09';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.10-2026-12-11';
 
 /**
  * SW-039: the corner-label line of a channel whose honesty labels are spoken (visual.honestyLabels 'spoken'): only a
@@ -172,14 +172,15 @@ export function sceneCast(guide: Pick<ChannelStyleGuideContent, 'profile'>, scen
 }
 
 /**
- * The time of day a scene is graded for, for the judge: its shot's, where the scene carries a grade (a tint laid under
- * the pops: the cut-out cartoon without a guide). Null for daylight, an insert card, and every scene of a channel
- * whose tint is the plain one (its judge is asked what it always was).
+ * The time of day a scene is graded for, for the judge: the light of the grade it carries (a tint laid under the pops:
+ * the cut-out cartoon without a guide), which is its place's through a visit (KI-765), not always its own shot's words.
+ * Null for daylight, an insert card, a scene without a shot, and every scene of a channel whose tint is the plain one
+ * (its judge is asked what it always was).
  */
 export function gradedLight(scene: { template: string; params: unknown }, shot: ShotInput | undefined): string | null {
   if (!shot || scene.template !== 'stage') return null;
-  const tint = (scene.params as { set?: { tint?: { keepPops?: boolean } } }).set?.tint;
-  return tint?.keepPops ? shotLight(shot) : null;
+  const tint = (scene.params as { set?: { tint?: { colour: string; opacity: number; keepPops?: boolean } } }).set?.tint;
+  return tint?.keepPops ? lightOfTint(tint) : null;
 }
 
 const ffmpegBin = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
@@ -280,7 +281,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // ("remove the small 'Illustration' watermark") and a time of day the judge was never told about.
   const ownDevices = cutOutExamples(v)
     ? ''
-    : `${guide.pacing.onScreenText === 'words' || staging ? (honestyLabelsOf(guide.profile) === 'spoken' ? SPOKEN_CORNER_LABEL : '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n') : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
+    : `${guide.pacing.onScreenText === 'words' || staging ? (honestyLabelsOf(guide.profile) === 'spoken' ? SPOKEN_CORNER_LABEL : '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n') : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, pre-dawn, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
   // The channel's narrator on screen (its profile's visual.narrator): intended, and a scene he is in the way of is one code
   // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
   const narrator = guide.profile.visual.narrator ? `- ${narratorLookLine(guide.profile.visual.narrator)}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';

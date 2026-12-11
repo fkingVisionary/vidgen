@@ -30,7 +30,8 @@ import {
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import type { SceneLight } from './light.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
@@ -258,6 +259,13 @@ export interface PlannedScene {
    * the channel has no staging rules (its plans are as they were).
    */
   unknownCast?: UnknownActor[];
+  /**
+   * The light its shot names, where the channel keeps a place's light through a visit (the cut-out cartoon without a
+   * guide, KI-765: light.ts); absent: its tint is its shot's own, as it always was.
+   */
+  light?: SceneLight;
+  /** 'dip': a move in time within one place starts here (light.ts), and the cut into it dips through black. */
+  transitionIn?: 'dip';
 }
 
 /** An actor of an answer whose character no one has (KI-649): its id in the answer and the key it was given. */
@@ -1551,11 +1559,16 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
   }
   // The words the stage may draw: none at all where the channel turns pops off (SW-031), whatever an answer holds.
   const mode = onScreenTextOf(ctx.guide) ?? 'none';
+  // The cut-out cartoon without a guide keeps a place's light through a visit (KI-765): each stage scene says the light
+  // its shot names, for the build to light the visit by (light.ts). Dramatic light is drawn into the sets: no tint.
+  const lit = lively && !dramaticLight(planPolicy(ctx));
+  const shotOf = new Map(ctx.shots.map((s) => [s.key, s]));
   return {
     scenes: scenes.map((x) => {
       if (x.template !== 'stage') return x;
       const own = withOnScreenText(x.params as RenderStageParams, mode);
-      return { ...x, params: own.params, notes: own.dropped ? [...x.notes, own.dropped] : x.notes, fallback: x.fallback ? { ...x.fallback, params: withOnScreenText(x.fallback.params, mode).params } : null };
+      const shot = lit && x.shotKey ? shotOf.get(x.shotKey) : undefined;
+      return { ...x, params: own.params, notes: own.dropped ? [...x.notes, own.dropped] : x.notes, fallback: x.fallback ? { ...x.fallback, params: withOnScreenText(x.fallback.params, mode).params } : null, ...(shot ? { light: { named: shotNamedLight(shot), graded: true } } : {}) };
     }),
     notes,
     ...(requested.extras.length ? { extras: requested.extras } : {}),

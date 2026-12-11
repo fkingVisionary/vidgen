@@ -3603,7 +3603,8 @@ narrator's presenter beat in SH043 keeps him right of its room and the
 two masked men need him left of it (KI-775).
 What is left: heads that move under `MOVE_MIN`, that share (KI-770), the
 frame's measure (KI-773), a presenter beat's room (KI-775) and a place's
-light at such cuts (KI-765). Its objects are followed since (below).
+light at such cuts (KI-765). Its objects and its light are followed since
+(below).
 
 ### A place's objects at a cut (KI-766, KI-776)
 
@@ -3662,6 +3663,66 @@ objects vanishing at cuts within one place 33 to 4; 58 props in 34 shots
 from the first frame; people, captions and corners unchanged. A prop has
 no end time, so an object taken up, broken or carried off during a shot
 stays until the cut (KI-777).
+
+### A place's light through a visit (KI-765)
+
+`stage/light.ts`, with the words in `cast/prompts.ts`. A graded channel
+shows a time of day as a tint over the stage (the grade, under the pops).
+Each shot's tint came from its own words, so a place's light changed at
+straight cuts within it: render 4's hangar was lit warm in SH001, night
+blue in SH002 and SH003 and warm again from SH004, its storyboard's
+"pre-dawn blue wash" read as dawn and some of its shots' words as night.
+
+The words (`namedLight`): pre-dawn ("pre-dawn", "before dawn", "small
+hours") is a light of its own, graded as story 1's hand-made cut graded
+it (`#3d4f9e` at 0.55, lighter than the night's 0.8, so people still
+read); daylight named ("midday", "morning", "daytime", "neutral wash") is
+told from no light named, and a wash named by its colour alone ("a warm
+cream wash") names none, the storyboard giving it to shots of every time;
+words inside a longer light's are that light's ("dawn" in "pre-dawn");
+where the words name a change of light, the light it settles in counts
+("shifting dawn to midday": daylight) unless that is all they name.
+
+The planner gives each stage scene of a graded channel without dramatic
+light the light its shot names (`PlannedScene.light`); History &
+Economics' plain tints are as they were. The scene builder, once the sets
+are dressed (`withSets`: a scene may stand in a borrowed set), lights each
+visit to a place, its shots one after another (`lightsKept`):
+
+- a shot that names no light takes the visit's: the light its shots name,
+  or, first back after at most `LIGHT_CUTAWAY` (2) shots of other places,
+  the place's light as it was left there;
+- one that names another light of the same time (`SAME_TIME`: night and
+  pre-dawn, night and candlelight, pre-dawn and dawn, dawn and daylight)
+  takes the visit's too, the place's as it was left first back after
+  such a cutaway;
+- one that names a light of another time is a move in time within the
+  place: it is lit as its words say, and the cut into it dips through
+  black (`transitionIn: 'dip'`; the render spec dips the shot before it
+  out and it in, over `transitionMs`, through the style's background).
+
+A cut to another place marks a move in time already, so a place visited
+again later is lit as its own shots say. The simple staging kept behind a
+scene is lit the same. At a dip the builder carries neither the camera
+(`continuousFraming`) nor the joined cut (`joinCut`) into the shot, and
+no one need walk off before it (`leaveBeforeCut`); the objects left there
+stay (`objectsKept`: render 4's decoy boxes wait at the hangar door from
+before dawn to the water cannon at one in the afternoon). The continuity
+check and the narrator's place runs treat a dip as before (not compared;
+one run). The look judge is told the light of the grade a scene carries
+(`gradedLight`, `lightOfTint`), its place's through the visit, and
+pre-dawn is among its times of day.
+
+Render 4 rebuilt (no spend): the hangar pre-dawn from SH001 to SH010 (was
+dawn, night, dawn and plain), the counting centre pre-dawn from SH054 to
+SH068, "The sun came up" (SH020) at dawn where it was night, and four
+dips, each a move in time within a place: SH020, SH069 ("And they
+waited"), SH076 (the rewind to the night the helicopter was stolen) and
+SH101 ("Around one in the afternoon"). Two gaps: one moment can be two
+times of day in two places, where the storyboard names them so (the
+robbery's roof "dawn", its hangar "pre-dawn": KI-778), and a move in
+time named only by the narration ("That July") is a straight cut, the
+storyboard's own transitions being unused (KI-779).
 
 ### The sets' lines kept off the narrator (KI-743)
 

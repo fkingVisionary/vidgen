@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { groupWords, type StageActor, type StageCameraKey, type StagePop, type StageProp } from '@docengine/core';
-import { lightOf, tintOf, type StageTint, type TimeOfDayLight } from '../cast/prompts.ts';
+import { lightOf, namedLight, tintOf, type NamedLight, type StageTint, type TimeOfDayLight } from '../cast/prompts.ts';
 import type { CastPlanCharacter, ShotInput } from './types.ts';
 
 /**
@@ -220,6 +220,11 @@ export function shotTint(shot: ShotInput, graded = false): StageTint | null {
 /** The time-of-day light a shot names (the words shotTint reads; null: daylight). */
 export function shotLight(shot: ShotInput): TimeOfDayLight | null {
   return lightOf([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '));
+}
+
+/** The light a shot's words name, daylight named as such (`day`), null where they name none (KI-765). */
+export function shotNamedLight(shot: ShotInput): NamedLight | null {
+  return namedLight([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '));
 }
 
 // ── Groups: one person per character ─────────────────────────────────────────

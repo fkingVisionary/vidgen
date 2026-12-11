@@ -82,6 +82,14 @@ describe('time of day is a grade seen at a glance', () => {
     expect(stage(he.params).set.tint).toEqual({ colour: '#1d2b5c', opacity: 0.42 });
   });
 
+  it("each Say What? stage scene says the light its shot names, for its place's light kept through a visit (KI-765); History & Economics' none", () => {
+    expect(scene('SH003').light).toEqual({ named: 'night', graded: true });
+    expect(scene('SH005').light).toEqual({ named: 'dusk', graded: true });
+    for (const s of planned.scenes) if (s.template === 'stage') expect(s.light).toBeDefined();
+    const he = planScenes({ ...ctx, guide: history }, [SAY_WHAT_BENCH_DIRECTION]);
+    expect(he.scenes.filter((s) => s.light)).toEqual([]);
+  });
+
   it('the look judge is told the time of day of each graded scene, and what a grade is', () => {
     const light = (key: string) => gradedLight({ template: 'stage', params: scene(key).params }, shot(key));
     expect(light('SH003')).toBe('night');
@@ -94,7 +102,7 @@ describe('time of day is a grade seen at a glance', () => {
     expect(line('SH005')).toBe('- SH005 (shot SH005): the brief | time of day: dusk (a colour grade over the scene)');
     expect(line('SH001')).toBe('- SH001 (shot SH001): the brief');
     const p = lookSystemPrompt(sayWhat, true);
-    expect(p).toContain('- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene');
+    expect(p).toContain('- TIME OF DAY: a scene whose line names a time of day (night, pre-dawn, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene');
     expect(p).toContain('never ask for a painted moon, lanterns, a low sun or a repainted sky');
     expect(lookSystemPrompt(history, true)).not.toContain('TIME OF DAY');
   });

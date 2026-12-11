@@ -12,6 +12,7 @@ import { spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
 import { objectsKept } from './prop-cuts.ts';
+import { lightsKept } from './light.ts';
 import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
 
 /**
@@ -174,7 +175,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const reports: BuiltScenes['reports'] = [];
   const fallbacks: BuiltScenes['fallbacks'] = [];
   const caught: BuiltScenes['caught'] = [];
-  const dressed = withSets(a.planned, has, a.anchorPath);
+  // Each visit to a place lit with one light, a move in time within one place marked with a dip (KI-765), by the sets
+  // the scenes stand in once dressed.
+  const sets = withSets(a.planned, has, a.anchorPath);
+  const lit = lightsKept(sets.scenes);
+  const dressed = { scenes: lit.scenes, notes: [...sets.notes, ...lit.notes] };
   const corner = a.narrator ? narratorZone(a.narrator, a.narrator.aspect).reserved : null;
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;
   // Background path → where its objects came to rest so far (grounded only).
@@ -226,6 +231,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     }
     const f = finals[i]!;
     const sceneMs = x.endMs - x.startMs;
+    // A move in time within one place dips through black at its cut (KI-765): neither the camera nor the cut is carried
+    // on into it, nor need anyone walk off before it. What was left lying in the place is still there (KI-766): story 1's
+    // decoy boxes wait at the hangar door from before dawn until the water cannon at one in the afternoon.
+    const dip = x.transitionIn === 'dip';
+    if (dip) lastFraming = null;
     const box = boxes[i] ?? null;
     const roomy = !!box && box !== corner;
     // A note about his corner, where the room for his presenter beat is kept clear with it.
@@ -271,7 +281,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
     // No one vanishes at a straight cut within one place (KI-736, KI-740): whoever the next shot of it does not open on
     // walks off before the cut.
-    const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, finals[i + 1]?.params ?? null, { has, poseScale: a.poseScale, calm: motion === 'calm' }) : null;
+    const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, dressed.scenes[i + 1]?.transitionIn === 'dip' ? null : (finals[i + 1]?.params ?? null), { has, poseScale: a.poseScale, calm: motion === 'calm' }) : null;
     const left = leaving ? guarded(stayed.params, 'walking off before the cut', leaving) : { params: stayed.params, notes: [] };
     if (leaving && left.params === leaving.params) f.notes.push(...leaving.notes);
     const hold = a.places && bg ? heldAtCut(left.params, standingIn(standing, bg), bg, fresh) : new Set<string>();
@@ -419,7 +429,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     }
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
-    return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
+    return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params, ...(x.transitionIn ? { transitionIn: x.transitionIn } : {}) };
   });
   // The shots whose end moved onto the next one's opening framing (KI-760).
   for (const [i, r] of rejoined) {
