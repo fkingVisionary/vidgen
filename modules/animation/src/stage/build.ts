@@ -5,7 +5,7 @@ import { MAX_CUTAWAYS } from './continuity.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
+import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { spaceActors, turnsKeptClear } from './spacing.ts';
@@ -42,8 +42,9 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  * - With `places` (CUT-2, places.ts), a vehicle stands only where one can be (never in a room, never as a second one
  *   of a kind the set has painted in), and people already seen in a place stand where they stood there. At a straight
  *   cut within one place no one vanishes, moves or turns round (KI-740): whoever the next shot does not open on walks
- *   off before the cut, whoever is still there keeps their spot and the way they face (the newcomers make room), and
- *   everyone faces the action, turning round where that changes (places.ts).
+ *   off before the cut (by the side with fewer people in the way where everyone stands once spaced, KI-772), whoever
+ *   is still there keeps their spot and the way they face (the newcomers make room), and everyone faces the action,
+ *   turning round where that changes (places.ts).
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
  *   hand-held one; the narrator's corner moves it along the floor.
@@ -274,10 +275,16 @@ export function buildScenes(a: {
       if (spacing === ownPoses) f.notes.push("no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)");
       f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
     }
+    // The walk-offs added before the cut go by the side with fewer people in the way where everyone now stands (KI-772):
+    // the side was picked before the spacing moved anyone.
+    const picked = new Set(left.params.actors.filter((x) => x.exit && !stayed.params.actors.some((y) => y.id === x.id && y.exit)).map((x) => x.id));
+    const siding = picked.size ? walkOffSides(spaced.params, picked) : null;
+    const sided = siding ? guarded(spaced.params, 'picking the side people walk off by', siding) : { params: spaced.params, notes: [] };
+    if (siding && sided.params === siding.params) f.notes.push(...siding.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
-    const turning = a.places ? faceTheAction(spaced.params, sceneMs, hold) : null;
-    const turnedRaw = turning ? guarded(spaced.params, 'facing the action', turning) : { params: spaced.params, notes: [] };
+    const turning = a.places ? faceTheAction(sided.params, sceneMs, hold) : null;
+    const turnedRaw = turning ? guarded(sided.params, 'facing the action', turning) : { params: sided.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;

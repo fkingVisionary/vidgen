@@ -350,9 +350,15 @@ function poseStartAt(poses: readonly StagePose[], ms: number): StagePose[] | nul
   return [...poses, { ...poses[poseIndexAt(poses, ms)]!, atMs: ms }].sort((x, y) => x.atMs - y.atMs);
 }
 
-/** The side someone walks off by at a time: the one with fewer people on stage in the way, else the nearer. */
+/** Whether someone is in the way of a walk-off setting off at a time: on the stage then, or setting off then too. */
+const inTheWayAt = (a: StageActor, ms: number): boolean => a.enter.atMs <= ms && (!a.exit || a.exit.atMs >= ms);
+
+/**
+ * The side someone walks off by at a time: the one with fewer people in the way (on the stage then, or setting off then
+ * too: two who set off together go off one each side), else the nearer.
+ */
 function sideOut(a: StageActor, all: readonly StageActor[], ms: number): 'left' | 'right' {
-  const others = all.filter((o) => o !== a && onAt(o, ms));
+  const others = all.filter((o) => o !== a && inTheWayAt(o, ms));
   const toLeft = others.filter((o) => o.x < a.x).length;
   const toRight = others.filter((o) => o.x > a.x).length;
   if (toLeft !== toRight) return toLeft < toRight ? 'left' : 'right';
@@ -417,6 +423,27 @@ export function leaveBeforeCut(
     early ? `${early} exit(s) brought forward to be over by the cut: the next shot of this place opens without them` : null,
   ].filter((n): n is string => n !== null);
   return { params: { ...p, actors }, notes: [...said, ...notes] };
+}
+
+/**
+ * The walk-offs leaveBeforeCut added (`picked`: their actors' ids) go by the side picked again where everyone now
+ * stands (KI-772): it picks the side before the spacing, which can then move someone past the people on that side.
+ * Render 4's newspaper reader, spaced to the left of two robbers in SH064, walked off right through both of them, and
+ * two people walking off together in SH022, swapped by the spacing, each walked through the other. A side the
+ * choreographer chose stays as it is.
+ */
+export function walkOffSides(p: RenderStageParams, picked: ReadonlySet<string>): { params: RenderStageParams; notes: string[] } {
+  let turned = 0;
+  const actors = p.actors.map((a) => {
+    const exit = a.exit;
+    if (!picked.has(a.id) || !exit || (exit.to !== 'left' && exit.to !== 'right')) return a;
+    const to = sideOut(a, p.actors, exit.atMs);
+    if (to === exit.to) return a;
+    turned += 1;
+    return { ...a, exit: { atMs: exit.atMs, to } };
+  });
+  if (!turned) return { params: p, notes: [] };
+  return { params: { ...p, actors }, notes: [`${turned} person(s) walk off by the other side: fewer people in the way (else the nearer) where everyone now stands (KI-772)`] };
 }
 
 /**

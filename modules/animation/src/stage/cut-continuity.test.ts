@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { buildScenes } from './build.ts';
 import { MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
-import { ARRIVE_MS, LEAVE_MIN_MS, LEAVE_MS, SEEN_MS, TURN_FROM, faceTheAction, facingAfter, keepFacing, leaveBeforeCut, openingPeople } from './places.ts';
+import { ARRIVE_MS, LEAVE_MIN_MS, LEAVE_MS, SEEN_MS, TURN_FROM, faceTheAction, facingAfter, keepFacing, leaveBeforeCut, openingPeople, walkOffSides } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -116,6 +116,57 @@ describe('no one vanishes at a straight cut: whoever the next shot of the place 
     const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { hops: [MS - 700], talk: [[MS - 1500, MS - 400]] })]);
     expect(leaveBeforeCut(p, MS, next('crew-1'), { has }).params).toBe(p);
     expect(leaveBeforeCut(p, MS, next('crew-1'), { has, calm: true }).params.actors[1]!.exit).toEqual({ atMs: MS - LEAVE_MS, to: 'right' });
+  });
+});
+
+describe('a walk-off goes by the side with fewer people in the way where everyone stands once spaced (KI-772)', () => {
+  const at = MS - LEAVE_MS;
+
+  it('the side of a walk-off added before the cut is picked again where the people now stand; a side the choreographer chose stays', () => {
+    // Render 4's SH064: the newspaper reader, sent off right, then spaced to the left of the two robbers.
+    const robbers = [actor('a1', 'robber', 0.51, { enter: { atMs: 0, from: 'here' } }), actor('a2', 'robber', 0.82, { enter: { atMs: 0, from: 'here' } })];
+    const p = scene(HANGAR, [...robbers, actor('a3', 'reader', 0.33, { exit: { atMs: at, to: 'right' } })]);
+    const r = walkOffSides(p, new Set(['a3']));
+    expect(r.params.actors.map((a) => a.exit ?? null)).toEqual([null, null, { atMs: at, to: 'left' }]);
+    expect(r.params.actors[0]).toBe(p.actors[0]);
+    expect(r.notes).toEqual(['1 person(s) walk off by the other side: fewer people in the way (else the nearer) where everyone now stands (KI-772)']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Already by the side with fewer people in the way, or the choreographer's: nothing changes.
+    expect(walkOffSides(r.params, new Set(['a3'])).params).toBe(r.params);
+    expect(walkOffSides(p, new Set()).params).toBe(p);
+    expect(walkOffSides(p, new Set(['a1'])).params).toBe(p);
+  });
+
+  it("two setting off together go off one each side; someone gone by then is in no one's way", () => {
+    // Render 4's SH022: two people walking off at once, swapped by the spacing, each walked through the other.
+    const p = scene(HANGAR, [actor('a1', 'reader', 0.61, { exit: { atMs: at, to: 'left' } }), actor('a2', 'officer', 0.42, { exit: { atMs: at, to: 'right' } })]);
+    expect(walkOffSides(p, new Set(['a1', 'a2'])).params.actors.map((a) => a.exit)).toEqual([{ atMs: at, to: 'right' }, { atMs: at, to: 'left' }]);
+    // Gone before they set off: alone, by the nearer side.
+    const gone = scene(HANGAR, [actor('a1', 'reader', 0.3, { exit: { atMs: 1000, to: 'right' } }), actor('a2', 'officer', 0.6, { exit: { atMs: at, to: 'left' } })]);
+    expect(walkOffSides(gone, new Set(['a2'])).params.actors[1]!.exit).toEqual({ atMs: at, to: 'right' });
+    // As many in the way either side: the nearer.
+    const even = scene(HANGAR, [actor('a1', 'reader', 0.2), actor('a2', 'officer', 0.45, { exit: { atMs: at, to: 'right' } }), actor('a3', 'crew-1', 0.8)]);
+    expect(walkOffSides(even, new Set(['a2'])).params.actors[1]!.exit).toEqual({ atMs: at, to: 'left' });
+  });
+
+  it('in the scene builder: someone the spacing moves past the people on the side they were sent off by goes off the other side, facing it', () => {
+    const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    // Two crewmen stand at 0.7 and 0.85; a reader who comes on wanting 0.8 has room only to their left, and the next
+    // shot of the hangar opens without the reader. Sent off right before the spacing (as many in the way either side
+    // of 0.8, and right the nearer), they would walk through both crewmen.
+    const crew = (x1: number, x2: number) => [actor('c1', 'crew-1', x1), actor('c2', 'crew-2', x2)];
+    const shots = [
+      planned('SH001', 0, scene(HANGAR, crew(0.7, 0.85))),
+      planned('SH002', MS, scene(HANGAR, [...crew(0.7, 0.85), actor('r1', 'reader', 0.8, { enter: { atMs: 300, from: 'none' } })])),
+      planned('SH003', 2 * MS, scene(HANGAR, crew(0.7, 0.85))),
+    ];
+    const built = buildScenes({ planned: shots, has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() } });
+    const second = built.final[1]!.params as RenderStageParams;
+    const reader = second.actors.find((a) => a.id === 'r1')!;
+    expect(second.actors.filter((a) => a.id !== 'r1').every((a) => a.x > reader.x)).toBe(true);
+    expect(reader.exit).toEqual({ atMs: at, to: 'left' });
+    expect(facingAt(reader, at + 1)).toBe(true);
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) walk off by the other side: fewer people in the way (else the nearer) where everyone now stands (KI-772)']));
   });
 });
 

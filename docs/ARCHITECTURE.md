@@ -3376,7 +3376,13 @@ now looks at the next scene's staging as it stages each one
   after their last action but at least `LEAVE_MIN_MS` 600 before it), out
   the side with fewer people in the way, standing up first from a seated,
   kneeling or crouching pose; a late exit is brought forward (KI-729);
-  with no time, they stay and a note says so. KI-736.
+  with no time, they stay and a note says so. KI-736. The side is
+  picked again where everyone stands once spaced (`walkOffSides`, after
+  the spacing and before `faceTheAction`, KI-772): picked before the
+  spacing, it sent render 4's newspaper reader in SH064 off through both
+  robbers. Whoever sets off at the same moment counts as in the way, so
+  two who leave together go one each side; a side the choreographer
+  chose stays.
 - `heldAtCut` and `keepFacing`: whoever is still there at the cut faces
   the way they faced (the map of places to facings, `facingAfter`, is
   carried like the blocking) and keeps their spot: `spaceActors` weighs
@@ -3402,7 +3408,7 @@ and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut).
 
-### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-771)
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772)
 
 With the narrator on, render 4 rebuilt from its own drawings still had 91
 faults at cuts within one place among the people the check can tell apart
@@ -3562,10 +3568,11 @@ people on stage together kept apart (KI-771), SH058's 9.3% is gone and
 the faults go from 20 to 21 (a copy's head moves 1.6% at one cut), and
 SH058's two robbers, crouching face to face, are 1.5% past the rule
 (KI-770, and keeping people in frame by a standing figure's width,
-KI-773). What is left: heads that move under `MOVE_MIN`, that share
-(KI-770), the frame's measure (KI-773), walk-off sides picked before the
-spacing (KI-772), a place's light at such cuts (KI-765) and its props
-(KI-766).
+KI-773). With the walk-off sides picked where everyone stands (KI-772)
+the system's walk-offs cross no one (8 did) and nothing else changes.
+What is left: heads that move under `MOVE_MIN`, that share (KI-770), the
+frame's measure (KI-773), a place's light at such cuts (KI-765) and its
+props (KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 
