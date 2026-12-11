@@ -3,34 +3,57 @@ import sharp from 'sharp';
 /**
  * Paper gaps (KI-725). A drawing is painted on white paper and keyed out (keyout.ts): the paper reached from the
  * picture's edge goes, but paper the drawing encloses stays, opaque white (between an arm and the body, inside a bag's
- * handle, between legs joined at the feet) and shows as white patches on a dark set. A white thing drawn in the picture
- * (a shirt and its collar, a sheet of paper, a box's face, a stair's steps, a chair) is near-white too, and clearing one
- * cuts a hole through the drawing, which is worse than the patch. So a near-white region is cleared only where all of
- * these hold:
+ * handle, between legs joined at the feet, between a helicopter's skids) and shows as white patches on a dark set. A
+ * white thing drawn in the picture (a shirt and its collar, a sheet of paper, a box's face, a stair's steps, a chair) is
+ * near-white too, and clearing one cuts a hole through the drawing, which is worse than the patch. The depth model,
+ * reading the drawing back on its paper, tells them apart: paper seen between an arm and the body reads about as far
+ * away as the paper round the drawing, a white thing about as near as what is round it. A region is cleared by one of
+ * three tests.
+ *
+ * Far as the paper (version 1's only test), where all of these hold:
  *
  * 1. Nothing transparent lies just across the ink round it. One that has lies against the drawing's outside, as an
  *    object's own edge does (a chair's leg, a sheet held out): kept, with no model run.
  * 2. Hardly anything near-white lies round it (at most RING_WHITE_MAX of the opaque pixels a few pixels off). A white
  *    surface drawn in pieces (a stair's steps, a box's top and front, the two sides of a shirt) has its other pieces
- *    there: kept, with no model run.
- * 3. The depth model, reading the drawing back on its paper, reads it at least as far away as the paper (`threshold`
- *    of the way from what is round it to the paper; 1 by default). Paper seen between an arm and the body reads about
- *    as far away as the paper round the drawing, a white thing about as near as what is round it.
+ *    there.
+ * 3. The depth model reads it at least as far away as the paper (`threshold` of the way from what is round it to the
+ *    paper; 1 by default).
  * 4. It reads further away than nearly everything round it too: measured from the furthest tenth of what is round it,
  *    still FAR_MIN of the way to the paper. A white face of a thing reads about as far as the thing's own far parts.
  * 5. Just under the head, where a white collar or shirt front shows, the depth model reads a collar under a chin almost
  *    as far away as the paper: there the bar of 3 is UNDER_HEAD_FACTOR times as high.
  *
- * Over the 319 drawings of story 1's library, these cleared none of the 76 white things among the enclosed regions
- * (the depth bar alone, at half the way to the paper, had cleared 44 of them: collars, steps, box tops, a shoe's sole,
- * a helicopter's floats) and about half of the 253 paper gaps; the rest stay white (KI-725).
+ * Paper-white: the paper the drawings are painted on is the purest white in them (its least channel about 254, its
+ * channels within a quarter of a step of each other), where a white thing drawn is a shade off it or a little tinted,
+ * and the depth model reads a small or thin gap (a skid's, a strap's, an arm's) short of the paper's own distance. So a
+ * region the colour of the paper (its channels at most PAPER_TINT_MAX apart on average, its least channel at least
+ * PAPER_LEAST_MIN on average) with nothing transparent across its ink and little near-white round it (at most
+ * PAPER_RING_WHITE_MAX) is cleared at a lower bar: PAPER_DEPTH of the way to the paper, PAPER_DEPTH_UNDER_HEAD just
+ * under the head, and FAR_MIN from the furthest tenth of what is round it.
+ *
+ * Thin edge: paper enclosed by ink that is thin in places, so a little of the outside lies just across it (a balance
+ * scale's pans and chains, a door pushed open): a region with at most EDGE_OUTSIDE_MAX of the outside across its ink,
+ * purer white than the paper-white test asks (EDGE_TINT_MAX, EDGE_LEAST_MIN) and read well past the paper-white bars
+ * (EDGE_DEPTH, EDGE_DEPTH_UNDER_HEAD, and EDGE_FAR_MIN from the furthest tenth of what is round it).
+ *
+ * Over the 247 drawings of story 1's library with near-white regions (818 regions, each judged by eye: 310 paper gaps,
+ * 484 white things, 24 too unclear to call), version 1 cleared 137 gaps; version 2 clears 245 (85% of the gaps' area)
+ * and still none of the white things. The nearest white things kept: a shirt front under a chin read 0.86 of the way
+ * (the under-head bar is 1), a collar point touching the outside, a map pin's head and a canvas bag's inside read past
+ * the bars but nearer than their own far parts. The rest of the gaps stay white (KI-725): a ladder's rungs, the far
+ * gaps of a cage and an arm raised over the head that the model reads as near as the drawing, and paper a shade off
+ * white.
  *
  * A cleared region is made transparent and the ink's anti-aliased edge round it is un-matted from the white (its colour
  * kept at a lower alpha), so no pale halo is left. Pure pixel work but for the depth model, which is passed in.
  */
 
 /** Changes to what is cleared change this: a drawing read under another version is read again. */
-export const PAPER_GAPS_VERSION = 1;
+export const PAPER_GAPS_VERSION = 2;
+
+/** The tests that clear a region (see above). */
+export type PaperTest = 'far' | 'paper-white' | 'thin-edge';
 
 /** The depth model's reading of a picture: a greyscale PNG of its size, near = bright (vision/index.ts estimateDepth). */
 export type DepthReader = (picture: Uint8Array) => Promise<Uint8Array>;
@@ -45,8 +68,12 @@ export interface PaperRegion {
   area: number;
   /** The share of what lies just across the ink round it that is the drawing's outside (transparent). */
   outside: number;
-  /** The share of the opaque pixels round it that are near-white; null where it lies against the outside. */
+  /** The share of the opaque pixels round it that are near-white; null where it lies against the outside (more of it across its ink than EDGE_OUTSIDE_MAX). */
   ringWhite: number | null;
+  /** The mean spread of its pixels' channels (0: neutral). */
+  tint: number;
+  /** The mean of its pixels' least channel (255: pure white). */
+  least: number;
   /** How far the depth model reads it from what is round it (0) towards the paper (1); null where it was not read. */
   depth: number | null;
   /** The same from the furthest tenth of what is round it; null where it was not read. */
@@ -54,6 +81,8 @@ export interface PaperRegion {
   /** It lies just under the head, where a white collar shows: the depth bar is higher there. */
   underHead: boolean;
   cleared: boolean;
+  /** The test that cleared it; null where it is kept. */
+  clearedBy: PaperTest | null;
 }
 
 export interface PaperGaps {
@@ -61,7 +90,7 @@ export interface PaperGaps {
   png: Uint8Array | null;
   /** Every near-white region of the drawing of at least the least size, cleared or kept. */
   regions: PaperRegion[];
-  /** Whether the depth model was run (only where an enclosed region is not part of a white surface drawn in pieces). */
+  /** Whether the depth model was run (only where a region is one a test could clear). */
   read: boolean;
 }
 
@@ -70,8 +99,9 @@ export interface PaperGapsOptions {
   /** Least size of a region, in pixels of a drawing 950 pixels on its longer side (scaled with its square). Default 250. */
   minArea?: number;
   /**
-   * How far a region must read from what is round it (0) towards the paper (1) to be cleared; under the head,
-   * UNDER_HEAD_FACTOR times this. Default 1: as far as the paper.
+   * How far a region must read from what is round it (0) towards the paper (1) to be cleared by the far-as-the-paper
+   * test; under the head, UNDER_HEAD_FACTOR times this. Default 1: as far as the paper. (The other tests' bars are
+   * their own.)
    */
   threshold?: number;
 }
@@ -122,6 +152,24 @@ const HEAD_ROW = 0.85;
 const UNDER_HEAD_TOP = [0.85, 1.1] as const;
 const UNDER_HEAD_ACROSS = 0.3;
 const UNDER_HEAD_FACTOR = 1.2;
+/**
+ * The paper-white test. Story 1's paper: least channel 253.96 and channel spread 0.27 (medians, round each drawing);
+ * its paper gaps 253.4 and 0.25. Its white things: a spread of 0.63 and a least channel of 252.4 (medians), the purest
+ * a shade under the paper.
+ */
+const PAPER_TINT_MAX = 0.4;
+const PAPER_LEAST_MIN = 252.8;
+const PAPER_RING_WHITE_MAX = 0.2;
+/** Its bars: of story 1's paper-white regions, the gaps read from 0.5 up, the white things up to 0.53 (under a chin 0.86). */
+const PAPER_DEPTH = 0.55;
+const PAPER_DEPTH_UNDER_HEAD = 1;
+/** The thin-edge test (story 1: a balance scale's gaps, the outside 2 to 9% of what lies across, read 0.94 to 1.22). */
+const EDGE_OUTSIDE_MAX = 0.1;
+const EDGE_TINT_MAX = 0.3;
+const EDGE_LEAST_MIN = 253;
+const EDGE_DEPTH = 0.9;
+const EDGE_DEPTH_UNDER_HEAD = 1.1;
+const EDGE_FAR_MIN = 0.75;
 const DEFAULT_MIN_AREA = 250;
 const REFERENCE_SIDE = 950;
 const DEFAULT_THRESHOLD = 1;
@@ -265,7 +313,21 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     return Math.abs(sx / f.pixels.length - head.x) / head.width <= UNDER_HEAD_ACROSS;
   };
 
-  const regions: (PaperRegion & { pixels: Int32Array; id: number; ring: number[] })[] = found.map((f) => ({
+  /** A region's colour: the mean spread of its pixels' channels and the mean of their least channel. */
+  const colourOf = (pixels: Int32Array): { tint: number; least: number } => {
+    let spread = 0;
+    let least = 0;
+    for (const i of pixels) {
+      const o = i * 4;
+      const lo = Math.min(px[o]!, px[o + 1]!, px[o + 2]!);
+      spread += Math.max(px[o]!, px[o + 1]!, px[o + 2]!) - lo;
+      least += lo;
+    }
+    return { tint: round3(spread / pixels.length), least: Math.round((least / pixels.length) * 100) / 100 };
+  };
+
+  type Region = PaperRegion & { pixels: Int32Array; id: number; ring: number[]; tests: PaperTest[] };
+  const regions: Region[] = found.map((f) => ({
     x0: f.x0,
     y0: f.y0,
     x1: f.x1,
@@ -273,27 +335,34 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     area: f.pixels.length,
     outside: outsideOf(f.pixels),
     ringWhite: null,
+    ...colourOf(f.pixels),
     depth: null,
     farDepth: null,
     underHead: underHead(f),
     cleared: false,
+    clearedBy: null,
     pixels: f.pixels,
     id: f.id,
     ring: [],
+    tests: [],
   }));
-  // Enclosed, and not part of a white surface drawn in pieces: these the depth model reads.
-  const toRead: typeof regions = [];
+  // The tests that could clear each region before its depth is read; those with any, the depth model reads.
+  const toRead: Region[] = [];
   for (const r of regions) {
-    if (r.outside > OUTSIDE_MAX) continue;
+    if (r.outside > Math.max(OUTSIDE_MAX, EDGE_OUTSIDE_MAX)) continue;
     const { ring, white: whites } = ringOf(r.pixels);
     const share = whites + ring.length ? whites / (whites + ring.length) : 0;
     r.ringWhite = round3(share);
     r.ring = ring;
-    if (ring.length && share <= RING_WHITE_MAX) toRead.push(r);
+    if (!ring.length) continue;
+    if (r.outside <= OUTSIDE_MAX && share <= RING_WHITE_MAX) r.tests.push('far');
+    if (r.outside === 0 && share <= PAPER_RING_WHITE_MAX && r.tint <= PAPER_TINT_MAX && r.least >= PAPER_LEAST_MIN) r.tests.push('paper-white');
+    if (r.outside > 0 && r.outside <= EDGE_OUTSIDE_MAX && share <= PAPER_RING_WHITE_MAX && r.tint <= EDGE_TINT_MAX && r.least >= EDGE_LEAST_MIN) r.tests.push('thin-edge');
+    if (r.tests.length) toRead.push(r);
   }
   const result = (png: Uint8Array | null, read: boolean): PaperGaps => ({
     png,
-    regions: regions.map(({ pixels: _p, id: _i, ring: _r, ...r }) => r),
+    regions: regions.map(({ pixels: _p, id: _i, ring: _r, tests: _t, ...r }) => r),
     read,
   });
   if (!toRead.length) return result(null, false);
@@ -321,9 +390,17 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     const round = r.ring.map(depthAt);
     const dHere = quantile(Array.from(r.pixels, depthAt), 0.5);
     const from = (dRound: number) => round3((dRound - dHere) / Math.max(MIN_SEPARATION, dRound - dPaper));
-    r.depth = from(quantile(round, 0.5));
-    r.farDepth = from(quantile(round, FAR_SHARE));
-    r.cleared = r.depth >= (r.underHead ? threshold * UNDER_HEAD_FACTOR : threshold) && r.farDepth >= FAR_MIN;
+    const depth = from(quantile(round, 0.5));
+    const far = from(quantile(round, FAR_SHARE));
+    r.depth = depth;
+    r.farDepth = far;
+    const passes: Record<PaperTest, () => boolean> = {
+      far: () => depth >= (r.underHead ? threshold * UNDER_HEAD_FACTOR : threshold) && far >= FAR_MIN,
+      'paper-white': () => depth >= (r.underHead ? PAPER_DEPTH_UNDER_HEAD : PAPER_DEPTH) && far >= FAR_MIN,
+      'thin-edge': () => depth >= (r.underHead ? EDGE_DEPTH_UNDER_HEAD : EDGE_DEPTH) && far >= EDGE_FAR_MIN,
+    };
+    r.clearedBy = r.tests.find((t) => passes[t]()) ?? null;
+    r.cleared = r.clearedBy !== null;
   }
   const cleared = toRead.filter((r) => r.cleared);
   if (!cleared.length) return result(null, true);

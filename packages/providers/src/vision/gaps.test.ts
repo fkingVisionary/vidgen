@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { findPaperGaps, type DepthReader } from './gaps.ts';
 
 /**
- * KI-725: paper a drawing encloses, told from white things drawn in it. The depth model is faked: a map drawn to match
- * the picture (the paper far, the drawing near, each white region read as far as the test says).
+ * KI-725: paper a drawing encloses, told from white things drawn in it, by the far-as-the-paper, paper-white and
+ * thin-edge tests. The depth model is faked: a map drawn to match the picture (the paper far, the drawing near, each
+ * white region read as far as the test says).
  */
 
 const W = 220;
@@ -13,6 +14,11 @@ type RGBA = readonly [number, number, number, number];
 const BLUE: RGBA = [34, 85, 170, 255];
 const INK: RGBA = [0, 0, 0, 255];
 const PAPER: RGBA = [255, 255, 255, 255];
+/** Near-white, a shade off the paper (its least channel under the paper-white test's): only the far test can clear it. */
+const OFF_WHITE: RGBA = [247, 247, 247, 255];
+/** Near-white, tinted (its channels 6 apart): only the far test can clear it. */
+const TINTED: RGBA = [255, 252, 249, 255];
+const CLEAR: RGBA = [0, 0, 0, 0];
 
 type Box = readonly [x0: number, y0: number, x1: number, y1: number];
 /** The paper between the arm and the body. */
@@ -37,12 +43,12 @@ class Drawing {
   }
 }
 
-/** A person whose arm makes a loop with the body, paper inside it; a shirt; a sheet held out. */
-function person(): Drawing {
+/** A person whose arm makes a loop with the body, paper (or `inside`) inside it; a shirt; a sheet held out. */
+function person(inside: RGBA = PAPER): Drawing {
   return new Drawing()
     .box([60, 60, 154, 280], BLUE) // the body
     .box([80, 90, 120, 150], PAPER) // the shirt
-    .box([146, 80, 204, 250], PAPER) // the loop, paper inside (its left ink over the body's edge)
+    .box([146, 80, 204, 250], inside) // the loop, paper inside (its left ink over the body's edge)
     .box([176, 80, 204, 250], BLUE) // the arm
     .box([146, 80, 204, 104], BLUE) // the shoulder
     .box([146, 226, 204, 250], BLUE) // the hand at the hip
@@ -56,12 +62,12 @@ const PERSON: Box[] = [
 ];
 
 /** A person with a head on top: a white region just under it (where a collar shows) and one lower down. */
-function headed(): Drawing {
+function headed(white: RGBA = PAPER): Drawing {
   return new Drawing()
     .box([80, 20, 140, 96], BLUE) // the head
     .box([50, 90, 170, 290], BLUE) // the body
-    .box([90, 121, 130, 161], PAPER) // under the chin
-    .box([90, 200, 130, 240], PAPER); // lower down
+    .box([90, 121, 130, 161], white) // under the chin
+    .box([90, 200, 130, 240], white); // lower down
 }
 const HEADED: Box[] = [
   [80, 20, 140, 96],
@@ -171,14 +177,54 @@ describe('paper gaps in a drawing (KI-725)', () => {
     expect(await pixel(r.png!, 166, 110)).toEqual([...PAPER]);
   });
 
-  it('keeps paper read short of the paper by default, and clears it at a lower bar', async () => {
+  it('keeps an off-white region read short of the paper by default, and clears it at a lower bar', async () => {
     const at40 = depth([[GAP, 40], [SHIRT, 190]]);
-    const r = await findPaperGaps(await person().png(), { depth: at40 });
-    expect(r.regions[1]!.depth).toBe(0.941);
-    expect(r.regions[1]!.cleared).toBe(false);
+    const r = await findPaperGaps(await person(OFF_WHITE).png(), { depth: at40 });
+    expect(r.regions[1]).toMatchObject({ depth: 0.941, tint: 0, least: 247, cleared: false, clearedBy: null });
     expect(r.png).toBeNull();
-    const lower = await findPaperGaps(await person().png(), { depth: at40, threshold: 0.9 });
-    expect(lower.regions[1]!.cleared).toBe(true);
+    const lower = await findPaperGaps(await person(OFF_WHITE).png(), { depth: at40, threshold: 0.9 });
+    expect(lower.regions[1]).toMatchObject({ cleared: true, clearedBy: 'far' });
+  });
+
+  it('clears a region the colour of the paper at a lower bar (the paper-white test)', async () => {
+    // Read 0.6 of the way from what is round it (200) to the paper (30): 98.
+    const r = await findPaperGaps(await person().png(), { depth: depth([[GAP, 98], [SHIRT, 190]]) });
+    expect(r.regions[1]).toMatchObject({ outside: 0, ringWhite: 0, tint: 0, least: 255, depth: 0.6, farDepth: 0.6, cleared: true, clearedBy: 'paper-white' });
+    expect((await pixel(r.png!, 165, 160))[3]).toBe(0);
+    // The shirt, the paper's colour too, reads as near as the body: kept.
+    expect(r.regions[0]).toMatchObject({ tint: 0, least: 255, cleared: false, clearedBy: null });
+    // Read half the way: kept.
+    const half = await findPaperGaps(await person().png(), { depth: depth([[GAP, 115], [SHIRT, 190]]) });
+    expect(half.regions[1]).toMatchObject({ depth: 0.5, cleared: false });
+    // A shade off the paper, or tinted: kept at 0.6 (only the far test, at 1, could clear them).
+    for (const [inside, tint, least] of [
+      [OFF_WHITE, 0, 247],
+      [TINTED, 6, 249],
+    ] as const) {
+      const off = await findPaperGaps(await person(inside).png(), { depth: depth([[GAP, 98], [SHIRT, 190]]) });
+      expect(off.regions[1]).toMatchObject({ tint, least, depth: 0.6, cleared: false, clearedBy: null });
+      expect(off.png).toBeNull();
+    }
+  });
+
+  it('clears paper enclosed by ink thin to the outside in places only when read well past the paper-white bar (the thin-edge test)', async () => {
+    // A window through the arm beside the gap: a few of the pixels across the gap's ink are the outside.
+    const windowed = (inside: RGBA = PAPER, rows = 10) => person(inside).fill([180, 150, 200, 150 + rows], CLEAR);
+    const r = await findPaperGaps(await windowed().png(), { depth: depth([[GAP, 30], [SHIRT, 190]]) });
+    const gap = r.regions[1]!;
+    expect(gap.outside).toBeGreaterThan(0.02);
+    expect(gap.outside).toBeLessThanOrEqual(0.1);
+    expect(gap).toMatchObject({ depth: 1, farDepth: 1, cleared: true, clearedBy: 'thin-edge' });
+    // Read 0.85 of the way (the paper-white bar, not this one's): kept.
+    const short = await findPaperGaps(await windowed().png(), { depth: depth([[GAP, 56], [SHIRT, 190]]) });
+    expect(short.regions[1]).toMatchObject({ depth: 0.847, cleared: false });
+    // A shade off the paper: no test could clear it, so it is kept unread.
+    const off = await findPaperGaps(await windowed(OFF_WHITE).png(), { depth: depth([[GAP, 30], [SHIRT, 190]]) });
+    expect(off.regions[1]).toMatchObject({ least: 247, depth: null, cleared: false });
+    // Against the outside along a longer stretch: kept, unread.
+    const open = await findPaperGaps(await windowed(PAPER, 60).png(), { depth: depth([[GAP, 30], [SHIRT, 190]]) });
+    expect(open.regions[1]!.outside).toBeGreaterThan(0.1);
+    expect(open.regions[1]).toMatchObject({ ringWhite: null, depth: null, cleared: false });
   });
 
   it("keeps a white surface drawn in pieces (a stair's steps) without reading it", async () => {
@@ -204,16 +250,25 @@ describe('paper gaps in a drawing (KI-725)', () => {
   });
 
   it('holds a region just under the head, where a white collar shows, to a higher bar', async () => {
-    // The paper read at 80, the drawing at 200: each region read at 70 is 130 / 120 of the way to the paper.
-    const at = (v: number) => depth([[COLLAR, v], [LOWER, 70]], undefined, { paper: 80, near: HEADED });
-    const r = await findPaperGaps(await headed().png(), { depth: at(70) });
+    // Off-white (the far test only). The paper read at 80, the drawing at 200: each region read at 70 is 130 / 120 of
+    // the way to the paper.
+    const at = (v: number, lower = 70) => depth([[COLLAR, v], [LOWER, lower]], undefined, { paper: 80, near: HEADED });
+    const r = await findPaperGaps(await headed(OFF_WHITE).png(), { depth: at(70) });
     expect(r.regions.map((g) => [g.y0, g.underHead, g.depth, g.cleared])).toEqual([
       [125, true, 1.083, false],
       [204, false, 1.083, true],
     ]);
     // Read further than 1.2 of the way, it is cleared there too.
-    const further = await findPaperGaps(await headed().png(), { depth: at(50) });
-    expect(further.regions[0]).toMatchObject({ underHead: true, depth: 1.25, cleared: true });
+    const further = await findPaperGaps(await headed(OFF_WHITE).png(), { depth: at(50) });
+    expect(further.regions[0]).toMatchObject({ underHead: true, depth: 1.25, cleared: true, clearedBy: 'far' });
+    // The paper's colour: under the head the paper-white bar is 1 (0.95 kept, 1 cleared); lower down 0.55.
+    const near = await findPaperGaps(await headed().png(), { depth: at(86, 134) });
+    expect(near.regions.map((g) => [g.underHead, g.depth, g.clearedBy])).toEqual([
+      [true, 0.95, null],
+      [false, 0.55, 'paper-white'],
+    ]);
+    const asFar = await findPaperGaps(await headed().png(), { depth: at(80) });
+    expect(asFar.regions[0]).toMatchObject({ underHead: true, depth: 1, clearedBy: 'paper-white' });
   });
 
   it('runs no model where no near-white region is enclosed', async () => {

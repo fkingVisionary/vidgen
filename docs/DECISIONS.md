@@ -2298,6 +2298,60 @@ keeping every seated pose and drawing the chair as a prop under each (the drawin
 their seat heights differ); a reader of the drawings to tell a seated drawing with a chair from one without (the
 re-check already draws a chairless one again, KI-699).
 
+## SW-062: Paper the colour of the drawings' own paper is cleared at a lower depth bar
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service; it uses the
+depth model SW-057 already uses and changes no approved look, prompt or drawing), after the owner saw white left
+between a helicopter's legs in the previews: no artist would fill that in white by accident, so it reads as made by a
+machine. Built as KI-725 (narrowed further).
+
+- **The problem.** SW-057 clears the paper a drawing encloses only where the depth model reads it at least as far away
+  as the paper. A small or thin gap (between a helicopter's skids, inside a strap's loop, between an arm and the body)
+  reads short of that, so about half the paper by area stayed white. A lower bar alone reaches the white things first:
+  at the skids' 0.65 of the way to the paper it cuts through shirt fronts under a chin.
+- **What is added.** Two tests beside SW-057's, which is kept as it was:
+  - *Paper-white.* The drawings are painted on the purest white in them (its least channel about 254, its channels
+    within a quarter of a step of each other), where a white thing drawn is a shade off it or a little tinted. A
+    region that colour (its channels on average at most 0.4 apart, its least channel on average at least 252.8), with
+    nothing transparent across its ink and at most a fifth near-white round it, is cleared at 0.55 of the way to the
+    paper (1 just under the head, where a white collar shows), still 0.3 of the way from the furthest tenth of what is
+    round it.
+  - *Thin edge.* A region whose ink is thin in places, so a little of the outside lies across it (at most a tenth: a
+    balance scale's chains, a door pushed open), purer white still (0.3 and 253) and read well past those bars (0.9;
+    1.1 under the head; 0.75 from the furthest tenth).
+  The test that cleared a region is kept with it.
+- **How it was set.** Every enclosed near-white region of story 1's library was judged by eye: 818 regions in 247 of its
+  372 drawings, 310 paper gaps, 484 white things and 24 too unclear to call. SW-057's test clears 137 gaps (52% of their
+  area); with the two new tests 245 (85%), in 143 drawings, and still none of the 484 white things. Six of the unclear
+  are cleared, each seen at full size and each paper: inside a phone cord's coil, between a handset and a face,
+  between the rods of a rotor mast. Every region the new tests clear was checked before and after on a dark set: the
+  helicopters' skids, the balance scale's chains, the arm gaps of most of the cast. The search for the bars was run
+  again with a fifth of the characters held out, five ways and three times over: whenever it picked this strict form
+  it cleared none of the held-out white things, and up to 7 when it picked a looser one, so the strict form is kept.
+  The nearest white things kept: a shirt front under a chin (0.86 of the way, the bar there 1), a collar point touching
+  the outside, the head of a map pin and a canvas bag's inside (both read past the bar, but nearer than their own far
+  parts).
+- **Tried and dropped.** The depth model reading a close crop round each region (it tells them apart worse). The
+  region's colour matched to the drawing's own paper (nothing over the two numbers). The free cut-out model already in
+  the image, asked whether a region is background: on the first 95 drawings it read 61 of their 319 white things as
+  background (shirt fronts under a chin, a staircase's steps, a chair), and with the colour and depth as well it added
+  6 small gaps, for about 12 s of the server's CPU a drawing. A region next to a cleared one across a thin cord or bar
+  cleared too: it would cut a white strap, for 2 or 3 gaps.
+- **Once per drawing, free.** As SW-057, the cleared copy and a note of the reading are kept in the channel's library.
+  The reading's version moves to 2, so each drawing is read again once, at the next render that draws it: 233 of story
+  1's 372 drawings need the depth model, about a second each; the others are settled by their pixels.
+- **Left** (KI-725 stays open): 65 gaps, 15% of the area: a ladder's rungs, the far gaps of a cage and an arm raised
+  over the head, which the model reads as near as the drawing, and paper drawn a shade off white. Where a cord or a
+  cage's bars split a gap, one side can be cleared and the other kept. The ways on are SW-057's, each the owner's to
+  approve: the vision model asked once per drawing (about US$1 per story's cast at most), or drawings painted on a
+  coloured background.
+
+Costs: nothing paid. The next render of each story reads its drawings again once, about a second of the server's CPU
+each.
+
+Alternatives not taken: a lower depth bar alone (it cuts shirt fronts first); the cut-out model (above); the paid
+reader now (not approved).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

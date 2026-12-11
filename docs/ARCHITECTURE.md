@@ -3492,23 +3492,36 @@ dependency of the API, its CUDA libraries never downloaded,
 Paper gaps (KI-725, SW-057). A cast drawing is painted on white paper
 and keyed out from its edge, so paper the drawing encloses (between an
 arm and the body, inside a bag's handle, between legs joined at the
-feet) stays opaque white over the set. `findPaperGaps`
-(`@docengine/providers/vision`, `vision/gaps.ts`) clears a near-white
-region only where all of these hold: nothing transparent lies just
-across the ink round it (`OUTSIDE_MAX`); hardly anything near-white lies
-round it (`RING_WHITE_MAX`, 8% of the opaque pixels 3 to 10 pixels off:
-a stair's steps, a box's faces and a shirt's two sides have their other
-pieces there); the depth model (Depth Anything V2 Small, reading the
-drawing back on its paper at `GAPS_DEPTH_SIDE`, 952 pixels on its longer
-side) reads it at least as far away as the paper (`threshold`, 1); it
-reads further away than nearly everything round it (from the furthest
-tenth, `FAR_MIN`, 0.3 of the way to the paper); and just under the
-head, where a white collar shows (`UNDER_HEAD_TOP`, a head width down
-from the figure's top, measured as `pose-scale.ts` measures it), the
-bar is `UNDER_HEAD_FACTOR` (1.2) times as high. Only the first two are
-pixel work: a drawing with no region left after them runs no model. A
-cleared region is made transparent and the ink's anti-aliased edge round
-it un-matted from the white. `drawingGapsOf` (`stage/paper-gaps.ts`)
+feet, between a helicopter's skids) stays opaque white over the set.
+`findPaperGaps` (`@docengine/providers/vision`, `vision/gaps.ts`)
+clears a near-white region that passes one of three tests
+(`PaperTest`, recorded as the region's `clearedBy`; SW-062). Far as the
+paper (version 1's only test): nothing transparent lies just across the
+ink round it (`OUTSIDE_MAX`); hardly anything near-white lies round it
+(`RING_WHITE_MAX`, 8% of the opaque pixels 3 to 10 pixels off: a stair's
+steps, a box's faces and a shirt's two sides have their other pieces
+there); the depth model (Depth Anything V2 Small, reading the drawing
+back on its paper at `GAPS_DEPTH_SIDE`, 952 pixels on its longer side)
+reads it at least as far away as the paper (`threshold`, 1); it reads
+further away than nearly everything round it (from the furthest tenth,
+`FAR_MIN`, 0.3 of the way to the paper); and just under the head, where
+a white collar shows (`UNDER_HEAD_TOP`, a head width down from the
+figure's top, measured as `pose-scale.ts` measures it), the bar is
+`UNDER_HEAD_FACTOR` (1.2) times as high. Paper-white: a region the
+colour of the paper the drawings are painted on (its channels on average
+at most `PAPER_TINT_MAX`, 0.4, apart, and its least channel on average
+at least `PAPER_LEAST_MIN`, 252.8), with nothing transparent across its
+ink and at most `PAPER_RING_WHITE_MAX` (20%) near-white round it, is
+cleared at a lower bar: `PAPER_DEPTH` (0.55) of the way to the paper,
+`PAPER_DEPTH_UNDER_HEAD` (1) just under the head, and `FAR_MIN` from the
+furthest tenth. Thin edge: a region with a little of the outside across
+thin ink (at most `EDGE_OUTSIDE_MAX`, 10%: a balance scale's chains, a
+door pushed open), purer white still (`EDGE_TINT_MAX` 0.3,
+`EDGE_LEAST_MIN` 253) and read well past those bars (`EDGE_DEPTH` 0.9,
+`EDGE_DEPTH_UNDER_HEAD` 1.1, `EDGE_FAR_MIN` 0.75). The tests' structure
+and colour are pixel work: a drawing with no region left after them runs
+no model. A cleared region is made transparent and the ink's
+anti-aliased edge round it un-matted from the white. `drawingGapsOf` (`stage/paper-gaps.ts`)
 reads a drawing once: the cleared copy and a note of the reading are
 kept in the channel's library (`library/channels/{id}/gaps/`), the note
 named from the drawing's storage key and `PAPER_GAPS_VERSION`, so the
