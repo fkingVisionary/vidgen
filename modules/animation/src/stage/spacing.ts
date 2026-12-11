@@ -2,6 +2,7 @@ import type { RenderStageParams, StageActor, StagePose, StageProp } from '@docen
 import { facingAt, poseIndexAt } from '@docengine/render';
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
+import type { SetSurfaces, Solid } from './surfaces.ts';
 
 /**
  * People spaced by their drawings' real widths, and beside a large object, never in front of its middle (STAGE-1b).
@@ -38,6 +39,13 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  *
  * Where the set says which stretch of its floor people can stand on (`floor`, KI-694: a depot drawn cut open has
  * walls either side of its main floor), the free floor is within it.
+ *
+ * Nor does anyone stand in the solid things standing at their feet (`solids`, KI-709: crates stacked on the floor,
+ * shelving, stairs, a desk, a dock): people are drawn over the set, never behind what is painted in it, so one drawn
+ * over a stack of crates whose front comes to their feet stands inside it (render 4 rebuilt with the depot's floors
+ * stood a robber over the counting room's crates). The whole of such a thing is taken floor, a person leaning into it
+ * as into a large object's middle. One that someone already standing here at the cut stands in gave way in an earlier
+ * shot of the place: it is not kept clear in this one, since moving them out of it would be a jump at the cut.
  */
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
@@ -55,6 +63,57 @@ const EDGE = 0.04;
 export const HOLD_WEIGHT = 10_000;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/**
+ * How far behind the people's feet line a solid thing's front may meet the floor and still be at their feet (KI-709),
+ * as a share of a standing adult's height there (room for the reading's error): one further back stands behind them,
+ * and they stand in front of it, drawn over it as they should be (a court's raised bench, a little behind the feet line
+ * of the lawyers standing before it).
+ */
+export const SOLID_BEHIND = 0.1;
+/** A solid thing over more than this share of its floor's stretch is not kept clear (KI-709): it is the floor itself, or misread. */
+export const SOLID_MOST = 0.6;
+
+/**
+ * The solid things a scene's people are kept clear of (KI-709): of the floor they stand on (`s` as seen from it,
+ * floors.ts), those whose front comes forward to within SOLID_BEHIND of a standing adult's height behind its feet line,
+ * or in front of it, over its stretch of floor but no more than SOLID_MOST of it; the one standing furthest forward
+ * first. None where the set says nothing of where its people stand.
+ */
+export function solidsAtFeet(s: SetSurfaces | null | undefined): Solid[] {
+  const stand = s?.stand;
+  if (!stand || !s?.solids?.length) return [];
+  const over = (x: Solid) => Math.min(x.x1, stand.x1) - Math.max(x.x0, stand.x0);
+  return s.solids.filter((x) => x.y >= stand.y - SOLID_BEHIND * stand.person - 1e-9 && over(x) > 0 && over(x) <= SOLID_MOST * (stand.x1 - stand.x0) + 1e-9).sort((a, b) => b.y - a.y);
+}
+
+/**
+ * The solid things at their feet (KI-709) a step that moves people put someone into: standing in it once moved (more
+ * than BODY_IN_FRONT of their width over it), not before. The narrator's presenter beat makes room by moving people
+ * (narrator.ts's presenterRoom) and is not to stand anyone in a desk to do it: render 4 rebuilt with the newsroom's desks
+ * kept clear had a reporter moved back into the desk on the right for the beat.
+ */
+export function movedIntoSolids(before: Pick<RenderStageParams, 'actors'>, after: Pick<RenderStageParams, 'actors'>, s: SetSurfaces | null | undefined, aspect: SpriteAspect): Solid[] {
+  const solids = solidsAtFeet(s);
+  if (!solids.length) return [];
+  const was = new Map(before.actors.map((a) => [a.id, a.x]));
+  const hw = halfWidths(after.actors, aspect);
+  const into = new Set<Solid>();
+  after.actors.forEach((a, i) => {
+    const x = was.get(a.id);
+    if (x !== undefined && Math.abs(x - a.x) < 1e-9) return;
+    for (const k of solids) if (standsIn(a.x, hw[i]!, k) && !(x !== undefined && standsIn(x, hw[i]!, k))) into.add(k);
+  });
+  return [...into];
+}
+
+/** The solid things at their feet (KI-709) someone stands in: more than BODY_IN_FRONT of their width over it. */
+export function solidsStoodIn(p: Pick<RenderStageParams, 'actors'>, s: SetSurfaces | null | undefined, aspect: SpriteAspect): Solid[] {
+  const solids = solidsAtFeet(s);
+  if (!solids.length) return [];
+  const hw = halfWidths(p.actors, aspect);
+  return solids.filter((k) => p.actors.some((a, i) => standsIn(a.x, hw[i]!, k)));
+}
 
 /** The stretch of floor across the middle of each large object that stands still in the scene. */
 export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: ReadonlySet<string>, aspect: SpriteAspect): [number, number][] {
@@ -178,12 +237,17 @@ function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect, later?:
 const cornerHalfWidths = (actors: readonly StageActor[], aspect: SpriteAspect, hw: readonly number[], later?: LaterPoses): number[] =>
   actors.map((a, i) => Math.max(hw[i]!, actorHalfWidth({ height: a.height, poses: [...allPoses(a, later)] }, aspect)));
 
+/** How much of a person's drawing (centre `x`, half width `w`) is over a stretch of the picture. */
+const overSpan = (x: number, w: number, [l, r]: readonly [number, number]) => Math.max(0, Math.min(r, x + w) - Math.max(l, x - w));
+/** Whether a person (centre `x`, half width `w`) stands in a solid thing: more than BODY_IN_FRONT of their width over it (KI-709). */
+const standsIn = (x: number, w: number, k: PaintedSpan) => overSpan(x, w, [k.x0, k.x1]) > BODY_IN_FRONT * 2 * w;
+
 /**
  * What is wrong with where the people stand: overlapping pairs (of people on stage together, KI-771), people in front
- * of a large object's middle, people in the narrator's corner (left of `corner`), with the poses they take later in
- * the place (`later`, KI-764) as well.
+ * of a large object's middle, people in the narrator's corner (left of `corner`), people in the solid things at their
+ * feet (`solids`, KI-709), with the poses they take later in the place (`later`, KI-764) as well.
  */
-export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses): { overlaps: number; inFront: number; inCorner: number } {
+export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses, solids: readonly PaintedSpan[] = []): { overlaps: number; inFront: number; inCorner: number; inSolid: number } {
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const hw = halfWidths(order, aspect, later);
   const reach = cornerHalfWidths(order, aspect, hw, later);
@@ -194,26 +258,29 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
   let inFront = 0;
   for (const [i, a] of order.entries()) {
     const w = hw[i]!;
-    const covered = middles.reduce((n, [l, r]) => n + Math.max(0, Math.min(r, a.x + w) - Math.max(l, a.x - w)), 0);
+    const covered = middles.reduce((n, m) => n + overSpan(a.x, w, m), 0);
     if (covered > BODY_IN_FRONT * 2 * w) inFront++;
   }
-  return { overlaps, inFront, inCorner };
+  const inSolid = order.filter((a, i) => solids.some((k) => standsIn(a.x, hw[i]!, k))).length;
+  return { overlaps, inFront, inCorner, inSolid };
 }
 
 /**
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number]): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number], solids: readonly (PaintedSpan & { label?: string })[] = []): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
-  const faults = spacingFaults(p, aspect, large, painted, corner, later);
-  if (!faults.overlaps && !faults.inFront && !faults.inCorner) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const hw = halfWidths(order, aspect, later);
-  // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles (a person
-  // may lean BODY_IN_FRONT in), from the narrator's corner where he is on screen (no one leans into it: the stretch
-  // starts at its edge).
-  const middles = obstaclesOf(p, aspect, large, painted);
+  // A solid thing someone already standing here at the cut stands in gave way in an earlier shot of the place (KI-709).
+  const clearOf = solids.filter((k) => !order.some((a, i) => hold.has(a.id) && standsIn(a.x, hw[i]!, k)));
+  const faults = spacingFaults(p, aspect, large, painted, corner, later, clearOf);
+  if (!faults.overlaps && !faults.inFront && !faults.inCorner && !faults.inSolid) return { params: p, notes: [] };
+  // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles and the
+  // solid things at the people's feet (a person may lean BODY_IN_FRONT in), from the narrator's corner where he is on
+  // screen (no one leans into it: the stretch starts at its edge).
+  const middles = merge([...obstaclesOf(p, aspect, large, painted), ...clearOf.map((k): [number, number] => [k.x0, k.x1])]);
   const free: [number, number][] = [];
   const left = Math.max(EDGE, corner ?? EDGE, floor?.[0] ?? EDGE);
   const right = floor ? Math.min(1 - EDGE, floor[1]) : 1 - EDGE;
@@ -244,7 +311,7 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     placed = bestLayout(xs, hw, free, weights, edge, on, hi);
   }
   if (!placed) {
-    const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null, faults.inCorner ? `${faults.inCorner} in the narrator's corner` : null].filter(Boolean).join(', ');
+    const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null, faults.inCorner ? `${faults.inCorner} in the narrator's corner` : null, faults.inSolid ? `${faults.inSolid} in the set's solid things` : null].filter(Boolean).join(', ');
     return { params: p, notes: [`people not spaced again: no room for them all beside each other (${what})`] };
   }
   const moved = new Map(order.map((a, i) => [a.id, round3(placed[i]!)]));
@@ -256,7 +323,8 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     const { flip: _flip, ...rest } = a;
     return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
   });
-  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null].filter(Boolean).join(' and ');
+  const inWhat = [...new Set(clearOf.filter((k) => order.some((a, i) => standsIn(a.x, hw[i]!, k))).map((k) => k.label?.trim() || 'a solid thing in the set'))];
+  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null, faults.inSolid ? `moved out of ${inWhat.join(', ')} (KI-709)` : null].filter(Boolean).join(' and ');
   const kept = order.filter((a) => hold.has(a.id)).length;
   const squeezed = overlap > MAX_OVERLAP ? [`no room for them all within the overlap rule: squeezed evenly, two overlapping by up to ${Math.round(overlap * 100)}% of the narrower drawing, not ${Math.round(MAX_OVERLAP * 100)}% (KI-774)`] : [];
   return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`, ...squeezed] };

@@ -1,4 +1,4 @@
-import type { Floor, SetSurfaces, Stand, Surface } from './surfaces.ts';
+import type { Floor, SetSurfaces, Solid, Stand, Surface } from './surfaces.ts';
 
 /**
  * A set's floors (KI-781).
@@ -96,16 +96,31 @@ export function floorUnder(x: Surface, s: SetSurfaces): number | null {
 }
 
 /**
- * A set's reading as seen from one of its floors (KI-781): that floor's feet line and stand, and only the surfaces
- * standing on it; the main floor where `floor` names none of its floors (or is absent). A set with one floor is as read.
- * The view names no floors of its own: a view of a view is the same view.
+ * Which floor of a set a solid thing stands on (KI-709): of the floors across its stretch (else of them all), the one
+ * whose feet line its front is nearest (-1: the main stand, i: the set's floors[i]), the main one on a tie; null where
+ * the set has no stand. Its front may be a little behind that feet line or in front of it: the basement's shelving comes
+ * down to the basement's feet line, the court's dock forward of the courtroom's.
+ */
+export function floorOfSolid(x: Solid, s: SetSurfaces): number | null {
+  const all = floorsOf(s);
+  if (!all.length) return null;
+  const each = all.map((f, i) => ({ f, i: i - 1 }));
+  const across = each.filter(({ f }) => Math.min(f.x1, x.x1) - Math.max(f.x0, x.x0) > 0);
+  return (across.length ? across : each).reduce((a, b) => (Math.abs(b.f.y - x.y) < Math.abs(a.f.y - x.y) - 1e-9 ? b : a)).i;
+}
+
+/**
+ * A set's reading as seen from one of its floors (KI-781): that floor's feet line and stand, and only the surfaces and
+ * solid things (KI-709) standing on it; the main floor where `floor` names none of its floors (or is absent). A set with
+ * one floor is as read. The view names no floors of its own: a view of a view is the same view.
  */
 export function onFloor(s: SetSurfaces | null, floor: string | null | undefined): SetSurfaces | null {
   if (!s?.stand || !s.floors?.length) return s;
   const i = floor ? s.floors.findIndex((f) => f.label === floor) : -1;
   const f: Stand = i >= 0 ? s.floors[i]! : s.stand;
   const { floors: _floors, ...rest } = s;
-  return { ...rest, floorY: f.y, stand: f, surfaces: s.surfaces.filter((x) => floorUnder(x, s) === i) };
+  const solids = s.solids ? { solids: s.solids.filter((x) => floorOfSolid(x, s) === i) } : {};
+  return { ...rest, floorY: f.y, stand: f, surfaces: s.surfaces.filter((x) => floorUnder(x, s) === i), ...solids };
 }
 
 /** The reading of the floor a scene's set stands its people on, from the readings by set picture (KI-781). */

@@ -1,0 +1,280 @@
+import { RenderStageParams, narratorZone, type ChannelNarrator, type StageActor } from '@docengine/core';
+import { SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING, SAY_WHAT_NARRATOR_MODES } from '@docengine/channel';
+import { describe, expect, it } from 'vitest';
+import { buildScenes } from './build.ts';
+import { floorOfSolid, onFloor } from './floors.ts';
+import { actorHalfWidth } from './motion.ts';
+import { PRESENTER_ROOM, presenterRoom } from './narrator.ts';
+import type { PlannedScene } from './plan.ts';
+import { FLOOR_Y } from './rules.ts';
+import { SOLID_BEHIND, SOLID_MOST, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors, spacingFaults } from './spacing.ts';
+import { MAX_SOLIDS, SOLIDS_LINE, SURFACES_CLEAR_PROMPT_VERSION, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Floor, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
+
+/**
+ * KI-709: people are drawn over the set, never behind what is painted in it, so one stood where a solid thing comes
+ * forward to their feet (crates stacked on the floor, shelving, stairs, a desk, a dock) is drawn inside it. Render 4
+ * rebuilt with the depot's floors stood a robber over the counting room's crates; story 1's newsroom stood a reporter
+ * in a desk. The set's reading names its solid things, and people are kept clear of them where there is room.
+ */
+
+/** Story 1's depot, drawn cut open: the counting room, the cage platform above on the left, the basement below. */
+const MAIN: Stand = { y: 0.58, x0: 0.3, x1: 0.69, person: 0.15, label: 'the counting room with the tables' };
+const CAGES: Floor = { y: 0.46, x0: 0.08, x1: 0.33, person: 0.14, label: 'the upper floor with the cash cages' };
+const VAULT: Floor = { y: 0.93, x0: 0.29, x1: 0.75, person: 0.16, label: 'the basement with the vault door' };
+const CRATES: Solid = { label: 'the crates on the left', y: 0.6, x0: 0.3, x1: 0.37 };
+const STAIRS: Solid = { label: 'the stairs down', y: 0.9, x0: 0.62, x1: 0.72 };
+const CAGE: Solid = { label: 'the cash cage', y: 0.45, x0: 0.1, x1: 0.2 };
+/** Over no floor's stretch: the floor whose feet line its front is nearest. */
+const VAN: Solid = { label: 'the van by the wall', y: 0.62, x0: 0.85, x1: 0.95 };
+const depot: SetSurfaces = { floorY: 0.58, surfaces: [], keepClear: [], stand: MAIN, floors: [CAGES, VAULT], solids: [CRATES, STAIRS, CAGE, VAN] };
+
+/** One drawing of a person half as wide as tall: 0.3 of the frame tall here, about 0.046 of its width either side. */
+const aspect = () => 0.5;
+const actor = (id: string, x: number, o: Partial<StageActor> = {}): StageActor => ({ id, poses: [{ atMs: 0, sprite: `cast/characters/${id}/base.png` }], x, y: FLOOR_Y, height: 0.55, enter: { atMs: 0, from: 'none' }, hops: [], talk: [], zIndex: 10, ...o });
+const OFFICE = 'cast/sets/office.png';
+const stage = (actors: StageActor[], background = OFFICE) =>
+  RenderStageParams.parse({ set: { background, colour: '#ffffff' }, actors, props: [], pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }] }, effects: [] });
+/** How much of a person's drawing (centre x, half width w) is over a solid thing, as a share of their width. */
+const shareOver = (x: number, w: number, k: Solid) => Math.max(0, Math.min(k.x1, x + w) - Math.max(k.x0, x - w)) / (2 * w);
+
+describe("the set's reading names its solid things (KI-709)", () => {
+  it('the cut-out cartoon asks for them in one more line, the last; the call without it is as it was', () => {
+    expect(surfacesClearSystemPrompt().endsWith(`\n${SOLIDS_LINE}`)).toBe(true);
+    expect(SOLIDS_LINE).toMatch(/^- solids: the SOLID things standing on a floor the story's people stand on/);
+    expect(SOLIDS_LINE).toContain('"the stairs down"');
+    expect(SURFACES_CLEAR_PROMPT_VERSION).toMatch(/-1\.3-/);
+    expect(surfacesSystemPrompt()).not.toContain('solids:');
+    const answer = { floorY: 0.9, surfaces: [], keepClear: [], stand: MAIN, floors: [], solids: [CRATES] };
+    expect(SurfacesOutput.safeParse(answer).success).toBe(true);
+    expect(SurfacesOutput.safeParse({ ...answer, solids: [{ ...CRATES, label: ' ' }] }).success).toBe(false);
+    expect(SurfacesOutput.safeParse({ ...answer, solids: [{ ...CRATES, height: 0.2 }] }).success).toBe(false);
+  });
+
+  it('keeps each plausible one, tidied; never a post, the floor itself, one up in the sky, more than MAX_SOLIDS, or any without a stand', () => {
+    const read = (solids: SurfacesOutput['solids'], stand: SurfacesOutput['stand'] = MAIN) => cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [], stand, solids }).solids;
+    expect(read([{ label: '  the crates   on the left ', y: 0.6, x0: 0.37, x1: 0.3 }])).toEqual([CRATES]);
+    expect(read([{ label: 'the counter', y: 0.95, x0: -0.2, x1: 0.31234 }])).toEqual([{ label: 'the counter', y: 0.95, x0: 0, x1: 0.312 }]);
+    // Narrower than a person (a post), over most of the picture (the floor), in its top fifth, under its foot.
+    const wrong = [
+      { label: 'a post', y: 0.6, x0: 0.5, x1: 0.52 },
+      { label: 'the floor', y: 0.6, x0: 0.02, x1: 0.98 },
+      { label: 'the sky', y: 0.1, x0: 0.3, x1: 0.5 },
+      { label: 'under it', y: 1.2, x0: 0.3, x1: 0.5 },
+    ];
+    expect(read(wrong)).toEqual([]);
+    expect(read(Array.from({ length: 8 }, (_, i) => ({ label: `crate ${i}`, y: 0.6, x0: 0.1 * i, x1: 0.1 * i + 0.05 })))).toHaveLength(MAX_SOLIDS);
+    // No stand: nobody stands in the picture.
+    expect(read([CRATES], null)).toEqual([]);
+    // Never asked: no solids key at all.
+    expect('solids' in cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [], stand: MAIN })).toBe(false);
+  });
+
+  it('a set read before without them is read again once; a render that does not ask takes it as it is', () => {
+    const before = { floorY: 0.58, surfaces: [], keepClear: [], stand: MAIN, floors: [] };
+    expect(storedSurfaces(before, true)).toBeNull();
+    expect(storedSurfaces({ ...before, solids: [CRATES] }, true)).toEqual({ ...before, solids: [CRATES] });
+    expect(storedSurfaces(before, false)).toEqual(before);
+  });
+});
+
+describe('a solid thing stands on one floor of its set (KI-709)', () => {
+  it('the floor across its stretch whose feet line its front is nearest; of them all where none is across it', () => {
+    expect(depot.solids!.map((x) => floorOfSolid(x, depot))).toEqual([-1, 1, 0, -1]);
+    // Its front a little behind that feet line, or in front of it: still that floor's.
+    expect(floorOfSolid({ ...STAIRS, y: 0.95 }, depot)).toBe(1);
+    expect(floorOfSolid({ ...CRATES, y: 0.55 }, depot)).toBe(-1);
+    // A tie is the main floor's; a set with no stand has no floor for it.
+    const hall: SetSurfaces = { floorY: 0.6, surfaces: [], stand: { y: 0.6, x0: 0.1, x1: 0.9, person: 0.2 }, floors: [{ y: 0.8, x0: 0.1, x1: 0.9, person: 0.25, label: 'the pit' }] };
+    expect(floorOfSolid({ label: 'the rail', y: 0.7, x0: 0.4, x1: 0.5 }, hall)).toBe(-1);
+    expect(floorOfSolid(CRATES, { floorY: 0.9, surfaces: [] })).toBeNull();
+  });
+
+  it("each floor's view has only the solid things standing on it; a reading without them has none", () => {
+    expect(onFloor(depot, VAULT.label)!.solids).toEqual([STAIRS]);
+    expect(onFloor(depot, CAGES.label)!.solids).toEqual([CAGE]);
+    expect(onFloor(depot, undefined)!.solids).toEqual([CRATES, VAN]);
+    const { solids: _solids, ...unread } = depot;
+    expect('solids' in onFloor(unread, VAULT.label)!).toBe(false);
+  });
+});
+
+describe('the solid things at the feet of a floor’s people (KI-709)', () => {
+  const at = (solids: Solid[]) => solidsAtFeet({ floorY: MAIN.y, surfaces: [], stand: MAIN, solids });
+
+  it('those whose front comes to within SOLID_BEHIND of a person’s height behind the feet line, or in front of it, the front-most first', () => {
+    const desk: Solid = { label: 'the desk', y: 0.62, x0: 0.5, x1: 0.6 };
+    expect(at([CRATES, desk])).toEqual([desk, CRATES]);
+    const edge = MAIN.y - SOLID_BEHIND * MAIN.person;
+    expect(at([{ ...desk, y: edge }])).toHaveLength(1);
+    // Further back it stands behind them, and they in front of it: the court's raised bench behind its lawyers.
+    expect(at([{ ...desk, label: 'the raised bench', y: edge - 0.002 }])).toEqual([]);
+  });
+
+  it('only over the floor’s stretch, and never one over most of it (the floor itself, or misread)', () => {
+    expect(at([VAN])).toEqual([]);
+    const most = SOLID_MOST * (MAIN.x1 - MAIN.x0);
+    expect(at([{ label: 'the counting tables', y: 0.6, x0: 0.32, x1: 0.32 + most - 0.01 }])).toHaveLength(1);
+    expect(at([{ label: 'the counting tables', y: 0.6, x0: 0.32, x1: 0.32 + most + 0.01 }])).toEqual([]);
+  });
+
+  it('none where the set says nothing of where its people stand or of its solid things', () => {
+    expect(solidsAtFeet({ floorY: 0.58, surfaces: [], solids: [CRATES] })).toEqual([]);
+    expect(solidsAtFeet({ floorY: 0.58, surfaces: [], stand: MAIN })).toEqual([]);
+    expect(solidsAtFeet(null)).toEqual([]);
+  });
+});
+
+describe('people spaced clear of the solid things at their feet (KI-709)', () => {
+  // On the depot's counting floor at its own scale: people 0.15 of the frame tall.
+  const onMain = (actors: StageActor[]) => stage(actors.map((a) => ({ ...a, y: MAIN.y, height: MAIN.person })));
+  const floor = [MAIN.x0, MAIN.x1] as const;
+  const hw = (0.15 * 0.55) / (16 / 9) / 2;
+
+  it('a robber stood over the crates is moved out of them, and the scene says so', () => {
+    const p = onMain([actor('robber', 0.33), actor('guard', 0.55)]);
+    expect(spacingFaults(p, aspect, new Set(), [], undefined, undefined, [CRATES])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 1 });
+    const r = spaceActors(p, aspect, new Set(), [], new Set(), undefined, undefined, false, floor, [CRATES]);
+    const robber = r.params.actors.find((a) => a.id === 'robber')!;
+    expect(shareOver(robber.x, hw, CRATES)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(spacingFaults(r.params, aspect, new Set(), [], undefined, undefined, [CRATES]).inSolid).toBe(0);
+    expect(r.notes).toEqual(['people moved out of the crates on the left (KI-709)']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Not asked to keep it clear: as before, nothing moves.
+    expect(spaceActors(p, aspect, new Set(), [], new Set(), undefined, undefined, false, floor).params).toBe(p);
+  });
+
+  it('a solid thing someone already standing here at the cut stands in gave way before: it is not kept clear', () => {
+    const p = onMain([actor('robber', 0.33), actor('guard', 0.55)]);
+    expect(spaceActors(p, aspect, new Set(), [], new Set(['robber']), undefined, undefined, false, floor, [CRATES]).params).toBe(p);
+  });
+
+  it('with no room for them all clear of it, the scene is left as it was and says what is wrong', () => {
+    const p = onMain([actor('a', 0.33), actor('b', 0.38), actor('c', 0.43), actor('d', 0.48), actor('e', 0.53), actor('f', 0.6)]);
+    const wide: Solid = { label: 'the counting tables', y: 0.6, x0: 0.3, x1: 0.53 };
+    const r = spaceActors(p, aspect, new Set(), [], new Set(), undefined, undefined, false, floor, [wide]);
+    expect(r.params).toBe(p);
+    expect(r.notes[0]).toMatch(/^people not spaced again: no room for them all beside each other \(.*\d in the set's solid things\)$/);
+  });
+
+  it('a step that moves people tells which solid things it moved someone into: not one they stood in before, nor one they are still clear of', () => {
+    const s: SetSurfaces = { floorY: MAIN.y, surfaces: [], stand: MAIN, solids: [CRATES] };
+    const before = onMain([actor('robber', 0.45), actor('guard', 0.6)]);
+    const moved = (x: number) => ({ actors: before.actors.map((a) => (a.id === 'robber' ? { ...a, x } : a)) });
+    expect(movedIntoSolids(before, moved(0.33), s, aspect)).toEqual([CRATES]);
+    expect(movedIntoSolids(before, moved(0.4), s, aspect)).toEqual([]);
+    expect(movedIntoSolids(onMain([actor('robber', 0.34), actor('guard', 0.6)]), moved(0.33), s, aspect)).toEqual([]);
+    expect(movedIntoSolids(before, moved(0.33), { ...s, solids: [] }, aspect)).toEqual([]);
+    expect(movedIntoSolids(before, moved(0.33), null, aspect)).toEqual([]);
+  });
+});
+
+describe("the narrator's presenter beat never stands anyone in a solid thing (KI-709)", () => {
+  const PROFILE = { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES } as unknown as ChannelNarrator;
+  const corner = narratorZone(PROFILE, 16 / 9).reserved;
+  const person = (id: string, x: number) => actor(id, x, { poses: [{ atMs: 0, sprite: 'cast/townsperson-mock.png' }], y: 0.95, height: 0.58 });
+  const set = (solids: Solid[]): SetSurfaces => ({ floorY: 0.95, surfaces: [], stand: { y: 0.95, x0: 0.02, x1: 0.98, person: 0.58 }, solids });
+  const room = (p: RenderStageParams, surfaces?: SetSurfaces) => presenterRoom(p, 8000, 2000, 6000, corner, { fps: 30, ...(surfaces ? { surfaces } : {}) });
+  const xs = (p: RenderStageParams | undefined) => Object.fromEntries((p?.actors ?? []).map((a) => [a.id, a.x]));
+  /** A standing figure's half width, 0.58 of the frame tall (a drawing of unknown shape). */
+  const hw = actorHalfWidth({ height: 0.58, poses: [] });
+  const desk: Solid = { label: "the reporter's desk", y: 0.97, x0: 0.4, x1: 0.52 };
+
+  it('where moving them right of him as usual would stand someone in a desk, they are spaced right of him clear of it', () => {
+    const p = stage([person('reporter', 0.3), person('editor', 0.62)]);
+    expect(room(p)).toMatchObject({ how: 'staging', notes: ["1 actor(s) moved right of the narrator's presenter beat"] });
+    expect(xs(room(p)?.params)).toEqual({ reporter: 0.45, editor: 0.62 });
+    const r = room(p, set([desk]))!;
+    expect(r.how).toBe('staging');
+    expect(r.notes).toEqual(['people kept clear of the narrator’s presenter beat', "kept clear of the reporter's desk: moved right of him as usual, someone would have stood in it (KI-709)"]);
+    // Both right of his room, clear of the desk and of each other.
+    expect(spacingFaults(r.params, () => undefined, new Set(), [], PRESENTER_ROOM.x1, undefined, [desk])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    for (const a of r.params.actors) expect(shareOver(a.x, hw, desk)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(xs(r.params).reporter).toBeGreaterThan(desk.x1);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // A desk elsewhere changes nothing.
+    expect(xs(room(p, set([{ ...desk, x0: 0.8, x1: 0.95 }]))?.params)).toEqual({ reporter: 0.45, editor: 0.62 });
+    // Someone already standing in it is not moved into it: staged as usual.
+    const near = stage([person('reporter', 0.42), person('editor', 0.7)]);
+    expect(room(near, set([{ ...desk, x0: 0.47, x1: 0.6 }]))).toMatchObject({ how: 'staging', notes: ["1 actor(s) moved right of the narrator's presenter beat"] });
+  });
+
+  it('with no room right of him for them all clear of it, the camera, and it says why; else no room here', () => {
+    const three = stage([person('reporter', 0.42), person('editor', 0.62), person('clerk', 0.84)]);
+    const r = room(three, set([{ ...desk, x0: 0.5, x1: 0.56 }]))!;
+    expect(r.how).toBe('camera');
+    expect(xs(r.params)).toEqual({ reporter: 0.42, editor: 0.62, clerk: 0.84 });
+    expect(r.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat \(staging right of him would stand someone in the reporter's desk, with no room for them all clear of it \(KI-709\)\)$/);
+    expect(room(stage([person('reporter', 0.3), person('editor', 0.5), person('clerk', 0.62)]), set([{ ...desk, x0: 0.4, x1: 0.75 }]))).toBeNull();
+  });
+
+  it('one someone already stands in gave way when the scene was built: it stays so, and keeps no one out', () => {
+    const cabinets: Solid = { label: 'the filing cabinets', y: 0.97, x0: 0.7, x1: 0.8 };
+    const p = stage([person('reporter', 0.3), person('clerk', 0.75)]);
+    expect(solidsStoodIn(p, set([desk, cabinets]), () => undefined)).toEqual([cabinets]);
+    expect(solidsStoodIn(p, set([desk]), () => undefined)).toEqual([]);
+    expect(solidsStoodIn(p, null, () => undefined)).toEqual([]);
+    const r = room(p, set([desk, cabinets]))!;
+    expect(r.how).toBe('staging');
+    expect(r.notes[1]).toBe("kept clear of the reporter's desk: moved right of him as usual, someone would have stood in it (KI-709)");
+    const at = xs(r.params);
+    expect(shareOver(at.reporter!, hw, desk)).toBeLessThanOrEqual(0.2 + 1e-6);
+    // The clerk stands in the cabinets still, a step aside for the reporter: never pushed out of them across the room.
+    expect(shareOver(at.clerk!, hw, cabinets)).toBeGreaterThan(0.2);
+    expect(Math.abs(at.clerk! - 0.75)).toBeLessThan(0.05);
+  });
+});
+
+describe('a built scene keeps its people clear of the solid things at their feet (KI-709)', () => {
+  const MS = 4000;
+  const STAND: Stand = { y: 0.85, x0: 0.1, x1: 0.9, person: 0.3, label: 'the office floor' };
+  const reading = (solids: Solid[]): SetSurfaces => ({ floorY: STAND.y, surfaces: [], keepClear: [], stand: STAND, floors: [], solids });
+  const planned = (id: string, i: number, actors: StageActor[]): PlannedScene => {
+    const params = stage(actors);
+    return { id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params, source: 'choreography', notes: [], needs: [], fallback: { params, needs: [] }, fallbackReasons: [] };
+  };
+  const build = (shots: StageActor[][], solids: Solid[]) =>
+    buildScenes({
+      planned: shots.map((a, i) => planned(`SH00${i + 1}`, i, a)),
+      has: () => true,
+      anchorPath: null,
+      ambient: new Map(),
+      surfaces: new Map([[OFFICE, reading(solids)]]),
+      maxHold: 60_000,
+      motion: 'calm',
+      grounded: true,
+      spriteAspect: aspect,
+      places: { rooms: new Map(), vehicles: new Map() },
+    });
+  const xs = (b: ReturnType<typeof build>, i: number) => new Map((b.final[i]!.params as RenderStageParams).actors.map((a) => [a.id, a.x]));
+  const hw = (0.3 * 0.55) / (16 / 9) / 2;
+  const DESK: Solid = { label: 'the desk', y: 0.88, x0: 0.42, x1: 0.6 };
+
+  it('a clerk staged in the desk stands beside it; read without it, where the staging put them', () => {
+    const built = build([[actor('clerk', 0.5)]], [DESK]);
+    expect(shareOver(xs(built, 0).get('clerk')!, hw, DESK)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(built.reports[0]!.notes).toContain('people moved out of the desk (KI-709)');
+    expect(xs(build([[actor('clerk', 0.5)]], []), 0).get('clerk')).toBe(0.5);
+  });
+
+  it('with no room for them all clear of every one, the one standing furthest back gives way first, and the scene says so', () => {
+    const desk: Solid = { label: 'the desk on the left', y: 0.9, x0: 0.12, x1: 0.45 };
+    const shelves: Solid = { label: 'the shelves on the right', y: 0.86, x0: 0.55, x1: 0.88 };
+    const built = build([[actor('a', 0.3), actor('b', 0.5), actor('c', 0.7)]], [shelves, desk]);
+    for (const x of xs(built, 0).values()) expect(shareOver(x, hw, desk)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(built.reports[0]!.notes).toContain('people moved out of the desk on the left (KI-709)');
+    expect(built.reports[0]!.notes).toContain('no room for them all clear of the shelves on the right: not kept clear in this shot (KI-709)');
+  });
+
+  it('never moves someone already standing here at the cut: the solid thing that would gives way instead', () => {
+    const cabinets: Solid = { label: 'the filing cabinets', y: 0.86, x0: 0.1, x1: 0.4 };
+    const desk: Solid = { label: 'the long desk', y: 0.9, x0: 0.59, x1: 0.9 };
+    // Both new to the place: both kept clear of both, between them.
+    const fresh = build([[actor('guard', 0.495), actor('clerk', 0.7)]], [cabinets, desk]);
+    for (const x of xs(fresh, 0).values()) for (const k of [cabinets, desk]) expect(shareOver(x, hw, k)).toBeLessThanOrEqual(0.2 + 1e-6);
+    // The guard already here at the cut: he keeps his spot, the clerk leaves the desk, and the cabinets give way.
+    const built = build([[actor('guard', 0.495)], [actor('guard', 0.495), actor('clerk', 0.7)]], [cabinets, desk]);
+    expect(xs(built, 1).get('guard')).toBe(xs(built, 0).get('guard'));
+    expect(shareOver(xs(built, 1).get('clerk')!, hw, desk)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(built.reports[1]!.notes).toContain('no room for them all clear of the filing cabinets without moving whoever is already standing here at the cut: not kept clear in this shot (KI-709)');
+  });
+});

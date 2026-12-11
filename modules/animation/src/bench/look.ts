@@ -573,9 +573,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
               ...(o.qaModel ? { model: o.qaModel } : {}),
               ...(signal ? { signal } : {}),
             }),
-          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none', floors: x.object.floors?.length ?? null }) },
+          { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none', floors: x.object.floors?.length ?? null, solids: x.object.solids?.length ?? null }) },
         );
-        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [] } : r.object);
+        const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [], solids: r.object.solids ?? [] } : r.object);
         surfaces.set(path, clean);
         if (row) await db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {

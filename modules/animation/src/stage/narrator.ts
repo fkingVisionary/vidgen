@@ -87,8 +87,9 @@ import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
+import { movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
-import { restingPlace, type SetSurfaces } from './surfaces.ts';
+import { restingPlace, type SetSurfaces, type Solid } from './surfaces.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
 /**
@@ -169,6 +170,8 @@ export const storyIssues = (issues: readonly string[]): string[] => issues.filte
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+/** No picture's shape known: each person measured as a standing figure. */
+const noShape: SpriteAspect = () => undefined;
 /** A little more than rounding to three decimals can take back. */
 const EPS = 0.002;
 /** Room left on the far side of the outermost figure when the camera frames the actors (motion.ts keeps the same). */
@@ -1026,9 +1029,16 @@ export interface PresenterRoom {
 export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null }): PresenterRoom | null {
   const fps = opts.fps;
   const zone = PRESENTER_ROOM;
+  let why = 'no staging fits right of him';
   if ((opts.room ?? 'staging') === 'staging') {
     const staged = clearNarratorZone(input, sceneMs, zone, opts);
-    if (staged.cleared) return { how: 'staging', params: staged.params, notes: staged.changed ? staged.notes.map((n) => n.replace("the narrator's corner", "the narrator's presenter beat")) : [] };
+    // Never by standing someone in a solid thing at their feet (KI-709): spaced right of him clear of them where there
+    // is room, else the camera, else no room here.
+    const into = staged.cleared && staged.changed ? movedIntoSolids(input, staged.params, opts.surfaces, opts.aspect ?? noShape) : [];
+    if (staged.cleared && !into.length) return { how: 'staging', params: staged.params, notes: staged.changed ? staged.notes.map(ofBeat) : [] };
+    const clear = into.length ? stagedClearOfSolids(input, sceneMs, zone, into, opts) : null;
+    if (clear) return clear;
+    if (into.length) why = `staging right of him would stand someone in ${into.map((k) => k.label).join(', ')}, with no room for them all clear of it (KI-709)`;
   }
   const ease = PRESENTER_CAMERA.easeMs;
   const a = Math.max(0, fromMs - ease);
@@ -1057,9 +1067,35 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
     if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
     // His corner stays clear while the camera eases in and out.
     if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
-    return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (no staging fits right of him)`] };
+    return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})`] };
   }
   return null;
+}
+
+/** A note about the narrator's corner as one about his presenter beat. */
+const ofBeat = (n: string) => n.replace(/the narrator(['’])s corner/g, 'the narrator$1s presenter beat');
+
+/**
+ * Room for a presenter beat staged clear of the solid things at its people's feet (KI-709), where moving them out of
+ * his room as usual would stand someone in one: everyone spaced right of the room by their real widths and off those
+ * things (spacing.ts), then the room cleared as usual of its props and pops (the camera eased where it must). Render 4
+ * rebuilt with the newsroom's desks kept clear pushed a reporter into the desk on the right for a beat, where there was
+ * room for both reporters between the desks. Null: no room for them all so, or someone would still stand in one.
+ */
+function stagedClearOfSolids(input: RenderStageParams, sceneMs: number, zone: NarratorBox, into: readonly Solid[], opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; band?: NarratorBox | null }): PresenterRoom | null {
+  const s = opts.surfaces;
+  const aspect = opts.aspect ?? noShape;
+  const floor = s?.stand ? ([s.stand.x0, s.stand.x1] as const) : undefined;
+  // One someone already stands in gave way when the scene was built: it stays so.
+  const stoodIn = new Set(solidsStoodIn(input, s, aspect));
+  const spaced = spaceActors(input, aspect, opts.large, s?.keepClear, new Set(), zone.x1, undefined, false, floor, solidsAtFeet(s).filter((k) => !stoodIn.has(k)));
+  if (spaced.params === input) return null;
+  const staged = clearNarratorZone(spaced.params, sceneMs, zone, opts);
+  if (!staged.cleared || movedIntoSolids(input, staged.params, s, aspect).length) return null;
+  const ok = RenderStageParams.safeParse(staged.params);
+  if (!ok.success || stageIssues(ok.data, sceneMs).length) return null;
+  const why = `kept clear of ${into.map((k) => k.label).join(', ')}: moved right of him as usual, someone would have stood in it (KI-709)`;
+  return { how: 'staging', params: ok.data, notes: [...spaced.notes.map(ofBeat), why, ...staged.notes.map(ofBeat)] };
 }
 
 /** How the story makes room for a presenter beat: the profile's presenter.room. */

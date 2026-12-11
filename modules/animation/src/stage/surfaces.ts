@@ -30,12 +30,15 @@ import { onTheFloor, type LargeProps } from './scale.ts';
  *   a building drawn cut open, its upper floor and its basement; a raised
  *   bench), each a stand of its own. A scene's people stand on the floor its
  *   staging names, and its props rest there (floors.ts).
+ * - And the SOLID things standing at the front of a floor, where its people's feet are (KI-709: crates stacked on the
+ *   floor, shelving, stairs, desks, a dock): people drawn over one would stand inside it, since they are drawn over the
+ *   set, never behind what is painted in it; the spacing keeps them clear of those at their feet (spacing.ts).
  */
 
 export const SURFACES_TASK = 'animation.set-surfaces';
 export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
 /** The call that also maps the large vehicles painted in a set (keepClear, STAGE-1b): the cut-out cartoon's. */
-export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.2-2026-12-11';
+export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.3-2026-12-11';
 
 /** A large vehicle or machine painted in a set: the stretch across the picture it takes. */
 const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.number(), x1: z.number() }).strict();
@@ -45,6 +48,9 @@ const KeepClearSpan = z.object({ label: z.string().trim().min(1).max(60), x0: z.
  * height there; and what that floor is (KI-781), by what is drawn on it.
  */
 const StandOutput = z.object({ label: z.string().trim().max(120).optional(), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).strict();
+
+/** A solid thing standing on a floor its people stand on (KI-709): what it is, where its front meets the floor, its width there. */
+const SolidOutput = z.object({ label: z.string().trim().min(1).max(60), y: z.number(), x0: z.number(), x1: z.number() }).strict();
 
 /** Another floor or raised level of a set its people could stand on (KI-781): what it is, and where and how tall, as a stand. */
 const FloorOutput = z.object({ label: z.string().trim().max(120), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() }).strict();
@@ -72,6 +78,8 @@ export const SurfacesOutput = z
     stand: StandOutput.nullable().optional(),
     /** The picture's other floors its people could stand on (asked only with keepClear, KI-781). */
     floors: z.array(FloorOutput).max(6).optional(),
+    /** The solid things standing where its people's feet are (asked only with keepClear, KI-709). */
+    solids: z.array(SolidOutput).max(8).optional(),
   })
   .strict();
 export type SurfacesOutput = z.infer<typeof SurfacesOutput>;
@@ -102,6 +110,17 @@ export interface Stand {
 export interface Floor extends Stand {
   label: string;
 }
+/**
+ * A solid thing standing on a floor of a set (KI-709): crates or shelving, stairs, a desk, a dock, a cage. `y` is where
+ * its front meets the floor (its lowest point there), `x0`–`x1` its width there; a person drawn over it at a feet line it
+ * comes forward to would stand inside it (spacing.ts keeps them clear).
+ */
+export interface Solid {
+  label: string;
+  y: number;
+  x0: number;
+  x1: number;
+}
 export interface SetSurfaces {
   floorY: number;
   surfaces: Surface[];
@@ -120,6 +139,12 @@ export interface SetSurfaces {
    * under them (floors.ts). Empty: the stand is its only floor. Absent: never asked of this set.
    */
   floors?: Floor[];
+  /**
+   * The solid things standing on its floors (KI-709), each on the floor whose feet line its front is nearest
+   * (floors.ts); people are kept clear of those standing at or in front of their feet (spacing.ts). Empty: none (or no
+   * stand). Absent: never asked of this set.
+   */
+  solids?: Solid[];
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -149,8 +174,17 @@ export const STAND_LINE =
 export const FLOORS_LINE =
   '- floors: the OTHER floors or raised levels in this picture the story\'s people could also stand on, up to 3: in a building drawn cut open, the floors above and below the stand\'s (an upper floor, a basement); a raised bench, a stage, a gallery. One for each stretch a person could walk along: an upper floor drawn in two parts with a room between them is two. For each: label: what it is, by where it is and what is drawn on it ("the upper floor with the cash cages", "the basement with the vault door", "the judge\'s raised bench"), no two alike; y, x0–x1 and person as for stand. Leave out stairs, ladders, roofs, shelves and table tops, and anything nobody could stand on. An empty list when there are none (most pictures).';
 
-/** The surfaces call's system prompt with the keepClear, stand and floors lines (the cut-out cartoon, whose large objects and people stand on its floors). */
-export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}\n${FLOORS_LINE}`;
+/**
+ * What the keepClear call also asks (KI-709: story 1's cut first stood the robbers inside the roof's glass pyramid, a
+ * robber inside a locked cage and an armed officer under the basement stairs, and render 4 rebuilt with the depot's
+ * floors stood a robber over the counting room's painted crates): the solid things standing where the people's feet are,
+ * whose front comes forward to the feet line or past it, since a person drawn over one stands inside it.
+ */
+export const SOLIDS_LINE =
+  "- solids: the SOLID things standing on a floor the story's people stand on (the stand's, or one of the floors) whose front comes forward to where their feet are, or in front of it, so that a person standing there would be drawn inside or behind them: furniture (a table, a desk, a counter, chairs, a dock, a bench), crates and boxes, shelving, a cage, stairs, a glass structure. Up to 6. For each: label: what it is (\"the crates on the left\", \"the stairs down\"); y: where its front meets the floor, at its lowest point; x0–x1: its width there. Leave out what stands well behind the people's feet line (they stand in front of it), the vehicles and machines of keepClear, walls, doors and windows, and anything lying flat on the floor. An empty list when there are none.";
+
+/** The surfaces call's system prompt with the keepClear, stand, floors and solids lines (the cut-out cartoon, whose large objects and people stand on its floors). */
+export const surfacesClearSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) => `${surfacesSystemPrompt(visual)}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}\n${FLOORS_LINE}\n${SOLIDS_LINE}`;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -198,11 +232,31 @@ function cleanFloors(floors: NonNullable<SurfacesOutput['floors']>, stand: Stand
   return out;
 }
 
+/** Up to this many solid things of a set are kept (KI-709). */
+export const MAX_SOLIDS = 6;
+/** A solid thing narrower than this (a share of the picture's width) is too small to keep anyone clear of (a post, a lamp). */
+const SOLID_MIN_WIDTH = 0.03;
+
+/**
+ * A set's solid things made safe (KI-709): plausible numbers only, each at least SOLID_MIN_WIDTH and at most 0.9 of the
+ * picture wide (wider is the floor itself), its front below the picture's top fifth; at most MAX_SOLIDS. None without a
+ * stand: nobody stands in the picture.
+ */
+function cleanSolids(solids: NonNullable<SurfacesOutput['solids']>, stand: Stand | null): Solid[] {
+  if (!stand) return [];
+  return solids
+    .map((x) => ({ label: x.label.replace(/\s+/g, ' ').trim(), y: round3(x.y), x0: round3(Math.max(0, Math.min(x.x0, x.x1))), x1: round3(Math.min(1, Math.max(x.x0, x.x1))) }))
+    .filter((x) => x.label && x.y >= 0.2 && x.y <= 1 && x.x1 - x.x0 >= SOLID_MIN_WIDTH && x.x1 - x.x0 <= 0.9)
+    .slice(0, MAX_SOLIDS);
+}
+
 /** The model's answer made safe: plausible numbers only, widest first; with a stand, the floor is its feet line (KI-694). */
 export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
   const stand = out.stand === undefined ? undefined : cleanStand(out.stand);
   // Asked of a set (KI-781): its other floors, none where it has no stand.
   const floored = out.floors === undefined ? {} : { floors: cleanFloors(out.floors, stand ?? null) };
+  // Asked of a set (KI-709): its solid things, none where it has no stand.
+  const solid = out.solids === undefined ? {} : { solids: cleanSolids(out.solids, stand ?? null) };
   const floorY = stand ? stand.y : out.floorY >= 0.6 && out.floorY <= 1 ? round3(out.floorY) : FLOOR_Y;
   const surfaces = out.surfaces
     .map((s) => ({ label: s.label, y: round3(s.y), x0: round3(Math.max(0, Math.min(s.x0, s.x1))), x1: round3(Math.min(1, Math.max(s.x0, s.x1))) }))
@@ -210,13 +264,13 @@ export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
     .sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0))
     .slice(0, 6);
   const standing = stand === undefined ? {} : { stand };
-  if (!out.keepClear) return { floorY, surfaces, ...standing, ...floored };
+  if (!out.keepClear) return { floorY, surfaces, ...standing, ...floored, ...solid };
   // A span over most of the picture is the place itself, not something in it.
   const keepClear = out.keepClear
     .map((k) => ({ label: k.label, x0: round3(Math.max(0, Math.min(k.x0, k.x1))), x1: round3(Math.min(1, Math.max(k.x0, k.x1))) }))
     .filter((k) => k.x1 - k.x0 >= 0.06 && k.x1 - k.x0 <= 0.8)
     .slice(0, 4);
-  return { floorY, surfaces, keepClear, ...standing, ...floored };
+  return { floorY, surfaces, keepClear, ...standing, ...floored, ...solid };
 }
 
 export const SetSurfacesSchema = z.object({
@@ -225,15 +279,17 @@ export const SetSurfacesSchema = z.object({
   keepClear: z.array(z.object({ label: z.string(), x0: z.number(), x1: z.number() })).optional(),
   stand: z.object({ y: z.number(), x0: z.number(), x1: z.number(), person: z.number(), label: z.string().optional() }).nullable().optional(),
   floors: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number(), person: z.number() })).optional(),
+  solids: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })).optional(),
 });
 
 /**
  * A set's stored surfaces, where they answer what this render asks (with `keepClear`: only those that mapped it, where
- * its people stand and its other floors, KI-694 and KI-781: a set read before is read again once).
+ * its people stand, its other floors and its solid things, KI-694, KI-781 and KI-709: a set read before is read again
+ * once).
  */
 export const storedSurfaces = (stored: unknown, keepClear: boolean): SetSurfaces | null => {
   const r = SetSurfacesSchema.safeParse(stored ?? null);
-  return r.success && (!keepClear || (r.data.keepClear && r.data.stand !== undefined && r.data.floors !== undefined)) ? r.data : null;
+  return r.success && (!keepClear || (r.data.keepClear && r.data.stand !== undefined && r.data.floors !== undefined && r.data.solids !== undefined)) ? r.data : null;
 };
 
 /** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */

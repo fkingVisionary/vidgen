@@ -49,7 +49,7 @@ describe('people spaced by their real widths', () => {
     const [a, b] = [...r.params.actors].sort((x, y) => x.x - y.x);
     const inter = Math.max(0, a!.x + halfOf(a!) - (b!.x - halfOf(b!)));
     expect(inter / (2 * Math.min(halfOf(a!), halfOf(b!)))).toBeLessThanOrEqual(MAX_OVERLAP + 0.01);
-    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     expect(r.notes.join(' ')).toMatch(/real widths/);
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
   });
@@ -94,7 +94,7 @@ describe('people beside a large object, never in front of its middle', () => {
     const p = scene([actor('a1', 'crew-1', 0.47), actor('a2', 'crew-2', 0.55)], [heli(0.5)]);
     expect(spacingFaults(p, aspect, large).inFront).toBe(2);
     const r = spaceActors(p, aspect, large);
-    expect(spacingFaults(r.params, aspect, large)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(r.params, aspect, large)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     const [a1, a2] = r.params.actors;
     expect(a1!.x).toBeLessThan(0.5);
     expect(a2!.x).toBeGreaterThan(0.5);
@@ -199,7 +199,7 @@ describe('people beside a vehicle painted in the set', () => {
     const p = scene([actor('a1', 'crew-1', 0.72), actor('a2', 'crew-2', 0.8)]);
     expect(spacingFaults(p, aspect, large, painted).inFront).toBeGreaterThan(0);
     const r = spaceActors(p, aspect, large, painted);
-    expect(spacingFaults(r.params, aspect, large, painted)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(r.params, aspect, large, painted)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
     expect(r.notes.join(' ')).toMatch(/beside the vehicle/);
   });
@@ -243,7 +243,7 @@ describe('only people on stage together are kept apart (KI-771)', () => {
     expect(spacingFaults(p, aspect).overlaps).toBe(2);
     const r = spaceActors(p, aspect);
     expect(r.notes.join(' ')).toMatch(/real widths/);
-    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     const at = Object.fromEntries(r.params.actors.map((a) => [a.id, a.x]));
     for (const [a, b] of [['s1', 'r1'], ['r1', 'r2'], ['s1', 's2']] as const) expect(at[b]! - at[a]!).toBeGreaterThanOrEqual(rule - 0.002);
     // The second member of staff, never on with the robbers, stands right of them as staged, in frame, nearer than

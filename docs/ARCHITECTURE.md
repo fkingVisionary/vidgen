@@ -3396,6 +3396,46 @@ kept on are each a floor's, as they are a room's; the light and the
 sound stay the picture's. A shot with people on two floors at once still
 stands them all on one.
 
+A set's solid things (KI-709). People are drawn over the set, never
+behind what is painted in it, so one stood where a solid thing comes
+forward to their feet is drawn inside it. The same reading names up to 6
+solid things standing on a floor the story's people stand on whose front
+comes to their feet line or in front of it (`SOLIDS_LINE`, prompt
+`animation-set-surfaces-clear-1.3-2026-12-11`): furniture, crates,
+shelving, a cage, stairs, a glass structure; for each, what it is, where
+its front meets the floor at its lowest point, and its width there
+(`cleanSolids`: 0.03 to 0.9 of the picture wide, its front below the
+picture's top fifth, none on a set with no stand). A set read before
+without them is read again once (`storedSurfaces`). Each stands on the
+floor across its stretch whose feet line its front is nearest
+(`floorOfSolid`, `stage/floors.ts`), and a floor's view keeps only its own
+(`onFloor`). A scene's people are kept clear of the ones at their feet
+(`solidsAtFeet`, `stage/spacing.ts`: front no more than `SOLID_BEHIND`,
+a tenth of a standing adult's height, behind the feet line, or in front
+of it; over the floor's stretch, but not over more than `SOLID_MOST`, 60%,
+of it; the front-most first). The spacing takes a solid thing's whole
+width as floor no one stands on, a person leaning at most
+`BODY_IN_FRONT` (20%) of their width into it, as into a large object's
+middle (`spaceActors`, `solids`; `spacingFaults` counts `inSolid`); one
+that someone already standing there at the cut stands in gave way in an
+earlier shot of the place and is not kept clear. The scene builder
+(`build.ts`) tries its ways of spacing from the one that keeps the most
+(room for the poses of the place's later shots, then the shot's own
+poses, then squeezed: KI-764, KI-774) and in each keeps clear all the
+solid things it can: with no room for everyone, the one standing
+furthest back gives way first, and one that would move someone already
+standing there at the cut (by `HELD_STILL`, 0.002 of the frame, or more)
+gives way rather than move them; the scene's note names what gave way. A
+presenter beat never makes its room by standing someone in one
+(`presenterRoom`, `movedIntoSolids`): where moving its people right of the
+room as usual would, they are spaced right of it clear of them by their
+real widths (`stagedClearOfSolids`; one someone already stands in,
+`solidsStoodIn`, gave way when the scene was built and stays so), else the
+camera eases, else the planner tries another line. Left: the
+choreographer is not told the
+free floor, so a shot with more people than it holds leaves some in a
+solid thing (KI-787); doors and windows (KI-727).
+
 A plain picture foot carried down (KI-783). A floor drawn at the foot of
 its picture (story 1's depot basement, feet at 0.93 of it) stands its
 people low on screen, and no camera looked below its picture. Where the

@@ -11,12 +11,12 @@ import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { toSetScale } from './set-scale.ts';
-import { spaceActors, turnsKeptClear } from './spacing.ts';
+import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
 import { objectsKept } from './prop-cuts.ts';
 import { lightsKept } from './light.ts';
-import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Stand } from './surfaces.ts';
+import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
  * The planned scenes as they are rendered, once the cast is known: the one
@@ -200,6 +200,12 @@ function onItsFloor<T extends { params: RenderStageParams; notes: string[] }>(f:
 const FOOT_SPARE = 0.02;
 /** Less than this past a picture's foot is not looking past it (a camera key's aim is kept to three decimals). */
 const FOOT_NEED = 0.005;
+/**
+ * A person already standing here at the cut moved by less than this share of the frame's width, keeping a solid thing
+ * clear (KI-709), is not moved: the spacing keeps spots to three decimals, and a held person is pulled by well under a
+ * pixel where a newcomer is pulled far (spacing.ts's HOLD_WEIGHT).
+ */
+const HELD_STILL = 0.002;
 
 /** A stage scene on its floor, before it is drawn at its set's own scale: what feetOf and atSetScale need of it. */
 interface Floored<T> {
@@ -421,32 +427,71 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
     // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
     const later = a.places ? posesAhead(spotted.params, ahead.slice(i + 1)) : undefined;
-    // On the stretch of floor the set's people can stand on, where it says (KI-694).
+    // On the stretch of floor the set's people can stand on, where it says (KI-694), clear of the solid things standing at
+    // their feet (KI-709).
     const floor = where?.stand ? ([where.stand.x0, where.stand.x1] as const) : undefined;
-    const spaceFrom = (edge: number | undefined, withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor) : null);
+    const spaceFrom = (edge: number | undefined, solids: readonly Solid[], withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids) : null);
     // The spacing found no room for them all: it says so and moves no one.
     const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === spotted.params;
-    const roomSpacing = spaceFrom(box?.x1);
-    // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its people
-    // are spaced beside that.
-    const crowded = roomy && noRoom(roomSpacing);
-    const edge = crowded ? corner!.x1 : box?.x1;
-    const spacedAhead = crowded ? spaceFrom(edge) : roomSpacing;
-    // No room for them all with the poses they take in the place's later shots as well: spaced by this shot's own poses,
-    // so that no one stands on anyone here (a later shot of the place may move them): render 4's pilot and two masked men
-    // back on the roof (SH040) were left overlapping.
-    const ownPoses = later?.size && noRoom(spacedAhead) ? spaceFrom(edge, false) : null;
-    const fitted = ownPoses && !noRoom(ownPoses) ? ownPoses : spacedAhead;
-    // Still no room for them all within the overlap rule: squeezed evenly a little past it, by this shot's own poses,
-    // rather than left where they stand (KI-774): render 4's SH044 left a phone analyst and two masked men walking on
-    // beside him 4.9% and 10.4% of the frame into each other.
-    const squeezing = noRoom(fitted) ? spaceFrom(edge, false, true) : null;
-    const spacing = squeezing && !noRoom(squeezing) ? squeezing : fitted;
+    // The ways of spacing them, from the one that keeps the most (`level`): with room for the poses they take in the
+    // place's later shots (0), by this shot's own poses (1), squeezed (2).
+    const spaceAll = (solids: readonly Solid[], level: 0 | 1 | 2) => {
+      const roomSpacing = spaceFrom(box?.x1, solids);
+      // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its
+      // people are spaced beside that.
+      const crowded = roomy && noRoom(roomSpacing);
+      const edge = crowded ? corner!.x1 : box?.x1;
+      const spacedAhead = crowded ? spaceFrom(edge, solids) : roomSpacing;
+      // No room for them all with the poses they take in the place's later shots as well: spaced by this shot's own
+      // poses, so that no one stands on anyone here (a later shot of the place may move them): render 4's pilot and two
+      // masked men back on the roof (SH040) were left overlapping.
+      const ownPoses = level >= 1 && later?.size && noRoom(spacedAhead) ? spaceFrom(edge, solids, false) : null;
+      const fitted = ownPoses && !noRoom(ownPoses) ? ownPoses : spacedAhead;
+      // Still no room for them all within the overlap rule: squeezed evenly a little past it, by this shot's own poses,
+      // rather than left where they stand (KI-774): render 4's SH044 left a phone analyst and two masked men walking on
+      // beside him 4.9% and 10.4% of the frame into each other.
+      const squeezing = level >= 2 && noRoom(fitted) ? spaceFrom(edge, solids, false, true) : null;
+      return { spacing: squeezing && !noRoom(squeezing) ? squeezing : fitted, roomSpacing, crowded, ownPoses, squeezing };
+    };
+    // Clear of every solid thing at their feet (KI-709), the solid things giving way before anything else does: where
+    // there is no room for them all clear of them, the one standing furthest back gives way, then the next, before the
+    // room for the poses of the place's later shots does (that would move them at the next cut: render 4's fast-food
+    // counter, rebuilt with its tables kept clear, moved three people by up to 14% of the frame at its cut). Nor does a
+    // solid thing move someone already standing here at the cut: one that would gives way.
+    const atFeet = solidsAtFeet(where);
+    const xsOf = (s: ReturnType<typeof spaceFrom>) => new Map((s?.params ?? spotted.params).actors.map((q) => [q.id, q.x]));
+    const heldStill = (s: ReturnType<typeof spaceFrom>, base: ReturnType<typeof spaceFrom>) => {
+      const [xs, was] = [xsOf(s), xsOf(base)];
+      return [...hold].every((id) => Math.abs((xs.get(id) ?? 0) - (was.get(id) ?? 0)) < HELD_STILL);
+    };
+    let run: ReturnType<typeof spaceAll> | null = null;
+    let keptClear = atFeet.length;
+    // Whether a solid thing gave way so as not to move someone already standing here at the cut (not only for want of room).
+    let forHeld = false;
+    search: for (const level of later?.size ? ([0, 1, 2] as const) : ([0, 2] as const)) {
+      const base = spaceAll([], level);
+      for (let k = atFeet.length; k >= 0; k--) {
+        const r = k ? spaceAll(atFeet.slice(0, k), level) : base;
+        if (noRoom(r.spacing)) continue;
+        if (k && hold.size && !heldStill(r.spacing, base.spacing)) {
+          forHeld = true;
+          continue;
+        }
+        run = r;
+        keptClear = k;
+        break search;
+      }
+    }
+    // No room for them all at all: left as they stand, the note saying what is wrong where.
+    run ??= spaceAll(atFeet, 2);
+    const gaveWay = atFeet.slice(keptClear).map((k) => k.label);
+    const { spacing, roomSpacing, crowded, ownPoses, squeezing } = run;
     const spaced = spacing ? guarded(spotted.params, 'spacing the people', spacing) : { params: spotted.params, notes: [] };
     if (spacing && spaced.params === spacing.params) {
       if (spacing === ownPoses || (spacing === squeezing && later?.size)) f.notes.push("no room for them all beside each other with the poses they take in this place's later shots: spaced by this shot's own poses (KI-764)");
       f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
     }
+    if (gaveWay.length && !noRoom(spacing)) f.notes.push(`no room for them all clear of ${gaveWay.join(', ')}${forHeld ? ' without moving whoever is already standing here at the cut' : ''}: not kept clear in this shot (KI-709)`);
     // The walk-offs added before the cut go by the side with fewer people in the way where everyone now stands (KI-772):
     // the side was picked before the spacing moved anyone.
     const picked = new Set(left.params.actors.filter((x) => x.exit && !stayed.params.actors.some((y) => y.id === x.id && y.exit)).map((x) => x.id));

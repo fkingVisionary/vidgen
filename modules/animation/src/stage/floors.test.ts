@@ -57,14 +57,14 @@ const stage = (o: Partial<RenderStageParams> = {}): RenderStageParams =>
 
 describe("the set's reading names its other floors (KI-781)", () => {
   it('the cut-out cartoon asks for them in one more line; a set read before without them is read again once', () => {
-    expect(surfacesClearSystemPrompt().endsWith(`\n${FLOORS_LINE}`)).toBe(true);
+    expect(surfacesClearSystemPrompt()).toContain(`\n${FLOORS_LINE}\n`);
     expect(FLOORS_LINE).toMatch(/^- floors: the OTHER floors or raised levels in this picture/);
     expect(FLOORS_LINE).toContain('"the basement with the vault door"');
     const answer = { floorY: 0.9, surfaces: [], keepClear: [], stand: MAIN, floors: [CAGES, VAULT] };
     expect(SurfacesOutput.safeParse(answer).success).toBe(true);
     expect(SurfacesOutput.safeParse({ ...answer, floors: [{ ...CAGES, label: undefined }] }).success).toBe(false);
     expect(storedSurfaces({ floorY: 0.58, surfaces: [], keepClear: [], stand: MAIN }, true)).toBeNull();
-    expect(storedSurfaces(depot, true)).toEqual(depot);
+    expect(storedSurfaces({ ...depot, solids: [] }, true)).toEqual({ ...depot, solids: [] });
     // A render that does not ask for floors takes a reading without them.
     expect(storedSurfaces({ floorY: 0.58, surfaces: [] }, false)).toEqual({ floorY: 0.58, surfaces: [] });
   });

@@ -266,7 +266,7 @@ describe('a place is spaced once, with room for the poses its people take in its
     const p = scene(COURT, [actor('j', 'judge', 0.4), actor('c', 'clerk', 0.52)]);
     const later = posesAhead(p, [scene(COURT, [actor('x1', 'judge', 0.4, { poses: [pose(0, 'judge', 'arms-out')] }), actor('x2', 'clerk', 0.52)])]);
     expect(0.12).toBeGreaterThan(apart(half(0.45), half(0.45)));
-    expect(spacingFaults(p, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(p, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     expect(spacingFaults(p, aspect, new Set(), [], undefined, later).overlaps).toBe(1);
     expect(spaceActors(p, aspect).params).toBe(p);
     const r = spaceActors(p, aspect, new Set(), [], new Set(), undefined, later);
@@ -353,12 +353,12 @@ describe('a place is spaced once, with room for the poses its people take in its
     // Clear of it as drawn now (the corner reckons a figure at least a standing figure's width), not with arms out.
     expect(0.35 - actorHalfWidth({ height: 0.5, poses: [] })).toBeGreaterThan(corner);
     expect(0.35 - half(1)).toBeLessThan(corner);
-    expect(spacingFaults(p, aspect, new Set(), [], corner)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(p, aspect, new Set(), [], corner)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     expect(spacingFaults(p, aspect, new Set(), [], corner, later).inCorner).toBe(1);
     const r = spaceActors(p, aspect, new Set(), [], new Set(), corner, later);
     const j = r.params.actors[0]!;
     expect(j.x - half(1)).toBeGreaterThanOrEqual(corner - 1e-3);
-    expect(spacingFaults(r.params, aspect, new Set(), [], corner, later)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+    expect(spacingFaults(r.params, aspect, new Set(), [], corner, later)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
     expect(r.notes).toEqual(['people kept clear of the narrator’s corner']);
   });
 
@@ -647,7 +647,7 @@ describe("a presenter beat's room is kept clear through its visit to the place, 
       const notes = notesOf(b, id).join('; ');
       expect(notes).toMatch(/the room for the narrator's presenter beat could not be kept clear here \(people not spaced again: no room for them all beside each other \(.*in the narrator's corner and the room for his presenter beat\)\): his corner only \(KI-760\)/);
       const p = paramsOf(b, id);
-      expect(spacingFaults(p, aspect, new Set(), [], corner.x1)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+      expect(spacingFaults(p, aspect, new Set(), [], corner.x1)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
       expect(cornerFrames(p, MS, corner, fps, 'clear')).toEqual([]);
     }
     expect(notesOf(b, 'SH001').join('; ')).toContain('people spread by their drawings’ real widths and kept clear of the narrator’s corner');

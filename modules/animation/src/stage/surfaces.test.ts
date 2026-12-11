@@ -1,6 +1,6 @@
 import type { RenderStageParams } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { FLOORS_LINE, KEEP_CLEAR_LINE, STAND_LINE, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
+import { FLOORS_LINE, KEEP_CLEAR_LINE, SOLIDS_LINE, STAND_LINE, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
 import { popRange } from './plan.ts';
 import { FIXTURE } from './direction.ts';
 
@@ -76,8 +76,8 @@ describe('the cast takes the set light', () => {
 });
 
 describe('the vehicles painted in a set are mapped, so people are not stood in front of them (STAGE-1b)', () => {
-  it('the cut-out cartoon asks for them in one more line (and where its people stand, KI-694, and its other floors, KI-781); the call without it is word for word as it was', () => {
-    expect(surfacesClearSystemPrompt()).toBe(`${surfacesSystemPrompt()}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}\n${FLOORS_LINE}`);
+  it('the cut-out cartoon asks for them in one more line (and where its people stand, KI-694, its other floors, KI-781, and its solid things, KI-709); the call without it is word for word as it was', () => {
+    expect(surfacesClearSystemPrompt()).toBe(`${surfacesSystemPrompt()}\n${KEEP_CLEAR_LINE}\n${STAND_LINE}\n${FLOORS_LINE}\n${SOLIDS_LINE}`);
     expect(surfacesSystemPrompt()).not.toContain('keepClear');
     expect(KEEP_CLEAR_LINE).toMatch(/helicopters/);
     expect(SurfacesOutput.safeParse({ floorY: 0.9, surfaces: [] }).success).toBe(true);
@@ -91,13 +91,14 @@ describe('the vehicles painted in a set are mapped, so people are not stood in f
     expect('keepClear' in cleanSurfaces({ floorY: 0.9, surfaces: [] })).toBe(false);
   });
 
-  it('a set mapped before is mapped again once for its vehicles; one mapped with them (none, too), where its people stand (KI-694) and its other floors (KI-781) is reused', () => {
+  it('a set mapped before is mapped again once for its vehicles; one mapped with them (none, too), where its people stand (KI-694), its other floors (KI-781) and its solid things (KI-709) is reused', () => {
     const before = { floorY: 0.9, surfaces: [] };
     expect(storedSurfaces(before, false)).toEqual(before);
     expect(storedSurfaces(before, true)).toBeNull();
     expect(storedSurfaces({ ...before, keepClear: [] }, true)).toBeNull();
     expect(storedSurfaces({ ...before, keepClear: [], stand: null }, true)).toBeNull();
-    expect(storedSurfaces({ ...before, keepClear: [], stand: null, floors: [] }, true)).toEqual({ ...before, keepClear: [], stand: null, floors: [] });
+    expect(storedSurfaces({ ...before, keepClear: [], stand: null, floors: [] }, true)).toBeNull();
+    expect(storedSurfaces({ ...before, keepClear: [], stand: null, floors: [], solids: [] }, true)).toEqual({ ...before, keepClear: [], stand: null, floors: [], solids: [] });
     expect(storedSurfaces(null, false)).toBeNull();
   });
 });
