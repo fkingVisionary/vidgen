@@ -1,4 +1,6 @@
 import type { RenderStageParams, RenderStylePack, StageActor, StageCameraEase, StageCameraKey, StageMotion, StagePose, StageProp, StageRotationKey } from '@docengine/core';
+import { spring } from 'remotion';
+import { msToFrame } from './timing.ts';
 
 /**
  * The stage template's motion as pure functions of time (ms from the scene
@@ -56,6 +58,13 @@ export const STAGE_SPRINGS: Record<StageMotion, Record<'enter' | 'arrive' | 'exi
 
 /** The spring a person's entrance moves on: a pop-in ('none') grows with the stage's entrance spring, anything else arrives without overshoot (KI-758). */
 export const entranceSpring = (from: StageActor['enter']['from'], motion: StageMotion): SpringConfig => STAGE_SPRINGS[motion][from === 'none' ? 'enter' : 'arrive'];
+
+/**
+ * The spring a person's exit moves on: a walk off a side on the stage's exit spring; one going off where they stand
+ * ('none') shrinks away on the arrive spring, without overshoot (KI-749): the cartoon's exit spring went past nothing,
+ * and the drawing showed upside down, a fifteenth of its size, for a few frames.
+ */
+export const exitSpring = (to: NonNullable<StageActor['exit']>['to'], motion: StageMotion): SpringConfig => STAGE_SPRINGS[motion][to === 'none' ? 'arrive' : 'exit'];
 
 /** A pop's wobble (degrees) at a frame; a calm stage's pops hold still. */
 export const popWobble = (frame: number, motion: StageMotion = 'cartoon'): number => (motion === 'calm' ? 0 : Math.sin(frame / 6) * 3);
@@ -189,6 +198,32 @@ export const sideOffset = (side: StageActor['enter']['from'], footX: number, foo
       return { dx: 0, dy: 0 };
   }
 };
+
+/** How long after setting off an actor walking or shrinking off is still drawn (s): the stage draws them no longer. */
+export const EXIT_DRAWN_SEC = 1.5;
+
+/**
+ * How the stage moves an actor on and off at a frame, as stage.tsx's Actor draws them (the KI-749 check of who a walk
+ * passes uses it too): the slide of a walk on or off a side on its spring (px across and down, on a frame `width` by
+ * `height`), and the size of a pop in or out where they stand (0..1). Null while they are not drawn: before they come
+ * on, and EXIT_DRAWN_SEC after they set off.
+ */
+export function actorMotionAt(actor: Pick<StageActor, 'x' | 'y' | 'height' | 'enter' | 'exit'>, frame: number, fps: number, motion: StageMotion, width: number, height: number): { dx: number; dy: number; scale: number } | null {
+  const enterFrame = msToFrame(actor.enter.atMs, fps);
+  if (frame < enterFrame) return null;
+  const exitFrame = actor.exit ? msToFrame(actor.exit.atMs, fps) : null;
+  if (exitFrame !== null && frame > exitFrame + fps * EXIT_DRAWN_SEC) return null;
+  const h = actor.height * height;
+  const footX = actor.x * width;
+  const footY = actor.y * height;
+  const enter = spring({ frame: frame - enterFrame, fps, config: entranceSpring(actor.enter.from, motion) });
+  const leave = exitFrame !== null && actor.exit ? spring({ frame: frame - exitFrame, fps, config: exitSpring(actor.exit.to, motion) }) : 0;
+  const from = sideOffset(actor.enter.from, footX, footY, h, width, height);
+  const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
+  // A shrink away never passes nothing (KI-749: the cartoon's exit spring drew the drawing upside down).
+  const scale = (actor.enter.from === 'none' ? enter : 1) * (actor.exit?.to === 'none' ? Math.max(0, 1 - leave) : 1);
+  return { dx: from.dx * (1 - enter) + to.dx * leave, dy: from.dy * (1 - enter) + to.dy * leave, scale };
+}
 
 // ── Props ────────────────────────────────────────────────────────────────────
 

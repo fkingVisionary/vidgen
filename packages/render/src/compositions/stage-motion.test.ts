@@ -2,7 +2,9 @@ import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, typ
 import { describe, expect, it } from 'vitest';
 import {
   CAST_GRADE_SHARE,
+  EXIT_DRAWN_SEC,
   actorBob,
+  actorMotionAt,
   castGradeOf,
   cameraAt,
   cameraTransform,
@@ -19,6 +21,7 @@ import {
   rotationAt,
   sideOffset,
   entranceSpring,
+  exitSpring,
   facingAt,
   STAGE_MOTION,
   STAGE_SPRINGS,
@@ -296,6 +299,42 @@ describe('a calm stage (an illustrated look)', () => {
     expect(entranceSpring('none', 'cartoon')).toEqual(STAGE_SPRINGS.cartoon.enter);
     expect(ratio(entranceSpring('none', 'cartoon'))).toBeLessThan(1);
     expect(entranceSpring('right', 'calm')).toEqual(STAGE_SPRINGS.calm.arrive);
+  });
+
+  it('a person going off where they stand shrinks away without passing nothing; one walking off a side keeps the exit spring (KI-749)', () => {
+    const ratio = (config: { damping: number; stiffness: number }) => config.damping / (2 * Math.sqrt(config.stiffness));
+    // Past nothing the cartoon's exit spring would scale the drawing below zero: upside down for a few frames.
+    expect(ratio(STAGE_SPRINGS.cartoon.exit)).toBeLessThan(1);
+    expect(exitSpring('none', 'cartoon')).toEqual(STAGE_SPRINGS.cartoon.arrive);
+    expect(ratio(exitSpring('none', 'cartoon'))).toBeGreaterThanOrEqual(1);
+    for (const to of ['left', 'right', 'top', 'bottom'] as const) expect(exitSpring(to, 'cartoon'), to).toEqual(STAGE_SPRINGS.cartoon.exit);
+    // A calm stage is the same either way: its springs never overshoot.
+    expect(exitSpring('none', 'calm')).toEqual(STAGE_SPRINGS.calm.exit);
+  });
+
+  it('moves a person on and off as the stage draws them: a walk slides from and to beyond the edge, a pop grows and shrinks where they stand (KI-749)', () => {
+    const fps = 30;
+    const [w, h] = [1920, 1080];
+    // On at 1 s from the left, off at 3 s to the right: frames 30 and 90.
+    const walker = { x: 0.5, y: 0.9, height: 0.5, enter: { atMs: 1000, from: 'left' as const }, exit: { atMs: 3000, to: 'right' as const } };
+    const [from, to] = [sideOffset('left', 960, 972, 540, w, h), sideOffset('right', 960, 972, 540, w, h)];
+    expect(actorMotionAt(walker, 29, fps, 'calm', w, h)).toBeNull();
+    expect(actorMotionAt(walker, 30, fps, 'calm', w, h)).toEqual({ dx: from.dx, dy: 0, scale: 1 });
+    // At their spot before they set off, on their way off after, and not drawn once EXIT_DRAWN_SEC has passed.
+    expect(Math.abs(actorMotionAt(walker, 89, fps, 'calm', w, h)!.dx)).toBeLessThan(0.5);
+    const off = actorMotionAt(walker, 95, fps, 'calm', w, h)!;
+    expect(off.dx).toBeGreaterThan(0);
+    expect(off.dx).toBeLessThan(to.dx);
+    expect(off.scale).toBe(1);
+    expect(actorMotionAt(walker, 90 + fps * EXIT_DRAWN_SEC, fps, 'calm', w, h)).not.toBeNull();
+    expect(actorMotionAt(walker, 90 + fps * EXIT_DRAWN_SEC + 1, fps, 'calm', w, h)).toBeNull();
+    // A pop never moves; on the cartoon stage it grows past full size, and shrinks away to nothing, never below it.
+    const popper = { ...walker, enter: { atMs: 1000, from: 'none' as const }, exit: { atMs: 3000, to: 'none' as const } };
+    const scales = Array.from({ length: 90 + fps * EXIT_DRAWN_SEC - 30 + 1 }, (_, i) => actorMotionAt(popper, 30 + i, fps, 'cartoon', w, h)!);
+    expect(scales.every((m) => m.dx === 0 && m.dy === 0 && m.scale >= 0)).toBe(true);
+    expect(scales[0]!.scale).toBe(0);
+    expect(Math.max(...scales.map((m) => m.scale))).toBeGreaterThan(1);
+    expect(scales.at(-1)!.scale).toBeLessThan(0.01);
   });
 
   it('counts no hops, talking or rebounds as motion in the still check: it draws none of them', () => {

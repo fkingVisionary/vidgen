@@ -1946,7 +1946,7 @@ it).
 
 ## SW-054: People come on at a side, a bubble's thing appears with its bubble, a set fills its picture, a retry is never told what it would draw, and a cutaway forgets no one
 
-Date: 2026-12-09, the cutaway rule added 2026-12-10. Status: decided by the technical lead after the owner asked for
+Date: 2026-12-09, the cutaway rule added 2026-12-10, never through someone 2026-12-11. Status: decided by the technical lead after the owner asked for
 the mistakes of story 1's hand-made cut to be built into the system so they do not come back ("Lets put some real work
 into this so we don't have to deal with it in the future"). Built as CUT-4 from what the technical lead's own
 scene-by-scene check of the cut found and fixed by hand: KI-719 to KI-724 are what it fixes; KI-714 to KI-718 and
@@ -1956,6 +1956,21 @@ KI-725 to KI-742 hold what the cut placed by hand and the system does not do yet
   through whatever the set draws above them, and one from the bottom through the floor (the cut had two robbers drop
   through a cage onto a balcony). A person comes on and goes off at the nearer side; things are still thrown or
   dropped in, as props. `applyStagingRules`, with a note.
+- **Never through someone** (added 2026-12-11, KI-749). A walk on or off is one drawing sliding between the frame's edge
+  and the walker's spot, over or under whoever stands on its way: render 4's young officer walked off through the man
+  beside him, his legs between the other man's, and story 1 rebuilt from render 4's drawings had 12 of its 46 walks
+  off and 5 of its 19 walks on cross someone in the frame (a man walked on through the seated man in the police
+  office). Each walk is now played frame by frame as the renderer draws it, everyone else's walks and pops as well
+  (one function for both, `actorMotionAt`), and one that overlaps someone at one height in the frame by more than a
+  fifth of the narrower, beyond what the two overlap standing, is a pop where they stand instead: they grow in or
+  shrink away, as most people already come on. A walk off the build added before a cut goes by the other side where
+  that passes no one; a side the choreographer chose is never turned round, since it may lead to a door or a vehicle
+  the set paints there and doors are not read yet (KI-727). A shrink away moves without overshoot (the cartoon's exit
+  spring drew the drawing upside down for a few frames). `waysClear` in `stage/places.ts`, with a note. Story 1: 11
+  walks off and 5 walks on become pops and one walk off goes by the other side; nothing else changes. Not taken: the
+  camera's view as what counts (the camera is not final when the build decides; story 1's final cameras showed every
+  crossing the frame did); walks at a person's own pace, so two leaving together walk side by side rather than both
+  pop (it changes the look of every walk, and a longer walk crosses more people: KI-789); delaying the one behind.
 - **What a bubble holds comes and goes with it.** A prop shows at its full size from its first key while its bubble
   springs open from nothing, so a prop put in a bubble on the same word was seen outside it, stuck on the scenery (the
   GPS on a tree). A prop whose first key lies in a bubble now appears once the bubble has opened (`BUBBLE_OPEN_MS`,

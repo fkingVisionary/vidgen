@@ -6,6 +6,7 @@ import { usePreload } from './images.ts';
 import { SceneLabel } from './parts.tsx';
 import {
   actorBob,
+  actorMotionAt,
   cameraAt,
   cameraTransform,
   castGradeOf,
@@ -18,8 +19,6 @@ import {
   poseSquash,
   propAt,
   rotationAt,
-  sideOffset,
-  entranceSpring,
   STAGE_SPRINGS,
   stageMotionOf,
   turnAbout,
@@ -149,19 +148,14 @@ const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
 const Actor: FC<{ actor: StageActor; seed: string; filter?: string }> = ({ actor, seed, filter }) => {
   const { frame, fps, ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
-  const enterFrame = msToFrame(actor.enter.atMs, fps);
-  if (frame < enterFrame) return null;
-  const exitFrame = actor.exit ? msToFrame(actor.exit.atMs, fps) : null;
-  if (exitFrame !== null && frame > exitFrame + fps * 1.5) return null;
+  const motion = stageMotionOf(style);
+  // Walking on or off a side, or popping in or out where they stand (the KI-749 check measures walks the same way).
+  const moving = actorMotionAt(actor, frame, fps, motion, width, height);
+  if (!moving) return null;
   const h = actor.height * height;
   const footX = actor.x * width;
   const footY = actor.y * height;
-  const motion = stageMotionOf(style);
-  const enter = spring({ frame: frame - enterFrame, fps, config: entranceSpring(actor.enter.from, motion) });
-  const leave = exitFrame !== null ? spring({ frame: frame - exitFrame, fps, config: STAGE_SPRINGS[motion].exit }) : 0;
-  const from = sideOffset(actor.enter.from, footX, footY, h, width, height);
-  const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
-  const scale = (actor.enter.from === 'none' ? enter : 1) * (actor.exit?.to === 'none' ? 1 - leave : 1);
+  const scale = moving.scale;
   const bob = actorBob(actor, ms, random(`${seed}:${actor.id}:phase`) * Math.PI * 2, motion);
   const squash = poseSquash(actor.poses, ms, motion);
   const pose = actor.poses[poseIndexAt(actor.poses, ms)]!;
@@ -169,8 +163,8 @@ const Actor: FC<{ actor: StageActor; seed: string; filter?: string }> = ({ actor
   const flip = facingAt(actor, ms);
   // The pose moved sideways so the head stays where the first pose had it (KI-735), mirrored with the actor.
   const shift = poseShiftOf(pose, h, flip);
-  const left = footX + shift + from.dx * (1 - enter) + to.dx * leave;
-  const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
+  const left = footX + shift + moving.dx;
+  const top = footY + moving.dy - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
   // One head size whatever the pose does (STAGE-1): a seated or crouching pose is drawn smaller, its feet where they were.
   const ph = h * (pose.scale ?? 1);
   return (

@@ -7,7 +7,7 @@ import { floorNamed, onFloor, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
@@ -497,8 +497,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // the side was picked before the spacing moved anyone.
     const picked = new Set(left.params.actors.filter((x) => x.exit && !stayed.params.actors.some((y) => y.id === x.id && y.exit)).map((x) => x.id));
     const siding = picked.size ? walkOffSides(spaced.params, picked) : null;
-    const sided = siding ? guarded(spaced.params, 'picking the side people walk off by', siding) : { params: spaced.params, notes: [] };
-    if (siding && sided.params === siding.params) f.notes.push(...siding.notes);
+    const walked = siding ? guarded(spaced.params, 'picking the side people walk off by', siding) : { params: spaced.params, notes: [] };
+    if (siding && walked.params === siding.params) f.notes.push(...siding.notes);
+    // No one comes on or goes off through someone (KI-749): where everyone now stands, a walk on or off that would slide
+    // across someone is a pop where they stand instead (a walk off the build added goes by the other side where that is
+    // clear). The spacing and the narrator's corner keep everyone's left to right order, so who is in whose way holds.
+    const ways = waysClear(walked.params, { motion, picked, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) });
+    const sided = ways.params !== walked.params ? guarded(walked.params, 'keeping the ways on and off clear of people', ways) : walked;
+    if (ways.params !== walked.params && sided.params === ways.params) f.notes.push(...ways.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
     const turning = a.places ? faceTheAction(sided.params, sceneMs, hold) : null;

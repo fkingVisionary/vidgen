@@ -3610,6 +3610,29 @@ now looks at the next scene's staging as it stages each one
   robbers. Whoever sets off at the same moment counts as in the way, so
   two who leave together go one each side; a side the choreographer
   chose stays.
+- `waysClear` (after `walkOffSides`, before `faceTheAction`, KI-749): no
+  one comes on or goes off through someone. Each walk on or off a side
+  is played frame by frame as the renderer draws it (`actorMotionAt` in
+  `@docengine/render`, which `stage.tsx`'s Actor draws with: the slide
+  on its spring, the size of a pop in or a shrink away) against
+  everyone else's walks and pops, over the `EXIT_DRAWN_SEC` (1.5 s) a
+  walk is drawn for. `passedBy` names whoever, at one height in the
+  frame (drawings overlapping up and down by more than `ONE_HEIGHT`, a
+  fifth of the shorter), it overlaps inside the frame by more than
+  `PASSES` (a fifth of the narrower) beyond what the two overlap
+  standing. Such a walk is a pop where they stand instead; a walk off
+  the build added (`leaveBeforeCut`'s) goes by the other side where
+  that passes no one; the choreographer's side is never turned round
+  (it may lead to a door or a vehicle, KI-727). The people are looked at
+  again until nothing changes. The camera is not final yet, so the
+  whole frame counts (story 1's final cameras showed every crossing the
+  frame did). Each walk takes the same time whatever its length, so two
+  leaving by one side together slide into each other at the edge and
+  both pop (KI-789). A shrink away ('none') moves on the arrive spring
+  (`exitSpring`): the cartoon's exit spring overshot past nothing and
+  drew the drawing upside down for a few frames. Story 1 rebuilt: 11
+  walks off and 5 walks on became pops, one walk off went by the other
+  side.
 - `heldAtCut` and `keepFacing`: whoever is still there at the cut faces
   the way they faced (the map of places to facings, `facingAfter`, is
   carried like the blocking) and keeps their spot: `spaceActors` weighs

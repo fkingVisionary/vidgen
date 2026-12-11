@@ -1,9 +1,9 @@
-import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StagePose } from '@docengine/core';
-import { STAGE_MOTION, facingAt, poseIndexAt } from '@docengine/render';
+import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageMotion, type StagePose } from '@docengine/core';
+import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { posesFolded } from './framing.ts';
-import { poseShift } from './motion.ts';
+import { poseShift, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
-import { ACTOR_HEIGHT } from './rules.ts';
+import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
 
@@ -511,6 +511,124 @@ export function walkOffSides(p: RenderStageParams, picked: ReadonlySet<string>):
   });
   if (!turned) return { params: p, notes: [] };
   return { params: { ...p, actors }, notes: [`${turned} person(s) walk off by the other side: fewer people in the way (else the nearer) where everyone now stands (KI-772)`] };
+}
+
+// ── No one comes on or goes off through someone (KI-749) ──────────────────────────────────────────────────────────
+
+/** Two drawings are at one height in the picture when they overlap up and down by more than this share of the shorter. */
+const ONE_HEIGHT = 0.2;
+/** A walk passes someone when it overlaps their drawing by more than this share of the narrower, beyond what the two overlap standing. */
+const PASSES = 0.2;
+
+type Side = 'left' | 'right';
+const otherSide = (side: Side): Side => (side === 'left' ? 'right' : 'left');
+
+/** How tall a person's drawing is at a time: their height at the pose then showing (a seated pose is drawn smaller). */
+const drawnTall = (a: StageActor, ms: number): number => a.height * (a.poses[poseIndexAt(a.poses, ms)]!.scale ?? 1);
+
+/** Whether two people's drawings are at one height in the picture at a time (people on two floors of a set are not). */
+function atOneHeight(a: StageActor, o: StageActor, ms: number): boolean {
+  const [ha, ho] = [drawnTall(a, ms), drawnTall(o, ms)];
+  return Math.min(a.y, o.y) - Math.max(a.y - ha, o.y - ho) > ONE_HEIGHT * Math.min(ha, ho);
+}
+
+/**
+ * Where a person's drawing is across the frame at a time, standing at their spot: its middle (the pose moved sideways
+ * to keep the head in place, KI-735, mirrored the way they face then) and half its width (the pose's own shape where
+ * the picture is known, else a standing figure's), shares of the frame's width.
+ */
+function standingSpan(a: StageActor, ms: number, aspect: SpriteAspect | undefined): { mid: number; half: number } {
+  const pose = a.poses[poseIndexAt(a.poses, ms)]!;
+  const shape = aspect?.(pose.sprite);
+  const half = shape ? (a.height * shape * (pose.scale ?? 1)) / FRAME_ASPECT / 2 : halfWidth(a);
+  return { mid: a.x + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT, half };
+}
+
+/** How far two drawings overlap across the frame, as much of it as shows between `from` and `to` (shares of its width). */
+const overlapOf = (p: { mid: number; half: number }, q: { mid: number; half: number }, from = -Infinity, to = Infinity) =>
+  Math.max(0, Math.min(p.mid + p.half, q.mid + q.half, to) - Math.max(p.mid - p.half, q.mid - q.half, from));
+
+/**
+ * Whom someone's walk on from a side (`way` 'on') or off by one ('off') passes (KI-749): a person at one height with
+ * them in the picture whose drawing theirs overlaps, frame by frame as the stage draws the two (actorMotionAt: each
+ * walk, pop and shrink on its spring, the other's as well), by more than PASSES of the narrower beyond what the two
+ * overlap standing at their spots, inside the frame (the camera is not final when this is decided, and may show any of
+ * it; story 1's final cameras showed every such pass the frame did). A walk is one drawing sliding over or under
+ * whoever is on its way; two walking off by one side together slide to one place beyond the frame's edge, the one
+ * behind into the one ahead.
+ */
+export function passedBy(a: StageActor, all: readonly StageActor[], way: 'on' | 'off', o: { motion: StageMotion; aspect?: SpriteAspect }): StageActor[] {
+  const fps = RENDER_LIMITS.fps;
+  const startMs = way === 'on' ? a.enter.atMs : (a.exit?.atMs ?? 0);
+  const first = Math.round((startMs * fps) / 1000);
+  const last = first + Math.ceil(fps * EXIT_DRAWN_SEC);
+  return all.filter((b) => {
+    if (b === a || b.id === a.id || !atOneHeight(a, b, startMs)) return false;
+    const [sa, sb] = [standingSpan(a, startMs, o.aspect), standingSpan(b, startMs, o.aspect)];
+    const allowed = overlapOf(sa, sb) + PASSES * 2 * Math.min(sa.half, sb.half);
+    for (let f = first; f <= last; f++) {
+      const [ma, mb] = [actorMotionAt(a, f, fps, o.motion, FRAME_ASPECT, 1), actorMotionAt(b, f, fps, o.motion, FRAME_ASPECT, 1)];
+      if (!ma || !mb) continue;
+      const pa = { mid: sa.mid + ma.dx / FRAME_ASPECT, half: sa.half * ma.scale };
+      const pb = { mid: sb.mid + mb.dx / FRAME_ASPECT, half: sb.half * mb.scale };
+      if (overlapOf(pa, pb, 0, 1) > allowed + 1e-9) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * No one comes on or goes off through someone (KI-749). A walk on or off is one drawing sliding between the frame's
+ * edge and the walker's spot, over or under whoever stands on the way: render 4's young officer going off to the right
+ * slid behind the man beside him, his legs showing between the other man's for a few frames (extra legs), and story 1
+ * rebuilt had 12 of its 46 walks off (four of them two people walking off together) and 5 of its 19 walks on pass
+ * someone. Someone whose walk on or off passes someone (passedBy) comes on or goes off where they stand instead, as
+ * most people already come on (a pop: they grow in or shrink away); a walk off the build added before a cut (`picked`:
+ * leaveBeforeCut's, its side picked by the build) goes by the other side where that walk passes no one. A side the
+ * choreographer chose is not turned round: it may lead to a door or a vehicle the set paints there (doors are not read
+ * yet, KI-727). A change can put someone in another's way (one shrinking away where they stand no longer leads the way
+ * off), so the people are looked at again until none is.
+ */
+export function waysClear(p: RenderStageParams, o: { motion: StageMotion; aspect?: SpriteAspect; picked?: ReadonlySet<string> }): { params: RenderStageParams; notes: string[] } {
+  const picked = o.picked ?? new Set<string>();
+  const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
+  let actors = p.actors;
+  const why = new Map<string, string>();
+  const turned = new Set<string>();
+  const names = (os: readonly StageActor[]) => os.map((x) => x.id).join(', ');
+  // Each person changes at most three times (a walk off turned, then where they stand; a walk on): rounds enough for all.
+  for (let round = 0; round <= p.actors.length * 3; round++) {
+    const now = actors;
+    let changed = false;
+    const moved = now.map((a) => {
+      let next = a;
+      const exit = a.exit;
+      if (exit && (exit.to === 'left' || exit.to === 'right')) {
+        const way = passedBy(a, now, 'off', look);
+        if (way.length) {
+          const other = otherSide(exit.to);
+          const turn = picked.has(a.id) && !turned.has(a.id) && !passedBy({ ...a, exit: { atMs: exit.atMs, to: other } }, now, 'off', look).length;
+          if (turn) turned.add(a.id);
+          why.set(`${a.id} off`, turn ? `${a.id} walks off to the ${other}, not the ${exit.to} through ${names(way)}` : `${a.id} goes off where they stand rather than walk off to the ${exit.to} through ${names(way)}`);
+          next = { ...next, exit: { atMs: exit.atMs, to: turn ? other : 'none' } };
+        }
+      }
+      const enter = a.enter;
+      if (enter.from === 'left' || enter.from === 'right') {
+        const way = passedBy(a, now, 'on', look);
+        if (way.length) {
+          why.set(`${a.id} on`, `${a.id} comes on where they stand rather than walk on from the ${enter.from} through ${names(way)}`);
+          next = { ...next, enter: { atMs: enter.atMs, from: 'none' } };
+        }
+      }
+      if (next !== a) changed = true;
+      return next;
+    });
+    if (!changed) break;
+    actors = moved;
+  }
+  if (actors === p.actors) return { params: p, notes: [] };
+  return { params: { ...p, actors }, notes: [`${[...why.values()].join('; ')} (KI-749)`] };
 }
 
 /**

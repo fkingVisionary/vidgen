@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { buildScenes } from './build.ts';
 import { MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
-import { ARRIVE_MS, LEAVE_MIN_MS, LEAVE_MS, SEEN_MS, TURN_FROM, faceTheAction, facingAfter, keepFacing, leaveBeforeCut, openingPeople, walkOffSides } from './places.ts';
+import { ARRIVE_MS, LEAVE_MIN_MS, LEAVE_MS, SEEN_MS, TURN_FROM, faceTheAction, facingAfter, keepFacing, leaveBeforeCut, openingPeople, passedBy, walkOffSides, waysClear } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -167,6 +167,76 @@ describe('a walk-off goes by the side with fewer people in the way where everyon
     expect(reader.exit).toEqual({ atMs: at, to: 'left' });
     expect(facingAt(reader, at + 1)).toBe(true);
     expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) walk off by the other side: fewer people in the way (else the nearer) where everyone now stands (KI-772)']));
+  });
+});
+
+describe('no one comes on or goes off through someone (KI-749)', () => {
+  const at = MS - LEAVE_MS;
+  const calm = { motion: 'calm' as const, aspect: () => 0.5 };
+  const ids = (os: readonly StageActor[]) => os.map((o) => o.id);
+
+  it('a walk passes whoever stands on its way, frame by frame as the stage draws it; not someone behind, gone, not yet on or above', () => {
+    // Render 4: a young officer walking off to the right slid behind the man beside him, his legs between the other's.
+    const officer = actor('a1', 'officer', 0.4, { exit: { atMs: at, to: 'right' } });
+    const beside = actor('a2', 'crew-1', 0.6);
+    expect(ids(passedBy(officer, [officer, beside, actor('a3', 'crew-2', 0.2)], 'off', calm))).toEqual(['a2']);
+    // Gone before he sets off, on only once he is out of the frame, or up on a gallery: not in his way.
+    expect(passedBy(officer, [officer, { ...beside, exit: { atMs: at - 1000, to: 'none' } }], 'off', calm)).toEqual([]);
+    expect(passedBy(officer, [officer, { ...beside, enter: { atMs: at + 1500, from: 'none' } }], 'off', calm)).toEqual([]);
+    expect(passedBy(officer, [officer, { ...beside, y: 0.4 }], 'off', calm)).toEqual([]);
+    // Walking on from the right passes the man there; from the left, no one.
+    const comer = actor('a4', 'reader', 0.4, { enter: { atMs: 500, from: 'right' } });
+    expect(ids(passedBy(comer, [comer, beside], 'on', calm))).toEqual(['a2']);
+    expect(passedBy({ ...comer, enter: { atMs: 500, from: 'left' } }, [comer, beside], 'on', calm)).toEqual([]);
+    // Two walking off by one side together slide to one place beyond the frame's edge: the one behind into the one
+    // ahead, inside the frame. Close to the edge, and a beat apart, they meet only beyond it.
+    const pair = [actor('a1', 'officer', 0.4, { exit: { atMs: at, to: 'right' } }), actor('a2', 'crew-1', 0.6, { exit: { atMs: at, to: 'right' } })];
+    expect(ids(passedBy(pair[0]!, pair, 'off', calm))).toEqual(['a2']);
+    const apart = [actor('a1', 'officer', 0.8, { exit: { atMs: at, to: 'right' } }), actor('a2', 'crew-1', 0.9, { exit: { atMs: at - 300, to: 'right' } })];
+    expect(passedBy(apart[0]!, apart, 'off', calm)).toEqual([]);
+  });
+
+  it("whoever's walk passes someone comes on or goes off where they stand; a walk-off the build added goes by the other side where that passes no one", () => {
+    const p = scene(HANGAR, [
+      actor('a1', 'officer', 0.4, { exit: { atMs: at, to: 'right' } }),
+      actor('a2', 'crew-1', 0.6),
+      actor('a3', 'reader', 0.75, { enter: { atMs: 500, from: 'left' } }),
+    ]);
+    const r = waysClear(p, calm);
+    expect(r.params.actors.map((a) => [a.enter, a.exit ?? null])).toEqual([
+      [{ atMs: 0, from: 'none' }, { atMs: at, to: 'none' }],
+      [{ atMs: 0, from: 'none' }, null],
+      [{ atMs: 500, from: 'none' }, null],
+    ]);
+    expect(r.params.actors[1]).toBe(p.actors[1]);
+    expect(r.notes).toEqual(['a1 goes off where they stand rather than walk off to the right through a2, a3; a3 comes on where they stand rather than walk on from the left through a1, a2 (KI-749)']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Sent off before the cut by the build: by the left, where no one is in the way. The choreographer's side stays
+    // (it may lead to a door or a vehicle).
+    const picked = waysClear(p, { ...calm, picked: new Set(['a1']) });
+    expect(picked.params.actors[0]!.exit).toEqual({ atMs: at, to: 'left' });
+    expect(picked.notes[0]).toMatch(/^a1 walks off to the left, not the right through a2, a3; /);
+    // No one in anyone's way: the very same scene, no note.
+    const clear = scene(HANGAR, [actor('a1', 'officer', 0.7, { exit: { atMs: at, to: 'right' } }), actor('a2', 'crew-1', 0.3, { enter: { atMs: 500, from: 'left' } })]);
+    expect(waysClear(clear, calm)).toEqual({ params: clear, notes: [] });
+    expect(waysClear(clear, calm).params).toBe(clear);
+  });
+
+  it('a pop out on the cartoon stage still counts as gone: someone shrinking away is passed only while still drawn', () => {
+    // Shrinking where she stands from a moment before; he sets off as she is all but gone.
+    const goes = actor('a2', 'crew-1', 0.6, { exit: { atMs: at - 600, to: 'none' } });
+    const officer = actor('a1', 'officer', 0.4, { exit: { atMs: at, to: 'right' } });
+    expect(passedBy(officer, [officer, goes], 'off', { ...calm, motion: 'cartoon' })).toEqual([]);
+    expect(ids(passedBy(officer, [officer, { ...goes, exit: { atMs: at + 100, to: 'none' } }], 'off', { ...calm, motion: 'cartoon' }))).toEqual(['a2']);
+  });
+
+  it('in the scene builder: someone the choreographer sends off through the man beside them goes off where they stand', () => {
+    const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const shots = [planned('SH001', 0, scene(HANGAR, [actor('o1', 'officer', 0.35, { exit: { atMs: 2500, to: 'right' } }), actor('c1', 'crew-1', 0.65)]))];
+    const built = buildScenes({ planned: shots, has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() } });
+    const p = built.final[0]!.params as RenderStageParams;
+    expect(p.actors.find((a) => a.id === 'o1')!.exit).toEqual({ atMs: 2500, to: 'none' });
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['o1 goes off where they stand rather than walk off to the right through c1 (KI-749)']));
   });
 });
 
