@@ -1,6 +1,7 @@
-import type { StageProp } from '@docengine/core';
+import type { RenderStageParams, StageProp } from '@docengine/core';
 import { withArticle } from '../visual-policy.ts';
-import { FLOOR_Y } from './rules.ts';
+import type { SpriteAspect } from './motion.ts';
+import { FLOOR_Y, FRAME_ASPECT } from './rules.ts';
 import { spritePath, type CastPlan } from './types.ts';
 
 /**
@@ -184,4 +185,70 @@ export function onTheFloor(prop: StageProp, floorY: number = FLOOR_Y): StageProp
   const keys = moves ? path.map((k) => ({ atMs: k.atMs, x: k.x, y, rotation: 0 })) : [{ atMs: prop.keys[0]!.atMs, x: last.x, y, rotation: 0 }];
   // Never carried on a plank or a scale pan (attachTo), never bouncing in.
   return { id: prop.id, sprite: prop.sprite, height: prop.height, keys, arc: 0, ...(moves ? { landing: 'none' as const } : {}), zIndex: Math.min(prop.zIndex, 9), placement: moves ? 'moves' : 'rests' };
+}
+
+/** The gap kept between two large objects standing side by side, as a share of the frame's width. */
+export const LARGE_GAP = 0.02;
+/** How far two large objects may reach into each other before they count as one standing over the other (a share of the frame's width). */
+const LARGE_TOUCH = 0.01;
+
+/** Where a large object stands still the whole shot (its one key's x), or null for one on the move. */
+const standingAt = (prop: StageProp): number | null => (prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 1e-6) ? prop.keys[0]!.x : null);
+
+/**
+ * Large objects side by side (SYS-1). All large objects stand on the one floor line, so two of them reaching into each
+ * other stand in each other: render 4's two police helicopters, one drawing used twice 0.07 of the frame apart at
+ * Sörentorp (SH018) and in the depot's yard (SH019, SH020, SH024), were drawn as one helicopter with two rotor masts
+ * and two tails. Where any two of a shot's resting large objects overlap, or one of them stands left of `from` (the
+ * right edge of the narrator's corner, which would otherwise move it into the next one), all of them are stood side by
+ * side, a small gap between each, left to right as the plan put them, the row centred where the plan centred them and
+ * kept between `from` and the frame's right edge; where that cannot hold them all side by side, the plan's last ones
+ * are left out (the plan names the one that matters first), as the camera framing its people would show no more than
+ * a sliver of them. One on the move (a car driving off) is left as it is. Each change is noted.
+ */
+export function largeApart(p: RenderStageParams, aspect: SpriteAspect, large: Pick<LargeProps, 'sprites'>, from = 0): { params: RenderStageParams; notes: string[] } {
+  const width = (prop: StageProp) => (prop.height * (aspect(prop.sprite) ?? 1)) / FRAME_ASPECT;
+  const resting = p.props.flatMap((prop, order) => {
+    const x = large.sprites.has(prop.sprite) && !prop.piece && prop.attachTo === undefined ? standingAt(prop) : null;
+    return x === null ? [] : [{ prop, order, x, w: width(prop) }];
+  });
+  if (resting.length < 2) return { params: p, notes: [] };
+  const byX = [...resting].sort((a, b) => a.x - b.x || a.order - b.order);
+  const overlapping = byX.some((a, i) => byX.slice(i + 1).some((b) => Math.min(a.x + a.w / 2, b.x + b.w / 2) - Math.max(a.x - a.w / 2, b.x - b.w / 2) > LARGE_TOUCH));
+  const cornered = byX.some((r) => r.x - r.w / 2 < from - 1e-6);
+  if (!overlapping && !cornered) return { params: p, notes: [] };
+  const notes: string[] = [];
+  // As many as the room right of the corner holds side by side, the plan's first ones.
+  const room = 1 - from;
+  const kept = [...resting].sort((a, b) => a.order - b.order);
+  const rowWidth = (row: readonly { w: number }[]) => row.reduce((sum, r) => sum + r.w, 0) + LARGE_GAP * (row.length - 1);
+  while (kept.length > 1 && rowWidth(kept) > room + 1e-9) {
+    const out = kept.pop()!;
+    notes.push(`prop ${out.prop.id} left out: no room in the frame beside the other large ${kept.length === 1 ? 'object' : 'objects'} (${kept.map((k) => k.prop.id).join(', ')}) for it to stand clear of them${from > 0 ? " and of the narrator's corner" : ''} (two large objects never stand in each other)`);
+  }
+  const row = kept.sort((a, b) => a.x - b.x || a.order - b.order);
+  const total = rowWidth(row);
+  const centre = row.reduce((sum, r) => sum + r.x, 0) / row.length;
+  // One alone too wide for the room right of the corner stays where the plan put it (the corner's clearing moves it).
+  if (row.length === 1 && total > room + 1e-9) {
+    const props = p.props.filter((prop) => prop === row[0]!.prop || !resting.some((r) => r.prop === prop));
+    return { params: { ...p, props }, notes };
+  }
+  const left = Math.min(Math.max(centre - total / 2, from), Math.max(from, 1 - total));
+  const xs = new Map<string, number>();
+  let at = left;
+  for (const r of row) {
+    xs.set(r.prop.id, Math.round((at + r.w / 2) * 1000) / 1000);
+    at += r.w + LARGE_GAP;
+  }
+  const outIds = new Set(resting.filter((r) => !xs.has(r.prop.id)).map((r) => r.prop.id));
+  const props = p.props
+    .filter((prop) => !outIds.has(prop.id))
+    .map((prop) => {
+      const x = xs.get(prop.id);
+      if (x === undefined || Math.abs(x - prop.keys[0]!.x) < 1e-6) return prop;
+      notes.push(`prop ${prop.id} moved from x ${Math.round(prop.keys[0]!.x * 1000) / 1000} to ${x}: large objects stand side by side, never in each other`);
+      return { ...prop, keys: prop.keys.map((k) => ({ ...k, x })) };
+    });
+  return { params: { ...p, props }, notes };
 }

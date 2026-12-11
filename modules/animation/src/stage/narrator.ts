@@ -90,6 +90,7 @@ import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
+import { LARGE_GAP } from './scale.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
@@ -334,11 +335,13 @@ function clearActors(actors: readonly StageActor[], corner: NarratorBox, aspect?
 /**
  * A free prop's resting places clear of the corner (its last key, and any key it holds for longer than a crossing); a
  * throw in flight may pass it. A large object (its sprite in `large`, PILOT-FIX-5a) moves along the floor, never onto
- * a table.
+ * a table, and pushes along with it the large objects it would otherwise stand in (SYS-1: the depot yard's two
+ * helicopters, stood side by side, were put back into each other when the left one was moved out of the corner).
  */
 function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: SetSurfaces | null | undefined, aspect?: SpriteAspect, large?: ReadonlySet<string>): { props: StageProp[]; moved: number } {
   let moved = 0;
-  const out = props.map((prop) => {
+  const pushed = new Set<number>();
+  const out = props.map((prop, index) => {
     if (prop.attachTo !== undefined) return prop;
     const floorOnly = !!large?.has(prop.sprite);
     let changed = false;
@@ -359,8 +362,23 @@ function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: 
     });
     if (!changed) return prop;
     moved++;
+    pushed.add(index);
     return { ...prop, keys };
   });
+  // Left to right, each large object standing still that one moved here would stand in (or that was moved into one)
+  // moves along beside it.
+  const still = (prop: StageProp) => !!large?.has(prop.sprite) && prop.attachTo === undefined && prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 1e-6);
+  const row = out.map((prop, index) => ({ prop, index })).filter((r) => still(r.prop)).sort((a, b) => a.prop.keys[0]!.x - b.prop.keys[0]!.x);
+  for (let j = 1; j < row.length; j++) {
+    const left = out[row[j - 1]!.index]!;
+    const right = out[row[j]!.index]!;
+    if (!pushed.has(row[j - 1]!.index) && !pushed.has(row[j]!.index)) continue;
+    const need = round3(left.keys[0]!.x + propHalfWidth(left, aspect) + LARGE_GAP + propHalfWidth(right, aspect));
+    if (right.keys[0]!.x >= need - 1e-6) continue;
+    out[row[j]!.index] = { ...right, keys: right.keys.map((k) => ({ ...k, x: need })) };
+    if (!pushed.has(row[j]!.index)) moved++;
+    pushed.add(row[j]!.index);
+  }
   return { props: out, moved };
 }
 

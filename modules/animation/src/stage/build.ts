@@ -14,9 +14,10 @@ import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pos
 import { toSetScale } from './set-scale.ts';
 import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
-import type { LargeProps } from './scale.ts';
+import { largeApart, type LargeProps } from './scale.ts';
 import { objectsKept } from './prop-cuts.ts';
 import { lightsKept } from './light.ts';
+import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
 import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
@@ -57,7 +58,9 @@ import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Am
  *   turning round where that changes (places.ts).
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
- *   hand-held one; the narrator's corner moves it along the floor.
+ *   hand-held one; the narrator's corner moves it along the floor. With
+ *   `spriteAspect` too, two large objects stand side by side, never in each
+ *   other, the plan's last ones left out where the frame has no room (SYS-1).
  * - With `captions` (the band the channel's captions are burned over, KI-739),
  *   once the camera is final a prop under the band is set down where it is
  *   clear of it all through the shot (captions.ts), clear of the narrator's
@@ -322,6 +325,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     return a.poseHead ? withHeadsKept(scaled, a.poseHead) : scaled;
   };
   const ahead = a.places && a.spriteAspect ? finals.map((f) => (f ? prepared(f.params) : null)) : [];
+  // Each person's drawings the story uses: what someone drawn on the move stands in instead (SYS-1).
+  const drawn = a.places ? posesDrawn(finals.map((g) => g?.params ?? null)) : null;
   // What each stage scene keeps clear for the narrator: his corner, and the room for a presenter beat of his in its visit to
   // the place (KI-760); and what it did keep clear, once staged (his corner only where the room could not be).
   const boxes = corner ? visitBoxes(dressed.scenes.map((x) => x.id), finals.map((f) => (f ? (placeOfSet(f.params.set) ?? '') : null)), corner, a.rooms) : [];
@@ -380,12 +385,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
     }
+    // Large objects side by side, never one standing in another (SYS-1): two copies of the one helicopter drawn as one.
+    // Right of the narrator's corner (or the room for his presenter beat), which would otherwise push them together.
+    const apart = a.large && a.spriteAspect ? largeApart(grounded.params, a.spriteAspect, a.large, box?.x1 ?? 0) : null;
+    const sideBySide = apart ? guarded(grounded.params, 'standing the large objects side by side', apart) : { params: grounded.params, notes: [] };
+    if (apart && sideBySide.params === apart.params) f.notes.push(...apart.notes);
     // Someone still standing here when the story last left this place is already here at the cut, not popping up
     // again (CUT-3), after a cutaway as well (CUT-4), and faces the way they faced (KI-740).
     // A copy of a person this shot draws more often than the place remembers them is new to it (KI-767).
-    const fresh = a.places && place ? copiesNew(grounded.params, blocking.get(place)) : new Set<string>();
-    const staying = a.places && place ? alreadyHere(grounded.params, standingIn(standing, place), place, fresh) : null;
-    const stayed = staying ? guarded(grounded.params, 'keeping people on at the cut', staying) : { params: grounded.params, notes: [] };
+    const fresh = a.places && place ? copiesNew(sideBySide.params, blocking.get(place)) : new Set<string>();
+    const staying = a.places && place ? alreadyHere(sideBySide.params, standingIn(standing, place), place, fresh) : null;
+    const stayed = staying ? guarded(sideBySide.params, 'keeping people on at the cut', staying) : { params: sideBySide.params, notes: [] };
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
     // No one vanishes at a straight cut within one place (KI-736, KI-740): whoever the next shot of it does not open on
     // walks off before the cut.
@@ -493,22 +503,35 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
     }
     if (gaveWay.length && !noRoom(spacing)) f.notes.push(`no room for them all clear of ${gaveWay.join(', ')}${forHeld ? ' without moving whoever is already standing here at the cut' : ''}: not kept clear in this shot (KI-709)`);
+    // People drawn on the move walk on and off (SYS-1): someone popping up or shrinking away mid-stride walks on or off by
+    // the nearer side (the other where the narrator's corner is), where the way is clear (below).
+    const strolling = a.places ? walksOnAndOff(spaced.params, { hold, narrator: corner ? (corner.x0 + corner.x1 < 1 ? 'left' : 'right') : null }) : null;
+    const strolled = strolling && strolling.params !== spaced.params ? guarded(spaced.params, 'walking on and off the people drawn on the move', strolling) : { params: spaced.params, notes: [] };
+    const strolledOff = strolling && strolled.params === strolling.params ? strolling.off : new Set<string>();
+    if (strolling && strolled.params === strolling.params) f.notes.push(...strolling.notes);
     // The walk-offs added before the cut go by the side with fewer people in the way where everyone now stands (KI-772):
     // the side was picked before the spacing moved anyone.
     const picked = new Set(left.params.actors.filter((x) => x.exit && !stayed.params.actors.some((y) => y.id === x.id && y.exit)).map((x) => x.id));
-    const siding = picked.size ? walkOffSides(spaced.params, picked) : null;
-    const walked = siding ? guarded(spaced.params, 'picking the side people walk off by', siding) : { params: spaced.params, notes: [] };
+    const siding = picked.size ? walkOffSides(strolled.params, picked) : null;
+    const walked = siding ? guarded(strolled.params, 'picking the side people walk off by', siding) : { params: strolled.params, notes: [] };
     if (siding && walked.params === siding.params) f.notes.push(...siding.notes);
     // No one comes on or goes off through someone (KI-749): where everyone now stands, a walk on or off that would slide
     // across someone is a pop where they stand instead (a walk off the build added goes by the other side where that is
     // clear). The spacing and the narrator's corner keep everyone's left to right order, so who is in whose way holds.
-    const ways = waysClear(walked.params, { motion, picked, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) });
+    // (The walks off the build chose for people drawn on the move may go by the other side too.)
+    const ways = waysClear(walked.params, { motion, picked: strolledOff.size ? new Set([...picked, ...strolledOff]) : picked, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) });
     const sided = ways.params !== walked.params ? guarded(walked.params, 'keeping the ways on and off clear of people', ways) : walked;
     if (ways.params !== walked.params && sided.params === ways.params) f.notes.push(...ways.notes);
+    // No one walks on the spot (SYS-1): a pose drawn on the move shows while its person moves, walking on or off; held
+    // while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size.
+    const stilling = drawn ? stillWhenStanding(sided.params, sceneMs, { drawn, has, poseScale: a.poseScale }) : null;
+    const stillParams = stilling && stilling.params !== sided.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
+    const stood = stilling && stillParams ? guarded(sided.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: sided.params, notes: [] };
+    if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
-    const turning = a.places ? faceTheAction(sided.params, sceneMs, hold) : null;
-    const turnedRaw = turning ? guarded(sided.params, 'facing the action', turning) : { params: sided.params, notes: [] };
+    const turning = a.places ? faceTheAction(stood.params, sceneMs, hold) : null;
+    const turnedRaw = turning ? guarded(stood.params, 'facing the action', turning) : { params: stood.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;

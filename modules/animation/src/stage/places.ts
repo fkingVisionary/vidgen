@@ -379,9 +379,9 @@ export const LEAVE_MIN_MS = 600;
 /** The least time someone is seen after their last action (a change of pose, a hop, a line, their entrance) before they walk off. */
 export const SEEN_MS = 400;
 /** A pose drawn at less than this share of its actor's height is seated or crouching: the person stands up to walk off. */
-const SEATED = 0.9;
+export const SEATED = 0.9;
 /** A pose named for sitting, kneeling, crouching or lying (its key in the cast plan) is one too, whatever its size. */
-const SEATED_POSE = /(?:^|[-_])(?:seated|sitting|sits?|kneel(?:s|ing)?|knelt|crouch(?:ed|es|ing)?|squat(?:s|ting)?|lying|lies|slumped|at-(?:the-)?controls|driving)(?:$|[-_])/;
+export const SEATED_POSE = /(?:^|[-_])(?:seated|sitting|sits?|kneel(?:s|ing)?|knelt|crouch(?:ed|es|ing)?|squat(?:s|ting)?|lying|lies|slumped|at-(?:the-)?controls|driving)(?:$|[-_])/;
 
 /** Whether an actor is on the stage at a time: on by then and not yet gone. */
 const onAt = (a: StageActor, ms: number): boolean => a.enter.atMs <= ms && (!a.exit || a.exit.atMs > ms);

@@ -3034,6 +3034,17 @@ shared build's and applies to every channel.
   checked only on this look), a prop that still hangs over the place is
   left out, and both are written in the scene's notes. A prop in a thought
   bubble, one riding a shape and one that leaves the frame are allowed.
+- **Two large objects never stand in each other** (`largeApart` in
+  `stage/scale.ts`, after the precheck, KI-790). The resting large objects
+  of a shot (a vehicle; `LargeProps`) stand side by side in the plan's
+  order, `LARGE_GAP` (0.02 of the frame) apart, the row centred where they
+  stood and kept right of the narrator's corner; where it does not fit the
+  plan's last ones are left out with a note (never a request to re-stage
+  the shot), and a single one wider than the room stays where it is. The
+  narrator corner's clearing (`clearProps`) pushes a large object along the
+  row rather than into its neighbour. Story 1 rebuilt staged two copies of
+  the abandoned helicopter in each other in four shots (SH018 to SH020,
+  SH024): each now stands one, the second having no room beside it.
 - **Never blank** (`stage/never-blank.ts`: `unshowableShots`,
   `NeverBlankError`). Before anything is rendered, and before the sets'
   surfaces are read (a run that stops pays for no surfaces call), a render
@@ -3610,6 +3621,14 @@ now looks at the next scene's staging as it stages each one
   robbers. Whoever sets off at the same moment counts as in the way, so
   two who leave together go one each side; a side the choreographer
   chose stays.
+- `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
+  `walkOffSides`, KI-791): someone who pops up or shrinks away where they
+  stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
+  walk, a jog, a run, a stride or a hurry) walks on or off instead, by the
+  frame's nearer side (the other where the narrator's corner is); whoever
+  is already standing here at the cut is left as they are. `waysClear`
+  turns such a walk back into a pop where it would pass someone, and may
+  send a walk off it added by the other side.
 - `waysClear` (after `walkOffSides`, before `faceTheAction`, KI-749): no
   one comes on or goes off through someone. Each walk on or off a side
   is played frame by frame as the renderer draws it (`actorMotionAt` in
@@ -3637,6 +3656,24 @@ now looks at the next scene's staging as it stages each one
   does not install Remotion (its build refuses a runtime import it
   cannot resolve). Story 1 rebuilt: 11 walks off and 5 walks on became
   pops, one walk off went by the other side.
+- `stillWhenStanding` (`stage/walking.ts`, after `waysClear`, before
+  `faceTheAction`, KI-791): no one walks on the spot. A pose drawn on the
+  move shows only while its person moves (walking on, `ARRIVE_MS`; walking
+  off, from setting off); held while they stand it gives way to a standing
+  drawing of theirs (`standingFor`): one holding what the walk's key says
+  they hold (`walking-with-paper` → `holding-paper`, from the drawings the
+  story uses, `posesDrawn`, that the run has), else the standing pose they
+  last stood in in the shot, else the next, else their base drawing; never
+  a seated or crouching one (`SEATED_POSE`, a measured scale under
+  `SEATED`). A stand of `STEP_MS` (0.4 s) or less is the end of a step and
+  keeps the walk. A freeze mid-step (`movingAs` 'freeze': a frozen key that
+  names a step) is a beat held `FREEZE_MS` (2 s) at most, from its start,
+  then they stand in what they do next. The swapped poses lose their scale
+  and sideways move (`withPoseScales` and `withHeadsKept` run again after
+  it); a pose the same as the one before is dropped unless a turn starts
+  it; past `maxPoses` the person is left as they were. Story 1 rebuilt held
+  34 walking poses still (48.8 s, in 17 shots) and froze three crew members
+  for 3.9 to 6.7 s; now none, in 24 shots changed.
 - `heldAtCut` and `keepFacing`: whoever is still there at the cut faces
   the way they faced (the map of places to facings, `facingAfter`, is
   carried like the blocking) and keeps their spot: `spaceActors` weighs
