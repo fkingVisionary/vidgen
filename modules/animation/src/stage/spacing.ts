@@ -109,6 +109,22 @@ export function movedIntoSolids(before: Pick<RenderStageParams, 'actors'>, after
   return [...into];
 }
 
+/**
+ * The people a step that moves them put in front of the middle of a large object or of a vehicle painted in the set
+ * (KI-696) who were not before (their ids), by the spacing's own measure: the narrator's presenter beat makes room by
+ * moving people right of it (narrator.ts presenterRoom), past where the spacing kept them off those middles (KI-750).
+ */
+export function movedInFront(before: Pick<RenderStageParams, 'actors' | 'props'>, after: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = []): string[] {
+  const inFront = (p: Pick<RenderStageParams, 'actors' | 'props'>): Set<string> => {
+    const middles = obstaclesOf(p, aspect, large, painted);
+    if (!middles.length) return new Set();
+    const hw = halfWidths(p.actors, aspect);
+    return new Set(p.actors.filter((a, i) => middles.reduce((n, m) => n + overSpan(a.x, hw[i]!, m), 0) > BODY_IN_FRONT * 2 * hw[i]!).map((a) => a.id));
+  };
+  const was = inFront(before);
+  return [...inFront(after)].filter((id) => !was.has(id));
+}
+
 /** The solid things at their feet (KI-709) someone stands in: more than BODY_IN_FRONT of their width over it. */
 export function solidsStoodIn(p: Pick<RenderStageParams, 'actors'>, s: SetSurfaces | null | undefined, aspect: SpriteAspect): Solid[] {
   const solids = solidsAtFeet(s);

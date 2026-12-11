@@ -479,8 +479,10 @@ this order:
 2. Room for a presenter beat (`presenterRoom`): the shot staged right of x
    0.36 for its whole length (`clearNarratorZone`); only where that cannot
    fit, the camera eased toward the set's left over the beat (zoom 1.02 to
-   1.16, x −(0.5 − 0.5/zoom), over 0.5 s); else no beat. `modes.room` in
-   the report counts each.
+   1.16, x −(0.5 − 0.5/zoom), over 0.5 s); else no beat. Neither stands
+   someone in a solid thing at their feet (KI-709) or in front of a painted
+   vehicle's middle (KI-750) who was not, nor leaves a thing barely in the
+   frame that was not (KI-750). `modes.room` in the report counts each.
 3. A slide-in for a handover line after a run away and a slide-out before
    a template scene (a map, a card), as corner moments.
 4. Actions, one a sentence.

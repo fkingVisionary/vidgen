@@ -2,12 +2,13 @@ import { RenderStageParams, narratorZone, type ChannelNarrator, type StageActor 
 import { SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING, SAY_WHAT_NARRATOR_MODES } from '@docengine/channel';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
+import { newSlivers, type EdgeThing } from './edges.ts';
 import { floorOfSolid, onFloor } from './floors.ts';
 import { actorHalfWidth } from './motion.ts';
 import { PRESENTER_ROOM, presenterRoom } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import { FLOOR_Y } from './rules.ts';
-import { SOLID_BEHIND, SOLID_MOST, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors, spacingFaults } from './spacing.ts';
+import { SOLID_BEHIND, SOLID_MOST, movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors, spacingFaults, type PaintedSpan } from './spacing.ts';
 import { MAX_SOLIDS, SOLIDS_LINE, SURFACES_CLEAR_PROMPT_VERSION, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Floor, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
@@ -222,6 +223,104 @@ describe("the narrator's presenter beat never stands anyone in a solid thing (KI
     // The clerk stands in the cabinets still, a step aside for the reporter: never pushed out of them across the room.
     expect(shareOver(at.clerk!, hw, cabinets)).toBeGreaterThan(0.2);
     expect(Math.abs(at.clerk! - 0.75)).toBeLessThan(0.05);
+  });
+});
+
+describe("the narrator's presenter beat never stands anyone in front of a painted vehicle, nor leaves a thing barely in the frame (KI-750)", () => {
+  const PROFILE = { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING, modes: SAY_WHAT_NARRATOR_MODES } as unknown as ChannelNarrator;
+  const corner = narratorZone(PROFILE, 16 / 9).reserved;
+  const person = (id: string, x: number) => actor(id, x, { poses: [{ atMs: 0, sprite: 'cast/townsperson-mock.png' }], y: 0.95, height: 0.58 });
+  /** A set whose reading names a vehicle painted in it (keepClear: its body across). */
+  const painted = (keepClear: PaintedSpan[]): SetSurfaces => ({ floorY: 0.95, surfaces: [], stand: { y: 0.95, x0: 0.02, x1: 0.98, person: 0.58 }, solids: [], keepClear: keepClear.map((k) => ({ label: 'the helicopter', ...k })) });
+  const room = (p: RenderStageParams, o: { surfaces?: SetSurfaces; room?: 'staging' | 'camera'; things?: EdgeThing[] } = {}) => presenterRoom(p, 8000, 2000, 6000, corner, { fps: 30, ...o });
+  const xs = (p: RenderStageParams | undefined) => Object.fromEntries((p?.actors ?? []).map((a) => [a.id, a.x]));
+  const noShape = () => undefined;
+  const heli: PaintedSpan = { x0: 0.4, x1: 0.52 };
+  /** The same people seen through a camera of its own. */
+  const at = (p: RenderStageParams, zoom: number) => RenderStageParams.parse({ ...p, camera: { keys: [{ atMs: 0, zoom, x: 0, y: 0, ease: 'smooth' }] } });
+
+  it('a step that moves people tells who it moved in front of the middle of a painted vehicle: not one who stood there before, nor one still clear of it', () => {
+    const before = stage([person('reporter', 0.3), person('editor', 0.46)]);
+    const moved = (x: number) => ({ ...before, actors: before.actors.map((a) => (a.id === 'reporter' ? { ...a, x } : a)) });
+    // The editor stood in front of it already (the build kept them so: no room clear of it); the reporter is moved there.
+    expect(movedInFront(before, moved(0.45), noShape, new Set(), [heli])).toEqual(['reporter']);
+    expect(movedInFront(before, moved(0.2), noShape, new Set(), [heli])).toEqual([]);
+    expect(movedInFront(before, moved(0.45), noShape, new Set(), [])).toEqual([]);
+    expect(movedInFront(before, moved(0.45), noShape, new Set(), [{ x0: 0.8, x1: 0.95 }])).toEqual([]);
+  });
+
+  it('where moving them right of him as usual would stand someone in front of it, they are spaced right of him off its middle', () => {
+    const p = stage([person('reporter', 0.3), person('editor', 0.62)]);
+    // Without the reading, the reporter is moved right of his room into the helicopter's middle.
+    const usual = room(p)!;
+    expect(usual).toMatchObject({ how: 'staging', notes: ["1 actor(s) moved right of the narrator's presenter beat"] });
+    expect(xs(usual.params)).toEqual({ reporter: 0.45, editor: 0.62 });
+    expect(movedInFront(p, usual.params, noShape, new Set(), [heli])).toEqual(['reporter']);
+    const r = room(p, { surfaces: painted([heli]) })!;
+    expect(r.how).toBe('staging');
+    expect(r.notes).toEqual(['people kept clear of the narrator’s presenter beat', 'kept off the middle of a vehicle painted in the set or of a large object: moved right of him as usual, someone would have stood in front of it (KI-750)']);
+    // Both right of his room, off its middle and clear of each other.
+    expect(spacingFaults(r.params, noShape, new Set(), [heli], PRESENTER_ROOM.x1)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(movedInFront(p, r.params, noShape, new Set(), [heli])).toEqual([]);
+    expect(xs(r.params).reporter).toBeGreaterThan(heli.x1);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // A vehicle elsewhere changes nothing.
+    expect(xs(room(p, { surfaces: painted([{ x0: 0.8, x1: 0.95 }]) })?.params)).toEqual({ reporter: 0.45, editor: 0.62 });
+  });
+
+  it('with no room right of him for them all off it, the camera, and it says why; else no room here', () => {
+    const wide: PaintedSpan = { x0: 0.46, x1: 0.6 };
+    const three = stage([person('p0', 0.44), person('p1', 0.64), person('p2', 0.84)]);
+    expect(movedInFront(three, room(three)!.params, noShape, new Set(), [wide])).toEqual(['p0']);
+    const r = room(three, { surfaces: painted([wide]) })!;
+    expect(r.how).toBe('camera');
+    expect(xs(r.params)).toEqual({ p0: 0.44, p1: 0.64, p2: 0.84 });
+    expect(r.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat \(staging right of him would stand someone in front of the middle of a vehicle painted in the set or of a large object, with no room for them all clear of it \(KI-750\)\)$/);
+    // A little further left, the camera cannot clear his room of the first: no room here.
+    const left = stage([person('p0', 0.4), person('p1', 0.62), person('p2', 0.84)]);
+    expect(movedInFront(left, room(left)!.params, noShape, new Set(), [wide])).toEqual(['p0']);
+    expect(room(left, { surfaces: painted([wide]) })).toBeNull();
+  });
+
+  it("the camera's ease never leaves a thing of the set barely in the frame: it looks a little closer, the thing out", () => {
+    const p = stage([person('a', 0.44), person('b', 0.7)]);
+    const cart: EdgeThing = { label: 'the tool cart', x0: 0.955, x1: 1, y0: 0.6, y1: 0.9 };
+    // Zoom 1.04 looking left: the frame's right edge at 0.962 of the set, the cart 15% in for the beat.
+    const plain = room(p, { room: 'camera' })!;
+    expect(plain.notes).toEqual(["the camera eases to zoom 1.04 for the narrator's presenter beat (no staging fits right of him)"]);
+    expect(newSlivers(p, plain.params, 8000, [cart]).map((x) => x.label)).toEqual(['the tool cart']);
+    const r = room(p, { room: 'camera', things: [cart] })!;
+    expect(r.notes).toEqual(["the camera eases to zoom 1.06 for the narrator's presenter beat (no staging fits right of him)"]);
+    expect(newSlivers(p, r.params, 8000, [cart])).toEqual([]);
+    expect(xs(r.params)).toEqual({ a: 0.44, b: 0.7 });
+  });
+
+  it('a staging that eases the camera and leaves a thing barely in is not used: the camera, and it says why; else no room here', () => {
+    // Zoom 1.06: the staging moves the first right of his room and eases the camera 1% left, the frame's right edge to
+    // 0.962 of the set, the cart (0.956–0.999) 13% in for the whole shot; 37% in as the shot was.
+    const p = at(stage([person('a', 0.44), person('b', 0.66)]), 1.06);
+    const cart: EdgeThing = { label: 'the tool cart', x0: 0.956, x1: 0.999, y0: 0.6, y1: 0.9 };
+    const staged = room(p)!;
+    expect(staged.how).toBe('staging');
+    expect(staged.notes).toContain("1 camera key(s) eased so nothing comes back into the narrator's presenter beat");
+    expect(newSlivers(p, staged.params, 8000, [cart]).map((x) => x.label)).toEqual(['the tool cart']);
+    const r = room(p, { things: [cart] })!;
+    expect(r.how).toBe('camera');
+    expect(r.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat \(staging right of him would leave the tool cart \(1\d% in\) barely in the frame \(KI-750\)\)$/);
+    expect(newSlivers(p, r.params, 8000, [cart])).toEqual([]);
+    expect(xs(r.params)).toEqual({ a: 0.44, b: 0.66 });
+    // A shot closer in than the camera may ease (PRESENTER_CAMERA.maxZoom): no room here.
+    const close = at(stage([person('a', 0.4), person('b', 0.62)]), 1.5);
+    const crate: EdgeThing = { label: 'the crate', x0: 0.78, x1: 0.83, y0: 0.6, y1: 0.9 };
+    expect(newSlivers(close, room(close)!.params, 8000, [crate]).map((x) => x.label)).toEqual(['the crate']);
+    expect(room(close, { things: [crate] })).toBeNull();
+  });
+
+  it('a thing barely in as the shot was, that the staging takes out of the frame, is no reason to refuse it', () => {
+    const p = at(stage([person('a', 0.44), person('b', 0.66)]), 1.06);
+    // The cart 6% in as the shot was (the frame's right edge at 0.972 of the set); the staging's ease takes it out.
+    const cart: EdgeThing = { label: 'the tool cart', x0: 0.97, x1: 1, y0: 0.6, y1: 0.9 };
+    expect(room(p, { things: [cart] })).toEqual(room(p));
   });
 });
 

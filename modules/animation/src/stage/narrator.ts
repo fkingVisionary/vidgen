@@ -82,15 +82,15 @@ import {
 } from '@docengine/render';
 import sharp from 'sharp';
 import { clearCaptionBand } from './captions.ts';
-import { setThings } from './edges.ts';
+import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
 import { surfacesAt } from './floors.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
-import { movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
+import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
-import { restingPlace, type SetSurfaces, type Solid } from './surfaces.ts';
+import { restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
 /**
@@ -1025,21 +1025,40 @@ export interface PresenterRoom {
  * people, props and pops right of it for the whole shot); where they do not fit, the fallback, the camera eased a
  * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left, and
  * never wider than the shot already is) so no face, pop or label is in the room while he stands there, his corner
- * still clear while it eases. Null: neither.
+ * still clear while it eases. Neither leaves a thing of the set (`things`, edges.ts setThings) or a prop at rest barely
+ * in the frame that was not (KI-750): the scenes' edges were kept before his beats are planned. Null: neither.
  */
-export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null }): PresenterRoom | null {
+export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null; things?: readonly EdgeThing[] }): PresenterRoom | null {
   const fps = opts.fps;
   const zone = PRESENTER_ROOM;
+  const aspect = opts.aspect ?? noShape;
+  const slivers = (p: RenderStageParams) => (opts.things?.length ? newSlivers(input, p, sceneMs, opts.things, opts.aspect) : []);
   let why = 'no staging fits right of him';
   if ((opts.room ?? 'staging') === 'staging') {
     const staged = clearNarratorZone(input, sceneMs, zone, opts);
-    // Never by standing someone in a solid thing at their feet (KI-709): spaced right of him clear of them where there
-    // is room, else the camera, else no room here.
-    const into = staged.cleared && staged.changed ? movedIntoSolids(input, staged.params, opts.surfaces, opts.aspect ?? noShape) : [];
-    if (staged.cleared && !into.length) return { how: 'staging', params: staged.params, notes: staged.changed ? staged.notes.map(ofBeat) : [] };
-    const clear = into.length ? stagedClearOfSolids(input, sceneMs, zone, into, opts) : null;
-    if (clear) return clear;
-    if (into.length) why = `staging right of him would stand someone in ${into.map((k) => k.label).join(', ')}, with no room for them all clear of it (KI-709)`;
+    const moved = staged.cleared && staged.changed;
+    // Never by standing someone in a solid thing at their feet (KI-709), nor in front of the middle of a vehicle painted
+    // in the set or of a large object (KI-696, KI-750: moving people right of him undoes the spacing that kept them off
+    // it): spaced right of him clear of them where there is room, else the camera, else no room here.
+    const into = moved ? movedIntoSolids(input, staged.params, opts.surfaces, aspect) : [];
+    const front = moved && !into.length ? movedInFront(input, staged.params, aspect, opts.large, opts.surfaces?.keepClear) : [];
+    if (staged.cleared && !into.length && !front.length) {
+      const edged = moved ? slivers(staged.params) : [];
+      if (!edged.length) return { how: 'staging', params: staged.params, notes: staged.changed ? staged.notes.map(ofBeat) : [] };
+      why = `staging right of him would leave ${sliverWords(edged)} barely in the frame (KI-750)`;
+    } else if (into.length || front.length) {
+      const kept = into.length
+        ? `kept clear of ${into.map((k) => k.label).join(', ')}: moved right of him as usual, someone would have stood in it (KI-709)`
+        : 'kept off the middle of a vehicle painted in the set or of a large object: moved right of him as usual, someone would have stood in front of it (KI-750)';
+      const clear = stagedClearOf(input, sceneMs, zone, kept, opts);
+      const edged = clear ? slivers(clear.params) : [];
+      if (clear && !edged.length) return clear;
+      why = edged.length
+        ? `staging right of him with its people spaced clear of the set's solid things and painted vehicles would leave ${sliverWords(edged)} barely in the frame (KI-750)`
+        : into.length
+          ? `staging right of him would stand someone in ${into.map((k) => k.label).join(', ')}, with no room for them all clear of it (KI-709)`
+          : 'staging right of him would stand someone in front of the middle of a vehicle painted in the set or of a large object, with no room for them all clear of it (KI-750)';
+    }
   }
   const ease = PRESENTER_CAMERA.easeMs;
   const a = Math.max(0, fromMs - ease);
@@ -1068,6 +1087,8 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
     if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
     // His corner stays clear while the camera eases in and out.
     if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
+    // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
+    if (slivers(parsed.data).length) continue;
     return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})`] };
   }
   return null;
@@ -1077,13 +1098,15 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
 const ofBeat = (n: string) => n.replace(/the narrator(['’])s corner/g, 'the narrator$1s presenter beat');
 
 /**
- * Room for a presenter beat staged clear of the solid things at its people's feet (KI-709), where moving them out of
- * his room as usual would stand someone in one: everyone spaced right of the room by their real widths and off those
- * things (spacing.ts), then the room cleared as usual of its props and pops (the camera eased where it must). Render 4
- * rebuilt with the newsroom's desks kept clear pushed a reporter into the desk on the right for a beat, where there was
- * room for both reporters between the desks. Null: no room for them all so, or someone would still stand in one.
+ * Room for a presenter beat staged clear of the solid things at its people's feet (KI-709) and off the middles of the
+ * vehicles painted in the set and of its large objects (KI-696, KI-750), where moving them out of his room as usual
+ * would stand someone in or in front of one: everyone spaced right of the room by their real widths and off those things
+ * (spacing.ts), then the room cleared as usual of its props and pops (the camera eased where it must). Render 4 rebuilt
+ * with the newsroom's desks kept clear pushed a reporter into the desk on the right for a beat, where there was room for
+ * both reporters between the desks. `kept` says what it was kept clear of. Null: no room for them all so, or someone
+ * would still stand in or in front of one.
  */
-function stagedClearOfSolids(input: RenderStageParams, sceneMs: number, zone: NarratorBox, into: readonly Solid[], opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; band?: NarratorBox | null }): PresenterRoom | null {
+function stagedClearOf(input: RenderStageParams, sceneMs: number, zone: NarratorBox, kept: string, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; band?: NarratorBox | null }): PresenterRoom | null {
   const s = opts.surfaces;
   const aspect = opts.aspect ?? noShape;
   const floor = s?.stand ? ([s.stand.x0, s.stand.x1] as const) : undefined;
@@ -1092,11 +1115,10 @@ function stagedClearOfSolids(input: RenderStageParams, sceneMs: number, zone: Na
   const spaced = spaceActors(input, aspect, opts.large, s?.keepClear, new Set(), zone.x1, undefined, false, floor, solidsAtFeet(s).filter((k) => !stoodIn.has(k)));
   if (spaced.params === input) return null;
   const staged = clearNarratorZone(spaced.params, sceneMs, zone, opts);
-  if (!staged.cleared || movedIntoSolids(input, staged.params, s, aspect).length) return null;
+  if (!staged.cleared || movedIntoSolids(input, staged.params, s, aspect).length || movedInFront(input, staged.params, aspect, opts.large, s?.keepClear).length) return null;
   const ok = RenderStageParams.safeParse(staged.params);
   if (!ok.success || stageIssues(ok.data, sceneMs).length) return null;
-  const why = `kept clear of ${into.map((k) => k.label).join(', ')}: moved right of him as usual, someone would have stood in it (KI-709)`;
-  return { how: 'staging', params: ok.data, notes: [...spaced.notes.map(ofBeat), why, ...staged.notes.map(ofBeat)] };
+  return { how: 'staging', params: ok.data, notes: [...spaced.notes.map(ofBeat), kept, ...staged.notes.map(ofBeat)] };
 }
 
 /** How the story makes room for a presenter beat: the profile's presenter.room. */
@@ -1851,7 +1873,8 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
           // A prop moved right of his room is set down clear of the captions too (KI-739), where the channel's look burns them.
-          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: surfacesAt(a.surfaces, p.data.set), ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}) }) : null;
+          // Nothing left barely in the frame that was not (KI-750): its set's things as the scenes' edges were kept.
+          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: surfacesAt(a.surfaces, p.data.set), ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}), things: setThings(a.surfaces?.get(p.data.set.background ?? '')) }) : null;
         },
       })
     : null;

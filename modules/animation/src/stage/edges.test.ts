@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageCameraKey, type StageProp } from '@docengine/core';
 import { cameraAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
-import { EDGE, edgeRuns, edgeTrack, inside, keepEdges, seen, setThings, shiftKeys, sliversOf, type EdgeScene, type EdgeThing } from './edges.ts';
+import { EDGE, edgeRuns, edgeTrack, inside, keepEdges, newSlivers, seen, setThings, shiftKeys, sliversOf, sliverWords, type EdgeScene, type EdgeThing } from './edges.ts';
 import type { SetSurfaces } from './surfaces.ts';
 
 /**
@@ -139,6 +139,43 @@ describe('what is barely in a shot (KI-748)', () => {
     const p = stage(ROOF, [key(0, 1.2)], { props: [bag, thrown] });
     const s = sliversOf(edgeTrack(p, 2000, []));
     expect(s.map((x) => x.label)).toEqual(['the bag']);
+  });
+});
+
+describe('a thing of the set named as its reading names it (KI-748)', () => {
+  it('"the table" as it is, "helicopter" as the set\'s', () => {
+    const court: SetSurfaces = { floorY: 0.7, surfaces: [], keepClear: [{ label: 'helicopter', x0: 0.02, x1: 0.095 }], solids: [{ label: 'The table', y: 0.83, x0: 0.9, x1: 0.99 }] };
+    // Zoom 1.2: the frame spans 0.083–0.917 of the set across: 0.012 of the helicopter's 0.075 in, 0.017 of the table's 0.09.
+    const s = sliversOf(edgeTrack(stage(COURT, [key(0, 1.2)]), 2000, setThings(court)));
+    expect(s.map((x) => x.label)).toEqual(["the set's helicopter", 'the table']);
+    expect(sliverWords(s)).toBe("the set's helicopter (16% in), the table (19% in)");
+  });
+});
+
+describe('what a restaged shot leaves barely in that it did not (KI-750)', () => {
+  const things = setThings(roof);
+  const out = stage(ROOF, [key(0, 2, -0.1, 0.1)]);
+  const sliver = stage(ROOF, [key(0, 2, 0.033, 0.1)]);
+  /** The helicopter a sliver for the shot's first second only, then the camera turns away from it. */
+  const brief = stage(ROOF, [key(0, 2, 0.033, 0.1), key(1000, 2, 0.033, 0.1), key(1300, 2, -0.1, 0.1)]);
+
+  it('a thing barely in that was out, or barely in for longer than it was', () => {
+    expect(newSlivers(out, sliver, 3000, things).map((x) => [x.label, x.fromMs, x.ms])).toEqual([["the set's helicopter", 0, 3000]]);
+    expect(newSlivers(brief, sliver, 3000, things)).toHaveLength(1);
+  });
+
+  it('never one barely in as long as it was, or for less: the restaging did not leave it so', () => {
+    expect(newSlivers(sliver, sliver, 3000, things)).toEqual([]);
+    expect(newSlivers(sliver, brief, 3000, things)).toEqual([]);
+    expect(newSlivers(sliver, out, 3000, things)).toEqual([]);
+    expect(newSlivers(out, sliver, 3000, [])).toEqual([]);
+  });
+
+  it('a prop set down at the edge counts; one moved clear of it does not', () => {
+    // Zoom 1.2: the frame's right edge at 0.917 of the set; the bag (0.045 wide) set down 0.004 of it in.
+    const at = (x: number) => stage(ROOF, [key(0, 1.2)], { props: [prop('the-bag', [{ atMs: 0, x, y: 0.7 }])] });
+    expect(newSlivers(at(0.6), at(0.935), 2000, []).map((x) => x.label)).toEqual(['the bag']);
+    expect(newSlivers(at(0.935), at(0.6), 2000, [])).toEqual([]);
   });
 });
 

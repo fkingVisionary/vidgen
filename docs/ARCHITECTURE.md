@@ -3430,9 +3430,11 @@ gives way rather than move them; the scene's note names what gave way. A
 presenter beat never makes its room by standing someone in one
 (`presenterRoom`, `movedIntoSolids`): where moving its people right of the
 room as usual would, they are spaced right of it clear of them by their
-real widths (`stagedClearOfSolids`; one someone already stands in,
+real widths (`stagedClearOf`; one someone already stands in,
 `solidsStoodIn`, gave way when the scene was built and stays so), else the
-camera eases, else the planner tries another line. Left: the
+camera eases, else the planner tries another line. Nor in front of the
+middle of a vehicle painted in the set or of a large object (KI-750,
+below). Left: the
 choreographer is not told the
 free floor, so a shot with more people than it holds leaves some in a
 solid thing with no piece (KI-787); doors and windows (KI-727).
@@ -4041,9 +4043,23 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
   about a second, two helicopters a sixth in, a desk behind the narrator
   and a strip of the dock for 0.6 s). The build takes about 3 s longer, and
   a render builds up to three times.
-- Left (KI-750): the room the presenter beat makes (`presenterRoom`,
-  `stage/narrator.ts`) is not checked against the rule, in its staging or
-  in its camera fallback.
+- The presenter beat's room (KI-750): his presenter beats are planned
+  after the scenes are built, so the room one makes (`presenterRoom`,
+  `stage/narrator.ts`) is checked as the build's own passes are. Its
+  staging never stands someone in front of the middle of a vehicle painted
+  in the set or of a large object who was not (`movedInFront`,
+  `stage/spacing.ts`): moving people right of his room as usual undoes the
+  spacing that kept them off it (KI-696), so they are spaced right of it
+  off those middles where there is room (`stagedClearOf`, as for the solid
+  things at their feet, KI-709), else the camera eases, else the planner
+  tries another line. Neither its staging nor the camera's ease leaves a
+  thing barely in that was not, or for longer (`newSlivers`,
+  `stage/edges.ts`, with the set's things as the edge pass has them): a
+  staging that would (its camera eased so the room stays clear) is not
+  used, and the camera looks a little closer, the thing out. Story 1
+  rebuilt: its beats' rooms are as they were.
+- The notes name a thing of the set as its reading does ("the crates on
+  the left"), or as the set's ("the set's helicopter").
 
 ## 20. Decisions
 

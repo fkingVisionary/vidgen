@@ -153,7 +153,7 @@ export function edgeTrack(p: RenderStageParams, sceneMs: number, things: readonl
   const ms: number[] = [];
   for (let t = 0; t < Math.max(1, sceneMs); t += EDGE.stepMs) ms.push(t);
   const cams = keys.length ? ms.map((t) => cameraAt(keys, t)) : ms.map(() => ({ zoom: 1, x: 0, y: 0 }));
-  const out: EdgeTrack['things'] = things.map((t, i) => ({ key: `set ${i} ${t.label}`, label: `the set's ${t.label}`, boxes: ms.map(() => t) }));
+  const out: EdgeTrack['things'] = things.map((t, i) => ({ key: `set ${i} ${t.label}`, label: setLabel(t.label), boxes: ms.map(() => t) }));
   for (const prop of p.props) {
     const boxes = ms.map((t): EdgeThing | null => {
       const b = restingBox(prop, t, aspect);
@@ -163,6 +163,9 @@ export function edgeTrack(p: RenderStageParams, sceneMs: number, things: readonl
   }
   return { ms, cams, things: out };
 }
+
+/** A thing of the set named as its reading names it: "the crates on the left" as it is, "helicopter" as the set's. */
+const setLabel = (label: string): string => (/^(the|a|an)\s/i.test(label) ? label.replace(/^\w+/, (w) => w.toLowerCase()) : `the set's ${label}`);
 
 /** A prop named by its picture ("the bag" from …/props/the-bag.png). */
 const propLabel = (prop: StageProp): string => {
@@ -249,6 +252,23 @@ function sliversAt(track: EdgeTrack, cams: readonly CameraPose[], bar: (key: str
 
 /** How long things are barely in, summed. */
 const sliverMs = (s: readonly Sliver[]) => s.reduce((a, x) => a + x.ms, 0);
+
+/**
+ * What a shot restaged or reframed leaves barely in its frame that it did not, or for longer (KI-750): `after` against
+ * `before`, the same scene, through its set's things and its props at rest. The narrator's presenter beat makes room so
+ * (narrator.ts presenterRoom), after the scenes' edges were kept.
+ */
+export function newSlivers(before: RenderStageParams, after: RenderStageParams, sceneMs: number, things: readonly EdgeThing[], aspect?: SpriteAspect): Sliver[] {
+  const byKey = (xs: readonly Sliver[]) => {
+    const m = new Map<string, number>();
+    for (const x of xs) m.set(x.key, (m.get(x.key) ?? 0) + x.ms);
+    return m;
+  };
+  const was = byKey(sliversOf(edgeTrack(before, sceneMs, things, aspect)));
+  const now = sliversOf(edgeTrack(after, sceneMs, things, aspect));
+  const nowMs = byKey(now);
+  return now.filter((x) => nowMs.get(x.key)! > (was.get(x.key) ?? 0));
+}
 
 /** A shot through the camera poses at its moments: the things barely in it, and how long things are under `bar(key)` in it (ms). */
 interface Scan {
@@ -358,7 +378,7 @@ export const moveWords = (n: CameraNudge): string => {
 };
 
 /** What is barely in, in words: each thing once, with its least share. */
-const sliverWords = (s: readonly Sliver[]): string => {
+export const sliverWords = (s: readonly Sliver[]): string => {
   const by = new Map<string, Sliver>();
   for (const x of s) {
     const was = by.get(x.key);

@@ -2157,7 +2157,7 @@ from the prosecutor); masking him or drawing him from behind (render 4 did: he s
 Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no new service, about a cent once per
 set with painted vehicles; it follows the hand-made cut of story 1 the owner took as the reference, and changes no
 approved look, mascot or drawing). The owner can change the limits. Built as KI-748, with KI-750 narrowed (LIVE at
-`686d458`, 2026-12-11).
+`686d458`, 2026-12-11), then KI-750 fixed (in code on staging, 2026-12-11: the presenter beat's room).
 
 - **The problem.** A thing the frame's edge cuts to a sliver reads as a mistake. Story 1's reviewers marked a
   helicopter's nose and the tip of its blade at a hangar shot's edge, the top of a bag at the frame's foot and a strip
@@ -2185,8 +2185,14 @@ approved look, mascot or drawing). The owner can change the limits. Built as KI-
   over 6. Before-and-after stills of the moved shots were looked at: the hangar shows the left helicopter's nose and
   cockpit instead of a blade's line, the court's table and dock are shown properly, the roof's helicopter is wholly in.
 - **Left.** Those six shots (two blade tips for about a second, two helicopters about a sixth in, a desk behind the
-  narrator, a strip of the dock for 0.6 s), each with a note. The room the presenter beat makes is not checked against
-  the rule yet, in its staging or in its camera fallback (KI-750 stays open for it).
+  narrator, a strip of the dock for 0.6 s), each with a note.
+- **The presenter beat's room (KI-750, added the same day).** The narrator's presenter beats are planned after the
+  scenes are built, so the room one makes is checked as the build's passes are. Moving people right of his room as
+  usual could stand someone in front of the middle of a helicopter painted in the set, undoing the spacing that kept
+  them off it: they are spaced right of his room off it where there is room, else the camera eases instead, else the
+  planner tries another line. Neither the staging nor the camera's ease may leave a thing barely in that was not: a
+  staging that would is not used, and the camera looks a little closer, the thing out. On story 1 rebuilt its beats'
+  rooms are as they were; the checks guard the stories to come.
 
 Costs: a set with painted vehicles that was read before is read again once for their bodies (one call per set, about
 US$0.01; the set reading's prompt is now 1.4). The scene build takes about 3 s longer, and a render builds up to three
