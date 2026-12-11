@@ -3455,14 +3455,33 @@ scene builder now keeps a place's picture and people as they were:
   measures each drawing as drawn (the standing figure's width only for a
   picture whose shape is unknown), and two people held at the cut who do
   not overlap keep their distance: the air is for those being placed.
+- The presenter beat's room (KI-760, `narrate` in `stage/narrator.ts`,
+  `visitBoxes` in `build.ts`): a presenter beat sets him beside the action,
+  and where its shot had to be staged to make room for him
+  (`presenterRoom` moved someone or eased the camera), the scenes are
+  built again (`NarrateInput.rebuild`, the job's `buildScenes` with
+  `rooms`) with the beat's room (`PRESENTER_ROOM`) kept clear as well as
+  his corner, in the beat's shot and every shot of its visit to the place
+  before it (no more than `MAX_CUTAWAYS` shots of other places between
+  each, as the continuity check pairs them). A shot after the beat keeps
+  his corner only: its people stand where they stood. He is planned once
+  over copies of the rows to find such beats (the sets' lines left out),
+  the scenes built again (at most `ROOM_REBUILDS`, twice), and he is
+  planned over them; the scenes built again are kept only where every
+  shot he is on screen in still has his corner clear, and the render's
+  rows and stills are then theirs. A shot whose people do not all fit
+  beside the room keeps his corner only and is spaced beside that; at a
+  join, the shot cut from is held to what it keeps clear itself
+  (`JoinOpts.lastCorner`).
 
 A person drawn twice in a shot (render 4's two of a crew from one drawing,
 which KI-690 ended for new renders) keeps the shot's own poses and is not
 followed: which is whose cannot be told. Render 4 rebuilt with these: 4
 faults, all in such shots; 107 corners clear and none blocked, as before.
-What is left: the narrator's presenter beats (the whole shot staged into
-his room) at such cuts, and heads that move under `MOVE_MIN` (at most 1%
-of the frame at three cuts).
+With its 5 presenter beats staged shot by shot, 8; with their rooms kept
+through their visits, the same 4. What is left: heads that move under
+`MOVE_MIN` (at most 1% of the frame at three cuts), a place's light at
+such cuts (KI-765) and its props (KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 

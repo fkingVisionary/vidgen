@@ -1,11 +1,12 @@
-import { RENDER_LIMITS, RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StagePose, type StageProp } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, narratorZone, type NarratorBox, type StageActor, type StageCameraKey, type StagePop, type StagePose, type StageProp } from '@docengine/core';
 import { STAGE_MOTION } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
-import { buildScenes, joinCut, type JoinOpts } from './build.ts';
+import { buildScenes, joinCut, visitBoxes, type JoinOpts } from './build.ts';
 import { captionHits } from './captions.ts';
-import { SIZE_MIN, continuityFlags, type ContinuityScene } from './continuity.ts';
+import { MAX_CUTAWAYS, SIZE_MIN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingFolded, openingsFolded, posesFolded } from './framing.ts';
 import { actorHalfWidth, holdsEveryoneAt } from './motion.ts';
+import { PRESENTER_ROOM, cornerFrames, presenterRoom } from './narrator.ts';
 import { keepPosing, keepSizes, posesAhead, posingAfter, sizingAfter } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
@@ -418,6 +419,28 @@ describe('a straight cut within one place is joined (KI-760)', () => {
     expect(r.b!.note).toBe("opens on the last shot's framing of this place and the camera eases into its own framing over 800 ms (KI-760)");
     expect(captionHits(r.b!.params, MS, band)).toEqual([]);
   });
+
+  it("the last shot is held to what it keeps clear itself: a presenter beat's room there, his corner only in the next", () => {
+    const corner = { x0: 0, x1: 0.2422, y0: 0.4502, y1: 1 };
+    const { fps } = RENDER_LIMITS;
+    // The judge stands just right of the room; the last shot looks at him from close by, the next frames him and the
+    // clerk wider. Each is clear of what it keeps clear.
+    const a = scene(COURT, [actor('j', 'judge', 0.45)], [key(0, 1.4, -0.142, 0.1)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.45)), actor('c', 'clerk', 0.7)], [key(0, 1.2, 0, 0.083)]);
+    expect(cornerFrames(a, MS, PRESENTER_ROOM, fps, 'clear')).toEqual([]);
+    expect(cornerFrames(b, MS, corner, fps, 'clear')).toEqual([]);
+    // Held to the next shot's corner alone, the last shot would end on the next one's framing, the judge in the room.
+    const plain = joinCut(shotOf(a), shotOf(b), { ...opts, corner })!;
+    expect(plain.a!.params.camera.keys.at(-1)).toMatchObject({ zoom: 1.2, x: 0, y: 0.083 });
+    expect(cornerFrames(plain.a!.params, MS, PRESENTER_ROOM, fps, 'clear').length).toBeGreaterThan(0);
+    // Held to its own room, both meet on a framing between the two that keeps it clear.
+    const r = joinCut(shotOf(a), shotOf(b), { ...opts, corner, lastCorner: PRESENTER_ROOM })!;
+    const end = Math.floor((((MS / 1000) * fps - 1) * 1000) / fps);
+    expect(r.a!.params.camera.keys.at(-1)).toEqual(key(end, 1.3, -0.071, 0.092));
+    expect(r.b!.params.camera.keys).toEqual([key(0, 1.3, -0.071, 0.092)]);
+    expect(cornerFrames(r.a!.params, MS, PRESENTER_ROOM, fps, 'clear')).toEqual([]);
+    expect(cornerFrames(r.b!.params, MS, corner, fps, 'clear')).toEqual([]);
+  });
 });
 
 describe('the scene builder: a place keeps its people as they were through its cuts, cutaways included (KI-761 to KI-764)', () => {
@@ -500,5 +523,81 @@ describe('the scene builder: a place keeps its people as they were through its c
       ]),
     );
     expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+});
+
+describe("a presenter beat's room is kept clear through its visit to the place, so the beat moves no one (KI-760)", () => {
+  const narrator = { height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
+  const corner = narratorZone(narrator, FRAME_ASPECT).reserved;
+  const withRoom = { x0: 0, x1: PRESENTER_ROOM.x1, y0: PRESENTER_ROOM.y0, y1: 1 };
+
+  it(`the beat's shot and each shot of its place before it, at most ${MAX_CUTAWAYS} shots of other places apart, keep the room as well as his corner`, () => {
+    const ids = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+    const places = ['court', 'office', 'court', null, '', 'street', 'court', 'court', '', 'court'];
+    const low: NarratorBox = { x0: 0, x1: 0.3, y0: 0.2, y1: 0.9 };
+    const mid: NarratorBox = { x0: 0, x1: 0.32, y0: 0.15, y1: 1 };
+    const rooms = new Map<string, NarratorBox>([
+      ['C', PRESENTER_ROOM],
+      ['D', PRESENTER_ROOM],
+      ['I', mid],
+      ['J', low],
+      ['Z', PRESENTER_ROOM],
+    ]);
+    const withLow = { x0: 0, x1: 0.3, y0: 0.2, y1: 1 };
+    // C's beat reaches back over one cutaway to A; J's over one to H and G, not the three to C. A scene not on the
+    // stage (D) keeps nothing; a set-less one (E, I) is no place, so its room is its own; an unknown scene, nothing.
+    expect(visitBoxes(ids, places, corner, rooms)).toEqual([withRoom, corner, withRoom, null, corner, corner, withLow, withLow, { x0: 0, x1: 0.32, y0: 0.15, y1: 1 }, withLow]);
+    expect(visitBoxes(ids, places, corner)).toEqual(places.map((p) => (p === null ? null : corner)));
+  });
+
+  const aspects = new Map<string, number>([
+    [sprite('judge'), 0.45],
+    [sprite('clerk'), 0.45],
+    [sprite('officer'), 0.45],
+    ...[0, 1, 2, 3].map((k) => [sprite(`usher${k}`), 0.55] as const),
+  ]);
+  const aspect = (path: string) => aspects.get(path) ?? null;
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const build = (story: PlannedScene[], rooms?: ReadonlyMap<string, NarratorBox>) =>
+    buildScenes({ planned: story, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: aspect, places: { rooms: new Map(), vehicles: new Map() }, narrator: { ...narrator, aspect: FRAME_ASPECT }, ...(rooms ? { rooms } : {}) });
+  const paramsOf = (b: ReturnType<typeof buildScenes>, id: string) => b.final.find((s) => s.id === id)!.params as RenderStageParams;
+  const notesOf = (b: ReturnType<typeof buildScenes>, id: string) => b.reports.find((r) => r.id === id)!.notes;
+  // The court, a cutaway to the office, the court again (his presenter beat), and the court once more: the judge
+  // stands clear of his corner but in the room a beat needs.
+  const court = (i: number, id: string) => planned(id, i, scene(COURT, [actor('j', 'judge', 0.4), actor('c', 'clerk', 0.62)]));
+  const story = [court(0, 'SH001'), planned('SH002', 1, scene(OFFICE, [actor('o', 'officer', 0.5)])), court(2, 'SH003'), court(3, 'SH004')];
+  const alone = build(story);
+  const kept = build(story, new Map([['SH003', PRESENTER_ROOM]]));
+  const judge = (b: ReturnType<typeof buildScenes>, id: string) => paramsOf(b, id).actors.find((a) => a.id === 'j')!;
+  const { fps } = RENDER_LIMITS;
+
+  it('without it, the beat itself must move the judge out of its room', () => {
+    expect(['SH001', 'SH003', 'SH004'].map((id) => judge(alone, id).x)).toEqual([0.4, 0.4, 0.4]);
+    expect(presenterRoom(paramsOf(alone, 'SH003'), MS, 1000, 3000, corner, { fps, aspect })).toMatchObject({ how: 'staging', notes: ["1 actor(s) moved right of the narrator's presenter beat"] });
+  });
+
+  it('with it, the judge stands right of the room from the first shot of the visit on, and the beat finds its room clear', () => {
+    const xs = ['SH001', 'SH003', 'SH004'].map((id) => judge(kept, id).x);
+    expect(new Set(xs).size).toBe(1);
+    expect(xs[0]! - actorHalfWidth({ height: 0.5, poses: [] })).toBeGreaterThanOrEqual(PRESENTER_ROOM.x1 - 1e-3);
+    expect(presenterRoom(paramsOf(kept, 'SH003'), MS, 1000, 3000, corner, { fps, aspect })).toMatchObject({ how: 'staging', notes: [] });
+    expect(notesOf(kept, 'SH001')).toContain('people kept clear of the narrator’s corner and the room for his presenter beat');
+    // The shot after the beat keeps his corner only: its people stand where they stood.
+    expect(notesOf(kept, 'SH004').join('; ')).not.toContain('presenter beat');
+    expect(continuityFlags(kept.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+
+  it('where the room leaves no space for everyone, the shot keeps his corner only, its people spaced beside that, and says so', () => {
+    // Four people across the court: they fit beside his corner, not beside the room.
+    const crowd = (i: number, id: string) => planned(id, i, scene(COURT, [0.3, 0.45, 0.6, 0.75].map((x, k) => actor(`u${k}`, `usher${k}`, x, { height: 0.6 }))));
+    const b = build([crowd(0, 'SH001'), crowd(1, 'SH002')], new Map([['SH002', PRESENTER_ROOM]]));
+    for (const id of ['SH001', 'SH002']) {
+      const notes = notesOf(b, id).join('; ');
+      expect(notes).toMatch(/the room for the narrator's presenter beat could not be kept clear here \(people not spaced again: no room for them all beside each other \(.*in the narrator's corner and the room for his presenter beat\)\): his corner only \(KI-760\)/);
+      const p = paramsOf(b, id);
+      expect(spacingFaults(p, aspect, new Set(), [], corner.x1)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0 });
+      expect(cornerFrames(p, MS, corner, fps, 'clear')).toEqual([]);
+    }
+    expect(notesOf(b, 'SH001').join('; ')).toContain('people spread by their drawings’ real widths and kept clear of the narrator’s corner');
   });
 });

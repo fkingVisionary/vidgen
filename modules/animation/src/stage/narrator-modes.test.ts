@@ -12,12 +12,16 @@ import {
   presenterMascotFilesIn,
   type CaptionLook,
   type ChannelNarrator,
+  type NarratorBox,
   type RenderNarrator,
   type StageActor,
 } from '@docengine/core';
 import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
+import { buildScenes } from './build.ts';
+import { continuityFlags } from './continuity.ts';
+import type { PlannedScene } from './plan.ts';
 import {
   ACTION_CUT_GAP_MS,
   HANDOVER_WORDS,
@@ -33,6 +37,8 @@ import {
   presenterRoom,
   sentenceCues,
   type ClearedCorner,
+  type NarrateInput,
+  type Narrated,
   type NarratorPlanInput,
 } from './narrator.ts';
 import { assembleSpec, sentencesOf, timelineCaptionWords, type SpecScene } from './spec.ts';
@@ -414,5 +420,99 @@ describe('his sizes are the band’s', () => {
     expect(MODES.presenter.height).toBe(0.83);
     expect(MODES.reaction).toMatchObject({ kind: 'pop', height: 0.84 });
     expect(MODES.reaction).not.toHaveProperty('zoom');
+  });
+});
+
+describe("a presenter beat's room kept clear through the shots of its place before it (KI-760)", () => {
+  // The stand-in story's stage with a priest standing at x 0.36, into the room a presenter beat needs (PRESENTER_ROOM),
+  // in its last three shots: SH005, a shot he keeps his corner in, then SH007 and SH008, his presenter beats, after a
+  // cutaway to the square. Built as the job builds them (buildScenes with his corner), then narrated over.
+  const person = (id: string, x: number, o: Partial<StageActor> = {}) => actor(id, x, { poses: [{ atMs: 0, sprite: `cast/characters/${id}/base.png` }], ...o });
+  const story: SpecScene[] = scenes.map((s) => {
+    if (s.id === 'SH005') return { ...s, params: stage([person('priest', 0.36), actor('seller', 0.52, { label: 'Pamphlet seller', talk: [[5500, 8500]] }), actor('l1', 0.7, { flip: true }), actor('l2', 0.86, { flip: true })]) };
+    if (s.id === 'SH007') return { ...s, params: stage([person('priest', 0.36), person('physician', 0.6, { label: 'Physician', talk: [[2600, 4200]] }), actor('w2', 0.76, { flip: true })]) };
+    if (s.id === 'SH008') return { ...s, params: stage([person('priest', 0.36, { talk: [[400, 3000]] }), actor('d1', 0.68, { flip: true }), actor('d2', 0.84, { flip: true })]) };
+    return s;
+  });
+  const planned: PlannedScene[] = story.map((s) => ({ id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: s.template, params: s.params, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] }));
+  const args: Parameters<typeof buildScenes>[0] = { planned, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', places: { rooms: new Map(), vehicles: new Map() }, narrator: { height: PROFILE.height, scale: PROFILE.scale, bleed: PROFILE.bleed, aspect: W / H } };
+  type Rebuild = NonNullable<NarrateInput['rebuild']>;
+  const run = (profile: ChannelNarrator, rebuild?: Rebuild) => {
+    const built = buildScenes(args);
+    const n = narrate({ final: built.final, stills: built.stills, reports: built.reports, corners: built.corners!, assemble, shots, narrator: profile, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, ...(rebuild ? { rebuild } : {}) });
+    return { built, n };
+  };
+  const asked: ReadonlyMap<string, NarratorBox>[] = [];
+  const rebuilt: ReturnType<typeof buildScenes>[] = [];
+  // As the job does: the scenes built again with the rooms.
+  const asJob: Rebuild = (rooms) => {
+    asked.push(rooms);
+    rebuilt.push(buildScenes({ ...args, rooms }));
+    return rebuilt.at(-1)!;
+  };
+  const alone = run(PROFILE);
+  const kept = run(PROFILE, asJob);
+  const priest = (n: Narrated, id: string) => (n.final.find((s) => s.id === id)!.params as RenderStageParams).actors.find((a) => a.id === 'priest')!;
+  const beats = (n: Narrated) => n.assembled.spec.narrator!.modes!.moments.filter((m) => m.kind === 'presenter').map((m) => [m.fromMs, m.toMs]);
+
+  it("staged in the beat's shot alone, the priest is moved there and jumps right at the cut from the shot of the place before it", () => {
+    expect(alone.n.rooms).toBeUndefined();
+    const room = alone.n.modes!.params;
+    expect(room.get('SH007')).toMatchObject({ how: 'staging', notes: expect.arrayContaining(["2 actor(s) moved right of the narrator's presenter beat"]) });
+    expect(room.get('SH008')).toMatchObject({ how: 'staging', notes: expect.arrayContaining(["1 actor(s) moved right of the narrator's presenter beat"]) });
+    expect(priest(alone.n, 'SH005').x).toBe(0.36);
+    expect(priest(alone.n, 'SH007').x).toBeGreaterThan(0.36);
+    expect(continuityFlags(alone.n.assembled.spec.scenes).map((f) => [f.kind, f.from, f.scene, f.who])).toEqual([['MOVE', 'SH005', 'SH007', 'priest']]);
+  });
+
+  it("built again with the beats' room kept through the visit, the beats move no one: the priest stands right of it from the shot before on", () => {
+    expect(asked).toHaveLength(1);
+    expect([...asked[0]!.keys()].sort()).toEqual(['SH007', 'SH008']);
+    for (const r of asked[0]!.values()) expect(r).toEqual(PRESENTER_ROOM);
+    expect([...kept.n.rooms!].sort()).toEqual(['SH007', 'SH008']);
+    for (const [id, r] of kept.n.modes!.params) expect(r, id).toMatchObject({ how: 'staging', notes: [] });
+    // The same beats, at the same times.
+    expect(beats(kept.n)).toEqual(beats(alone.n));
+    const xs = ['SH005', 'SH007', 'SH008'].map((id) => priest(kept.n, id).x);
+    expect(new Set(xs).size).toBe(1);
+    expect(xs[0]! - halfWidth({ height: 0.58 })).toBeGreaterThanOrEqual(PRESENTER_ROOM.x1 - 1e-9);
+    expect(continuityFlags(kept.n.assembled.spec.scenes)).toEqual([]);
+    // His corner is as clear as before, and the check as good.
+    expect(kept.n.report.overlaps).toBe(0);
+    expect(kept.n.check.ok).toBe(true);
+    expect(kept.n.notes).toContain(`the narrator's room for his presenter beat in ${kept.n.rooms!.join(', ')} kept clear through the shots of its place before it (KI-760)`);
+  });
+
+  it("the render's rows and stills are the scenes built again: the shot before the beats says why its people stand where they do", () => {
+    expect(kept.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual(["4 actor(s) moved right of the narrator's corner and the room for his presenter beat"]);
+    // Nothing in the beats' own shots was moved for them.
+    for (const id of ['SH007', 'SH008']) expect(kept.built.reports.find((r) => r.id === id)!.notes.join('; ')).not.toContain('presenter beat');
+    // The caller's arrays, holding the rows and stills built again.
+    kept.built.reports.forEach((r, i) => expect(r).toBe(rebuilt[0]!.reports[i]));
+    kept.built.stills.forEach((x, i) => expect(x).toBe(rebuilt[0]!.stills[i]));
+    expect(alone.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual([]);
+  });
+
+  it("scenes built again that lose his corner in a shot he is on screen in are not taken: he is planned over the scenes as they were", () => {
+    let calls = 0;
+    const lost = run(PROFILE, (rooms) => {
+      calls++;
+      const b = buildScenes({ ...args, rooms });
+      return { ...b, corners: new Map([...b.corners!].map(([id, c]) => [id, { ...c, cleared: false }])) };
+    });
+    expect(calls).toBe(1);
+    expect(lost.n.rooms).toBeUndefined();
+    expect(lost.n.final).toEqual(alone.n.final);
+    expect(lost.built.reports).toEqual(alone.built.reports);
+  });
+
+  it('a narrator without modes has no presenter beats: the scenes are never built again', () => {
+    let calls = 0;
+    const plain = run(PLAIN, () => {
+      calls++;
+      return buildScenes(args);
+    });
+    expect(calls).toBe(0);
+    expect(plain.n.rooms).toBeUndefined();
   });
 });

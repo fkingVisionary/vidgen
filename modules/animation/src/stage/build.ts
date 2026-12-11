@@ -1,6 +1,7 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageCameraKey, type StageMotion } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { captionHits, clearCaptionBand } from './captions.ts';
+import { MAX_CUTAWAYS } from './continuity.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
@@ -66,6 +67,14 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  * scene, whether the corner is clear: one it could not be cleared in keeps
  * its own staging, and he steps aside for it ('zone'). Without it nothing
  * here changes.
+ *
+ * With `rooms` (narrate's presenter beats, SW-042), the room a beat needs is
+ * kept clear as well, in the beat's shot and in every shot of its visit to
+ * the place before it (visitBoxes), the same way: the people spaced right of
+ * it, then whatever still meets it moved, the camera eased. Staging the beat's
+ * shot on its own, after the place had remembered it, moved its people and
+ * its camera at the cuts on either side (KI-760). A shot the room cannot be
+ * cleared in keeps his corner only, and says so.
  */
 export interface BuiltScenes {
   final: SpecScene[];
@@ -117,6 +126,8 @@ export function buildScenes(a: {
   narrator?: { height: number; scale?: number | undefined; bleed?: NarratorBleed | undefined; aspect?: number };
   /** The band the channel's captions are burned over (its caption look's block, KI-739); absent or null: no props are moved for it. */
   captions?: NarratorBox | null;
+  /** With `narrator`: the room each of his presenter beats needs, by the id of the stage scene it is in (KI-760); absent: none. */
+  rooms?: ReadonlyMap<string, NarratorBox>;
 }): BuiltScenes {
   const { has, maxHold, motion } = a;
   const stills: BuiltScenes['stills'] = [];
@@ -160,6 +171,10 @@ export function buildScenes(a: {
     return a.poseHead ? withHeadsKept(scaled, a.poseHead) : scaled;
   };
   const ahead = a.places && a.spriteAspect ? finals.map((f) => (f ? prepared(f.params) : null)) : [];
+  // What each stage scene keeps clear for the narrator: his corner, and the room for a presenter beat of his in its visit to
+  // the place (KI-760); and what it did keep clear, once staged (his corner only where the room could not be).
+  const boxes = corner ? visitBoxes(dressed.scenes.map((x) => x.id), finals.map((f) => (f ? (f.params.set.background ?? '') : null)), corner, a.rooms) : [];
+  const keptBoxes: (NarratorBox | null)[] = [];
   const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
       lastFraming = null;
@@ -169,6 +184,10 @@ export function buildScenes(a: {
     }
     const f = finals[i]!;
     const sceneMs = x.endMs - x.startMs;
+    const box = boxes[i] ?? null;
+    const roomy = !!box && box !== corner;
+    // A note about his corner, where the room for his presenter beat is kept clear with it.
+    const ofBox = (notes: readonly string[]) => (roomy ? notes.map((n) => n.replace(/the narrator(['’])s corner/g, "the narrator$1s corner and the room for his presenter beat")) : [...notes]);
     const guarded = <T extends { params: RenderStageParams }>(before: RenderStageParams, step: string, r: T): T => {
       const ok = RenderStageParams.safeParse(r.params);
       if (ok.success && !stageIssues(ok.data, sceneMs).length) return r;
@@ -231,12 +250,17 @@ export function buildScenes(a: {
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
     // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
-    // With the narrator on screen, no one stands in his corner (KI-760).
+    // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
     // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
     const later = a.places ? posesAhead(held.params, ahead.slice(i + 1)) : undefined;
-    const spacing = a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, corner?.x1, later) : null;
+    const spaceFrom = (edge: number | undefined) => (a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, later) : null);
+    const roomSpacing = spaceFrom(box?.x1);
+    // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its people
+    // are spaced beside that.
+    const crowded = roomy && !!roomSpacing && roomSpacing.notes.length > 0 && roomSpacing.params === held.params;
+    const spacing = crowded ? spaceFrom(corner!.x1) : roomSpacing;
     const spaced = spacing ? guarded(held.params, 'spacing the people', spacing) : { params: held.params, notes: [] };
-    if (spacing && spaced.params === spacing.params) f.notes.push(...spacing.notes);
+    if (spacing && spaced.params === spacing.params) f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
     const turning = a.places ? faceTheAction(spaced.params, sceneMs, hold) : null;
@@ -254,23 +278,31 @@ export function buildScenes(a: {
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
     // Nothing that must be seen under the burned captions (KI-739): once the camera is final, a prop under the band is set
     // down clear of it all through the shot (and clear of the narrator's corner, which would only move it back).
-    const banding = a.captions ? clearCaptionBand(post.params, sceneMs, a.captions, { surfaces: where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), avoid: corner }) : null;
+    const banding = a.captions ? clearCaptionBand(post.params, sceneMs, a.captions, { surfaces: where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), avoid: box }) : null;
     const banded = banding?.moved ? guarded(post.params, 'clearing the captions band', banding) : { params: post.params, notes: [] };
     if (banding?.moved && banded.params === banding.params) f.notes.push(...banding.notes);
     // His corner kept clear here, once the camera is final and before the place remembers anything (KI-760): whatever
     // still meets it (a prop, a pop, a camera key showing a person in it) moved, in every shot alike, so the next shot of
-    // the place carries on from the cleared one.
-    const clearing = corner ? clearedFor(banded.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null }) : null;
-    const cornered = clearing?.cleared && clearing.changed ? guarded(banded.params, "keeping the narrator's corner clear", clearing) : { params: banded.params, notes: [] };
+    // the place carries on from the cleared one. Where the room for his presenter beat cannot be kept clear too, his corner
+    // alone is.
+    const clearOpts = { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null };
+    const roomed = box && !crowded ? clearedFor(banded.params, sceneMs, box, clearOpts) : null;
+    const cornerOnly = crowded || (roomy && !!roomed && !roomed.cleared);
+    const clearing = cornerOnly ? clearedFor(banded.params, sceneMs, corner!, clearOpts) : roomed;
+    const why = crowded ? roomSpacing!.notes : cornerOnly ? roomed!.notes : null;
+    if (why) f.notes.push(`the room for the narrator's presenter beat could not be kept clear here (${ofBox(why).join('; ')}): his corner only (KI-760)`);
+    const clearBox = cornerOnly ? corner : box;
+    keptBoxes[i] = clearBox;
+    const cornered = clearing?.cleared && clearing.changed ? guarded(banded.params, clearBox === corner ? "keeping the narrator's corner clear" : "keeping the narrator's corner and the room for his presenter beat clear", clearing) : { params: banded.params, notes: [] };
     const clearedHere = !!clearing?.cleared && clearing.changed && cornered.params === clearing.params;
-    if (clearedHere) f.notes.push(...clearing!.notes);
+    if (clearedHere) f.notes.push(...(clearBox === corner ? clearing!.notes : ofBox(clearing!.notes)));
     const framed = { params: cornered.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
     const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
     // one's opening framing.
     const opening = turned.camera.keys[0];
-    const joining = a.places && lastStage && lastFraming && opening && turned.set.background === lastFraming.place && !plainChange(opening, lastFraming) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
+    const joining = a.places && lastStage && lastFraming && opening && turned.set.background === lastFraming.place && !plainChange(opening, lastFraming) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
     if (joining?.b) f.notes.push(joining.b.note);
     if (joining?.a) rejoined.set(lastStage!.index, joining.a);
     const m = joining?.b ? { ...built, params: joining.b.params, longestStillMs: longestStillMs(joining.b.params, sceneMs, motion) } : built;
@@ -321,7 +353,10 @@ function sameFraming(a: CameraPose, b: CameraPose): boolean {
 }
 
 export interface JoinOpts {
+  /** What the narrator needs clear in the shot cut to: his corner (and a presenter beat's room, KI-760); null: nothing. */
   corner: NarratorBox | null;
+  /** What he needs clear in the shot cut from, where that is not `corner` (absent: `corner`). */
+  lastCorner?: NarratorBox | null;
   /** The band the channel's captions are burned over (KI-739; absent or null: none). */
   band?: NarratorBox | null;
   aspect?: SpriteAspect;
@@ -415,19 +450,21 @@ export function joinCut(a: { params: RenderStageParams; sceneMs: number }, b: { 
   const end = cameraAt(a.params.camera.keys, Math.max(0, a.sceneMs - 1));
   const start = cameraAt(b.params.camera.keys, 0);
   if (!b.params.camera.keys.length || !a.params.camera.keys.length || sameFraming(end, start)) return null;
+  // The last shot is checked against what it keeps clear itself.
+  const oa: JoinOpts = o.lastCorner === undefined ? o : { ...o, corner: o.lastCorner };
   for (const c of openingsOn(b.params.camera.keys, end)) {
     const q = asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o);
     if (q) return { b: { params: q, note: `opens on the last shot's framing of this place and ${c.how} (KI-760)` } };
   }
   for (const c of closingsOn(a.params.camera.keys, start, a.sceneMs)) {
-    const q = asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, o);
+    const q = asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, oa);
     if (q) return { a: { params: q, note: `ends on the next shot's framing of this place: ${c.how} (KI-760)` } };
   }
   const middle = between(end, start, 0.5);
   const meets = [...MEETS.map((t) => ({ meet: between(end, start, t), how: 'between the two' })), ...WIDER.map((t) => ({ meet: between(middle, WHOLE_SET, t), how: 'wider than either' }))];
   for (const { meet, how } of meets) {
     const closing = closingsOn(a.params.camera.keys, meet, a.sceneMs)
-      .map((c) => ({ c, q: asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, o) }))
+      .map((c) => ({ c, q: asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, oa) }))
       .find((r) => r.q);
     if (!closing) continue;
     const opening = openingsOn(b.params.camera.keys, meet)
@@ -440,6 +477,35 @@ export function joinCut(a: { params: RenderStageParams; sceneMs: number }, b: { 
     };
   }
   return null;
+}
+
+/** The smallest box holding both. */
+const unionBox = (p: NarratorBox, q: NarratorBox): NarratorBox => ({ x0: Math.min(p.x0, q.x0), x1: Math.max(p.x1, q.x1), y0: Math.min(p.y0, q.y0), y1: Math.max(p.y1, q.y1) });
+
+/**
+ * What each scene keeps clear for the narrator (KI-760), by its id and its place (null: not a stage scene; '': a stage
+ * scene without a set): his corner, and where he has a presenter beat (`rooms`, by scene id), the beat's room as well, in
+ * the beat's shot and in every shot of its visit to the place before it (the shots of the place with no more than
+ * MAX_CUTAWAYS shots of other places between each, as the continuity check pairs them), so none of them moves anyone for
+ * it. A shot after the beat needs no more than his corner: its people stand where they stood (places.ts).
+ */
+export function visitBoxes(ids: readonly string[], places: readonly (string | null)[], corner: NarratorBox, rooms?: ReadonlyMap<string, NarratorBox>): (NarratorBox | null)[] {
+  const out = places.map((p) => (p === null ? null : corner));
+  if (!rooms?.size) return out;
+  ids.forEach((id, j) => {
+    const room = rooms.get(id);
+    const place = places[j];
+    if (!room || out[j] === null) return;
+    for (let k = j; ; ) {
+      out[k] = unionBox(out[k]!, room);
+      if (!place) break;
+      let i = k - 1;
+      while (i >= 0 && places[i] !== place) i--;
+      if (i < 0 || k - i - 1 > MAX_CUTAWAYS) break;
+      k = i;
+    }
+  });
+  return out;
 }
 
 /**

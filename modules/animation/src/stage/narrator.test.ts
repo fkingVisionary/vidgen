@@ -448,6 +448,14 @@ describe('the corner cleared with a zooming camera', () => {
     expect(Math.max(...xs) + halfWidth({ height: 0.65 })).toBeLessThanOrEqual(1);
   });
 
+  it('a camera that shows the whole set throughout is left as it is, and no note says it was eased', () => {
+    // Spread out to the frame's right edge, where no look of a closer camera would hold them: the camera stays at 1.
+    const p = scene({ actors: [0.08, 0.14, 0.2, 0.26].map((x, i) => actor(`a${i}`, x, 0.65)) });
+    const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
+    expect(c.params.camera.keys).toEqual(p.camera.keys);
+    expect(c.notes).toEqual(["4 actor(s) moved right of the narrator's corner"]);
+  });
+
   it("four actors at the tallest still fit right of Say What?'s larger corner (SW-031: bigger and a bit off the screen)", () => {
     const big = narratorZone({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } }).reserved;
     const p = scene({ actors: [0.08, 0.14, 0.2, 0.26].map((x, i) => actor(`a${i}`, x, 0.65)) });

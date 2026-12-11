@@ -22,6 +22,7 @@ import {
   type CastReviewReport,
   type LookReviewReport,
   type LookSceneScore,
+  type NarratorBox,
   type RenderNarrator,
   type RenderSpec,
 } from '@docengine/core';
@@ -513,12 +514,14 @@ class RenderRun {
         built = await this.timed('lines', async () => this.build(built.planned, cast.available, maxHold, inputs, cast.aspects));
       }
       if (built.narrated) {
-        const { report: p, plan: np, lines } = built.narrated;
+        const { report: p, plan: np, lines, rooms } = built.narrated;
         // The sets' lines kept off him (KI-743), where the check ran.
         const kept = lines ? `; the sets' lines kept off him: ${lines.scored} frame(s) scored, ${lines.cameras} shot(s)' cameras moved (over its limits ${lines.before} → ${lines.after}), ${lines.places} place(s) in his corner` : '';
+        // His presenter beats' rooms kept clear through their places (KI-760).
+        const roomed = rooms?.length ? `; the room for ${rooms.length} presenter beat(s) kept clear through the shots of its place` : '';
         await ctx.progress(
-          `Narrator: on screen ${Math.round(p.coverage * 100)}% of the story (target ${Math.round(p.target * 100)}%, floor ${Math.round(p.min * 100)}%) in ${np.windows.length} window(s); ${np.taken.length} optional step-aside(s); ${p.overlaps} overlap(s)${kept}`,
-          { step: 'narrator', coverage: p.coverage, windows: np.windows.length, taken: np.taken, overlaps: p.overlaps, ...(lines ? { lines } : {}) },
+          `Narrator: on screen ${Math.round(p.coverage * 100)}% of the story (target ${Math.round(p.target * 100)}%, floor ${Math.round(p.min * 100)}%) in ${np.windows.length} window(s); ${np.taken.length} optional step-aside(s); ${p.overlaps} overlap(s)${kept}${roomed}`,
+          { step: 'narrator', coverage: p.coverage, windows: np.windows.length, taken: np.taken, overlaps: p.overlaps, ...(lines ? { lines } : {}), ...(rooms?.length ? { rooms } : {}) },
         );
       }
 
@@ -1091,7 +1094,8 @@ class RenderRun {
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
     const captions = captionsBandOf(inputs.guide.content);
-    const built = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) });
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
+    const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({
@@ -1132,6 +1136,9 @@ class RenderRun {
           captionLook: look.captionLook ?? null,
           ...(spriteAspect ? { aspect: spriteAspect } : {}),
           ...(this.lines ? { lines: { figure: this.lines.figure, sets: this.lines.sets, memo: this.lines.memo } } : {}),
+          // Where a place keeps its people and its camera across a cut (CUT-2), a presenter beat's room is kept clear
+          // through its visit to the place, the scenes built again (KI-760).
+          ...(sized.places ? { rebuild: (rooms: ReadonlyMap<string, NarratorBox>) => buildScenes({ ...args, rooms }) } : {}),
         })
       : null;
     const final = narrated ? narrated.final : built.final;

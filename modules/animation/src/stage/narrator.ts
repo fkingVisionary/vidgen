@@ -387,7 +387,8 @@ function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corne
     const eased = fits(zoom);
     if (eased) return eased;
   }
-  return { ...k, zoom: 1, x: 0, y: 0 };
+  // A key already showing the set as it is stays as it is: nothing was eased (its note would say a camera moved).
+  return k.zoom === 1 && k.x === 0 && k.y === 0 ? k : { ...k, zoom: 1, x: 0, y: 0 };
 }
 
 /**
@@ -1650,6 +1651,11 @@ export interface NarrateInput {
   captionLook?: CaptionLook | null;
   /** His drawing and the sets' pictures (KI-743): with them, the cameras and his corner are moved a little to keep the sets' lines off his antennae and head (lines.ts). */
   lines?: LinesInput | null;
+  /**
+   * The scenes built again with the room each presenter beat needs kept clear, by the id of the scene it is in, through
+   * the beat's visit to its place (buildScenes' rooms, KI-760). Absent: a beat's shot is staged on its own.
+   */
+  rebuild?: (rooms: ReadonlyMap<string, NarratorBox>) => { final: readonly SpecScene[]; stills: NarrateInput['stills']; reports: NarrateInput['reports']; corners?: ReadonlyMap<string, ClearedCorner> };
 }
 
 export interface Narrated {
@@ -1666,14 +1672,53 @@ export interface Narrated {
   modes?: ModePlan;
   /** The sets' lines kept off him (KI-743), where the check ran: the frames scored, the shots whose camera moved, his places, the score over its limits before and after the cameras. */
   lines?: { scored: number; cameras: number; places: number; before: number; after: number };
+  /** The scenes of his presenter beats whose room was kept clear through the beat's visit to its place (KI-760, with `rebuild`). */
+  rooms?: string[];
+}
+
+/** How many times the scenes are built again for his presenter beats' rooms (a beat the plan over the rebuilt scenes puts elsewhere). */
+const ROOM_REBUILDS = 2;
+
+/**
+ * The spec with its narrator (narrateOnce). With `rebuild` (KI-760): where a presenter beat's shot had to be staged on
+ * its own to make room for him (presenterRoom moved something in it), that shot's people and camera jumped at its cuts
+ * to the shots of the same place around it. So he is planned once over copies of the rows (the sets' lines left out,
+ * which only move cameras after the beats), the scenes are built again with each such beat's room kept clear through
+ * its visit to the place, and he is planned again over them, where the beat's room is already clear. The scenes built
+ * again are kept only where every shot he was on screen in still has his corner clear.
+ */
+export function narrate(a: NarrateInput): Narrated {
+  let input = a;
+  const rooms = new Map<string, NarratorBox>();
+  for (let round = 0; a.rebuild && a.narrator.modes && round < ROOM_REBUILDS; round++) {
+    const dry = narrateOnce({ ...input, stills: input.stills.map((x) => ({ ...x })), reports: input.reports.map((r) => ({ ...r, notes: [...r.notes] })), lines: null });
+    const more = [...(dry.narrated.modes?.params ?? [])].filter(([id, r]) => r.how === 'staging' && r.notes.length > 0 && !rooms.has(id)).map(([id]) => id);
+    if (!more.length) break;
+    const next = new Map([...rooms, ...more.map((id) => [id, PRESENTER_ROOM] as const)]);
+    const built = a.rebuild(next);
+    const cleared = (id: string) => built.corners?.get(id)?.cleared ?? false;
+    if (![...dry.on].filter((id) => input.corners.get(id)?.cleared).every(cleared)) break;
+    for (const [id, room] of next) rooms.set(id, room);
+    input = { ...input, final: built.final, corners: built.corners ?? new Map(), stills: built.stills, reports: built.reports };
+  }
+  if (input !== a) {
+    // The rows and stills are the caller's (the render's report): the rebuilt ones in their place.
+    a.stills.splice(0, a.stills.length, ...input.stills);
+    a.reports.splice(0, a.reports.length, ...input.reports);
+    input = { ...input, stills: a.stills, reports: a.reports };
+  }
+  const { narrated } = narrateOnce(input);
+  if (!rooms.size) return narrated;
+  narrated.notes.push(`the narrator's room for his presenter beat in ${[...rooms.keys()].join(', ')} kept clear through the shots of its place before it (KI-760)`);
+  return { ...narrated, rooms: [...rooms.keys()] };
 }
 
 /**
  * The spec with its narrator: his windows planned over the assembled scenes, the scenes he is on screen in staged
  * with his corner clear, his track and mouth, the spec assembled again with spec.narrator; then the overlaps, the
- * report's presenter section and the 'presenter' check.
+ * report's presenter section and the 'presenter' check. With it, the scenes he is on screen in.
  */
-export function narrate(a: NarrateInput): Narrated {
+function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<string> } {
   const first = a.assemble(a.final);
   const living = a.narrator.motion === 'living';
   const { spec } = first;
@@ -1809,5 +1854,5 @@ export function narrate(a: NarrateInput): Narrated {
   const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps), modePlan?.tally);
   const check = presenterCheck(report, assembled.spec.scenes, plan, M);
   if (plan.taken.length) notes.push(`the narrator steps aside for ${plan.taken.map((t) => `${t.sceneId} (${t.reason})`).join(', ')} to land near his target of ${pct(a.narrator.targetCoverage)}`);
-  return { final, assembled, plan: modePlan ? { ...plan, track: modePlan.track } : plan, report, check, mouth: levels, notes, ...(modePlan ? { modes: modePlan } : {}), ...(lines ? { lines } : {}) };
+  return { narrated: { final, assembled, plan: modePlan ? { ...plan, track: modePlan.track } : plan, report, check, mouth: levels, notes, ...(modePlan ? { modes: modePlan } : {}), ...(lines ? { lines } : {}) }, on };
 }
