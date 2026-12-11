@@ -1,5 +1,6 @@
 import type { RenderStageParams, StageActor, StagePose, StageProp } from '@docengine/core';
-import { actorHalfWidth, type SpriteAspect } from './motion.ts';
+import { facingAt, poseIndexAt } from '@docengine/render';
+import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
 
 /**
@@ -181,6 +182,105 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null].filter(Boolean).join(' and ');
   const kept = order.filter((a) => hold.has(a.id)).length;
   return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`] };
+}
+
+/** A move of a head by less than this share of the frame's width is no move (a pose's sideways move is kept to 3 places). */
+const HEAD_STILL = 1e-4;
+
+/** Where a person's drawing is across the frame at a time, in a pose: its edges, middle and width (shares of the frame's width). */
+function drawnAt(a: StageActor, pose: StagePose, ms: number, aspect: SpriteAspect): { l: number; r: number; c: number; w: number } {
+  const shape = aspect(pose.sprite);
+  const w = shape ? (a.height * shape * (pose.scale ?? 1)) / FRAME_ASPECT : 2 * actorHalfWidth({ height: a.height, poses: [] });
+  const c = a.x + poseShift({ height: a.height, flip: facingAt(a, ms) }, pose);
+  return { l: c - w / 2, r: c + w / 2, c, w };
+}
+
+/** On stage at a time (walking on or off included, at the spot they stand on). */
+const onAt = (a: StageActor, ms: number) => a.enter.atMs <= ms && (!a.exit || ms <= a.exit.atMs);
+
+/**
+ * Turns kept clear of the people beside them (KI-768). Everyone faces the action once they stand where they finally do
+ * (places.ts's faceTheAction, after the spacing), and a turn keeps the head where it was (KI-735): the mirrored drawing
+ * swings sideways under it, which the spacing did not measure. Render 4's officer in a wide shrug, turning to the
+ * newspaper reader beside him, reached 1.2% of the frame further into him than the overlap rule allows.
+ *
+ * So each turn pivots somewhere between the head (kept where it was) and the drawing's middle (a plain flip): where the
+ * drawing, from the turn to the next, stays within the overlap rule beside everyone on with it at the same time (each
+ * drawing as drawn then: pose, size, sideways move and facing), as near the head as that allows; where nowhere does
+ * (no room for them all), wherever it reaches least past the rule. So a turn is never worse beside anyone than either,
+ * and one with room beside it keeps the head where it was, as before. The poses after the turn keep the head where it
+ * now is, and a later turn starts from there. Two passes, so that two people turning near each other each see the
+ * other as turned. Nothing else changes.
+ */
+export function turnsKeptClear(p: RenderStageParams, aspect: SpriteAspect): { params: RenderStageParams; notes: string[] } {
+  if (p.actors.length < 2 || !p.actors.some((a) => a.turns?.length)) return { params: p, notes: [] };
+  const at = (a: StageActor, ms: number) => drawnAt(a, a.poses[poseIndexAt(a.poses, ms)]!, ms, aspect);
+  // One person's turns pivoted, beside the others as they now are; whether any head moved.
+  const pivoted = (base: StageActor, others: readonly StageActor[]): { actor: StageActor; moved: boolean } => {
+    const turns = base.turns ?? [];
+    let poses = [...base.poses];
+    // How far the head is from where the turns would keep it (a share of the frame's width; to the right: more).
+    let head = 0;
+    let moved = false;
+    turns.forEach((t, k) => {
+      const until = turns[k + 1] ?? Number.POSITIVE_INFINITY;
+      // A turn starts a pose (faceTheAction puts one there); one showing across it cannot be pivoted.
+      const first = poses.find((q) => q.atMs === t);
+      if (!first) {
+        head = 0;
+        return;
+      }
+      const self = { ...base, poses };
+      const span = poses.filter((q) => q.atMs >= t && q.atMs < until);
+      // From the head kept (`head`) to the drawing's middle kept where it was just before the turn.
+      const flat = at(self, t - 1).c - drawnAt(self, first, t, aspect).c;
+      const lo = Math.min(head, flat);
+      const hi = Math.max(head, flat);
+      // The moves that keep it within the rule: at each change of pose, facing or who is on, beside each person on then.
+      const times = new Set<number>(span.map((q) => q.atMs));
+      for (const b of others) for (const u of [...b.poses.map((q) => q.atMs), ...(b.turns ?? []), b.enter.atMs]) if (u > t && u < until) times.add(u);
+      let least = Number.NEGATIVE_INFINITY;
+      let most = Number.POSITIVE_INFINITY;
+      for (const ms of times) {
+        if (!onAt(base, ms)) continue;
+        const mine = at(self, ms);
+        for (const b of others) {
+          if (!onAt(b, ms) || Math.abs(b.x - base.x) < 1e-9) continue;
+          const them = at(b, ms);
+          const give = MAX_OVERLAP * Math.min(mine.w, them.w);
+          if (b.x < base.x) least = Math.max(least, them.r - give - mine.l);
+          else most = Math.min(most, them.l + give - mine.r);
+        }
+      }
+      // Within the rule as near the head as can be; or, with no room, the least past it either way.
+      const want = least <= most ? Math.min(most, Math.max(least, head)) : (least + most) / 2;
+      const pivot = Math.min(hi, Math.max(lo, want));
+      head = Math.abs(pivot) < HEAD_STILL ? 0 : pivot;
+      if (!head) return;
+      moved = true;
+      poses = poses.map((q) => {
+        if (q.atMs < t || q.atMs >= until) return q;
+        const dx = Math.round(Math.min(0.5, Math.max(-0.5, (q.dx ?? 0) + ((facingAt(base, q.atMs) ? -1 : 1) * head * FRAME_ASPECT) / base.height)) * 1000) / 1000;
+        if (dx) return { ...q, dx };
+        const { dx: _gone, ...kept } = q;
+        return kept;
+      });
+    });
+    return { actor: moved ? { ...base, poses } : base, moved };
+  };
+  const now = [...p.actors];
+  const moved = new Set<string>();
+  for (let pass = 0; pass < 2; pass++) {
+    p.actors.forEach((base, i) => {
+      if (!base.turns?.length) return;
+      const r = pivoted(base, now.filter((_, j) => j !== i));
+      now[i] = r.actor;
+      if (r.moved) moved.add(base.id);
+      else moved.delete(base.id);
+    });
+  }
+  if (!moved.size) return { params: p, notes: [] };
+  return { params: { ...p, actors: now }, notes: [`${moved.size} person(s) turning round moved their head a little, not to reach into the person beside them (KI-768)`] };
 }
 
 /**

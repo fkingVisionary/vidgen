@@ -8,7 +8,7 @@ import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.
 import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveBeforeCut, posesAhead, posingAfter, sizingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
-import { spaceActors } from './spacing.ts';
+import { spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import type { LargeProps } from './scale.ts';
 import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type Placed, type SetSurfaces } from './surfaces.ts';
@@ -279,8 +279,14 @@ export function buildScenes(a: {
     const turning = a.places ? faceTheAction(spaced.params, sceneMs, hold) : null;
     const turnedRaw = turning ? guarded(spaced.params, 'facing the action', turning) : { params: spaced.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
-    // A pose added since (standing up to walk off, a turn) keeps the head in place too.
-    const turned = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
+    // A pose added since (standing up to walk off, a turn) keeps the head in place too...
+    const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
+    // ...as far as the people beside them allow (KI-768): a turn swings the drawing under the head, which the spacing did
+    // not measure, so it pivots between the head and the drawing's middle where it stays within the overlap rule.
+    const turnRoom = a.places && a.poseHead && a.spriteAspect ? turnsKeptClear(headsKept, a.spriteAspect) : null;
+    const roomTurned = turnRoom ? guarded(headsKept, 'keeping the turns clear of the people beside them', turnRoom) : { params: headsKept, notes: [] };
+    if (turnRoom && roomTurned.params === turnRoom.params) f.notes.push(...turnRoom.notes);
+    const turned = roomTurned.params;
     // A straight cut to the same place opens on the last shot's framing unless the framing changes plainly (CUT-5,
     // KI-734): story 1's hand-made cut had to fix every small change of zoom or aim at such a cut, which read as a jump.
     const carrying = a.places ? continuousFraming(turned, lastFraming) : null;

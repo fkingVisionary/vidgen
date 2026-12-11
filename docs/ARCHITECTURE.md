@@ -3402,7 +3402,7 @@ and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut).
 
-### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767)
+### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767, KI-768)
 
 With the narrator on, render 4 rebuilt from its own drawings still had 91
 faults at cuts within one place among the people the check can tell apart
@@ -3510,14 +3510,33 @@ again without that air and kept if it moves the held less (a second
 helicopter crewman coming on between an officer and the first moved the
 officer 3%).
 
+Turns kept clear of the people beside (KI-768, `turnsKeptClear` in
+`stage/spacing.ts`, run after `withHeadsKept`): everyone turns to the
+action after the spacing (`faceTheAction`), and a turn moves the drawing
+under the head so the head stays still, a move the spacing never measured
+(render 4's officer in SH103 reached 1.2% of the frame into the newspaper
+reader beside them). At each turn the drawing pivots between keeping the
+head (the move so far) and a plain flip (its middle where it was just
+before the turn): of that range, the point nearest the head that keeps it
+within the overlap rule beside everyone on stage with it until its next
+turn, measured with each drawing's real width at every change of pose,
+turn and entrance in that time; where no point does, the one that leaves
+its excess even on both sides, so a turn is never further into anyone
+than either end would be. It goes twice over the shot's people, so two
+who turn see where the other ended.
+
 Render 4 rebuilt with all of these and its 5 presenter beats (no spend):
 138 faults before, 20 after (10 VANISH, 9 MOVE, 1 POSE), all but 4 among
 copies; among people the check can tell apart 4, the two moves 1.7% and
 1.4% of the frame, where they were 18.5% and 11.4%; no one stacked on one
-spot; 107 corners clear and none blocked. What is left: heads that move
-under `MOVE_MIN`, a turn added after the spacing widening a drawing into
-its neighbour (KI-768), a place's light at such cuts (KI-765) and its
-props (KI-766).
+spot; 107 corners clear and none blocked. With the turns kept clear
+(KI-768) the faults stay at 20, and the pairs reaching past the overlap
+rule as drawn go from 5 to 4: SH103's gone, one of SH044's 8.9% to 4.9%,
+SH044's other and SH058's where there is no room for everyone, and
+SH068's, which the narrator corner's clearing makes by spreading people
+by a standing figure's width (KI-769). What is left: heads that move
+under `MOVE_MIN`, the corner's clearing (KI-769), a place's light at such
+cuts (KI-765) and its props (KI-766).
 
 ### The sets' lines kept off the narrator (KI-743)
 

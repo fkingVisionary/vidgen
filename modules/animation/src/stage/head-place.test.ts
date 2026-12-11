@@ -8,8 +8,8 @@ import { actorHalfWidth, poseShift } from './motion.ts';
 import { blockingAfter, keepBlocking } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { MAX_POSE_SHIFT, figureSizeOf, headPlaceOf, headXOfAlpha, measurePoseScales, measurePoses, withHeadsKept, type PoseHead } from './pose-scale.ts';
-import { FRAME_ASPECT, halfWidth } from './rules.ts';
-import { spaceActors, spacingFaults } from './spacing.ts';
+import { FRAME_ASPECT, MAX_OVERLAP, halfWidth } from './rules.ts';
+import { spaceActors, spacingFaults, turnsKeptClear } from './spacing.ts';
 
 /**
  * KI-735: one head place per person, whatever the pose. The picture model puts the head in a different place across
@@ -208,5 +208,127 @@ describe('the scene builder keeps the heads (with poseHead)', () => {
     const xs = built.final.map((s) => (s.params as RenderStageParams).actors[0]!.x);
     expect(xs[1]).toBeCloseTo(xs[0]!, 9);
     expect(xs[2]).toBeCloseTo(xs[0]!, 9);
+  });
+});
+
+describe('a turn never widens a drawing into the person beside them (KI-768)', () => {
+  // Story 1's render 4: an officer in a wide shrug, held at a cut facing away from the newspaper reader beside him, turns
+  // to him a moment in. The turn keeps his head where it was (KI-735), so the mirrored drawing moved under it, into the
+  // reader, by more than the overlap rule allows: the spacing, before the turn, could not measure it.
+  const CHAR = (who: string, name: string) => `cast/characters/${who}/${name}.png`;
+  const SHAPES = new Map<string, PoseHead>([
+    [CHAR('officer', 'shrug'), { x: 0.4, aspect: 0.765 }], // arms out in front: the head 0.0765 of his height behind the middle
+    [CHAR('officer', 'base'), { x: 0.5, aspect: 0.45 }],
+    [CHAR('reader', 'base'), { x: 0.5, aspect: 0.412 }],
+    [CHAR('crew', 'base'), { x: 0.5, aspect: 0.45 }],
+  ]);
+  const shapeOf = (sprite: string) => SHAPES.get(sprite)?.aspect;
+  const headsOf = (sprite: string) => SHAPES.get(sprite);
+  const DEPOT = 'cast/sets/depot.png';
+  const person = (id: string, who: string, x: number, poses: [number, string][]) => here(actor(id, poses.map(([at, name]) => ({ atMs: at, sprite: CHAR(who, name) })), x));
+  const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
+  const planned = (id: string, i: number, actors: StageActor[]): PlannedScene => ({ id, shotKey: id, startMs: i * 4000, endMs: (i + 1) * 4000, template: 'stage', params: scene(actors, DEPOT), source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const build = (readerAt: number) =>
+    buildScenes({
+      planned: [
+        // He faces the group (the crew on his right) in the first shot; the crew walks off before the cut.
+        planned('SH001', 0, [person('r', 'reader', readerAt, [[0, 'base']]), person('o', 'officer', 0.537, [[0, 'shrug']]), person('c', 'crew', 0.8, [[0, 'base']])]),
+        // In the next, he still faces right across the cut, and turns to the reader a moment in.
+        planned('SH002', 1, [person('r', 'reader', readerAt, [[0, 'base']]), person('o', 'officer', 0.537, [[0, 'shrug'], [2000, 'base']])]),
+      ],
+      has: () => true,
+      anchorPath: null,
+      ambient: new Map(),
+      surfaces: new Map(),
+      maxHold: 60_000,
+      motion: 'calm',
+      spriteAspect: shapeOf,
+      poseHead: headsOf,
+      places: { rooms: new Map([[DEPOT, true]]), vehicles: new Map() },
+    });
+  const headAt = headPlaceOf(headsOf);
+  const officer = (built: ReturnType<typeof buildScenes>) => (built.final[1]!.params as RenderStageParams).actors.find((a) => a.id === 'o')!;
+  const reader = (built: ReturnType<typeof buildScenes>) => (built.final[1]!.params as RenderStageParams).actors.find((a) => a.id === 'r')!;
+  const head = (a: StageActor, ms: number) => a.x + headAt({ height: a.height, flip: facingAt(a, ms) }, a.poses[poseIndexAt(a.poses, ms)]!);
+  const overlap = (a: StageActor, b: StageActor, ms: number) => {
+    const [l, r] = [figureAt(a, ms, shapeOf), figureAt(b, ms, shapeOf)].sort((p, q) => p.x0 - q.x0);
+    return Math.max(0, l!.x1 - r!.x0);
+  };
+  // The overlap rule: neither covers more than MAX_OVERLAP of the narrower (the reader).
+  const allowed = 2 * MAX_OVERLAP * ((0.5 * 0.412) / FRAME_ASPECT / 2);
+
+  it('turning to the reader, he gives up as little of his head’s place as it takes to stay within the rule, and keeps his head there after', () => {
+    const built = build(0.37);
+    const o = officer(built);
+    const r = reader(built);
+    expect(o.turns).toEqual([300]);
+    expect(o.x).toBe(0.537);
+    expect(r.x).toBe(0.37);
+    // Before the turn he is within the rule; from it on, never further into the reader than the rule allows...
+    for (let ms = 0; ms < 4000; ms += 50) expect(overlap(o, r, ms)).toBeLessThanOrEqual(allowed + 0.001);
+    // ...and no further from him than that: the rest of the turn keeps the head (the drawing reaches the rule's edge).
+    expect(overlap(o, r, 300)).toBeCloseTo(allowed, 3);
+    // Kept, the head would not move; the drawing would have reached into the reader by 0.0242 of the frame more.
+    const moved = head(o, 300) - head(o, 299);
+    expect(moved).toBeGreaterThan(0.02);
+    expect(moved).toBeLessThan(0.03);
+    // His next pose keeps the head where the turn left it.
+    expect(head(o, 2000)).toBeCloseTo(head(o, 300), 3);
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) turning round moved their head a little, not to reach into the person beside them (KI-768)']));
+  });
+
+  it('with room beside him, the turn keeps his head where it was, as before', () => {
+    const built = build(0.3);
+    const o = officer(built);
+    expect(o.turns).toEqual([300]);
+    expect(head(o, 300)).toBeCloseTo(head(o, 299), 6);
+    expect(head(o, 2000)).toBeCloseTo(head(o, 299), 3);
+    expect(built.reports[1]!.notes.join(' ')).not.toMatch(/KI-768/);
+  });
+
+  // The scene as the builder has it after the turns: each pose after a turn moved to keep the head (KI-735).
+  const turning = (crewAt: number | null, turns: number[], poseTimes: number[]) =>
+    withHeadsKept(
+      scene([
+        actor('r', [{ atMs: 0, sprite: CHAR('reader', 'base') }], 0.37),
+        actor('o', poseTimes.map((at) => ({ atMs: at, sprite: CHAR('officer', 'shrug') })), 0.537, { turns }),
+        ...(crewAt === null ? [] : [actor('c', [{ atMs: 0, sprite: CHAR('crew', 'base') }], crewAt, { flip: true })]),
+      ]),
+      headsOf,
+    );
+  const width = (a: StageActor, ms: number) => figureAt(a, ms, shapeOf).x1 - figureAt(a, ms, shapeOf).x0;
+  const past = (a: StageActor, b: StageActor, ms: number) => overlap(a, b, ms) - MAX_OVERLAP * Math.min(width(a, ms), width(b, ms));
+
+  it('with no room either side, the turn pivots where it reaches least past the rule beside each, never beyond a plain flip', () => {
+    const kept = turning(0.65, [300], [0, 300]);
+    const [r, keptO, c] = kept.actors as [StageActor, StageActor, StageActor];
+    const { params, notes } = turnsKeptClear(kept, shapeOf);
+    const o = params.actors[1]!;
+    // A plain flip: the drawing's middle stays where it was.
+    const flipped = { ...keptO, poses: keptO.poses.map(({ dx: _dx, ...q }) => q) };
+    const worst = (a: StageActor) => Math.max(past(a, r, 300), past(a, c, 300));
+    expect(past(keptO, r, 300)).toBeGreaterThan(0);
+    expect(past(flipped, c, 300)).toBeGreaterThan(0);
+    // As far past the rule beside each, and less than either way would be.
+    expect(past(o, r, 300)).toBeCloseTo(past(o, c, 300), 3);
+    expect(worst(o)).toBeLessThan(worst(keptO));
+    expect(worst(o)).toBeLessThan(worst(flipped));
+    // The head moves toward where a plain flip would put it, never further.
+    const move = head(o, 300) - head(o, 299);
+    expect(move).toBeGreaterThan(0);
+    expect(move).toBeLessThan(head(flipped, 300) - head(flipped, 299));
+    expect(notes).toEqual(['1 person(s) turning round moved their head a little, not to reach into the person beside them (KI-768)']);
+  });
+
+  it('a later turn starts from where the head was left, and with room keeps it there', () => {
+    const { params } = turnsKeptClear(turning(null, [300, 3000], [0, 300, 3000]), shapeOf);
+    const o = params.actors[1]!;
+    expect(head(o, 300) - head(o, 299)).toBeGreaterThan(0.02);
+    expect(head(o, 3000)).toBeCloseTo(head(o, 2999), 3);
+    // Unturned, or with no one beside him, nothing changes.
+    const alone = turning(null, [300], [0, 300]);
+    expect(turnsKeptClear({ ...alone, actors: [alone.actors[1]!] }, shapeOf).params).toEqual({ ...alone, actors: [alone.actors[1]!] });
+    const still = turning(0.8, [], [0]);
+    expect(turnsKeptClear(still, shapeOf).params).toBe(still);
   });
 });
