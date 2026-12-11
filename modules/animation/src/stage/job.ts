@@ -77,7 +77,8 @@ import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPla
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
-import { measurePoses, type PoseHead } from './pose-scale.ts';
+import { headPlaceOf, measurePoses, type PoseHead } from './pose-scale.ts';
+import { continuityCheck, continuityFlags } from './continuity.ts';
 import { placesOf, type PlacesOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -725,6 +726,8 @@ class RenderRun {
         },
         // The narrator on screen: at least the profile's floor, his corner meeting no face, pop or label.
         ...(built.narrated ? [built.narrated.check] : []),
+        // Continuity at the cuts within one place (information: KI-740).
+        ...(built.continuity ? [continuityCheck(built.continuity)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
@@ -1139,7 +1142,11 @@ class RenderRun {
       r.endMs = sc.endMs;
     }
     if (assembled.spec.scenes[0]!.id === 'title') reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught };
+    // What is left of continuity at the cuts within one place, on the scenes as rendered (KI-740): each fault on its
+    // scene's row and in the 'continuity' check, which is information only.
+    const continuity = sized.places ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined) : null;
+    for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity };
   }
 
   /**

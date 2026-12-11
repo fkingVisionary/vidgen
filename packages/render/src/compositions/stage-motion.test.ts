@@ -19,6 +19,7 @@ import {
   rotationAt,
   sideOffset,
   entranceSpring,
+  facingAt,
   STAGE_MOTION,
   STAGE_SPRINGS,
   stageMotionOf,
@@ -56,6 +57,12 @@ describe('poses', () => {
     // A pose drawn where its actor stands, flipped or not: exactly 0 (never -0).
     expect(Object.is(poseShiftOf({}, 500, true), 0)).toBe(true);
     expect(Object.is(poseShiftOf({ dx: 0 }, 500, true), 0)).toBe(true);
+  });
+
+  it('faces the other way from each turn round on, mirrored with its flip (KI-740)', () => {
+    expect([0, 999, 1000, 1999, 2000, 60_000].map((ms) => facingAt({ turns: [1000, 2000] }, ms))).toEqual([false, false, true, true, false, false]);
+    expect([0, 1000].map((ms) => facingAt({ flip: true, turns: [1000] }, ms))).toEqual([true, false]);
+    expect([facingAt({}, 5000), facingAt({ flip: true }, 0), facingAt({ flip: false, turns: [] }, 0)]).toEqual([false, true, false]);
   });
 
   it('hops in an arc and talks inside its ranges', () => {
@@ -199,6 +206,11 @@ describe('still check', () => {
     const busier = { ...base, pops: [{ atMs: 3000, x: 0.5, y: 0.5, text: '!', size: 100, colour: '#ffffff', rotation: 0 }] };
     expect(longestStillMs(busier, 8000)).toBe(2750);
     expect(longestStillMs({ ...base, actors: [] }, 4000)).toBe(4000);
+  });
+
+  it('counts a turn round as acting (KI-740)', () => {
+    // A turn at 3500 breaks up 2000–5000: the longest stretch is now the tail, 5250–8000.
+    expect(longestStillMs({ ...base, actors: [{ ...base.actors[0]!, turns: [3500] }] }, 8000)).toBe(2750);
   });
 });
 

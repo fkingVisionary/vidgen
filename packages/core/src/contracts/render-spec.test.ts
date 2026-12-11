@@ -230,6 +230,17 @@ describe('stage template', () => {
     ]);
   });
 
+  it('takes the times an actor turns round, in order and inside the scene (KI-740)', () => {
+    const actor = stageParams().actors[0]!;
+    const turning = (turns: number[], endMs?: number) => sceneIssues(stageParams({ actors: [{ ...actor, turns }] }), endMs);
+    expect(turning([100, 300])).toEqual([]);
+    expect(RenderStageParams.parse(stageParams({ actors: [{ ...actor, turns: [100] }] })).actors[0]!.turns).toEqual([100]);
+    expect(RenderStageParams.parse(stageParams()).actors[0]!.turns).toBeUndefined();
+    expect(turning([300, 100])).toEqual(['params.actors.0.turns: Turns are out of time order or at one time']);
+    expect(turning([200, 200])).toEqual(['params.actors.0.turns: Turns are out of time order or at one time']);
+    expect(turning([100, 480], 450)).toEqual(["params.actors.0.turns.1: 480 ms is after the scene's end (450 ms)"]);
+  });
+
   it('bounds positions, sizes and the camera', () => {
     const actor = stageParams().actors[0]!;
     expect(sceneIssues(stageParams({ actors: [{ ...actor, x: 1.2 }] }))).toHaveLength(1);

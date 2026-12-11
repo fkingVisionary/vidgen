@@ -16,7 +16,7 @@ import { reviseGuide, setProjectChannel } from '../channel/service.ts';
 import { importTrack } from '../music/library.ts';
 import { createAnimationRenderStage } from '../stage/job.ts';
 import { AnimationService } from '../stage/service.ts';
-import type { SfxReport } from './checks.ts';
+import { INFORMATION_CHECKS, type SfxReport } from './checks.ts';
 import { findSound } from './library.ts';
 import { overClear } from './plan.ts';
 import type { ChoreographyWithSoundOutput } from './prompt.ts';
@@ -333,7 +333,7 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(check('sfx-levels')!.detail).toContain('measured as heard');
     expect(check('sfx-levels')!.detail).toMatch(/spot effects over the narrator's words \d+\.\d dB under the voice there \(aim 20\)/);
     expect(check('music-levels')).toMatchObject({ ok: true });
-    expect(on.report.checksPassed).toBe(on.report.checks.filter((c) => c.name !== 'music' && c.name !== 'sfx').every((c) => c.ok));
+    expect(on.report.checksPassed).toBe(on.report.checks.filter((c) => !INFORMATION_CHECKS.includes(c.name)).every((c) => c.ok));
     // The whole mix within the loudness target (−14 LUFS integrated, true peak under −1 dBTP), as without effects.
     expect(Math.abs(on.report.loudness!.integratedLufs + 14)).toBeLessThanOrEqual(1);
     expect(on.report.loudness!.truePeakDb).toBeLessThanOrEqual(-0.9);

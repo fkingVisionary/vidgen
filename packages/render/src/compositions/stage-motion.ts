@@ -147,6 +147,9 @@ export const poseIndexAt = (poses: readonly StagePose[], ms: number): number => 
  */
 export const poseShiftOf = (pose: Pick<StagePose, 'dx'>, height: number, flip: boolean | undefined): number => (pose.dx ? (flip ? -pose.dx : pose.dx) * height : 0);
 
+/** Whether an actor faces the other way (is mirrored) at a time: its flip, turned round at each of its turns up to then (KI-740). */
+export const facingAt = (a: Pick<StageActor, 'flip' | 'turns'>, ms: number): boolean => ((a.turns ?? []).filter((t) => t <= ms).length % 2 === 1) !== !!a.flip;
+
 /** Horizontal stretch of a pose-swap squash (1: none; a calm stage swaps poses without one); the vertical is its inverse. */
 export const poseSquash = (poses: readonly StagePose[], ms: number, motion: StageMotion = 'cartoon'): number => {
   const i = poseIndexAt(poses, ms);
@@ -296,6 +299,7 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: St
     if (a.enter.from !== 'here') spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
     if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + m.actionMs]);
     a.poses.slice(1).forEach((x) => spans.push([x.atMs, x.atMs + m.squashMs]));
+    (a.turns ?? []).forEach((t) => spans.push([t, t + m.squashMs]));
     if (calm) continue;
     a.hops.forEach((t) => spans.push([t, t + m.hopMs]));
     a.talk.forEach(([s, e]) => spans.push([s, e]));

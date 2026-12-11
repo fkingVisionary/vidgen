@@ -222,7 +222,8 @@ export const headPlaceOf =
  * each later pose moved sideways (`dx`, mirrored with the actor) by the difference between its head's place and the
  * first pose's, at their scales (withPoseScales first). The first upright measured pose is the anchor; a pose not
  * measured, lying or flying (wider than UPRIGHT), or that would move by more than MAX_POSE_SHIFT stays where it stands.
- * Nothing else changes.
+ * A pose drawn after the actor turns round (KI-740) is mirrored, so it is moved to put its mirrored head on the same
+ * place (a turn starts a pose: places.ts puts one there). Nothing else changes.
  */
 export function withHeadsKept(params: RenderStageParams, headOf: (sprite: string) => PoseHead | undefined): RenderStageParams {
   const upright = (sprite: string) => uprightHead(headOf, sprite);
@@ -230,10 +231,13 @@ export function withHeadsKept(params: RenderStageParams, headOf: (sprite: string
   const actors = params.actors.map((a) => {
     const anchor = a.poses.findIndex((p) => upright(p.sprite));
     const at = anchor < 0 ? 0 : headOffset(upright(a.poses[anchor]!.sprite)!, a.poses[anchor]!.scale);
+    // Turned round from the anchor's way (an odd number of turns between them): the head's offset is mirrored.
+    const turnedAt = (ms: number) => (a.turns ?? []).filter((t) => t <= ms).length % 2 === 1;
+    const anchorTurned = anchor < 0 ? false : turnedAt(a.poses[anchor]!.atMs);
     let mine = false;
     const poses = a.poses.map((p, i) => {
       const head = anchor < 0 || i === anchor ? undefined : upright(p.sprite);
-      const raw = head ? at - headOffset(head, p.scale) : 0;
+      const raw = head ? (turnedAt(p.atMs) === anchorTurned ? at : -at) - headOffset(head, p.scale) : 0;
       const dx = Math.abs(raw) >= SHIFT_NOISE && Math.abs(raw) <= MAX_POSE_SHIFT ? Math.round(raw * 1000) / 1000 : 0;
       if ((p.dx ?? 0) === dx) return p;
       mine = true;

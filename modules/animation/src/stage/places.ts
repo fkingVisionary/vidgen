@@ -1,4 +1,5 @@
-import type { RenderStageParams, StageActor, StagePose } from '@docengine/core';
+import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StagePose } from '@docengine/core';
+import { STAGE_MOTION, facingAt, poseIndexAt } from '@docengine/render';
 import { poseShift } from './motion.ts';
 import { largeKindOf } from './scale.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
@@ -86,7 +87,7 @@ export function vehiclesThatFit(p: RenderStageParams, o: { room: boolean | undef
 }
 
 /** The person an actor plays (the character of its first pose), or null for a sprite that is not one. */
-const personOf = (a: RenderStageParams['actors'][number]): string | null => {
+export const personOf = (a: RenderStageParams['actors'][number]): string | null => {
   const need = needOfPath(a.poses[0]?.sprite ?? '');
   if (!need || (need.kind !== 'character' && need.kind !== 'pose')) return null;
   return need.kind === 'character' ? need.key : need.key.split('/')[0]!;
@@ -113,7 +114,8 @@ export function keepBlocking(p: RenderStageParams, before: Blocking | undefined,
   const actors = p.actors.map((a) => {
     const who = personOf(a);
     const head = who === null ? undefined : before.get(who);
-    const x = head === undefined ? undefined : head - headAt(a, a.poses[0]!);
+    // The way they face at the cut (KI-740: keepFacing sets it first for whoever stood here when the shot before ended).
+    const x = head === undefined ? undefined : head - headAt({ height: a.height, flip: facingAt(a, 0) }, a.poses[0]!);
     if (x === undefined || Math.abs(x - a.x) < 0.005) return a;
     moved += 1;
     return { ...a, x };
@@ -123,14 +125,15 @@ export function keepBlocking(p: RenderStageParams, before: Blocking | undefined,
 
 /**
  * The place's blocking after a scene: everyone in it where they now stand, the people not in it where they were. A
- * person is remembered by where their head is in their last pose (KI-735): every shot opens on the person's base
- * drawing, so the next shot of the place puts that drawing's head where this one left it, whatever pose they ended in.
+ * person is remembered by where their head is in their last pose (KI-735), facing the way they face at the end
+ * (KI-740): every shot opens on the person's base drawing, so the next shot of the place puts that drawing's head where
+ * this one left it, whatever pose they ended in.
  */
 export function blockingAfter(p: RenderStageParams, before: Blocking | undefined, headAt: HeadPlace = poseShift): Blocking {
   const next = new Map(before ?? []);
   for (const a of p.actors) {
     const who = personOf(a);
-    if (who !== null) next.set(who, a.x + headAt(a, a.poses[a.poses.length - 1]!));
+    if (who !== null) next.set(who, a.x + headAt({ height: a.height, flip: facingAt(a, Number.POSITIVE_INFINITY) }, a.poses[a.poses.length - 1]!));
   }
   return next;
 }
@@ -169,18 +172,280 @@ export const standingIn = (by: StandingByPlace, place: string): Standing | null 
 };
 
 /**
+ * An entrance this soon after the cut is timed by the shot's first word (KI-740): render 4's people entered 40 to 360 ms
+ * in. Someone already standing in the place who enters that soon is there from the first frame.
+ */
+export const AT_THE_CUT_MS = 600;
+
+/** Whether an actor is in a scene from its first frame once alreadyHere has run, if they were standing here: there, popping up, or entering at the cut. */
+const opensOn = (a: StageActor): boolean => a.enter.from === 'here' || a.enter.from === 'none' || a.enter.atMs < AT_THE_CUT_MS;
+
+/**
  * No one pops up again at a cut (CUT-3): a person who was still standing in this place when the shot before it ended,
- * and who is on from this scene's first frame, is already there ('here') rather than growing in from nothing. Render
- * 4 and the hand-made cut popped every person in at every cut, so a run of shots in one room read as people jumping.
+ * and who pops up in this scene, is already there ('here') from its first frame rather than growing in from nothing.
+ * Render 4 and the hand-made cut popped every person in at every cut, so a run of shots in one room read as people
+ * jumping. A pop-up later in the shot is one too, and so is an entrance from a side at the cut (KI-740): the
+ * choreographer times an entrance by a word, so render 4's people blinked out at the cut and popped back, or walked
+ * on again, at the shot's first word, 40 to 360 ms in. A walk-on later in the shot keeps its entrance (they walk off
+ * before the cut in the shot before: leaveBeforeCut).
  */
 export function alreadyHere(p: RenderStageParams, before: Standing | null, place: string): { params: RenderStageParams; notes: string[] } {
   if (!before || before.place !== place || !before.people.size) return { params: p, notes: [] };
   let kept = 0;
   const actors = p.actors.map((a) => {
     const who = personOf(a);
-    if (who === null || !before.people.has(who) || a.enter.atMs !== 0 || a.enter.from !== 'none') return a;
+    if (who === null || !before.people.has(who) || a.enter.from === 'here' || !opensOn(a)) return a;
     kept += 1;
-    return { ...a, enter: { ...a.enter, from: 'here' as const } };
+    return { ...a, enter: { atMs: 0, from: 'here' as const } };
   });
   return kept ? { params: { ...p, actors }, notes: [`${kept} person(s) already standing here at the cut, as in the shot before`] } : { params: p, notes: [] };
+}
+
+/**
+ * The actors already standing here at the cut (KI-740): there from the first frame, people who were still standing in
+ * this place when the story last left it. The spacing keeps them where they stand and moves the newcomers.
+ */
+export function heldAtCut(p: RenderStageParams, before: Standing | null, place: string): ReadonlySet<string> {
+  if (!before || before.place !== place || !before.people.size) return new Set();
+  return new Set(p.actors.filter((a) => a.enter.atMs === 0 && a.enter.from === 'here' && before.people.has(personOf(a) ?? '')).map((a) => a.id));
+}
+
+// ── No one vanishes or turns round at a cut (KI-740) ──────────────────────────────────────────────────────────────
+
+/** How long before a straight cut someone not in the next shot of the place sets off, at best. */
+export const LEAVE_MS = 750;
+/** The latest they may set off: the walk off is over in ~500 ms (the calm exit spring at 97%). */
+export const LEAVE_MIN_MS = 600;
+/** The least time someone is seen after their last action (a change of pose, a hop, a line, their entrance) before they walk off. */
+export const SEEN_MS = 400;
+/** A pose drawn at less than this share of its actor's height is seated or crouching: the person stands up to walk off. */
+const SEATED = 0.9;
+/** A pose named for sitting, kneeling, crouching or lying (its key in the cast plan) is one too, whatever its size. */
+const SEATED_POSE = /(?:^|[-_])(?:seated|sitting|sits?|kneel(?:s|ing)?|knelt|crouch(?:ed|es|ing)?|squat(?:s|ting)?|lying|lies|slumped|at-(?:the-)?controls|driving)(?:$|[-_])/;
+
+/** Whether an actor is on the stage at a time: on by then and not yet gone. */
+const onAt = (a: StageActor, ms: number): boolean => a.enter.atMs <= ms && (!a.exit || a.exit.atMs > ms);
+
+/**
+ * When an actor last does something: a change of pose or a turn, the end of their entrance, and where the stage draws
+ * them (not a calm one), a hop or the end of a line.
+ */
+const lastActionOf = (a: StageActor, calm: boolean): number =>
+  Math.max(
+    a.enter.from === 'here' ? 0 : a.enter.atMs + STAGE_MOTION.actionMs,
+    ...a.poses.slice(1).map((x) => x.atMs),
+    ...(a.turns ?? []),
+    ...(calm ? [] : [...a.hops.map((t) => t + STAGE_MOTION.hopMs), ...a.talk.map(([, e]) => e)]),
+  );
+
+/**
+ * The people a scene opens on: there from its first frame, popping up in it or entering at the cut (which alreadyHere
+ * makes there from its first frame for whoever was standing in the place when the shot before it ended). Not whoever
+ * walks on later.
+ */
+export const openingPeople = (p: RenderStageParams): ReadonlySet<string> => new Set(p.actors.filter(opensOn).map(personOf).filter((w): w is string => w !== null));
+
+/** The pose's key (its file's name): `cast/characters/<who>/<key>.png`. */
+const poseKey = (sprite: string): string => /\/([^/]+)\.png$/.exec(sprite)?.[1] ?? '';
+
+/** The poses with one starting at a time: a copy of the one showing then, where none starts then (null: no room for one more). */
+function poseStartAt(poses: readonly StagePose[], ms: number): StagePose[] | null {
+  if (poses.some((x) => x.atMs === ms)) return [...poses];
+  if (poses.length >= RENDER_LIMITS.stage.maxPoses) return null;
+  return [...poses, { ...poses[poseIndexAt(poses, ms)]!, atMs: ms }].sort((x, y) => x.atMs - y.atMs);
+}
+
+/** The side someone walks off by at a time: the one with fewer people on stage in the way, else the nearer. */
+function sideOut(a: StageActor, all: readonly StageActor[], ms: number): 'left' | 'right' {
+  const others = all.filter((o) => o !== a && onAt(o, ms));
+  const toLeft = others.filter((o) => o.x < a.x).length;
+  const toRight = others.filter((o) => o.x > a.x).length;
+  if (toLeft !== toRight) return toLeft < toRight ? 'left' : 'right';
+  return a.x < 0.5 ? 'left' : 'right';
+}
+
+/**
+ * No one vanishes at a straight cut (KI-736, KI-740): someone still standing in this place when its shot ends, whom the
+ * next shot of the same place does not open on (they are not in it, or walk on later), walks off before the cut:
+ * LEAVE_MS before it, or as soon as SEEN_MS after their last action but at least LEAVE_MIN_MS before the cut, out the
+ * side with fewer people in the way (else the nearer), standing up first from a seated, kneeling or crouching pose
+ * (their base drawing, where the render has it). Render 4 cut from a room with someone in it to the same room without
+ * them 19 times. An exit the choreographer timed too late to be over by the cut is brought forward the same way
+ * (KI-729). Someone with no time to walk off stays, and a note says so. `next` is the next scene's staging when it is a
+ * stage (null: anything else follows); on a calm stage hops and lines are not drawn, so they do not hold anyone.
+ */
+export function leaveBeforeCut(
+  p: RenderStageParams,
+  sceneMs: number,
+  next: RenderStageParams | null,
+  o: { has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined; calm?: boolean },
+): { params: RenderStageParams; notes: string[] } {
+  if (!next || !p.set.background || next.set.background !== p.set.background) return { params: p, notes: [] };
+  const opening = openingPeople(next);
+  const latest = sceneMs - LEAVE_MIN_MS;
+  const notes: string[] = [];
+  let left = 0;
+  let early = 0;
+  const actors = p.actors.map((a) => {
+    const who = personOf(a);
+    if (who === null || opening.has(who)) return a;
+    const late = !!a.exit && (a.exit.to === 'left' || a.exit.to === 'right') && a.exit.atMs > latest;
+    if (a.exit && !late) return a;
+    const at = Math.max(sceneMs - LEAVE_MS, lastActionOf(a, !!o.calm) + SEEN_MS);
+    if (at > latest || at <= a.enter.atMs) {
+      notes.push(`${a.id} is still ${late ? 'on the way out' : 'here'} at the cut though the next shot of this place opens without them: no time to walk off after their last action`);
+      return a;
+    }
+    if (late) {
+      early += 1;
+      return { ...a, exit: { atMs: at, to: a.exit!.to } };
+    }
+    // Standing up first from a seated, kneeling or crouching pose.
+    const showing = a.poses[poseIndexAt(a.poses, at)]!;
+    const base = spritePath.base(who);
+    const low = (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite));
+    const poses = low && showing.sprite !== base && o.has(base) ? poseStartAt(a.poses, at)?.map((x) => (x.atMs === at ? { atMs: at, sprite: base } : x)) : undefined;
+    left += 1;
+    return { ...a, ...(poses ? { poses } : {}), exit: { atMs: at, to: sideOut(a, p.actors, at) } };
+  });
+  if (!left && !early) return { params: p, notes };
+  const said = [
+    left ? `${left} person(s) walk off before the cut: the next shot of this place opens without them` : null,
+    early ? `${early} exit(s) brought forward to be over by the cut: the next shot of this place opens without them` : null,
+  ].filter((n): n is string => n !== null);
+  return { params: { ...p, actors }, notes: [...said, ...notes] };
+}
+
+/** Which way each person faced in a place when the story last left it (person → mirrored). */
+export type Facing = ReadonlyMap<string, boolean>;
+
+/** The place's facings after a scene: everyone in it the way they face at its end, the people not in it as they were. */
+export function facingAfter(p: RenderStageParams, before: Facing | undefined): Facing {
+  const next = new Map(before ?? []);
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (who !== null) next.set(who, facingAt(a, Number.POSITIVE_INFINITY));
+  }
+  return next;
+}
+
+/** An actor facing a way from its first frame (mirrored or not), with these turns (none: no turns). */
+function facingFrom(a: StageActor, flip: boolean, turns: readonly number[]): StageActor {
+  const { flip: _flip, turns: _turns, ...rest } = a;
+  return { ...rest, ...(flip ? { flip: true } : {}), ...(turns.length ? { turns: [...turns] } : {}) };
+}
+
+/**
+ * Whoever is already standing here at the cut (`held`: heldAtCut) faces the way they faced when the story last left
+ * the place (KI-740): the plan faces each person by where they stand in the group, so someone coming on beside them
+ * turned them round at the cut. faceTheAction turns them to the group a moment later.
+ */
+export function keepFacing(p: RenderStageParams, held: ReadonlySet<string>, before: Facing | undefined): { params: RenderStageParams; notes: string[] } {
+  if (!held.size || !before?.size) return { params: p, notes: [] };
+  let kept = 0;
+  const actors = p.actors.map((a) => {
+    const who = held.has(a.id) ? personOf(a) : null;
+    const was = who === null ? undefined : before.get(who);
+    if (was === undefined || was === facingAt(a, 0)) return a;
+    kept += 1;
+    return facingFrom(a, was, a.turns ?? []);
+  });
+  return kept ? { params: { ...p, actors }, notes: [`${kept} person(s) face the way they faced when the story last left this place`] } : { params: p, notes: [] };
+}
+
+/** Someone already standing here at the cut turns to the group no sooner than this after the cut, or after the newcomer they turn to sets off. */
+export const TURN_FROM = 300;
+/** A change of pose this soon after that is where they turn (with it); else they turn then. */
+const TURN_WINDOW = 900;
+/** No turn this near the end of the shot, or just before someone sets off to walk off. */
+const TURN_GAP = 300;
+/** Someone walking on has arrived this long after setting off (the arrive spring at 97%). */
+export const ARRIVE_MS = 500;
+
+/** The way the staging rules face someone (rules.ts): toward the group's centre; alone, toward the frame's (true: mirrored, facing left). */
+const groupFacing = (a: StageActor, group: readonly StageActor[]): boolean => {
+  const centre = group.length > 1 ? group.reduce((n, o) => n + o.x, 0) / group.length : 0.5;
+  return a.x > centre + 0.01;
+};
+
+/** When the people on stage first face someone the way the whole group does: the cut, or as a newcomer sets off on. */
+function turnCue(a: StageActor, all: readonly StageActor[], want: boolean): number {
+  const times = [...new Set(all.filter((o) => o !== a && o.enter.atMs > 0).map((o) => o.enter.atMs))].sort((x, y) => x - y);
+  for (const t of [0, ...times]) {
+    const on = all.filter((o) => o === a || onAt(o, t));
+    if (groupFacing(a, on) === want) return t;
+  }
+  return 0;
+}
+
+/** When to turn from a time: with a change of pose in the TURN_WINDOW after it, else then; null: not before `until`. */
+function turnTime(a: StageActor, from: number, until: number): number | null {
+  const pose = a.poses.slice(1).find((x) => x.atMs >= from && x.atMs <= Math.min(from + TURN_WINDOW, until));
+  if (pose) return pose.atMs;
+  return from <= until ? from : null;
+}
+
+/**
+ * Everyone faces the action (KI-740), as the staging rules face them (toward the group's centre; alone, the frame's)
+ * where they finally stand, and turns round where that changes:
+ * - someone walking on faces the way they walk, and turns to the group as they arrive (render 4's people walked on
+ *   backwards when they came on the far side of the group);
+ * - someone already standing here at the cut (`held`) faces the way they did across it and turns to the group a moment
+ *   in (TURN_FROM after the cut, or after the newcomer they turn to sets off; with a change of pose there if one comes
+ *   soon after);
+ * - someone walking off faces the way they go, turning as they set off;
+ * - anyone else faces the group from the first frame.
+ * Someone alone in the shot has no one to turn to: they keep the way they walk on or stood at the cut.
+ * Each turn starts a pose (the one showing, again, where none starts there), so withHeadsKept keeps the head in its
+ * place across it.
+ */
+export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>): { params: RenderStageParams; notes: string[] } {
+  const all = p.actors;
+  const until = sceneMs - TURN_GAP;
+  const said = { held: 0, walkOn: 0, arrive: 0, walkOff: 0, faced: 0 };
+  let changed = false;
+  const alone = all.length === 1;
+  const actors = all.map((a) => {
+    const target = groupFacing(a, all);
+    const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
+    let start = target;
+    let turn: number | null = null;
+    if (walksOn) {
+      // Sprites face right: walking on from the right faces left (mirrored).
+      start = a.enter.from === 'right';
+      if (!alone && target !== start) turn = turnTime(a, a.enter.atMs + ARRIVE_MS, until);
+      if (start !== facingAt(a, 0)) said.walkOn += 1;
+    } else if (held.has(a.id)) {
+      start = facingAt(a, 0);
+      if (!alone && target !== start) turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
+    } else if (target !== facingAt(a, 0)) said.faced += 1;
+    // Walking off: facing the way they go, turning as they set off (a turn to the group just before it is left out).
+    const out = a.exit?.to === 'left' ? true : a.exit?.to === 'right' ? false : null;
+    if (turn !== null && a.exit && a.exit.atMs - turn < TURN_GAP) turn = null;
+    const wants: { atMs: number; to: boolean }[] = [...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
+    const turns: number[] = [];
+    let now = start;
+    for (const w of wants) {
+      if (w.to === now) continue;
+      turns.push(w.atMs);
+      now = w.to;
+    }
+    if (out !== null && a.exit && turns.includes(a.exit.atMs)) said.walkOff += 1;
+    if (turn !== null && turns.includes(turn)) said[walksOn ? 'arrive' : 'held'] += 1;
+    const same = start === facingAt(a, 0) && turns.length === (a.turns ?? []).length && turns.every((t, k) => t === a.turns![k]);
+    if (same) return a;
+    changed = true;
+    let poses: StagePose[] = [...a.poses];
+    for (const t of turns) poses = poseStartAt(poses, t) ?? poses;
+    return { ...facingFrom(a, start, turns), poses };
+  });
+  if (!changed) return { params: p, notes: [] };
+  const notes = [
+    said.faced ? `${said.faced} person(s) turned to face the group where they now stand` : null,
+    said.held ? `${said.held} person(s) still facing the way they faced across the cut turn to the group a moment in` : null,
+    said.walkOn ? `${said.walkOn} person(s) walk on facing the way they walk` : null,
+    said.arrive ? `${said.arrive} person(s) turn to the group as they arrive` : null,
+    said.walkOff ? `${said.walkOff} person(s) turn to the way they walk off` : null,
+  ].filter((n): n is string => n !== null);
+  return { params: { ...p, actors }, notes };
 }

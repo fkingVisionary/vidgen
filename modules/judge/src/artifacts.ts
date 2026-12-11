@@ -360,7 +360,7 @@ export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
 }
 
 /** A check's line in the digest: an information check that is not ok (sound effects that could not be had) is no failure (KI-320). */
-const checkLabel = (c: { name: string; ok: boolean }) => (c.ok ? 'PASS' : c.name === 'sfx' ? 'INFO' : 'FAIL');
+const checkLabel = (c: { name: string; ok: boolean }) => (c.ok ? 'PASS' : INFORMATION_CHECKS.includes(c.name) ? 'INFO' : 'FAIL');
 
 async function finishedRender(db: Database, projectId: string, renderId?: string): Promise<GateArtifact | null> {
   // The project's newest finished render (or the one named), whatever its storyboard's scope (an opening is rendered and judged too).

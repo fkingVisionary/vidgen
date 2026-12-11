@@ -392,6 +392,12 @@ export const StageActor = z.object({
   exit: z.object({ atMs: Ms, to: z.enum(STAGE_SIDES) }).optional(),
   /** Mirror the sprite (face the other way). */
   flip: z.boolean().optional(),
+  /**
+   * Times the actor turns round (KI-740): from each, it faces the other way until the next (the picture mirrored; its
+   * poses' sideways moves keep the head where it was). Someone who faced one way when the shot before it ended turns
+   * to the action after the cut, and a person walking off faces the way they go.
+   */
+  turns: z.array(Ms).max(L.maxKeys).optional(),
   /** Times of little jumps (≈ 350 ms each). */
   hops: z.array(Ms).max(L.maxKeys),
   /** [startMs, endMs] ranges of speaking: a faster bob and wobble. */
@@ -529,6 +535,7 @@ const stageShapeIssues = (p: z.infer<typeof StageParamsObject>): StageIssue[] =>
     claim(a.id, ['actors', i, 'id']);
     if (!ascending(a.poses.map((x) => x.atMs), true)) out.push({ path: ['actors', i, 'poses'], message: 'Poses are out of time order' });
     if (!ascending(a.hops, true)) out.push({ path: ['actors', i, 'hops'], message: 'Hops are out of time order' });
+    if (a.turns && !ascending(a.turns, true)) out.push({ path: ['actors', i, 'turns'], message: 'Turns are out of time order or at one time' });
     a.talk.forEach(([s, e], k) => {
       if (e <= s) out.push({ path: ['actors', i, 'talk', k], message: 'A talk range ends before it starts' });
       const prev = a.talk[k - 1];
@@ -571,6 +578,7 @@ const stageTimes = (p: z.infer<typeof StageParamsObject>): [number, (string | nu
     [a.enter.atMs, ['actors', i, 'enter', 'atMs']],
     ...(a.exit ? [[a.exit.atMs, ['actors', i, 'exit', 'atMs']] as [number, (string | number)[]]] : []),
     ...a.hops.map((t, k): [number, (string | number)[]] => [t, ['actors', i, 'hops', k]]),
+    ...(a.turns ?? []).map((t, k): [number, (string | number)[]] => [t, ['actors', i, 'turns', k]]),
     ...a.talk.map(([, e], k): [number, (string | number)[]] => [e, ['actors', i, 'talk', k]]),
   ]),
   ...p.props.flatMap((pr, i) => pr.keys.map((k, j): [number, (string | number)[]] => [k.atMs, ['props', i, 'keys', j, 'atMs']])),

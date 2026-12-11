@@ -60,6 +60,35 @@ describe('people spaced by their real widths', () => {
   });
 });
 
+describe('the people already standing here at the cut keep their spot; the newcomers make room (KI-740)', () => {
+  const order = (r: ReturnType<typeof spaceActors>) => [...r.params.actors].sort((x, y) => x.x - y.x).map((a) => a.id);
+
+  it('a newcomer staged on top of someone held moves aside, and the held one stays (within a few pixels)', () => {
+    const p = scene([actor('a1', 'crew-1', 0.5), actor('a2', 'officer', 0.52)]);
+    expect(Math.abs(spaceActors(p, aspect).params.actors[0]!.x - 0.5)).toBeGreaterThan(0.05);
+    const held = spaceActors(p, aspect, new Set(), [], new Set(['a1']));
+    expect(held.params.actors[0]!.x).toBeCloseTo(0.5, 2);
+    expect(spacingFaults(held.params, aspect).overlaps).toBe(0);
+    expect(held.notes).toEqual(['people spread by their drawings’ real widths (the 1 already standing here at the cut kept their spot where the room allowed)']);
+  });
+
+  it("two newcomers staged on one side of someone held in the middle go one each side of them (render 4's phone analyst)", () => {
+    const p = scene([actor('a1', 'crew-1', 0.5), actor('a2', 'crew-2', 0.52), actor('a3', 'officer', 0.56)]);
+    expect(order(spaceActors(p, aspect))).toEqual(['a1', 'a2', 'a3']);
+    const held = spaceActors(p, aspect, new Set(), [], new Set(['a1']));
+    expect(order(held)).toEqual(['a2', 'a1', 'a3']);
+    expect(held.params.actors[0]!.x).toBeCloseTo(0.5, 2);
+    expect(spacingFaults(held.params, aspect).overlaps).toBe(0);
+  });
+
+  it('someone held keeps the way they face; a newcomer faces the group', () => {
+    const p = scene([actor('a1', 'crew-1', 0.52), actor('a2', 'officer', 0.5, { flip: true })]);
+    const [a1, a2] = spaceActors(p, aspect, new Set(), [], new Set(['a1'])).params.actors;
+    expect([a1!.x > a2!.x, a1!.flip, a2!.flip]).toEqual([true, undefined, undefined]);
+    expect(spaceActors(p, aspect).params.actors[0]!.flip).toBe(true);
+  });
+});
+
 describe('people beside a large object, never in front of its middle', () => {
   it("the crew in front of the helicopter are moved to its sides, left to right as they stood, nearest where they were", () => {
     const p = scene([actor('a1', 'crew-1', 0.47), actor('a2', 'crew-2', 0.55)], [heli(0.5)]);

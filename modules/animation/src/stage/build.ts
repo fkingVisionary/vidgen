@@ -4,7 +4,7 @@ import { clearCaptionBand } from './captions.ts';
 import { continuousFraming, framingAfter, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, keepBlocking, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type PlacesOf, type StandingByPlace } from './places.ts';
+import { alreadyHere, blockingAfter, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, leaveBeforeCut, standingByPlaceAfter, standingIn, vehiclesThatFit, type Blocking, type Facing, type PlacesOf, type StandingByPlace } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
 import { spaceActors } from './spacing.ts';
@@ -39,7 +39,10 @@ import { groundProps, keepInPlace, placedAfter, settleProps, type Ambient, type 
  *   widths and kept beside a large object, never in front of its middle
  *   (spacing.ts).
  * - With `places` (CUT-2, places.ts), a vehicle stands only where one can be (never in a room, never as a second one
- *   of a kind the set has painted in), and people already seen in a place stand where they stood there.
+ *   of a kind the set has painted in), and people already seen in a place stand where they stood there. At a straight
+ *   cut within one place no one vanishes, moves or turns round (KI-740): whoever the next shot does not open on walks
+ *   off before the cut, whoever is still there keeps their spot and the way they face (the newcomers make room), and
+ *   everyone faces the action, turning round where that changes (places.ts).
  * - With `large` (PILOT-FIX-5a), a vehicle or another large object stands on
  *   the floor all the way, behind the actors, under its own cap instead of the
  *   hand-held one; the narrator's corner moves it along the floor.
@@ -116,21 +119,24 @@ export function buildScenes(a: {
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;
   // Background path → where its objects came to rest so far (grounded only).
   const placed = new Map<string, Placed>();
-  // Background path → where each person last stood in it (places only).
+  // Background path → where each person last stood in it, and the way they faced (places only).
   const blocking = new Map<string, Blocking>();
+  const facings = new Map<string, Facing>();
   // Who was still standing in each place when the story last left it (places only; a cutaway forgets no one, CUT-4).
   let standing: StandingByPlace = new Map();
   // Where the shot before left the camera, when it was staged (places only; a cut within one place carries it on, CUT-5).
   let lastFraming: LastFraming | null = null;
   // Where a pose's head is drawn from its actor's spot: a place remembers its people by their heads (KI-735).
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
-  const final: SpecScene[] = dressed.scenes.map((x) => {
+  // Each stage scene with the sprites the run has, ahead of the loop: a scene looks at the next one's (KI-740).
+  const finals = dressed.scenes.map((x) => (x.template === 'stage' ? finalizeStage(x, has) : null));
+  const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
       lastFraming = null;
       reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
     }
-    const f = finalizeStage(x, has);
+    const f = finals[i]!;
     const sceneMs = x.endMs - x.startMs;
     const guarded = <T extends { params: RenderStageParams }>(before: RenderStageParams, step: string, r: T): T => {
       const ok = RenderStageParams.safeParse(r.params);
@@ -164,23 +170,41 @@ export function buildScenes(a: {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
     }
-    // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b).
-    // Whoever was in this place before stands where they stood (CUT-2): a cut back to a place never moves its people.
-    const holding = a.places && bg ? keepBlocking(grounded.params, blocking.get(bg), headAt) : null;
-    const held = holding ? guarded(grounded.params, 'keeping people where they stood', holding) : { params: grounded.params, notes: [] };
-    if (holding && held.params === holding.params) f.notes.push(...holding.notes);
     // Someone still standing here when the story last left this place is already here at the cut, not popping up
-    // again (CUT-3), after a cutaway as well (CUT-4).
-    const staying = a.places && bg ? alreadyHere(held.params, standingIn(standing, bg), bg) : null;
-    const stayed = staying ? guarded(held.params, 'keeping people on at the cut', staying) : { params: held.params, notes: [] };
+    // again (CUT-3), after a cutaway as well (CUT-4), and faces the way they faced (KI-740).
+    const staying = a.places && bg ? alreadyHere(grounded.params, standingIn(standing, bg), bg) : null;
+    const stayed = staying ? guarded(grounded.params, 'keeping people on at the cut', staying) : { params: grounded.params, notes: [] };
     if (staying && stayed.params === staying.params) f.notes.push(...staying.notes);
-    const spacing = a.spriteAspect ? spaceActors(stayed.params, a.spriteAspect, a.large?.sprites, where?.keepClear) : null;
-    const spaced = spacing ? guarded(stayed.params, 'spacing the people', spacing) : { params: stayed.params, notes: [] };
+    // No one vanishes at a straight cut within one place (KI-736, KI-740): whoever the next shot of it does not open on
+    // walks off before the cut.
+    const leaving = a.places ? leaveBeforeCut(stayed.params, sceneMs, finals[i + 1]?.params ?? null, { has, poseScale: a.poseScale, calm: motion === 'calm' }) : null;
+    const left = leaving ? guarded(stayed.params, 'walking off before the cut', leaving) : { params: stayed.params, notes: [] };
+    if (leaving && left.params === leaving.params) f.notes.push(...leaving.notes);
+    const hold = a.places && bg ? heldAtCut(left.params, standingIn(standing, bg), bg) : new Set<string>();
+    const facingOn = hold.size ? keepFacing(left.params, hold, facings.get(bg)) : null;
+    const faced = facingOn ? guarded(left.params, 'keeping the way people face at the cut', facingOn) : { params: left.params, notes: [] };
+    if (facingOn && faced.params === facingOn.params) f.notes.push(...facingOn.notes);
+    // Whoever was in this place before stands where they stood (CUT-2): a cut back to a place never moves its people
+    // (their heads where they were, facing as they now do).
+    const holding = a.places && bg ? keepBlocking(faced.params, blocking.get(bg), headAt) : null;
+    const held = holding ? guarded(faced.params, 'keeping people where they stood', holding) : { params: faced.params, notes: [] };
+    if (holding && held.params === holding.params) f.notes.push(...holding.notes);
+    // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
+    // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
+    const spacing = a.spriteAspect ? spaceActors(held.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold) : null;
+    const spaced = spacing ? guarded(held.params, 'spacing the people', spacing) : { params: held.params, notes: [] };
     if (spacing && spaced.params === spacing.params) f.notes.push(...spacing.notes);
+    // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
+    // pose, whose head is kept in place (KI-735).
+    const turning = a.places ? faceTheAction(spaced.params, sceneMs, hold) : null;
+    const turnedRaw = turning ? guarded(spaced.params, 'facing the action', turning) : { params: spaced.params, notes: [] };
+    if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
+    // A pose added since (standing up to walk off, a turn) keeps the head in place too.
+    const turned = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
     // A straight cut to the same place opens on the last shot's framing unless the framing changes plainly (CUT-5,
     // KI-734): story 1's hand-made cut had to fix every small change of zoom or aim at such a cut, which read as a jump.
-    const carrying = a.places ? continuousFraming(spaced.params, lastFraming) : null;
-    const carried = carrying ? guarded(spaced.params, 'carrying the camera on', carrying) : { params: spaced.params, notes: [] };
+    const carrying = a.places ? continuousFraming(turned, lastFraming) : null;
+    const carried = carrying ? guarded(turned, 'carrying the camera on', carrying) : { params: turned, notes: [] };
     if (carrying && carried.params === carrying.params) f.notes.push(...carrying.notes);
     const pre = guarded(carried.params, 'framing the actors', keepActorsInFrame(carried.params, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
@@ -196,6 +220,7 @@ export function buildScenes(a: {
     if (a.places && m.params.set.background) standing = standingByPlaceAfter(standing, m.params, m.params.set.background);
     lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
     if (a.places && m.params.set.background) blocking.set(m.params.set.background, blockingAfter(m.params, blocking.get(m.params.set.background), headAt));
+    if (a.places && m.params.set.background) facings.set(m.params.set.background, facingAfter(m.params, facings.get(m.params.set.background)));
     if (a.grounded && m.params.set.background) placed.set(m.params.set.background, placedAfter(m.params, placed.get(m.params.set.background)));
     if (corner && corners) corners.set(x.id, clearedFor(m.params, sceneMs, corner, { maxHold, motion, where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), band: a.captions ?? null }));
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });

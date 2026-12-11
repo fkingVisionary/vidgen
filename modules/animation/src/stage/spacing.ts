@@ -17,6 +17,11 @@ import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
  * them (left to right order kept), as near where they stood as their real widths allow, with a little air between
  * them where there is room. Where there is not room for them
  * all, the scene is left as it was (a note says so). A vehicle driving across is not an obstacle: it passes.
+ *
+ * The people already standing here at the cut (`hold`: still standing in this place when the shot before it ended)
+ * keep their spot and the way they face, and the newcomers make room (KI-740): moving them all alike moved a person who
+ * stood still across the cut, so render 4's phone analyst jumped a third of the frame when two robbers came on beside
+ * him, and turning one round moved his head by the width of his face.
  */
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
@@ -25,6 +30,12 @@ export const LARGE_MIDDLE = 0.5;
 export const BODY_IN_FRONT = 0.2;
 /** The edge of the frame people keep clear of (a share of its width). */
 const EDGE = 0.04;
+/**
+ * How much more a person already standing here at the cut weighs against a newcomer when the people are spread
+ * (KI-740): the layout moves the newcomer about this many times as far, and the person held only where the room
+ * leaves nothing else.
+ */
+export const HOLD_WEIGHT = 100;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -105,7 +116,7 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = []): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
   const faults = spacingFaults(p, aspect, large, painted);
   if (!faults.overlaps && !faults.inFront) return { params: p, notes: [] };
@@ -120,7 +131,7 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     from = Math.max(from, r);
   }
   if (from < 1 - EDGE) free.push([from, 1 - EDGE]);
-  const placed = bestLayout(order.map((a) => a.x), hw, free);
+  const placed = bestLayout(order.map((a) => a.x), hw, free, order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1)));
   if (!placed) {
     const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null].filter(Boolean).join(', ');
     return { params: p, notes: [`people not spaced again: no room for them all beside each other (${what})`] };
@@ -129,40 +140,77 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   const centre = order.length > 1 ? [...moved.values()].reduce((n, x) => n + x, 0) / order.length : 0.5;
   const actors = p.actors.map((a) => {
     const x = moved.get(a.id)!;
+    // Someone held at the cut keeps the way they face: they were put with their head where it was, facing that way.
+    if (hold.has(a.id)) return { ...a, x };
     const { flip: _flip, ...rest } = a;
     return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
   });
   const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null].filter(Boolean).join(' and ');
-  return { params: { ...p, actors }, notes: [`people ${said}`] };
+  const kept = order.filter((a) => hold.has(a.id)).length;
+  return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`] };
 }
 
 /**
- * The people's new centres (left to right as given), or null where they do not fit: each run of neighbours in one
- * free stretch, packed by real width about where they stood; of every order-keeping way to share them out among the
- * stretches, the one that moves them least.
+ * The people's new centres (in the order given), or null where they do not fit: each run of neighbours in one free
+ * stretch, packed by real width about where they stood; of every order-keeping way to share them out among the
+ * stretches, the one that moves them least, each move counted by its person's weight (a person held at the cut
+ * weighs more than 1, anyone else 1). With people held, a newcomer may also stand on the other side of one of them
+ * (the held keep their order among themselves and the newcomers theirs): two robbers coming on beside a phone analyst
+ * who stood in the middle of the room go one each side of him, where both to his right would have pushed him across
+ * the room. The order as given wins a tie.
  */
-function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][]): number[] | null {
+function bestLayout(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], weight: readonly number[]): number[] | null {
   const n = xs.length;
   let best: { xs: number[]; cost: number } | null = null;
-  // Every non-decreasing assignment of people to stretches (n ≤ 4 and a few stretches: a handful of ways).
-  const assign = (i: number, from: number, picks: number[]) => {
-    if (i === n) {
-      const out = layoutIn(xs, hw, free, picks);
-      if (!out) return;
-      const cost = out.reduce((c, x, k) => c + Math.abs(x - xs[k]!), 0);
-      if (!best || cost < best.cost - 1e-9) best = { xs: out, cost };
+  for (const order of mergedOrders(weight.map((w) => w > 1))) {
+    const ox = order.map((i) => xs[i]!);
+    const oh = order.map((i) => hw[i]!);
+    const ow = order.map((i) => weight[i]!);
+    // Every non-decreasing assignment of people to stretches (n ≤ 4 and a few stretches: a handful of ways).
+    const assign = (i: number, from: number, picks: number[]) => {
+      if (i === n) {
+        const out = layoutIn(ox, oh, free, picks, ow);
+        if (!out) return;
+        const cost = out.reduce((c, x, k) => c + ow[k]! * Math.abs(x - ox[k]!), 0);
+        if (best && cost >= best.cost - 1e-9) return;
+        const back = new Array<number>(n);
+        order.forEach((i, k) => (back[i] = out[k]!));
+        best = { xs: back, cost };
+        return;
+      }
+      for (let s = from; s < free.length; s++) assign(i + 1, s, [...picks, s]);
+    };
+    assign(0, 0, []);
+  }
+  return (best as { xs: number[] } | null)?.xs ?? null;
+}
+
+/**
+ * The left-to-right orders the layout tries (indices into the people as given): the given order first, then, where
+ * some are held and some are not, every other interleaving of the held (in their order) with the rest (in theirs).
+ */
+function mergedOrders(held: readonly boolean[]): number[][] {
+  const given = held.map((_, i) => i);
+  const kept = given.filter((i) => held[i]);
+  const rest = given.filter((i) => !held[i]);
+  if (!kept.length || !rest.length) return [given];
+  const out: number[][] = [given];
+  const walk = (a: number, b: number, acc: number[]) => {
+    if (a === kept.length && b === rest.length) {
+      if (acc.some((v, k) => v !== given[k])) out.push(acc);
       return;
     }
-    for (let s = from; s < free.length; s++) assign(i + 1, s, [...picks, s]);
+    if (a < kept.length) walk(a + 1, b, [...acc, kept[a]!]);
+    if (b < rest.length) walk(a, b + 1, [...acc, rest[b]!]);
   };
-  assign(0, 0, []);
-  return (best as { xs: number[] } | null)?.xs ?? null;
+  walk(0, 0, []);
+  return out;
 }
 
 /** The air left between two neighbours where the floor allows it (a share of the frame's width). */
 export const AIR = 0.015;
 
-function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[]): number[] | null {
+function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [number, number][], picks: readonly number[], weight: readonly number[]): number[] | null {
   const out = new Array<number>(xs.length);
   for (let s = 0; s < free.length; s++) {
     const idx = picks.flatMap((p, i) => (p === s ? [i] : []));
@@ -177,7 +225,7 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
     const gaps = (tight: boolean) => idx.slice(1).map((i, k) => (tight ? apart(hw[idx[k]!]!, hw[i]!) : hw[idx[k]!]! + hw[i]! + AIR));
     let gap = gaps(false);
     if (gap.reduce((n, g) => n + g, 0) > hi - lo + 1e-9) gap = gaps(true);
-    const placed = nearest(idx.map((i) => xs[i]!), gap, lo, hi);
+    const placed = nearest(idx.map((i) => xs[i]!), gap, lo, hi, idx.map((i) => weight[i]!));
     if (!placed) return null;
     idx.forEach((i, k) => (out[i] = placed[k]!));
   }
@@ -185,25 +233,29 @@ function layoutIn(xs: readonly number[], hw: readonly number[], free: readonly [
 }
 
 /**
- * Positions as near the wanted ones as can be (least squares), each at least its gap after the one before, all
- * within [lo, hi]; null where the gaps do not fit. With y = x − (the gaps before it), the gaps become "y never
- * decreases": pool-adjacent-violators gives the nearest such y, and clipping it to the room keeps it the nearest.
+ * Positions as near the wanted ones as can be (least squares, each position's miss counted by its weight: 1 when
+ * none is given), each at least its gap after the one before, all within [lo, hi]; null where the gaps do not fit.
+ * With y = x − (the gaps before it), the gaps become "y never decreases": weighted pool-adjacent-violators gives the
+ * nearest such y, and clipping it to the room keeps it the nearest.
  */
-export function nearest(want: readonly number[], gap: readonly number[], lo: number, hi: number): number[] | null {
+export function nearest(want: readonly number[], gap: readonly number[], lo: number, hi: number, weight?: readonly number[]): number[] | null {
   const before = [0];
   for (const g of gap) before.push(before[before.length - 1]! + g);
   const span = before[before.length - 1]!;
   if (span > hi - lo + 1e-9) return null;
-  const blocks: { sum: number; n: number }[] = [];
-  for (const [k, w] of want.entries()) {
-    blocks.push({ sum: w - before[k]!, n: 1 });
-    while (blocks.length > 1 && blocks[blocks.length - 2]!.sum / blocks[blocks.length - 2]!.n > blocks[blocks.length - 1]!.sum / blocks[blocks.length - 1]!.n) {
+  // Each block: its members' weighted sum, their weight and how many they are; its value is the weighted mean.
+  const blocks: { sum: number; w: number; n: number }[] = [];
+  for (const [k, x] of want.entries()) {
+    const w = weight?.[k] ?? 1;
+    blocks.push({ sum: w * (x - before[k]!), w, n: 1 });
+    while (blocks.length > 1 && blocks[blocks.length - 2]!.sum / blocks[blocks.length - 2]!.w > blocks[blocks.length - 1]!.sum / blocks[blocks.length - 1]!.w) {
       const last = blocks.pop()!;
       const prev = blocks[blocks.length - 1]!;
       prev.sum += last.sum;
+      prev.w += last.w;
       prev.n += last.n;
     }
   }
-  const y = blocks.flatMap((b) => Array<number>(b.n).fill(b.sum / b.n));
+  const y = blocks.flatMap((b) => Array<number>(b.n).fill(b.sum / b.w));
   return y.map((v, k) => Math.min(hi - span, Math.max(lo, v)) + before[k]!);
 }

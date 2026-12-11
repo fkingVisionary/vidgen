@@ -9,6 +9,7 @@ import {
   cameraAt,
   cameraTransform,
   castGradeOf,
+  facingAt,
   hopLift,
   mixColour,
   popWobble,
@@ -154,8 +155,10 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
   const bob = actorBob(actor, ms, random(`${seed}:${actor.id}:phase`) * Math.PI * 2, motion);
   const squash = poseSquash(actor.poses, ms, motion);
   const pose = actor.poses[poseIndexAt(actor.poses, ms)]!;
+  // The way it faces now: its flip, turned round at each of its turns so far (KI-740).
+  const flip = facingAt(actor, ms);
   // The pose moved sideways so the head stays where the first pose had it (KI-735), mirrored with the actor.
-  const shift = poseShiftOf(pose, h, actor.flip);
+  const shift = poseShiftOf(pose, h, flip);
   const left = footX + shift + from.dx * (1 - enter) + to.dx * leave;
   const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
   // One head size whatever the pose does (STAGE-1): a seated or crouching pose is drawn smaller, its feet where they were.
@@ -172,7 +175,7 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
         transformOrigin: '50% 100%',
       }}
     >
-      <Img src={assetSrc(pose.sprite)} style={{ height: ph, display: 'block', transform: actor.flip ? 'scaleX(-1)' : undefined, filter: shadow(u) }} />
+      <Img src={assetSrc(pose.sprite)} style={{ height: ph, display: 'block', transform: flip ? 'scaleX(-1)' : undefined, filter: shadow(u) }} />
       {actor.label && (
         <div
           style={{

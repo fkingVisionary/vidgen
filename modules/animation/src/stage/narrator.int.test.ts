@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { reviseGuide, setProjectChannel } from '../channel/service.ts';
+import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { spritesOf } from './motion.ts';
 import { loadRenderInputs } from './inputs.ts';
 import { NARRATOR_DIR, createAnimationRenderStage } from './job.ts';
@@ -240,7 +241,7 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     const check = report.checks.find((c) => c.name === 'presenter')!;
     expect(check).toMatchObject({ ok: p.coverage >= p.min && p.overlaps === 0 });
     expect(check.detail).toMatch(/^on screen \d+% of the story \(target 75%, floor 60%\); .*0 overlap\(s\)/);
-    expect(report.checksPassed).toBe(report.checks.filter((c) => c.name !== 'music').every((c) => c.ok));
+    expect(report.checksPassed).toBe(report.checks.filter((c) => !INFORMATION_CHECKS.includes(c.name)).every((c) => c.ok));
     // The sets' lines kept off him (KI-743): the check ran in the job on his drawing and the sets' pictures, frames he is
     // on screen in were scored, and the totals are in the job's narrator progress line.
     const lines = (first.narratorLine?.data as { lines?: { scored: number; cameras: number; places: number; before: number; after: number } } | undefined)?.lines;

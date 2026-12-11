@@ -1,0 +1,292 @@
+import { RenderStageParams, type StageActor, type StageCameraKey } from '@docengine/core';
+import { facingAt } from '@docengine/render';
+import { describe, expect, it } from 'vitest';
+import { INFORMATION_CHECKS } from '../sfx/checks.ts';
+import { buildScenes } from './build.ts';
+import { MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
+import { ARRIVE_MS, LEAVE_MIN_MS, LEAVE_MS, SEEN_MS, TURN_FROM, faceTheAction, facingAfter, keepFacing, leaveBeforeCut, openingPeople } from './places.ts';
+import type { PlannedScene } from './plan.ts';
+
+/**
+ * KI-740 and KI-736: no one vanishes, pops back or turns round at a straight cut within one place. Story 1's render 4
+ * cut from a room with someone in it to the same room without them 19 times, blinked people out at the cut and back at
+ * the shot's first word, and turned people round as someone came on beside them: 161 faults at its cuts within one
+ * place, measured by the continuity check.
+ */
+
+const HANGAR = 'cast/sets/set-myttinge-police-helicopter-hangar.png';
+const BASE = 'cast/sets/set-task-force-base-at-sorentorp.png';
+const sprite = (who: string, pose = 'base') => `cast/characters/${who}/${pose}.png`;
+const actor = (id: string, who: string, x: number, o: Partial<StageActor> = {}): StageActor => ({
+  id,
+  poses: [{ atMs: 0, sprite: sprite(who) }],
+  x,
+  y: 0.95,
+  height: 0.5,
+  enter: { atMs: 0, from: 'none' },
+  hops: [],
+  talk: [],
+  zIndex: 10,
+  ...o,
+});
+const camera = (zoom = 1, x = 0): { keys: StageCameraKey[] } => ({ keys: [{ atMs: 0, zoom, x, y: 0, ease: 'smooth' }] });
+const scene = (background: string, actors: StageActor[], cam = camera()) =>
+  RenderStageParams.parse({ set: { background, colour: '#ffffff' }, actors, props: [], pops: [], shapes: [], camera: cam, effects: [] });
+const has = () => true;
+/** Each shot's length. */
+const MS = 4000;
+
+describe('no one vanishes at a straight cut: whoever the next shot of the place opens without walks off (KI-736)', () => {
+  const next = (...who: string[]) => scene(HANGAR, who.map((w, i) => actor(`n${i}`, w, 0.2 + 0.2 * i)));
+
+  it(`sets off ${LEAVE_MS} ms before the cut, by the side with fewer people in the way`, () => {
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.2), actor('a2', 'crew-2', 0.45), actor('a3', 'crew-3', 0.6), actor('a4', 'crew-4', 0.8)]);
+    const r = leaveBeforeCut(p, MS, next('crew-1', 'crew-3', 'crew-4'), { has });
+    expect(r.params.actors.map((a) => a.exit ?? null)).toEqual([null, { atMs: MS - LEAVE_MS, to: 'left' }, null, null]);
+    expect(r.params.actors[0]).toBe(p.actors[0]);
+    expect(r.notes).toEqual(['1 person(s) walk off before the cut: the next shot of this place opens without them']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it('alone, or with as many people either way, by the nearer side; someone who walks on later in the next shot is not there at its cut', () => {
+    expect(leaveBeforeCut(scene(HANGAR, [actor('a1', 'crew-1', 0.7)]), MS, next(), { has }).params.actors[0]!.exit).toEqual({ atMs: MS - LEAVE_MS, to: 'right' });
+    const walksOnLater = scene(HANGAR, [{ ...actor('n1', 'crew-1', 0.7), enter: { atMs: 1500, from: 'left' } }]);
+    expect(openingPeople(walksOnLater).size).toBe(0);
+    expect(leaveBeforeCut(scene(HANGAR, [actor('a1', 'crew-1', 0.3)]), MS, walksOnLater, { has }).params.actors[0]!.exit).toEqual({ atMs: MS - LEAVE_MS, to: 'left' });
+    // Walking on at the cut (timed by the first word), popping up later or already there: the next shot opens on them.
+    const opens = scene(HANGAR, [
+      { ...actor('n1', 'crew-1', 0.3), enter: { atMs: 200, from: 'left' } },
+      { ...actor('n2', 'crew-2', 0.5), enter: { atMs: 2400, from: 'none' } },
+      { ...actor('n3', 'crew-3', 0.7), enter: { atMs: 0, from: 'here' } },
+    ]);
+    expect([...openingPeople(opens)]).toEqual(['crew-1', 'crew-2', 'crew-3']);
+  });
+
+  it('sets off as soon as they have been seen after their last action; with no time for that, stays and says so', () => {
+    const last = MS - LEAVE_MIN_MS - SEEN_MS - 50;
+    const busy = actor('a2', 'crew-2', 0.7, { poses: [{ atMs: 0, sprite: sprite('crew-2') }, { atMs: last, sprite: sprite('crew-2', 'point') }] });
+    expect(last + SEEN_MS).toBeGreaterThan(MS - LEAVE_MS);
+    expect(leaveBeforeCut(scene(HANGAR, [actor('a1', 'crew-1', 0.3), busy]), MS, next('crew-1'), { has }).params.actors[1]!.exit).toEqual({ atMs: last + SEEN_MS, to: 'right' });
+    const late = { ...busy, poses: [busy.poses[0]!, { atMs: MS - 500, sprite: sprite('crew-2', 'point') }] };
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), late]);
+    const r = leaveBeforeCut(p, MS, next('crew-1'), { has });
+    expect(r.params).toBe(p);
+    expect(r.notes).toEqual(['a2 is still here at the cut though the next shot of this place opens without them: no time to walk off after their last action']);
+  });
+
+  it('stands up first from a seated, kneeling or crouching pose (their base drawing, where the render has it)', () => {
+    const seated = actor('a2', 'crew-2', 0.7, { poses: [{ atMs: 0, sprite: sprite('crew-2') }, { atMs: 1000, sprite: sprite('crew-2', 'seated-at-desk') }] });
+    const r = leaveBeforeCut(scene(HANGAR, [actor('a1', 'crew-1', 0.3), seated]), MS, next('crew-1'), { has });
+    expect(r.params.actors[1]!.poses).toEqual([...seated.poses, { atMs: MS - LEAVE_MS, sprite: sprite('crew-2') }]);
+    expect(r.params.actors[1]!.exit).toEqual({ atMs: MS - LEAVE_MS, to: 'right' });
+    // A pose drawn small is one too, by its own scale or the measured one.
+    const reach = (o: { scale?: number }) => scene(HANGAR, [{ ...seated, poses: [seated.poses[0]!, { atMs: 1000, sprite: sprite('crew-2', 'reach'), ...o }] }]);
+    expect(leaveBeforeCut(reach({ scale: 0.8 }), MS, next(), { has }).params.actors[0]!.poses).toHaveLength(3);
+    expect(leaveBeforeCut(reach({}), MS, next(), { has, poseScale: (s) => (s.endsWith('/reach.png') ? 0.75 : undefined) }).params.actors[0]!.poses).toHaveLength(3);
+    expect(leaveBeforeCut(reach({}), MS, next(), { has }).params.actors[0]!.poses).toHaveLength(2);
+    // Without their base drawing they walk off as they are.
+    const without = leaveBeforeCut(scene(HANGAR, [seated]), MS, next(), { has: () => false }).params.actors[0]!;
+    expect([without.poses.length, without.exit]).toEqual([2, { atMs: MS - LEAVE_MS, to: 'right' }]);
+  });
+
+  it('brings forward an exit timed too late to be over by the cut (KI-729); an early one, and anyone the next shot opens on, keep theirs', () => {
+    const stays = actor('a1', 'crew-1', 0.3, { exit: { atMs: MS - 300, to: 'left' } });
+    const late = actor('a2', 'crew-2', 0.7, { exit: { atMs: MS - 300, to: 'right' } });
+    const early = actor('a3', 'crew-3', 0.5, { exit: { atMs: 2000, to: 'left' } });
+    const r = leaveBeforeCut(scene(HANGAR, [stays, late, early]), MS, next('crew-1'), { has });
+    expect(r.params.actors.map((a) => a.exit)).toEqual([{ atMs: MS - 300, to: 'left' }, { atMs: MS - LEAVE_MS, to: 'right' }, { atMs: 2000, to: 'left' }]);
+    expect(r.notes).toEqual(['1 exit(s) brought forward to be over by the cut: the next shot of this place opens without them']);
+  });
+
+  it('changes nothing before another place, or before anything but a stage', () => {
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7)]);
+    expect(leaveBeforeCut(p, MS, scene(BASE, [actor('n1', 'crew-1', 0.3)]), { has })).toEqual({ params: p, notes: [] });
+    expect(leaveBeforeCut(p, MS, null, { has })).toEqual({ params: p, notes: [] });
+  });
+
+  it('on a calm stage hops and lines are not drawn, so they hold no one back', () => {
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { hops: [MS - 700], talk: [[MS - 1500, MS - 400]] })]);
+    expect(leaveBeforeCut(p, MS, next('crew-1'), { has }).params).toBe(p);
+    expect(leaveBeforeCut(p, MS, next('crew-1'), { has, calm: true }).params.actors[1]!.exit).toEqual({ atMs: MS - LEAVE_MS, to: 'right' });
+  });
+});
+
+describe('the way people face is kept across the cut, then turned to the action (KI-740)', () => {
+  it('a place remembers the way each person faced at the end of its shot, turns and all', () => {
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.7, { flip: true }), actor('a2', 'crew-2', 0.3, { turns: [1000] })]);
+    expect([...facingAfter(p, new Map([['crew-1', false], ['crew-3', true]]))]).toEqual([
+      ['crew-1', true],
+      ['crew-3', true],
+      ['crew-2', true],
+    ]);
+  });
+
+  it('whoever stood here at the cut faces the way they faced; anyone else as staged', () => {
+    const p = scene(HANGAR, [actor('b1', 'crew-1', 0.3, { turns: [2000] }), actor('b2', 'crew-2', 0.7)]);
+    const r = keepFacing(p, new Set(['b1']), new Map([['crew-1', true], ['crew-2', true]]));
+    expect([facingAt(r.params.actors[0]!, 0), facingAt(r.params.actors[0]!, 2000)]).toEqual([true, false]);
+    expect(r.params.actors[1]).toBe(p.actors[1]);
+    expect(r.notes).toEqual(['1 person(s) face the way they faced when the story last left this place']);
+    expect(keepFacing(p, new Set(['b1']), new Map([['crew-1', false]]))).toEqual({ params: p, notes: [] });
+    expect(keepFacing(p, new Set(), new Map([['crew-1', true]]))).toEqual({ params: p, notes: [] });
+    expect(keepFacing(p, new Set(['b1']), undefined)).toEqual({ params: p, notes: [] });
+  });
+
+  it('anyone else faces the group from the first frame', () => {
+    const p = scene(HANGAR, [actor('a1', 'crew-1', 0.3, { flip: true }), actor('a2', 'crew-2', 0.7)]);
+    const r = faceTheAction(p, MS, new Set());
+    expect(r.params.actors.map((a) => [a.flip, a.turns])).toEqual([
+      [undefined, undefined],
+      [true, undefined],
+    ]);
+    expect(r.notes).toEqual(['2 person(s) turned to face the group where they now stand']);
+    expect(faceTheAction(r.params, MS, new Set()).params).toBe(r.params);
+  });
+
+  it('someone held at the cut turns to the group a moment in: with a change of pose soon after, else then', () => {
+    const held = actor('b1', 'crew-1', 0.7, { poses: [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: 800, sprite: sprite('crew-1', 'point') }] });
+    const p = scene(HANGAR, [held, actor('b2', 'crew-2', 0.3)]);
+    const r = faceTheAction(p, MS, new Set(['b1']));
+    expect([r.params.actors[0]!.flip, r.params.actors[0]!.turns, r.params.actors[0]!.poses]).toEqual([undefined, [800], held.poses]);
+    expect(r.params.actors[1]).toBe(p.actors[1]);
+    expect(r.notes).toEqual(['1 person(s) still facing the way they faced across the cut turn to the group a moment in']);
+    // No change of pose soon after: they turn TURN_FROM in, the pose showing starting again there (its head kept in place).
+    const plain = faceTheAction(scene(HANGAR, [actor('b1', 'crew-1', 0.7), actor('b2', 'crew-2', 0.3)]), MS, new Set(['b1'])).params.actors[0]!;
+    expect([plain.turns, plain.poses]).toEqual([[TURN_FROM], [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: TURN_FROM, sprite: sprite('crew-1') }]]);
+  });
+
+  it('someone held turns to a newcomer once the newcomer sets off on, not this near the end of the shot', () => {
+    const walksOn = (atMs: number) => scene(HANGAR, [actor('b1', 'crew-1', 0.4), { ...actor('b2', 'crew-2', 0.2), enter: { atMs, from: 'left' } }]);
+    expect(faceTheAction(walksOn(1000), MS, new Set(['b1'])).params.actors[0]!.turns).toEqual([1000 + TURN_FROM]);
+    const late = walksOn(MS - 500);
+    expect(faceTheAction(late, MS, new Set(['b1']))).toEqual({ params: late, notes: [] });
+  });
+
+  it('someone walking on faces the way they walk and turns to the group as they arrive (render 4 walked people on backwards)', () => {
+    const walker = { ...actor('b2', 'crew-2', 0.7, { flip: true }), enter: { atMs: 500, from: 'left' as const } };
+    const r = faceTheAction(scene(HANGAR, [actor('b1', 'crew-1', 0.3), walker]), MS, new Set());
+    const w = r.params.actors[1]!;
+    expect([w.turns, facingAt(w, 500), facingAt(w, 500 + ARRIVE_MS)]).toEqual([[500 + ARRIVE_MS], false, true]);
+    expect(r.notes).toEqual(['1 person(s) walk on facing the way they walk', '1 person(s) turn to the group as they arrive']);
+    // From the right they walk on facing left, already toward the group: nothing to turn.
+    const fromRight = scene(HANGAR, [actor('b1', 'crew-1', 0.3), { ...walker, enter: { atMs: 500, from: 'right' as const } }]);
+    expect(faceTheAction(fromRight, MS, new Set()).params).toBe(fromRight);
+  });
+
+  it('someone walking off faces the way they go, turning as they set off; a turn to the group just before that is left out', () => {
+    const r = faceTheAction(scene(HANGAR, [actor('b1', 'crew-1', 0.3, { exit: { atMs: 3000, to: 'left' } }), actor('b2', 'crew-2', 0.7, { flip: true })]), MS, new Set());
+    expect(r.params.actors[0]!.turns).toEqual([3000]);
+    expect(r.notes).toEqual(['1 person(s) turn to the way they walk off']);
+    const soon = faceTheAction(scene(HANGAR, [actor('b1', 'crew-1', 0.7, { exit: { atMs: TURN_FROM + 200, to: 'left' } }), actor('b2', 'crew-2', 0.3)]), MS, new Set(['b1']));
+    expect(soon.params.actors[0]!.turns).toEqual([TURN_FROM + 200]);
+    expect(soon.notes).toEqual(['1 person(s) turn to the way they walk off']);
+  });
+
+  it('someone alone in the shot has no one to turn to; nothing already facing the action is touched', () => {
+    const lone = scene(HANGAR, [actor('b1', 'crew-1', 0.3, { flip: true })]);
+    expect(faceTheAction(lone, MS, new Set(['b1'])).params).toBe(lone);
+    const walker = scene(HANGAR, [{ ...actor('b1', 'crew-1', 0.7), enter: { atMs: 500, from: 'left' } }]);
+    expect(faceTheAction(walker, MS, new Set()).params).toBe(walker);
+    const facing = scene(HANGAR, [actor('b1', 'crew-1', 0.3), actor('b2', 'crew-2', 0.7, { flip: true })]);
+    expect(faceTheAction(facing, MS, new Set(['b1', 'b2']))).toEqual({ params: facing, notes: [] });
+  });
+});
+
+describe('the continuity check at the cuts within one place (KI-740)', () => {
+  const shot = (id: string, i: number, p: RenderStageParams, transitionIn?: string): ContinuityScene => ({ id, template: 'stage', startMs: i * MS, endMs: (i + 1) * MS, params: p, ...(transitionIn ? { transitionIn } : {}) });
+  const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
+  const pair = (a: StageActor[], b: StageActor[], camA = camera(), camB = camera()) => continuityFlags([shot('SH001', 0, scene(HANGAR, a, camA)), shot('SH002', 1, scene(HANGAR, b, camB))]);
+
+  it('finds nothing at a clean cut', () => {
+    expect(pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { flip: true })], [here(actor('b1', 'crew-1', 0.3)), here(actor('b2', 'crew-2', 0.7, { flip: true }))])).toEqual([]);
+    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, turns round, vanishes or appears at a cut within one place, and no camera jumps there' });
+  });
+
+  it('VANISH: gone at the cut (back later in the shot, or not in it); APPEAR: there from the first frame, not there before', () => {
+    const flags = pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7)], [{ ...actor('b1', 'crew-1', 0.3), enter: { atMs: 300, from: 'none' } }, here(actor('b3', 'mechanic', 0.5))]);
+    expect(flags.map((f) => f.detail)).toEqual([
+      'VANISH SH001→SH002 crew-1 (base): gone at the cut, back at 300 ms (none)',
+      'VANISH SH001→SH002 crew-2 (base): not in the new shot',
+      'APPEAR SH001→SH002 mechanic (base): there from the first frame, not there when the shot before ended',
+    ]);
+    // Someone who walked off in the shot before, or who stood outside the new shot's frame, is no fault.
+    expect(pair([actor('a1', 'crew-1', 0.3, { exit: { atMs: 3000, to: 'left' } }), actor('a2', 'crew-2', 0.1)], [], camera(1), camera(1.5, 0.15))).toEqual([]);
+  });
+
+  it('MOVE: a head elsewhere in the place by MOVE_MIN of the frame or more (three times that across a plain change of zoom); TURN: facing the other way', () => {
+    const flags = pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7)], [here(actor('b1', 'crew-1', 0.33)), here(actor('b2', 'crew-2', 0.7 + MOVE_MIN / 2, { flip: true }))]);
+    expect(flags.map((f) => [f.kind, f.who])).toEqual([
+      ['MOVE', 'crew-1'],
+      ['TURN', 'crew-2'],
+    ]);
+    expect(flags[0]!.size).toBeCloseTo(0.03, 9);
+    expect(flags.map((f) => f.detail)).toEqual(['MOVE SH001→SH002 crew-1: head +3.0% of the frame in the new shot (base → base)', 'TURN SH001→SH002 crew-2: faces the other way (base → base)']);
+    const zoomed = (x: number) => pair([actor('a1', 'crew-1', 0.4)], [here(actor('b1', 'crew-1', x))], camera(1), camera(1.5));
+    expect(zoomed(0.42)).toEqual([]);
+    expect(zoomed(0.43).map((f) => f.kind)).toEqual(['MOVE']);
+    // A turn in the shot before counts: they face the way they faced at its end.
+    expect(pair([actor('a1', 'crew-1', 0.3, { turns: [1000] })], [here(actor('b1', 'crew-1', 0.3, { flip: true }))])).toEqual([]);
+  });
+
+  it('REFRAME: a small change of camera at a straight cut, neither the same framing nor a plain change (KI-734)', () => {
+    expect(pair([], [], camera(1.2, 0.05), camera(1.2, 0.06)).map((f) => f.detail)).toEqual(['REFRAME SH001→SH002: zoom 1.20→1.20, the picture moves 1.2% of the frame']);
+    expect(pair([], [], camera(1.2, 0.05), camera(1.2, 0.05))).toEqual([]);
+    expect(pair([], [], camera(1.2, 0.05), camera(1.6, 0.05))).toEqual([]);
+  });
+
+  it('a dissolve is time passing: not checked', () => {
+    const a = shot('SH001', 0, scene(HANGAR, [actor('a1', 'crew-1', 0.3)]));
+    const b = scene(HANGAR, []);
+    expect(continuityFlags([a, shot('SH002', 1, b, 'fade')])).toEqual([]);
+    expect(continuityFlags([a, shot('SH002', 1, b, 'cut')]).map((f) => f.kind)).toEqual(['VANISH']);
+  });
+
+  it('across a cutaway: someone seen elsewhere is not compared, someone gone is covered by it, someone blinking out and back is not', () => {
+    const hangar = scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.5), actor('a3', 'crew-3', 0.7)]);
+    const away = scene(BASE, [actor('c1', 'crew-2', 0.5)]);
+    const back = scene(HANGAR, [{ ...actor('b1', 'crew-1', 0.3), enter: { atMs: 200, from: 'none' } }]);
+    expect(continuityFlags([shot('SH001', 0, hangar), shot('SH002', 1, away), shot('SH003', 2, back)]).map((f) => [f.detail, f.cutaways])).toEqual([
+      ['VANISH SH001→SH003 (after 1 cutaway) crew-1 (base): gone at the cut, back at 200 ms (none)', 1],
+    ]);
+    // More than MAX_CUTAWAYS shots of other places between: not compared.
+    const others = Array.from({ length: MAX_CUTAWAYS + 1 }, (_, k) => shot(`SHC${k}`, k + 1, scene(BASE, [])));
+    expect(continuityFlags([shot('SH001', 0, hangar), ...others, shot('SH009', MAX_CUTAWAYS + 2, back)])).toEqual([]);
+  });
+
+  it('the check is information, the most visible faults first, five of them named', () => {
+    const flags = pair(
+      [actor('a1', 'crew-1', 0.1), actor('a2', 'crew-2', 0.3), actor('a3', 'crew-3', 0.5), actor('a4', 'crew-4', 0.7), actor('a5', 'crew-5', 0.9)],
+      [here(actor('b1', 'crew-1', 0.12)), here(actor('b2', 'crew-2', 0.35)), here(actor('b4', 'crew-4', 0.7, { flip: true }))],
+      camera(1.2, 0.05),
+      camera(1.2, 0.06),
+    );
+    expect(flags.map((f) => `${f.kind} ${f.who ?? ''}`.trim())).toEqual(['VANISH crew-3', 'VANISH crew-5', 'MOVE crew-2', 'MOVE crew-1', 'REFRAME', 'TURN crew-4']);
+    const check = continuityCheck(flags);
+    expect(check.ok).toBe(false);
+    expect(check.detail).toBe(`6 fault(s) at cuts within one place (2 VANISH, 2 MOVE, 1 REFRAME, 1 TURN): ${flags.slice(0, 5).map((f) => f.detail).join('; ')}; …`);
+    expect(INFORMATION_CHECKS).toContain('continuity');
+  });
+});
+
+describe('the scene builder (with places)', () => {
+  const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const scenes = [
+    planned('SH001', 0, scene(HANGAR, [actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { flip: true })])),
+    planned('SH002', MS, scene(HANGAR, [{ ...actor('b1', 'crew-1', 0.3), enter: { atMs: 300, from: 'none' } }, { ...actor('b2', 'mechanic', 0.7, { flip: true }), enter: { atMs: 1500, from: 'right' } }])),
+  ];
+  const build = (withPlaces: boolean) =>
+    buildScenes({ planned: scenes, has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', ...(withPlaces ? { places: { rooms: new Map(), vehicles: new Map() } } : {}) });
+  const checked = (b: ReturnType<typeof build>): ContinuityScene[] => b.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
+
+  it('whoever the next shot of the place opens without walks off before the cut, facing the way they go; whoever it opens on is there from its first frame', () => {
+    const built = build(true);
+    const [first, second] = built.final.map((s) => s.params as RenderStageParams);
+    const off = first!.actors[1]!;
+    expect([off.exit, off.turns]).toEqual([{ atMs: MS - LEAVE_MS, to: 'right' }, [MS - LEAVE_MS]]);
+    expect(second!.actors[0]!.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['1 person(s) walk off before the cut: the next shot of this place opens without them', '1 person(s) turn to the way they walk off']));
+    expect(continuityFlags(checked(built))).toEqual([]);
+    // Without places, crew-1 blinks out at the cut and pops back up 300 ms in, and crew-2 is just gone.
+    expect(continuityFlags(checked(build(false))).map((f) => `${f.kind} ${f.who}`)).toEqual(['VANISH crew-1', 'VANISH crew-2']);
+  });
+});

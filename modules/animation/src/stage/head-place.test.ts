@@ -1,4 +1,5 @@
 import { RenderStageParams, type StageActor, type StagePose } from '@docengine/core';
+import { facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
@@ -100,6 +101,22 @@ describe('each head kept where the first pose had it', () => {
     expect(flipped.actors[0]!.poses.map((x) => x.dx)).toEqual([undefined, 0.16]);
     const lyingFirst = withHeadsKept(scene([actor('a1', [pose(0, 'lying'), pose(500, 'base'), pose(1000, 'swing')])]), headOf);
     expect(lyingFirst.actors[0]!.poses.map((x) => x.dx)).toEqual([undefined, undefined, 0.16]);
+  });
+
+  it('a pose drawn after a turn round is moved by the mirrored difference, so the head stays put across the turn (KI-740)', () => {
+    const p = (turns?: number[]) => scene([actor('a1', [pose(0, 'kneel'), pose(500, 'base')], 0.5, turns ? { turns } : {})]);
+    expect(withHeadsKept(p(), headOf).actors[0]!.poses.map((x) => x.dx)).toEqual([undefined, 0.045]);
+    const turned = withHeadsKept(p([500]), headOf).actors[0]!;
+    expect(turned.poses.map((x) => x.dx)).toEqual([undefined, -0.045]);
+    // Where the head is drawn from the actor's spot (shares of the height), just before the turn and from it on.
+    const headAt = (ms: number) => {
+      const x = turned.poses[poseIndexAt(turned.poses, ms)]!;
+      const h = HEADS.get(x.sprite)!;
+      const flip = facingAt(turned, ms);
+      return (flip ? -1 : 1) * (h.x - 0.5) * h.aspect + poseShiftOf(x, 1, flip);
+    };
+    expect(headAt(499)).toBeCloseTo(0.045, 9);
+    expect(headAt(500)).toBeCloseTo(0.045, 9);
   });
 
   it('changes nothing for one pose or unmeasured poses, takes a stale move off, and gives the same answer twice', () => {

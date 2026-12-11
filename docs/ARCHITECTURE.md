@@ -3360,6 +3360,48 @@ now code or prompt (SW-052):
   and `DIRECTOR_RULES` (choreography 2.8), the look judge's re-staging
   (1.8). People channels only. KI-697.
 
+### Continuity at a cut within one place (KI-740)
+
+Render 4 cut from a room with someone in it to the same room without them,
+popped everyone in again at each cut and turned people round where someone
+new came on beside them. The scene builder (`build.ts`, option `places`)
+now looks at the next scene's staging as it stages each one
+(`stage/places.ts`):
+- `alreadyHere`: an entrance at the cut (a pop-up, or a walk-on within
+  `AT_THE_CUT_MS`) by someone still standing in the place when its last
+  shot ended is made 'here' from the first frame; a walk-on later keeps
+  its entrance.
+- `leaveBeforeCut`: whoever the next shot of the place does not open on
+  walks off before the cut (`LEAVE_MS` 750 before it, or `SEEN_MS` 400
+  after their last action but at least `LEAVE_MIN_MS` 600 before it), out
+  the side with fewer people in the way, standing up first from a seated,
+  kneeling or crouching pose; a late exit is brought forward (KI-729);
+  with no time, they stay and a note says so. KI-736.
+- `heldAtCut` and `keepFacing`: whoever is still there at the cut faces
+  the way they faced (the map of places to facings, `facingAfter`, is
+  carried like the blocking) and keeps their spot: `spaceActors` weighs
+  them `HOLD_WEIGHT` (100) times a newcomer and lets newcomers stand
+  either side of them.
+- `faceTheAction`: everyone faces the group where they finally stand
+  (alone, the frame's middle), turning round where that changes: walking
+  on facing the way they walk and turning as they arrive, held people a
+  moment in (`TURN_FROM`), people leaving as they set off. A turn is a
+  time in the render contract (`StageActor.turns`, strictly ascending;
+  the renderer's `facingAt`) and starts a pose, so `withHeadsKept` keeps
+  the head in place across it (mirrored).
+
+After the narrator is placed, the job measures what is left on the scenes
+as rendered (`stage/continuity.ts`, `continuityFlags`): each stage scene
+against the last shot of the same place, straight or across up to
+`MAX_CUTAWAYS` (2) shots of other places; VANISH, APPEAR, MOVE (a head
+moved `MOVE_MIN`, 1.25% of the frame's width, or three times that where
+the zoom changes plainly), TURN and REFRAME (a straight cut only). Each
+fault goes on its scene's row and into the 'continuity' check, which is
+information only (`INFORMATION_CHECKS`: it never counts in `checksPassed`,
+and the judge shows it as INFO). The narrator's corner, cleared shot by
+shot after this, can still move people and the camera at such a cut:
+KI-760.
+
 ### The sets' lines kept off the narrator (KI-743)
 
 Story 1's cut showed that a set's lines (a table edge, a parapet, a door

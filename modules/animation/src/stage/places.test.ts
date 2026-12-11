@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { VEHICLE_KINDS, alreadyHere, blockingAfter, isRoom, keepBlocking, placesOf, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
+import { AT_THE_CUT_MS, VEHICLE_KINDS, alreadyHere, blockingAfter, isRoom, keepBlocking, placesOf, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -151,13 +151,29 @@ describe('no one pops up again at a cut (CUT-3)', () => {
     expect(r.params.actors.map((a) => a.enter.from)).toEqual(['here', 'here', 'none']);
     expect(r.notes).toEqual(['2 person(s) already standing here at the cut, as in the shot before']);
   });
-  it('someone who left, someone who comes on later, a walk-on from a side and another place all keep their entrance', () => {
+  it('someone who left, a walk-on later in the shot and another place keep their entrance', () => {
     const before = standingAfter(scene(HANGAR, [exiting(actor('a1', 'crew-1', 0.4)), actor('a2', 'crew-2', 0.6)]), HANGAR);
-    const late = { ...actor('b2', 'crew-2', 0.6), enter: { atMs: 500, from: 'none' as const } };
-    const walk = { ...actor('b3', 'crew-2', 0.6), enter: { atMs: 0, from: 'left' as const } };
-    expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4), late, walk]), before, HANGAR).params.actors.map((a) => a.enter.from)).toEqual(['none', 'none', 'left']);
+    const walk = { ...actor('b3', 'crew-2', 0.6), enter: { atMs: AT_THE_CUT_MS, from: 'left' as const } };
+    expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4), walk]), before, HANGAR).params.actors.map((a) => a.enter)).toEqual([
+      { atMs: 0, from: 'none' },
+      { atMs: AT_THE_CUT_MS, from: 'left' },
+    ]);
     expect(alreadyHere(scene(BASE, [actor('b1', 'crew-2', 0.6)]), before, BASE).notes).toEqual([]);
     expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-2', 0.6)]), null, HANGAR).notes).toEqual([]);
+  });
+  it('someone still standing who walks on at the cut, timed by the first word, is there from the first frame (KI-740)', () => {
+    const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    const r = alreadyHere(scene(HANGAR, [{ ...actor('b1', 'crew-1', 0.4), enter: { atMs: 40, from: 'right' } }, { ...actor('b2', 'crew-2', 0.6), enter: { atMs: AT_THE_CUT_MS - 1, from: 'left' } }]), before, HANGAR);
+    expect(r.params.actors.map((a) => a.enter)).toEqual([{ atMs: 0, from: 'here' }, { atMs: 0, from: 'here' }]);
+  });
+  it('someone still standing who pops up at the first word, 300 ms in, is there from the first frame (KI-740)', () => {
+    const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    const late = { ...actor('b2', 'crew-2', 0.6), enter: { atMs: 300, from: 'none' as const } };
+    const later = { ...actor('b1', 'crew-1', 0.4), enter: { atMs: 2400, from: 'none' as const } };
+    const newcomer = { ...actor('b3', 'mechanic', 0.8), enter: { atMs: 300, from: 'none' as const } };
+    const r = alreadyHere(scene(HANGAR, [later, late, newcomer]), before, HANGAR);
+    expect(r.params.actors.map((a) => a.enter)).toEqual([{ atMs: 0, from: 'here' }, { atMs: 0, from: 'here' }, { atMs: 300, from: 'none' }]);
+    expect(r.notes).toEqual(['2 person(s) already standing here at the cut, as in the shot before']);
   });
   it('a cutaway forgets no one (CUT-4): back in the hangar after a shot of the base, the crews are already there', () => {
     let by = standingByPlaceAfter(new Map(), scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);

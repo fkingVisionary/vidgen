@@ -164,5 +164,8 @@ export function flairReport(placed: readonly Pick<PlacedSound, 'role' | 'kind'>[
   return { kinds, perMinute: { spots: n('spot'), beds: n('ambience') }, overSpeech, overSpeechDb: SPOT_OVER_SPEECH_DB };
 }
 
-/** Checks that never count in checksPassed: information (no music, sounds that could not be had). */
-export const INFORMATION_CHECKS: readonly string[] = ['music', 'sfx'];
+/**
+ * Checks that never count in checksPassed: information (no music, sounds that could not be had, what is left of
+ * continuity at the cuts within one place: KI-740).
+ */
+export const INFORMATION_CHECKS: readonly string[] = ['music', 'sfx', 'continuity'];

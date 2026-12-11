@@ -696,6 +696,7 @@ export interface BenchStaging {
   source: string;
   /** The set's cast key, "insert card" (an object on a sunburst), or null: none (never in a run that is not a mock). */
   set: string | null;
+  /** Each person: who, the poses they change to (in order), where they stand and how many hops. */
   actors: { character: string; poses: string[]; x: number; hops: number }[];
   /** Each object, its height as a share of the frame, and where its centre comes to rest. */
   props: { prop: string; height: number; x: number; y: number; placement: string }[];
@@ -715,7 +716,8 @@ function stagingOf(built: ReturnType<typeof buildScenes>): BenchStaging[] {
         shot: s.shotKey ?? s.id,
         source: report?.source ?? 'unknown',
         set: p.data.set.background ? key(p.data.set.background) : p.data.set.pattern === 'sunburst' && p.data.props.length ? 'insert card' : null,
-        actors: p.data.actors.map((a) => ({ character: key(a.poses[0]!.sprite), poses: a.poses.slice(1).map((x) => key(x.sprite).split('/')[1] ?? key(x.sprite)), x: a.x, hops: a.hops.length })),
+        // The drawings each person changes to, in order: a drawing started again where they turn round (KI-740) is no change.
+        actors: p.data.actors.map((a) => ({ character: key(a.poses[0]!.sprite), poses: a.poses.filter((x, i) => i > 0 && x.sprite !== a.poses[i - 1]!.sprite).map((x) => key(x.sprite).split('/')[1] ?? key(x.sprite)), x: a.x, hops: a.hops.length })),
         props: p.data.props.map((x) => ({ prop: key(x.sprite), height: x.height, x: x.keys.at(-1)!.x, y: x.keys.at(-1)!.y, placement: x.placement ?? 'rests' })),
         pops: p.data.pops.map((x) => x.text),
         shapes: p.data.shapes.map((x) => x.kind),
