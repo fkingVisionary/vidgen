@@ -2068,6 +2068,46 @@ draws is not exact to the picture's pixels); painting the furniture as a drawing
 that need not match the set); keeping everyone clear of every thing (KI-709: a shot can stage more people than the
 free floor holds, and a defendant belongs in the dock).
 
+## SW-057: White paper a drawing encloses is cleared only where every free local measure says it is paper
+
+Date: 2026-12-11. Status: decided by the technical lead (engineering autonomy: no spend, no new service; it uses the
+depth model SW-056 put in the server's image and changes no approved look, prompt or drawing), so that a story's
+people stand on its sets without white patches inside them, as the hand-made cut of story 1 drew them. Built as
+KI-725 (narrowed).
+
+- **The problem.** A drawing is painted on white paper and keyed out from the picture's edge, so the paper the
+  drawing encloses stays: between an arm and the body, inside a bag's handle, between legs joined at the feet. On a
+  dark set it shows as a white patch. Story 1's cut cleared 37 drawings by hand.
+- **What is cleared.** A near-white region of a person's, a pose's or a prop's drawing, only where all of these hold:
+  nothing transparent lies just across the ink round it; hardly anything near-white lies round it (at most 8% of the
+  opaque pixels a few pixels off); the depth model, reading the drawing back on its paper, reads it at least as far
+  away as the paper, and further away than nearly everything round it (from the furthest tenth of what is round it,
+  still 0.3 of the way to the paper); and just under the head, where a white collar shows, 1.2 times as far. The ink's
+  anti-aliased edge round a cleared region is un-matted, so no pale halo is left.
+- **Why so strict.** Clearing a white thing cuts a hole through a person, which is worse than the patch. On the 319
+  drawings of story 1's library the depth reading alone, at half the way to the paper, cleared 241 regions beyond the
+  37 drawings cleaned by hand, 44 of them wrong: 28 shirt collars and undershirts under a chin, 9 white steps of a
+  stair, 4 white box tops, a shoe's sole and two halves of a helicopter's floats. Each measure above stops a kind of
+  them; together they clear none of the 76 white things found among the enclosed regions, and 128 of the 253 paper
+  gaps (51%), in 86 drawings, every one of them checked by eye. Tried and dropped: the depth model reading the picture
+  upside down or turned (collars still read far, and gaps worse), skin-coloured pixels above a region (beige shirts),
+  the ink's thickness round it, the light across the ink.
+- **Once per drawing, free.** A render passes every drawing it draws through it; the cleared copy and a note of the
+  reading are kept in the channel's library, so the next render reads the note and runs no model. The drawing itself
+  is never changed. The model runs on the server's CPU, about 1.2 s a drawing (4.3 s at most here; 209 of story 1's
+  319 drawings need it, the others are settled by the pixels alone), and its memory is let go after the fetch.
+- **Left** (KI-725 stays open): the other 125 gaps look like white things to every local measure (the depth model
+  reads them about as near as a collar). Two ways on, each the owner's to approve, each tested first: a reader that
+  knows what it sees (the vision model asked once per drawing which white regions are paper, about US$1 per story's
+  cast at most), or drawings painted on a coloured background at the drawing step (a change to how every drawing is
+  made).
+
+Costs: nothing paid per render. The first render of a story spends about a second of the server's CPU per drawing,
+once.
+
+Alternatives not taken: the depth reading alone (44 wrong of 241); clearing by hand per story (it does not scale to a
+channel); asking the vision model now (a paid call per drawing, not approved).
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.

@@ -3475,6 +3475,36 @@ the server's image (the Dockerfile's `vision` stage runs
 dependency of the API, its CUDA libraries never downloaded,
 `ONNXRUNTIME_NODE_INSTALL=skip`).
 
+Paper gaps (KI-725, SW-057). A cast drawing is painted on white paper
+and keyed out from its edge, so paper the drawing encloses (between an
+arm and the body, inside a bag's handle, between legs joined at the
+feet) stays opaque white over the set. `findPaperGaps`
+(`@docengine/providers/vision`, `vision/gaps.ts`) clears a near-white
+region only where all of these hold: nothing transparent lies just
+across the ink round it (`OUTSIDE_MAX`); hardly anything near-white lies
+round it (`RING_WHITE_MAX`, 8% of the opaque pixels 3 to 10 pixels off:
+a stair's steps, a box's faces and a shirt's two sides have their other
+pieces there); the depth model (Depth Anything V2 Small, reading the
+drawing back on its paper at `GAPS_DEPTH_SIDE`, 952 pixels on its longer
+side) reads it at least as far away as the paper (`threshold`, 1); it
+reads further away than nearly everything round it (from the furthest
+tenth, `FAR_MIN`, 0.3 of the way to the paper); and just under the
+head, where a white collar shows (`UNDER_HEAD_TOP`, a head width down
+from the figure's top, measured as `pose-scale.ts` measures it), the
+bar is `UNDER_HEAD_FACTOR` (1.2) times as high. Only the first two are
+pixel work: a drawing with no region left after them runs no model. A
+cleared region is made transparent and the ink's anti-aliased edge round
+it un-matted from the white. `drawingGapsOf` (`stage/paper-gaps.ts`)
+reads a drawing once: the cleared copy and a note of the reading are
+kept in the channel's library (`library/channels/{id}/gaps/`), the note
+named from the drawing's storage key and `PAPER_GAPS_VERSION`, so the
+next render reads the note and runs no model; the drawing itself is
+never changed. The render (`job.ts`, `withoutPaperGaps`) passes every
+character, pose and prop drawing it fetches through it (not a MOCK
+picture), draws the cleared copy, says on its progress line what was
+cleared (`paperGapsNote`, step `gaps`) and lets the model's memory go; a
+drawing that cannot be read is drawn as it is.
+
 A set painted again (KI-788). A set's reading records the picture it
 was read from (`from`, its storage key): `storedSurfaces` reuses it only
 for that picture, and within a render a set whose picture changes (the

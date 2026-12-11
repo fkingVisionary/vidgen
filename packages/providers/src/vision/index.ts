@@ -5,6 +5,7 @@ import type * as Ort from 'onnxruntime-node';
 import sharp, { type Metadata } from 'sharp';
 
 export { KeyoutEmptyError, keyoutWhite, type KeyoutBox, type KeyoutOptions, type KeyoutResult } from './keyout.ts';
+export { PAPER_GAPS_VERSION, findPaperGaps, type DepthReader, type PaperGaps, type PaperGapsOptions, type PaperRegion } from './gaps.ts';
 
 /**
  * Local vision tools on onnxruntime-node (CPU), free to run:
@@ -36,6 +37,8 @@ export type VisionModel = keyof typeof VISION_MODEL_FILES;
 
 /** Input side of each model and its normalisation (ImageNet mean/std for both). */
 const DEPTH_SIZE = 518;
+/** Depth Anything's patch: its input sides are multiples of it. */
+const DEPTH_PATCH = 14;
 const CUTOUT_SIZE = 1024;
 const MEAN = [0.485, 0.456, 0.406] as const;
 const STD = [0.229, 0.224, 0.225] as const;
@@ -50,6 +53,15 @@ export class VisionModelMissingError extends Error {
 export interface VisionOptions {
   /** Overrides VISION_MODELS_DIR / the default directory. */
   modelsDir?: string;
+}
+
+export interface DepthOptions extends VisionOptions {
+  /**
+   * Reads the picture at its own shape, its longer side about this many pixels (each side a multiple of the model's
+   * 14-pixel patch), instead of squeezed into 518 × 518: finer where the picture is tall or wide (a standing drawing
+   * is read at about twice the height). Costs in proportion to the pixels read.
+   */
+  longSide?: number;
 }
 
 /** <repo>/models/vision, from this file's place in packages/providers/src/vision. */
@@ -121,14 +133,21 @@ export function releaseVision(): Promise<void> {
   });
 }
 
-/** The image as a normalised NCHW float tensor of size × size (stretched to fill). */
-async function inputTensor(image: Uint8Array, size: number): Promise<Ort.Tensor> {
-  const rgb = await sharp(image).removeAlpha().toColourspace('srgb').resize(size, size, { fit: 'fill' }).raw().toBuffer();
-  const plane = size * size;
+/** The image as a normalised NCHW float tensor of width × height (stretched to fill). */
+async function inputTensor(image: Uint8Array, width: number, height: number = width): Promise<Ort.Tensor> {
+  const rgb = await sharp(image).removeAlpha().toColourspace('srgb').resize(width, height, { fit: 'fill' }).raw().toBuffer();
+  const plane = width * height;
   const f = new Float32Array(3 * plane);
   for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) f[c * plane + i] = (rgb[i * 3 + c]! / 255 - MEAN[c]!) / STD[c]!;
   const ort = await onnxRuntime();
-  return new ort.Tensor('float32', f, [1, 3, size, size]);
+  return new ort.Tensor('float32', f, [1, 3, height, width]);
+}
+
+/** The depth model's input for a picture of this size read at its own shape (DepthOptions.longSide). */
+export function depthInputSize(width: number, height: number, longSide: number): { width: number; height: number } {
+  const s = longSide / Math.max(width, height);
+  const side = (v: number) => Math.max(DEPTH_PATCH, Math.round((v * s) / DEPTH_PATCH) * DEPTH_PATCH);
+  return { width: side(width), height: side(height) };
 }
 
 async function imageSize(image: Uint8Array): Promise<{ width: number; height: number }> {
@@ -155,9 +174,10 @@ async function run(model: VisionModel, input: Ort.Tensor, opts: VisionOptions): 
  * A depth map of the image: an 8-bit greyscale PNG of the same size, near =
  * bright (min–max normalised), lightly blurred so parallax edges stay soft.
  */
-export async function estimateDepth(image: Uint8Array, opts: VisionOptions = {}): Promise<Uint8Array> {
+export async function estimateDepth(image: Uint8Array, opts: DepthOptions = {}): Promise<Uint8Array> {
   const { width, height } = await imageSize(image);
-  const { data, dims } = await run('depth', await inputTensor(image, DEPTH_SIZE), opts);
+  const input = opts.longSide ? depthInputSize(width, height, opts.longSide) : { width: DEPTH_SIZE, height: DEPTH_SIZE };
+  const { data, dims } = await run('depth', await inputTensor(image, input.width, input.height), opts);
   const h = dims[dims.length - 2]!;
   const w = dims[dims.length - 1]!;
   let lo = Infinity;

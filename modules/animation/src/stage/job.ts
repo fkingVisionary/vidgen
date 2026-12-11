@@ -78,6 +78,7 @@ import { setPictureOf, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { drawingGapsOf } from './paper-gaps.ts';
 import { pieceSolids, piecesDrawn } from './pieces.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
@@ -477,12 +478,24 @@ class RenderRun {
       const fetchFiles = async (): Promise<boolean> => {
         // With each set's picture, the pieces cut from it (KI-787).
         const pieces = [...this.pieces.values()].flatMap((p) => [...(p.got?.files ?? [])]);
-        for (const [path, key] of [...cast.files, ...pieces]) {
-          if (fetched.has(`${path}\u0000${key}`)) continue;
-          await this.download(key, join(pub, path));
-          fetched.add(`${path}\u0000${key}`);
-          publicFiles.set(path, key);
+        const gaps: GapsTally = { drawings: 0, regions: 0, read: 0, stored: 0, failed: [], ran: false };
+        try {
+          for (const [path, key] of [...cast.files, ...pieces]) {
+            if (fetched.has(`${path}\u0000${key}`)) continue;
+            // A person's or a prop's drawing is drawn with the white paper it encloses cleared (KI-725).
+            const drawn = await this.timed('gaps', () => this.withoutPaperGaps(lib, path, key, gaps));
+            if (drawn.bytes) {
+              await mkdir(dirname(join(pub, path)), { recursive: true });
+              await writeFile(join(pub, path), drawn.bytes);
+            } else await this.download(drawn.key, join(pub, path));
+            fetched.add(`${path}\u0000${key}`);
+            publicFiles.set(path, drawn.key);
+          }
+        } finally {
+          // The depth model's memory is let go of before anything else runs.
+          if (gaps.ran) await releaseVision();
         }
+        if (gaps.read || gaps.stored || gaps.failed.length) await ctx.progress(`Paper gaps: ${paperGapsNote(gaps)}`, { step: 'gaps', drawings: gaps.drawings, regions: gaps.regions, read: gaps.read, stored: gaps.stored, failed: gaps.failed });
         return this.lines ? this.readSetPictures(pub, cast) : false;
       };
       await this.timed('files', async () => {
@@ -1151,6 +1164,37 @@ class RenderRun {
     if (!cut.length && !stored.length && !failed.length) return;
     const parts = [cut.length ? `cut now from ${cut.join(', ')}` : null, stored.length ? `from earlier cuts of ${stored.join(', ')}` : null, failed.length ? `${failed.join(', ')} could not be cut (their people are kept clear of their furniture)` : null].filter(Boolean);
     await ctx.progress(`Set pieces: ${pieces} piece(s) of furniture at people's feet, drawn over whoever stands behind them: ${parts.join('; ')}`, { step: 'pieces', pieces, cut, stored, failed, notes });
+  }
+
+  /**
+   * The picture a render draws for a cast file (KI-725, paper-gaps.ts): a person's or a prop's drawing with the white
+   * paper it encloses cleared (between an arm and the body, inside a handle), read once per drawing by the local depth
+   * model, its cleared copy kept in the channel's library; anything else, or a drawing that cannot be read, as it is.
+   * `bytes` is the picture where it was read now (no need to fetch it again).
+   */
+  private async withoutPaperGaps(lib: CastLibrary, path: string, key: string, tally: GapsTally): Promise<{ key: string; bytes: Uint8Array | null }> {
+    const { ctx } = this;
+    const kind = needOfPath(path)?.kind;
+    // A MOCK picture is not a drawing: nothing is read in it.
+    if (ctx.providers.image.info.mock || (kind !== 'character' && kind !== 'pose' && kind !== 'prop')) return { key, bytes: null };
+    try {
+      const got = await drawingGapsOf({ channelId: lib.channelId, drawingKey: key, drawing: () => ctx.providers.storage.get(key), storage: ctx.providers.storage });
+      if (got.read) tally.ran = true;
+      if (got.stored) tally.stored++;
+      else tally.read++;
+      if (got.cleared) {
+        tally.drawings++;
+        tally.regions += got.cleared;
+      }
+      return { key: got.key, bytes: got.bytes };
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      // A failed run may still have loaded the model: its memory is let go of with the others'.
+      tally.ran = true;
+      ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a drawing's paper gaps could not be read: it is drawn as it is");
+      tally.failed.push(path);
+      return { key, bytes: null };
+    }
   }
 
   /**
@@ -2229,6 +2273,28 @@ export function chaptersOf(shots: readonly { key: string; sectionKey: string }[]
   // YouTube's first chapter starts at 0:00.
   if (out[0]) out[0].startMs = 0;
   return out.sort((a, b) => a.startMs - b.startMs);
+}
+
+/** One fetch of the cast's files, as their paper gaps were read (KI-725). */
+interface GapsTally {
+  /** Drawings with paper cleared, and the regions cleared in them. */
+  drawings: number;
+  regions: number;
+  /** Drawings read now, and from the notes of earlier readings. */
+  read: number;
+  stored: number;
+  /** Paths whose drawing could not be read (drawn as they are). */
+  failed: string[];
+  /** Whether the depth model may have been loaded (its memory is let go of after the fetch). */
+  ran: boolean;
+}
+
+/** The progress line's words for a fetch's paper gaps (KI-725). */
+export function paperGapsNote(g: Pick<GapsTally, 'drawings' | 'regions' | 'read' | 'stored' | 'failed'>): string {
+  const what = g.drawings ? `white paper cleared inside ${g.drawings} drawing(s) (${g.regions} region(s): between an arm and the body, inside a handle and the like)` : 'no white paper cleared inside a drawing';
+  const how = [g.read ? `${g.read} read now` : null, g.stored ? `${g.stored} from earlier readings` : null].filter(Boolean).join(', ');
+  const failed = g.failed.length ? `; ${g.failed.length} could not be read and are drawn as they are` : '';
+  return `${what}${how ? ` (${how})` : ''}${failed}`;
 }
 
 type Built = ReturnType<RenderRun['build']>;

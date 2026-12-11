@@ -1,0 +1,413 @@
+import sharp from 'sharp';
+
+/**
+ * Paper gaps (KI-725). A drawing is painted on white paper and keyed out (keyout.ts): the paper reached from the
+ * picture's edge goes, but paper the drawing encloses stays, opaque white (between an arm and the body, inside a bag's
+ * handle, between legs joined at the feet) and shows as white patches on a dark set. A white thing drawn in the picture
+ * (a shirt and its collar, a sheet of paper, a box's face, a stair's steps, a chair) is near-white too, and clearing one
+ * cuts a hole through the drawing, which is worse than the patch. So a near-white region is cleared only where all of
+ * these hold:
+ *
+ * 1. Nothing transparent lies just across the ink round it. One that has lies against the drawing's outside, as an
+ *    object's own edge does (a chair's leg, a sheet held out): kept, with no model run.
+ * 2. Hardly anything near-white lies round it (at most RING_WHITE_MAX of the opaque pixels a few pixels off). A white
+ *    surface drawn in pieces (a stair's steps, a box's top and front, the two sides of a shirt) has its other pieces
+ *    there: kept, with no model run.
+ * 3. The depth model, reading the drawing back on its paper, reads it at least as far away as the paper (`threshold`
+ *    of the way from what is round it to the paper; 1 by default). Paper seen between an arm and the body reads about
+ *    as far away as the paper round the drawing, a white thing about as near as what is round it.
+ * 4. It reads further away than nearly everything round it too: measured from the furthest tenth of what is round it,
+ *    still FAR_MIN of the way to the paper. A white face of a thing reads about as far as the thing's own far parts.
+ * 5. Just under the head, where a white collar or shirt front shows, the depth model reads a collar under a chin almost
+ *    as far away as the paper: there the bar of 3 is UNDER_HEAD_FACTOR times as high.
+ *
+ * Over the 319 drawings of story 1's library, these cleared none of the 76 white things among the enclosed regions
+ * (the depth bar alone, at half the way to the paper, had cleared 44 of them: collars, steps, box tops, a shoe's sole,
+ * a helicopter's floats) and about half of the 253 paper gaps; the rest stay white (KI-725).
+ *
+ * A cleared region is made transparent and the ink's anti-aliased edge round it is un-matted from the white (its colour
+ * kept at a lower alpha), so no pale halo is left. Pure pixel work but for the depth model, which is passed in.
+ */
+
+/** Changes to what is cleared change this: a drawing read under another version is read again. */
+export const PAPER_GAPS_VERSION = 1;
+
+/** The depth model's reading of a picture: a greyscale PNG of its size, near = bright (vision/index.ts estimateDepth). */
+export type DepthReader = (picture: Uint8Array) => Promise<Uint8Array>;
+
+export interface PaperRegion {
+  /** Its box in the drawing (pixels, inclusive). */
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  /** Its pixels. */
+  area: number;
+  /** The share of what lies just across the ink round it that is the drawing's outside (transparent). */
+  outside: number;
+  /** The share of the opaque pixels round it that are near-white; null where it lies against the outside. */
+  ringWhite: number | null;
+  /** How far the depth model reads it from what is round it (0) towards the paper (1); null where it was not read. */
+  depth: number | null;
+  /** The same from the furthest tenth of what is round it; null where it was not read. */
+  farDepth: number | null;
+  /** It lies just under the head, where a white collar shows: the depth bar is higher there. */
+  underHead: boolean;
+  cleared: boolean;
+}
+
+export interface PaperGaps {
+  /** The drawing with its paper gaps cleared (an RGBA PNG of its size); null where none was cleared. */
+  png: Uint8Array | null;
+  /** Every near-white region of the drawing of at least the least size, cleared or kept. */
+  regions: PaperRegion[];
+  /** Whether the depth model was run (only where an enclosed region is not part of a white surface drawn in pieces). */
+  read: boolean;
+}
+
+export interface PaperGapsOptions {
+  depth: DepthReader;
+  /** Least size of a region, in pixels of a drawing 950 pixels on its longer side (scaled with its square). Default 250. */
+  minArea?: number;
+  /**
+   * How far a region must read from what is round it (0) towards the paper (1) to be cleared; under the head,
+   * UNDER_HEAD_FACTOR times this. Default 1: as far as the paper.
+   */
+  threshold?: number;
+}
+
+/** A near-white pixel: opaque, every channel at least this, the channels within WHITE_SPREAD of each other. */
+const WHITE_MIN = 240;
+const WHITE_SPREAD = 12;
+const WHITE_ALPHA = 200;
+/** Ink: opaque and dark (its brightest channel under this). */
+const INK_MAX = 110;
+/** How far through ink "just across" reaches (pixels). */
+const ACROSS_REACH = 10;
+/** A region with more than this share of transparent pixels just across its ink lies against the outside. */
+const OUTSIDE_MAX = 0.02;
+/** What is round a region, for its depth: the opaque, not near-white pixels further than RING_IN and at most RING_OUT from it. */
+const RING_IN = 2;
+const RING_OUT = 10;
+/** A region with more than this share of near-white pixels among the opaque ones round it is part of a white surface. */
+const RING_WHITE_MAX = 0.08;
+/** The furthest share of what is round a region, and the least a region must read from there towards the paper. */
+const FAR_SHARE = 0.1;
+const FAR_MIN = 0.3;
+/** The paper put back round the drawing for the depth model, as a share of its longer side. */
+const MARGIN = 0.08;
+/**
+ * The least depth (of 255) a region's reading is measured against: where what is round it reads within this of the
+ * paper, the model has hardly told the drawing from its paper there, and a region is cleared only if it reads clearly
+ * further away than what is round it (at least `threshold` of this).
+ */
+const MIN_SEPARATION = 12;
+/** The un-matted edge: pixels within this distance of a cleared region (Euclidean, squared distance at most r² + 1). */
+const EDGE_RADIUS = 2;
+/** The ink's own lightness, for un-matting (a pixel this dark is all ink). */
+const INK_LIGHTNESS = 25;
+/**
+ * The head, as modules/animation's pose-scale.ts measures it: the widest solid run (alpha above SOLID) across the
+ * figure's top HEAD_BAND (in these big-headed cartoons, the head, or the head and shoulders together), its middle the
+ * median of the middles of the rows at least HEAD_ROW as wide.
+ */
+const HEAD_BAND = 0.3;
+const SOLID = 32;
+const HEAD_ROW = 0.85;
+/**
+ * Under the head: a region whose top lies UNDER_HEAD_TOP head widths below the figure's top, its middle at most
+ * UNDER_HEAD_ACROSS head widths across from the head's (every collar of story 1's library: 0.89 to 1.07 down, 0.28
+ * across at most). There a region must read UNDER_HEAD_FACTOR times as far to be cleared.
+ */
+const UNDER_HEAD_TOP = [0.85, 1.1] as const;
+const UNDER_HEAD_ACROSS = 0.3;
+const UNDER_HEAD_FACTOR = 1.2;
+const DEFAULT_MIN_AREA = 250;
+const REFERENCE_SIDE = 950;
+const DEFAULT_THRESHOLD = 1;
+
+export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions): Promise<PaperGaps> {
+  const { data, info } = await sharp(drawing).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  if (info.channels !== 4) throw new Error(`the drawing reads as ${info.channels} channels, not 4`);
+  const W = info.width;
+  const H = info.height;
+  const n = W * H;
+  const px = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  const minArea = Math.max(60, Math.round((opts.minArea ?? DEFAULT_MIN_AREA) * (Math.max(W, H) / REFERENCE_SIDE) ** 2));
+  const threshold = opts.threshold ?? DEFAULT_THRESHOLD;
+
+  const white = new Uint8Array(n);
+  const ink = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const r = px[o]!;
+    const g = px[o + 1]!;
+    const b = px[o + 2]!;
+    const a = px[o + 3]!;
+    const lo = Math.min(r, g, b);
+    const hi = Math.max(r, g, b);
+    white[i] = a > WHITE_ALPHA && lo >= WHITE_MIN && hi - lo <= WHITE_SPREAD ? 1 : 0;
+    ink[i] = a > 128 && hi < INK_MAX ? 1 : 0;
+  }
+
+  // The near-white regions (4-connected), in reading order.
+  const label = new Int32Array(n);
+  const queue = new Int32Array(n);
+  const found: { id: number; pixels: Int32Array; x0: number; y0: number; x1: number; y1: number }[] = [];
+  let id = 0;
+  for (let s = 0; s < n; s++) {
+    if (!white[s] || label[s]) continue;
+    id++;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = s;
+    label[s] = id;
+    let x0 = W;
+    let y0 = H;
+    let x1 = -1;
+    let y1 = -1;
+    while (head < tail) {
+      const i = queue[head++]!;
+      const x = i % W;
+      const y = (i - x) / W;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (x > 0 && white[i - 1] && !label[i - 1]) (label[i - 1] = id), (queue[tail++] = i - 1);
+      if (x < W - 1 && white[i + 1] && !label[i + 1]) (label[i + 1] = id), (queue[tail++] = i + 1);
+      if (y > 0 && white[i - W] && !label[i - W]) (label[i - W] = id), (queue[tail++] = i - W);
+      if (y < H - 1 && white[i + W] && !label[i + W]) (label[i + W] = id), (queue[tail++] = i + W);
+    }
+    if (tail >= minArea) found.push({ id, pixels: queue.slice(0, tail), x0, y0, x1, y1 });
+  }
+  if (!found.length) return { png: null, regions: [], read: false };
+
+  // Visits stamped per search, so no array is cleared between them.
+  const stamp = new Int32Array(n);
+  const dist = new Int32Array(n);
+  let search = 0;
+  const neighbours = (i: number, visit: (j: number) => void) => {
+    const x = i % W;
+    if (x > 0) visit(i - 1);
+    if (x < W - 1) visit(i + 1);
+    if (i >= W) visit(i - W);
+    if (i < n - W) visit(i + W);
+  };
+
+  /** The share of what lies just across the ink round a region that is transparent. */
+  const outsideOf = (pixels: Int32Array): number => {
+    search++;
+    let head = 0;
+    let tail = 0;
+    for (const i of pixels) {
+      stamp[i] = search;
+      dist[i] = 0;
+      queue[tail++] = i;
+    }
+    let across = 0;
+    let outside = 0;
+    while (head < tail) {
+      const i = queue[head++]!;
+      const d = dist[i]!;
+      neighbours(i, (j) => {
+        if (stamp[j] === search) return;
+        stamp[j] = search;
+        dist[j] = d + 1;
+        if (ink[j]) {
+          if (d + 1 < ACROSS_REACH) queue[tail++] = j;
+        } else {
+          across++;
+          if (px[j * 4 + 3]! < 128) outside++;
+        }
+      });
+    }
+    return across ? outside / across : 0;
+  };
+
+  /** The opaque pixels round a region (further than RING_IN, at most RING_OUT): those not near-white, and the count of those that are. */
+  const ringOf = (pixels: Int32Array): { ring: number[]; white: number } => {
+    search++;
+    let head = 0;
+    let tail = 0;
+    for (const i of pixels) {
+      stamp[i] = search;
+      dist[i] = 0;
+      queue[tail++] = i;
+    }
+    const ring: number[] = [];
+    let whites = 0;
+    while (head < tail) {
+      const i = queue[head++]!;
+      const d = dist[i]!;
+      if (d >= RING_OUT) continue;
+      neighbours(i, (j) => {
+        if (stamp[j] === search) return;
+        stamp[j] = search;
+        dist[j] = d + 1;
+        queue[tail++] = j;
+        if (d + 1 > RING_IN && px[j * 4 + 3]! > WHITE_ALPHA) {
+          if (white[j]) whites++;
+          else ring.push(j);
+        }
+      });
+    }
+    return { ring, white: whites };
+  };
+
+  const head = headOf(px, W, H);
+  const underHead = (f: { pixels: Int32Array; y0: number }): boolean => {
+    if (!head) return false;
+    const down = (f.y0 - head.top) / head.width;
+    if (down < UNDER_HEAD_TOP[0] || down > UNDER_HEAD_TOP[1]) return false;
+    let sx = 0;
+    for (const i of f.pixels) sx += i % W;
+    return Math.abs(sx / f.pixels.length - head.x) / head.width <= UNDER_HEAD_ACROSS;
+  };
+
+  const regions: (PaperRegion & { pixels: Int32Array; id: number; ring: number[] })[] = found.map((f) => ({
+    x0: f.x0,
+    y0: f.y0,
+    x1: f.x1,
+    y1: f.y1,
+    area: f.pixels.length,
+    outside: outsideOf(f.pixels),
+    ringWhite: null,
+    depth: null,
+    farDepth: null,
+    underHead: underHead(f),
+    cleared: false,
+    pixels: f.pixels,
+    id: f.id,
+    ring: [],
+  }));
+  // Enclosed, and not part of a white surface drawn in pieces: these the depth model reads.
+  const toRead: typeof regions = [];
+  for (const r of regions) {
+    if (r.outside > OUTSIDE_MAX) continue;
+    const { ring, white: whites } = ringOf(r.pixels);
+    const share = whites + ring.length ? whites / (whites + ring.length) : 0;
+    r.ringWhite = round3(share);
+    r.ring = ring;
+    if (ring.length && share <= RING_WHITE_MAX) toRead.push(r);
+  }
+  const result = (png: Uint8Array | null, read: boolean): PaperGaps => ({
+    png,
+    regions: regions.map(({ pixels: _p, id: _i, ring: _r, ...r }) => r),
+    read,
+  });
+  if (!toRead.length) return result(null, false);
+
+  // The depth model reads the drawing back on its paper; its map is cropped back to the drawing.
+  const m = Math.round(Math.max(W, H) * MARGIN);
+  const CW = W + 2 * m;
+  const onPaper = await sharp({ create: { width: CW, height: H + 2 * m, channels: 3, background: '#ffffff' } })
+    .composite([{ input: Buffer.from(px.buffer, px.byteOffset, px.byteLength), raw: { width: W, height: H, channels: 4 }, left: m, top: m }])
+    .png()
+    .toBuffer();
+  const map = await opts.depth(new Uint8Array(onPaper));
+  const { data: dd, info: di } = await sharp(map).extractChannel(0).raw().toBuffer({ resolveWithObject: true });
+  if (di.width !== CW || di.height !== H + 2 * m) throw new Error(`the depth map is ${di.width}×${di.height}, not the picture's ${CW}×${H + 2 * m}`);
+  const depthAt = (i: number) => dd[(Math.floor(i / W) + m) * CW + (i % W) + m]!;
+  // The paper's depth: the drawing's own transparent pixels (the margin where it has almost none).
+  const paper: number[] = [];
+  for (let i = 0; i < n; i++) if (px[i * 4 + 3]! < 128) paper.push(depthAt(i));
+  if (paper.length < 100) {
+    for (let y = 0; y < H + 2 * m; y++)
+      for (let x = 0; x < CW; x++) if (y < m || y >= H + m || x < m || x >= W + m) paper.push(dd[y * CW + x]!);
+  }
+  const dPaper = quantile(paper, 0.5);
+  for (const r of toRead) {
+    const round = r.ring.map(depthAt);
+    const dHere = quantile(Array.from(r.pixels, depthAt), 0.5);
+    const from = (dRound: number) => round3((dRound - dHere) / Math.max(MIN_SEPARATION, dRound - dPaper));
+    r.depth = from(quantile(round, 0.5));
+    r.farDepth = from(quantile(round, FAR_SHARE));
+    r.cleared = r.depth >= (r.underHead ? threshold * UNDER_HEAD_FACTOR : threshold) && r.farDepth >= FAR_MIN;
+  }
+  const cleared = toRead.filter((r) => r.cleared);
+  if (!cleared.length) return result(null, true);
+
+  const out = new Uint8Array(px);
+  const gone = new Uint8Array(n);
+  for (const r of cleared) for (const i of r.pixels) {
+    gone[i] = 1;
+    out[i * 4 + 3] = 0;
+  }
+  // A kept region's own pixels are never un-matted.
+  const kept = new Set(regions.filter((r) => !r.cleared).map((r) => r.id));
+  const offsets: [number, number][] = [];
+  for (let dy = -EDGE_RADIUS; dy <= EDGE_RADIUS; dy++)
+    for (let dx = -EDGE_RADIUS; dx <= EDGE_RADIUS; dx++) if ((dx || dy) && dx * dx + dy * dy <= EDGE_RADIUS * EDGE_RADIUS + 1) offsets.push([dx, dy]);
+  const edge = new Uint8Array(n);
+  for (const r of cleared)
+    for (const i of r.pixels) {
+      const x = i % W;
+      const y = (i - x) / W;
+      for (const [dx, dy] of offsets) {
+        const xx = x + dx;
+        const yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const j = yy * W + xx;
+        if (gone[j] || edge[j] || kept.has(label[j]!) || out[j * 4 + 3] === 0) continue;
+        edge[j] = 1;
+        const o = j * 4;
+        const lightness = (out[o]! + out[o + 1]! + out[o + 2]!) / 3;
+        const a = Math.min(1, Math.max(0, (255 - lightness) / (255 - INK_LIGHTNESS)));
+        if (a >= 0.98) continue;
+        const k = Math.max(a, 1e-3);
+        for (let c = 0; c < 3; c++) out[o + c] = Math.round(Math.min(255, Math.max(0, (out[o + c]! - (1 - a) * 255) / k)));
+        out[o + 3] = Math.round(out[o + 3]! * a);
+      }
+    }
+  const png = await sharp(out, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer();
+  return result(new Uint8Array(png), true);
+}
+
+/** The value a share `q` of 8-bit values lies under (0.5: the middle one, the upper of the two middle ones). */
+function quantile(values: ArrayLike<number>, q: number): number {
+  const counts = new Uint32Array(256);
+  for (let i = 0; i < values.length; i++) counts[values[i]!]!++;
+  let seen = 0;
+  const k = Math.floor(values.length * q);
+  for (let v = 0; v < 256; v++) {
+    seen += counts[v]!;
+    if (seen > k) return v;
+  }
+  return 255;
+}
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The figure's head (HEAD_BAND): its top row, its width and its middle across; null where nothing is solid. */
+function headOf(px: Uint8Array, W: number, H: number): { top: number; width: number; x: number } | null {
+  let top = -1;
+  for (let i = 0; i < W * H; i++) {
+    if (px[i * 4 + 3]! > SOLID) {
+      top = Math.floor(i / W);
+      break;
+    }
+  }
+  if (top < 0) return null;
+  const band = Math.max(1, Math.round((H - top) * HEAD_BAND));
+  const rows: { run: number; mid: number }[] = [];
+  for (let y = top; y < Math.min(H, top + band); y++) {
+    let best = 0;
+    let mid = 0;
+    let run = 0;
+    for (let x = 0; x < W; x++) {
+      if (px[(y * W + x) * 4 + 3]! > SOLID) {
+        run++;
+        if (run > best) {
+          best = run;
+          mid = x + 1 - run / 2;
+        }
+      } else run = 0;
+    }
+    if (best) rows.push({ run: best, mid });
+  }
+  const width = rows.reduce((w, r) => Math.max(w, r.run), 0);
+  const mids = rows.filter((r) => r.run >= HEAD_ROW * width).map((r) => r.mid).sort((a, b) => a - b);
+  const k = mids.length;
+  return { top, width, x: k % 2 ? mids[(k - 1) / 2]! : (mids[k / 2 - 1]! + mids[k / 2]!) / 2 };
+}
