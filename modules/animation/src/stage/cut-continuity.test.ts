@@ -3,7 +3,7 @@ import { facingAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { buildScenes } from './build.ts';
-import { GROW_MIN, MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
+import { CROP_MIN, GROW_MIN, MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { ARRIVE_MS, AT_THE_CUT_MS, LEAVE_AFTER_MS, LEAVE_MIN_MS, LEAVE_MS, LEAVE_STEP_MS, SEEN_MS, TURN_FROM, afterCutWays, faceTheAction, facingAfter, keepFacing, leaveAfterCut, leaveBeforeCut, openingPeople, passedBy, walkOffSides, waysClear } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
@@ -29,7 +29,7 @@ const actor = (id: string, who: string, x: number, o: Partial<StageActor> = {}):
   zIndex: 10,
   ...o,
 });
-const camera = (zoom = 1, x = 0): { keys: StageCameraKey[] } => ({ keys: [{ atMs: 0, zoom, x, y: 0, ease: 'smooth' }] });
+const camera = (zoom = 1, x = 0, y = 0): { keys: StageCameraKey[] } => ({ keys: [{ atMs: 0, zoom, x, y, ease: 'smooth' }] });
 const scene = (background: string, actors: StageActor[], cam = camera()) =>
   RenderStageParams.parse({ set: { background, colour: '#ffffff' }, actors, props: [], pops: [], shapes: [], camera: cam, effects: [] });
 const has = () => true;
@@ -521,7 +521,7 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
 
   it('finds nothing at a clean cut', () => {
     expect(pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { flip: true })], [here(actor('b1', 'crew-1', 0.3)), here(actor('b2', 'crew-2', 0.7, { flip: true }))])).toEqual([]);
-    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, and no head changes size at a change of pose' });
+    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, and no one on stage is cut off by the frame' });
   });
 
   it('VANISH: gone at the cut (back later in the shot, or not in it); APPEAR: there from the first frame, not there before', () => {
@@ -543,7 +543,8 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
     ]);
     expect(flags[0]!.size).toBeCloseTo(0.03, 9);
     expect(flags.map((f) => f.detail)).toEqual(['MOVE SH001→SH002 crew-1: head +3.0% of the frame in the new shot (base → base)', 'TURN SH001→SH002 crew-2: faces the other way (base → base)']);
-    const zoomed = (x: number) => pair([actor('a1', 'crew-1', 0.4)], [here(actor('b1', 'crew-1', x))], camera(1), camera(1.5));
+    // (In close, the camera looks down to the feet, as every shot is framed: someone cut off is a fault of its own, CROP.)
+    const zoomed = (x: number) => pair([actor('a1', 'crew-1', 0.4)], [here(actor('b1', 'crew-1', x))], camera(1), camera(1.5, 0, 0.12));
     expect(zoomed(0.42)).toEqual([]);
     expect(zoomed(0.43).map((f) => f.kind)).toEqual(['MOVE']);
     // A turn in the shot before counts: they face the way they faced at its end.
@@ -568,7 +569,7 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
     // Someone still standing there when the shot ended who blinks out and back is a VANISH, counted once.
     expect(pair([actor('a1', 'crew-1', 0.3)], [pops('crew-1')]).map((f) => f.kind)).toEqual(['VANISH']);
     // Where they pop up was out of the first shot's frame: nothing was seen to be empty.
-    expect(pair([gone], [{ ...pops('crew-1'), x: 0.95 }], camera(2, -0.25))).toEqual([]);
+    expect(pair([gone], [{ ...pops('crew-1'), x: 0.9 }], camera(2, -0.25, 0.2))).toEqual([]);
     // After a cutaway time has passed: coming back is theirs to do.
     const away = scene(BASE, [actor('c1', 'mechanic', 0.5)]);
     expect(continuityFlags([shot('SH001', 0, scene(HANGAR, [gone])), shot('SH002', 1, away), shot('SH003', 2, scene(HANGAR, [pops('crew-1')]))])).toEqual([]);
@@ -595,7 +596,38 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
     expect(one(to('point'), {}, {})).toEqual([]);
     // It is counted with the cuts' faults, after the sizes at a cut.
     const check = continuityCheck(one(to('point')));
-    expect(check.detail).toBe('1 fault(s) at cuts within one place and at changes of pose (1 GROW): GROW SH001 crew-1: head drawn 25.0% larger at 1500 ms (base → point)');
+    expect(check.detail).toBe('1 fault(s) at cuts within one place and within shots (1 GROW): GROW SH001 crew-1: head drawn 25.0% larger at 1500 ms (base → point)');
+  });
+
+  it(`CROP: someone standing on stage drawn ${CROP_MIN * 100}% of the frame or more past its edge, the pose they show as it is drawn (KI-801); not someone walking off just after a cut`, () => {
+    const one = (a: StageActor, cam = camera(), opts: Parameters<typeof continuityFlags>[3] = {}) => continuityFlags([shot('SH001', 0, scene(HANGAR, [a], cam))], undefined, undefined, opts);
+    const crew = (o: Partial<StageActor> = {}, x = 0.5) => actor('a1', 'crew-1', x, o);
+    // Whole in the picture: the set as it is, and in close with the camera looking down to the feet.
+    expect(one(crew())).toEqual([]);
+    expect(one(crew(), camera(1.5, 0, 0.12))).toEqual([]);
+    // In close at the set's own height, the frame ends above the feet of someone at the floor line: 0.4% of the frame
+    // at zoom 1.12, which does not show; 2.2% at 1.16, which does.
+    expect(one(crew(), camera(1.12))).toEqual([]);
+    expect(one(crew(), camera(1.16)).map((f) => [f.kind, f.who, f.scene, f.from, f.detail])).toEqual([['CROP', 'crew-1', 'SH001', 'SH001', 'CROP SH001 crew-1: cut off at the bottom of the frame, by 2.2% of it at most, for 4000 ms from 0 ms']]);
+    expect(one(crew(), camera(1.16))[0]!.size).toBeCloseTo((0.95 - (0.5 + 0.5 / 1.16)) * 1.16, 9);
+    // Looking left from in close, the frame ends short of someone on the right.
+    expect(one(crew({}, 0.9), camera(1.16, -0.068, 0.068)).map((f) => f.detail)).toEqual(['CROP SH001 crew-1: cut off at the right of the frame, by 13.3% of it at most, for 4000 ms from 0 ms']);
+    // The pose they show, as it is drawn: one drawn wide reaches past the set's edge where a standing figure does not
+    // (the pictures' shapes), and one drawn larger reaches over the frame's top from the moment it is shown.
+    const wide = (path: string) => (path.endsWith('/flung.png') ? 1 : 0.5);
+    const flung = crew({ poses: [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: 1500, sprite: sprite('crew-1', 'flung') }] }, 0.9);
+    expect(one(flung)).toEqual([]);
+    expect(one(flung, camera(), { aspect: wide }).map((f) => f.detail)).toEqual(['CROP SH001 crew-1: cut off at the right of the frame, by 4.1% of it at most, for 2500 ms from 1500 ms']);
+    const reach = crew({ poses: [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: 1500, sprite: sprite('crew-1', 'reach'), scale: 1.5 }] });
+    expect(one(reach, camera(1.5, 0, 0.12)).map((f) => f.detail)).toEqual(['CROP SH001 crew-1: cut off at the top of the frame, by 13.0% of it at most, for 2500 ms from 1500 ms']);
+    // Counted from where they stand while they are on: from their entrance, until they set off.
+    expect(one(crew({ enter: { atMs: 2000, from: 'left' } }), camera(1.16)).map((f) => f.detail)).toEqual(['CROP SH001 crew-1: cut off at the bottom of the frame, by 2.2% of it at most, for 2000 ms from 2000 ms']);
+    expect(one(crew({ exit: { atMs: 3000, to: 'left' } }), camera(1.16)).map((f) => f.detail)).toEqual(['CROP SH001 crew-1: cut off at the bottom of the frame, by 2.2% of it at most, for 3000 ms from 0 ms']);
+    // Someone still there at the cut whom the shot does not stage walks off just after it (KI-792): framed without them.
+    expect(one(here(crew({ exit: { atMs: LEAVE_AFTER_MS, to: 'left' } })), camera(1.16))).toEqual([]);
+    expect(one(here(crew({ exit: { atMs: LEAVE_AFTER_MS + 100, to: 'left' } })), camera(1.16)).map((f) => f.kind)).toEqual(['CROP']);
+    // It is counted with the rest, after the people who vanish or appear.
+    expect(continuityCheck(one(crew(), camera(1.16))).detail).toBe('1 fault(s) at cuts within one place and within shots (1 CROP): CROP SH001 crew-1: cut off at the bottom of the frame, by 2.2% of it at most, for 4000 ms from 0 ms');
   });
 
   it('a dissolve is time passing: not checked', () => {
@@ -619,15 +651,15 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
 
   it('the check is information, the most visible faults first, five of them named', () => {
     const flags = pair(
-      [actor('a1', 'crew-1', 0.1), actor('a2', 'crew-2', 0.3), actor('a3', 'crew-3', 0.5), actor('a4', 'crew-4', 0.7), actor('a5', 'crew-5', 0.9)],
-      [here(actor('b1', 'crew-1', 0.12)), here(actor('b2', 'crew-2', 0.35)), here(actor('b4', 'crew-4', 0.7, { flip: true }))],
-      camera(1.2, 0.05),
-      camera(1.2, 0.06),
+      [actor('a1', 'crew-1', 0.16), actor('a2', 'crew-2', 0.3), actor('a3', 'crew-3', 0.5), actor('a4', 'crew-4', 0.7), actor('a5', 'crew-5', 0.9)],
+      [here(actor('b1', 'crew-1', 0.18)), here(actor('b2', 'crew-2', 0.35)), here(actor('b4', 'crew-4', 0.7, { flip: true }))],
+      camera(1.1, 0.03),
+      camera(1.1, 0.04),
     );
     expect(flags.map((f) => `${f.kind} ${f.who ?? ''}`.trim())).toEqual(['VANISH crew-3', 'VANISH crew-5', 'MOVE crew-2', 'MOVE crew-1', 'REFRAME', 'TURN crew-4']);
     const check = continuityCheck(flags);
     expect(check.ok).toBe(false);
-    expect(check.detail).toBe(`6 fault(s) at cuts within one place and at changes of pose (2 VANISH, 2 MOVE, 1 REFRAME, 1 TURN): ${flags.slice(0, 5).map((f) => f.detail).join('; ')}; …`);
+    expect(check.detail).toBe(`6 fault(s) at cuts within one place and within shots (2 VANISH, 2 MOVE, 1 REFRAME, 1 TURN): ${flags.slice(0, 5).map((f) => f.detail).join('; ')}; …`);
     expect(INFORMATION_CHECKS).toContain('continuity');
   });
 });

@@ -89,7 +89,7 @@ import { leftEmpty } from './empty.ts';
 import { surfacesAt } from './floors.ts';
 import { plainChange } from './framing.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
-import { actorHalfWidth, type SpriteAspect } from './motion.ts';
+import { actorHalfWidth, boxToHoldAt, holdsEveryoneAt, slideToHold, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
@@ -1053,7 +1053,9 @@ export interface PresenterRoom {
  * little toward the set's left over the beat (at most PRESENTER_CAMERA.maxZoom, which lets it look that far left, and
  * never wider than the shot already is) so no face, pop or label is in the room while he stands there, his corner
  * still clear while it eases. Neither leaves a thing of the set (`things`, edges.ts setThings) or a prop at rest barely
- * in the frame that was not (KI-750): the scenes' edges were kept before his beats are planned. Null: neither.
+ * in the frame that was not (KI-750): the scenes' edges were kept before his beats are planned. Nor does the camera cut
+ * off anyone the shot holds (KI-801): it looks down, or up, as far as whoever is on stage needs where its zoom allows,
+ * and a zoom at which someone held from head to feet would no longer be is not taken. Null: neither.
  */
 export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null; things?: readonly EdgeThing[] }): PresenterRoom | null {
   const fps = opts.fps;
@@ -1099,29 +1101,50 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
   const keys = input.camera.keys;
   const hold = (ms: number): StageCameraKey => ({ atMs: Math.round(ms), ...cameraAt(keys, ms), ease: 'smooth' });
   const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
+  // Whoever is on stage at a frame the camera is eased on, and what holds them all from head to feet (KI-801).
+  const easedAt = Array.from({ length: Math.max(1, msToFrame(sceneMs, fps)) }, (_, f) => (f * 1000) / fps).filter((ms) => ms >= a && ms <= b);
+  const boxes = easedAt.flatMap((ms) => boxToHoldAt(input, ms, opts.aspect) ?? []);
+  const tall = boxes.length ? { top: Math.min(...boxes.map((x) => x.top)), bottom: Math.max(...boxes.map((x) => x.bottom)) } : null;
+  /**
+   * Whether a camera cuts off, at a frame it is eased on, someone the shot's own holds there: each person by themself
+   * (one the shot's own camera has already left, walking off just after a cut, KI-792, excuses no one else).
+   */
+  const holdsAt = (p: RenderStageParams, who: number, ms: number) => holdsEveryoneAt({ ...p, actors: [p.actors[who]!] }, ms, opts.aspect);
+  const cutsOff = (p: RenderStageParams) => easedAt.some((ms) => input.actors.some((_, who) => holdsAt(input, who, ms) && !holdsAt(p, who, ms)));
+  const foot = input.set.foot ?? 0;
   // Never wider than the shot is at the beat: a shot drawn at its set's own scale is already close in (KI-694), and
   // easing it out would show its people a fraction of their size while he speaks.
   const own = cameraAt(keys, fromMs).zoom;
   for (let zoom = Math.max(1.02, Math.ceil(round3(own) * 50) / 50); zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
     const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
     const cam = cameraAt(keys, fromMs);
-    // Looking down as far as the set's carried-down foot lets it (KI-783).
-    const eased: StageCameraKey = { atMs: easesIn ? Math.round(fromMs) : 0, zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + (input.set.foot ?? 0)), ease: 'smooth' };
-    const next: StageCameraKey[] = [
-      ...(easesIn ? [...keys.filter((k) => k.atMs < a), hold(a)] : []),
-      eased,
-      { ...eased, atMs: Math.round(toMs) },
-      ...(easesOut ? [hold(b), ...keys.filter((k) => k.atMs > b)] : []),
-    ].filter((k, i, all) => i === 0 || k.atMs > all[i - 1]!.atMs);
-    const parsed = RenderStageParams.safeParse({ ...input, camera: { keys: next } });
-    if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
-    if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
-    // His corner stays clear while the camera eases in and out.
-    if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
-    // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
-    if (slivers(parsed.data).length) continue;
-    const held = [...(easesIn || fromMs <= 0 ? [] : ['the shot opens on it']), ...(easesOut || toMs >= sceneMs ? [] : ["it is held to the shot's end"])];
-    return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})${held.length ? `; ${held.join(' and ')}: a move faster than a snap beside a cut reads as a jump (KI-800)` : ''}`] };
+    // At the shot's own height, looking down as far as the set's carried-down foot lets it (KI-783); where that would
+    // cut someone off, looking down (or up) as far as whoever is on stage needs, where the zoom allows (KI-801: from
+    // zoom 1.12 the shot's own height ends above the feet of people standing at the floor line).
+    const ownY = clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + foot);
+    const heldY = tall ? slideToHold(ownY, tall.top, tall.bottom, 0.5 / zoom, Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000), foot) : ownY;
+    for (const y of heldY === ownY ? [ownY] : [ownY, heldY]) {
+      const eased: StageCameraKey = { atMs: easesIn ? Math.round(fromMs) : 0, zoom, x, y, ease: 'smooth' };
+      const next: StageCameraKey[] = [
+        ...(easesIn ? [...keys.filter((k) => k.atMs < a), hold(a)] : []),
+        eased,
+        { ...eased, atMs: Math.round(toMs) },
+        ...(easesOut ? [hold(b), ...keys.filter((k) => k.atMs > b)] : []),
+      ].filter((k, i, all) => i === 0 || k.atMs > all[i - 1]!.atMs);
+      const parsed = RenderStageParams.safeParse({ ...input, camera: { keys: next } });
+      if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
+      if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
+      // His corner stays clear while the camera eases in and out.
+      if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
+      // No one the shot holds is cut off by it (KI-801): a closer look to the left ends short of the set's right edge,
+      // and of its floor.
+      if (cutsOff(parsed.data)) continue;
+      // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
+      if (slivers(parsed.data).length) continue;
+      const looks = y === ownY ? '' : `, looking ${y > ownY ? 'down' : 'up'} so that no one on stage is cut off (KI-801)`;
+      const held = [...(easesIn || fromMs <= 0 ? [] : ['the shot opens on it']), ...(easesOut || toMs >= sceneMs ? [] : ["it is held to the shot's end"])];
+      return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})${looks}${held.length ? `; ${held.join(' and ')}: a move faster than a snap beside a cut reads as a jump (KI-800)` : ''}`] };
+    }
   }
   return null;
 }
@@ -1515,7 +1538,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       const made = a.room(si, from - a.scenes[si]!.startMs, to - a.scenes[si]!.startMs, was?.params);
       if (!made) {
         room.none++;
-        notes.push(`no room for a presenter beat in ${a.scenes[si]!.id}: its staging does not fit right of him and the camera cannot ease enough`);
+        notes.push(`no room for a presenter beat in ${a.scenes[si]!.id}: its staging does not fit right of him, and no ease of the camera clears his room with everyone on stage still in the picture`);
         continue;
       }
       params.set(a.scenes[si]!.id, { params: made.params, how: made.how, notes: [...(was?.notes ?? []), ...made.notes], ...(was?.joins ? { joins: was.joins } : {}) });

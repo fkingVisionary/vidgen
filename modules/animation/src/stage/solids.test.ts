@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import { newSlivers, type EdgeThing } from './edges.ts';
 import { floorOfSolid, onFloor } from './floors.ts';
-import { actorHalfWidth } from './motion.ts';
+import { actorHalfWidth, holdsEveryoneAt } from './motion.ts';
 import { PRESENTER_ROOM, presenterRoom } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import { FLOOR_Y } from './rules.ts';
@@ -201,11 +201,15 @@ describe("the narrator's presenter beat never stands anyone in a solid thing (KI
   });
 
   it('with no room right of him for them all clear of it, the camera, and it says why; else no room here', () => {
-    const three = stage([person('reporter', 0.42), person('editor', 0.62), person('clerk', 0.84)]);
+    const three = stage([person('reporter', 0.42), person('editor', 0.62), person('clerk', 0.78)]);
     const r = room(three, set([{ ...desk, x0: 0.5, x1: 0.56 }]))!;
     expect(r.how).toBe('camera');
-    expect(xs(r.params)).toEqual({ reporter: 0.42, editor: 0.62, clerk: 0.84 });
-    expect(r.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat \(staging right of him would stand someone in the reporter's desk, with no room for them all clear of it \(KI-709\)\)$/);
+    expect(xs(r.params)).toEqual({ reporter: 0.42, editor: 0.62, clerk: 0.78 });
+    // People standing at the picture's foot: the camera looks down as it eases in, and holds them whole (KI-801).
+    expect(r.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat \(staging right of him would stand someone in the reporter's desk, with no room for them all clear of it \(KI-709\)\), looking down so that no one on stage is cut off \(KI-801\)$/);
+    for (let ms = 0; ms < 8000; ms += 100) expect(holdsEveryoneAt(r.params, ms)).toBe(true);
+    // The clerk further right: the zoom that clears his room would cut them off at the frame's right, so no room here.
+    expect(room(stage([person('reporter', 0.42), person('editor', 0.62), person('clerk', 0.84)]), set([{ ...desk, x0: 0.5, x1: 0.56 }]))).toBeNull();
     expect(room(stage([person('reporter', 0.3), person('editor', 0.5), person('clerk', 0.62)]), set([{ ...desk, x0: 0.4, x1: 0.75 }]))).toBeNull();
   });
 

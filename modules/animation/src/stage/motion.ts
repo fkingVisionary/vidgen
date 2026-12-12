@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose } from '@docengine/core';
-import { STAGE_MOTION, cameraAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { STAGE_MOTION, cameraAt, facingAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import { needOfPath, spritePath } from './types.ts';
@@ -229,15 +229,23 @@ const topOf = (a: StageActor): number => a.y - a.height * (1 + (a.hops.length ? 
 /** The top of a pop's text: its size is in px of a 1080-line frame, its y its middle (a little more for its outline and wobble). */
 const popTop = (p: StagePop): number => p.y - (p.size / 1080) * 0.6;
 
+/** A part of the set a camera's window is asked to hold: from `lo` to `hi` across, from `top` to `bottom` down (0..1 of the set). */
+export interface HeldBox {
+  lo: number;
+  hi: number;
+  top: number;
+  bottom: number;
+}
+
 /**
- * Whether the camera at a moment holds whoever is on stage then the way keepActorsInFrame holds everyone at its keys
- * (KI-760): each figure on (the pose it shows then, from its head, hops and label down to its feet), and the pops and
- * thought bubbles shown over them, inside the picture with the same margins (up to the set's edge where the set ends
- * sooner). Someone coming on or going off counts from where they stand.
+ * What a camera must show at a moment to hold whoever is on stage then the way keepActorsInFrame holds everyone at its
+ * keys (KI-760): each figure on (the pose it shows then, from its head, hops and label down to its feet), and the pops
+ * and thought bubbles shown over them, with the same margins (up to the set's edge where the set ends sooner). Someone
+ * coming on or going off counts from where they stand. Null: nobody is on.
  */
-export function holdsEveryoneAt(p: RenderStageParams, ms: number, aspect?: SpriteAspect): boolean {
+export function boxToHoldAt(p: RenderStageParams, ms: number, aspect?: SpriteAspect): HeldBox | null {
   const on = p.actors.filter((a) => ms >= a.enter.atMs && !(a.exit && ms >= a.exit.atMs));
-  if (!on.length) return true;
+  if (!on.length) return null;
   const shown = (x: { atMs: number; untilMs?: number | undefined }) => ms >= x.atMs && ms <= (x.untilMs ?? Infinity);
   const hw = (a: StageActor) => Math.max(halfWidth(a), poseHalfWidth(a, a.poses[poseIndexAt(a.poses, ms)]!, aspect));
   const lo = Math.max(0, Math.min(...on.map((a) => a.x - hw(a))) - FRAME_MARGIN);
@@ -245,11 +253,59 @@ export function holdsEveryoneAt(p: RenderStageParams, ms: number, aspect?: Sprit
   const overhead = [...p.pops.filter(shown).map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble' && shown(sh)).map((sh) => sh.y - sh.h / 2)];
   const top = Math.max(0, Math.min(...on.map(topOf), ...overhead) - FRAME_MARGIN_Y);
   const bottom = Math.min(1 + (p.set.foot ?? 0), Math.max(...on.map((a) => a.y)) + FRAME_MARGIN_Y);
+  return { lo, hi, top, bottom };
+}
+
+/** Whether the camera at a moment holds whoever is on stage then (boxToHoldAt) inside the picture. */
+export function holdsEveryoneAt(p: RenderStageParams, ms: number, aspect?: SpriteAspect): boolean {
+  const box = boxToHoldAt(p, ms, aspect);
+  if (!box) return true;
+  const { lo, hi, top, bottom } = box;
   const c = cameraAt(p.camera.keys, ms);
   const half = 0.5 / c.zoom;
   // keepActorsInFrame rounds a window's centre to three decimals, toward the middle.
   const tol = 0.002;
   return 0.5 + c.x - half <= lo + tol && 0.5 + c.x + half >= hi - tol && 0.5 + c.y - half <= top + tol && 0.5 + c.y + half >= bottom - tol;
+}
+
+/**
+ * How far past the picture's edge someone standing on stage is drawn at a moment (KI-801), a share of the frame, and at
+ * which edge: the pose they show then as it is drawn (at its own size, moved sideways with the head kept, by its
+ * picture's shape where known, else a standing figure's), from where they stand (someone coming on or going off is
+ * measured there too), with no margin. Null: not on stage then, or drawn whole inside the picture.
+ */
+export function cutOffAt(p: RenderStageParams, a: StageActor, ms: number, aspect?: SpriteAspect): { by: number; side: 'left' | 'right' | 'top' | 'bottom' } | null {
+  if (ms < a.enter.atMs || (a.exit && ms >= a.exit.atMs)) return null;
+  const pose = a.poses[poseIndexAt(a.poses, ms)]!;
+  const scale = pose.scale ?? 1;
+  const shape = aspect?.(pose.sprite);
+  const hw = shape ? (a.height * scale * shape) / FRAME_ASPECT / 2 : halfWidth(a);
+  const x = a.x + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
+  const c = cameraAt(p.camera.keys, ms);
+  const half = 0.5 / c.zoom;
+  const past = [
+    { side: 'left' as const, by: 0.5 + c.x - half - (x - hw) },
+    { side: 'right' as const, by: x + hw - (0.5 + c.x + half) },
+    { side: 'top' as const, by: 0.5 + c.y - half - (a.y - a.height * scale) },
+    { side: 'bottom' as const, by: a.y - (0.5 + c.y + half) },
+  ].reduce((m, v) => (v.by > m.by ? v : m));
+  return past.by > 1e-9 ? { side: past.side, by: past.by * c.zoom } : null;
+}
+
+/**
+ * A camera window's centre along one axis, as a key's offset: slid as little as covers [from, to] (the far end, the
+ * feet, where the window is too small for both), kept inside the set (`beyond` past its far edge: the carried-down
+ * foot, down), inside the room its zoom leaves (`half` the window, `room` the offset's reach).
+ */
+export function slideToHold(offset: number, from: number, to: number, half: number, room: number, beyond = 0): number {
+  let centre = 0.5 + offset;
+  centre = Math.min(centre, from + half);
+  centre = Math.max(centre, to - half);
+  centre = Math.max(half, Math.min(1 + beyond - half, centre));
+  // Rounded toward the centre, inside the room the zoom leaves (rounding up once looked 0.0001 past the set); a hair
+  // of floating-point error is not rounded away (0.5 + 0.299 − 0.5 is 0.29899…, once moving a key that held everyone: KI-785).
+  const v = (centre - 0.5) * 1000;
+  return Math.max(-room, Math.min(room + beyond, Math.trunc(v + Math.sign(v) * 1e-6) / 1000));
 }
 
 /**
@@ -287,27 +343,13 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
   const top = Math.max(0, Math.min(...actors.map(topOf), ...overhead) - FRAME_MARGIN_Y);
   const bottom = Math.min(1 + foot, Math.max(...actors.map((a) => a.y)) + FRAME_MARGIN_Y);
   let changed = 0;
-  /**
-   * A window's centre along one axis: slid to cover [from, to], kept inside the set (`beyond` past its far edge: the
-   * carried-down foot, down); then as the key's offset inside the room its zoom leaves.
-   */
-  const slide = (offset: number, from: number, to: number, half: number, room: number, beyond = 0): number => {
-    let centre = 0.5 + offset;
-    centre = Math.min(centre, from + half);
-    centre = Math.max(centre, to - half);
-    centre = Math.max(half, Math.min(1 + beyond - half, centre));
-    // Rounded toward the centre, inside the room the zoom leaves (rounding up once looked 0.0001 past the set); a hair
-    // of floating-point error is not rounded away (0.5 + 0.299 − 0.5 is 0.29899…, once moving a key that held everyone: KI-785).
-    const v = (centre - 0.5) * 1000;
-    return Math.max(-room, Math.min(room + beyond, Math.trunc(v + Math.sign(v) * 1e-6) / 1000));
-  };
   const keys = p.camera.keys.map((k) => {
     const zoom = Math.max(1, Math.min(k.zoom, 1 / Math.max(hi - lo, 1e-6), 1 / Math.max(bottom - top, 1e-6)));
     const half = 0.5 / zoom;
     const z = Math.round(zoom * 1000) / 1000;
     const room = Math.max(0, Math.floor((0.5 - 0.5 / z) * 1000) / 1000);
-    const x = slide(k.x, lo, hi, half, room);
-    const y = slide(k.y, top, bottom, half, room, foot);
+    const x = slideToHold(k.x, lo, hi, half, room);
+    const y = slideToHold(k.y, top, bottom, half, room, foot);
     if (z === k.zoom && x === k.x && y === k.y) return k;
     changed++;
     return { ...k, zoom: z, x, y };

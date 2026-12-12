@@ -1419,7 +1419,7 @@ class RenderRun {
     // What is left of continuity at the cuts within one place, on the scenes as rendered (KI-740): each fault on its
     // scene's row and in the 'continuity' check, which is information only.
     const continuity = sized.places
-      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}) })
+      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect })
       : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
     return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity };

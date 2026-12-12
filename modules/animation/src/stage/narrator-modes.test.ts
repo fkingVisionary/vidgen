@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
 import { buildScenes, joinCut } from './build.ts';
 import { continuityFlags } from './continuity.ts';
+import { cutOffAt, holdsEveryoneAt } from './motion.ts';
 import type { PlannedScene } from './plan.ts';
 import {
   ACTION_CUT_GAP_MS,
@@ -270,6 +271,47 @@ describe("a presenter beat's room: staging first, the camera only as the fallbac
     const r = presenterRoom(stage(people, at(1.1)), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })!;
     expect(r.how).toBe('camera');
     expect(r.params.camera.keys.map((k) => k.zoom).every((z) => z >= 1.1 && z <= PRESENTER_CAMERA.maxZoom)).toBe(true);
+  });
+
+  it('never cuts off anyone the shot holds: the camera looks down or up to keep them whole, and where no zoom that clears his room holds them all there is no room here (KI-801)', () => {
+    const cam = { fps: FPS, room: 'camera' } as const;
+    const room = (p: RenderStageParams) => presenterRoom(p, 8000, 2000, 6000, corner, cam);
+    const heldThroughout = (p: RenderStageParams) => Array.from({ length: 240 }, (_, f) => holdsEveryoneAt(p, (f * 1000) / FPS)).every(Boolean);
+    const cutBy = (p: RenderStageParams) => Math.max(0, ...p.actors.flatMap((a) => Array.from({ length: 240 }, (_, f) => cutOffAt(p, a, (f * 1000) / FPS)?.by ?? 0)));
+    // Two people standing at the picture's foot, the nearer one a little inside his room: the zoom that clears it
+    // (1.14), at the shot's own height, shows the set down to 0.939 and cut their feet off (1.3% of the frame).
+    const low = room(stage([actor('a', 0.41), actor('b', 0.7)]))!;
+    expect(low.how).toBe('camera');
+    const eased = low.params.camera.keys.find((k) => k.atMs === 2000)!;
+    expect([eased.zoom, eased.x]).toEqual([1.14, -0.061]);
+    expect(eased.y).toBeCloseTo(0.031, 3);
+    expect(low.notes).toEqual(["the camera eases to zoom 1.14 for the narrator's presenter beat (no staging fits right of him), looking down so that no one on stage is cut off (KI-801)"]);
+    expect(heldThroughout(low.params)).toBe(true);
+    expect(cutBy(low.params)).toBe(0);
+    // It comes back to the shot's own framing after the beat, as ever.
+    expect(low.params.camera.keys.map((k) => [k.atMs, k.zoom, k.y])).toEqual([[0, 1, 0], [1500, 1, 0], [2000, 1.14, eased.y], [6000, 1.14, eased.y], [6500, 1, 0]]);
+    // Standing higher up the picture they are whole at the shot's own height: it is kept, and nothing is said.
+    const high = room(stage([actor('a', 0.41, { y: 0.88 }), actor('b', 0.7, { y: 0.88 })]))!;
+    expect(high.params.camera.keys.find((k) => k.atMs === 2000)).toMatchObject({ zoom: 1.14, x: -0.061, y: 0 });
+    expect(high.notes).toEqual(["the camera eases to zoom 1.14 for the narrator's presenter beat (no staging fits right of him)"]);
+    expect(heldThroughout(high.params)).toBe(true);
+    // A third person on the right: the zoom that clears his room ends short of them (it showed the set to 0.877, and
+    // they stand to 0.93: cut off by 5.9% of the frame). Looking left is the only way to make his room, so no room here.
+    expect(room(stage([actor('a', 0.41), actor('b', 0.62), actor('c', 0.84)]))).toBeNull();
+    // Whoever is on stage while the camera is eased in counts, and no one else: someone who walks on after it is back
+    // out keeps no beat away; someone who walks on during it does.
+    const after = room(stage([actor('a', 0.41), actor('b', 0.7), actor('late', 0.86, { enter: { atMs: 7000, from: 'right' } })]))!;
+    expect(after.params.camera.keys.find((k) => k.atMs === 2000)).toMatchObject({ zoom: 1.14 });
+    expect(room(stage([actor('a', 0.41), actor('b', 0.7), actor('late', 0.86, { enter: { atMs: 3000, from: 'right' } })]))).toBeNull();
+    // Each person on their own: someone the shot's own camera already leaves out of the picture (a shot in close on
+    // the others) keeps no beat away, and excuses the camera nothing for the people the shot does hold.
+    const inClose = [{ atMs: 0, zoom: 1.1, x: -0.045, y: 0.015, ease: 'snap' as const }];
+    const others = (bx: number) => stage([actor('a', 0.41), actor('b', bx), actor('c', 0.97)], inClose);
+    expect(holdsEveryoneAt(others(0.6), 3000)).toBe(false);
+    const closeIn = room(others(0.6))!;
+    expect(closeIn.params.camera.keys.find((k) => k.atMs === 2000)).toMatchObject({ zoom: 1.14, x: -0.061 });
+    for (const who of [0, 1]) expect(heldThroughout({ ...closeIn.params, actors: [closeIn.params.actors[who]!] })).toBe(true);
+    expect(room(others(0.78))).toBeNull();
   });
 
   it('never moves faster than a snap beside a cut: a beat that starts within a snap of the shot’s start opens the shot on its framing, and one that ends within a snap of its end holds it to the end (KI-800)', () => {

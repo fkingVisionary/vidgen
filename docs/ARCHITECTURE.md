@@ -3776,7 +3776,9 @@ fault goes on its scene's row and into the 'continuity' check, which is
 information only (`INFORMATION_CHECKS`: it never counts in `checksPassed`,
 and the judge shows it as INFO). Since KI-762 and KI-763 it also names
 SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
-and POSE (another pose at the cut).
+and POSE (another pose at the cut). Since KI-801 it also names CROP, the
+one kind measured within a shot and not at a cut: someone standing on
+stage drawn `CROP_MIN` (1% of the frame) or more past the picture's edge.
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -3881,6 +3883,22 @@ scene builder now keeps a place's picture and people as they were:
   `current`). Where neither side may move, or the framing under him would
   cut someone off in the shot beside it, the cut stays a small change and
   the continuity check counts it (REFRAME).
+- The camera's room holds everyone (KI-801, `presenterRoom`): the camera
+  that makes a beat's room looks as far left as its zoom allows, and only
+  that makes room, so it ends short of the set's right edge (14% short at
+  zoom 1.16) and, at the shot's own height, above the feet of people
+  standing at the floor line from zoom 1.12. It is kept to the rule every
+  other camera change is kept to (`holdsEveryoneAt`, `stage/motion.ts`):
+  at each zoom it tries the shot's own height, then a height slid down or
+  up to hold whoever is on stage while it is eased in (`boxToHoldAt`,
+  `slideToHold`: the keep-in-frame rule's own box and slide, within the
+  zoom's room and the set's carried-down foot), and a framing that cuts
+  off, at any frame it is eased on, someone the shot's own camera holds
+  there is refused. Each person is tested on their own: someone the shot
+  already leaves out of the picture keeps no beat away, and excuses
+  nothing for the others. Where no zoom up to `PRESENTER_CAMERA.maxZoom`
+  does, the shot has no room and the planner tries another line. The
+  shot's note says when the camera looks down or up for it.
 
 Render 4 rebuilt with these: 4 faults among the people the check can tell
 apart; 107 corners clear and none blocked, as before. With its 5
@@ -4229,7 +4247,7 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 - The notes name a thing of the set as its reading does ("the crates on
   the left"), or as the set's ("the set's helicopter").
 
-### The build checks its own work (SYS-1, SYS-3: KI-793 to KI-797, KI-799)
+### The build checks its own work (SYS-1, SYS-3: KI-793 to KI-797, KI-799, KI-801)
 
 After story 1 was staged end to end by the system and watched, each class of
 fault seen got a check any story's build runs, a fix the build makes by
@@ -4281,10 +4299,23 @@ drawing.
   his sizes keeps left by what takes his art out of the captions' band in
   the pose that frame shows, never further than its two ends keep out
   themselves. The planner's tally and the renderer read the same frames.
+- Cut off by the frame (KI-801, `cutOffAt` in `stage/motion.ts`,
+  `cropFlags` in `stage/continuity.ts`): every camera change of the build
+  is made to hold everyone on stage with a margin, so a person cut by the
+  picture's edge is a fault whatever made it. The continuity check
+  measures each person standing on stage at every frame of their shot, on
+  the pose they show as it is drawn (its picture's shape, its scale and
+  its sideways move, no margin), and names CROP where they are
+  `CROP_MIN` (1% of the frame) or more past an edge: each person once, at
+  their worst, with the side, the share and for how long. Someone walking
+  off just after a cut (KI-792) is not counted, and a walk on or off is
+  measured from where the person stands, not on the way. The job passes
+  the pictures' shapes (`ContinuityOptions.aspect`); without them a
+  figure's usual width is used.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
-them presented.
+them presented; no one cut off by the frame.
 
 ## 20. Decisions
 
