@@ -75,6 +75,10 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * CHANGE_FRAMES) moved word for word from narrator-overlay.tsx into narrator-timeline.ts, which the overlay imports and
  * which joined SOURCES, so the line check draws him from the very timeline the overlay does. The same frames: a new
  * digest, the same version.
+ * KI-799 (a spring keeps out of the captions' band on the way): modeFrames moves a frame of a spring between two of a
+ * story narrator's sizes a little to the left where his art would reach into the band on the way. A connective
+ * segment's narrator has no modes, so no moments and no springs: every frame is drawn where it was. A new digest, the
+ * same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -115,7 +119,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.6', digest: '5766faaef4875685873b4fc5cf2bd228a1d748acc914c4b2d49d7d5e700cbe72' };
+const RECORDED = { version: 'episode-frame.6', digest: 'eee783cea12cdd6e8f16dc6712b3b745c4ca396978f71e036393edb7f30d780a' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

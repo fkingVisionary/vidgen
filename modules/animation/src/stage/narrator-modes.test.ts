@@ -527,3 +527,102 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     expect(plain.n.rooms).toBeUndefined();
   });
 });
+
+describe('a shot left empty is his to present (KI-799)', () => {
+  /** narrate over a story, with the render's rows. */
+  function withRows(story: readonly SpecScene[], profile: ChannelNarrator = PROFILE) {
+    const cornerZone = narratorZone(profile, W / H).reserved;
+    const corners = new Map<string, ClearedCorner>();
+    for (const s of story) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
+    const reports = story.map((s) => ({ id: s.id, notes: [] as string[] }));
+    const n = narrate({ final: story, stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })), reports, corners, assemble, shots, narrator: profile, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK });
+    return { n, reports };
+  }
+  const bare = (...ids: string[]) => scenes.map((s) => (ids.includes(s.id) ? { ...s, params: stage([]) } : s));
+  const sceneOf = (n: ReturnType<typeof narrated>, id: string) => n.assembled.spec.scenes.find((s) => s.id === id)!;
+  const beatsOf = (n: ReturnType<typeof narrated>) => n.assembled.spec.narrator!.modes!.moments.filter((m) => m.kind === 'presenter');
+
+  it('a story with none: the report counts 0, and nothing else changes', () => {
+    const { n, reports } = withRows(scenes);
+    expect(n.report.emptyShots).toEqual({ shots: 0, presented: 0 });
+    expect(n.check.detail).not.toContain('left empty');
+    expect(n.modes!.presented).toEqual([]);
+    expect(reports.flatMap((r) => r.notes).join(' ')).not.toContain('KI-799');
+    expect(JSON.stringify(n.assembled.spec.narrator!.modes)).toBe(JSON.stringify(narrated(PROFILE).assembled.spec.narrator!.modes));
+  });
+
+  it('he steps in large from its cut to the next: a spring where he is on screen before or after it, a slide in or out where his window starts or ends there', () => {
+    const { n, reports } = withRows(bare('SH004'));
+    const sc = sceneOf(n, 'SH004');
+    const m = beatsOf(n).find((x) => x.fromMs === sc.startMs)!;
+    // SH004 follows the timeline card he is away for, and SH005 follows it with him in his corner.
+    expect(m).toMatchObject({ toMs: sc.endMs, kind: 'presenter', enter: 'slide-in', exit: 'spring' });
+    // SH002 follows SH001 with him in his corner, and the card follows it.
+    const second = withRows(bare('SH002')).n;
+    const s2 = sceneOf(second, 'SH002');
+    expect(beatsOf(second).find((x) => x.fromMs === s2.startMs)).toMatchObject({ toMs: s2.endMs, enter: 'spring', exit: 'slide-out' });
+    expect(narratorModeIssues(second.assembled.spec.narrator!.modes!, second.assembled.spec.narrator!.windows)).toEqual([]);
+    // His held-out hand never in the captions' band, coming, standing or going.
+    expect(second.report.modes).toMatchObject({ band: 0, label: 0, short: 0 });
+    expect(second.report.overlaps).toBe(0);
+    expect(second.check.ok).toBe(true);
+    expect(m.height).toBeLessThanOrEqual(MODES.presenter.height);
+    expect(n.report.emptyShots).toEqual({ shots: 1, presented: 1 });
+    expect(n.modes!.presented).toEqual(['SH004']);
+    expect(n.check.ok).toBe(true);
+    expect(n.check.detail).toContain('1 shot(s) left empty (nobody and nothing of the story in the picture), 1 presented by him');
+    expect(reports.find((r) => r.id === 'SH004')!.notes).toContain('left with nobody and nothing of the story in the picture: the narrator steps in large to present it (KI-799)');
+    // Every rule of the contract holds, and he meets nothing.
+    expect(narratorModeIssues(n.assembled.spec.narrator!.modes!, n.assembled.spec.narrator!.windows)).toEqual([]);
+    expect(n.report.modes).toMatchObject({ band: 0, label: 0, short: 0 });
+    expect(n.report.overlaps).toBe(0);
+    // His pose over it is the presenting one: a hand held out to the place he shows.
+    expect(n.plan.track.findLast((b) => b.fromMs <= m.fromMs + 1)!.pose).toBe('presenting');
+  });
+
+  it("is not one of the profile's presenter beats: their count, share and longest beat are for those he chooses, and every other moment keeps its gap from it", () => {
+    const { n } = withRows(bare('SH004'));
+    const sc = sceneOf(n, 'SH004');
+    const all = beatsOf(n);
+    const chosen = all.filter((x) => x.fromMs !== sc.startMs);
+    expect(all.length).toBe(chosen.length + 1);
+    expect(chosen.length).toBeLessThanOrEqual(MODES.presenter.perStory.max);
+    for (const m of chosen) expect(m.toMs - m.fromMs).toBeLessThanOrEqual(MODES.presenter.ms.max);
+    // The shot is longer than the longest beat he would choose: he presents all of it all the same.
+    expect(sc.endMs - sc.startMs).toBeGreaterThan(MODES.presenter.ms.max);
+    const out = n.assembled.spec.narrator!.modes!.moments.filter((m) => m.kind !== 'corner');
+    out.forEach((m, i) => i && expect(m.fromMs - out[i - 1]!.toMs).toBeGreaterThanOrEqual(MODES.minCornerMs));
+    // The tally counts what is on screen: every presenter moment.
+    expect(n.report.modes!.presenter).toBe(all.length);
+  });
+
+  it('empty shots one after another are one beat; one he is away in is counted and not presented', () => {
+    const two = withRows(bare('SH004', 'SH005')).n;
+    const [a, b] = [sceneOf(two, 'SH004'), sceneOf(two, 'SH005')];
+    expect(beatsOf(two).find((x) => x.fromMs === a.startMs)).toMatchObject({ toMs: b.endMs });
+    expect(two.report.emptyShots).toEqual({ shots: 2, presented: 2 });
+    expect(two.check.ok).toBe(true);
+    // He holds the pose: no action of his in place while he presents.
+    expect(beatsOf(two).find((x) => x.fromMs === a.startMs)!.actions).toBeUndefined();
+    // SH003 is a timeline card (he is away for it): nothing to present there, it is not a stage scene. A stage scene
+    // he steps aside for (his corner cannot be cleared, here by the look judge's word) is counted, not presented.
+    const cornerZone = narratorZone(PROFILE, W / H).reserved;
+    const story = bare('SH004');
+    const corners = new Map<string, ClearedCorner>();
+    for (const s of story) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
+    const reports = story.map((s) => ({ id: s.id, notes: [] as string[] }));
+    const away = narrate({ final: story, stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })), reports, corners, assemble, shots, narrator: PROFILE, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, look: new Set(['SH004']) });
+    expect(away.report.emptyShots).toEqual({ shots: 1, presented: 0 });
+    expect(away.notes.join(' ')).toContain('SH004 left empty (nobody and nothing of the story in the picture) while the narrator is away: nobody presents it (KI-799)');
+    expect(reports.find((r) => r.id === 'SH004')!.notes).toContain('left with nobody and nothing of the story in the picture, and the narrator does not present it (KI-799)');
+    expect(away.check.detail).toContain('1 shot(s) left empty (nobody and nothing of the story in the picture), 0 presented by him');
+  });
+
+  it('a narrator without modes presents none: the shots are counted', () => {
+    const { n, reports } = withRows(bare('SH004'), PLAIN);
+    expect(n.report.emptyShots).toEqual({ shots: 1, presented: 0 });
+    expect(n.assembled.spec.narrator!.modes).toBeUndefined();
+    expect(n.check.detail).toContain('1 shot(s) left empty (nobody and nothing of the story in the picture), 0 presented by him');
+    expect(reports.find((r) => r.id === 'SH004')!.notes.join(' ')).toContain('the narrator does not present it (KI-799)');
+  });
+});

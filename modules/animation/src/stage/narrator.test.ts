@@ -262,6 +262,23 @@ describe('one shot away within a place (KI-757)', () => {
     expect(atChange.taken).toEqual([{ sceneId: 'c', reason: 'wide' }]);
   });
 
+  it('no optional step-aside in a shot left empty: full frame it would show nobody at all, so he stays to present it (KI-799)', () => {
+    const shots = [shot('a'), shot('b'), shot('c', { shotType: 'EXTREME_WIDE' }), shot('d')];
+    const scenes = placesOf([
+      ['a', 10_000, 'office'],
+      ['b', 10_000, 'roof'],
+      ['c', 4000, 'yard'],
+      ['d', 10_000, 'roof'],
+    ]);
+    const input = { scenes, durationMs: 34_000, shots, narrator: { ...NARRATOR, targetCoverage: 0.5 } };
+    expect(planNarrator(input).taken).toEqual([{ sceneId: 'c', reason: 'wide' }]);
+    const p = planNarrator({ ...input, empty: new Set(['c']) });
+    expect(p.taken).toEqual([]);
+    expect(p.states).toEqual([null, null, null, null]);
+    // A required one is his all the same: a corner that cannot be cleared.
+    expect(planNarrator({ ...input, empty: new Set(['c']), blocked: new Set(['c']) }).states[2]).toBe('zone');
+  });
+
   it('scenes with no set picture are no place: a step-aside between them is planned as before', () => {
     const scenes = scenesOf([['a', 8000], ['b', 4000], ['c', 8000]]);
     const p = planNarrator({ scenes, durationMs: 20_000, shots: scenes.map((s) => shot(s.id)), narrator: NARRATOR, look: new Set(['b']) });

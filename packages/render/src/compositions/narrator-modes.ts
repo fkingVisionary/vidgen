@@ -411,7 +411,7 @@ export function momentFrames(a: ModeInput): MomentFrames[] {
  * (a.corners: narrator.places), a corner moment's too; a punch draws him in his own corner.
  */
 export function modeFrames(a: ModeInput): ModeFrame[] {
-  const { corner, height: H, fps } = a;
+  const { corner, width: W, height: H, fps } = a;
   const band = a.band ?? DEFAULT_CAPTION_BAND;
   const fr = (n: number) => Math.max(1, Math.round((n * fps) / 30));
   const moments = momentFrames(a);
@@ -443,11 +443,21 @@ export function modeFrames(a: ModeInput): ModeFrame[] {
     dropCurve(n).forEach((d, k) => set(to - n + k, { dx: -d * off, deg: held + MOVES.slideOutLean * d }));
   };
   const spring = (from: number, n: number, a0: NarratorCanvas, b0: NarratorCanvas, deg0: number, deg1: number) => {
+    // His art's reach into the captions' band (px; 0 or less: clear) in the pose a frame shows, under the move's lean.
+    const lean = Math.max(deg0, deg1, 0);
+    const into = (box: NarratorCanvas, f: number) =>
+      artRightBelow(box, band.y0 * H, a.posesIn?.(f, f + 1) ?? ALL_POSES, lean ? { deg: lean, pivotY: box.top + FIGURE_BOX.y1 * box.unit } : undefined) - (band.x0 - MODE_ROOM.gap) * W;
     easeOutCurve(n).forEach((e, k) => {
       const t = (k + 1) / n;
       // Stretched on the way (most at the middle), a squash on landing.
       const sq = t < 0.75 ? -0.05 * Math.sin((Math.PI * t) / 0.75) : 0.05 * Math.sin((Math.PI * (t - 0.75)) / 0.25);
-      set(from + k, { box: lerpCanvas(a0, b0, e), squash: squashOf(sq), deg: deg0 + (deg1 - deg0) * e });
+      // Each size keeps his art out of the band where he stands, not on the way between two: a hand held out low in
+      // his corner and high where he stands large passes the band's corner (KI-799). A frame on the way keeps as far
+      // left as takes its art out again (and half a px), never further than its two ends keep out themselves.
+      const way = lerpCanvas(a0, b0, e);
+      const f = from + k;
+      const over = into(way, f) - Math.max(0, into(a0, f), into(b0, f));
+      set(f, { box: over > 0 ? { ...way, left: way.left - over - 0.5 } : way, squash: squashOf(sq), deg: deg0 + (deg1 - deg0) * e });
     });
   };
   for (const m of moments) {

@@ -4172,6 +4172,63 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 - The notes name a thing of the set as its reading does ("the crates on
   the left"), or as the set's ("the set's helicopter").
 
+### The build checks its own work (SYS-1, SYS-3: KI-793 to KI-797, KI-799)
+
+After story 1 was staged end to end by the system and watched, each class of
+fault seen got a check any story's build runs, a fix the build makes by
+itself where one is safe, and a count on the report where it is not
+(SW-060, SW-061, SW-063, SW-064). No rule names a story, a place or a
+drawing.
+
+- Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):
+  the art director lists whom each character also plays, the choreographer
+  is told, and a cast person standing among people it plays none of is
+  dropped and the shot staged again.
+- Seated in one drawing (KI-794, SW-061, `seatedThrough` in
+  `stage/seated.ts`): a person who sits in a place sits in one seated
+  drawing there, on one chair, all through their time in it, or stands
+  there throughout.
+- Back at the cut (KI-795, `stage/places.ts`): someone the choreographer
+  sends off whom the next shot of the same place opens on (within
+  `AT_THE_CUT_MS`, 0.6 s) stays to the cut. The continuity check
+  (`stage/continuity.ts`) counts someone gone and back at a straight cut.
+- Off the model (KI-796, KI-726, `stage/pose-scale.ts`): a pose is sized
+  by its head against its person's reference drawing (`referenceOf`: the
+  base, unless most of the person's drawings are built unlike it), by the
+  middle of three measures of the head. A pose whose head is `OFF_MODEL`
+  (1.25) times too large for its body, or that much too small, is not
+  shown where another drawing of the same person in the shot holds them
+  the same way; else it is shown and the report says it wants drawing
+  again.
+- Objects after a cutaway (KI-797, `objectsKept` and `stillThere` in
+  `stage/prop-cuts.ts`): after at most `MAX_CUTAWAYS` scenes elsewhere, an
+  object left in a place is still there unless the story showed it
+  elsewhere meanwhile, or the people who stood by it have gone and it
+  could be carried.
+- Shots left empty (KI-799, SW-064, `stage/empty.ts`): `leftEmpty` is true
+  of a stage scene in which something of the story (a person, an object
+  that is not a piece of the set, a pop, a shape) is in the picture for
+  less than `STORY_MIN_SHARE` (half) of it, measured on the scenes as
+  built. `narrateOnce` (`stage/narrator.ts`) finds them and hands them to
+  both planners: `planNarrator` takes no optional step-aside in one, and
+  `planModes` places `emptyShotBeats` before any other moment: a presenter
+  moment for each run of empty shots inside one window, from the first cut
+  to the last, in the presenting pose, with a spring from and to his
+  corner or a slide at a window's edge. They are not counted against the
+  profile's presenter beats; no action of his is placed in one. The
+  presenter report carries `emptyShots` (`AnimationPresenterReport`), the
+  shot's row says whether he presents it, and the presenter check's detail
+  gives both numbers.
+- The spring and the band (`modeFrames` in
+  `compositions/narrator-modes.ts`): a frame of a spring between two of
+  his sizes keeps left by what takes his art out of the captions' band in
+  the pose that frame shows, never further than its two ends keep out
+  themselves. The planner's tally and the renderer read the same frames.
+
+Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
+20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
+them presented.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |

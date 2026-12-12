@@ -83,6 +83,7 @@ import {
 import sharp from 'sharp';
 import { clearCaptionBand } from './captions.ts';
 import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
+import { leftEmpty } from './empty.ts';
 import { surfacesAt } from './floors.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
@@ -551,6 +552,8 @@ export interface NarratorPlanInput {
   emotions?: readonly DeliveryEmotion[];
   /** Living (SW-031): the narration's sentences on the video's timeline; at rest his face follows each one's emotion. Absent: the track as it always was. */
   sentences?: readonly SpecSentence[];
+  /** Stage scenes left empty (empty.ts, KI-799): a place with nobody and nothing of the story in it is his to present, so he takes no optional step-aside in one. */
+  empty?: ReadonlySet<string>;
 }
 
 /** A window of the spec, and the scenes it holds. */
@@ -643,7 +646,8 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
   // The optional step-asides in rank order: the climax, extreme wides then establishing wides, inserts.
   const candidates: { i: number; reason: NarratorAwayReason }[] = [];
   const add = (i: number, reason: NarratorAwayReason) => {
-    if (i >= 0 && required[i] === null && !candidates.some((c) => c.i === i)) candidates.push({ i, reason });
+    // Never in a shot left empty (KI-799): full frame, it would show nobody at all.
+    if (i >= 0 && required[i] === null && !a.empty?.has(a.scenes[i]!.id) && !candidates.some((c) => c.i === i)) candidates.push({ i, reason });
   };
   add(climaxAt, 'climax');
   a.scenes.forEach((_, i) => shot(i)?.spec.shotType === 'EXTREME_WIDE' && add(i, 'wide'));
@@ -1185,6 +1189,8 @@ export interface ModePlanInput {
   aspect?: SpriteAspect;
   /** The captions' band (captionBandOf). */
   band?: ModeBand;
+  /** Stage scenes left empty (empty.ts, KI-799): he steps in large to present each, beside the profile's own presenter beats. */
+  empty?: ReadonlySet<string>;
 }
 
 export type ModeTally = NonNullable<AnimationPresenterReport['modes']>;
@@ -1198,6 +1204,8 @@ export interface ModePlan {
   /** Every frame's mode (the overlaps are measured on it). */
   frames: ModeFrame[];
   notes: string[];
+  /** The shots left empty he steps in to present (KI-799), by scene id. */
+  presented: string[];
 }
 
 /** The frame-clock beats of a track (posesOver's). */
@@ -1224,6 +1232,76 @@ function lookTarget(p: RenderStageParams | null, ms: number, words: readonly str
   return who ? { ...head(who), named: false } : { x: 0.62, y: 0.45, named: false };
 }
 
+/** His beats for the shots left empty (emptyShotBeats). */
+export interface EmptyShotBeats {
+  /** A presenter moment a run of empty shots, in time order. */
+  moments: RenderNarratorMoment[];
+  /** The scenes he presents, by id. */
+  presented: string[];
+  /** The room made in a scene something comes into late (its params). */
+  rooms: Map<string, PresenterRoom>;
+  /** One for each run he does not present, with why. */
+  notes: string[];
+}
+
+/**
+ * His beats for the shots left empty (KI-799: a place with nobody and nothing of the story in the picture for most of
+ * the shot, empty.ts). He steps in large for each run of them inside one of his windows, from its first cut to its
+ * last: a spring from his corner and back where he is on screen before and after it, a slide in from the frame's left
+ * edge where his window starts there and a slide out past it where it ends there. A shot something comes into late is given room as a presenter beat's shot is
+ * (`room`). Not presented, with a note: a shot he is away in, a run shorter than a presenter beat may be
+ * (NARRATOR_MODES.presenterMinMs), and one with no room beside what comes into it.
+ */
+export function emptyShotBeats(a: {
+  scenes: readonly NarratorScene[];
+  /** The cuts' times: the video's start, each cut, its end. */
+  at: readonly number[];
+  /** Per scene: null on screen, else why he is away. */
+  states: readonly (NarratorAwayReason | null)[];
+  windows: readonly Pick<RenderNarratorWindow, 'fromMs' | 'toMs'>[];
+  empty: ReadonlySet<string>;
+  /** His height in a presenter beat (the profile's). */
+  height: number;
+  /** Room for him in scene i (ms on the scene's clock); null: none. */
+  room: (i: number, fromMs: number, toMs: number) => PresenterRoom | null;
+}): EmptyShotBeats {
+  const { at, scenes } = a;
+  const n = scenes.length;
+  const out: EmptyShotBeats = { moments: [], presented: [], rooms: new Map(), notes: [] };
+  const emptyAt = (i: number) => scenes[i]!.template === 'stage' && a.empty.has(scenes[i]!.id);
+  for (let i = 0; i < n; i++) {
+    if (!emptyAt(i)) continue;
+    const w = a.states[i] === null ? a.windows.find((x) => at[i]! >= x.fromMs && at[i + 1]! <= x.toMs) : undefined;
+    let j = i + 1;
+    while (w && j < n && emptyAt(j) && a.states[j] === null && at[j + 1]! <= w.toMs) j++;
+    const ids = scenes.slice(i, j).map((s) => s.id);
+    const [from, to] = [at[i]!, at[j]!];
+    const rooms = new Map<string, PresenterRoom>();
+    const fits = () => {
+      for (let k = i; k < j; k++) {
+        const p = RenderStageParams.safeParse(scenes[k]!.params);
+        if (!p.success || p.data.actors.length + p.data.props.filter((x) => !x.piece).length + p.data.pops.length + p.data.shapes.length === 0) continue;
+        const made = a.room(k, 0, scenes[k]!.endMs - scenes[k]!.startMs);
+        if (!made) return false;
+        rooms.set(scenes[k]!.id, made);
+      }
+      return true;
+    };
+    if (!w) out.notes.push(`${ids.join(', ')} left empty (nobody and nothing of the story in the picture) while the narrator is away: nobody presents it (KI-799)`);
+    else if (to - from < NARRATOR_MODES.presenterMinMs) out.notes.push(`${ids.join(', ')} left empty for ${((to - from) / 1000).toFixed(1)} s: too short for the narrator to step in (KI-799)`);
+    else if (!fits()) out.notes.push(`${ids.join(', ')} left empty for most of it, with no room for the narrator beside what comes into it: nobody presents it (KI-799)`);
+    else {
+      for (const [id, made] of rooms) out.rooms.set(id, made);
+      // In from the frame's left edge and out past it where his window starts or ends there: his hand is held out to the
+      // place (planModes: the presenting pose), and a rise or a drop would take it through the captions' band.
+      out.moments.push({ fromMs: Math.round(from), toMs: Math.round(to), kind: 'presenter', height: a.height, enter: from === w.fromMs ? 'slide-in' : 'spring', exit: to === w.toMs ? 'slide-out' : 'spring' });
+      out.presented.push(...ids);
+    }
+    i = j - 1;
+  }
+  return out;
+}
+
 /** How far an action in place keeps from a cut of the picture, before and after (planModes). */
 export const ACTION_CUT_GAP_MS = 200;
 
@@ -1236,6 +1314,12 @@ export const ACTION_CUT_GAP_MS = 200;
  * from the line's beat function, emotion and emphasis, every count, gap and share under the profile's rules (at most
  * one action a sentence, none away). The track holds each moment's pose (the front pose stands tallest in the band) and
  * each action's (a point's presenting pose, a shrug's).
+ *
+ * Before any of them, a shot left empty (`empty`, KI-799) is his to present: he steps in large from its cut to the
+ * next (through the empty shots that follow it in his window), in the presenting pose, a hand held out to the place,
+ * whatever its lines say. Such a beat is not one of the
+ * profile's: its count, its share and its longest beat are for the beats he chooses, and every other moment keeps its
+ * gap from these as from any.
  */
 export function planModes(a: ModePlanInput): ModePlan {
   const M = a.modes;
@@ -1287,6 +1371,24 @@ export function planModes(a: ModePlanInput): ModePlan {
   };
   const durationOf = (kind: RenderNarratorMoment['kind']) => moments.filter((m) => m.kind === kind).reduce((t, m) => t + m.toMs - m.fromMs, 0);
 
+  // ── The shots left empty (KI-799) first: he steps in large to present each (emptyShotBeats).
+  const forEmpty = new Set<RenderNarratorMoment>();
+  const presented: string[] = [];
+  if (a.empty?.size) {
+    const e = emptyShotBeats({ scenes: a.scenes, at, states: a.plan.states, windows, empty: a.empty, height: M.presenter.height, room: a.room });
+    for (const [id, made] of e.rooms) params.set(id, { params: made.params, how: made.how, notes: made.notes });
+    for (const m of e.moments) {
+      place(m);
+      forEmpty.add(m);
+      // The presenting pose: a hand held out to the place he shows.
+      spans.push({ fromMs: m.fromMs, toMs: m.toMs, pose: 'presenting' });
+    }
+    presented.push(...e.presented);
+    notes.push(...e.notes);
+  }
+  /** The profile's own presenter beats (those he chooses: a set-up, a payoff, a turn), the shots left empty aside. */
+  const chosen = () => moments.filter((m) => m.kind === 'presenter' && !forEmpty.has(m));
+
   // ── Presenter beats: the set-up and the story's last line first; the payoffs and the turns after the reactions
   // (a question's pop-up comes before its answer's beat). One shot each, with room made.
   const presenterRank = (i: number) => {
@@ -1301,7 +1403,7 @@ export function planModes(a: ModePlanInput): ModePlan {
   const presenterBeats = (ranks: readonly number[]) => {
     const candidates = a.sentences.map((x, i) => ({ x, i, c: cues[i]!, rank: presenterRank(i) })).filter((c) => ranks.includes(c.rank)).sort((p, q) => p.rank - q.rank || p.i - q.i);
     for (const { x, i, c } of candidates) {
-      if (moments.filter((m) => m.kind === 'presenter').length >= M.presenter.perStory.max) break;
+      if (chosen().length >= M.presenter.perStory.max) break;
       const si = sceneAt(x.startMs + 1);
       const w = windowOf(x.startMs, x.startMs + 1);
       if (!w || a.scenes[si]!.template !== 'stage') continue;
@@ -1323,7 +1425,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       if (to - from < M.presenter.ms.min) to = Math.min(s1, from + M.presenter.ms.min);
       if (w.toMs - to < 700) to = w.toMs;
       if (to - from < M.presenter.ms.min || to - from > M.presenter.ms.max || to > s1 + 1) continue;
-      if (!free(from, to, cornerGap) || (durationOf('presenter') + to - from) / a.durationMs > M.shares.presenter.max) continue;
+      if (!free(from, to, cornerGap) || (chosen().reduce((t, m) => t + m.toMs - m.fromMs, 0) + to - from) / a.durationMs > M.shares.presenter.max) continue;
       const made = a.room(si, from - a.scenes[si]!.startMs, to - a.scenes[si]!.startMs);
       if (!made) {
         room.none++;
@@ -1410,7 +1512,8 @@ export function planModes(a: ModePlanInput): ModePlan {
     const c = cues[i]!;
     const si = sceneAt(x.startMs + 1);
     const host = moments.find((m) => m.kind !== 'corner' && x.startMs + 1 >= m.fromMs && x.startMs + 1 < m.toMs) ?? null;
-    if (host && host.kind !== 'presenter') continue;
+    // None while he presents a shot left empty (KI-799): he holds his hand out to the place, and a lean would take it into the captions' band.
+    if (host && (host.kind !== 'presenter' || forEmpty.has(host))) continue;
     const target = lookTarget(paramsOf(si), x.startMs - a.scenes[si]!.startMs + 400, x.words.map((w) => w.text));
     const said = target.named ? x.words.find((w) => lookTargetNamed(w.text, paramsOf(si))) : undefined;
     type Pick = { kind: RenderNarratorAction['kind']; fromMs: number; toMs: number; toward?: { x: number; y: number } };
@@ -1521,7 +1624,7 @@ export function planModes(a: ModePlanInput): ModePlan {
     short: issues.length,
   };
   if (issues.length) notes.push(...issues.map((x) => `narrator modes: ${x.path.join('.')}: ${x.message}`));
-  return { modes, track, params, tally, frames, notes };
+  return { modes, track, params, tally, frames, notes, presented };
 }
 
 /** Whether a word names a figure or a prop of a stage scene (lookTarget's match). */
@@ -1668,6 +1771,7 @@ export function presenterReport(
   overlaps: number,
   mouthOff: number | null = null,
   modes?: ModeTally,
+  emptyShots?: NonNullable<AnimationPresenterReport['emptyShots']>,
 ): AnimationPresenterReport {
   const t = narratorTally(plan.windows, durationMs);
   return {
@@ -1682,6 +1786,7 @@ export function presenterReport(
     overlaps,
     mouthOffFrames: mouthOff,
     ...(modes ? { modes } : {}),
+    ...(emptyShots ? { emptyShots } : {}),
   };
 }
 
@@ -1695,8 +1800,11 @@ export function presenterCheck(r: AnimationPresenterReport, scenes: readonly Nar
   const tally = r.windows.length || r.onMs + r.awayMs > 0 ? narratorTally(r.windows.filter((w) => !w.reason), r.onMs + r.awayMs) : null;
   const longest = tally?.away.reduce((m, x) => (x.toMs - x.fromMs > m.toMs - m.fromMs ? x : m), { fromMs: 0, toMs: 0 });
   const what = longest && longest.toMs > longest.fromMs ? awayWhat(scenes, plan.states, at, longest) : '';
+  // The shots left empty (KI-799), where there are any: how many he steps in to present.
+  const e = r.emptyShots;
+  const empty = e?.shots ? `; ${e.shots} shot(s) left empty (nobody and nothing of the story in the picture), ${e.presented} presented by him` : '';
   const detail = `on screen ${pct(r.coverage)} of the story (target ${pct(r.target)}, floor ${pct(r.min)}); ${r.longestAwayMs ? `longest away ${(r.longestAwayMs / 1000).toFixed(1)} s${what ? ` (${what})` : ''}` : 'never away'}; ${r.overlaps} overlap(s) of his corner${r.modes ? ' or a mode' : ''} with a face, a pop or a label`;
-  if (!r.modes) return { name: 'presenter', ok, detail };
+  if (!r.modes) return { name: 'presenter', ok, detail: detail + empty };
   // His modes (SW-042): a moment off its rules, or his art in the band or over the label, fails; a share or a count
   // outside the profile's aim is a warning in the detail.
   const m = r.modes;
@@ -1706,7 +1814,7 @@ export function presenterCheck(r: AnimationPresenterReport, scenes: readonly Nar
   if (modes && m.shares.presenter < modes.shares.presenter.min) warn.push(`presenter beats ${pct(m.shares.presenter)} of the story, under ${pct(modes.shares.presenter.min)}`);
   const room = m.room ? `; room: staging ${m.room.staging}, camera ${m.room.camera}, none ${m.room.none}` : '';
   const modeDetail = `; modes: ${m.presenter} presenter beat(s) (${pct(m.shares.presenter)}), ${m.reactions} reaction(s), ${m.peeks ?? 0} peek(s), ${m.actions ?? 0} action(s)${room}; ${m.band} frame(s) in the captions' band, ${m.label} over the label, ${m.short} moment(s) off their rules${warn.length ? `; warning: ${warn.join('; ')}` : ''}`;
-  return { name: 'presenter', ok: ok && modesOk, detail: detail + modeDetail };
+  return { name: 'presenter', ok: ok && modesOk, detail: detail + modeDetail + empty };
 }
 
 // ── The whole narrator of a build ────────────────────────────────────────────
@@ -1829,6 +1937,15 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
   const sentences = living || M ? sentencesOf(lineWords) : [];
   const blocked = new Set([...a.corners].filter(([, c]) => !c.cleared).map(([id]) => id));
   const paramsOf = new Map(a.final.map((s) => [s.id, s.params]));
+  // The shots left empty (KI-799: a place with nobody and nothing of the story in it): his to present.
+  const empty = new Set(
+    a.final
+      .filter((s) => {
+        const p = s.template === 'stage' ? RenderStageParams.safeParse(s.params) : null;
+        return !!p?.success && leftEmpty(p.data, s.endMs - s.startMs);
+      })
+      .map((s) => s.id),
+  );
   const plan = planNarrator({
     scenes: spec.scenes,
     durationMs: spec.durationMs,
@@ -1843,6 +1960,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
     },
     ...(a.emotions ? { emotions: a.emotions } : {}),
     ...(living ? { sentences } : {}),
+    empty,
   });
   const on = new Set(spec.scenes.filter((_, i) => plan.states[i] === null).map((s) => s.id));
   const notes: string[] = [];
@@ -1887,6 +2005,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
         durationMs: spec.durationMs,
         ...(a.aspect ? { aspect: a.aspect } : {}),
         band,
+        empty,
         room: (i, fromMs, toMs) => {
           const s = spec.scenes[i]!;
           const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
@@ -1911,6 +2030,9 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
       })
     : scenes;
   if (modePlan) notes.push(...modePlan.notes);
+  // Each shot left empty says so on its row, and whether he presents it (KI-799).
+  const presented = new Set(modePlan?.presented ?? []);
+  for (const id of empty) a.reports.find((r) => r.id === id)?.notes.push(presented.has(id) ? 'left with nobody and nothing of the story in the picture: the narrator steps in large to present it (KI-799)' : 'left with nobody and nothing of the story in the picture, and the narrator does not present it (KI-799)');
   // Lively (SW-031): the syllabic rule, with the characters on the video's clock, timed on the narration as heard.
   const lively: LivelyMouth | undefined = a.narrator.mouth === 'lively' ? { characters: a.characters ?? null, offsetMs: first.offsetMs, lateMs: a.narrationLateMs ?? 0 } : undefined;
   const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec), lively);
@@ -1953,7 +2075,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
   const overlaps =
     narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect) +
     (modePlan ? modeOverlaps(assembled.spec.scenes, modePlan.frames, assembled.spec.width, assembled.spec.height, assembled.spec.fps, narrator.track, a.aspect) : 0);
-  const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps), modePlan?.tally);
+  const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps), modePlan?.tally, { shots: empty.size, presented: [...empty].filter((id) => presented.has(id)).length });
   const check = presenterCheck(report, assembled.spec.scenes, plan, M);
   if (plan.taken.length) notes.push(`the narrator steps aside for ${plan.taken.map((t) => `${t.sceneId} (${t.reason})`).join(', ')} to land near his target of ${pct(a.narrator.targetCoverage)}`);
   return { narrated: { final, assembled, plan: modePlan ? { ...plan, track: modePlan.track } : plan, report, check, mouth: levels, notes, ...(modePlan ? { modes: modePlan } : {}), ...(lines ? { lines } : {}) }, on };

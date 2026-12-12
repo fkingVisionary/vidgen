@@ -11,8 +11,10 @@ import {
   clearOfBand,
   clearOfLabel,
   dropCurve,
+  easeOutCurve,
   furthestFaceX,
   LABEL_FOOT_PX,
+  lerpCanvas,
   MODE_ROOM,
   modeFrames,
   modeLimits,
@@ -212,6 +214,42 @@ describe('his moves between modes are rises, drops, slides and springs: never a 
     for (let k = 230; k < 310; k++) expect(f[k]!.squash).toEqual(NO_SQUASH);
     expect(f[240]!.box).toEqual(big);
     expect(f[300]!.box).toBe(corner);
+  });
+
+  it('keeps his art out of the band on the way between two sizes, in the pose each frame shows (KI-799)', () => {
+    // A hand held out is low in his corner and high where he stands large: on a straight way between the two it passes
+    // the corner of a caption look's band (higher than the default one).
+    const look = CaptionLook.parse({ font: 'Montserrat ExtraBold', size: 0.086, lineHeight: 1.12, outline: 0.09, shadow: 0.07, colours: { text: '#FFFFFF', spoken: '#FFD700', outline: '#0B0B0E', shadow: '#0B0B0E' }, maxLines: 2, lineChars: 17, band: { x0: 0.25, x1: 0.75, baseline: 0.89 } });
+    const band = captionBlock(look);
+    const poses: PresenterPose[] = ['presenting'];
+    const modes: RenderNarratorModes = { moments: [{ fromMs: 2000, toMs: 5000, kind: 'presenter', height: 0.83 }] };
+    const f = modeFrames({ modes, windows: narratorWindowFrames([win(0, 8000)], FPS), corner, width: W, height: H, fps: FPS, frames: 240, band, posesIn: () => poses });
+    const big = standingBox(standingHeight(0.83, W, H, poses, band), W, H);
+    const n = MOVES.springFrames;
+    const way = easeOutCurve(n).map((e) => lerpCanvas(corner, big, e));
+    // Both ends keep out of it; the straight way between them does not.
+    expect(clearOfBand(corner, W, H, poses, band) && clearOfBand(big, W, H, poses, band)).toBe(true);
+    const crossing = way.filter((box) => !clearOfBand(box, W, H, poses, band)).length;
+    expect(crossing).toBeGreaterThan(0);
+    for (let k = 60; k < 150; k++) expect(clearOfBand(f[k]!.box, W, H, poses, band), `frame ${k}`).toBe(true);
+    // Only the frames that would cross are moved, a little to the left; the rest go the straight way.
+    let moved = 0;
+    way.forEach((box, k) => {
+      const got = f[60 + k]!.box;
+      expect({ ...got, left: 0 }).toEqual({ ...box, left: 0 });
+      if (got.left !== box.left) {
+        moved++;
+        expect(box.left - got.left).toBeGreaterThan(0);
+        expect(box.left - got.left).toBeLessThan(0.01 * W);
+      }
+    });
+    expect(moved).toBe(crossing);
+    expect(f[60 + n - 1]!.box).toEqual(big);
+    expect(f[150 - 1]!.box).toEqual(corner);
+    // A pose that keeps its hands in goes the straight way on every frame.
+    const g = modeFrames({ modes, windows: narratorWindowFrames([win(0, 8000)], FPS), corner, width: W, height: H, fps: FPS, frames: 240, band, posesIn: () => ['front'] });
+    const tall = standingBox(standingHeight(0.83, W, H, ['front'], band), W, H);
+    easeOutCurve(n).forEach((e, k) => expect(g[60 + k]!.box).toEqual(lerpCanvas(corner, tall, e)));
   });
 
   it('rises to a presenter beat at a window start more slowly than a pop-up, settling gently', () => {

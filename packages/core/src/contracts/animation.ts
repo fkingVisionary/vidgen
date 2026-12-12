@@ -209,6 +209,12 @@ export const AnimationPresenterReport = z.object({
       short: z.number().int().min(0),
     })
     .optional(),
+  /**
+   * The shots left empty (KI-799): stage scenes whose set stands alone for most of the shot, with nobody and nothing of
+   * the story in the picture, and how many of them he steps in large to present (a channel with his modes; one he is
+   * away in, or shorter than a presenter beat may be, is not presented). Absent on every report written before it.
+   */
+  emptyShots: z.object({ shots: z.number().int().min(0), presented: z.number().int().min(0) }).optional(),
 });
 export type AnimationPresenterReport = z.infer<typeof AnimationPresenterReport>;
 

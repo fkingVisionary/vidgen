@@ -2400,3 +2400,39 @@ ancient science". Built as KI-795, KI-796 and KI-797, with KI-726 narrowed and K
 - **Left.** The drawing step does not yet check a new pose against its person's model, and a pose painted from an
   earlier base drawing stays approved (KI-798). From the owner's watch of the opening: shots with nobody in them
   (KI-799), and white still left in drawings that every free measure reads as a white thing (KI-725).
+
+## SW-064: A shot left empty is counted, and the narrator presents it
+
+Date: 2026-12-12. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art:
+the narrator's approved presenting pose and SW-042's moves), on the owner's note after watching the opening the system
+built: "a few empty scenes like this one but it's looking really strange keep pushing until the system is basically
+flawless front to back I don't want to have to be fixing issues like this throughout the build and future". Built as
+KI-799 (narrowed), under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report.
+
+- **What "left empty" means.** A stage shot in which something of the story (a person, an object that is not a piece
+  of its set, words on screen, a drawn shape) is in the picture for less than half of its time: the people rule's own
+  share (`STORY_MIN_SHARE` is `PEOPLE_MIN_SHARE`), measured on the scenes as built, after every rule that can take
+  someone out of a shot (`stage/empty.ts`).
+- **At source, as before.** A shot that breaks the people rule is still sent back to the choreographer once, inside a
+  render. This decision is for what is left after that, and costs nothing.
+- **The narrator stays for it.** He takes no optional step-aside (a climax, a wide opener, an insert) in a shot left
+  empty. An absence that must be stands (a template scene, his zone blocked, the look).
+- **He presents it.** On a channel whose narrator has modes he steps in large for each run of empty shots inside one
+  of his windows, from the first cut to the last, in his presenting pose, a hand held out to the place: a spring from
+  his corner and back, a slide in from the frame's left edge or out past it where his window starts or ends there.
+  Room beside anything that comes into the shot late is made as for any presenter beat; with none he does not step in.
+  He does nothing else in place meanwhile.
+- **Not one of the profile's beats.** The profile's count, share and longest presenter beat are for the beats he
+  chooses from the lines. His other moments keep their gap from these as from any.
+- **Counted.** The story's presenter report carries `emptyShots` (how many, how many presented), each such shot's row
+  says which, and the presenter check's detail gives both numbers. One not presented is named with why: he is away,
+  the run is under 1.5 s (`NARRATOR_MODES.presenterMinMs`), or there is no room.
+- **A spring keeps out of the captions' band on the way.** Each of his sizes keeps his art out of the band where he
+  stands; on a straight way between his corner and a large size a held-out hand passed the band's corner for 2 to 4
+  frames, by a few px. A frame on the way now keeps left by what takes its art out again, never further than its two
+  ends keep out themselves (`modeFrames`). Frames that kept out are as they were, so no passing render changes.
+- **How it is measured.** Story 1 rebuilt (no spend): 8 of its 107 stage shots are left empty. Over render 4's narrator
+  plan he presents 6 of them in 5 beats; 2 fall where that render's narrator was away. The opening was rendered again:
+  the depot yard at 0:22 is presented.
+- **Left.** Things that fly are not staged in the sky: the direction for a shot whose people are never shown asks for
+  "the helicopter in the sky", and large objects are grounded. A shot he is away in is counted, not presented.
