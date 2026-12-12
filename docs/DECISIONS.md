@@ -2820,3 +2820,53 @@ holds). For a thought bubble whose thinker the scene builder moves (KI-806): poi
 lets a thing ride a shape, not a shape ride a person, and it would follow them into the narrator's corner or out of
 the picture); keeping still the people a bubble is staged over (the passes that move them mend real faults); and
 dropping a bubble whose thinker moves (the thought is often the shot's point).
+
+## SW-068: Nothing blinks into the picture: an object that comes on grows in
+
+Date: 2026-12-12. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-807,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report.
+
+- **Why things popped in.** The render draws a prop from its first key, whole, and nothing before it. So an object a
+  shot of a place has from its first frame, where the place's shot before did not have it at its end, is suddenly
+  there at the cut, and one whose first key comes later in its shot appears from one frame to the next. Story 1 as the
+  system stages it had 14 of the first (sacks of cash, burner phones, the GPS tracker and the zip ties, a magazine,
+  the long canvas bag, the ladder) and one of the second (a calendar sheet onto a table 3.4 s in).
+- **The rule.** An object comes on growing in: from nothing to its size over 300 ms; on the cartoon's stage past its
+  size by 12% first and back (the springy grow a person popping in already has), on a calm stage straight to it. One
+  new at a cut within one place comes on 400 ms after the cut, when a shot's opening props have settled, so the cut
+  itself shows the place as it was left; one that comes on mid-shot grows in where it comes on. Its keys after that
+  are as staged. Keys only: a prop's size is already a key, the render grows it from its middle, and the render
+  contract and the renderer are unchanged.
+- **Where not.** A large object (a vehicle or a machine arrives; it does not grow out of the floor, and since KI-797
+  and SW-067 a large one a later shot opens on stands there from the visit's start); one that flies (it comes on
+  flying, SW-066); one new at a cut that someone in the shot is drawn holding one like as it comes on (they brought
+  it, or set it down); one riding a shape (it comes and goes with its bubble, KI-806), a piece of the set, one that
+  comes on with a shape, one drawn too small to see, one outside the set's picture or the camera's view (it is seen
+  coming in, or not seen); one too near its shot's end to be seen whole for half a second (it would be cut off
+  growing); one the staging moves, turns, lifts or resizes before it is whole (it moves on at once); and one with no
+  key to spare. Each left one is noted on its scene's row with why.
+- **Only where it holds up.** Each change is judged on the shot as it then is by the scene builder's own measure (the
+  one a join at a cut passes: valid, nothing new in the narrator's corner, no one cut off, flights whole, nothing more
+  under the captions, never still for longer). Where the pop past its size fails it (it would reach into the corner),
+  the plain grow is tried; where both fail, it is left with a note.
+- **Counted.** The continuity check counts what is left: APPEAR at a cut as before, now read by the same test the fix
+  uses, and the new BLINK, an object that comes on mid-shot at its size from one frame to the next, by the same test
+  as the fix too, so a count is never a fault the fix would have mended.
+- **How it is measured.** Story 1 rebuilt (no spend), as staged and with the roof as its twin: 12 objects in 8 shots
+  come on growing in, 11 of them new at a cut and the calendar sheet mid-shot; nothing else in the story changes; the
+  continuity count 18 to 7 (APPEAR 14 to 3, BLINK 0). The 3 left are each held by someone in the shot as it opens. 350
+  random stories: 585 objects grown in and 251 left, each left one counted and noted, every count matched by a note.
+  57 deliberate breaks of the rule each fail a test.
+- **Left.** One too near its shot's end to grow is left blinking in (the commonest in the random runs, 144 of 251;
+  none in story 1). One new at a cut that someone in the shot holds one like should be in the place's shot before, in
+  their hands (story 1's 3). A large object that comes on mid-shot is left as staged. Pictures in a thought bubble
+  come on whole 400 ms after it opens (KI-806).
+
+Alternatives not taken: fading the object in (the cartoon's things pop and settle, a fade reads as a ghost, and the
+render contract has no opacity for a prop: a new field in the contract and the renderer for what keys already do);
+sliding it in from the frame's edge (a sack on a table did not walk there); putting it into the place's shot before
+(that changes what the shot before shows, and the thing may not belong there; it is the natural fix for one someone
+holds, left for later); dropping it (the story staged it there); and a rule in the renderer for every prop's first key
+(props brought on by someone, thrown in or flown in would grow too, and the scene builder's measure would not see it).

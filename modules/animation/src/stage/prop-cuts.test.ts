@@ -329,7 +329,11 @@ describe('the continuity check sees the objects (KI-766)', () => {
 
   it('one gone at the cut, back later, moved, or new at the first frame; none where it stays', () => {
     expect(flags(left, scene([], []))).toEqual(['VANISH SH001→SH002 object decoy-plastic-box: not in the new shot']);
-    expect(flags(left, scene([], [prop('p1', BOXES, 0.71, 2000)]))).toEqual(['VANISH SH001→SH002 object decoy-plastic-box: gone at the cut, back at 2000 ms']);
+    // Back at 2000 ms at its size, from one frame to the next, it also blinks into the picture (KI-807).
+    expect(flags(left, scene([], [prop('p1', BOXES, 0.71, 2000)]))).toEqual([
+      'VANISH SH001→SH002 object decoy-plastic-box: gone at the cut, back at 2000 ms',
+      'BLINK SH002 object decoy-plastic-box: comes on at 2000 ms at its size, from one frame to the next',
+    ]);
     expect(flags(left, scene([], [prop('p1', BOXES, 0.4)]))).toEqual(['MOVE SH001→SH002 object decoy-plastic-box: −30.0% of the frame in the new shot']);
     expect(flags(left, scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.3)]))).toEqual(['APPEAR SH001→SH002 object sack-of-cash: there from the first frame, not there when the shot before ended']);
     expect(flags(left, scene([], [prop('kept1', BOXES, 0.7)]))).toEqual([]);
@@ -341,7 +345,10 @@ describe('the continuity check sees the objects (KI-766)', () => {
       continuityFlags([shot('SH001', 0, a), shot('SH002', 1, between), shot('SH003', 2, b)], undefined, undefined, large ? { large } : {}).map((f) => f.detail);
     // Story 1 rebuilt: the boxes alone at the hangar door, the newsroom, and the door again without them.
     expect(back(left, scene([], []))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
-    expect(back(left, scene([], [prop('p1', BOXES, 0.71, 2000)]))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: gone at the cut, back at 2000 ms']);
+    expect(back(left, scene([], [prop('p1', BOXES, 0.71, 2000)]))).toEqual([
+      'VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: gone at the cut, back at 2000 ms',
+      'BLINK SH003 object decoy-plastic-box: comes on at 2000 ms at its size, from one frame to the next',
+    ]);
     // The story showed it elsewhere meanwhile, in the picture or in someone's hands: it was taken.
     expect(back(left, scene([], []), office([], [prop('p1', BOXES, 0.3)]))).toEqual([]);
     expect(back(left, scene([], []), office([actor('t1', 'bomb-technician', 0.3, { poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }] })]))).toEqual([]);
@@ -355,8 +362,9 @@ describe('the continuity check sees the objects (KI-766)', () => {
     const pad = scene([actor('a1', 'crew-1', 0.3)], [prop('p1', HELI, 0.7)]);
     expect(back(pad, scene([], []))).toEqual([]);
     expect(back(pad, scene([], []), office(), (s) => s === HELI)).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object helicopter: not in the new shot']);
-    // The new shot stages one like it elsewhere later, or someone who walks on in it takes it up: it decides.
-    expect(back(left, scene([], [prop('p1', BOXES, 0.2, 2000)]))).toEqual([]);
+    // The new shot stages one like it elsewhere later, or someone who walks on in it takes it up: it decides. (One that
+    // comes on out of nowhere later still blinks into the picture, KI-807.)
+    expect(back(left, scene([], [prop('p1', BOXES, 0.2, 2000)]))).toEqual(['BLINK SH003 object decoy-plastic-box: comes on at 2000 ms at its size, from one frame to the next']);
     expect(back(left, scene([actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] })], []))).toEqual([]);
   });
 

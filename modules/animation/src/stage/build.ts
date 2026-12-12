@@ -1,7 +1,8 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
+import { arrivals } from './arrivals.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
-import { MAX_CUTAWAYS } from './continuity.ts';
+import { MAX_CUTAWAYS, newAtCuts } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
@@ -966,6 +967,34 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         const c = corners?.get(x.id);
         if (c) corners!.set(x.id, { ...c, params: x.params as RenderStageParams });
       });
+    }
+  }
+  // No object blinks into the picture (KI-807), once every camera is final (what is new at a cut is what the camera
+  // showed): one new at a cut within one place comes on a beat after it, growing in, and one that comes on in the middle
+  // of a shot grows in where it comes on, each where the shot is as good as before in all else. Nothing that flies is
+  // touched, nor any camera: the guard of what flies above still holds.
+  {
+    const look = { ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const came = arrivals(final, {
+      appearing: a.places ? newAtCuts(final) : new Map(),
+      motion,
+      ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}),
+      ok: (i, before, after) => {
+        const sceneMs = final[i]!.endMs - final[i]!.startMs;
+        return asGood(before, after, sceneMs, 0, sceneMs, { corner: keptBoxes[i] ?? null, band: a.captions ?? null, maxHold, motion, ...look });
+      },
+    });
+    for (const [i, ns] of came.notes) reports.find((r) => r.id === final[i]!.id)?.notes.push(...ns);
+    for (const [i, params] of came.moved) {
+      const x = final[i]!;
+      final[i] = { ...x, params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(params, x.endMs - x.startMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params });
     }
   }
   return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), flights }, needs, jumps };

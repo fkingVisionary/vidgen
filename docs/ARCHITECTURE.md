@@ -3790,6 +3790,9 @@ stage drawn `CROP_MIN` (1% of the frame) or more past the picture's edge.
 Since KI-806 it also names THOUGHT, within a shot too: a thought bubble
 up for `THOUGHT_SEEN_MS` (100 ms) or more with its tail trailing to no
 one (off every head on stage), or with no one on stage to think it.
+Since KI-807 it also names BLINK, within a shot too: an object that
+comes on after the shot's first frame at its size, from one frame to
+the next (`blinkFlags`, by `blinksIn`; see its section below).
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4081,7 +4084,9 @@ from under the captions avoids it only while a spot clear of it is left.
 The continuity check (`stage/continuity.ts`) also compares objects at a
 cut within one place: VANISH (not in the new shot, or gone at the cut and
 back later), APPEAR (there from the first frame, not there when the shot
-before ended) and MOVE, information only like the rest.
+before ended) and MOVE, information only like the rest. Since KI-807
+such an object comes on a beat after the cut, growing in, and APPEAR
+counts what is left (below).
 
 Render 4 rebuilt (no spend): 40 objects in 24 shots carried on (the
 boxes at the hangar door, the helicopter and the bag on the roof, the
@@ -4266,7 +4271,7 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 After story 1 was staged end to end by the system and watched, each class of
 fault seen got a check any story's build runs, a fix the build makes by
 itself where one is safe, and a count on the report where it is not
-(SW-060, SW-061, SW-063 to SW-067). No rule names a story, a place
+(SW-060, SW-061, SW-063 to SW-068). No rule names a story, a place
 or a drawing.
 
 - Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):
@@ -4326,6 +4331,10 @@ or a drawing.
   measured from where the person stands, not on the way. The job passes
   the pictures' shapes (`ContinuityOptions.aspect`); without them a
   figure's usual width is used.
+- Nothing blinks into the picture (KI-807, SW-068, `arrivals` in
+  `stage/arrivals.ts`): an object new at a cut within one place, or one
+  that comes on mid-shot, grows in; what is left is APPEAR or BLINK. See
+  its section below.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4694,6 +4703,39 @@ continuity check's THOUGHT (`thoughtFlags`, `stage/continuity.ts`, by
 `THOUGHT_SEEN_MS` (100 ms) or more with no one on stage, or with its tail
 more than `THOUGHT_ACROSS` (0.06) across from every head on stage, that
 far down into the nearest or more than `THOUGHT_ABOVE` (0.25) above it.
+
+### Nothing blinks into the picture (KI-807, SW-068)
+
+The render draws a prop from its first key, whole, and nothing before it.
+The scene builder's last pass, after the flights' guard (`arrivals`,
+`stage/arrivals.ts`), brings on each object that would otherwise blink
+into the picture. One new at a cut within one place (`newAtCuts`,
+`stage/continuity.ts`: there from the shot's first frame, at a size a
+viewer sees, in the set's picture and the camera's view, where the place's
+shot before, straight or across up to `MAX_CUTAWAYS` shots of other places
+and never across a dissolve, did not have it at its end; matched nearest
+first like the check's own APPEAR) comes on at `ARRIVE_AFTER_MS`
+(`PROP_OPENING_MS`, 400 ms), so the cut shows the place as it was left.
+One that blinks in mid-shot (`blinksIn`: its first key after the first
+frame, at a size a viewer sees, `SEEN_SCALE`, in the set's picture,
+`inSet`, and the camera's view then; not riding a shape, not a piece, not
+in a shape that comes on later, `inLaterShape`, and not where someone in
+the shot was drawn holding one like it until then, `heldBetween`) comes on
+there. `grownIn` gives it keys from scale 0 to its size over `GROW_MS`
+(300 ms), past it by `ARRIVE_POP` (12%) 200 ms in on a stage whose motion
+is not calm, then its staged keys; none where a later key moves, turns,
+lifts or resizes it before it is whole (keys that only hold are passed
+over) or where the keys would pass `RENDER_LIMITS.stage.maxKeys`. A large
+object (the job's `large.sprites`), one that flies (`flies`), one whose
+shot ends before it has been seen whole for `ARRIVE_SEEN_MS` (500 ms), and
+(new at a cut) one someone in the shot is drawn holding one like it from
+the cut until it has grown in are left as they were. Each change is judged
+on the shot as it then is by the join's own measure (`asGood`, with the
+shot's narrator corner and the captions band): the pop first, then the
+plain grow. A note on the scene's row says what came on and how, or why it
+was left. The still records and the corners' params follow the scenes
+changed. The continuity check's BLINK (`blinkFlags`) counts what is left
+mid-shot by `blinksIn`, APPEAR what is left at a cut.
 
 ## 20. Decisions
 

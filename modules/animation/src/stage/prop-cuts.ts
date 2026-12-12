@@ -211,17 +211,17 @@ export function stillThere(sprite: string, away: Away): boolean {
 }
 
 /** Whether a point lies in a shape that only comes on later in the shot (a thought bubble springing open): what is in it comes with it. */
-const inLaterShape = (p: Pick<RenderStageParams, 'shapes'>, x: number, y: number) => p.shapes.some((sh) => sh.atMs > 0 && Math.abs(x - sh.x) <= sh.w / 2 && Math.abs(y - sh.y) <= sh.h / 2);
+export const inLaterShape = (p: Pick<RenderStageParams, 'shapes'>, x: number, y: number) => p.shapes.some((sh) => sh.atMs > 0 && Math.abs(x - sh.x) <= sh.w / 2 && Math.abs(y - sh.y) <= sh.h / 2);
 
 /** Whether a point lies in a shape on the stage at a moment (a thought bubble still open): what is in it is the shape's picture. */
 const inShapeAt = (p: Pick<RenderStageParams, 'shapes'>, x: number, y: number, ms: number) =>
   p.shapes.some((sh) => sh.atMs <= ms && (sh.untilMs === undefined || sh.untilMs > ms) && Math.abs(x - sh.x) <= sh.w / 2 && Math.abs(y - sh.y) <= sh.h / 2);
 
 /** A prop drawn smaller than this is going, not left (the captions' check does not count it on screen either). */
-const SEEN_SCALE = 0.2;
+export const SEEN_SCALE = 0.2;
 
 /** Inside the set's picture (a prop thrown in from outside the frame is not seen until it comes in). */
-const inSet = (x: number, y: number) => x > 0 && x < 1 && y > 0 && y < 1;
+export const inSet = (x: number, y: number) => x > 0 && x < 1 && y > 0 && y < 1;
 
 /** The prop shown from the shot's first frame where its first key is: held there until then, then on as before. */
 function fromTheStart(prop: StageProp): StageProp {

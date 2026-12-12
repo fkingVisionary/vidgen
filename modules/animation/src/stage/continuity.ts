@@ -2,6 +2,7 @@ import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageA
 import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
+import { blinksIn } from './arrivals.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
@@ -39,7 +40,8 @@ import { SAME_LINE } from './scale.ts';
  *   frame (after a cutaway, one that comes back later in the shot, or one nothing says went, KI-797: the story did
  *   not show it elsewhere meanwhile, no one in the new shot has it in hand, and no one who stood by it has gone);
  * - APPEAR: an object there from the second shot's first frame was not there when the first ended, though where it is
- *   was in its frame;
+ *   was in its frame (KI-807: the scene builder brings such an object on a beat after the cut, growing in, where it can:
+ *   arrivals.ts; newAtCuts says which they are);
  * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width (after a
  *   cutaway, not one the story showed in a shot between: it may have been moved meanwhile);
  * - SIZE, TURN (KI-802): an object there on both sides is drawn larger or smaller, by at least OBJECT_SIZE_MIN, or (a
@@ -63,6 +65,9 @@ import { SAME_LINE } from './scale.ts';
  *   pictures' shapes). The staging stands them side by side (scale.ts largeApart, and largeClear once the place's
  *   objects are carried on): this says where one still stands in another. What flies, and what is on the move at that
  *   moment, is not measured.
+ * - BLINK (KI-807): an object comes on in the middle of the shot, in the picture, at a size a viewer sees, from one
+ *   frame to the next (arrivals.ts blinksIn): not set down by someone drawn holding one like it, nor coming with a
+ *   shape. The scene builder has such an object grow in where it can: this says where one still blinks in.
  */
 
 /** The most shots of other places between two shots of one place that are still checked against each other. */
@@ -84,7 +89,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'THOUGHT';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'THOUGHT';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -143,6 +148,8 @@ const inFrame = (cam: CameraPose, s: Seen) => {
 const poseName = (sprite: string) => sprite.split('/').pop()!.replace(/\.png$/, '');
 /** An object as seen at a moment: its drawing, where it is in the set, how tall it is drawn there (a share of the frame's height) and whether mirrored. */
 interface SeenObject {
+  /** The prop's place in its scene's props. */
+  index: number;
   sprite: string;
   x: number;
   y: number;
@@ -155,10 +162,10 @@ interface SeenObject {
 const objectsAt = (p: RenderStageParams, ms: number): SeenObject[] =>
   isInsertCard(p)
     ? []
-    : p.props.flatMap((prop) => {
+    : p.props.flatMap((prop, index) => {
         if (prop.attachTo !== undefined || prop.piece) return [];
         const s = propAt(prop, ms, 'calm');
-        return s ? [{ sprite: prop.sprite, x: s.x, y: s.y, drawn: prop.height * s.scale, mirrored: propMirroredAt(prop, ms), aloft: aloftAt(prop, s.y) }] : [];
+        return s ? [{ index, sprite: prop.sprite, x: s.x, y: s.y, drawn: prop.height * s.scale, mirrored: propMirroredAt(prop, ms), aloft: aloftAt(prop, s.y) }] : [];
       });
 const seenIn = (cam: CameraPose, x: number, y: number) => {
   const p = onScreen(cam, x, y);
@@ -174,7 +181,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'OVERLAP', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'BLINK', 'OVERLAP', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -259,6 +266,93 @@ function thoughtFlags(s: ContinuityScene): ContinuityFlag[] {
   });
 }
 
+/** BLINK (KI-807, arrivals.ts): the objects that come on in the middle of the shot from one frame to the next, each once. */
+function blinkFlags(s: ContinuityScene): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  if (isInsertCard(p)) return [];
+  return p.props.flatMap((prop): ContinuityFlag[] => {
+    if (!blinksIn(p, prop)) return [];
+    const name = poseName(prop.sprite);
+    return [{ kind: 'BLINK', scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: comes on at ${prop.keys[0]!.atMs} ms at its size, from one frame to the next` }];
+  });
+}
+
+/** A floor of a picture drawn with several is a place of its own (KI-781). */
+const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
+
+/** A cut within one place as the check pairs its shots: the second against the last earlier shot of its place (k), each shot's camera at the cut. */
+interface PlaceCut {
+  k: number;
+  /** Shots of other places between the two (0: a straight cut). */
+  cutaways: number;
+  A: RenderStageParams;
+  B: RenderStageParams;
+  /** The first shot's length: it ends then. */
+  tA: number;
+  camA: CameraPose;
+  camB: CameraPose;
+}
+
+/**
+ * Scene j's cut within its place (KI-740): null where it is not checked (not a stage scene, the first of its place,
+ * more than MAX_CUTAWAYS shots of other places since the last, or a straight cut faded or dipped into: a fade carries
+ * what changes across it).
+ */
+function placeCut(scenes: readonly ContinuityScene[], j: number): PlaceCut | null {
+  const b = scenes[j]!;
+  const place = placeOf(b);
+  if (!place) return null;
+  let k = j - 1;
+  while (k >= 0 && placeOf(scenes[k]) !== place) k--;
+  const cutaways = j - k - 1;
+  if (k < 0 || cutaways > MAX_CUTAWAYS) return null;
+  if (!cutaways && (b.transitionIn === 'fade' || b.transitionIn === 'dip')) return null;
+  const a = scenes[k]!;
+  const A = a.params as RenderStageParams;
+  const B = b.params as RenderStageParams;
+  const tA = a.endMs - a.startMs;
+  return { k, cutaways, A, B, tA, camA: cameraAt(A.camera.keys, Math.max(0, tA - 1)), camB: cameraAt(B.camera.keys, 0) };
+}
+
+/** The objects at a cut within one place (KI-766): those left when the first shot ends against those there from the second's first frame, each drawing's copies matched nearest first. */
+function objectsMet(c: PlaceCut): { left: SeenObject[]; opening: SeenObject[]; met: { i: number; m: number }[]; gotA: Set<number>; gotB: Set<number> } {
+  const left = objectsAt(c.A, c.tA - 1);
+  const opening = objectsAt(c.B, 0);
+  const twins = left.flatMap((p, i) => opening.flatMap((q, m) => (p.sprite === q.sprite ? [{ i, m, d: Math.hypot(q.x - p.x, q.y - p.y) }] : []))).sort((u, v) => u.d - v.d);
+  const gotA = new Set<number>();
+  const gotB = new Set<number>();
+  const met: { i: number; m: number }[] = [];
+  for (const { i, m } of twins) {
+    if (gotA.has(i) || gotB.has(m)) continue;
+    gotA.add(i);
+    gotB.add(m);
+    met.push({ i, m });
+  }
+  return { left, opening, met, gotA, gotB };
+}
+
+/**
+ * The objects there from the second shot's first frame that were not there when the first ended, though where they
+ * are was in its frame (APPEAR); after a cutaway, not what hangs in the air: it may have flown in meanwhile.
+ */
+const appearing = (c: PlaceCut, o: ReturnType<typeof objectsMet>): SeenObject[] => o.opening.filter((q, m) => !o.gotB.has(m) && seenIn(c.camA, q.x, q.y) && !(c.cutaways && q.aloft));
+
+/**
+ * The props the check finds appearing at the cuts within one place (KI-807): by scene (its place in `scenes`), the
+ * places in its props of those there from its first frame that were not there when the place's shot before ended,
+ * though where they are was in its frame. The scene builder brings each on a beat after the cut instead (arrivals.ts).
+ */
+export function newAtCuts(scenes: readonly ContinuityScene[]): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  scenes.forEach((_, j) => {
+    const cut = placeCut(scenes, j);
+    if (!cut) return;
+    const props = appearing(cut, objectsMet(cut)).map((q) => q.index);
+    if (props.length) out.set(j, props);
+  });
+  return out;
+}
+
 /** The changes of pose within a shot at which someone's head is drawn larger or smaller (GROW, KI-726). */
 function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | undefined): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
@@ -286,23 +380,13 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   if (o.headSize) for (const s of scenes) if (s.template === 'stage') out.push(...growFlags(s, o.headSize));
   for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...thoughtFlags(s));
+  for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
-  // A floor of a picture drawn with several is a place of its own (KI-781).
-  const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
   scenes.forEach((b, j) => {
-    const place = placeOf(b);
-    if (!place) return;
-    let k = j - 1;
-    while (k >= 0 && placeOf(scenes[k]) !== place) k--;
-    const cutaways = j - k - 1;
-    if (k < 0 || cutaways > MAX_CUTAWAYS) return;
-    if (!cutaways && (b.transitionIn === 'fade' || b.transitionIn === 'dip')) return;
+    const cut = placeCut(scenes, j);
+    if (!cut) return;
+    const { k, cutaways, A, B, tA, camA, camB } = cut;
     const a = scenes[k]!;
-    const A = a.params as RenderStageParams;
-    const B = b.params as RenderStageParams;
-    const tA = a.endMs - a.startMs;
-    const camA = cameraAt(A.camera.keys, Math.max(0, tA - 1));
-    const camB = cameraAt(B.camera.keys, 0);
     const via = cutaways ? ` (after ${cutaways} cutaway${cutaways > 1 ? 's' : ''})` : '';
     const flag = (f: Omit<ContinuityFlag, 'scene' | 'from' | 'cutaways'>) => out.push({ scene: b.id, from: a.id, cutaways, ...f });
     const ratio = Math.max(camA.zoom, camB.zoom) / Math.min(camA.zoom, camB.zoom);
@@ -357,18 +441,12 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
     }
     // The objects (KI-766): those left when the first shot ends against those there from the second's first frame, each
     // drawing's copies nearest first.
-    const left = objectsAt(A, tA - 1);
-    const opening = objectsAt(B, 0);
-    const twins = left.flatMap((p, i) => opening.flatMap((q, m) => (p.sprite === q.sprite ? [{ i, m, d: Math.hypot(q.x - p.x, q.y - p.y) }] : []))).sort((u, v) => u.d - v.d);
-    const gotA = new Set<number>();
-    const gotB = new Set<number>();
+    const objects = objectsMet(cut);
+    const { left, opening, gotA } = objects;
     // An object the story showed in a shot between may have been moved meanwhile, as someone seen there has been
     // elsewhere (KI-803: the place's own helicopter shown hopping across the roof in the shot of the yard below).
     const shownBetween = new Set(scenes.slice(k + 1, j).flatMap((s) => (s.template === 'stage' ? (s.params as RenderStageParams).props.filter((x) => thingItself(s.params as RenderStageParams, x)).map((x) => x.sprite) : [])));
-    for (const { i, m } of twins) {
-      if (gotA.has(i) || gotB.has(m)) continue;
-      gotA.add(i);
-      gotB.add(m);
+    for (const { i, m } of objects.met) {
       const moved = (opening[m]!.x - left[i]!.x) * camB.zoom;
       const name = poseName(left[i]!.sprite);
       if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN && !shownBetween.has(left[i]!.sprite)) flag({ kind: 'MOVE', object: name, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} object ${name}: ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot` });
@@ -394,13 +472,11 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       const name = poseName(p.sprite);
       flag({ kind: 'VANISH', object: name, detail: `VANISH ${a.id}→${b.id}${via} object ${name}${back ? `: gone at the cut, back at ${back.keys[0]!.atMs} ms` : ': not in the new shot'}` });
     });
-    opening.forEach((q, m) => {
-      if (gotB.has(m) || !seenIn(camA, q.x, q.y)) return;
-      // And what hangs in the air when the story comes back may have flown in meanwhile.
-      if (cutaways && q.aloft) return;
+    // (And what hangs in the air when the story comes back may have flown in meanwhile: appearing.)
+    for (const q of appearing(cut, objects)) {
       const name = poseName(q.sprite);
       flag({ kind: 'APPEAR', object: name, detail: `APPEAR ${a.id}→${b.id}${via} object ${name}: there from the first frame, not there when the shot before ended` });
-    });
+    }
   });
   return out.sort((u, v) => ORDER.indexOf(u.kind) - ORDER.indexOf(v.kind) || (v.size ?? 0) - (u.size ?? 0));
 }
@@ -410,7 +486,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, and no thought bubble trails to no one' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no object blinks into the picture, and no thought bubble trails to no one' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)
