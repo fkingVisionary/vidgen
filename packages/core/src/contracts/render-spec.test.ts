@@ -241,6 +241,24 @@ describe('stage template', () => {
     expect(turning([100, 480], 450)).toEqual(["params.actors.0.turns.1: 480 ms is after the scene's end (450 ms)"]);
   });
 
+  it('takes a prop that flies: its turns in order and inside the scene, and how it is drawn in the air (KI-802)', () => {
+    const prop = { id: 'heli', sprite: 'toon/heli.png', height: 0.3, keys: [{ atMs: 0, x: -0.2, y: 0.1, scale: 0.5 }, { atMs: 400, x: 1.2, y: 0.1, scale: 0.5 }], arc: 0, zIndex: 2, placement: 'flies' };
+    const flying = (extra: Record<string, unknown>, endMs?: number) => sceneIssues(stageParams({ props: [{ ...prop, ...extra }] }), endMs);
+    expect(flying({})).toEqual([]);
+    expect(flying({ flip: true, turns: [100, 300], flight: { bob: 0.03, groundY: 0.7, phase: 600 } })).toEqual([]);
+    const parsed = RenderStageParams.parse(stageParams({ props: [{ ...prop, turns: [100], flight: { bob: 0.03, phase: 600 } }] })).props[0]!;
+    expect(parsed).toMatchObject({ placement: 'flies', turns: [100], flight: { bob: 0.03, phase: 600 } });
+    expect(RenderStageParams.parse(stageParams({ props: [prop] })).props[0]!.turns).toBeUndefined();
+    expect(flying({ turns: [300, 100] })).toEqual(['params.props.0.turns: Turns are out of time order or at one time']);
+    expect(flying({ turns: [200, 200] })).toEqual(['params.props.0.turns: Turns are out of time order or at one time']);
+    expect(flying({ turns: [100, 480] }, 450)).toEqual(["params.props.0.turns.1: 480 ms is after the scene's end (450 ms)"]);
+    // Its rise and fall is a small share of its height; its place in the swing is a time, never negative, and not without the swing.
+    expect(flying({ flight: { bob: 0.3 } })).toHaveLength(1);
+    expect(flying({ flight: { bob: 0.03, phase: -1 } })).toHaveLength(1);
+    expect(flying({ flight: { bob: 0.03, phase: 600_001 } })).toHaveLength(1);
+    expect(flying({ flight: { phase: 100 } })).toHaveLength(1);
+  });
+
   it('bounds positions, sizes and the camera', () => {
     const actor = stageParams().actors[0]!;
     expect(sceneIssues(stageParams({ actors: [{ ...actor, x: 1.2 }] }))).toHaveLength(1);

@@ -30,7 +30,7 @@ import {
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { SceneLight } from './light.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
@@ -1216,8 +1216,10 @@ export function stageFromChoreography(
     const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, large ? MAX_LARGE_PROP_HEIGHT : MAX_PROP_HEIGHT)) : kind ? round3(clamp(kind.size * PERSON_HEIGHT, 0.02, MAX_LARGE_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
     const prop: StageProp = { id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height, keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i, placement: p.placement ?? 'rests' };
     // A large object rests on the floor behind the people (never thrown, dropped or carried); it may drive along it.
-    if (large) notes.push(`prop "${p.id}": a large object at its real size (${height} of the frame tall), on the floor behind the people`);
-    props.push(large ? onTheFloor(prop) : prop);
+    // One staged in the air is left to the scene builder (KI-802, flight.ts): an aircraft under an open sky flies there,
+    // and anything else is set back on the ground.
+    if (large) notes.push(`prop "${p.id}": a large object at its real size (${height} of the frame tall), ${flies(prop) ? 'staged in the air' : 'on the floor behind the people'}`);
+    props.push(large && !flies(prop) ? onTheFloor(prop) : prop);
   }
 
   // Pops (comic text is drawn by the renderer, never painted into a sprite).

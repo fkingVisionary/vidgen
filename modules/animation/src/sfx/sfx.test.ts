@@ -239,7 +239,7 @@ describe('the effects the mixer takes, and the checks', () => {
     expect(lv).toEqual({ name: 'sfx-levels', ok: true, detail: 'no sound effects in the mix' });
     expect(info).toEqual({ name: 'sfx', ok: false, detail: '0 ambience bed(s) and 0 spot effect(s) in the mix (0 generated, 0 reused); 2 could not be had (the provider failed: down): the story renders without them' });
     expect(sfxChecks({ ...none, missing: [], mixedWithout: 'the mix with them failed: x' })[1]).toMatchObject({ ok: false, detail: expect.stringContaining('mixed without them: the mix with them failed: x') });
-    expect(INFORMATION_CHECKS).toEqual(['music', 'sfx', 'continuity']);
+    expect(INFORMATION_CHECKS).toEqual(['music', 'sfx', 'continuity', 'flight']);
   });
 });
 

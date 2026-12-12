@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { stagingRules, visualPolicy, type StagingRules } from '../visual-policy.ts';
 import { captionHits, captionsReason } from './captions.ts';
+import { flies, flightSpans } from './flight.ts';
 import { UNDER_FLOOR, floorUnder, surfacesAt } from './floors.ts';
 import type { SpriteAspect } from './motion.ts';
 import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
@@ -198,11 +199,11 @@ export interface CheckedScene {
 
 const round1 = (ms: number) => (ms / 1000).toFixed(1);
 
-/** The share of a scene some actor is on screen for: from its entrance to its exit (or the scene's end). */
-export function peopleShare(actors: readonly Pick<StageActor, 'enter' | 'exit'>[], sceneMs: number): number {
+/** The share of a scene some stretch of time covers ([from, to) ms each, overlaps counted once). */
+function covered(stretches: readonly (readonly [number, number])[], sceneMs: number): number {
   if (sceneMs <= 0) return 0;
-  const spans = actors
-    .map((a) => [Math.max(0, a.enter.atMs), Math.min(sceneMs, a.exit?.atMs ?? sceneMs)] as const)
+  const spans = stretches
+    .map(([s, e]) => [Math.max(0, s), Math.min(sceneMs, e)] as const)
     .filter(([s, e]) => e > s)
     .sort((a, b) => a[0] - b[0]);
   let on = 0;
@@ -213,6 +214,23 @@ export function peopleShare(actors: readonly Pick<StageActor, 'enter' | 'exit'>[
     end = e;
   }
   return on / sceneMs;
+}
+
+/** An actor's time on screen: from its entrance to its exit (or the scene's end). */
+const onScreen = (a: Pick<StageActor, 'enter' | 'exit'>, sceneMs: number) => [a.enter.atMs, a.exit?.atMs ?? sceneMs] as const;
+
+/** The share of a scene some actor is on screen for: from its entrance to its exit (or the scene's end). */
+export function peopleShare(actors: readonly Pick<StageActor, 'enter' | 'exit'>[], sceneMs: number): number {
+  return covered(actors.map((a) => onScreen(a, sceneMs)), sceneMs);
+}
+
+/**
+ * The share of a scene the story's people are in the picture for, as the people rule counts it: on stage (peopleShare),
+ * or aboard an aircraft code has placed in flight, while the camera shows it (KI-802: a shot of the helicopter crossing
+ * the sky is a shot of the people in it, and nobody stands on the ground to watch a crime done in secret).
+ */
+export function presentShare(p: Pick<RenderStageParams, 'actors' | 'props'> & Partial<Pick<RenderStageParams, 'camera'>>, sceneMs: number): number {
+  return covered([...p.actors.map((a) => onScreen(a, sceneMs)), ...p.props.filter((x) => flies(x) && x.flight).flatMap((x) => flightSpans(x, sceneMs, p.camera?.keys))], sceneMs);
 }
 
 const WORDS_IN = (text: string) => /[\p{L}\p{N}]/u.test(text);
@@ -242,6 +260,8 @@ export function stagingProblems(a: {
   band?: NarratorBox | null;
   /** A sprite's width against its height (the captions rule measures the drawings by it). */
   aspect?: SpriteAspect;
+  /** Scene id → what the build did with the flights the scene was staged with (KI-802): the people rule's reason says where none could be flown. */
+  flights?: ReadonlyMap<string, { grounded: number; left: number }> | undefined;
 }): StagingProblem[] {
   const out: StagingProblem[] = [];
   const staged = new Set(a.shots.filter(choreographed).map((s) => s.key));
@@ -251,12 +271,16 @@ export function stagingProblems(a: {
     const sceneMs = scene.endMs - scene.startMs;
     const base = { sceneId: scene.id, shotKey: scene.shotKey };
     if (a.rules.people) {
-      const share = peopleShare(p.actors, sceneMs);
+      const share = presentShare(p, sceneMs);
       if (share < PEOPLE_MIN_SHARE) {
+        // An aircraft staged to fly where none can (a room, a set with no open sky, or with the aircraft painted in) was
+        // stood on the ground or left out: the same flight staged again would be again (KI-802).
+        const lost = a.flights?.get(scene.id);
+        const unflown = lost && (lost.left || lost.grounded) ? ` Nothing can be flown in this shot's set (it shows no open sky an aircraft can fly in, or has the aircraft painted in): do not stage a flight here again, stage the story's people on the ground.` : '';
         out.push({
           ...base,
           check: 'people',
-          reason: `${p.actors.length ? `people are on screen for only ${round1(share * sceneMs)} s` : 'nobody is on screen'} of its ${round1(sceneMs)} s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through the event it tells of, by the story's own people where it happened)`,
+          reason: `${p.actors.length ? `people are on screen for only ${round1(share * sceneMs)} s` : 'nobody is on screen'} of its ${round1(sceneMs)} s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through the event it tells of, by the story's own people where it happened)${unflown}`,
         });
       }
     }

@@ -1,7 +1,10 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageProp } from '@docengine/core';
-import { STAGE_MOTION, poseIndexAt, propAt } from '@docengine/render';
+import { FLIGHT_MOTION, STAGE_MOTION, poseIndexAt, propAt, propMirroredAt } from '@docengine/render';
 import type { SpriteAspect } from './motion.ts';
-import { FRAME_ASPECT, isInsertCard } from './rules.ts';
+import { aloftAt, hangingOn } from './flight.ts';
+import { FRAME_ASPECT, flies, isInsertCard, isKept } from './rules.ts';
+
+export { isKept };
 
 /**
  * Props at a cut (KI-776, KI-766).
@@ -39,18 +42,12 @@ export const PROP_OPENING_MS = STAGE_MOTION.snapMs;
 export const SAME_SPOT = 0.05;
 /** And this near up and down (a prop's resting line can differ from the choreographer's y before it is settled). */
 const SAME_SPOT_Y = 0.15;
-/** An object carried on from the shot before is given an id `kept1`, `kept2`… (a choreographed prop's is `p1`, `p2`…). */
-const KEPT_ID = /^kept\d+$/;
-
 /** A resting prop is drawn no further forward than this: behind everyone on the stage (surfaces.ts's settled props; people from 10). */
 const RESTING_Z = 9;
 /** A prop of the shot's this many times the drawn area of an object carried on, or more, set down over it is behind it. */
 const MUCH_LARGER = 1.5;
 /** And over it means covering more than this share of it. */
 const OVER = 0.05;
-
-/** Whether a prop is an object carried on from the shot before (objectsKept): the place's, not the shot's own staging. */
-export const isKept = (prop: Pick<StageProp, 'id'>): boolean => KEPT_ID.test(prop.id);
 
 /** Words that only say what a thing is like, not what it is (a plain drawn magazine is a magazine). */
 const DESCRIBING = new Set(
@@ -188,19 +185,24 @@ export function propsFolded(p: RenderStageParams): { params: RenderStageParams; 
   return folded ? { params: { ...p, props }, folded } : { params: p, folded };
 }
 
-/** An object as a shot of a place leaves it: the prop, and where it is at the shot's last moment. */
+/** An object as a shot of a place leaves it: the prop, and where and how it is at the shot's last moment. */
 export interface LeftObject {
   prop: StageProp;
   x: number;
   y: number;
   rotation: number;
   scale: number;
+  /** Mirrored then (its flip, turned round at each of its turns: a thing that flies goes nose first each way). */
+  flip: boolean;
+  /** How far into its rise and fall a thing that flies is then (ms), for the next shot to carry it on. */
+  phase: number;
 }
 
 /**
  * The objects a shot leaves in its place: every prop on the stage at its last moment, inside the set's picture, not
  * riding on a shape (a load on a plank goes with the plank) nor in one (a thing in a thought bubble is the bubble's),
- * nor shrunk away. An insert card leaves nothing: it is not the place.
+ * nor shrunk away (a thing that flies is drawn small because it is far off: it is left however small). An insert card
+ * leaves nothing: it is not the place.
  */
 export function objectsLeft(p: RenderStageParams, sceneMs: number): LeftObject[] {
   if (isInsertCard(p)) return [];
@@ -208,7 +210,9 @@ export function objectsLeft(p: RenderStageParams, sceneMs: number): LeftObject[]
   return p.props.flatMap((prop) => {
     if (prop.attachTo !== undefined) return [];
     const s = propAt(prop, last, 'calm');
-    return s && s.scale >= SEEN_SCALE && inSet(s.x, s.y) && !inShapeAt(p, s.x, s.y, last) ? [{ prop, x: s.x, y: s.y, rotation: s.rotation, scale: s.scale }] : [];
+    const flown = flies(prop) && !!prop.flight;
+    if (!s || (!flown && s.scale < SEEN_SCALE) || !inSet(s.x, s.y) || inShapeAt(p, s.x, s.y, last)) return [];
+    return [{ prop, x: s.x, y: s.y, rotation: s.rotation, scale: s.scale, flip: propMirroredAt(prop, last), phase: flown ? ((prop.flight?.phase ?? 0) + sceneMs) % FLIGHT_MOTION.bobMs : 0 }];
   });
 }
 
@@ -287,8 +291,10 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
  *   or the shot stages one like it elsewhere (it may have been moved: the new shot decides), or it would not rest
  *   there. A part of the set (`piece`) is not carried: it is drawn over whoever stands behind it, and the new shot did
  *   not stage anyone there. Carried on, it is drawn behind the shot's own props, or in front of those much larger
- *   set down over it (drawnAt).
- * - After a short cutaway (`away`), the same for each object still there (stillThere).
+ *   set down over it (drawnAt). A thing left hanging in the air (KI-802: a helicopter over the yard) hangs on where
+ *   it was; one that landed stands where it landed, as any object left.
+ * - After a short cutaway (`away`), the same for each object still there (stillThere); what was in the air then may
+ *   have flown on, and is the new shot's to stage.
  */
 export function objectsKept(
   p: RenderStageParams,
@@ -319,11 +325,13 @@ export function objectsKept(
     const own = props.filter((x) => x.attachTo === undefined);
     const behind = own.length ? Math.min(...own.map((x) => x.zIndex)) - 1 : Infinity;
     const carried = left
-      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && !taken(p, last, l.prop.sprite) && (!away || stillThere(l.prop.sprite, away)))
+      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && !taken(p, last, l.prop.sprite) && (!away || (stillThere(l.prop.sprite, away) && !aloftAt(l.prop, l.y))))
       .map((l): StageProp => {
-        const { landing: _landing, attachTo: _attachTo, ...rest } = l.prop;
+        if (aloftAt(l.prop, l.y)) return { ...hangingOn(l.prop, l, 'kept'), zIndex: drawnAt(l, own, behind, o.aspect) };
+        // It faces the way it faced at the last shot's end (a landed aircraft that had turned round stays turned).
+        const { landing: _landing, attachTo: _attachTo, flight: _flight, flip: _flip, turns: _turns, ...rest } = l.prop;
         const keys = [{ atMs: 0, x: l.x, y: l.y, rotation: l.rotation, ...(l.scale !== 1 ? { scale: l.scale } : {}) }];
-        return { ...rest, id: 'kept', keys, arc: 0, placement: 'rests', zIndex: drawnAt(l, own, behind, o.aspect) };
+        return { ...rest, id: 'kept', keys, arc: 0, placement: 'rests', ...(l.flip ? { flip: true } : {}), zIndex: drawnAt(l, own, behind, o.aspect) };
       })
       .filter((x) => !o.rests || o.rests(x))
       .slice(0, Math.max(0, room))

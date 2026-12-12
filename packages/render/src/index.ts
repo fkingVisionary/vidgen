@@ -109,7 +109,7 @@ export {
   type NarratorCanvas,
   type NarratorWindowFrames,
 } from './compositions/narrator-modes.ts';
-export { actorMotionAt, cameraAt, EXIT_DRAWN_SEC, facingAt, longestStillMs, poseIndexAt, poseShiftOf, propAt, rotationAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
+export { actorMotionAt, cameraAt, EXIT_DRAWN_SEC, facingAt, FLIGHT_MOTION, flightSwingAt, longestStillMs, poseIndexAt, poseShiftOf, propAt, propMirroredAt, rotationAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
 export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFrames, type SceneTiming } from './compositions/timing.ts';
 export { frameEnergies, LIVELY_MOUTH_RULE, MOUTH_RULE, mouthLevels, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthRule, type MouthTimings, type SyllableRule } from './mouth.ts';
 export { meterFrames } from './meter.ts';

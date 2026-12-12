@@ -18,6 +18,7 @@ import {
   poseShiftOf,
   poseSquash,
   propAt,
+  propMirroredAt,
   rotationAt,
   STAGE_SPRINGS,
   stageMotionOf,
@@ -234,7 +235,8 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string
         top: y,
         height: h,
         zIndex: prop.zIndex,
-        transform: `translate(-50%, -50%) rotate(${+rotation.toFixed(3)}deg) scale(${+(st.scale * st.squash).toFixed(5)}, ${+(st.scale / st.squash).toFixed(5)})`,
+        // Mirrored where it is drawn facing the other way than it flies (KI-802), turned round at each of its turns.
+        transform: `translate(-50%, -50%) rotate(${+rotation.toFixed(3)}deg) scale(${+(st.scale * st.squash * (propMirroredAt(prop, ms) ? -1 : 1)).toFixed(5)}, ${+(st.scale / st.squash).toFixed(5)})`,
         // A piece of the set (cut from it) casts no shadow, or its cut edges would show on the set; its filter is the
         // set's grade (KI-787). Anything else casts its shadow, then takes the cast's light.
         filter: (prop.piece ? filter : [shadow(u, false), filter].filter(Boolean).join(' ')) || undefined,

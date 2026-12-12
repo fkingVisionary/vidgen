@@ -166,6 +166,6 @@ export function flairReport(placed: readonly Pick<PlacedSound, 'role' | 'kind'>[
 
 /**
  * Checks that never count in checksPassed: information (no music, sounds that could not be had, what is left of
- * continuity at the cuts within one place: KI-740).
+ * continuity at the cuts within one place: KI-740, what was asked to fly where it cannot: KI-802).
  */
-export const INFORMATION_CHECKS: readonly string[] = ['music', 'sfx', 'continuity'];
+export const INFORMATION_CHECKS: readonly string[] = ['music', 'sfx', 'continuity', 'flight'];

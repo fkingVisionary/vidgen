@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CAST_GRADE_SHARE,
   EXIT_DRAWN_SEC,
+  FLIGHT_MOTION,
   actorBob,
   actorMotionAt,
   castGradeOf,
@@ -19,6 +20,7 @@ import {
   poseShiftOf,
   poseSquash,
   propAt,
+  propMirroredAt,
   rotationAt,
   sideOffset,
   springAt,
@@ -181,6 +183,79 @@ describe('prop path', () => {
   });
 });
 
+describe('a thing that flies (KI-802)', () => {
+  const flyer = (keys: { atMs: number; x: number; y: number; scale?: number }[], flight?: { bob: number; groundY?: number; phase?: number }) => ({ keys, arc: 0, placement: 'flies' as const, height: 0.2, ...(flight ? { flight } : {}) });
+
+  it('crosses the picture at an even speed: no stop and start at a key it passes through', () => {
+    const across = flyer([{ atMs: 0, x: -0.2, y: 0.1 }, { atMs: 2000, x: 0.5, y: 0.12 }, { atMs: 4000, x: 1.2, y: 0.1 }]);
+    close(propAt(across, 500)!.x, -0.2 + 0.7 / 4);
+    close(propAt(across, 1000)!.x, 0.15);
+    close(propAt(across, 3000)!.x, 0.85);
+    // The same path as an ordinary prop eases in and out of every key.
+    expect(propAt({ ...across, placement: 'moves' as const }, 500)!.x).toBeLessThan(-0.2 + 0.7 / 4 - 0.05);
+    expect(propAt(across, -1)).toBeNull();
+    expect(propAt(across, 9000)).toMatchObject({ x: 1.2, y: 0.1, lift: 0, bounce: 0, squash: 1 });
+  });
+
+  it('eases only where it is seen setting off from rest or coming to rest', () => {
+    // In from beyond the edge to a hover inside the picture: an even start, a slowing arrival.
+    const arrives = flyer([{ atMs: 0, x: 1.2, y: 0.1 }, { atMs: 2000, x: 0.6, y: 0.15 }]);
+    close(propAt(arrives, 1000)!.x, 1.2 - 0.6 * 0.75);
+    // From a hover inside the picture out past the edge: a gathering start, an even exit.
+    const leaves = flyer([{ atMs: 0, x: 0.4, y: 0.15 }, { atMs: 1000, x: 0.4, y: 0.15 }, { atMs: 3000, x: 1.2, y: 0.1 }]);
+    close(propAt(leaves, 500)!.x, 0.4);
+    close(propAt(leaves, 2000)!.x, 0.4 + 0.8 * 0.25);
+    // Between two hovers inside the picture: both.
+    const hops = flyer([{ atMs: 0, x: 0.3, y: 0.15 }, { atMs: 2000, x: 0.7, y: 0.15 }]);
+    close(propAt(hops, 500)!.x, 0.3 + 0.4 * 0.125);
+    close(propAt(hops, 1000)!.x, 0.5);
+  });
+
+  it('rises and falls gently in the air, either way, by its share of the drawn height', () => {
+    const hover = flyer([{ atMs: 0, x: 0.5, y: 0.15, scale: 0.5 }], { bob: 0.04 });
+    close(propAt(hover, 0)!.bounce, 0);
+    close(propAt(hover, FLIGHT_MOTION.bobMs / 4)!.bounce, 0.04);
+    close(propAt(hover, (FLIGHT_MOTION.bobMs * 3) / 4)!.bounce, -0.04);
+    // None without the option, and none on an ordinary prop.
+    expect(propAt(flyer([{ atMs: 0, x: 0.5, y: 0.15 }]), FLIGHT_MOTION.bobMs / 4)!.bounce).toBe(0);
+    expect(propAt({ ...hover, placement: 'rests' as const }, FLIGHT_MOTION.bobMs / 4)!.bounce).toBe(0);
+  });
+
+  it('stands still on the ground it takes off from, the swing growing as it leaves it', () => {
+    // Its centre is at 0.7 where it stands (0.2 tall); it climbs to 0.2 at half size.
+    const takeOff = flyer([{ atMs: 0, x: 0.5, y: 0.7 }, { atMs: 4000, x: 0.5, y: 0.2, scale: 0.5 }], { bob: 0.04, groundY: 0.7 });
+    const quarter = FLIGHT_MOTION.bobMs / 4;
+    expect(propAt(takeOff, 0)!.bounce).toBe(0);
+    const low = propAt(takeOff, quarter)!;
+    const high = propAt(takeOff, quarter + 2 * FLIGHT_MOTION.bobMs)!;
+    expect(low.bounce).toBeGreaterThan(0);
+    expect(low.bounce).toBeLessThan(0.04);
+    close(high.bounce, 0.04);
+    // It shrinks as it climbs.
+    expect(high.scale).toBeLessThan(low.scale);
+  });
+
+  it('carries its rise and fall on from where the shot before left it', () => {
+    const hover = flyer([{ atMs: 0, x: 0.5, y: 0.15, scale: 0.5 }], { bob: 0.04 });
+    // The shot before ran 4000 ms: this one opens that far into the swing and goes on from there, with no jump at the cut.
+    const on = flyer(hover.keys, { bob: 0.04, phase: 4000 % FLIGHT_MOTION.bobMs });
+    for (const ms of [0, 250, 900, 1700]) close(propAt(on, ms)!.bounce, propAt(hover, 4000 + ms)!.bounce);
+    expect(Math.abs(propAt(on, 0)!.bounce)).toBeGreaterThan(0.02);
+    // A quarter of a swing in, it opens at the top of its rise.
+    close(propAt(flyer(hover.keys, { bob: 0.04, phase: FLIGHT_MOTION.bobMs / 4 }), 0)!.bounce, 0.04);
+  });
+
+  it('is mirrored by its flip, turned round at each of its turns', () => {
+    expect(propMirroredAt({}, 0)).toBe(false);
+    expect(propMirroredAt({ flip: true }, 5000)).toBe(true);
+    // Drawn as it is until it turns, the other way from then, and back again at the next.
+    const turning = { turns: [1000, 3000] };
+    expect([0, 999, 1000, 2999, 3000, 9000].map((ms) => propMirroredAt(turning, ms))).toEqual([false, false, true, true, false, false]);
+    // One that came into the shot mirrored turns the other way round.
+    expect([0, 999, 1000, 2999, 3000].map((ms) => propMirroredAt({ flip: true, ...turning }, ms))).toEqual([true, true, false, false, true]);
+  });
+});
+
 describe('still check', () => {
   const base: RenderStageParams = {
     set: { colour: '#f6e3b4' },
@@ -211,6 +286,25 @@ describe('still check', () => {
     const busier = { ...base, pops: [{ atMs: 3000, x: 0.5, y: 0.5, text: '!', size: 100, colour: '#ffffff', rotation: 0 }] };
     expect(longestStillMs(busier, 8000)).toBe(2750);
     expect(longestStillMs({ ...base, actors: [] }, 4000)).toBe(4000);
+  });
+
+  it('counts what hangs in the air where the camera shows it, and a prop\'s turn round (KI-802)', () => {
+    const empty = { ...base, actors: [] };
+    const hover = { id: 'h', sprite: 'h.png', height: 0.2, keys: [{ atMs: 0, x: 0.8, y: 0.15 }], arc: 0, zIndex: 0, placement: 'flies' as const };
+    // Hanging there with no rise and fall, nothing acts.
+    expect(longestStillMs({ ...empty, props: [hover] }, 4000)).toBe(4000);
+    // Rising and falling in the picture, it acts the whole shot.
+    const swings = { ...hover, flight: { bob: 0.04 } };
+    expect(longestStillMs({ ...empty, props: [swings] }, 4000)).toBe(0);
+    // Not where the camera has it out of the frame: at zoom 2 on the middle, x 0.8 is past the right edge.
+    const tight = { keys: [{ atMs: 0, zoom: 2, x: 0, y: 0, ease: 'snap' as const }] };
+    expect(longestStillMs({ ...empty, props: [swings], camera: tight }, 4000)).toBe(4000);
+    // Nor standing on the ground it takes off from: still until it lifts (2000 ms), acting from then on.
+    const takesOff = { ...hover, keys: [{ atMs: 0, x: 0.5, y: 0.7 }, { atMs: 2000, x: 0.5, y: 0.7 }, { atMs: 4000, x: 0.5, y: 0.2, scale: 0.5 }], flight: { bob: 0.04, groundY: 0.7 } };
+    expect(longestStillMs({ ...empty, props: [takesOff] }, 8000)).toBe(2000);
+    // A turn round is acting, as an actor's is: for anything whose picture the stage mirrors.
+    expect(longestStillMs({ ...empty, props: [{ ...hover, turns: [1500] }] }, 4000)).toBe(4000 - 1500 - STAGE_MOTION.squashMs);
+    expect(longestStillMs({ ...empty, props: [{ ...hover, placement: 'rests' as const, turns: [1500] }] }, 4000)).toBe(4000 - 1500 - STAGE_MOTION.squashMs);
   });
 
   it('counts a turn round as acting (KI-740)', () => {

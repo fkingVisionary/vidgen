@@ -93,6 +93,7 @@ const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
 export const ease = {
   linear: (t: number) => clamp01(t),
   inQuad: (t: number) => clamp01(t) ** 2,
+  outQuad: (t: number) => 1 - (1 - clamp01(t)) ** 2,
   inOutQuad: (t: number) => {
     const x = clamp01(t);
     return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2;
@@ -251,7 +252,7 @@ export interface PropState {
   y: number;
   /** Arc height over the current segment, design px. */
   lift: number;
-  /** Landing rebound, a fraction of the prop's own height. */
+  /** Landing rebound, a fraction of the prop's own height (for a thing that flies: its rise and fall in the air, either way). */
   bounce: number;
   rotation: number;
   scale: number;
@@ -259,8 +260,64 @@ export interface PropState {
   squash: number;
 }
 
-/** Where a prop is at a time; null before its first key. A calm stage lands every prop as landing 'none' (no rebound, no squash). */
-export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'>, ms: number, motion: StageMotion = 'cartoon'): PropState | null => {
+/** How a thing in the air rises and falls (KI-802): one gentle swing every `bobMs`, and the height over the ground (a share of its drawn height) by which the swing is at its full size. */
+export const FLIGHT_MOTION = { bobMs: 1700, clearOf: 0.6 } as const;
+
+/** Inside the picture: where a flight that sets off or comes to a stop is seen doing so. */
+const seenAt = (k: { x: number; y: number }) => k.x > 0 && k.x < 1 && k.y > 0 && k.y < 1;
+
+/** Whether a prop is mirrored at a time: its flip, turned round at each of its turns up to then (KI-802: an aircraft goes nose first each way). */
+export const propMirroredAt = (prop: Pick<StageProp, 'flip' | 'turns'>, ms: number): boolean => ((prop.turns ?? []).filter((t) => t <= ms).length % 2 === 1) !== !!prop.flip;
+
+/**
+ * How much of its rise and fall a thing that flies has at a height (0..1): whole once it is over the ground it takes
+ * off from or lands on by `clearOf` of its drawn height, none standing on it; whole where the shot never has it on the
+ * ground.
+ */
+export const flightSwingAt = (prop: Partial<Pick<StageProp, 'flight' | 'height'>>, y: number, scale: number): number => {
+  const ground = prop.flight?.groundY;
+  const drawn = (prop.height ?? 0) * scale;
+  return ground === undefined || drawn <= 0 ? 1 : clamp01((ground - y) / (FLIGHT_MOTION.clearOf * drawn));
+};
+
+/**
+ * Where a thing that flies is at a time (placement 'flies', KI-802). It travels at an even speed from key to key: a
+ * prop's usual ease in and out of every key would have a helicopter crossing the sky stop and start at each. It eases
+ * only where it is seen setting off from rest or coming to rest (a key inside the picture that it holds, or that its
+ * path starts or ends on). In the air it rises and falls gently (`flight.bob` of its drawn height); near the ground it
+ * takes off from or lands on (`flight.groundY`) the swing dies away, so it stands still there.
+ */
+function flightAt(prop: Pick<StageProp, 'keys'> & Partial<Pick<StageProp, 'flight' | 'height'>>, ms: number): PropState | null {
+  const keys = prop.keys;
+  if (ms < keys[0]!.atMs) return null;
+  const moved = (i: number) => i > 0 && i < keys.length && (keys[i]!.x !== keys[i - 1]!.x || keys[i]!.y !== keys[i - 1]!.y);
+  let i = keys.findIndex((k) => k.atMs > ms);
+  if (i === -1) i = keys.length;
+  const a = keys[Math.max(0, i - 1)]!;
+  const b = keys[Math.min(keys.length - 1, i)]!;
+  let state: PropState;
+  if (a === b) state = { x: a.x, y: a.y, lift: 0, bounce: 0, rotation: a.rotation ?? 0, scale: a.scale ?? 1, squash: 1 };
+  else {
+    const t = (ms - a.atMs) / (b.atMs - a.atMs);
+    const from = !moved(i - 1) && seenAt(a);
+    const to = !moved(i + 1) && seenAt(b);
+    const p = from && to ? ease.inOutQuad(t) : from ? ease.inQuad(t) : to ? ease.outQuad(t) : ease.linear(t);
+    state = { x: lerp(a.x, b.x, p), y: lerp(a.y, b.y, p), lift: 0, bounce: 0, rotation: lerp(a.rotation ?? 0, b.rotation ?? 0, p), scale: lerp(a.scale ?? 1, b.scale ?? 1, p), squash: 1 };
+  }
+  const bob = prop.flight?.bob ?? 0;
+  // Over the ground by `clearOf` of its drawn height, the swing is whole; standing on it, there is none. It carries on
+  // from where the shot before left it (`phase`).
+  if (bob > 0) state.bounce = Math.sin(((ms + (prop.flight?.phase ?? 0)) / FLIGHT_MOTION.bobMs) * 2 * Math.PI) * bob * flightSwingAt(prop, state.y, state.scale);
+  return state;
+}
+
+/**
+ * Where a prop is at a time; null before its first key. A calm stage lands every prop as landing 'none' (no rebound,
+ * no squash). One that flies (placement 'flies') moves as flightAt has it; its `bounce` is then its rise and fall in
+ * the air, up or down.
+ */
+export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'> & Partial<Pick<StageProp, 'placement' | 'flight' | 'height'>>, ms: number, motion: StageMotion = 'cartoon'): PropState | null => {
+  if (prop.placement === 'flies') return flightAt(prop, ms);
   const keys = prop.keys;
   const first = keys[0]!;
   if (ms < first.atMs) return null;
@@ -337,12 +394,17 @@ export const castGradeOf = (tint: { colour: string; opacity: number }, share = C
 
 // ── The still check (R6) ─────────────────────────────────────────────────────
 
+/** How often a flight is read for the still check. */
+const FLIGHT_STILL_STEP_MS = 100;
+
 /**
  * The longest stretch (ms) of a stage scene in which nothing inside the frame
  * acts: no entrance or exit, pose swap, hop, talking, prop move or landing,
  * pop, shape appearing or turning, or camera move. Idle bob and effects do not
  * count; nor, on a calm stage, hops, talking or a landing's rebound (it draws
- * none of them). R6 wants this ≤ ~3 s.
+ * none of them). A thing that flies (KI-802) acts while it hangs in the air
+ * where the camera shows it: it rises and falls there, and turns round. R6
+ * wants this ≤ ~3 s.
  */
 export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: StageMotion = 'cartoon'): number => {
   const m = STAGE_MOTION;
@@ -364,6 +426,24 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: St
       const changes = prev.x !== k.x || prev.y !== k.y || (prev.rotation ?? 0) !== (k.rotation ?? 0) || (prev.scale ?? 1) !== (k.scale ?? 1);
       if (changes) spans.push([prev.atMs, k.atMs + (pr.landing === 'bounce' && !calm ? m.landingMs : 0)]);
     });
+    // Its picture is mirrored at each of its turns, whatever it is (the stage draws any prop's turns).
+    (pr.turns ?? []).forEach((t) => spans.push([t, t + m.squashMs]));
+    if (pr.placement !== 'flies' || !pr.flight?.bob) continue;
+    // In the air where the camera shows it, it rises and falls (read every FLIGHT_STILL_STEP_MS).
+    let from: number | null = null;
+    for (let ms = 0; ms < sceneMs; ms += FLIGHT_STILL_STEP_MS) {
+      const s = flightAt(pr, ms);
+      const cam = cameraAt(p.camera.keys, ms);
+      const sx = s ? 0.5 + cam.zoom * (s.x - 0.5 - cam.x) : -1;
+      const sy = s ? 0.5 + cam.zoom * (s.y - 0.5 - cam.y) : -1;
+      const swings = !!s && flightSwingAt(pr, s.y, s.scale) >= 0.5 && sx > 0 && sx < 1 && sy > 0 && sy < 1;
+      if (swings && from === null) from = ms;
+      if (!swings && from !== null) {
+        spans.push([from, ms]);
+        from = null;
+      }
+    }
+    if (from !== null) spans.push([from, sceneMs]);
   }
   for (const pop of p.pops) spans.push([pop.atMs, pop.atMs + m.actionMs]);
   for (const s of p.shapes) {

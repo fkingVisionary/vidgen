@@ -3,6 +3,7 @@ import { type RenderNarratorPlace, type RenderScene, type RenderSpec, type Rende
 import { cameraAt, type CameraPose, type ModeBand, narratorBox, placedCorner, propAt, type PropState, rotationAt, sceneTimings } from '@docengine/render';
 import { figureAt, propBox } from './captions.ts';
 import { figureClock, figureMask, figureState, type FigureClock, type FigureState, type NarratorFigure } from './figure.ts';
+import { stagesFlight } from './flight.ts';
 import { plainChange } from './framing.ts';
 import type { SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
@@ -485,6 +486,9 @@ function solveRun(c: Context, run: readonly number[], samples: Sample[], left: C
   const before = excess.reduce((a, b) => a + b, 0);
   if (before === 0) return null;
   const params = run.map((i) => stageOf(c.spec.scenes[i]!)!);
+  // A run with a shot that stages something in the air is not moved (KI-802): its camera shows the whole place, and
+  // any move of it would cut the flight off.
+  if (params.some(stagesFlight)) return null;
   // Guard frames: every shot of the run at a few moments, without him (the run moves as one).
   const guards = run.flatMap((i, k) =>
     G.shots.map((share) => {

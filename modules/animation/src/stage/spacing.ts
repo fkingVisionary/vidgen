@@ -1,7 +1,7 @@
 import type { RenderStageParams, StageActor, StagePose, StageProp } from '@docengine/core';
 import { facingAt, poseIndexAt } from '@docengine/render';
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
-import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
+import { FRAME_ASPECT, MAX_OVERLAP, flies } from './rules.ts';
 import type { SetSurfaces, Solid } from './surfaces.ts';
 
 /**
@@ -133,11 +133,11 @@ export function solidsStoodIn(p: Pick<RenderStageParams, 'actors'>, s: SetSurfac
   return solids.filter((k) => p.actors.some((a, i) => standsIn(a.x, hw[i]!, k)));
 }
 
-/** The stretch of floor across the middle of each large object that stands still in the scene. */
+/** The stretch of floor across the middle of each large object that stands still in the scene (one in the air, KI-802, stands on none). */
 export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: ReadonlySet<string>, aspect: SpriteAspect): [number, number][] {
   const out: [number, number][] = [];
   for (const prop of p.props) {
-    if (!large.has(prop.sprite) || !standsStill(prop)) continue;
+    if (!large.has(prop.sprite) || !standsStill(prop) || flies(prop)) continue;
     const a = aspect(prop.sprite);
     if (!a) continue;
     const half = (prop.height * a) / FRAME_ASPECT / 2;

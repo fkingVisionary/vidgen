@@ -3,11 +3,12 @@ import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } fr
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
+import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type PoseHead } from './pose-scale.ts';
@@ -16,7 +17,8 @@ import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, type LargeProps } from './scale.ts';
 import { seatedThrough } from './seated.ts';
-import { objectsKept, type Away } from './prop-cuts.ts';
+import { objectsKept, objectsLeft, type Away, type LeftObject } from './prop-cuts.ts';
+import { FLOOR_Y, flies } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
 import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
@@ -106,6 +108,8 @@ export interface BuiltScenes {
    * cannot be (absent without one).
    */
   corners?: Map<string, ClearedCorner>;
+  /** What the build lost of the flights it was asked for (KI-802), by scene: those stood on the ground, and those left out. */
+  flights: FlightsLost;
 }
 
 export function buildScenes(a: {
@@ -162,6 +166,12 @@ export function buildScenes(a: {
   captions?: NarratorBox | null;
   /** With `narrator`: the room each of his presenter beats needs, by the id of the stage scene it is in (KI-760); absent: none. */
   rooms?: ReadonlyMap<string, NarratorBox>;
+  /**
+   * What the render knows of flight (KI-802, flight.ts): which props are aircraft, each set's open sky, which way a
+   * drawing faces. With it an aircraft staged in the air flies in its set's sky; absent (every other look), whatever
+   * was staged in the air is set back on the ground.
+   */
+  flight?: Flight;
 }): BuiltScenes {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
@@ -310,6 +320,18 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const reports: BuiltScenes['reports'] = [];
   const fallbacks: BuiltScenes['fallbacks'] = [];
   const caught: BuiltScenes['caught'] = [];
+  const flights: FlightsLost = new Map();
+  // A scene with what was staged in the air decided (flightsDecided), its camera on the whole place where something
+  // flies; as it was where that would make it invalid.
+  const flightsOf = <T extends { params: RenderStageParams; notes: string[] }>(f: T, id: string, sceneMs: number, read: SetSurfaces | null): T => {
+    const bg = f.params.set.background ?? '';
+    const decided = flightsDecided(f.params, a.flight, { room: a.places?.rooms.get(bg), painted: paintedVehicles((read?.keepClear ?? []).map((k) => k.label)) });
+    const widened = wideForFlight(decided.params);
+    const ok = RenderStageParams.safeParse(widened.params);
+    if (!ok.success || stageIssues(ok.data, sceneMs).length) return { ...f, notes: [...f.notes, 'deciding what flies skipped: it would have made the scene invalid'] };
+    loseFlights(flights, id, decided);
+    return { ...f, params: ok.data, notes: [...f.notes, ...decided.notes, ...widened.notes] };
+  };
   // Each visit to a place lit with one light, a move in time within one place marked with a dip (KI-765), by the sets
   // the scenes stand in once dressed.
   const sets = withSets(a.planned, has, a.anchorPath);
@@ -363,11 +385,16 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const f = model && (model.swapped.length || model.kept.length) ? { ...whole, params: stoodIn ? modelled!.data! : whole.params, notes: [...whole.notes, ...(stoodIn ? offModelNotes(model.swapped, model.kept) : offModelNotes([], [...model.kept, ...model.swapped]))] } : whole;
     const o = openingsFolded(f.params);
     const ok = o.notes.length ? RenderStageParams.safeParse(o.params) : null;
-    const opened = ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
-    const read = a.surfaces.get(opened.params.set.background ?? '') ?? null;
+    const folded = ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
+    const read = a.surfaces.get(folded.params.set.background ?? '') ?? null;
+    // What was staged in the air (KI-802): an aircraft under its set's open sky stays there for the flight pass, the
+    // camera on the whole place; anything else is back under gravity, or left out where it cannot be.
+    const opened = folded.params.props.some(flies) ? flightsOf(folded, x.id, x.endMs - x.startMs, read) : folded;
     const on = onItsFloor(opened, read);
     return { f: on, stand: onFloor(read, on.params.set.floor)?.stand, sceneMs: x.endMs - x.startMs };
   });
+  // A flight shot's camera is on the whole place from here on (a framing carried into it at a cut pulls back to it).
+  const wide = floored.map((g) => !!g && g.f.params.props.some(flies));
   const feet = feetOf(floored, a.feet);
   const scaled = floored.map((g) => (g ? atSetScale(withFoot(g.f, feet), g.stand, g.sceneMs) : null));
   // A person who sits in a place sits in one drawing there, its chair with them, from the first frame of their visit to
@@ -430,7 +457,40 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const fitting = a.places ? vehiclesThatFit(kept.params, { room: a.places.rooms.get(bg), painted: (a.surfaces.get(bg)?.keepClear ?? []).map((k) => k.label), vehicles: a.places.vehicles }) : null;
     const fit = fitting ? guarded(kept.params, 'keeping vehicles where they fit', fitting) : { params: kept.params, notes: [] };
     if (fitting && fit.params === fitting.params) f.notes.push(...fitting.notes);
-    const lit = { params: fit.params };
+    // What flies is laid in its set's open sky (KI-802): exactly from where the shot before left it at a straight cut
+    // within the place (its size, the way it faced and its rise and fall with it), or where its drawing last came to
+    // rest here; never at rest over what the narrator keeps clear through this visit.
+    const before = a.flight && a.places && place && !dip ? lastShots.get(place) : undefined;
+    const leftHere = before && before.index === i - 1 && (fit.params.props.some(flies) || before.params.props.some((y) => flies(y) && !!y.flight)) ? objectsLeft(before.params, before.sceneMs) : [];
+    // What the shot before left in the air and this one stages on the ground comes down to it, the camera on the whole place.
+    const hung = leftHere.filter((l) => aloftAt(l.prop, l.y));
+    const landing = a.flight && hung.length ? landingsOf(fit.params, a.flight, (sprite) => hung.some((l) => l.prop.sprite === sprite)) : null;
+    const landed = landing?.notes.length ? guarded(fit.params, 'bringing down what was left in the air', { params: wideForFlight(landing.params).params }) : { params: fit.params };
+    if (landing?.notes.length && landed.params !== fit.params) {
+      f.notes.push(...landing.notes);
+      wide[i] = true;
+    }
+    // Each object left is one prop's: two aircraft of one drawing each carry on from their own, the nearer across.
+    const taken = new Set<LeftObject>();
+    const wasAt = (sprite: string, near: number): FlightWas | undefined => {
+      const l = leftHere.filter((y) => y.prop.sprite === sprite && !taken.has(y)).sort((u, v) => Math.abs(u.x - near) - Math.abs(v.x - near))[0];
+      if (!l) return undefined;
+      taken.add(l);
+      return { x: l.x, y: l.y, aloft: aloftAt(l.prop, l.y), height: l.prop.height, scale: l.scale, flip: l.flip, phase: l.phase, ground: l.prop.flight?.groundY };
+    };
+    const flown = a.flight && landed.params.props.some(flies) ? flyProps(landed.params, a.flight, { floorY: surfacesAt(a.surfaces, landed.params.set)?.floorY ?? FLOOR_Y, sceneMs, aspect: a.spriteAspect, rested: (sprite) => placed.get(place)?.get(sprite)?.[0], wasAt, clear: box }) : null;
+    const flying = flown ? guarded(landed.params, 'placing what flies', flown) : { params: landed.params, notes: [] };
+    if (flown && flying.params === flown.params) {
+      f.notes.push(...flown.notes);
+      loseFlights(flights, x.id, flown);
+    }
+    // Nothing staged in the air is left there unplaced: it would hang wherever its keys put it.
+    const unflown = flying.params.props.filter((y) => flies(y) && !y.flight);
+    if (unflown.length) {
+      f.notes.push(`${unflown.map((y) => `prop ${y.id}`).join(', ')} left out: staged in the air, and not placed there (KI-802)`);
+      loseFlights(flights, x.id, { left: unflown.length });
+    }
+    const lit = { params: unflown.length ? { ...flying.params, props: flying.params.props.filter((y) => !unflown.includes(y)) } : flying.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
     // On the floor of the set its people stand on (KI-781): its own floor line and the tables standing on it.
     const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, surfacesAt(a.surfaces, lit.params.set), a.grounded, a.large));
@@ -609,8 +669,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const carrying = a.places ? continuousFraming(turned, lastFraming) : null;
     const carried = carrying ? guarded(turned, 'carrying the camera on', carrying) : { params: turned, notes: [] };
     if (carrying && carried.params === carrying.params) f.notes.push(...carrying.notes);
-    const pre = guarded(carried.params, 'framing the actors', keepActorsInFrame(carried.params, a.spriteAspect));
-    const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
+    // A flight shot that opens on the last shot's framing pulls back from it to the whole place (KI-802).
+    const pulling = wide[i] && carrying && carried.params === carrying.params && carried.params !== turned ? pulledBack(carried.params, sceneMs) : null;
+    const pulled = pulling && pulling.params !== carried.params ? guarded(carried.params, 'pulling the camera back for what flies', pulling) : { params: carried.params, notes: [] };
+    if (pulling && pulling.params !== carried.params && pulled.params === pulling.params) f.notes.push(...pulling.notes);
+    const pre = guarded(pulled.params, 'framing the actors', keepActorsInFrame(pulled.params, a.spriteAspect));
+    const moved = ensureMotion(pre.params, sceneMs, maxHold, motion, a.spriteAspect);
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
     // Nothing that must be seen under the burned captions (KI-739): once the camera is final, a prop under the band is set
     // down clear of it all through the shot (and clear of the narrator's corner, which would only move it back).
@@ -632,7 +696,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const cornered = clearing?.cleared && clearing.changed ? guarded(banded.params, clearBox === corner ? "keeping the narrator's corner clear" : "keeping the narrator's corner and the room for his presenter beat clear", clearing) : { params: banded.params, notes: [] };
     const clearedHere = !!clearing?.cleared && clearing.changed && cornered.params === clearing.params;
     if (clearedHere) f.notes.push(...(clearBox === corner ? clearing!.notes : ofBox(clearing!.notes)));
-    const framed = { params: cornered.params, changed: pre.changed + post.changed, stoodIn: pre.params === carried.params ? 0 : pre.moved };
+    const framed = { params: cornered.params, changed: pre.changed + post.changed, stoodIn: pre.params === pulled.params ? 0 : pre.moved };
     const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
@@ -752,7 +816,26 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       if (c) corners!.set(x.id, { ...c, params: going.params });
     }
   }
-  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}) }, needs, jumps };
+  // The last guard of what flies (KI-802), once every camera is final: a camera that cuts off something its shot stages
+  // in the air is put back on the whole place. No pass above may cut one off, so in a sound build this changes nothing.
+  if (a.flight) {
+    const kept = flightsKept(final, { aspect: a.spriteAspect });
+    for (const [id, ns] of kept.notes) reports.find((r) => r.id === id)?.notes.push(...ns);
+    if (kept.changed) {
+      kept.scenes.forEach((x, i) => {
+        if (x === final[i]) return;
+        final[i] = x;
+        const still = stills.find((s) => s.id === x.id);
+        if (still) {
+          still.longestStillMs = longestStillMs(x.params as RenderStageParams, x.endMs - x.startMs, motion);
+          still.ok = still.longestStillMs <= maxHold;
+        }
+        const c = corners?.get(x.id);
+        if (c) corners!.set(x.id, { ...c, params: x.params as RenderStageParams });
+      });
+    }
+  }
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), flights }, needs, jumps };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */
@@ -790,9 +873,10 @@ export interface JoinOpts {
 
 /**
  * `after` (a scene's camera changed from `fromMs` to `toMs`) when it is as good as `before`: valid, nothing in the
- * narrator's corner in a frame where nothing was, no one cut off in a frame where no one was, nothing under the
- * captions that was not (KI-739: a prop, a face or hands, by the cut's check), still for no longer, and holding by the
- * caller's own test (`o.holds`) of that side of the cut.
+ * narrator's corner in a frame where nothing was, no one cut off in a frame where no one was, nothing the shot stages in
+ * the air cut off in a frame where it was whole (KI-802), nothing under the captions that was not (KI-739: a prop, a
+ * face or hands, by the cut's check), still for no longer, and holding by the caller's own test (`o.holds`) of that
+ * side of the cut.
  */
 function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, o: JoinOpts, side: 'a' | 'b' = 'b'): RenderStageParams | null {
   const parsed = RenderStageParams.safeParse(after);
@@ -803,9 +887,11 @@ function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: nu
     const was = new Set(cornerFrames(before, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect));
     if (cornerFrames(q, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect).some((frame) => !was.has(frame))) return null;
   }
+  const flying = stagesFlight(q);
   for (let frame = 0; frame < framesOf(sceneMs); frame++) {
     const ms = frameMs(frame);
     if (ms >= fromMs && ms <= toMs && !holdsEveryoneAt(q, ms, o.aspect) && holdsEveryoneAt(before, ms, o.aspect)) return null;
+    if (flying && ms >= fromMs && ms <= toMs && !flightsWholeAt(q, ms, o.aspect) && flightsWholeAt(before, ms, o.aspect)) return null;
   }
   if (o.band) {
     const look = { ...(o.aspect ? { aspect: o.aspect } : {}), ...(o.large ? { large: o.large } : {}) };
@@ -947,7 +1033,7 @@ function clearedFor(params: RenderStageParams, sceneMs: number, corner: ReturnTy
   const opts = { fps: RENDER_LIMITS.fps, surfaces: o.where ?? null, ...(o.aspect ? { aspect: o.aspect } : {}), ...(o.large ? { large: o.large } : {}), band: o.band ?? null };
   const c = clearNarratorZone(params, sceneMs, corner, opts);
   if (!c.cleared || !c.changed || longestStillMs(c.params, sceneMs, o.motion) <= o.maxHold) return c;
-  const moved = ensureMotion(c.params, sceneMs, o.maxHold, o.motion);
+  const moved = ensureMotion(c.params, sceneMs, o.maxHold, o.motion, o.aspect);
   const again = clearNarratorZone(moved.params, sceneMs, corner, opts);
   return again.cleared ? { ...again, changed: true, notes: [...c.notes, ...again.notes, 'motion added again after the camera was eased'] } : c;
 }

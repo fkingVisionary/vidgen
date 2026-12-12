@@ -4252,8 +4252,8 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 After story 1 was staged end to end by the system and watched, each class of
 fault seen got a check any story's build runs, a fix the build makes by
 itself where one is safe, and a count on the report where it is not
-(SW-060, SW-061, SW-063, SW-064, SW-065). No rule names a story, a place or a
-drawing.
+(SW-060, SW-061, SW-063, SW-064, SW-065, SW-066). No rule names a story, a place
+or a drawing.
 
 - Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):
   the art director lists whom each character also plays, the choreographer
@@ -4316,6 +4316,151 @@ drawing.
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
 them presented; no one cut off by the frame.
+
+### Things that fly (KI-802, SW-066)
+
+Every prop obeys gravity (PILOT-FIX-4, PILOT-FIX-5a): it rests on a surface,
+moves along the floor or is thrown in an arc, and a vehicle stands on the
+ground. The one exception is an aircraft in flight, and every part of it is
+decided by code (`stage/flight.ts`); the choreographer only says that it
+flies and roughly where.
+
+- What flies: a prop whose name calls it one of `FLYING_KINDS` (helicopter,
+  aeroplane, airship, hot-air balloon; `flyingKindOf` in `stage/places.ts`,
+  read as the large kinds are) and that the choreographer gave placement
+  `flies` (`StageProp.placement` in `packages/core`), with keys across the
+  sky (y 0.05 to 0.3, `FLIGHT.staged`) and, for a take-off or a landing, a
+  key on the ground (y from 0.5, `FLIGHT.groundFrom`). Anything else given
+  that placement goes back under gravity (`flightsDecided`), as does every
+  such prop in a render that stages no flight.
+- The sky of a set (`skyOf`; `skyRead` and `setSkyOf` in
+  `stage/set-sky.ts`): the local depth model reads sky as the far plane
+  and nothing else, so a column's sky is its unbroken run of far pixels
+  (`SKY.far`) from the picture's top edge. The sky's bottom is the depth
+  65% of the columns reach (`SKY.across`: a mast or a tree top standing
+  into it is flown in front of); under 12% of the height (`SKY.minBottom`)
+  the picture shows no open sky. It is measured once a picture and kept in
+  a note beside it (`library/channels/<channel>/sky/sky-<hash>.json`,
+  `SKY_VERSION`); a measure that fails stores nothing and the set counts as
+  not read, and a note that cannot be written costs the next render its
+  measuring again, never this one its measure. The job reads the skies
+  after the sets are painted, again after a drawing is painted again and
+  again after a re-staging (`readSkies` in `stage/job.ts`), only on the
+  look that stages flight, only for a plan that has an aircraft, and never
+  with MOCK pictures.
+- Where (`flightsDecided`, before anything else of the scene is settled):
+  left out in a room (`placesOf`'s rooms) and where the set has that kind
+  painted in (`paintedVehicles`, from the labels the surfaces reading
+  gives); in a set with no open sky, or whose sky was not read, it stands
+  on the ground where its path touches the ground and is left out where it
+  never does; on an insert card it is shown still; one whose keys are all
+  on the ground just stands there.
+- How (`flyProps`, after `vehiclesThatFit`): the band it flies in runs from
+  `FLIGHT.margin.top` (2%) under the frame's top to `FLIGHT.margin.bottom`
+  (1%) over the sky's bottom, and never lower than `FLIGHT.lowest` (the
+  middle of the picture). Its height in the air is the smallest of its
+  ground height times `FLIGHT.far` (0.6), the band times `FLIGHT.fill`
+  (0.8) and what keeps it within `FLIGHT.across` (half the picture's
+  width): one size for a place; under `FLIGHT.least` (6% of the frame) it
+  is left out. Keys in the air carry `scale` (the air height over the
+  ground height) and a y laid from the staged range onto the band; an x
+  beyond an edge is pushed fully out of the picture (half its width and
+  `FLIGHT.out`), an x inside is clamped so that it is whole. Keys on the
+  ground stand at `flight.groundY` (the floor line less half its height),
+  right of the narrator's kept-clear box. It is drawn behind the people (z
+  at most 9), with no arc and no landing bounce. Nose first on every leg:
+  `flip` mirrors it where its known front is not the way its first leg
+  goes, and `turns` holds the start of each later leg that goes the other
+  way (a leg is a move of more than `FLIGHT.heading` across). What is
+  inside the picture at its first key is there from the first frame (no
+  pop-in); in a shot with nobody on its stage a path from beyond an edge
+  is retimed to set off with the shot and end with it. An aeroplane
+  (`hovers: false`) flies through from beyond one edge to beyond the
+  other.
+- Its front (`Flight.front`): a helicopter's from its shape (`tailFront`:
+  the cabin is the heaviest run of full columns of its alpha, the tail the
+  side whose mass reaches further from it; `drawnFront` reads the
+  drawing); any aircraft's is also asked of the cast review
+  (`FRONTS_REVIEW_LINE`, `CastReviewOutput.fronts`), and the shape's answer
+  wins where it has one. A balloon has none (`faces: false`). An aircraft
+  whose front is not known flies as drawn and is counted. Fronts and skies
+  are read again after a drawing is painted again.
+- Cut to cut: the place's own coordinates are the truth, and a flight's
+  keys are never moved or resized for a camera. `objectsLeft`
+  (`stage/prop-cuts.ts`) says where each object was when the shot before
+  ended (for a flyer: its spot, drawn height, scale, mirroring and how far
+  into its rise and fall it was, however small it is); `wasAt` in
+  `stage/build.ts` hands the nearest one of the same drawing to
+  `flyProps` (`FlightWas`), which starts the path exactly there: what hung
+  in the air does not take off again, what stood on the ground lifts off
+  from there over `FLIGHT.climbMs` (1.5 s), and `landingsOf` has one the
+  next shot stages standing come down to it, the camera wide. Where it
+  must turn round to set off at once, it holds for `FLIGHT.turnMs` (0.3 s)
+  and turns then, not in the cut's own frame. `flight.phase` carries the
+  rise and fall on. `objectsKept` keeps one left hanging in the air, or
+  landed, into the next shot that staged none (an id `kept…`), framed as
+  that shot frames its own staging.
+- The camera: `wideForFlight` gives a shot that stages a flight
+  (`stagesFlight`: a `flies` prop that is not carried in) one key on the
+  whole place (zoom 1), and `stage/set-scale.ts` moves it no closer; where
+  the shot opens on the framing carried in from the shot before,
+  `pulledBack` eases to the whole place over `FLIGHT.pullMs` (1.2 s). No
+  later pass may newly cut a staged flight off (`flightsWholeAt`, read
+  every `FLIGHT.stepMs`; an opening framing left within
+  `FLIGHT.revealMs`, 1.5 s, is a reveal and does not count): the joins at
+  cuts and the frame's edges (`asGood` in `stage/build.ts`), the
+  narrator's presenter beats (`presenterRoom` in `stage/narrator.ts`), the
+  lines of the set (`solveRun` in `stage/lines.ts`), and the cut-ins that
+  break a long hold, which `ensureMotion` (`stage/motion.ts`) does not
+  make while a flight is in the air nor just before (`aloftSpans`). A last
+  guard, `flightsKept`, runs over the built scenes at the end of
+  `buildScenes` and again in the job after the narrator's presenter beats:
+  a camera that still cuts a staged flight off is put back on the whole
+  place, with a note, where that is valid (`RenderStageParams`,
+  `stageIssues`); what is cut off even so is counted (`flightsCut`).
+- The narrator (`stage/narrator.ts`): his corner is not clear of an
+  aircraft standing or landed in it (`cornerHit`); one moving through is no
+  bar. A flight at rest keeps clear of his kept-clear box (`clear`).
+- The renderer (`flightAt` in `compositions/stage-motion.ts`): an even
+  speed along the keys, easing only where it sets off from rest or comes
+  to rest inside the picture; a rise and fall of `flight.bob` of its drawn
+  height (a helicopter 3%), about every 1.7 s, from `flight.phase` on,
+  dying away near `flight.groundY`; the drawing mirrored by `flip`, turned
+  at each of `turns` (`propMirroredAt`). The still check (`longestStillMs`)
+  counts its swing where the camera shows it, and any prop's turn.
+- The people rule (`presentShare` in `stage/staging.ts`): an aircraft
+  placed in flight counts as the story's people being in the shot while it
+  is inside the picture (`flightSpans`), so the shot is not sent back for
+  want of people and is not left empty (`stage/empty.ts`). Where a shot's
+  flight could not be flown and the shot still breaks the rule,
+  `stagingProblems` adds to its reason that nothing can be flown in that
+  set.
+- The prompts, on the cut-out cartoon without a guide only
+  (`cartoonWithoutGuide`): `FLIGHT_STAGING_RULE` after `LARGE_STAGING_RULE`
+  and a FLIES mark in the cast brief (`stage/prompts.ts`),
+  `FLIGHT_OBJECTS_RULE` after `LARGE_OBJECTS_RULE` (`stage/direction.ts`),
+  `FLIGHT_LOOK_LINE` after `SCALE_LOOK_LINE` (`stage/look.ts`), and the
+  review's FRONTS line only where the cast has an aircraft with a front.
+  The older lines are unchanged; such a render's checkpoint version carries
+  `SCALE_PROMPT_SUFFIX` (`scale-3`). The placement `flies` is in every
+  look's answer format; on another look nothing says so and code puts such
+  a prop back under gravity.
+- Counted (`flightReport`, `FlightTally`): in the air, stood on the ground
+  instead, left out, flown as drawn, cut off by the frame; the build keeps
+  what each scene lost (`FlightsLost`, `BuiltScenes.flights`), and the
+  job's 'flight' check is information only (`INFORMATION_CHECKS`). The
+  continuity check (`stage/continuity.ts`) reads every large object at a
+  straight cut within one place: `SIZE` where it is drawn a tenth or more
+  larger or smaller (`OBJECT_SIZE_MIN`), `TURN` where it is mirrored. What
+  hangs in the air (`aloftAt`) is not held to a cutaway: gone when the
+  story comes back, it flew on; there when it was not, it flew in.
+
+Story 1's sets measured: its three roofs 0.33 to 0.34 deep, the depot yard
+0.18, the police hangar's forecourt 0.17; the map, the forest edge and
+every room none. Not yet: a flight over a set with the aircraft painted in
+(KI-803), anything that flies but an aircraft, the open sky of each set in
+the choreographer's first brief, and a standing aircraft as a thing the
+people are spaced around.
 
 ## 20. Decisions
 

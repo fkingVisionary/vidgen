@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageCameraKey } from '@docengine/core';
-import { ACTOR_HEIGHT, FLOOR_Y, halfWidth, isInsertCard } from './rules.ts';
+import { ACTOR_HEIGHT, FLOOR_Y, flies, halfWidth, isInsertCard } from './rules.ts';
 import type { Stand } from './surfaces.ts';
 
 /**
@@ -25,7 +25,9 @@ import type { Stand } from './surfaces.ts';
  * - The camera shows the staging as it was composed: as much closer as the staging shrank, as far as the zoom allows
  *   (RENDER_LIMITS.maxZoom, its zooms in proportion), looking where the staging went, inside the set. Where the zoom
  *   runs out, the people are drawn smaller than composed and nearer the middle of the picture. A shot with nobody in
- *   it keeps its zoom (an establishing shot shows the whole place).
+ *   it keeps its zoom (an establishing shot shows the whole place), and so does a shot with something in the air
+ *   (KI-802, flight.ts): its camera shows the whole place, sky and all, and what flies is at the set's size, its path
+ *   left to the flight pass.
  *
  * Everything after (the spacing, keeping people where they stood in a place, the narrator's corner, the captions)
  * works on the staging at the set's scale. A set with several floors (a building drawn cut open, a raised bench) lays
@@ -110,9 +112,12 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
     height: round3(clamp(a.height * k, L.actorHeight.min, L.actorHeight.max)),
   }));
   const props = p.props.map((x) =>
-    // A piece of the set is cut from it where it is: it stays there, at its size.
-    x.piece ? x : { ...x, height: round3(Math.max(0.02, x.height * k)), arc: Math.round(x.arc * k), keys: x.keys.map((key) => ({ ...key, x: round3(offX(key.x)), y: round3(offY(key.y)) })) },
+    // A piece of the set is cut from it where it is: it stays there, at its size. A thing in the air (KI-802) is at the
+    // set's size, its path the flight pass's to lay in the set's sky.
+    x.piece ? x : flies(x) ? { ...x, height: round3(Math.max(0.02, x.height * k)) } : { ...x, height: round3(Math.max(0.02, x.height * k)), arc: Math.round(x.arc * k), keys: x.keys.map((key) => ({ ...key, x: round3(offX(key.x)), y: round3(offY(key.y)) })) },
   );
+  // A flight shot's camera shows the whole place (flight.ts): it is not taken in to the people.
+  const flying = p.props.some(flies);
   const pops = p.pops.map((x) => ({ ...x, x: round3(unit(X(x.x))), y: round3(unit(Y(x.y))), size: Math.max(L.popSize.min, Math.round(x.size * k)) }));
   const shrunk = k < SET_SCALE_STILL.scale;
   const shapes = p.shapes.map((x) => ({
@@ -125,7 +130,7 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
     ...(x.tail ? { tail: { x: round3(offX(x.tail.x)), y: round3(offY(x.tail.y)) } } : {}),
   }));
   let past = 0;
-  const keys = p.camera.keys.map((c): StageCameraKey => {
+  const keys = flying ? p.camera.keys : p.camera.keys.map((c): StageCameraKey => {
     const zoom = round3(Math.min(RENDER_LIMITS.maxZoom, c.zoom * s.zoom));
     // Inside the room the zoom leaves, rounded toward the middle (rounding out once looked 0.0001 past the set), and
     // down as far as the set's foot is carried (KI-783).
@@ -138,6 +143,6 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
   });
   const people = p.actors.length ? `a standing adult is drawn ${round2(stand.person)} of the frame tall here, the staging drew ${round2(stagedAdult(p.actors))}: ` : '';
   const how = shrunk ? `the staging shrunk to ${Math.round(k * 100)}% and stood on the set's floor (feet at ${round2(stand.y)})` : `the people stood on the set's floor (feet at ${round2(stand.y)})`;
-  const camera = s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
+  const camera = flying ? ', the camera on the whole place (something flies in the shot)' : s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
   return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes: [`at the set's own scale (KI-694): ${people}${how}${camera}`], past: round3(Math.max(0, past)) };
 }

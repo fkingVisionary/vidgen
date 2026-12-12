@@ -4,6 +4,7 @@ import { propBox } from './captions.ts';
 import { plainChange } from './framing.ts';
 import type { SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
+import { flies } from './rules.ts';
 import type { SetSurfaces } from './surfaces.ts';
 
 /**
@@ -133,9 +134,9 @@ const propMoving = (p: StageProp, ms: number): boolean => {
   return a.x !== b.x || a.y !== b.y || (a.scale ?? 1) !== (b.scale ?? 1);
 };
 
-/** A prop's box where it rests at a time; null where it is not shown, moving, riding a shape or cut from the set (its picture's thing counts instead). */
+/** A prop's box where it rests at a time; null where it is not shown, moving, in the air (KI-802), riding a shape or cut from the set (its picture's thing counts instead). */
 function restingBox(prop: StageProp, ms: number, aspect?: SpriteAspect): Box | null {
-  if (prop.attachTo !== undefined || prop.piece) return null;
+  if (prop.attachTo !== undefined || prop.piece || flies(prop)) return null;
   const st = propAt(prop, ms);
   if (!st || st.scale < 0.05 || propMoving(prop, ms)) return null;
   return propBox(prop, st, aspect);

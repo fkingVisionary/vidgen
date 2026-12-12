@@ -1,4 +1,6 @@
 import type { RenderStageParams } from '@docengine/core';
+import { flightSpans } from './flight.ts';
+import { flies } from './rules.ts';
 
 /**
  * A shot left empty (KI-799).
@@ -23,19 +25,19 @@ import type { RenderStageParams } from '@docengine/core';
 /** "For most of the shot": a shot showing something of the story for less than this share of it is left empty (the people rule's PEOPLE_MIN_SHARE). */
 export const STORY_MIN_SHARE = 0.5;
 
-type Shown = Pick<RenderStageParams, 'actors' | 'props' | 'pops' | 'shapes'>;
+type Shown = Pick<RenderStageParams, 'actors' | 'props' | 'pops' | 'shapes'> & Partial<Pick<RenderStageParams, 'camera'>>;
 
 /**
  * The share of a scene something of the story is on screen for: a person from their entrance to their exit, an
- * object from its first key on (a piece cut from the set is the set's own), words from when they pop to when they go,
- * a drawn shape for the whole scene.
+ * object from its first key on (a piece cut from the set is the set's own; a thing that flies, KI-802, while the
+ * camera shows it), words from when they pop to when they go, a drawn shape for the whole scene.
  */
 export function storyShare(p: Shown, sceneMs: number): number {
   if (sceneMs <= 0) return 0;
   if (p.shapes.length) return 1;
   const spans = [
     ...p.actors.map((a) => [a.enter.atMs, a.exit?.atMs ?? sceneMs] as const),
-    ...p.props.filter((x) => !x.piece).map((x) => [x.keys[0]!.atMs, sceneMs] as const),
+    ...p.props.filter((x) => !x.piece).flatMap((x) => (flies(x) ? flightSpans(x, sceneMs, p.camera?.keys) : [[x.keys[0]!.atMs, sceneMs] as const])),
     ...p.pops.map((x) => [x.atMs, x.untilMs ?? sceneMs] as const),
   ]
     .map(([s, e]) => [Math.max(0, s), Math.min(sceneMs, e)] as const)

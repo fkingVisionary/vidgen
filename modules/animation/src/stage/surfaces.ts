@@ -3,7 +3,8 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
-import { FLOOR_Y, isInsertCard } from './rules.ts';
+import { aloftAt } from './flight.ts';
+import { FLOOR_Y, flies, isInsertCard } from './rules.ts';
 import { onTheFloor, type LargeProps } from './scale.ts';
 
 /**
@@ -373,13 +374,15 @@ export function restingPlace(x: number, height: number, s: SetSurfaces | null, f
  * a moving prop that stops inside the frame lands on one. Resting props go
  * behind the actors (they stand in front of the furniture). A large object
  * (`large`) stands on the floor all the way, behind the actors, wherever it
- * rests or drives. Returns what moved.
+ * rests or drives. A thing in the air (KI-802) is the flight pass's, as placed.
+ * Returns what moved.
  */
 export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false, large?: Pick<LargeProps, 'sprites'>): { params: RenderStageParams; notes: string[] } {
   // An insert card has no floor and no furniture: its object is shown in the middle of the card.
   if (isInsertCard(p)) return { params: p, notes: [] };
   const notes: string[] = [];
   const props: StageProp[] = p.props.map((prop) => {
+    if (flies(prop)) return prop;
     if (large?.sprites.has(prop.sprite)) {
       const floored = onTheFloor(prop, s?.floorY ?? FLOOR_Y);
       const last = floored.keys[floored.keys.length - 1]!;
@@ -483,6 +486,8 @@ export function placedAfter(p: RenderStageParams, before: Placed | undefined): P
     if (prop.attachTo !== undefined) continue;
     const last = prop.keys[prop.keys.length - 1]!;
     if ((prop.placement ?? 'rests') === 'moves' && !inFrame(last.x, last.y)) continue;
+    // A thing that flies came to rest here only where it landed (KI-802).
+    if (flies(prop) && (aloftAt(prop, last.y) || !inFrame(last.x, last.y))) continue;
     here.set(prop.sprite, [...(here.get(prop.sprite) ?? []), last.x]);
   }
   for (const [sprite, xs] of here) out.set(sprite, xs);
@@ -509,14 +514,16 @@ const REST_TOLERANCE = 0.012;
  * shown large in the middle of the card, which is the other allowed way to
  * show a lone object. A large object (`large`, PILOT-FIX-5a) is held to its
  * own cap instead, and is in order only with every key on the floor line. A
- * piece of the set (KI-787) is the set itself, where it is in the picture.
+ * piece of the set (KI-787) is the set itself, where it is in the picture, and
+ * a thing in the air (KI-802) is where the flight pass put it: in the open sky
+ * of its set's picture, or standing on the ground where it takes off or lands.
  */
 export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): PropIssue[] {
   if (isInsertCard(p)) return [];
   const floor = s?.floorY ?? FLOOR_Y;
   const issues: PropIssue[] = [];
   for (const prop of p.props) {
-    if (prop.piece) continue;
+    if (prop.piece || flies(prop)) continue;
     if (large?.sprites.has(prop.sprite)) {
       if (prop.height > large.maxHeight + 1e-9) {
         issues.push({ prop: prop.id, kind: 'too-large', why: `it is ${round3(prop.height)} of the frame tall (a large object is at most ${large.maxHeight}; a standing person is about 0.55)` });

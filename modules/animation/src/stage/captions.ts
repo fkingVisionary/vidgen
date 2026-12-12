@@ -2,7 +2,7 @@ import type { NarratorBox, RenderStageParams, StageActor, StageProp } from '@doc
 import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import { isKept } from './prop-cuts.ts';
-import { FLOOR_Y, FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
+import { FLOOR_Y, FRAME_ASPECT, flies, halfWidth, isInsertCard } from './rules.ts';
 import type { SetSurfaces } from './surfaces.ts';
 
 /**
@@ -143,9 +143,9 @@ const momentsOf = (sceneMs: number): number[] => {
   return out;
 };
 
-/** Whether a prop is one the captions must leave clear: not riding a shape, not a piece of the set, not a large object. */
+/** Whether a prop is one the captions must leave clear: not riding a shape, not a piece of the set, not a large object, not a thing in the air (KI-802). */
 // Not an object carried on from the shot before (KI-766): the place's, not the shot's, and where it was left.
-const isChecked = (prop: StageProp, large?: ReadonlySet<string>) => prop.attachTo === undefined && !prop.piece && !large?.has(prop.sprite) && !isKept(prop);
+const isChecked = (prop: StageProp, large?: ReadonlySet<string>) => prop.attachTo === undefined && !prop.piece && !large?.has(prop.sprite) && !flies(prop) && !isKept(prop);
 
 export interface CaptionOptions {
   /** A sprite's width against its height (absent: a standing figure's, a prop about as wide as tall). */

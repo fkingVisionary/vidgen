@@ -1782,6 +1782,9 @@ anchor's clothes, so they were rejected and the court had one figure. On Say Wha
   in a place of the story with its people acting out what it shows (more and less, before and after), with no chart
   and no words; the narration says the figures and the dates. It is never set in a set painted as a chart.
 
+Since SW-066 (KI-802): an aircraft the story shows in the air is staged flying in the open sky of its set, far-off
+small; on the ground it stands at its real height as above, and everything else stays on the floor.
+
 Every other channel is as it was. The owner can ask for labelled maps back; that is a change to this decision.
 
 ## SW-049: Faults are fixed at the step that makes them; a video is rendered once
@@ -2440,7 +2443,8 @@ KI-799 (narrowed), under SW-063's rule: a check any story's build runs, a fix it
   plan he presents 6 of them in 5 beats; 2 fall where that render's narrator was away. The opening was rendered again:
   the depot yard at 0:22 is presented.
 - **Left.** Things that fly are not staged in the sky: the direction for a shot whose people are never shown asks for
-  "the helicopter in the sky", and large objects are grounded. A shot he is away in is counted, not presented.
+  "the helicopter in the sky", and large objects are grounded (since SW-066 an aircraft is staged in flight). A shot he
+  is away in is counted, not presented.
 
 ## SW-065: A reader that knows what it sees is asked about the white the local tests leave
 
@@ -2506,3 +2510,104 @@ model used without naming it (the reader's accuracy would change with a setting 
 region asked about (the small ones are where the one wrong call was, and cost the most for the least white); a
 separate, owner-started job for a library's first reading (cleaner accounts, but two ways to do one thing: it can
 follow if a render's share proves too small).
+
+## SW-066: An aircraft the story shows in the air is staged flying, and code decides where and how
+
+Date: 2026-12-12. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art),
+on the owner's note after watching the opening the system built: "a few empty scenes like this one but it's looking
+really strange keep pushing until the system is basically flawless front to back I don't want to have to be fixing
+issues like this throughout the build and future". Built as KI-802 (narrowed), under SW-063's rule: a check any
+story's build runs, a fix it makes by itself, a count on the report. It amends SW-048 ("a vehicle ... standing on the
+floor behind the people") for an aircraft in flight, and nothing else.
+
+- **Why the yard was empty.** After story 1's early renders drove a car across the sky and hung a helicopter over a
+  hangar (KI-612; the owner: "These sort of multiple limbs floating cars issue should never occur in the final
+  system"), every prop was put under gravity: it rests on a surface, moves along the floor or is thrown in an arc, and a vehicle stands on the
+  ground. That left no way to show a helicopter flying, which is what story 1 is about: its storyboard has the stolen
+  helicopter in the air in eight shots, the choreographer staged none of it, and those shots came out as a place with
+  nobody in it. The hand-made cut the owner approved (CUT-1) shows it flying.
+- **What flies.** An aircraft, by what its name calls it: a helicopter, an aeroplane, an airship, a hot-air balloon.
+  Nothing else: a car or a box asked to fly stays on the ground as before, so the fault the grounding rules were made
+  for cannot come back.
+- **Where.** Only in a set whose picture shows open sky. The picture is measured, not described: the free local depth
+  model reads sky as the far plane, so the sky is what is far from the picture's top edge down, across most of its
+  width; the measure is kept with the picture and made once. Never in a room, and never where the set already has
+  that kind of aircraft painted in: there it is left out. In a set that shows no sky (a forest, a street between
+  walls) it stands on the ground where its path touches the ground, and is left out where it never does: the place
+  without it is a picture, an aircraft hung over a ceiling is not. On an insert card it is shown still.
+- **How.** Inside the picture's sky, above everything standing in the set and never lower than the middle of the
+  picture; small, because it is far off (0.6 of its size on the ground, at most 0.8 of the sky's height and half
+  the picture's width, one size for a place; under 6% of the frame's height it would be a speck and is left out);
+  level; behind the people; nose first on every leg of its path: mirrored where its drawing faces the other way
+  than it goes, turned round where it goes back. A helicopter's front is read from its shape for free; any
+  aircraft's is also asked of the cast review, in the call it already makes. On the ground, for a take-off or a
+  landing, it stands on the floor line at its full size, right of what the narrator keeps clear, and it shrinks as
+  it climbs. Nothing comes on out of thin air: what is inside the picture at its first key is there from the first
+  frame. A shot with nobody on its stage is its flight's: the flight sets off with the shot and ends with it. An
+  aeroplane never hangs still in the air. The renderer moves it at an even speed with a gentle rise and fall.
+- **From shot to shot.** Where a thing is in its place is the truth every shot of the place shares, so a flight is
+  never moved or resized for a camera. At a straight cut within one place it carries on exactly from where the shot
+  before left it: the same spot, the size it was drawn, the way it faced, its rise and fall unbroken. What hung in
+  the air does not take off again, what stood on the ground lifts off from where it stood, and what the next shot
+  stages standing comes down to it. Where it must turn round to set off, it holds for a beat (0.3 s) and turns
+  then, as a person standing there does: a thing mirrored in the cut's own frame reads as a jump. One left hanging
+  in the air, or landed, is still there in the next shot that staged none, framed as that shot frames its own
+  staging (a close shot of the people under it may show little of it).
+- **The camera.** A shot that stages a flight shows the whole place, its sky with it, pulling back where it opens
+  on the framing of the shot before. No later pass may cut the flight off: the joins at cuts, the frame's edges,
+  the narrator's presenter beats, the lines of the set, and the cut-ins that break a long hold (none while it is in
+  the air). Once every camera is final, and again after the narrator's presenter beats, a last guard puts a camera
+  that still cuts a flight off back on the whole place; what is cut off even so is counted. The first build
+  instead refitted each flight to each shot's camera, which made it jump in size and place at a cut: the place's
+  own coordinates are the truth, and the cameras give way.
+- **The narrator.** His corner is not clear of an aircraft standing or landed in it, as of any large object; one
+  passing through the sky over it is no bar.
+- **The people rule.** A shot of an aircraft in flight needs nobody on the ground: its people are aboard. While it is
+  in the picture it counts as the story's people being in the shot, so the shot is not sent back to the choreographer
+  for want of people, and it is not a shot left empty (SW-064).
+- **The prompts.** On the cut-out cartoon without a guide only. The choreographer has the placement "flies" for a
+  prop marked FLIES in the cast; the art director casts an aircraft for the shots that show it flying too, and keeps
+  a vehicle the story moves out of its set's picture; the look judge takes an aircraft in the open sky as flying, not
+  as a floating object or a fault of scale; the cast review says which way each aircraft's nose points. Each new line
+  names the older rule it is the one exception to, and the older rules stand word for word. Every other channel's
+  prompts are byte for byte as they were. Such a render's checkpoint version changes, so staging saved before this
+  is not reused.
+- **Counted.** The 'flight' check (information, like the continuity check): how many aircraft are in the air and in
+  how many shots, how many stood on the ground instead, how many were left out, how many fly as drawn because their
+  front is not known, how many the frame cuts off; each on its scene's row with the reason. The continuity check
+  holds any large object to a straight cut within one place (drawn a tenth or more larger or smaller: SIZE;
+  mirrored: TURN), and does not hold what hangs in the air to a cutaway: gone when the story comes back, it flew
+  on; there when it was not, it flew in. One standing on the ground is held like any large object. Where a shot's
+  flight could not be flown and the shot still breaks the people rule, the re-staging brief says that nothing can
+  be flown in that set, so the choreographer stages the story's people on the ground instead of asking again.
+- **Reviewed before shipping.** Two independent reviews of the first build (one of the geometry and the renderer,
+  one of the wiring) found faults at cuts: a hover low in the picture not carried over, a leg flown tail first, a
+  size that jumped, an aircraft coming on out of thin air, a cut-in cutting a flight off, skies not read again
+  after a drawing was painted again, another look's render reading skies. The tests that run a flight through the
+  whole scene builder then found two more: a carried aircraft mirrored in the cut's own frame, and a hovering
+  aircraft counted as vanished after a cutaway. All were fixed before anything shipped, each with a test; the last
+  guard's test fails when the guard is taken out.
+- **How it is measured.** Story 1 rebuilt (no spend). With nothing staged to fly its 107 scenes are byte for byte as
+  they were. Its 14 sets measured: the three roofs show sky a third of the picture deep, the depot yard and the police
+  hangar's forecourt about a sixth; the map, the forest edge and every room none. With the helicopter staged by hand
+  as the new rule asks: over the depot yard it crosses the sky at 24% of its size on the ground, mirrored to go nose
+  first, the camera on the whole place, and the yard at 0:22 is no longer a shot left empty (8 of 107 to 7); over the
+  roof it is left out and counted, because that set has the helicopter painted in. The yard shot was rendered from
+  the fixed code and looked at: the helicopter crosses the sky nose first. Nothing else in story 1 changes size or
+  is mirrored at a cut (the continuity count is as it was). In production it shows only in a fresh render, which is the
+  owner's to start.
+- **Left.** A library set with the story's aircraft painted in (story 1's three roofs, and the police hangar with
+  two others): the landing on the roof and the lift-off are still not shown, and the roof still shows the helicopter
+  after it has left (KI-803, next). Nothing flies but an aircraft (a rocket, a drone, a bird). The choreographer's
+  first brief does not yet say which sets show open sky. A standing aircraft is not yet something the people are
+  spaced around. The painter is not told which way to draw an aircraft facing, and a ground vehicle is drawn as it
+  was painted, whichever way it drives. A helicopter's front read from an unusual drawing can be wrong. A set that
+  is nearly all sky may read as no sky. A turn round is a snap of the picture, as a person's is.
+
+Alternatives not taken: flight wherever the choreographer stages it (the car in the sky and the helicopter hung over
+a hangar: the fault the grounding rules were made for); the art director's word that a place is outdoors instead of
+the picture's own sky (a yard under trees is outdoors and has no sky to fly in, and the picture is what the viewer
+sees); a painted picture of each flight (new paid art for every such shot, and not the channel's cut-out look); the
+choreographer sizing and turning the aircraft (sizes and facing are code everywhere else, and a model's sizes were
+the toy cars of render 3); a paid vision call for which way an aircraft faces (the shape gives it free, and the
+review sees the drawing anyway).

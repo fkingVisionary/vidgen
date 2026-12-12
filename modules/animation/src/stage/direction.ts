@@ -55,6 +55,16 @@ export const LARGE_OBJECTS_RULE =
   '- VEHICLES AND LARGE OBJECTS AT THEIR REAL SIZE: a vehicle or a big piece of furniture a shot shows beside its people (a car, a van, a bus, a lorry, a helicopter, a bicycle, a cart, a wardrobe) is a prop too, the one kind nobody holds or puts on a table, sized against an adult: a car 0.8 (chest to shoulder high), a van 1.1, a bus or a lorry 1.6, a helicopter 1.5, an aeroplane or a ship 1.6, a bicycle or a motorbike 0.6, a cart, a pram or a boat 0.6, a table 0.45, a chair or a sofa 0.5, a wardrobe or a fridge 1.1. Never a toy size. It always rests on the floor or the ground, behind or beside the people: never held, carried, thrown or flying. Its name says plainly what it is ("white police helicopter", "dark blue estate car"), never a make or a type number alone: code sizes it by that name.';
 
 /**
+ * The art director's rule for what flies on the cut-out cartoon without a guide (KI-802, SW-066): an aircraft is one
+ * prop on the ground and in the air, cast for the shots that show it flying too (told only that a large object never
+ * flies, the plan left the stolen helicopter out of every shot of it in the sky); and a vehicle the story moves is
+ * never part of a set's picture (story 1's roof was painted with the helicopter on it, which then could neither lift
+ * off nor be gone). A render under such a guide records SCALE_PROMPT_SUFFIX.
+ */
+export const FLIGHT_OBJECTS_RULE =
+  "- THE ONE THING THAT FLIES IS AN AIRCRAFT (the one exception to \"never flying\" above): a helicopter, an aeroplane, an airship or a hot-air balloon the story shows in the air is the same one prop it is on the ground, cast for every shot that shows it, flying or standing (the choreographer flies it across the open sky of an outdoor set). A vehicle the story moves (it arrives, leaves, drives off, lands or takes off) is always a prop and never part of a set's picture: describe the set it stands in without it.";
+
+/**
  * The art director's rule for map shots where the channel stages its maps (stagesMaps, PILOT-FIX-5a): story 1's third
  * render drew them with the schematic map template (a white grid, a heading, named pins and a note) on a channel that
  * draws no words and shows people in every shot. A render under such a guide records STAGED_MAPS_SUFFIX. Its
@@ -210,7 +220,7 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (${people ? "held up or stared at by the shot's people, or resting on the floor or a table in front of them" : 'it is shown large on an insert card, or resting on a table or the floor of its set'}), with its real sizeVsPerson.`
     : '';
   // A vehicle at its real size (PILOT-FIX-5a): story 1's third render drew its cars as toys at the people's feet.
-  const large = cartoonWithoutGuide(v) ? `\n${LARGE_OBJECTS_RULE}` : '';
+  const large = cartoonWithoutGuide(v) ? `\n${LARGE_OBJECTS_RULE}\n${FLIGHT_OBJECTS_RULE}` : '';
   // A map shot is a scene in a painted map set where the channel stages its maps (PILOT-FIX-5a), and a chart or a
   // timeline a scene in a place of the story where it stages those (PILOT-FIX-6).
   const maps = `${stagesMaps(guide) ? `\n${MAP_SET_RULE}` : ''}${stagesCharts(guide) ? `\n${CHART_SET_RULE}` : ''}`;
@@ -618,9 +628,19 @@ export const CastReviewOutput = z
     /** Items to redraw: their number on the sheet and what to fix. */
     flagged: z.array(z.object({ item: z.number().int().min(1), issue: Text(300) }).strict()).max(12),
     notes: z.array(Text(300)).max(8),
+    /** Which way each prop marked [FLIES] faces in its picture (KI-802): asked only where the cast has one. */
+    fronts: z.array(z.object({ item: z.number().int().min(1), front: z.enum(['left', 'right', 'none']) }).strict()).max(12).optional(),
   })
   .strict();
 export type CastReviewOutput = z.infer<typeof CastReviewOutput>;
+
+/**
+ * The review's line on the props that fly (KI-802, flight.ts): an aircraft is flown nose first, so the review, which
+ * sees every drawing anyway, says which way each one's nose points. Only in the message of a cast that has an aircraft
+ * with a front: every other cast's review is asked what it always was.
+ */
+export const FRONTS_REVIEW_LINE =
+  'FRONTS: for each prop marked [FLIES], add to "fronts" its item number and which way its nose points in its picture: "left" or "right" (the left or the right edge of its picture), or "none" where it is drawn head on or from above and points at neither.';
 
 /**
  * The contact-sheet review's rule on the cut-out cartoon without a guide (PILOT-FIX-5a): story 1's third render drew
@@ -648,6 +668,8 @@ export interface ReviewProp {
   name: string;
   description: string;
   drawnAs: string | null;
+  /** An aircraft with a front (KI-802): the review says which way its drawing faces. */
+  flies?: boolean;
 }
 
 /**
@@ -668,7 +690,7 @@ export function castReviewPrompt(a: { period: string; items: readonly SheetItem[
   const sheets = [...(a.items.length ? [`CONTACT SHEET (items 1 to ${a.items.length})`] : []), `PROPS SHEET (items ${a.items.length + 1} to ${a.items.length + props.length})`];
   const told = (p: ReviewProp) => {
     const more = p.description && !p.description.toLowerCase().includes(p.name.toLowerCase()) ? `: ${p.description.slice(0, 140)}` : '';
-    return `- prop ${p.key}: ${p.name}${p.drawnAs ? ` (${withArticle(p.drawnAs)})` : ''}${more}`;
+    return `- prop ${p.key}: ${p.name}${p.drawnAs ? ` (${withArticle(p.drawnAs)})` : ''}${more}${p.flies ? ' [FLIES]' : ''}`;
   };
   return [
     `PERIOD: ${a.period}`,
@@ -678,5 +700,6 @@ export function castReviewPrompt(a: { period: string; items: readonly SheetItem[
     ...props.map((p, i) => `${a.items.length + i + 1}. prop ${p.key}`),
     'PROPS (each must be the thing its name says):',
     ...props.map(told),
+    ...(props.some((p) => p.flies) ? [FRONTS_REVIEW_LINE] : []),
   ].join('\n');
 }

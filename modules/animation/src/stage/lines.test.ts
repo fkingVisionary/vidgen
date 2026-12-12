@@ -121,6 +121,20 @@ describe("the set's lines kept off him (KI-743)", () => {
     expect(none.cameras.size).toBe(0);
   });
 
+  it('a shot that stages a flight keeps its camera (KI-802): no move of it for a line of the set; what hangs on from the shot before is no bar', () => {
+    const hover = (id: string): StageProp => ({ id, sprite: 'cast/props/helicopter.png', height: 0.3, keys: [{ atMs: 0, x: 0.6, y: 0.25, scale: 0.5 }], arc: 0, zIndex: 9, placement: 'flies', landing: 'none', flight: { bob: 0.03 } });
+    const sets = new Map([[SET, lined]]);
+    const of = (prop: StageProp) => keepLinesOff(specOf([scene('s1', 0, 6000, stage({ props: [prop] }))]), { figure: fig, sets }, { band: BAND, aspect });
+    // The line through his antennae is there as in the first test, and the camera is left alone.
+    const flown = of(hover('p1'));
+    expect(flown.before).toBeGreaterThan(10);
+    expect(flown.cameras.size).toBe(0);
+    // Carried on from the shot before, it is framed as the shot frames its own staging: the camera moves as in any shot.
+    const carried = of(hover('kept1'));
+    expect(carried.cameras.get('s1')).toHaveLength(1);
+    expect(carried.after).toBeLessThan(carried.before / 2);
+  });
+
   it('things held at every edge of the frame: no move of the camera may crowd them, so he stands a little elsewhere', () => {
     // At 1.2 a crate 0.09 of the set from an edge stands 0.008 of the frame from it, inside the frame's 3% room.
     const edges = [crate('left', 0.118, 0.3), crate('right', 0.882, 0.3), crate('top', 0.6, 0.14), crate('bottom', 0.85, 0.85)];

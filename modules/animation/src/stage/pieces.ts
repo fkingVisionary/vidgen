@@ -1,7 +1,7 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { onFloor } from './floors.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
-import { FRAME_ASPECT, isInsertCard } from './rules.ts';
+import { FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
 import { solidsAtFeet } from './spacing.ts';
 import type { SetPiece, SetSurfaces, Solid, Stand } from './surfaces.ts';
 
@@ -467,7 +467,8 @@ export function withPieces(p: RenderStageParams, pieces: readonly SetPiece[], st
       const side = behind && actorHidden(a, piece.box, aspect) <= 1 - PERSON_SHOWN_LEAST + 1e-9 ? 'under' : 'over';
       if (actorSide.get(a.id) !== 'over') actorSide.set(a.id, side);
     }
-    const props = p.props.filter((q) => !q.piece && q.attachTo === undefined && propPath(q).some((at) => overlap(propBox(q, at, aspect), piece.box) > 0));
+    // (A thing in the air, KI-802, stands behind nothing: it is drawn as the flight pass has it.)
+    const props = p.props.filter((q) => !q.piece && q.attachTo === undefined && !flies(q) && propPath(q).some((at) => overlap(propBox(q, at, aspect), piece.box) > 0));
     for (const q of props) if (propSides.get(q.id) !== 'over') propSides.set(q.id, propSide(q, piece, stand, aspect));
     return { piece, actors, props };
   });

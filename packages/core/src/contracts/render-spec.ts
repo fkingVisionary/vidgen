@@ -458,8 +458,27 @@ export const StageProp = z.object({
   zIndex: Z,
   /** A shape this prop rides on: its keys are turned with the shape about the shape's centre (a load on a seesaw plank). */
   attachTo: StageId.optional(),
-  /** rests: sits on a surface of the set (placed by code); moves: a throw or drop whose stop inside the frame lands on a surface. */
-  placement: z.enum(['rests', 'moves']).optional(),
+  /**
+   * rests: sits on a surface of the set (placed by code); moves: a throw or drop whose stop inside the frame lands on a
+   * surface; flies: an aircraft in the air (KI-802), kept by code in the open sky of its set's picture: it travels at an
+   * even speed from key to key (easing only where it starts from or comes to a stop inside the frame) and may take
+   * off from or land on the ground (`flight.groundY`).
+   */
+  placement: z.enum(['rests', 'moves', 'flies']).optional(),
+  /** Mirror the sprite: an aircraft drawn facing the other way than it flies goes nose first. */
+  flip: z.boolean().optional(),
+  /**
+   * Times a prop that flies turns round (KI-802): from each, its picture is mirrored the other way until the next, as
+   * an actor's turns are. An aircraft that flies in by one side and back out by it goes nose first both ways.
+   */
+  turns: z.array(Ms).max(L.maxKeys).optional(),
+  /**
+   * How a prop that flies is drawn in the air: `bob`, its gentle rise and fall as a share of its drawn height (0: none);
+   * `groundY`, the y of its centre where it stands on the ground when the shot shows it taking off or landing (it
+   * does not bob there, and rises into the bob as it leaves the ground); and `phase`, how far into its rise and fall it
+   * is at the shot's first frame (ms: it carries on from where the shot before left it at a cut within one place).
+   */
+  flight: z.object({ bob: z.number().min(0).max(0.2), groundY: OffFrame.optional(), phase: z.number().min(0).max(600_000).optional() }).optional(),
   /** A part of the set itself, cut from it (a counter's front, a dock's rail), drawn over the people behind it: it casts no shadow of its own, so its edges do not show on the set. */
   piece: z.boolean().optional(),
 });
@@ -573,6 +592,7 @@ const stageShapeIssues = (p: z.infer<typeof StageParamsObject>): StageIssue[] =>
   p.props.forEach((pr, i) => {
     claim(pr.id, ['props', i, 'id']);
     if (!ascending(pr.keys.map((k) => k.atMs), true)) out.push({ path: ['props', i, 'keys'], message: 'Prop keys are out of time order' });
+    if (pr.turns && !ascending(pr.turns, true)) out.push({ path: ['props', i, 'turns'], message: 'Turns are out of time order or at one time' });
   });
   p.shapes.forEach((s, i) => {
     claim(s.id, ['shapes', i, 'id']);
@@ -609,7 +629,10 @@ const stageTimes = (p: z.infer<typeof StageParamsObject>): [number, (string | nu
     ...(a.turns ?? []).map((t, k): [number, (string | number)[]] => [t, ['actors', i, 'turns', k]]),
     ...a.talk.map(([, e], k): [number, (string | number)[]] => [e, ['actors', i, 'talk', k]]),
   ]),
-  ...p.props.flatMap((pr, i) => pr.keys.map((k, j): [number, (string | number)[]] => [k.atMs, ['props', i, 'keys', j, 'atMs']])),
+  ...p.props.flatMap((pr, i): [number, (string | number)[]][] => [
+    ...pr.keys.map((k, j): [number, (string | number)[]] => [k.atMs, ['props', i, 'keys', j, 'atMs']]),
+    ...(pr.turns ?? []).map((t, k): [number, (string | number)[]] => [t, ['props', i, 'turns', k]]),
+  ]),
   ...p.pops.flatMap((pop, i): [number, (string | number)[]][] => [
     [pop.atMs, ['pops', i, 'atMs']],
     ...(pop.untilMs !== undefined ? [[pop.untilMs, ['pops', i, 'untilMs']] as [number, (string | number)[]]] : []),

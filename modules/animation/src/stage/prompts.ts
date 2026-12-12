@@ -1,6 +1,7 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
 import { captionsRule } from './captions.ts';
 import { clearOfCornerX } from './narrator.ts';
+import { flyingKindOf } from './places.ts';
 import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, unseenOf, wordsOver } from './plan.ts';
 import { captionsBandOf } from './spec.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
@@ -248,6 +249,16 @@ export const LARGE_STAGING_RULE =
   '- A VEHICLE OR A LARGE OBJECT (marked LARGE in the cast) stands on the floor or the ground at its real size (a car comes up to an adult\'s chest or shoulder): give it placement "rests", or "moves" along the floor (never an arc), and an x behind or beside the people, never in front of a face. Nobody holds, carries or throws it; code sets it on the floor, behind the actors.';
 
 /**
+ * KI-802 (SW-066), the cut-out cartoon without a guide: the one thing that leaves the ground. Every prop obeys gravity
+ * and nothing travels through the air, so no aircraft was ever staged in flight, and the shots whose direction is "the
+ * helicopter in the sky" came out as a place with nobody in it. An aircraft (FLIES in the cast) in the air has its own
+ * placement; code decides where it can fly (flight.ts: a set whose picture shows open sky), sizes it, turns it nose
+ * first and keeps it in the picture. A render under such a guide records SCALE_PROMPT_SUFFIX.
+ */
+export const FLIGHT_STAGING_RULE =
+  '- THE ONE THING THAT FLIES IS AN AIRCRAFT (marked FLIES in the cast: a helicopter, an aeroplane, an airship, a hot-air balloon). It is the one exception to the rules above that nothing hangs in the air or travels through it and that a LARGE object stays on the ground. When the shot shows it in the air, give it placement "flies" and its path as keys across the sky: each y between 0.05 (high) and 0.3 (low over the roofs), its x from beyond one edge of the frame (-0.2) to beyond the other (1.2), or to a stop in the sky where it hovers (a helicopter, an airship or a balloon may hover; an aeroplane always flies through). A first or a last key on the ground (y 0.85) is a take-off or a landing there. It flies only over a place under the open sky (a roof, a yard, a street, a field, the sea), never inside a room, and never where the set already has that aircraft painted in. One that stays on the ground for the whole shot has placement "rests", as any vehicle. Code sizes it, flies it nose first behind the people and shows the whole place while it is in the air. A shot of an aircraft in flight needs nobody on the ground: its people are aboard. No other prop ever has placement "flies".';
+
+/**
  * KI-781, the cut-out cartoon without a guide: a set drawn with several floors (story 1's depot cut open, its cash cages
  * upstairs and its vault in the basement) has each scene's people on one of them, named by the staging; code stands
  * them on it (floors.ts). Named in every scene of such a set, so that no scene is left to a "main" floor the staging
@@ -309,6 +320,7 @@ ${captionsRule(band)}` : ''}
 - A TRANSITION SHOT IS A TURN IN THE STORY, NEVER A CARD: stage it in the set of the shot before it, with the people of that scene doing the turn (a freeze mid-step, a double take, walking backwards for a rewind, a glance at the clock), and let the camera carry it (a quick pan, a punch-in, a slow push).` : ''}
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.${cartoonWithoutGuide(v) ? `
 ${LARGE_STAGING_RULE}
+${FLIGHT_STAGING_RULE}
 ${FLOOR_STAGING_RULE}` : ''}${stagesMaps(guide) ? `
 ${MAP_STAGING_RULE}` : ''}${stagesCharts(guide) ? `
 ${CHART_STAGING_RULE}` : ''}
@@ -359,7 +371,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${playsNote(c)} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
     ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
     ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
-    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? '; LARGE: it stands on the floor behind or beside the people, never held' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
+    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? `; LARGE: it stands on the floor behind or beside the people, never held${flyingKindOf(p.name, p.description) ? '; FLIES: in the air it has placement "flies"' : ''}` : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})`),
     ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
   ].join('\n');

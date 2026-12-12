@@ -1,7 +1,7 @@
 import type { RenderStageParams, StageProp } from '@docengine/core';
 import { withArticle } from '../visual-policy.ts';
 import type { SpriteAspect } from './motion.ts';
-import { FLOOR_Y, FRAME_ASPECT } from './rules.ts';
+import { FLOOR_Y, FRAME_ASPECT, flies } from './rules.ts';
 import { spritePath, type CastPlan } from './types.ts';
 
 /**
@@ -13,8 +13,9 @@ import { spritePath, type CastPlan } from './types.ts';
  * On the cut-out cartoon without a guide (Say What?), a vehicle or another large object is now known by what its name
  * or description calls it, and it stands at its real height against an adult under its own cap, above the hand-held
  * one: a car 0.8, a van 1.1, a bus or lorry 1.6, a helicopter 1.5, a bicycle or motorbike 0.6, a cart 0.6. It always
- * rests on the floor or the ground (never on a table, never carried, thrown or flying) and is drawn behind the
- * people, never in front of their faces.
+ * rests on the floor or the ground (never on a table, never carried or thrown) and is drawn behind the people, never in
+ * front of their faces. The one thing a large object does off the ground is fly, where it is an aircraft and its set
+ * shows open sky (KI-802, flight.ts): everything here leaves a prop placed in the air alone.
  *
  * The cast library keeps no size for a prop (CastProp has no column for one, and its JSON columns hold the sprite's
  * box and its QA), so a size cannot travel with a reused prop without a migration. Its kind does: a library prop is
@@ -28,9 +29,11 @@ export const MAX_LARGE_PROP_HEIGHT = 0.9;
  * Added to the render's checkpoint version on the cut-out cartoon without a guide: the art director's sizes for large
  * objects and the look judge's scale check changed its prompts, so saved answers without them are not reused. Every
  * other channel's prompts and version are as they were. 2: a "vehicle" is car-sized, and the contact-sheet review
- * checks each prop against its name on a props sheet of its own.
+ * checks each prop against its name on a props sheet of its own. 3 (KI-802): an aircraft may be staged in flight
+ * (placement "flies"), the art director casts it for the shots that show it in the air and keeps a vehicle the story
+ * moves out of its set's picture, the judge takes one in the open sky as flying, and the review says which way it faces.
  */
-export const SCALE_PROMPT_SUFFIX = 'scale-2';
+export const SCALE_PROMPT_SUFFIX = 'scale-3';
 
 export interface LargeKind {
   /** What it is, in a word or two ("car", "bus or lorry"). */
@@ -46,9 +49,14 @@ export interface LargeKind {
  * car-sized where nothing else says what it is ("a getaway vehicle", "a police vehicle"); a later text that does wins
  * ("Getaway vehicle", then "a white transit van", is a van). "Vehicle keys" and a "vehicle registration" stay small.
  */
+/** The words before "balloon" that make it one people ride in or moor over a town, never a toy (the head's own small words would call it one). */
+const BIG_BALLOON = 'hot air|montgolfier|barrage|observation|passenger';
+
 const KINDS: readonly (LargeKind & { words: string; models?: string; general?: string })[] = [
   { kind: 'helicopter', size: 1.5, words: 'helicopters?|gyrocopters?|autogyros?|air ambulances?', models: 'jet ?rangers?|long ?rangers?' },
-  { kind: 'aeroplane', size: 1.6, words: "aeroplanes?|airplanes?|aircraft|airliners?|biplanes?|seaplanes?|jetliners?|(?:fighter|private|jumbo|passenger|business|cargo|military|executive) jets?|(?<!(?:carpenter'?s?|hand|block|jack|smoothing|wood|bench) )planes?" },
+  { kind: 'aeroplane', size: 1.6, words: "aeroplanes?|airplanes?|aircraft|airliners?|biplanes?|monoplanes?|triplanes?|seaplanes?|jetliners?|(?:fighter|private|jumbo|passenger|business|cargo|military|executive) jets?|(?<!(?:carpenter'?s?|hand|block|jack|smoothing|wood|bench) )planes?" },
+  { kind: 'airship', size: 1.6, words: 'airships?|zeppelins?|blimps?|dirigibles?' },
+  { kind: 'hot-air balloon', size: 1.6, words: `(?:${BIG_BALLOON}) balloons?|montgolfieres?` },
   { kind: 'van', size: 1.1, words: 'vans?|minivans?|minibus(?:es)?|camper ?vans?|campers?|ambulances?|pick ?ups?(?: trucks?)?|fork ?lifts?(?: trucks?)?' },
   { kind: 'cart', size: 0.6, words: 'carts?|handcarts?|pushcarts?|wheelbarrows?|trolleys?|(?<!station )wagons?|prams?|pushchairs?|strollers?|buggy|buggies|(?:hand|sack) trucks?' },
   { kind: 'bus or lorry', size: 1.6, words: 'bus(?:es)?|coach(?:es)?|double ?deckers?|trams?|trolleybus(?:es)?|lorry|lorries|trucks?|tractors?|fire engines?|bulldozers?|diggers?|excavators?|trains?|locomotives?|motorhomes?|stagecoach(?:es)?' },
@@ -74,10 +82,10 @@ const KIND_PATTERNS = KINDS.map((k) => ({
 /**
  * Words in what a name is about that make it a small thing: a toy car, a paper boat, a car-shaped cake. Only its head
  * is read for them, so "a car with a logo on the door" or "a car full of paper" is still a car; "model" is not one of
- * them ("a late-model sedan" is a car).
+ * them ("a late-model sedan" is a car). A balloon is one unless it is the kind people ride in (BIG_BALLOON).
  */
 const SMALL_HEAD =
-  /\b(?:toys?|toy ?like|scale models?|miniatures?|replicas?|cut ?outs?|cardboard|paper|origami|key ?rings?|badges?|stickers?|drawings?|pictures?|photos?|photographs?|posters?|paintings?|prints?|icons?|logos?|figurines?|ornaments?|matchbox|die ?cast|remote ?control(?:led)?|wind ?up|lego|tiny|cakes?|shaped|balloons?|inflatable|souvenirs?|magnets?|maps?|diagrams?|sketch(?:es)?)\b/;
+  /\b(?:toys?|toy ?like|scale models?|miniatures?|replicas?|cut ?outs?|cardboard|paper|origami|key ?rings?|badges?|stickers?|drawings?|pictures?|photos?|photographs?|posters?|paintings?|prints?|icons?|logos?|figurines?|ornaments?|matchbox|die ?cast|remote ?control(?:led)?|wind ?up|lego|tiny|cakes?|shaped|(?<!(?:hot air|gas|montgolfier|barrage|observation|passenger) )balloons?|inflatable|souvenirs?|magnets?|maps?|diagrams?|sketch(?:es)?)\b/;
 /** A small copy of one, said anywhere in the first clause: a model of a bus, a ship in a bottle, a photo of the car. */
 const SMALL_COPY = /\b(?:in an? (?:glass )?bottle|(?:models?|replicas?|miniatures?|toys?|pictures?|photos?|photographs?|drawings?|paintings?|posters?|maps?|diagrams?|sketch(?:es)?) of)\b/;
 
@@ -204,12 +212,12 @@ const standingAt = (prop: StageProp): number | null => (prop.keys.every((k) => M
  * side, a small gap between each, left to right as the plan put them, the row centred where the plan centred them and
  * kept between `from` and the frame's right edge; where that cannot hold them all side by side, the plan's last ones
  * are left out (the plan names the one that matters first), as the camera framing its people would show no more than
- * a sliver of them. One on the move (a car driving off) is left as it is. Each change is noted.
+ * a sliver of them. One on the move (a car driving off) or in the air (KI-802) is left as it is. Each change is noted.
  */
 export function largeApart(p: RenderStageParams, aspect: SpriteAspect, large: Pick<LargeProps, 'sprites'>, from = 0): { params: RenderStageParams; notes: string[] } {
   const width = (prop: StageProp) => (prop.height * (aspect(prop.sprite) ?? 1)) / FRAME_ASPECT;
   const resting = p.props.flatMap((prop, order) => {
-    const x = large.sprites.has(prop.sprite) && !prop.piece && prop.attachTo === undefined ? standingAt(prop) : null;
+    const x = large.sprites.has(prop.sprite) && !prop.piece && prop.attachTo === undefined && !flies(prop) ? standingAt(prop) : null;
     return x === null ? [] : [{ prop, order, x, w: width(prop) }];
   });
   if (resting.length < 2) return { params: p, notes: [] };

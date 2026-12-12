@@ -354,3 +354,73 @@ describe('the continuity check sees the objects (KI-766)', () => {
     expect(continuityFlags(checked(build(false))).map((f) => f.detail)).toEqual(['VANISH SH001→SH002 crew-1 (base): gone at the cut, back at 300 ms (none)', 'VANISH SH001→SH002 object decoy-plastic-box: not in the new shot']);
   });
 });
+
+describe('what flies, left in a place and carried on (KI-802)', () => {
+  const shot = (id: string, i: number, p: RenderStageParams): ContinuityScene => ({ id, template: 'stage', startMs: i * MS, endMs: (i + 1) * MS, params: p });
+  const flags = (a: RenderStageParams, b: RenderStageParams) => continuityFlags([shot('SH001', 0, a), shot('SH002', 1, b)]).map((f) => f.detail);
+  const office = scene([], [], { set: { background: OFFICE, colour: '#ffffff' } });
+  /** Across one shot of another place; the helicopter is a large object (no one walks off with it). */
+  const back = (a: RenderStageParams, b: RenderStageParams) => continuityFlags([shot('SH001', 0, a), shot('SH002', 1, office), shot('SH003', 2, b)], undefined, undefined, { large: (s) => s === HELI }).map((f) => f.detail);
+  const flyer = (keys: StageProp['keys'], o: Partial<StageProp> = {}): StageProp => ({ id: 'p1', sprite: HELI, height: 0.5, keys, arc: 0, zIndex: 9, placement: 'flies', landing: 'none', flight: { bob: 0.03 }, ...o });
+  const HANGS = [{ atMs: 0, x: 0.6, y: 0.15, scale: 0.48 }];
+  /** In from the left, mirrored to go nose first, and down onto the ground. */
+  const landed = flyer([{ atMs: 0, x: -0.2, y: 0.15, scale: 0.48 }, { atMs: 3000, x: 0.6, y: 0.7 }], { flip: true, flight: { bob: 0.03, groundY: 0.7 } });
+
+  it('is left however small it is drawn (it is far off), with the way it faced and how far into its rise and fall it was', () => {
+    // A speck over a strip of sky, flown in mirrored and turned round near the end, half a second into its swing at the start.
+    const hover = flyer([{ atMs: 0, x: 0.2, y: 0.07, scale: 0.16 }, { atMs: 3000, x: 0.6, y: 0.07, scale: 0.16 }], { flip: true, turns: [3500], flight: { bob: 0.03, phase: 500 } });
+    const [l, ...more] = objectsLeft(scene([], [hover]), MS);
+    expect(more).toEqual([]);
+    expect(l).toMatchObject({ x: 0.6, y: 0.07, scale: 0.16, flip: false, phase: (500 + MS) % 1700 });
+    // Any other object drawn that small has shrunk away, and nothing else rises and falls.
+    expect(objectsLeft(scene([], [prop('p2', SACK, 0.4, 0, { keys: [{ atMs: 0, x: 0.4, y: 0.9, rotation: 0, scale: 0.16 }] })]), MS)).toEqual([]);
+    expect(objectsLeft(scene([], [prop('p1', BOXES, 0.3, 0, { flip: true })]), MS)[0]).toMatchObject({ flip: true, phase: 0 });
+  });
+
+  it('carried on, one hanging in the air hangs on as it was; one that landed stands where it landed, facing the way it came in', () => {
+    const hanging = objectsKept(scene([], []), last(scene([], [flyer(HANGS, { flip: true })])), true).params.props;
+    expect(hanging).toEqual([{ id: 'kept1', sprite: HELI, height: 0.5, keys: HANGS, arc: 0, zIndex: 9, placement: 'flies', flip: true, flight: { bob: 0.03, phase: MS % 1700 } }]);
+    const standing = objectsKept(scene([], []), last(scene([], [landed])), true).params.props;
+    expect(standing).toEqual([{ id: 'kept1', sprite: HELI, height: 0.5, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests', flip: true }]);
+    // After a cutaway what stood on the ground is still there; what hung in the air may have flown on.
+    const away: Away = { between: [], stood: false, held: false };
+    expect(ids(objectsKept(scene([], []), last(scene([], [landed])), false, { away }).params)).toEqual(['kept1']);
+    expect(ids(objectsKept(scene([], []), last(scene([], [flyer(HANGS)])), false, { away }).params)).toEqual([]);
+  });
+
+  it('the continuity check: SIZE and TURN, the same object drawn larger or smaller or mirrored one frame on; not after a cutaway', () => {
+    const left = scene([], [prop('p1', BOXES, 0.7)]);
+    const larger = scene([], [prop('p1', BOXES, 0.7, 0, { height: 0.12 })]);
+    const smaller = scene([], [prop('p1', BOXES, 0.7, 0, { keys: [{ atMs: 0, x: 0.7, y: 0.9, rotation: 0, scale: 0.5 }] })]);
+    const mirrored = scene([], [prop('p1', BOXES, 0.7, 0, { flip: true })]);
+    expect(flags(left, larger)).toEqual(['SIZE SH001→SH002 object decoy-plastic-box: drawn 20.0% larger at the cut']);
+    expect(flags(left, smaller)).toEqual(['SIZE SH001→SH002 object decoy-plastic-box: drawn 50.0% smaller at the cut']);
+    expect(flags(left, mirrored)).toEqual(['TURN SH001→SH002 object decoy-plastic-box: mirrored at the cut']);
+    // Under a tenth it is the same size.
+    expect(flags(left, scene([], [prop('p1', BOXES, 0.7, 0, { height: 0.108 })]))).toEqual([]);
+    // After a cutaway it may have been turned round, or set down nearer.
+    for (const b of [larger, smaller, mirrored]) expect(back(left, b)).toEqual([]);
+    // A helicopter that hangs on over the cut as it was, and one that turns round a beat after it: no fault.
+    const hover = scene([], [flyer(HANGS, { flip: true })]);
+    expect(flags(hover, scene([], [flyer(HANGS, { id: 'kept1', flip: true, flight: { bob: 0.03, phase: MS % 1700 } })]))).toEqual([]);
+    expect(flags(hover, scene([], [flyer([...HANGS, { atMs: 300, x: 0.6, y: 0.15, scale: 0.48 }, { atMs: MS, x: -0.2, y: 0.15, scale: 0.48 }], { flip: true, turns: [300] })]))).toEqual([]);
+    // Mirrored in the cut's own frame, or drawn at another size there: a jump.
+    expect(flags(hover, scene([], [flyer(HANGS)]))).toEqual(['TURN SH001→SH002 object helicopter: mirrored at the cut']);
+    expect(flags(hover, scene([], [flyer([{ atMs: 0, x: 0.6, y: 0.15, scale: 0.6 }], { flip: true })]))).toEqual(['SIZE SH001→SH002 object helicopter: drawn 25.0% larger at the cut']);
+  });
+
+  it('the continuity check: what hung in the air when the story cut away may have flown on, and what hangs there when it comes back may have flown in', () => {
+    // The crewman is there on both sides of each cut (the scene goes on).
+    const crew = () => [actor('a1', 'crew-1', 0.3, { enter: { atMs: 0, from: 'here' } })];
+    const under = scene(crew(), [flyer(HANGS)]);
+    const without = scene(crew(), []);
+    expect(back(under, without)).toEqual([]);
+    expect(back(without, under)).toEqual([]);
+    // One frame on it has flown nowhere: at a straight cut it is a fault either way.
+    expect(flags(under, without)).toEqual(['VANISH SH001→SH002 object helicopter: not in the new shot']);
+    expect(flags(without, under)).toEqual(['APPEAR SH001→SH002 object helicopter: there from the first frame, not there when the shot before ended']);
+    // Standing on the ground it is held to the cutaway as any large object is.
+    const stood = scene(crew(), [flyer([{ atMs: 0, x: 0.6, y: 0.7 }], { flight: { bob: 0.03, groundY: 0.7 } })]);
+    expect(back(stood, without)).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object helicopter: not in the new shot']);
+  });
+});

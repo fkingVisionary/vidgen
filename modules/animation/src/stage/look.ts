@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { lightOfTint } from '../cast/prompts.ts';
+import { propAt } from '@docengine/render';
+import { flies } from './rules.ts';
 import { needOfPath, type ShotInput, type UnseenPerson } from './types.ts';
 
 /**
@@ -52,6 +54,15 @@ export const SPOKEN_LOOK_SUFFIX = 'spoken-1';
  */
 export const SCALE_LOOK_LINE =
   "- SCALE AGAINST THE PEOPLE: check every vehicle, piece of furniture, door and building against the adults beside it. A car is about chest to shoulder high on an adult, a van or a lorry taller than one and a bus far taller, a bicycle or a cart hip high, a table waist high, a door taller than a person, a building towers over them. A vehicle or a big object stands on the ground behind or beside the people, never in front of a face and never in the air. One drawn toy-sized (a car at someone's ankles, a helicopter a person could pick up) or giant (a cup as big as a head) is 4 at most on composition and physics; write the issue starting with 'SCALE:', saying what it is and how big it should be against whom (\"SCALE: the car is ankle high: make it chest to shoulder high on the man, on the ground behind him\"). A vehicle drawn as another kind than its cast item names (a car on screen for a prop named as a helicopter) is a drawing defect of that picture: name it in castDefects.\n";
+
+/**
+ * KI-802 (SW-066): the judge's line on what flies, after its scale line on the cut-out cartoon without a guide. That
+ * line has a vehicle "never in the air" and a helicopter "a person could pick up" as toy-sized: an aircraft staged in
+ * the open sky is both, on purpose (it is far off), and a shot of it crossing a place with nobody on the ground is
+ * the shot the direction asked for. A render under such a guide records SCALE_PROMPT_SUFFIX.
+ */
+export const FLIGHT_LOOK_LINE =
+  "- WHAT FLIES (the one exception to 'never in the air' above): an aircraft (a helicopter, an aeroplane, an airship, a hot-air balloon) in the open sky over a place is flying, which is correct: never a floating object, never a 'SCALE:' issue for being small up there (it is far off), and a place with an aircraft crossing its sky and nobody on the ground is not empty. Mark it down only where it is in the air inside a room or in front of a face.\n";
 
 /**
  * PILOT-FIX-5a: how the judge of a channel that stages its maps (stagesMaps) is told a map shot is translated: a scene
@@ -155,7 +166,9 @@ export function castOnScreen(scene: { template: string; params: unknown; startMs
   for (const prop of p.data.props) {
     const key = [...prop.keys].reverse().find((k) => k.atMs <= local);
     const need = needOfPath(prop.sprite);
-    if (key && need?.kind === 'prop') seen.push({ x: key.x, item: `prop ${need.key}` });
+    // A thing that flies (KI-802) is in the still only while it is inside the picture, where it is then.
+    const at = key && flies(prop) ? propAt(prop, local, 'calm') : key;
+    if (at && (!flies(prop) || (at.x > 0 && at.x < 1)) && need?.kind === 'prop') seen.push({ x: at.x, item: `prop ${need.key}` });
   }
   return [...new Set(seen.sort((a, b) => a.x - b.x).map((s) => s.item))];
 }
@@ -286,7 +299,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // steps him aside for (an issue starting "NARRATOR:"), never one re-staged for him.
   const narrator = guide.profile.visual.narrator ? `- ${narratorLookLine(guide.profile.visual.narrator)}${guide.profile.visual.narrator.bleed ? ` ${NARRATOR_LOOK_BLEED}` : ''}\n` : '';
   // Scale against the people (PILOT-FIX-5a): the cut-out cartoon without a guide only.
-  const defects = `${staging ? stagingDefects(staging) : ''}${cartoonWithoutGuide(v) ? SCALE_LOOK_LINE : ''}`;
+  const defects = `${staging ? stagingDefects(staging) : ''}${cartoonWithoutGuide(v) ? `${SCALE_LOOK_LINE}${FLIGHT_LOOK_LINE}` : ''}`;
   const mode = onScreenTextOf(guide);
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.

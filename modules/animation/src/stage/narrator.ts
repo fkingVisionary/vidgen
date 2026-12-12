@@ -86,12 +86,13 @@ import type { JoinOpts, joinCut } from './build.ts';
 import { clearCaptionBand } from './captions.ts';
 import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
 import { leftEmpty } from './empty.ts';
+import { flightsWholeAt, stagesFlight } from './flight.ts';
 import { surfacesAt } from './floors.ts';
 import { plainChange } from './framing.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, boxToHoldAt, holdsEveryoneAt, slideToHold, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
-import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
+import { FRAME_ASPECT, FLOOR_Y, flies, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
 import { LARGE_GAP } from './scale.ts';
@@ -262,7 +263,9 @@ function cornerHit(p: RenderStageParams, ms: number, corner: NarratorBox, sceneM
   }
   if (mode === 'clear') {
     for (const prop of p.props) {
-      // A prop riding a shape moves with it, and a throw or a drop in flight may pass the corner.
+      // A prop riding a shape moves with it, and a throw or a drop in flight may pass the corner, as may a thing that
+      // flies on its way across (KI-802). One hanging still, or standing, meets it as any prop does: it is staged clear
+      // of what he keeps clear (flight.ts), and where it could not be, the corner is not clear and he is not shown in it.
       if (prop.attachTo !== undefined) continue;
       const st = propAt(prop, ms);
       if (!st || propMoving(prop, ms)) continue;
@@ -346,7 +349,7 @@ function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: 
   let moved = 0;
   const pushed = new Set<number>();
   const out = props.map((prop, index) => {
-    if (prop.attachTo !== undefined) return prop;
+    if (prop.attachTo !== undefined || flies(prop)) return prop;
     const floorOnly = !!large?.has(prop.sprite);
     let changed = false;
     const keys = prop.keys.map((k, i) => {
@@ -371,7 +374,7 @@ function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: 
   });
   // Left to right, each large object standing still that one moved here would stand in (or that was moved into one)
   // moves along beside it.
-  const still = (prop: StageProp) => !!large?.has(prop.sprite) && prop.attachTo === undefined && prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 1e-6);
+  const still = (prop: StageProp) => !!large?.has(prop.sprite) && prop.attachTo === undefined && !flies(prop) && prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 1e-6);
   const row = out.map((prop, index) => ({ prop, index })).filter((r) => still(r.prop)).sort((a, b) => a.prop.keys[0]!.x - b.prop.keys[0]!.x);
   for (let j = 1; j < row.length; j++) {
     const left = out[row[j - 1]!.index]!;
@@ -1111,6 +1114,9 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
    */
   const holdsAt = (p: RenderStageParams, who: number, ms: number) => holdsEveryoneAt({ ...p, actors: [p.actors[who]!] }, ms, opts.aspect);
   const cutsOff = (p: RenderStageParams) => easedAt.some((ms) => input.actors.some((_, who) => holdsAt(input, who, ms) && !holdsAt(p, who, ms)));
+  // Nor may it cut off anything the shot stages in the air (KI-802): the whole place is that shot's picture.
+  const flying = stagesFlight(input);
+  const cutsFlight = (p: RenderStageParams) => flying && easedAt.some((ms) => flightsWholeAt(input, ms, opts.aspect) && !flightsWholeAt(p, ms, opts.aspect));
   const foot = input.set.foot ?? 0;
   // Never wider than the shot is at the beat: a shot drawn at its set's own scale is already close in (KI-694), and
   // easing it out would show its people a fraction of their size while he speaks.
@@ -1138,7 +1144,7 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
       if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
       // No one the shot holds is cut off by it (KI-801): a closer look to the left ends short of the set's right edge,
       // and of its floor.
-      if (cutsOff(parsed.data)) continue;
+      if (cutsOff(parsed.data) || cutsFlight(parsed.data)) continue;
       // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
       if (slivers(parsed.data).length) continue;
       const looks = y === ownY ? '' : `, looking ${y > ownY ? 'down' : 'up'} so that no one on stage is cut off (KI-801)`;

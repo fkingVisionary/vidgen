@@ -1,7 +1,8 @@
 import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageActor } from '@docengine/core';
-import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
+import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
+import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
 import { SAME_SPOT, stillThere, taken } from './prop-cuts.ts';
@@ -37,7 +38,11 @@ import { isInsertCard } from './rules.ts';
  *   not show it elsewhere meanwhile, no one in the new shot has it in hand, and no one who stood by it has gone);
  * - APPEAR: an object there from the second shot's first frame was not there when the first ended, though where it is
  *   was in its frame;
- * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width.
+ * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width;
+ * - SIZE, TURN (KI-802; a straight cut only): an object there on both sides is drawn larger or smaller, by at least
+ *   OBJECT_SIZE_MIN, or mirrored. What flies is carried over a cut at its size, facing the way it faced (flight.ts);
+ *   this says where anything was not. What hangs in the air is not held to a cutaway: gone when the story comes back,
+ *   it flew on; there when it was not, it flew in.
  * A dissolve between the two is time passing: it is not checked.
  *
  * And within each shot (KI-726), whatever its place:
@@ -57,6 +62,8 @@ export const MAX_CUTAWAYS = 2;
 export const MOVE_MIN = 0.0125;
 /** A person drawn this share of their height taller or shorter at a cut has grown or shrunk (13 px of a 1080-line frame's 0.6-tall person). */
 export const SIZE_MIN = 0.02;
+/** An object drawn this share of its size larger or smaller at a straight cut has grown or shrunk (KI-802). */
+export const OBJECT_SIZE_MIN = 0.1;
 /** A head drawn this much larger or smaller from one pose to the next has grown or shrunk (KI-726). */
 export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
@@ -119,11 +126,15 @@ const inFrame = (cam: CameraPose, s: Seen) => {
   return p.x >= -0.02 && p.x <= 1.02 && p.y >= 0 && p.y <= 1;
 };
 const poseName = (sprite: string) => sprite.split('/').pop()!.replace(/\.png$/, '');
-/** An object as seen at a moment: its drawing and where it is in the set. */
+/** An object as seen at a moment: its drawing, where it is in the set, how tall it is drawn there (a share of the frame's height) and whether mirrored. */
 interface SeenObject {
   sprite: string;
   x: number;
   y: number;
+  drawn: number;
+  mirrored: boolean;
+  /** In the air then (a thing that flies, off the ground). */
+  aloft: boolean;
 }
 /** The objects on the stage at a moment (a prop riding on a shape goes with the shape, an insert card is not the place, and a piece of the set, KI-787, is the set). */
 const objectsAt = (p: RenderStageParams, ms: number): SeenObject[] =>
@@ -132,7 +143,7 @@ const objectsAt = (p: RenderStageParams, ms: number): SeenObject[] =>
     : p.props.flatMap((prop) => {
         if (prop.attachTo !== undefined || prop.piece) return [];
         const s = propAt(prop, ms, 'calm');
-        return s ? [{ sprite: prop.sprite, x: s.x, y: s.y }] : [];
+        return s ? [{ sprite: prop.sprite, x: s.x, y: s.y, drawn: prop.height * s.scale, mirrored: propMirroredAt(prop, ms), aloft: aloftAt(prop, s.y) }] : [];
       });
 const seenIn = (cam: CameraPose, x: number, y: number) => {
   const p = onScreen(cam, x, y);
@@ -283,6 +294,12 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       const moved = (opening[m]!.x - left[i]!.x) * camB.zoom;
       const name = poseName(left[i]!.sprite);
       if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', object: name, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} object ${name}: ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot` });
+      // One frame on, the same object is the same size and faces the same way (KI-802); after a cutaway it may have
+      // turned round or been moved nearer.
+      if (cutaways) continue;
+      const grown = left[i]!.drawn > 0 ? opening[m]!.drawn / left[i]!.drawn - 1 : 0;
+      if (Math.abs(grown) >= OBJECT_SIZE_MIN) flag({ kind: 'SIZE', object: name, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id} object ${name}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'larger' : 'smaller'} at the cut` });
+      if (opening[m]!.mirrored !== left[i]!.mirrored) flag({ kind: 'TURN', object: name, detail: `TURN ${a.id}→${b.id} object ${name}: mirrored at the cut` });
     }
     // After a cutaway (KI-797): what the story showed meanwhile, whether anyone stood here when it left, and whether one
     // of them is here again at the cut.
@@ -291,6 +308,8 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       if (gotA.has(i) || !seenIn(camB, p.x, p.y)) return;
       // Back later in the shot where it was (a first key late: it blinked out at the cut).
       const back = B.props.find((x) => x.sprite === p.sprite && x.attachTo === undefined && x.keys[0]!.atMs > 0 && Math.abs(x.keys[0]!.x - p.x) <= SAME_SPOT);
+      // What hung in the air when the story cut away may have flown on (KI-802).
+      if (cutaways && p.aloft) return;
       // After a cutaway, one the story may have moved meanwhile is the new shot's to stage or not.
       if (!back && cutaways && (!stillThere(p.sprite, away) || B.props.some((x) => x.sprite === p.sprite) || taken(B, { params: A, sceneMs: tA }, p.sprite))) return;
       const name = poseName(p.sprite);
@@ -298,6 +317,8 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
     });
     opening.forEach((q, m) => {
       if (gotB.has(m) || !seenIn(camA, q.x, q.y)) return;
+      // And what hangs in the air when the story comes back may have flown in meanwhile.
+      if (cutaways && q.aloft) return;
       const name = poseName(q.sprite);
       flag({ kind: 'APPEAR', object: name, detail: `APPEAR ${a.id}→${b.id}${via} object ${name}: there from the first frame, not there when the shot before ended` });
     });

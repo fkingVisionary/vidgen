@@ -54,8 +54,12 @@ export const PropOutput = z
     /** Hop height over each move, design px (0: straight). */
     arc: z.number(),
     landing: z.enum(['bounce', 'none']),
-    /** rests: it stands on a table, counter or the floor (code places it on the surface); moves: thrown, dropped or slid (its last key lands on a surface or leaves the frame). */
-    placement: z.enum(['rests', 'moves']),
+    /**
+     * rests: it stands on a table, counter or the floor (code places it on the surface); moves: thrown, dropped or slid
+     * (its last key lands on a surface or leaves the frame); flies: an aircraft in the air (KI-802: code keeps it in the
+     * set's open sky, and puts anything else, or an aircraft where there is no sky, back on the ground).
+     */
+    placement: z.enum(['rests', 'moves', 'flies']),
   })
   .strict();
 export type PropOutput = z.infer<typeof PropOutput>;

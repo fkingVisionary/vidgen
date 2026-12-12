@@ -204,6 +204,18 @@ export function isInsertCard(p: { set: { background?: string | undefined; patter
   return !p.set.background && p.set.pattern === 'sunburst' && p.actors.length === 0 && p.props.length > 0;
 }
 
+/**
+ * Whether a prop is in the air (KI-802, flight.ts): an aircraft kept in its set's open sky by the flight pass, and left
+ * alone by everything that sets a prop on a surface.
+ */
+export const flies = (prop: Pick<StageProp, 'placement'>): boolean => prop.placement === 'flies';
+
+/** An object carried on from the shot before is given an id `kept1`, `kept2`… (a choreographed prop's is `p1`, `p2`…). */
+const KEPT_ID = /^kept\d+$/;
+
+/** Whether a prop is an object carried on from the shot before (prop-cuts.ts's objectsKept): the place's, not the shot's own staging. */
+export const isKept = (prop: Pick<StageProp, 'id'>): boolean => KEPT_ID.test(prop.id);
+
 /** A slow pan across the set at a slight zoom: the camera move of a shot without actors. */
 export function panAcross(sceneMs: number): StageCameraKey[] {
   return [

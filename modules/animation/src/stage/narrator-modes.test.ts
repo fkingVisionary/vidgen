@@ -15,12 +15,14 @@ import {
   type NarratorBox,
   type RenderNarrator,
   type StageActor,
+  type StageProp,
 } from '@docengine/core';
 import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox, STAGE_MOTION } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
 import { buildScenes, joinCut } from './build.ts';
 import { continuityFlags } from './continuity.ts';
+import { flightsWholeAt } from './flight.ts';
 import { cutOffAt, holdsEveryoneAt } from './motion.ts';
 import type { PlannedScene } from './plan.ts';
 import {
@@ -260,6 +262,39 @@ describe("a presenter beat's room: staging first, the camera only as the fallbac
     expect(viaCamera.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat/);
     // A face too far left for the largest ease: no room, and no beat.
     expect(presenterRoom(stage([actor('a', 0.22), actor('b', 0.7)]), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })).toBeNull();
+  });
+
+  it('never eases a flight its shot stages out of the frame; what hangs on from the shot before is no bar (KI-802)', () => {
+    // A helicopter hanging near the right edge of the sky: the ease toward the set's left would cut it off.
+    const hover = (id: string): StageProp => ({ id, sprite: 'cast/props/helicopter.png', height: 0.5, keys: [{ atMs: 0, x: 0.93, y: 0.156, scale: 0.48 }], arc: 0, zIndex: 9, placement: 'flies', landing: 'none', flight: { bob: 0.03 } });
+    const under = (prop: StageProp) => RenderStageParams.parse({ ...stage([actor('a', 0.44), actor('b', 0.7)]), props: [prop] });
+    const eased = presenterRoom(stage([actor('a', 0.44), actor('b', 0.7)]), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })!.params.camera.keys;
+    expect(flightsWholeAt(under(hover('p1')), 4000)).toBe(true);
+    expect(flightsWholeAt({ ...under(hover('p1')), camera: { keys: eased } }, 4000)).toBe(false);
+    // The shot's own flight: no ease keeps it whole, so the beat has no room (he keeps his corner).
+    expect(presenterRoom(under(hover('p1')), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })).toBeNull();
+    // Carried on from the shot before, it is framed as this shot frames its own staging: the beat has its room.
+    const carried = presenterRoom(under(hover('kept1')), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })!;
+    expect(carried.how).toBe('camera');
+    expect(carried.params.camera.keys).toEqual(eased);
+    // Further in from the edge the ease shows it whole, and the beat has its room.
+    const inside = under({ ...hover('p1'), keys: [{ atMs: 0, x: 0.8, y: 0.156, scale: 0.48 }] });
+    const roomy = presenterRoom(inside, 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })!;
+    expect(roomy.params.camera.keys).toEqual(eased);
+    for (let ms = 0; ms < 8000; ms += 250) expect(flightsWholeAt(roomy.params, ms), `${ms} ms`).toBe(true);
+  });
+
+  it('his corner is not clear of an aircraft standing in it, or landed in it; one passing through is no bar (KI-802)', () => {
+    const flyer = (keys: StageProp['keys']): StageProp => ({ id: 'p1', sprite: 'cast/props/helicopter.png', height: 0.5, keys, arc: 0, zIndex: 9, placement: 'flies', landing: 'none', flight: { bob: 0.03, groundY: 0.7 } });
+    const frames = (prop: StageProp) => cornerFrames(RenderStageParams.parse({ ...stage([]), props: [prop] }), 4000, corner, FPS, 'clear');
+    // Standing on the ground in his corner through the shot: every frame.
+    expect(frames(flyer([{ atMs: 0, x: 0.12, y: 0.7 }]))).toHaveLength(120);
+    // Coming down into it: from the frame it lands.
+    expect(frames(flyer([{ atMs: 0, x: 0.6, y: 0.156, scale: 0.48 }, { atMs: 2000, x: 0.12, y: 0.7 }]))[0]).toBe(60);
+    // On its way through, low: never at rest there.
+    expect(frames(flyer([{ atMs: 0, x: -0.2, y: 0.7 }, { atMs: 4000, x: 1.2, y: 0.7 }]))).toEqual([]);
+    // Hanging in the sky over it: above what he keeps clear.
+    expect(frames({ ...flyer([{ atMs: 0, x: 0.12, y: 0.156, scale: 0.48 }]), flight: { bob: 0.03 } })).toEqual([]);
   });
 
   it('never eases a shot wider than it is: one already in close (drawn at its set’s scale, KI-694) has no beat rather than its people shown smaller', () => {

@@ -1,5 +1,6 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageMotion, type StagePose } from '@docengine/core';
 import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
 import { poseShift, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
@@ -22,7 +23,16 @@ import { needOfPath, spritePath, type CastPlan } from './types.ts';
  */
 
 /** The large kinds that are vehicles: a place must be able to hold one (largeKindOf's kinds). */
-export const VEHICLE_KINDS: ReadonlySet<string> = new Set(['helicopter', 'aeroplane', 'van', 'bus or lorry', 'car', 'motorbike', 'boat', 'ship']);
+export const VEHICLE_KINDS: ReadonlySet<string> = new Set(['helicopter', 'aeroplane', 'airship', 'hot-air balloon', 'van', 'bus or lorry', 'car', 'motorbike', 'boat', 'ship']);
+
+/** The kind of aircraft a prop is by its name and description (flight.ts FLYING_KINDS), or null: it never flies. */
+export const flyingKindOf = (name: string, description?: string | null): string | null => {
+  const kind = largeKindOf(name, description)?.kind;
+  return kind && FLYING_KINDS.has(kind) ? kind : null;
+};
+
+/** The vehicle kinds a set has painted in it, by its things' labels (the surfaces call's keepClear): it already has those vehicles. */
+export const paintedVehicles = (labels: readonly string[]): Set<string> => new Set(labels.map((l) => largeKindOf(l)?.kind).filter((k): k is string => !!k && VEHICLE_KINDS.has(k)));
 
 /** Words naming a room or another place under a roof that no vehicle is ever parked in. */
 const ROOM =
@@ -72,7 +82,7 @@ export function placesOf(plan: Pick<CastPlan, 'sets' | 'props'> | null | undefin
  * `painted` labels, read by the surfaces call). Every vehicle left out is noted.
  */
 export function vehiclesThatFit(p: RenderStageParams, o: { room: boolean | undefined; painted: readonly string[]; vehicles: ReadonlyMap<string, string> }): { params: RenderStageParams; notes: string[] } {
-  const paintedKinds = new Set(o.painted.map((l) => largeKindOf(l)?.kind).filter((k): k is string => !!k && VEHICLE_KINDS.has(k)));
+  const paintedKinds = paintedVehicles(o.painted);
   const notes: string[] = [];
   const props = p.props.filter((x) => {
     const kind = o.vehicles.get(x.sprite);

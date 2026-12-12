@@ -84,6 +84,8 @@ import { GAP_READER_POOL, GAP_READER_SHARE, GAP_READER_TASK, GAP_READER_VERSION,
 import { pieceSolids, piecesDrawn } from './pieces.ts';
 import { eachInPool } from './pool.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
+import { FLYING_KINDS, flightReport, flightsKept, type Flight, type FlightsLost, type SetSky } from './flight.ts';
+import { drawnFront, setSkyOf } from './set-sky.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
@@ -448,6 +450,8 @@ class RenderRun {
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
     // The furniture at people's feet cut from each set's picture (KI-787), so they may stand behind it.
     await this.timed('pieces', () => this.readPieces(lib, cast));
+    // The open sky of each set's picture, where the story has an aircraft (KI-802): what flies is staged in it.
+    await this.timed('sky', () => this.readSkies(lib, cast));
     let built = this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects);
     const specHashOf = (spec: unknown) => sha(spec);
 
@@ -585,7 +589,10 @@ class RenderRun {
       const refetch = async (always = true): Promise<void> => {
         const sets = await fetchFiles();
         const again = await measure();
-        if (always || sets || again) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        // A drawing painted again is read again for what flight needs of it (KI-802): a helicopter's front by its new
+        // shape, a set's open sky in its new picture (only what changed is read).
+        const flown = await this.readSkies(lib, cast);
+        if (always || sets || again || flown) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
         if (again) await posesSaid(again);
       };
       if ((await measure()) && (this.poseScale.size || this.poseHead.size || this.poseOff.size)) {
@@ -818,6 +825,8 @@ class RenderRun {
         ...(built.narrated ? [built.narrated.check] : []),
         // Continuity at the cuts within one place (information: KI-740).
         ...(built.continuity ? [continuityCheck(built.continuity)] : []),
+        // What flies (information: KI-802): none where the story asked for no flight.
+        ...(built.flights?.check ? [built.flights.check] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
@@ -960,6 +969,18 @@ class RenderRun {
    * (no solid thing worth one, or the cut could not be made).
    */
   private readonly pieces = new Map<string, { from: string; got: SetPieces | null }>();
+  /**
+   * Set path → its open sky (KI-802, set-sky.ts) and the picture it was measured from (its storage key); `sky` null: its
+   * picture shows none. A set that is not here was not measured: nothing flies in it.
+   */
+  private readonly skies = new Map<string, { from: string; sky: SetSky | null }>();
+  /**
+   * Which way an aircraft's drawing faces (KI-802), by its sprite path, each with the picture it was read from (its
+   * storage key): a helicopter's by its shape (flight.ts tailFront; `front` undefined: its shape does not say), and any
+   * aircraft's as the cast review read it.
+   */
+  private readonly shapeFronts = new Map<string, { from: string; front: 'left' | 'right' | undefined }>();
+  private reviewFronts: ReadonlyMap<string, { from: string; front: 'left' | 'right' | 'none' }> = new Map();
   /** The cast's public-dir paths → storage keys (the render's, read live): whose pictures the pieces are of. */
   private castFiles: ReadonlyMap<string, string> = new Map();
   /** Background path → the light its sprites are graded with (null: none). */
@@ -1321,6 +1342,95 @@ class RenderRun {
     return out;
   }
 
+  /**
+   * What flight reads from the cast's pictures (KI-802, set-sky.ts), where the story has an aircraft: each set's open
+   * sky for the picture it has (from the note of an earlier measure, or measured now by the local depth model) and
+   * which way each helicopter's drawing faces by its shape. Staging polish, never the render's: in a set whose sky
+   * could not be measured nothing flies (its aircraft stands on the ground or is left out, as in a set that shows no
+   * sky), said in the log. The model's memory is let go of before anything else runs.
+   */
+  private async readSkies(lib: CastLibrary, cast: CastState): Promise<boolean> {
+    const { ctx } = this;
+    this.castFiles = cast.files;
+    const flyers = new Map([...this.places.vehicles].filter(([, kind]) => FLYING_KINDS.has(kind)));
+    // Only the look that stages flight reads for it (build): another channel's render reads nothing.
+    const stages = !!this.guideContent && cartoonWithoutGuide(visualPolicy(this.guideContent.profile));
+    // A MOCK picture is not the cast's picture: nothing is read from it.
+    if (!stages || !flyers.size || ctx.providers.image.info.mock) return false;
+    const open: string[] = [];
+    const none: string[] = [];
+    const failed: string[] = [];
+    let ran = false;
+    let changed = false;
+    try {
+      for (const [path, key] of cast.files) {
+        const need = needOfPath(path);
+        if (need?.kind === 'prop' && flyers.get(path) === 'helicopter' && this.shapeFronts.get(path)?.from !== key) {
+          changed = true;
+          try {
+            this.shapeFronts.set(path, { from: key, front: await drawnFront(await ctx.providers.storage.get(key)) });
+          } catch (err) {
+            ctx.signal.throwIfAborted();
+            ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a helicopter's drawing could not be read for its front: it is flown as the cast review read it, or as drawn");
+            this.shapeFronts.delete(path);
+          }
+        }
+        if (need?.kind !== 'set' || this.skies.get(path)?.from === key) continue;
+        changed = true;
+        try {
+          const got = await setSkyOf({
+            channelId: lib.channelId,
+            set: need.key,
+            pictureKey: key,
+            picture: () => {
+              ran = true;
+              return ctx.providers.storage.get(key);
+            },
+            storage: ctx.providers.storage,
+          });
+          this.skies.set(path, { from: key, sky: got.sky });
+          if (got.sky) open.push(`${need.key} (the top ${Math.round(got.sky.bottom * 100)}%)`);
+          else none.push(need.key);
+        } catch (err) {
+          ctx.signal.throwIfAborted();
+          ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's sky could not be measured: nothing flies in it");
+          this.skies.delete(path);
+          failed.push(need.key);
+        }
+      }
+    } finally {
+      if (ran) await releaseVision();
+    }
+    if (!open.length && !none.length && !failed.length) return changed;
+    const sets = open.length + none.length + failed.length;
+    await ctx.progress(
+      `Open sky: ${open.length} of ${sets} set(s) show open sky an aircraft can fly in${open.length ? `: ${open.join(', ')}` : ''}${failed.length ? `; ${failed.join(', ')} could not be measured (nothing flies there)` : ''}`,
+      { step: 'sky', open, none, failed },
+    );
+    return changed;
+  }
+
+  /**
+   * What this render knows of flight (KI-802, flight.ts): its aircraft by kind (the plan's vehicles), each set's open
+   * sky as measured from the picture it has now, and which way each aircraft's drawing faces (a helicopter's by its
+   * shape; else, and where its shape does not say, as the cast review read the drawing it has now).
+   */
+  private flightOf(): Flight {
+    const now = (path: string) => this.castFiles.get(path);
+    return {
+      kind: (sprite) => this.places.vehicles.get(sprite),
+      sky: (background) => {
+        const s = this.skies.get(background);
+        return s && s.from === now(background) ? s.sky : undefined;
+      },
+      front: (sprite) => {
+        const shape = this.shapeFronts.get(sprite);
+        const review = this.reviewFronts.get(sprite);
+        return (shape && shape.from === now(sprite) ? shape.front : undefined) ?? (review && review.from === now(sprite) ? review.front : undefined);
+      },
+    };
+  }
+
   private readonly silentKeys: string[] = [];
 
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
@@ -1355,9 +1465,15 @@ class RenderRun {
     const poseReference = this.poseReference.size ? (path: string) => this.poseReference.get(basePathOf(path) ?? '') : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
     const captions = captionsBandOf(inputs.guide.content);
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
+    // The same look stages what flies in the sky of the sets that show one (KI-802, flight.ts).
+    const flight = sized.places ? this.flightOf() : null;
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
+    // What a build lost of the flights it was asked for (KI-802), by the presenter rooms it was built with: the scenes
+    // may be built again for the narrator, and he says which rooms' build he kept.
+    const roomsKey = (ids: Iterable<string>) => [...ids].sort().join('|');
+    const lostBy = new Map<string, FlightsLost>([[roomsKey([]), built.flights]]);
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
       assembleSpec({
         scenes,
@@ -1399,17 +1515,30 @@ class RenderRun {
           ...(this.lines ? { lines: { figure: this.lines.figure, sets: this.lines.sets, memo: this.lines.memo } } : {}),
           // Where a place keeps its people and its camera across a cut (CUT-2), a presenter beat's room is kept clear
           // through its visit to the place, the scenes built again (KI-760).
-          ...(sized.places ? { rebuild: (rooms: ReadonlyMap<string, NarratorBox>) => buildScenes({ ...args, rooms }) } : {}),
+          ...(sized.places
+            ? {
+                rebuild: (rooms: ReadonlyMap<string, NarratorBox>) => {
+                  const again = buildScenes({ ...args, rooms });
+                  lostBy.set(roomsKey(rooms.keys()), again.flights);
+                  return again;
+                },
+              }
+            : {}),
           // And a cut the camera eased for a presenter beat left a small change of framing at is joined again (KI-800).
           ...(sized.places ? { join: joinCut } : {}),
         })
       : null;
     // Each set's pieces (KI-787) drawn over the people and things standing behind them, where the scenes have put them
     // (after his corner is cleared: what is cut from the set never moves); the spec assembled again where any is.
-    const pieced = piecesDrawn(narrated ? narrated.final : built.final, surfaces, spriteAspect);
+    // First, the last guard of what flies once more, on the cameras as his presenter beats left them (KI-802): no beat
+    // may cut a flight off (presenterRoom), so in a sound build this changes nothing.
+    const staged = narrated ? narrated.final : built.final;
+    const kept = flight ? flightsKept(staged, { aspect: spriteAspect }) : null;
+    for (const [id, ns] of kept?.notes ?? []) reports.find((r) => r.id === id)?.notes.push(...ns);
+    const pieced = piecesDrawn(kept ? kept.scenes : staged, surfaces, spriteAspect);
     for (const [id, ns] of pieced.notes) reports.find((r) => r.id === id)?.notes.push(...ns);
     const final = pieced.scenes;
-    const assembled = !pieced.changed ? (narrated ? narrated.assembled : assemble(final)) : assemble(final, narrated?.assembled.spec.narrator);
+    const assembled = !pieced.changed && !kept?.changed ? (narrated ? narrated.assembled : assemble(final)) : assemble(final, narrated?.assembled.spec.narrator);
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
       r.startMs = sc.startMs;
@@ -1422,7 +1551,11 @@ class RenderRun {
       ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect })
       : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity };
+    // The story's flights as rendered (KI-802): what is in the air, and what was asked to fly where it cannot, in the
+    // 'flight' check, which is information only.
+    const lost: FlightsLost = lostBy.get(roomsKey(narrated?.rooms ?? [])) ?? built.flights;
+    const flights = flight ? flightReport(assembled.spec.scenes, flight, lost, { aspect: spriteAspect }) : null;
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights };
   }
 
   /**
@@ -1711,14 +1844,14 @@ class RenderRun {
    * cast check (KI-649) reads the actors each planned scene's answer lost for a key nobody has, and names the keys a shot
    * may use instead (never a person the render could not draw: `missing`) and the extra people the render has left.
    */
-  private stagingProblems(built: Pick<Built, 'final' | 'caught' | 'planned'>, inputs: RenderInputs, missing: CastState['missing'], aspects?: ReadonlyMap<string, number>): StagingProblem[] {
+  private stagingProblems(built: Pick<Built, 'final' | 'caught' | 'planned' | 'flights'>, inputs: RenderInputs, missing: CastState['missing'], aspects?: ReadonlyMap<string, number>): StagingProblem[] {
     const rules = stagingRules(inputs.guide.content.profile);
     if (!rules) return [];
     const cast = castHelpOf({ shots: inputs.shots, plan: this.castPlan, extras: { limit: this.extraLimit, added: this.extras }, missing, guide: inputs.guide.content });
     // The captions rule (KI-739) where the channel's look burns captions, the drawings measured by their own shapes.
     const band = captionsBandOf(inputs.guide.content);
     const aspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
-    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: this.stagedSurfaces(rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}) });
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: this.stagedSurfaces(rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}), flights: built.flights?.tallies });
   }
 
   /**
@@ -1990,7 +2123,9 @@ class RenderRun {
   private async review(lib: CastLibrary, cast: CastState, scenes: readonly PlannedScene[], period: string): Promise<CastReviewReport> {
     const { ctx, cfg } = this;
     const empty = (note: string): CastReviewReport => ({ ran: false, sheetAssetId: null, consistent: null, distinguishable: null, periodAppropriate: null, flagged: [], notes: [note] });
-    const Saved = z.object({ report: z.unknown() });
+    const Saved = z.object({ report: z.unknown(), fronts: z.array(z.object({ path: z.string(), key: z.string(), front: z.enum(['left', 'right', 'none']) })).optional() });
+    // An aircraft with a front (KI-802): the review says which way its drawing faces.
+    const faces = (path: string) => FLYING_KINDS.get(this.places.vehicles.get(path) ?? '')?.faces === true;
     const saved = await this.steps.step('review', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { report: empty('not run: the AI provider is MOCK (no vision)') };
       // The items the video shows (sets and sprites), one tile each. On the cut-out cartoon without a guide its props are
@@ -2010,8 +2145,10 @@ class RenderRun {
       for (const p of props) {
         const spec = cast.specs.get(`prop:${p.key}`) ?? (await this.specFromRow(lib, 'prop', p.key));
         const s = spec?.kind === 'prop' ? spec.spec : null;
-        named.push({ key: p.key, name: s?.name ?? p.key, description: s?.description ?? '', drawnAs: s ? drawnAsOf(s.name, s.description) : null });
+        named.push({ key: p.key, name: s?.name ?? p.key, description: s?.description ?? '', drawnAs: s ? drawnAsOf(s.name, s.description) : null, ...(faces(p.path) ? { flies: true } : {}) });
       }
+      // The drawings the review sees (their storage keys): what it says of one holds for that drawing only.
+      const seenAs = new Map(props.map((p) => [p.path, cast.files.get(p.path)]));
       const sheet = items.length ? await contactSheet(items) : null;
       const propsSheet = props.length ? await contactSheet(props, items.length + 1) : null;
       const anchor = this.anchors.character;
@@ -2075,9 +2212,15 @@ class RenderRun {
         flagged.push({ kind: it.kind, key: it.key, issue: f.issue, regenerated: fixed !== null, fixed: fixed === true });
       }
       const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: [...out.notes, ...sheetNotes] };
-      return { report };
+      const fronts = (out.fronts ?? []).flatMap((f) => {
+        const it = sheeted[f.item - 1];
+        const key = it ? seenAs.get(it.path) : undefined;
+        return it && key && faces(it.path) ? [{ path: it.path, key, front: f.front }] : [];
+      });
+      return { report, ...(fronts.length ? { fronts } : {}) };
     });
     void scenes;
+    this.reviewFronts = new Map((saved.fronts ?? []).map((f) => [f.path, { from: f.key, front: f.front }]));
     const report = saved.report as CastReviewReport;
     // On a resumed job the redraws already happened: the files map is refreshed from the library.
     if (report.flagged.some((f) => f.fixed)) await this.refreshFiles(lib, cast);
@@ -2355,6 +2498,7 @@ class RenderRun {
     await this.ensureCast(lib, replan.scenes, cast);
     await this.readSurfaces(lib, cast);
     await this.readPieces(lib, cast);
+    await this.readSkies(lib, cast);
     let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
     let next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
     // Never blank: a re-staged scene that could not be shown (its new set failed the QA) keeps the staging it had.

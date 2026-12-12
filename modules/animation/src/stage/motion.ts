@@ -1,5 +1,6 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, facingAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { aloftSpans } from './flight.ts';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import { needOfPath, spritePath } from './types.ts';
@@ -59,19 +60,44 @@ const SNAP_GAP_MS = 450;
 
 /**
  * Camera punch-ins every `step` ms where no camera key is near, toggling the zoom about the camera's pose there (snapped
- * on the beat, or eased slowly into it); looking down as far as the set's carried-down `foot` lets it (KI-783).
+ * on the beat, or eased slowly into it); looking down as far as the set's carried-down `foot` lets it (KI-783). None in
+ * a `busy` stretch (something the shot stages is in the air, KI-802: a cut-in would cut it off, and it moves there
+ * itself): the camera is back on its own pose a beat before the stretch, and stays on it until a beat after.
  */
-function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number, ease: StageCameraEase = 'snap', foot = 0): StageCameraKey[] {
+function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number, ease: StageCameraEase = 'snap', foot = 0, busy: readonly (readonly [number, number])[] = []): StageCameraKey[] {
+  const own = keys.slice().sort((a, b) => a.atMs - b.atMs);
   const out = [...keys];
+  const spans = busy.map(([from, to]) => [Math.max(0, from - SNAP_GAP_MS), Math.min(sceneMs, to + SNAP_GAP_MS)] as const).sort((a, b) => a[0] - b[0]);
+  // The camera's own pose keyed at a time (where no key is).
+  const hold = (t: number) => {
+    const atMs = Math.round(t);
+    if (out.some((k) => k.atMs === atMs)) return;
+    const pose = cameraAt(own, atMs);
+    out.push({ atMs, zoom: pose.zoom, x: pose.x, y: pose.y, ease });
+  };
   let n = 0;
+  let last = -1;
   for (let t = step; t < sceneMs - 100; t += step) {
+    // Nor within a beat before one: a cut-in the camera must leave at once is a flicker.
+    if (spans.some(([from, to]) => t > from - SNAP_GAP_MS && t < to)) continue;
     if (out.some((k) => Math.abs(k.atMs - t) < SNAP_GAP_MS)) continue;
+    // Past a busy stretch since the last cut-in: the camera left its own pose before it and comes back to it after.
+    const passed = spans.filter(([from, to]) => to <= t && from > last);
+    if (passed.length) {
+      if (n > 0) hold(passed[0]![0]);
+      hold(passed[passed.length - 1]![1]);
+      n = 0;
+    }
     const pose = cameraAt(out.slice().sort((a, b) => a.atMs - b.atMs), t);
     const zoom = Math.round((pose.zoom >= 1.5 ? pose.zoom - 0.07 : n % 2 === 0 ? pose.zoom + 0.07 : Math.max(1, pose.zoom - 0.07)) * 1000) / 1000;
     const room = Math.max(0, 0.5 - 0.5 / zoom - 0.001);
     out.push({ atMs: Math.round(t), zoom, x: Math.max(-room, Math.min(room, pose.x)), y: Math.max(-room, Math.min(room + foot, pose.y)), ease });
+    last = t;
     n++;
   }
+  // A cut-in before a busy stretch that nothing follows: the camera is back on its own pose for it all the same.
+  const ahead = spans.find(([from]) => from > last);
+  if (n > 0 && ahead) hold(ahead[0]);
   return out.sort((a, b) => a.atMs - b.atMs);
 }
 
@@ -82,15 +108,19 @@ export interface MotionFix {
   fixed: boolean;
 }
 
-/** R6: the scene with something moving at least every maxHoldMs (beats added only where needed), as the stage acts (the render style's motion). */
-export function ensureMotion(input: RenderStageParams, sceneMs: number, maxHoldMs: number, motion: StageMotion = 'cartoon'): MotionFix {
+/**
+ * R6: the scene with something moving at least every maxHoldMs (beats added only where needed), as the stage acts (the
+ * render style's motion). No cut-in while something the shot stages is in the air (KI-802, flight.ts's aloftSpans).
+ */
+export function ensureMotion(input: RenderStageParams, sceneMs: number, maxHoldMs: number, motion: StageMotion = 'cartoon', aspect?: SpriteAspect): MotionFix {
   const calm = motion === 'calm';
   let params = input;
   let longest = longestStillMs(params, sceneMs, motion);
   if (longest <= maxHoldMs) return { params, longestStillMs: longest, fixed: false };
+  const busy = aloftSpans(input, sceneMs, aspect);
   for (const fraction of [0.75, 0.5, 0.35]) {
     const step = Math.max(500, Math.floor(maxHoldMs * fraction));
-    const keys = punchIns(params.camera.keys, sceneMs, step, calm ? 'smooth' : 'snap', params.set.foot ?? 0);
+    const keys = punchIns(params.camera.keys, sceneMs, step, calm ? 'smooth' : 'snap', params.set.foot ?? 0, busy);
     let next: RenderStageParams = { ...params, camera: { keys } };
     if (keys.length > RENDER_LIMITS.stage.maxKeys && params.actors.length && !calm) {
       // No room for more camera keys: idle hops of the first actor on stage instead.
