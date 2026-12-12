@@ -178,10 +178,9 @@ describe('one head size per person, whatever the pose', () => {
     expect(read).toContain('cast/characters/judge/base.png');
     expect(read).not.toContain('cast/props/gavel.png');
     expect([...scales.keys()]).toEqual(['cast/characters/judge/seated.png']);
-    // Its head says 0.8, its larger body a milder share: shrunk by the milder.
-    const seated = scales.get('cast/characters/judge/seated.png')!;
-    expect(seated).toBeGreaterThan(0.8);
-    expect(seated).toBeLessThan(0.94);
+    // Its head's width and its head's disc both say 0.8, its larger body a milder share: drawn at the middle of the
+    // three (KI-726).
+    expect(scales.get('cast/characters/judge/seated.png')).toBe(0.8);
     expect(await figureSizeOf(new Uint8Array([1, 2, 3]))).toBeNull();
     expect(basePathOf('cast/characters/judge/seated.png')).toBe('cast/characters/judge/base.png');
     expect(basePathOf('cast/props/gavel.png')).toBeNull();

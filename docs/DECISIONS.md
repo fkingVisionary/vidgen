@@ -2363,3 +2363,40 @@ changes it.
 | Refresh tokens are sealed with `TOKEN_ENCRYPTION_KEY`, else with a key derived from `DASHBOARD_PASSWORD`, else from a constant | `modules/judge/src/youtube.ts:133-140` |
 | The ANIMATED_EXPLAINER script style relaxes four findings | `packages/core/src/contracts/script-style.ts:94` |
 | Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261213090000_channel_lifecycle` at `3c5adba`) | `packages/database/prisma/migrations/` |
+
+## SW-063: The build checks more of its own work: back at the cut, off-model drawings, objects after a cutaway
+
+Date: 2026-12-12. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no change to
+an approved look, prompt or drawing), on the owner's direction after watching story 1's opening as the system builds it:
+"I don't want you checking shit by shot I want the system to be doing that itself for autonomy in the future", and
+"ensuring they don't reappear in similar ways on the future regardless of the topic whether it's modern helicopters or
+ancient science". Built as KI-795, KI-796 and KI-797, with KI-726 narrowed and KI-791 widened.
+
+- **The rule for this work.** A fault seen in a preview is not fixed in that shot. Its class gets a free, local check
+  that any story's build runs, a fix the build makes by itself where one is safe, and a line on the shot's report
+  where it is not. No rule names a story, a place or a drawing.
+- **No one goes off only to be back at the cut (KI-795).** Someone the choreographer sends off whom the next shot of
+  the same place opens on stays to the cut. The continuity check counts someone gone and back within 0.6 s of a
+  straight cut as a fault; someone new to the place is an entrance.
+- **A drawing off its person's model is not shown where another can stand in (KI-796).** A head 1.25 times too large
+  for its body or more, against the person's reference drawing, or that much too small where the head's own disc says
+  so too. The reference is the base drawing unless most of the person's drawings are built unlike it. The stand-in is
+  a drawing of the same person in the same shot that holds them the same way (standing, or seated or low). Where there
+  is none the drawing is shown and the report says it wants drawing again: a person missing from a shot is worse than
+  one drawn off their build.
+- **A head keeps its size at a change of pose (KI-726).** A third measure of the head, the largest disc inside it; a
+  pose's scale is the middle of the three. The continuity check counts a head 15% larger or smaller from one pose to
+  the next within a shot.
+- **An object left in a place is still there after a short cutaway (KI-797),** unless the story showed it elsewhere
+  meanwhile, or the people who stood by it have gone and it could be carried. A vehicle or a machine stays: one that
+  leaves is shown leaving.
+- **Poses drawn stepping or coming in are walks (KI-791),** shown only while their person moves; a step on the spot
+  is a beat and stays.
+- **How it is measured.** Story 1 is rebuilt from render 4's staging and drawings by the same code a render runs, at
+  no cost, and the counts are compared: continuity faults 28 to 20, and none of the 20 is a person's (18 are objects
+  the choreography stages in one shot of a place and not the next, 2 are the camera's, KI-760); 5 drawings off their
+  model, left out in 11 shots and shown as drawn in 1; 4 people stay to a cut in 3 shots; the two decoy boxes stay
+  through a cutaway. 5,481 unit tests, the type check, both builds and the 8 integration files pass.
+- **Left.** The drawing step does not yet check a new pose against its person's model, and a pose painted from an
+  earlier base drawing stays approved (KI-798). From the owner's watch of the opening: shots with nobody in them
+  (KI-799), and white still left in drawings that every free measure reads as a white thing (KI-725).

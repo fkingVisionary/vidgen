@@ -33,6 +33,34 @@ describe('a pose drawn on the move', () => {
     for (const key of ['frozen-looking-around', 'frozen-wide-eyed', 'frozen-empty-room', 'base']) expect(movingAs(pose(MAN, key))).toBeNull();
     expect(movingAs(pose(MAN, 'walk-carrying'))).toBe('walk');
   });
+
+  it('so is one drawn coming in, or mid-step across the floor (KI-791); a step on the spot is a beat of its own', () => {
+    // Story 1 rebuilt held an officer `stepping-in` for 3.6 s where they stood, and a task force officer `entering-weapon-low`.
+    for (const key of ['stepping-in', 'entering-weapon-low', 'enters-with-folder', 'bag-over-shoulder-step', 'steps-forward', 'step-through-door']) expect(movingAs(pose(MAN, key))).toBe('walk');
+    for (const key of ['step-back', 'stepping-down', 'steps-up-onto-crate', 'step-aside', 'stepping-backward', 'stepladder', 'center', 'doorstep']) expect(movingAs(pose(MAN, key))).toBeNull();
+    // Frozen mid-step it is still the gag held, not a walk.
+    expect(movingAs(pose(MAN, 'frozen-stepping-in'))).toBe('freeze');
+    expect(movingAs('cast/props/a-step-ladder.png')).toBeNull();
+  });
+
+  it('someone drawn stepping in walks on in that drawing and then stands; held where they stand, it gives way to a standing drawing of theirs', () => {
+    // Popping up mid-step, they walk on instead...
+    const pops = scene([actor('a1', 0.3, [[40, pose(OFFICER, 'stepping-in')], [2600, pose(OFFICER, 'pointing')]], { enter: { atMs: 40, from: 'none' } })]);
+    const walked = walksOnAndOff(pops, {});
+    expect(walked.params.actors[0]!.enter).toEqual({ atMs: 40, from: 'left' });
+    // ...and the step shows until they arrive, then they stand, in a standing drawing of theirs the story uses.
+    const r = stillWhenStanding(walked.params, 5000, { drawn: posesDrawn([pops]), has: all });
+    expect(posesOf(r.params, 'a1')).toEqual([[40, 'stepping-in'], [40 + ARRIVE_MS, 'pointing']]);
+    // Already here at the cut, there is no walk for it to show: they stand from the first frame.
+    const held = scene([actor('a1', 0.3, [[0, pose(OFFICER, 'stepping-in')], [2600, pose(OFFICER, 'pointing')]])]);
+    expect(posesOf(stillWhenStanding(held, 5000, { drawn: posesDrawn([held]), has: all }).params, 'a1')).toEqual([[0, 'pointing']]);
+    // With no other drawing of theirs in the story, in their base drawing.
+    const alone = scene([actor('a1', 0.3, [[0, pose(OFFICER, 'stepping-in')]])]);
+    expect(posesOf(stillWhenStanding(alone, 5000, { drawn: posesDrawn([alone]), has: all }).params, 'a1')).toEqual([[0, 'base']]);
+    // A step back in surprise is left as it is.
+    const back = scene([actor('a1', 0.3, [[0, pose(OFFICER, 'base')], [1200, pose(OFFICER, 'step-back')]])]);
+    expect(stillWhenStanding(back, 5000, { drawn: posesDrawn([back]), has: all }).params).toBe(back);
+  });
 });
 
 describe('no one walks on the spot (SYS-1)', () => {

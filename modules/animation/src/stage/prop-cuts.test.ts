@@ -6,7 +6,7 @@ import { captionHits, clearCaptionBand } from './captions.ts';
 import { continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, heldBetween, isKept, objectsKept, objectsLeft, propsFolded } from './prop-cuts.ts';
+import { PROP_OPENING_MS, heldBetween, isKept, objectsKept, objectsLeft, propsFolded, stillThere, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -19,6 +19,8 @@ const HANGAR = 'cast/sets/set-myttinge-police-helicopter-hangar.png';
 const BOXES = 'cast/props/decoy-plastic-box.png';
 const SACK = 'cast/props/sack-of-cash.png';
 const TRAY = 'cast/props/gripen-tray.png';
+const HELI = 'cast/props/helicopter.png';
+const OFFICE = 'cast/sets/set-office.png';
 const sprite = (who: string, pose = 'base') => `cast/characters/${who}/${pose}.png`;
 const actor = (id: string, who: string, x: number, o: Partial<StageActor> = {}): StageActor => ({
   id,
@@ -133,7 +135,6 @@ describe('the objects a place was left with, in its next shot (KI-766)', () => {
 
   it('in front of a much larger prop of the shot’s set down over it, behind a smaller one, and never in front of the people', () => {
     const CANNON = 'cast/props/water-cannon.png';
-    const HELI = 'cast/props/helicopter.png';
     const BAG = 'cast/props/long-canvas-bag.png';
     const aspect = (s: string) => (s === CANNON ? 1.4 : s === HELI ? 2 : 1);
     // Render 4's water cannon, wheeled up to where the decoy boxes were left: the boxes are still there, in front of it.
@@ -192,11 +193,84 @@ describe('the objects a place was left with, in its next shot (KI-766)', () => {
   });
 });
 
+describe('an object left in a place is still there after a short cutaway, unless something says it went (KI-797)', () => {
+  const away = (o: Partial<Away> = {}): Away => ({ between: [], stood: false, held: false, ...o });
+  const office = (actors: StageActor[] = [], props: StageProp[] = []) => scene(actors, props, { set: { background: OFFICE, colour: '#ffffff' } });
+  const carrying = actor('t1', 'bomb-technician', 0.3, { poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }] });
+
+  it('still there: no one stood by it when the story left, or one who did is there again, or it is too large to walk off with', () => {
+    expect(stillThere(BOXES, away())).toBe(true);
+    expect(stillThere(BOXES, away({ stood: true }))).toBe(false);
+    expect(stillThere(BOXES, away({ stood: true, held: true }))).toBe(true);
+    const large = (s: string) => s === HELI;
+    expect(stillThere(HELI, away({ stood: true, large }))).toBe(true);
+    expect(stillThere(BOXES, away({ stood: true, large }))).toBe(false);
+  });
+
+  it('not one the story showed elsewhere meanwhile, in the picture or in someone’s hands, however large', () => {
+    expect(stillThere(BOXES, away({ between: [office(), office([], [prop('p1', BOXES, 0.3)])] }))).toBe(false);
+    expect(stillThere(BOXES, away({ between: [office([carrying])] }))).toBe(false);
+    expect(stillThere(HELI, away({ between: [office([], [prop('p1', HELI, 0.5)])], large: () => true }))).toBe(false);
+    // Another thing shown meanwhile says nothing of this one.
+    expect(stillThere(BOXES, away({ between: [office([], [prop('p1', SACK, 0.3)])] }))).toBe(true);
+  });
+
+  it('is carried on where it was left, as at a straight cut; one that may have gone is the new shot’s to stage', () => {
+    const before = scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.85)]);
+    const r = objectsKept(scene([], [prop('p1', TRAY, 0.3)]), last(before), false, { away: away() });
+    expect(r.params.props.map((x) => [x.id, x.sprite, x.keys[0]!.atMs, x.keys[0]!.x])).toEqual([
+      ['p1', TRAY, 0, 0.3],
+      ['kept1', BOXES, 0, 0.7],
+      ['kept2', SACK, 0, 0.85],
+    ]);
+    expect(r.notes).toEqual(['2 object(s) left here when the story cut away still here where they were: decoy-plastic-box, sack-of-cash (KI-797)']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Each object answers for itself: the sack was shown elsewhere meanwhile.
+    const one = objectsKept(scene([], []), last(before), false, { away: away({ between: [office([], [prop('p1', SACK, 0.3)])] }) });
+    expect(one.params.props.map((x) => x.sprite)).toEqual([BOXES]);
+    // The people who stood by them have gone: nothing is carried.
+    const gone = scene([], []);
+    expect(objectsKept(gone, last(before), false, { away: away({ stood: true }) })).toEqual({ params: gone, notes: [] });
+    // As at a straight cut: not one someone in the shot takes up, one the shot stages elsewhere, or a part of the set.
+    const lifts = scene([actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] })], []);
+    expect(objectsKept(lifts, last(before), false, { away: away() }).params.props.map((x) => x.sprite)).toEqual([SACK]);
+    expect(objectsKept(scene([], [prop('p1', BOXES, 0.2)]), last(before), false, { away: away() }).params.props.map((x) => x.sprite)).toEqual([BOXES, SACK]);
+    // A straight cut carries everything, whatever is said of a cutaway.
+    expect(ids(objectsKept(scene([], []), last(before), true, { away: away({ stood: true }) }).params)).toEqual(['kept1', 'kept2']);
+  });
+
+  it('in the scene builder: the boxes alone at the hangar door are still there after the newsroom; not where the people who stood by them have gone', () => {
+    const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const build = (first: RenderStageParams, between: RenderStageParams[], then: RenderStageParams) =>
+      buildScenes({ planned: [first, ...between, then].map((p, i) => planned(`SH00${i + 1}`, i, p)), has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', grounded: true, places: { rooms: new Map(), vehicles: new Map() } });
+    const checked = (b: ReturnType<typeof build>): ContinuityScene[] => b.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
+    const door = scene([], [prop('p1', BOXES, 0.7)]);
+    const built = build(door, [office([actor('n1', 'reporter', 0.5)])], scene([], []));
+    expect((built.final[2]!.params as RenderStageParams).props.map((x) => [x.id, x.sprite, x.keys[0]!.atMs, x.keys[0]!.x])).toEqual([['kept1', BOXES, 0, 0.7]]);
+    expect(built.reports[2]!.notes).toEqual(expect.arrayContaining(['1 object(s) left here when the story cut away still here where they were: decoy-plastic-box (KI-797)']));
+    expect(continuityFlags(checked(built))).toEqual([]);
+    // Two shots of other places between: still a short cutaway.
+    const twice = build(door, [office([actor('n1', 'reporter', 0.5)]), office([actor('n1', 'reporter', 0.5)])], scene([], []));
+    expect((twice.final[3]!.params as RenderStageParams).props.map((x) => x.id)).toEqual(['kept1']);
+    // The newsroom shows someone carrying the boxes: they were taken.
+    const taken = build(door, [office([carrying])], scene([], []));
+    expect((taken.final[2]!.params as RenderStageParams).props).toEqual([]);
+    expect(continuityFlags(checked(taken))).toEqual([]);
+    // A crew member stood by them and is not there when the story comes back: they may have gone with them.
+    const watched = build(scene([actor('a1', 'crew-1', 0.3)], [prop('p1', BOXES, 0.7)]), [office([actor('n1', 'reporter', 0.5)])], scene([], []));
+    expect((watched.final[2]!.params as RenderStageParams).props).toEqual([]);
+    expect(continuityFlags(checked(watched))).toEqual([]);
+    // They are there again: the scene goes on, the boxes beside them.
+    const goesOn = build(scene([actor('a1', 'crew-1', 0.3)], [prop('p1', BOXES, 0.7)]), [office([actor('n1', 'reporter', 0.5)])], scene([actor('b1', 'crew-1', 0.3)], []));
+    expect((goesOn.final[2]!.params as RenderStageParams).props.map((x) => [x.id, x.sprite])).toEqual([['kept1', BOXES]]);
+    expect(continuityFlags(checked(goesOn))).toEqual([]);
+  });
+});
+
 describe("an object carried on is the place's, not the shot's (KI-766)", () => {
   const BAND: NarratorBox = { x0: 0.25, x1: 0.75, y0: 0.7135, y1: 0.9253 };
   /** Say What?'s narrator corner (narratorZone's reserved box for his height at 16:9). */
   const CORNER: NarratorBox = { x0: 0, x1: 0.242, y0: 0.45, y1: 1 };
-  const HELI = 'cast/props/helicopter.png';
   const aspect = (p: string) => (p === HELI ? 2 : 1);
   const floor = { floorY: 0.85, surfaces: [] };
   const box = (id: string, x: number) => prop(id, BOXES, x, 0, { keys: [{ atMs: 0, x, y: 0.8, rotation: 0 }] });
@@ -238,9 +312,31 @@ describe('the continuity check sees the objects (KI-766)', () => {
     expect(flags(left, scene([], [prop('p1', BOXES, 0.4)]))).toEqual(['MOVE SH001→SH002 object decoy-plastic-box: −30.0% of the frame in the new shot']);
     expect(flags(left, scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.3)]))).toEqual(['APPEAR SH001→SH002 object sack-of-cash: there from the first frame, not there when the shot before ended']);
     expect(flags(left, scene([], [prop('kept1', BOXES, 0.7)]))).toEqual([]);
-    // After a cutaway someone may have taken it: only one blinking back is a fault.
-    const elsewhere = RenderStageParams.parse({ ...scene([], []), set: { background: 'cast/sets/set-office.png', colour: '#ffffff' } });
-    expect(continuityFlags([shot('SH001', 0, left), shot('SH002', 1, elsewhere), shot('SH003', 2, scene([], []))])).toEqual([]);
+  });
+
+  it('after a short cutaway, one nothing says went is still a fault; one someone may have taken is the new shot’s to stage (KI-797)', () => {
+    const office = (actors: StageActor[] = [], props: StageProp[] = []) => scene(actors, props, { set: { background: OFFICE, colour: '#ffffff' } });
+    const back = (a: RenderStageParams, b: RenderStageParams, between = office(), large?: (sprite: string) => boolean) =>
+      continuityFlags([shot('SH001', 0, a), shot('SH002', 1, between), shot('SH003', 2, b)], undefined, undefined, large ? { large } : {}).map((f) => f.detail);
+    // Story 1 rebuilt: the boxes alone at the hangar door, the newsroom, and the door again without them.
+    expect(back(left, scene([], []))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
+    expect(back(left, scene([], [prop('p1', BOXES, 0.71, 2000)]))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: gone at the cut, back at 2000 ms']);
+    // The story showed it elsewhere meanwhile, in the picture or in someone's hands: it was taken.
+    expect(back(left, scene([], []), office([], [prop('p1', BOXES, 0.3)]))).toEqual([]);
+    expect(back(left, scene([], []), office([actor('t1', 'bomb-technician', 0.3, { poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }] })]))).toEqual([]);
+    // Someone stood by it when the story left and is not there now: they may have walked off with it.
+    const watched = scene([actor('a1', 'crew-1', 0.3)], [prop('p1', BOXES, 0.7)]);
+    expect(back(watched, scene([], []))).toEqual([]);
+    // One of them is there again at the cut: the scene goes on, and the box is gone from beside them.
+    const still = scene([actor('b1', 'crew-1', 0.3, { enter: { atMs: 0, from: 'here' } })], []);
+    expect(back(watched, still)).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
+    // A large object is not walked off with: the helicopter on the roof while its crew is away.
+    const pad = scene([actor('a1', 'crew-1', 0.3)], [prop('p1', HELI, 0.7)]);
+    expect(back(pad, scene([], []))).toEqual([]);
+    expect(back(pad, scene([], []), office(), (s) => s === HELI)).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object helicopter: not in the new shot']);
+    // The new shot stages one like it elsewhere later, or someone who walks on in it takes it up: it decides.
+    expect(back(left, scene([], [prop('p1', BOXES, 0.2, 2000)]))).toEqual([]);
+    expect(back(left, scene([actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] })], []))).toEqual([]);
   });
 
   it('in the scene builder: an object left in the hangar is still there in its next shot', () => {

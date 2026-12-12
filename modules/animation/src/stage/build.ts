@@ -7,16 +7,16 @@ import { floorNamed, onFloor, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
-import { headPlaceOf, withHeadsKept, withPoseScales, type PoseHead } from './pose-scale.ts';
+import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type PoseHead } from './pose-scale.ts';
 import { toSetScale } from './set-scale.ts';
 import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, type LargeProps } from './scale.ts';
 import { seatedThrough } from './seated.ts';
-import { objectsKept } from './prop-cuts.ts';
+import { objectsKept, type Away } from './prop-cuts.ts';
 import { lightsKept } from './light.ts';
 import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
 import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
@@ -140,6 +140,14 @@ export function buildScenes(a: {
   poseScale?: (sprite: string) => number | undefined;
   /** Where a pose sprite's head is across its picture (KI-735, pose-scale.ts; absent or undefined: the pose is drawn where its actor stands). */
   poseHead?: (sprite: string) => PoseHead | undefined;
+  /**
+   * Whether a pose sprite is drawn off its person's model (KI-796, pose-scale.ts: a head far too large, or too small,
+   * for its body). Such a drawing is not shown where another drawing of its person in the shot, on the model and
+   * holding them the same way (standing, or seated or low), can stand in for it. Absent: every drawing is shown.
+   */
+  offModel?: (sprite: string) => boolean;
+  /** A person's reference drawing where it is not their base drawing (KI-796, pose-scale.ts referenceOf), by any sprite of theirs; undefined: the base. */
+  poseReference?: (sprite: string) => string | undefined;
   /**
    * Whether a pose sprite sits its person on a seat (SYS-1g: sitsOnASeat of the pose's words). With `places`, a person
    * who sits in a place sits in one drawing all through their visit to it, and pops on and off rather than standing up
@@ -267,6 +275,16 @@ function atSetScale<T extends { params: RenderStageParams; notes: string[] }>(f:
   return { ...f, params: ok.data, notes: [...f.notes, ...s.notes] };
 }
 
+/** What a scene says of its drawings off their person's model (KI-796): those not shown, and those shown for want of a stand-in. */
+const offModelNotes = (swapped: readonly string[], kept: readonly string[]): string[] => {
+  const named = (xs: readonly string[]) => [...new Set(xs)].map((x) => /([^/]+\/[^/]+)\.png$/.exec(x)?.[1] ?? x);
+  const [gone, stay] = [named(swapped), named(kept)];
+  return [
+    ...(gone.length ? [`${gone.length} drawing(s) off their person's model not shown (a head far too large or too small for the body: ${gone.join(', ')}): the person holds another drawing of theirs in the shot (KI-796)`] : []),
+    ...(stay.length ? [`${stay.length} drawing(s) off their person's model shown as drawn, no other drawing of the person in the shot holding them the same way (${stay.join(', ')}): each wants drawing again (KI-796)`] : []),
+  ];
+};
+
 /** Each scene seatedThrough changed, where it is still a valid scene; else the scene as it was, with a note saying so. */
 function seatedKept<T extends { params: RenderStageParams; notes: string[] }>(was: readonly (T | null)[], now: readonly (T | null)[], sceneMs: readonly number[]): (T | null)[] {
   return now.map((f, i) => {
@@ -304,6 +322,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const placed = new Map<string, Placed>();
   // Place → the last shot of it, as built: the objects it left there (places only, KI-766).
   const lastShots = new Map<string, { index: number; params: RenderStageParams; sceneMs: number }>();
+  // Each stage scene as built so far, by its index: what the story showed while it was away from a place (KI-797).
+  const shown: (RenderStageParams | undefined)[] = [];
   // Place → where each person last stood in it, and the way they faced (places only).
   const blocking = new Map<string, Blocking>();
   const facings = new Map<string, Facing>();
@@ -320,13 +340,27 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const rejoined = new Map<number, { params: RenderStageParams; note: string }>();
   // Where a pose's head is drawn from its actor's spot: a place remembers its people by their heads (KI-735).
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
+  // Whether a drawing shows its person seated or low (KI-796: a stand-in holds the person the same way), by its words:
+  // a drawing's size does not say (one off the model is drawn at no size that tells, and a standing one with a large
+  // head measures small).
+  const lowDrawn = (sprite: string): boolean => SEATED_POSE.test(/\/([^/]+)\.png$/.exec(sprite)?.[1] ?? '') || !!a.seated?.(sprite);
+  // A person's reference drawing, where the run has it: what stands in for a standing pose with no stand-in in its shot.
+  const referenceDrawn = (sprite: string): string | null => {
+    const reference = a.poseReference?.(sprite) ?? basePathOf(sprite);
+    return reference && has(reference) ? reference : null;
+  };
   // Each stage scene with the sprites the run has, ahead of the loop: a scene looks at the next one's (KI-740). Its
   // camera and its people's poses open on their first beats, never a jump a few frames in (KI-761).
   // Each at its set's own scale where the set says where its people stand (KI-694), on the floor of it the staging named
   // where the set has several (KI-781), its picture's plain foot carried down where its place's shots need it (KI-783).
   const floored = dressed.scenes.map((x): Floored<ReturnType<typeof finalizeStage>> | null => {
     if (x.template !== 'stage') return null;
-    const f = finalizeStage(x, has);
+    const whole = finalizeStage(x, has);
+    // A drawing off its person's model is not shown where another of theirs in the shot can stand in (KI-796).
+    const model = a.offModel ? withoutOffModel(whole.params, a.offModel, { low: lowDrawn, reference: referenceDrawn }) : null;
+    const modelled = model?.swapped.length ? RenderStageParams.safeParse(model.params) : null;
+    const stoodIn = !!modelled?.success && !stageIssues(modelled.data, x.endMs - x.startMs).length;
+    const f = model && (model.swapped.length || model.kept.length) ? { ...whole, params: stoodIn ? modelled!.data! : whole.params, notes: [...whole.notes, ...(stoodIn ? offModelNotes(model.swapped, model.kept) : offModelNotes([], [...model.kept, ...model.swapped]))] } : whole;
     const o = openingsFolded(f.params);
     const ok = o.notes.length ? RenderStageParams.safeParse(o.params) : null;
     const opened = ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
@@ -437,10 +471,16 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // The objects the last shot of this place left in it (KI-766), with the people as they now come on (who is already
     // here at the cut, in the pose they had): one where it was left is there from the first frame, and at a straight cut
     // one this shot does not stage is carried on where it was (where it passes the precheck here), before anyone is
-    // spaced beside it.
+    // spaced beside it. After a short cutaway too, where nothing says it went (KI-797): the story did not show it
+    // elsewhere meanwhile, and no one who stood by it has gone (or no one did, or it is too large to walk off with).
     const lastShot = a.places && place ? lastShots.get(place) : undefined;
     const rests = a.grounded ? (prop: StageProp) => !propIssues({ ...posed.params, props: [prop] }, where, a.maxPropHeight, true, a.large).length : undefined;
-    const keeping = lastShot ? objectsKept(posed.params, lastShot, lastShot.index === i - 1, { ...(rests ? { rests } : {}), ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) }) : null;
+    const gone = lastShot ? i - lastShot.index - 1 : 0;
+    const away: Away | undefined =
+      lastShot && gone > 0 && gone <= MAX_CUTAWAYS
+        ? { between: shown.slice(lastShot.index + 1, i).filter((s): s is RenderStageParams => !!s), stood: standingAfter(lastShot.params, place).people.size > 0, held: hold.size > 0, ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}) }
+        : undefined;
+    const keeping = lastShot ? objectsKept(posed.params, lastShot, gone === 0, { ...(rests ? { rests } : {}), ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(away ? { away } : {}) }) : null;
     const objects = keeping ? guarded(posed.params, 'keeping the objects left here', keeping) : { params: posed.params, notes: [] };
     if (keeping && objects.params === keeping.params) f.notes.push(...keeping.notes);
     // Whoever was in this place before is drawn at their size there (KI-763), whoever is new to it scaled with them...
@@ -624,6 +664,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (a.places && here) sizings.set(here, sizingAfter(m.params, sizings.get(here)));
     if (a.grounded && here) placed.set(here, placedAfter(m.params, placed.get(here)));
     if (a.places && here) lastShots.set(here, { index: i, params: m.params, sceneMs });
+    shown[i] = m.params;
     if (corners && clearing) {
       const clear = clearing.cleared && (!clearing.changed || clearedHere);
       corners.set(x.id, clear ? { params: m.params, cleared: true, changed: false, notes: [] } : { params: m.params, cleared: false, changed: false, notes: clearing.cleared ? ["keeping the narrator's corner clear would have made the scene invalid"] : clearing.notes });

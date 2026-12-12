@@ -22,8 +22,9 @@ import { FRAME_ASPECT, isInsertCard } from './rules.ts';
  *   down, offering the tray): it comes on when they put it down. Someone who comes on already holding one brings their
  *   own (the robbers' empty sacks), as does someone who was holding one when the last shot ended: the one left stays.
  *
- * A straight cut within one place is the same moment (KI-740), so whatever is in the place stays there. After a cutaway
- * an object the new shot does not stage is not carried: someone may have taken it meanwhile (as people may have left).
+ * A straight cut within one place is the same moment (KI-740), so whatever is in the place stays there. After a short
+ * cutaway it stays too, unless the story shows or allows that it went (KI-797, stillThere): story 1 rebuilt cut from the
+ * decoy boxes at the hangar door to the newsroom and back, and the boxes were gone with no one having touched them.
  *
  * An object carried on is the place's, not the shot's: never moved out from under the captions nor counted there (the
  * shot did not stage it, and staging the shot again could not move it), never in the way of a prop of the shot's that
@@ -88,7 +89,7 @@ const drawingOf = (a: RenderStageParams['actors'][number]) => a.poses[0]!.sprite
  * empty sacks), nor one already here of a drawing someone was holding one of when the last shot ended (theirs, still in
  * their hands). Someone here at the cut who takes one up (the officer offering the tray 1.6 s in) has the one left.
  */
-function taken(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): boolean {
+export function taken(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): boolean {
   const thing = thingWords(nameOf(sprite), true);
   if (!thing.length) return false;
   const end = Math.max(0, last.sceneMs - 1);
@@ -118,6 +119,32 @@ export function heldBetween(p: Pick<RenderStageParams, 'actors'>, sprite: string
     const shown = a.poses.filter((x, i) => i === poseIndexAt(a.poses, on) || (x.atMs > on && x.atMs < off));
     return shown.some((x) => holding(x.sprite, thing));
   });
+}
+
+/**
+ * What says whether an object left in a place is still there when the story comes back to it after a cutaway (KI-797):
+ * the stage scenes of other places shown meanwhile, whether anyone stood in the place when the story left it, whether
+ * one of them is there again from the new shot's first frame, and which drawings are large objects (a vehicle, a
+ * machine).
+ */
+export interface Away {
+  between: readonly Pick<RenderStageParams, 'actors' | 'props'>[];
+  stood: boolean;
+  held: boolean;
+  large?: ((sprite: string) => boolean) | undefined;
+}
+
+/**
+ * Whether an object left in a place is still there after a cutaway (KI-797). Not one the story showed elsewhere
+ * meanwhile (a prop of its drawing staged in a shot between, or someone there drawn holding one like it): it was
+ * taken. Otherwise it is where it was left when no one could have walked off with it unseen: no one stood in the place
+ * when the story left (the boxes alone at the door), or someone who did is there again at the cut (the scene goes on),
+ * or it is a large object (the helicopter on the roof while its crew is inside: a vehicle that leaves is shown leaving).
+ * Where the people who stood by it have gone and it could be carried, the new shot decides.
+ */
+export function stillThere(sprite: string, away: Away): boolean {
+  if (away.between.some((s) => s.props.some((x) => x.sprite === sprite) || heldBetween(s, sprite, 0, Infinity))) return false;
+  return !away.stood || away.held || !!away.large?.(sprite);
 }
 
 /** Whether a point lies in a shape that only comes on later in the shot (a thought bubble springing open): what is in it comes with it. */
@@ -249,7 +276,8 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
 /**
  * The objects a place's last shot left in it, in its next shot (KI-766; `last`: that shot as built, `straight`: cut to
  * from it, nothing between; `rests`: whether a prop rests in the place as this shot has it, where the channel grounds
- * its props; `aspect`: the pictures' shapes, to tell what a prop of the shot covers).
+ * its props; `aspect`: the pictures' shapes, to tell what a prop of the shot covers; `away`: the story came back after
+ * a short cutaway, with what says which objects are still there, KI-797).
  *
  * - A prop of the new shot at the spot where an object of its drawing was left is that object: there from the first
  *   frame, however late its first key (render 4's boxes at the hangar door came back 2.8 s into one shot), unless
@@ -260,12 +288,13 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
  *   there. A part of the set (`piece`) is not carried: it is drawn over whoever stands behind it, and the new shot did
  *   not stage anyone there. Carried on, it is drawn behind the shot's own props, or in front of those much larger
  *   set down over it (drawnAt).
+ * - After a short cutaway (`away`), the same for each object still there (stillThere).
  */
 export function objectsKept(
   p: RenderStageParams,
   last: { params: RenderStageParams; sceneMs: number } | null | undefined,
   straight: boolean,
-  o: { rests?: (prop: StageProp) => boolean; aspect?: SpriteAspect } = {},
+  o: { rests?: (prop: StageProp) => boolean; aspect?: SpriteAspect; away?: Away | undefined } = {},
 ): { params: RenderStageParams; notes: string[] } {
   if (!last || isInsertCard(p)) return { params: p, notes: [] };
   const left = objectsLeft(last.params, last.sceneMs);
@@ -280,7 +309,8 @@ export function objectsKept(
   });
   const notes: string[] = [];
   if (opened.length) notes.push(`${opened.length} object(s) where the last shot of this place left them, there from the first frame rather than coming on ${opened.join(', ')} ms in (KI-766)`);
-  if (straight) {
+  const away = straight ? null : (o.away ?? null);
+  if (straight || away) {
     const paired = new Set(pairs.values());
     const staged = (sprite: string) => p.props.some((prop, n) => prop.sprite === sprite && !pairs.has(n));
     const room = RENDER_LIMITS.stage.maxProps - props.length;
@@ -289,7 +319,7 @@ export function objectsKept(
     const own = props.filter((x) => x.attachTo === undefined);
     const behind = own.length ? Math.min(...own.map((x) => x.zIndex)) - 1 : Infinity;
     const carried = left
-      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && !taken(p, last, l.prop.sprite))
+      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && !taken(p, last, l.prop.sprite) && (!away || stillThere(l.prop.sprite, away)))
       .map((l): StageProp => {
         const { landing: _landing, attachTo: _attachTo, ...rest } = l.prop;
         const keys = [{ atMs: 0, x: l.x, y: l.y, rotation: l.rotation, ...(l.scale !== 1 ? { scale: l.scale } : {}) }];
@@ -305,7 +335,11 @@ export function objectsKept(
       });
     if (carried.length) {
       props.push(...carried);
-      notes.push(`${carried.length} object(s) left here by the shot before carried on where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-766)`);
+      notes.push(
+        away
+          ? `${carried.length} object(s) left here when the story cut away still here where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-797)`
+          : `${carried.length} object(s) left here by the shot before carried on where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-766)`,
+      );
     }
   }
   return notes.length ? { params: { ...p, props }, notes } : { params: p, notes };

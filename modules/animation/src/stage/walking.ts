@@ -10,16 +10,24 @@ import { spritePath } from './types.ts';
 // rebuilt held 34 such poses in 17 shots, 0.6 to 4.8 s each (48.8 s in all), and froze three crew members mid-step for
 // 3.9 to 6.7 s: its reviewers saw a masked man frozen mid-stride with his boxes (SH002), helicopter crews walking on the
 // spot (SH017, SH045) and a jogger running on the spot through three shots (SH082 to SH088). People drawn walking walk
-// on and off instead, and stand in a standing pose of theirs.
+// on and off instead, and stand in a standing pose of theirs. So do people drawn coming in or mid-step across the floor
+// (KI-791): story 1 rebuilt held an officer `stepping-in` and a task force officer `entering-weapon-low` where they
+// stood. A step on the spot (back in surprise, down from a cabin) is a beat of its own and stays.
 
 /** A word of a pose's key that names moving across the floor: a walk, a jog, a run, a stride, a hurry... */
 const MOVING_WORD = /^(?:walk(?:s|ing)?|jog(?:s|ging)?|run(?:s|ning)?|strid(?:e|es|ing)|hurr(?:y|ies|ying)|march(?:es|ing)?|sprint(?:s|ing)?|dash(?:es|ing)?|rush(?:es|ing)?|pacing|stroll(?:s|ing)?|trot(?:s|ting)?)$/;
+/** A word of a pose's key that names coming in: someone drawn entering is on the move. */
+const ENTERING_WORD = /^(?:enter(?:s|ing)?)$/;
+/** A word of a pose's key that names a step taken. */
+const STEPPING_WORD = /^(?:step|steps|stepping)$/;
+/** A step on the spot (back in surprise, down from a cabin, up onto a thing, aside) is a beat, not a walk across the floor. */
+const ON_THE_SPOT = /^(?:back|backward|backwards|down|up|aside)$/;
 /** A pose drawn frozen mid-step on purpose (a transition's gag the choreography asks for) is a pose held, not a walk. */
 const FROZEN_WORD = /^(?:frozen|freez(?:e|es|ing))$/;
 /** Words of a pose's key that say the person holds or carries something. */
 const HOLDING = new Set(['holding', 'holds', 'carrying', 'carries', 'armed', 'with', 'clutching', 'gripping', 'cradling']);
 /** Words of a pose's key that name neither a thing held nor a way of holding it. */
-const PLAIN = new Set(['and', 'the', 'a', 'an', 'to', 'from', 'at', 'on', 'in', 'of', 'into', 'out', 'off', 'up', 'down', 'over', 'away', 'left', 'right', 'back', 'forward', 'backward', 'backwards', 'low', 'high', 'quick', 'quickly', 'fast', 'slow', 'slowly', 'briskly', 'look', 'looking', 'glance', 'glancing', 'mid', 'step', 'steps', 'stepping']);
+const PLAIN = new Set(['and', 'the', 'a', 'an', 'to', 'from', 'at', 'on', 'in', 'of', 'into', 'out', 'off', 'up', 'down', 'over', 'away', 'left', 'right', 'back', 'forward', 'backward', 'backwards', 'low', 'high', 'quick', 'quickly', 'fast', 'slow', 'slowly', 'briskly', 'look', 'looking', 'glance', 'glancing', 'mid', 'step', 'steps', 'stepping', 'enter', 'enters', 'entering']);
 /** A pose held this long or less while its person stands is the end of a step (arriving, setting off): left as it is. */
 export const STEP_MS = 400;
 /** A word of a pose's key that names a step: frozen mid-step, a pose is a beat (a transition's gag), not a walk. */
@@ -34,14 +42,16 @@ const whoOf = (sprite: string): string | null => /(?:^|\/)characters\/([a-z0-9-]
 const wordsOf = (sprite: string): string[] => keyOf(sprite).split('-').filter(Boolean);
 
 /**
- * How a person's pose is drawn on the move: 'walk' where its key names a walk, a jog, a run, a stride or a hurry;
- * 'freeze' where it is frozen mid-step (a beat held, FREEZE_MS at most); null for any other pose.
+ * How a person's pose is drawn on the move: 'walk' where its key names a walk, a jog, a run, a stride or a hurry,
+ * coming in, or a step across the floor (not one on the spot: back, down, up, aside); 'freeze' where it is frozen
+ * mid-step (a beat held, FREEZE_MS at most); null for any other pose.
  */
 export function movingAs(sprite: string): 'walk' | 'freeze' | null {
   if (!whoOf(sprite)) return null;
   const words = wordsOf(sprite);
   if (words.some((w) => FROZEN_WORD.test(w))) return words.some((w) => STEP_WORD.test(w)) ? 'freeze' : null;
-  return words.some((w) => MOVING_WORD.test(w)) ? 'walk' : null;
+  if (words.some((w) => MOVING_WORD.test(w) || ENTERING_WORD.test(w))) return 'walk';
+  return words.some((w) => STEPPING_WORD.test(w)) && !words.some((w) => ON_THE_SPOT.test(w)) ? 'walk' : null;
 }
 
 /** Whether a person's pose is drawn walking (a walk, a jog, a run, a stride or a hurry; not a freeze mid-step). */
@@ -57,7 +67,7 @@ export function standingPose(sprite: string, poseScale?: (sprite: string) => num
 /** What a pose's key says is held (the things), and how (the holding words, `with` aside). */
 function heldIn(sprite: string): { things: Set<string>; ways: Set<string>; holds: boolean } {
   const words = wordsOf(sprite);
-  const things = new Set(words.filter((w) => !MOVING_WORD.test(w) && !FROZEN_WORD.test(w) && !HOLDING.has(w) && !PLAIN.has(w)));
+  const things = new Set(words.filter((w) => !MOVING_WORD.test(w) && !ENTERING_WORD.test(w) && !FROZEN_WORD.test(w) && !HOLDING.has(w) && !PLAIN.has(w)));
   const ways = new Set(words.filter((w) => HOLDING.has(w) && w !== 'with'));
   return { things, ways, holds: words.some((w) => HOLDING.has(w)) };
 }

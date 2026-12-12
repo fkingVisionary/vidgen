@@ -3,8 +3,8 @@ import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docen
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { poseShift } from './motion.ts';
 import { placeOfSet } from './place.ts';
-import { personOf, type HeadPlace } from './places.ts';
-import { SAME_SPOT } from './prop-cuts.ts';
+import { AT_THE_CUT_MS, personOf, type HeadPlace } from './places.ts';
+import { SAME_SPOT, stillThere, taken } from './prop-cuts.ts';
 import { isInsertCard } from './rules.ts';
 
 /**
@@ -27,15 +27,23 @@ import { isInsertCard } from './rules.ts';
  *   stood is in its frame (after a cutaway, only someone who comes back later in the shot: a cutaway covers someone
  *   leaving, not someone blinking out and back);
  * - APPEAR: someone there from the second shot's first frame was not standing there when the first ended, though
- *   where they stand was in its frame;
+ *   where they stand was in its frame; at a straight cut, so is someone who went off during the first shot and pops
+ *   up where they stand within AT_THE_CUT_MS of the second's start (KI-795: story 1 rebuilt walked its crews off and
+ *   popped them back 40 ms into the next shot; someone new to the place popping up is an entrance, not a fault);
  * - REFRAME (a straight cut only): the camera changed a little, neither the same framing nor a plain change (KI-734).
  * And the objects in the place (KI-766), each drawing's copies matched nearest first:
  * - VANISH: an object there when the first shot ends is not there when the second opens, though where it was is in its
- *   frame (after a cutaway, only one that comes back later in the shot: someone may have taken it meanwhile);
+ *   frame (after a cutaway, one that comes back later in the shot, or one nothing says went, KI-797: the story did
+ *   not show it elsewhere meanwhile, no one in the new shot has it in hand, and no one who stood by it has gone);
  * - APPEAR: an object there from the second shot's first frame was not there when the first ended, though where it is
  *   was in its frame;
  * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width.
  * A dissolve between the two is time passing: it is not checked.
+ *
+ * And within each shot (KI-726), whatever its place:
+ * - GROW: someone's head is drawn larger or smaller from one pose to the next, by at least GROW_MIN (`headSize`: each
+ *   drawing's head against its height, pose-scale.ts; each pose at its own scale). Poses are sized so that it is not:
+ *   this says where the measures of a drawing disagree, or a pose was sized by hand.
  */
 
 /** The most shots of other places between two shots of one place that are still checked against each other. */
@@ -44,8 +52,18 @@ export const MAX_CUTAWAYS = 2;
 export const MOVE_MIN = 0.0125;
 /** A person drawn this share of their height taller or shorter at a cut has grown or shrunk (13 px of a 1080-line frame's 0.6-tall person). */
 export const SIZE_MIN = 0.02;
+/** A head drawn this much larger or smaller from one pose to the next has grown or shrunk (KI-726). */
+export const GROW_MIN = 0.15;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'MOVE' | 'SIZE' | 'POSE' | 'TURN' | 'REFRAME';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME';
+
+/** What the check may be told besides the scenes. */
+export interface ContinuityOptions {
+  /** A drawing's head against its picture's height (pose-scale.ts: its disc); undefined: not measured, not checked. */
+  headSize?: ((sprite: string) => number | undefined) | undefined;
+  /** Whether a prop's drawing is a large object (a vehicle, a machine: no one walks off with it, KI-797). */
+  large?: ((sprite: string) => boolean) | undefined;
+}
 
 export interface ContinuityFlag {
   kind: ContinuityKind;
@@ -58,7 +76,7 @@ export interface ContinuityFlag {
   who?: string;
   /** The object: its drawing's name (absent for a person and for REFRAME). */
   object?: string;
-  /** How far: a MOVE's head move and a REFRAME's picture move, shares of the frame; a SIZE's change, a share of their height. */
+  /** How far: a MOVE's head move and a REFRAME's picture move, shares of the frame; a SIZE's change, a share of their height; a GROW's, of their head. */
   size?: number;
   detail: string;
 }
@@ -121,11 +139,33 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'MOVE', 'SIZE', 'REFRAME', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
 
-/** What is left of continuity at the cuts within one place, the most visible first (see above). */
-export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean): ContinuityFlag[] {
+/** The changes of pose within a shot at which someone's head is drawn larger or smaller (GROW, KI-726). */
+function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | undefined): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  const sceneMs = s.endMs - s.startMs;
+  return p.actors.flatMap((a) => {
+    const who = personOf(a);
+    if (who === null) return [];
+    const on = a.enter.from === 'here' ? 0 : a.enter.atMs;
+    const off = Math.min(a.exit?.atMs ?? sceneMs, sceneMs);
+    return a.poses.flatMap((pose, i): ContinuityFlag[] => {
+      const was = a.poses[i - 1];
+      if (!was || was.sprite === pose.sprite || pose.atMs <= on || pose.atMs >= off) return [];
+      const [before, after] = [headSize(was.sprite), headSize(pose.sprite)];
+      if (!before || !after) return [];
+      const grown = (after * (pose.scale ?? 1)) / (before * (was.scale ?? 1)) - 1;
+      if (grown < GROW_MIN && 1 / (1 + grown) - 1 < GROW_MIN) return [];
+      return [{ kind: 'GROW', scene: s.id, from: s.id, cutaways: 0, who, size: Math.abs(grown), detail: `GROW ${s.id} ${who}: head drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'larger' : 'smaller'} at ${pose.atMs} ms (${poseName(was.sprite)} → ${poseName(pose.sprite)})` }];
+    });
+  });
+}
+
+/** What is left of continuity at the cuts within one place and at the changes of pose within a shot, the most visible first (see above). */
+export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean, o: ContinuityOptions = {}): ContinuityFlag[] {
   const out: ContinuityFlag[] = [];
+  if (o.headSize) for (const s of scenes) if (s.template === 'stage') out.push(...growFlags(s, o.headSize));
   // A floor of a picture drawn with several is a place of its own (KI-781).
   const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
   scenes.forEach((b, j) => {
@@ -183,6 +223,17 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       if (metB.has(m) || !inFrame(camA, q)) return;
       flag({ kind: 'APPEAR', who: q.who, detail: `APPEAR ${a.id}→${b.id}${via} ${q.who} (${q.pose}): there from the first frame, not there when the shot before ended` });
     });
+    // At a straight cut, someone who went off during the shot before and pops up where they stand as this one opens
+    // (KI-795): out and back at the cut. Someone new to the place popping up is an entrance.
+    if (!cutaways) {
+      for (const x of B.actors) {
+        if (x.enter.from !== 'none' || x.enter.atMs >= AT_THE_CUT_MS) continue;
+        const q = seenAt(x, x.enter.atMs, headAt);
+        // Someone standing here when the shot before ended who pops up again is a VANISH above.
+        if (!q || before.some((p) => p.who === q.who) || !A.actors.some((y) => personOf(y) === q.who) || !inFrame(camA, q)) continue;
+        flag({ kind: 'APPEAR', who: q.who, detail: `APPEAR ${a.id}→${b.id} ${q.who} (${q.pose}): went off before the cut and pops up again ${x.enter.atMs} ms after it` });
+      }
+    }
     // The objects (KI-766): those left when the first shot ends against those there from the second's first frame, each
     // drawing's copies nearest first.
     const left = objectsAt(A, tA - 1);
@@ -198,11 +249,15 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       const name = poseName(left[i]!.sprite);
       if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', object: name, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} object ${name}: ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot` });
     }
+    // After a cutaway (KI-797): what the story showed meanwhile, whether anyone stood here when it left, and whether one
+    // of them is here again at the cut.
+    const away = { between: scenes.slice(k + 1, j).flatMap((s) => (s.template === 'stage' ? [s.params as RenderStageParams] : [])), stood: A.actors.some((x) => !x.exit && x.enter.atMs <= tA && personOf(x) !== null), held: metA.size > 0, large: o.large };
     left.forEach((p, i) => {
       if (gotA.has(i) || !seenIn(camB, p.x, p.y)) return;
       // Back later in the shot where it was (a first key late: it blinked out at the cut).
       const back = B.props.find((x) => x.sprite === p.sprite && x.attachTo === undefined && x.keys[0]!.atMs > 0 && Math.abs(x.keys[0]!.x - p.x) <= SAME_SPOT);
-      if (!back && cutaways) return;
+      // After a cutaway, one the story may have moved meanwhile is the new shot's to stage or not.
+      if (!back && cutaways && (!stillThere(p.sprite, away) || B.props.some((x) => x.sprite === p.sprite) || taken(B, { params: A, sceneMs: tA }, p.sprite))) return;
       const name = poseName(p.sprite);
       flag({ kind: 'VANISH', object: name, detail: `VANISH ${a.id}→${b.id}${via} object ${name}${back ? `: gone at the cut, back at ${back.keys[0]!.atMs} ms` : ': not in the new shot'}` });
     });
@@ -220,11 +275,11 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, and no camera jumps there' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, and no head changes size at a change of pose' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)
     .join(', ');
   const named = flags.slice(0, NAMED).map((f) => f.detail).join('; ');
-  return { name: 'continuity', ok: false, detail: `${flags.length} fault(s) at cuts within one place (${kinds}): ${named}${flags.length > NAMED ? '; …' : ''}` };
+  return { name: 'continuity', ok: false, detail: `${flags.length} fault(s) at cuts within one place and at changes of pose (${kinds}): ${named}${flags.length > NAMED ? '; …' : ''}` };
 }

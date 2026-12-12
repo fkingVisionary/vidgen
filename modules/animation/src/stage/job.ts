@@ -83,9 +83,9 @@ import { drawingGapsOf } from './paper-gaps.ts';
 import { pieceSolids, piecesDrawn } from './pieces.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
-import { headPlaceOf, measurePoses, type PoseHead } from './pose-scale.ts';
+import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
-import { placesOf, type PlacesOf } from './places.ts';
+import { SEATED_POSE, placesOf, type PlacesOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -517,14 +517,50 @@ class RenderRun {
       });
 
       // One head size and one head place per person whatever the pose (STAGE-1, KI-735): every character sprite the
-      // render has, measured once.
-      const measured = await this.timed('poses', () => measurePoses(publicFiles.keys(), (path) => readFile(join(pub, path)).then((b) => new Uint8Array(b), () => null)));
-      this.poseScale = measured.scales;
-      this.poseHead = measured.heads;
-      if (this.poseScale.size || this.poseHead.size) {
-        built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+      // render has, measured, and measured again whenever its drawings change (one drawn again after the look judge
+      // saw a defect, or brought in by a re-staging, is another picture: its head another size, in another place).
+      // A drawing of someone seated or low is never the one a person's drawings are sized against (KI-796).
+      const lowDrawn = (sprite: string) => SEATED_POSE.test(/\/([^/]+)\.png$/.exec(sprite)?.[1] ?? '') || this.seated.has(sprite);
+      let measuredOf = new Set<string>();
+      /** How many character drawings are new or drawn again since they were last measured (0: none, nothing measured). */
+      const measure = async (): Promise<number> => {
+        const now = new Set([...publicFiles].filter(([path]) => basePathOf(path) !== null).map(([path, key]) => `${path}\u0000${key}`));
+        const changed = [...now].filter((x) => !measuredOf.has(x)).length;
+        if (!changed && now.size === measuredOf.size) return 0;
+        measuredOf = now;
+        const measured = await this.timed('poses', () => measurePoses(publicFiles.keys(), (path) => readFile(join(pub, path)).then((b) => new Uint8Array(b), () => null), { low: lowDrawn }));
+        this.poseScale = measured.scales;
+        this.poseHead = measured.heads;
+        this.poseOff = measured.offModel;
+        this.poseSizes = measured.sizes;
+        this.poseReference = measured.references;
+        return Math.max(1, changed);
+      };
+      /** What the measures say, for the progress line (`again`: how many drawings were measured again, after the first time). */
+      const posesSaid = async (again = 0): Promise<void> => {
         const kept = posesMoved(built.assembled.spec.scenes);
-        if (this.poseScale.size || kept) await ctx.progress(`Poses: ${this.poseScale.size} seated, crouching or reaching pose(s) drawn at their own size, so each person keeps one head size; ${kept} change(s) of pose moved sideways, so the head stays in place`, { step: 'poses', scaled: this.poseScale.size, kept });
+        // A drawing off its person's model is shown only where no other drawing of theirs in its shot can stand in
+        // (KI-796); a person most of whose drawings are built unlike their base drawing is sized against one of those.
+        const named = (path: string) => /([^/]+\/[^/]+)\.png$/.exec(path)?.[1] ?? path;
+        const off = this.poseOff.size ? `; ${this.poseOff.size} drawing(s) off their person's model (a head far too large or too small for the body), shown only where no other drawing of the person in the shot can stand in: ${[...this.poseOff].map(([path, by]) => `${named(path)} (${by}×)`).join(', ')}` : '';
+        const rebased = this.poseReference.size ? `; ${this.poseReference.size} person(s) sized against one of their own drawings, their base drawing built unlike most of them: ${[...this.poseReference.values()].map(named).join(', ')}` : '';
+        if (!this.poseScale.size && !kept && !off && !rebased && !again) return;
+        const first = again ? `Poses, measured again (${again} drawing(s) new or drawn again)` : 'Poses';
+        await ctx.progress(`${first}: ${this.poseScale.size} pose(s) drawn at their own size, so each person keeps one head size; ${kept} change(s) of pose moved sideways, so the head stays in place${off}${rebased}`, { step: 'poses', scaled: this.poseScale.size, kept, offModel: this.poseOff.size, rebased: this.poseReference.size, ...(again ? { again } : {}) });
+      };
+      /**
+       * The files fetched, the drawings measured again where they changed, and the scenes built again with them
+       * (`always`; else only where a set's picture or a measure changed).
+       */
+      const refetch = async (always = true): Promise<void> => {
+        const sets = await fetchFiles();
+        const again = await measure();
+        if (always || sets || again) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        if (again) await posesSaid(again);
+      };
+      if ((await measure()) && (this.poseScale.size || this.poseHead.size || this.poseOff.size)) {
+        built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+        await posesSaid();
       }
 
       // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
@@ -563,9 +599,9 @@ class RenderRun {
         look.notes.push(...drawn.notes);
         const touched = scenesShowing(built.assembled.spec.scenes, drawn.paths);
         if (drawn.paths.length) {
-          // The new pictures on disk, whatever is looked at again: the video draws from them (and the line check reads them).
-          await fetchFiles();
-          built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+          // The new pictures on disk, whatever is looked at again: the video draws from them (and the line check reads
+          // them), each person's drawings measured again.
+          await refetch();
         }
         // The narrator in the way of a scene he is on screen in (an issue starting "NARRATOR:"): code steps him aside for
         // it (reason 'look'), with no choreography call; his issues are no re-staging fix.
@@ -591,8 +627,9 @@ class RenderRun {
         if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (not re-staged)`);
         const redone = new Set([...(restaged ? failing.map((f) => f.id) : []), ...away, ...touched]);
         if (redone.size) {
-          // A set the re-staging drew is read for the line check: its scenes are built again with it.
-          if (await fetchFiles()) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+          // A set the re-staging drew is read for the line check, a pose it brought in is measured: its scenes are built
+          // again with them.
+          await refetch(false);
           const again = await this.timed('look', () => this.judge('look.2', built, pub, inputs, dir, redone));
           look.rounds = 2;
           if (again) {
@@ -602,8 +639,7 @@ class RenderRun {
             look.notes.push(...last.notes);
             if (last.paths.length) {
               const after = scenesShowing(built.assembled.spec.scenes, last.paths);
-              await fetchFiles();
-              built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+              await refetch();
               if (after.length) look.notes.push(`${after.join(', ')}: drawn again after the second look, not looked at a third time`);
             }
           }
@@ -904,6 +940,12 @@ class RenderRun {
   private poseScale = new Map<string, number>();
   /** Character sprite → where its head is across its picture (KI-735, pose-scale.ts), measured with the scales. */
   private poseHead = new Map<string, PoseHead>();
+  /** Pose sprite drawn off its person's model → how many times too large its head is for its body (KI-796). */
+  private poseOff = new Map<string, number>();
+  /** A person's base drawing → the drawing of theirs they are sized against instead, where most are built unlike the base (KI-796). */
+  private poseReference = new Map<string, string>();
+  /** Character sprite → its measures (pose-scale.ts): the check of each head's size through a change of pose reads them. */
+  private poseSizes = new Map<string, FigureSize>();
   /** The cast's pose sprites drawn sitting on a seat (SYS-1g: the render's cast state's). */
   private seated: ReadonlySet<string> = new Set();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
@@ -1243,9 +1285,11 @@ class RenderRun {
     const surfaces = this.stagedSurfaces(stagingRules(inputs.guide.content.profile));
     const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
+    const offModel = this.poseOff.size ? (path: string) => this.poseOff.has(path) : undefined;
+    const poseReference = this.poseReference.size ? (path: string) => this.poseReference.get(basePathOf(path) ?? '') : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
     const captions = captionsBandOf(inputs.guide.content);
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     const assemble = (scenes: readonly SpecScene[], n?: RenderNarrator) =>
@@ -1306,7 +1350,9 @@ class RenderRun {
     if (assembled.spec.scenes[0]!.id === 'title') reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
     // What is left of continuity at the cuts within one place, on the scenes as rendered (KI-740): each fault on its
     // scene's row and in the 'continuity' check, which is information only.
-    const continuity = sized.places ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated) : null;
+    const continuity = sized.places
+      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}) })
+      : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
     return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity };
   }

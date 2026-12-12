@@ -3,8 +3,8 @@ import { facingAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { buildScenes } from './build.ts';
-import { MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
-import { ARRIVE_MS, LEAVE_AFTER_MS, LEAVE_MIN_MS, LEAVE_MS, LEAVE_STEP_MS, SEEN_MS, TURN_FROM, afterCutWays, faceTheAction, facingAfter, keepFacing, leaveAfterCut, leaveBeforeCut, openingPeople, passedBy, walkOffSides, waysClear } from './places.ts';
+import { GROW_MIN, MAX_CUTAWAYS, MOVE_MIN, continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
+import { ARRIVE_MS, AT_THE_CUT_MS, LEAVE_AFTER_MS, LEAVE_MIN_MS, LEAVE_MS, LEAVE_STEP_MS, SEEN_MS, TURN_FROM, afterCutWays, faceTheAction, facingAfter, keepFacing, leaveAfterCut, leaveBeforeCut, openingPeople, passedBy, walkOffSides, waysClear } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -89,13 +89,36 @@ describe('no one vanishes at a straight cut: whoever the next shot of the place 
     expect([without.poses.length, without.exit]).toEqual([2, { atMs: MS - LEAVE_MS, to: 'right' }]);
   });
 
-  it('brings forward an exit timed too late to be over by the cut (KI-729); an early one, and anyone the next shot opens on, keep theirs', () => {
-    const stays = actor('a1', 'crew-1', 0.3, { exit: { atMs: MS - 300, to: 'left' } });
+  it('brings forward an exit timed too late to be over by the cut (KI-729); an early one keeps its time', () => {
     const late = actor('a2', 'crew-2', 0.7, { exit: { atMs: MS - 300, to: 'right' } });
     const early = actor('a3', 'crew-3', 0.5, { exit: { atMs: 2000, to: 'left' } });
-    const r = leaveBeforeCut(scene(HANGAR, [stays, late, early]), MS, next('crew-1'), { has });
-    expect(r.params.actors.map((a) => a.exit)).toEqual([{ atMs: MS - 300, to: 'left' }, { atMs: MS - LEAVE_MS, to: 'right' }, { atMs: 2000, to: 'left' }]);
+    const r = leaveBeforeCut(scene(HANGAR, [actor('a1', 'crew-1', 0.3), late, early]), MS, next('crew-1'), { has });
+    expect(r.params.actors.map((a) => a.exit ?? null)).toEqual([null, { atMs: MS - LEAVE_MS, to: 'right' }, { atMs: 2000, to: 'left' }]);
     expect(r.notes).toEqual(['1 exit(s) brought forward to be over by the cut: the next shot of this place opens without them']);
+  });
+
+  it('someone the next shot of the place opens on stays to the cut, rather than go off and be back at it (KI-795)', () => {
+    // Story 1 rebuilt: the crews walked off in SH004 (render 4's choreography) and were back in SH005, the same
+    // hangar, from its first frame; the National Criminal Police officer walked off in SH015 and was back in SH016.
+    const walks = actor('a1', 'crew-1', 0.3, { exit: { atMs: 2000, to: 'left' } });
+    const pops = actor('a2', 'crew-2', 0.7, { exit: { atMs: MS - 300, to: 'none' } });
+    const goes = actor('a3', 'crew-3', 0.5, { exit: { atMs: 2500, to: 'right' } });
+    const p = scene(HANGAR, [walks, pops, goes]);
+    const r = leaveBeforeCut(p, MS, next('crew-1', 'crew-2'), { has });
+    expect(r.params.actors.map((a) => a.exit ?? null)).toEqual([null, null, { atMs: 2500, to: 'right' }]);
+    expect(r.params.actors[0]).toEqual(actor('a1', 'crew-1', 0.3));
+    expect(r.params.actors[2]).toBe(p.actors[2]);
+    expect(r.notes).toEqual(['2 person(s) stay to the cut rather than go off and be back at it: the next shot of this place opens on them (KI-795)']);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    // Someone who walks on again later in the next shot is not there at its cut: they may go and come back.
+    const later = scene(HANGAR, [{ ...actor('n1', 'crew-1', 0.3), enter: { atMs: 1500, from: 'left' } }]);
+    expect(leaveBeforeCut(scene(HANGAR, [walks]), MS, later, { has }).params.actors[0]!.exit).toEqual({ atMs: 2000, to: 'left' });
+    // Another place next, or nothing staged: their exit stands.
+    expect(leaveBeforeCut(p, MS, scene(BASE, [actor('n1', 'crew-1', 0.3)]), { has }).params).toBe(p);
+    // Of two copies of one drawing, the one the next shot opens on stays; the other goes as the choreography has it.
+    const copies = scene(HANGAR, [actor('a1', 'crew-1', 0.3, { exit: { atMs: 2000, to: 'left' } }), actor('a2', 'crew-1', 0.7, { exit: { atMs: 2000, to: 'right' } })]);
+    const one = leaveBeforeCut(copies, MS, scene(HANGAR, [actor('n1', 'crew-1', 0.65)]), { has });
+    expect(one.params.actors.map((a) => a.exit ?? null)).toEqual([{ atMs: 2000, to: 'left' }, null]);
   });
 
   it('changes nothing before another place, or before anything but a stage', () => {
@@ -498,7 +521,7 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
 
   it('finds nothing at a clean cut', () => {
     expect(pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { flip: true })], [here(actor('b1', 'crew-1', 0.3)), here(actor('b2', 'crew-2', 0.7, { flip: true }))])).toEqual([]);
-    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, and no camera jumps there' });
+    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, and no head changes size at a change of pose' });
   });
 
   it('VANISH: gone at the cut (back later in the shot, or not in it); APPEAR: there from the first frame, not there before', () => {
@@ -533,6 +556,48 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
     expect(pair([], [], camera(1.2, 0.05), camera(1.6, 0.05))).toEqual([]);
   });
 
+  it('APPEAR: someone who went off during the shot before and pops up again as the next opens (KI-795); someone new to the place popping up is an entrance', () => {
+    const gone = actor('a1', 'crew-1', 0.3, { exit: { atMs: 2000, to: 'left' } });
+    const pops = (who: string, atMs = 40): StageActor => ({ ...actor('b1', who, 0.3), enter: { atMs, from: 'none' } });
+    expect(pair([gone], [pops('crew-1')]).map((f) => [f.kind, f.who, f.detail])).toEqual([['APPEAR', 'crew-1', 'APPEAR SH001→SH002 crew-1 (base): went off before the cut and pops up again 40 ms after it']]);
+    // A newcomer popping up as the shot opens is how the cartoon brings people on.
+    expect(pair([gone], [pops('mechanic')])).toEqual([]);
+    // Back at a beat of the shot, or walking on: they come back in their own time.
+    expect(pair([gone], [pops('crew-1', AT_THE_CUT_MS)])).toEqual([]);
+    expect(pair([gone], [{ ...actor('b1', 'crew-1', 0.3), enter: { atMs: 40, from: 'left' } }])).toEqual([]);
+    // Someone still standing there when the shot ended who blinks out and back is a VANISH, counted once.
+    expect(pair([actor('a1', 'crew-1', 0.3)], [pops('crew-1')]).map((f) => f.kind)).toEqual(['VANISH']);
+    // Where they pop up was out of the first shot's frame: nothing was seen to be empty.
+    expect(pair([gone], [{ ...pops('crew-1'), x: 0.95 }], camera(2, -0.25))).toEqual([]);
+    // After a cutaway time has passed: coming back is theirs to do.
+    const away = scene(BASE, [actor('c1', 'mechanic', 0.5)]);
+    expect(continuityFlags([shot('SH001', 0, scene(HANGAR, [gone])), shot('SH002', 1, away), shot('SH003', 2, scene(HANGAR, [pops('crew-1')]))])).toEqual([]);
+  });
+
+  it(`GROW: a head drawn ${GROW_MIN * 100}% larger or smaller from one pose to the next within a shot, each pose at its own scale (KI-726)`, () => {
+    const heads = new Map([[sprite('crew-1'), 0.2], [sprite('crew-1', 'point'), 0.25], [sprite('crew-1', 'shrug'), 0.21]]);
+    const headSize = (s: string) => heads.get(s);
+    const one = (poses: StageActor['poses'], o: Partial<StageActor> = {}, opts: Parameters<typeof continuityFlags>[3] = { headSize }) =>
+      continuityFlags([shot('SH001', 0, scene(HANGAR, [actor('a1', 'crew-1', 0.3, { poses, ...o })]))], undefined, undefined, opts);
+    const to = (pose: string, scale?: number) => [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: 1500, sprite: sprite('crew-1', pose), ...(scale === undefined ? {} : { scale }) }];
+    expect(one(to('point')).map((f) => [f.kind, f.who, f.scene, f.from, f.detail])).toEqual([['GROW', 'crew-1', 'SH001', 'SH001', 'GROW SH001 crew-1: head drawn 25.0% larger at 1500 ms (base → point)']]);
+    expect(one([{ atMs: 0, sprite: sprite('crew-1', 'point') }, { atMs: 1500, sprite: sprite('crew-1') }]).map((f) => f.detail)).toEqual(['GROW SH001 crew-1: head drawn 20.0% smaller at 1500 ms (point → base)']);
+    // Drawn at its scale the head is the size it was: 0.25 × 0.8 = 0.2.
+    expect(one(to('point', 0.8))).toEqual([]);
+    // A scale given by hand that swells a head of the same size is seen too.
+    expect(one(to('shrug', 1.2)).map((f) => f.detail)).toEqual(['GROW SH001 crew-1: head drawn 26.0% larger at 1500 ms (base → shrug)']);
+    // Less than the least that shows; a drawing not measured; a change before they are on, or after they have gone.
+    expect(one(to('shrug'))).toEqual([]);
+    expect(one(to('crouch'))).toEqual([]);
+    expect(one(to('point'), { enter: { atMs: 2000, from: 'left' } })).toEqual([]);
+    expect(one(to('point'), { exit: { atMs: 1000, to: 'left' } })).toEqual([]);
+    // Not told the heads' sizes, the check does not look.
+    expect(one(to('point'), {}, {})).toEqual([]);
+    // It is counted with the cuts' faults, after the sizes at a cut.
+    const check = continuityCheck(one(to('point')));
+    expect(check.detail).toBe('1 fault(s) at cuts within one place and at changes of pose (1 GROW): GROW SH001 crew-1: head drawn 25.0% larger at 1500 ms (base → point)');
+  });
+
   it('a dissolve is time passing: not checked', () => {
     const a = shot('SH001', 0, scene(HANGAR, [actor('a1', 'crew-1', 0.3)]));
     const b = scene(HANGAR, []);
@@ -562,7 +627,7 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
     expect(flags.map((f) => `${f.kind} ${f.who ?? ''}`.trim())).toEqual(['VANISH crew-3', 'VANISH crew-5', 'MOVE crew-2', 'MOVE crew-1', 'REFRAME', 'TURN crew-4']);
     const check = continuityCheck(flags);
     expect(check.ok).toBe(false);
-    expect(check.detail).toBe(`6 fault(s) at cuts within one place (2 VANISH, 2 MOVE, 1 REFRAME, 1 TURN): ${flags.slice(0, 5).map((f) => f.detail).join('; ')}; …`);
+    expect(check.detail).toBe(`6 fault(s) at cuts within one place and at changes of pose (2 VANISH, 2 MOVE, 1 REFRAME, 1 TURN): ${flags.slice(0, 5).map((f) => f.detail).join('; ')}; …`);
     expect(INFORMATION_CHECKS).toContain('continuity');
   });
 });

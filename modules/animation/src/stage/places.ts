@@ -440,12 +440,14 @@ function sideOut(a: StageActor, all: readonly StageActor[], ms: number): 'left' 
  * LEAVE_MS before it, or as soon as SEEN_MS after their last action but at least LEAVE_MIN_MS before the cut, out the
  * side with fewer people in the way (else the nearer), standing up first from a seated, kneeling or crouching pose
  * (their base drawing, where the render has it). Someone sitting on a seat (`seated`: its drawing has the chair) pops
- * away where they sit instead (SYS-1g): standing up took the chair away. Render 4 cut from a room with someone in it to the same room without
- * them 19 times. An exit the choreographer timed too late to be over by the cut is brought forward the same way
- * (KI-729). Someone with no time to walk off stays, and a note says so. `next` is the next scene's staging when it is a
- * stage (null: anything else follows); on a calm stage hops and lines are not drawn, so they do not hold anyone. Of a
- * person drawn more than once, the copies the next shot does not open on (by where they stand, copiesMatched) walk off
- * (KI-767).
+ * away where they sit instead (SYS-1g): standing up took the chair away. Render 4 cut from a room with someone in it
+ * to the same room without them 19 times. An exit the choreographer timed too late to be over by the cut is brought
+ * forward the same way (KI-729). Someone with no time to walk off stays, and a note says so. And no one goes off only
+ * to be back at the cut (KI-795): someone the choreographer sends off whom the next shot of the place opens on stays to
+ * the cut instead (story 1 rebuilt walked its crews off and had them standing there again a frame later). `next` is the
+ * next scene's staging when it is a stage (null: anything else follows); on a calm stage hops and lines are not drawn,
+ * so they do not hold anyone. Of a person drawn more than once, the copies the next shot does not open on (by where they
+ * stand, copiesMatched) walk off (KI-767).
  */
 export function leaveBeforeCut(
   p: RenderStageParams,
@@ -468,9 +470,17 @@ export function leaveBeforeCut(
   let left = 0;
   let popped = 0;
   let early = 0;
+  let back = 0;
   const actors = p.actors.map((a) => {
     const who = personOf(a);
-    if (who === null || opens.has(a.id)) return a;
+    if (who === null) return a;
+    // The next shot of this place opens on them: they stay to the cut, rather than go and be back at it (KI-795).
+    if (opens.has(a.id)) {
+      if (!a.exit) return a;
+      back += 1;
+      const { exit: _exit, ...stays } = a;
+      return stays;
+    }
     const late = !!a.exit && (a.exit.to === 'left' || a.exit.to === 'right') && a.exit.atMs > latest;
     if (a.exit && !late) return a;
     const at = Math.max(sceneMs - LEAVE_MS, lastActionOf(a, !!o.calm) + SEEN_MS);
@@ -494,8 +504,9 @@ export function leaveBeforeCut(
     left += 1;
     return { ...a, ...(poses ? { poses } : {}), exit: { atMs: at, to: sideOut(a, p.actors, at) } };
   });
-  if (!left && !popped && !early) return { params: p, notes };
+  if (!left && !popped && !early && !back) return { params: p, notes };
   const said = [
+    back ? `${back} person(s) stay to the cut rather than go off and be back at it: the next shot of this place opens on them (KI-795)` : null,
     left ? `${left} person(s) walk off before the cut: the next shot of this place opens without them` : null,
     popped ? `${popped} person(s) seated pop away where they sit before the cut: the next shot of this place opens without them (SYS-1g)` : null,
     early ? `${early} exit(s) brought forward to be over by the cut: the next shot of this place opens without them` : null,

@@ -21,6 +21,31 @@ import { FRAME_ASPECT } from './rules.ts';
  * two: the seated officer by 0.82, never by his joined shoulders' 0.62. Measured on the sprites the render downloads,
  * so the library needs no new column and every drawing already in it is measured the same way.
  *
+ * A third measure, the head's own DISC (KI-726): the two above still let a head change size at a change of pose. The
+ * run counts ears in a front view and not in a profile, and headphones, and a pose drawn with a larger head on the
+ * same body adds little area, so the pair disagreed and the pose stayed as it was: story 1 rebuilt showed a head swell
+ * by a fifth as its person turned to a door, read a paper or took a cap off. The disc is the largest circle that fits
+ * inside the head: the widest part of the figure, top down, before it narrows to a neck (ears, a hat's brim, a raised
+ * hand and a held thing are too thin to hold it). With it a pose is drawn at the MIDDLE of the three: one measure
+ * misled by a bench, by joined shoulders or by a hat moves nothing. Where a picture's head is not told apart from its
+ * body, the pair decides as before.
+ *
+ * A drawing off its person's model (KI-796): the picture model sometimes draws a pose with a far larger head on a far
+ * smaller body than the person's base drawing (story 1's review official stamping: a head 1.4 times the size on a
+ * smaller body, and another man's hair). No one size is right for it: at its head's size the body is a child's, at its
+ * body's the head swells. So a pose both of whose head measures put its head OFF_MODEL times too large for its body is
+ * drawn again by the drawing step (cast/service.ts), and until it is, a scene shows in its place a drawing of the same
+ * person in the same shot that is on the model and holds them the same way, standing or seated (withoutOffModel); one
+ * with no such drawing in its shot is shown as it is, at its head's size, and counted.
+ *
+ * The person's reference (KI-796): the model is the base drawing, unless most of the drawings a film shows of the
+ * person are built unlike it (story 1's judge: a base with a small head on a tall body, and most of his poses with the
+ * cartoon's big round head). Then the base is the odd one out: on screen the person is the build most of their
+ * drawings share, so one of those, standing, is the reference every drawing of theirs is sized and judged against
+ * (referenceOf), and the base drawing, with any pose built like it, is the one not shown: a head too small for its
+ * body, the head's own disc plainly smaller against the figure's height as well (a desk drawn into a pose adds area
+ * and reads small too, with the head as it was).
+ *
  * One head place per person, whatever the pose (KI-735): the picture model puts the head in a different place across
  * each pose's picture (an arm flung out or a sack swung aboard widens it on one side), and the stage stands every pose
  * on the actor's one spot, so a change of pose slid the head sideways (story 1's cut measured up to a tenth of the
@@ -36,6 +61,18 @@ const SOLID = 32;
 export const POSE_SCALE = { min: 0.5, max: 1.3 } as const;
 /** A change smaller than this is measuring noise: the pose is drawn at the actor's height. */
 const NOISE = 0.06;
+/** The head's disc is measured on the figure sampled down to this many rows at most: a share of its height, a few hundred rows are plenty. */
+const DISC_ROWS = 320;
+/** The head ends where the figure narrows to this share of the head's disc: a neck, or a chin over a narrower body. */
+const NECK = 0.85;
+/** A part smaller than this share of the widest part of the figure's top HEAD_REACH is not the head: a raised hand, a gavel, a hat's bobble. */
+const SMALL_PART = 0.5;
+/** The top share of a figure its widest part is looked for in, to tell a head from a raised hand. */
+const HEAD_REACH = 0.6;
+/** A head's middle is no lower than this share of the figure: a disc found lower is the body's (a head joined to it with no neck, or hidden). */
+const HEAD_LOW = 0.45;
+/** A pose whose head is drawn this many times too large for its body, against its person's base drawing, is off the model (KI-796). */
+export const OFF_MODEL = 1.25;
 /** A row of the head band counts toward the head's middle when its widest run is at least this share of the widest. */
 const HEAD_ROW = 0.85;
 /** The widest a pose picture may be against its height for its head to be placed by: a lying or flying figure's head is not at its top. */
@@ -58,6 +95,8 @@ export interface FigureSize {
   headX?: number;
   /** The picture's width over its height. */
   aspect?: number;
+  /** The head's own size: the radius of the largest disc inside it, over the picture's height (KI-726; absent: no head told apart from the body). */
+  disc?: number;
 }
 
 /** A picture's head and area against its height (null: no figure in it, or it could not be read). */
@@ -71,7 +110,8 @@ export async function figureSizeOf(bytes: Uint8Array): Promise<FigureSize | null
     for (let i = 0; i < width * height; i++) if (data[i]! > SOLID) solid++;
     if (!head || !solid) return null;
     const headX = headXOfAlpha(data, width, height);
-    return { head, area: solid / (height * height), ...(headX === null ? {} : { headX, aspect: width / height }) };
+    const disc = headDiscOfAlpha(data, width, height);
+    return { head, area: solid / (height * height), ...(headX === null ? {} : { headX, aspect: width / height }), ...(disc === null ? {} : { disc }) };
   } catch {
     return null;
   }
@@ -135,17 +175,136 @@ export function headXOfAlpha(alpha: Uint8Array, width: number, height: number): 
 }
 
 /**
+ * One pass of the exact squared Euclidean distance transform (Felzenszwalb and Huttenlocher): for each of `n` cells in
+ * a line, the least of (its distance to a cell)² + that cell's value `f`. `d` takes the result; `v` and `z` are scratch.
+ */
+function distancePass(f: Float64Array, n: number, d: Float64Array, v: Int32Array, z: Float64Array): void {
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+  for (let q = 1; q < n; q++) {
+    let s = (f[q]! + q * q - (f[v[k]!]! + v[k]! * v[k]!)) / (2 * q - 2 * v[k]!);
+    while (s <= z[k]!) {
+      k--;
+      s = (f[q]! + q * q - (f[v[k]!]! + v[k]! * v[k]!)) / (2 * q - 2 * v[k]!);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1]! < q) k++;
+    d[q] = (q - v[k]!) * (q - v[k]!) + f[v[k]!]!;
+  }
+}
+
+/**
+ * The head's own size in a picture (KI-726): the radius of the largest disc that fits inside the head, over the
+ * figure's height. Row by row from the figure's top, the largest disc inside the figure centred on the row (its
+ * distance from the figure's edge) grows through the head and falls at the neck: the head's disc is the first such
+ * peak that the figure then narrows from (to NECK of it). A peak under SMALL_PART of the widest part of the figure's top
+ * (a raised hand, a gavel, a hat's bobble) is passed over. null where no peak narrows (a head joined to the body), or
+ * where it sits lower than a head does (HEAD_LOW). Over one alpha channel (a byte per pixel, rows top to bottom).
+ */
+export function headDiscOfAlpha(alpha: Uint8Array, width: number, height: number): number | null {
+  if (!width || !height) return null;
+  // The figure sampled down: the measure is a share of its height.
+  const step = Math.max(1, height / DISC_ROWS);
+  const w = Math.max(1, Math.round(width / step));
+  const h = Math.max(1, Math.round(height / step));
+  const FAR = 1e12;
+  const g = new Float64Array(w * h);
+  let top = -1;
+  for (let y = 0; y < h; y++) {
+    const row = Math.min(height - 1, Math.floor((y + 0.5) * step)) * width;
+    for (let x = 0; x < w; x++) {
+      if (alpha[row + Math.min(width - 1, Math.floor((x + 0.5) * step))]! > SOLID) {
+        g[y * w + x] = FAR;
+        if (top < 0) top = y;
+      }
+    }
+  }
+  if (top < 0) return null;
+  // Each cell's squared distance to the nearest clear one, the picture's outside clear (a cell of margin each side).
+  const n = Math.max(w, h) + 2;
+  const f = new Float64Array(n);
+  const d = new Float64Array(n);
+  const v = new Int32Array(n);
+  const z = new Float64Array(n + 1);
+  for (let x = 0; x < w; x++) {
+    f[0] = 0;
+    f[h + 1] = 0;
+    for (let y = 0; y < h; y++) f[y + 1] = g[y * w + x]!;
+    distancePass(f, h + 2, d, v, z);
+    for (let y = 0; y < h; y++) g[y * w + x] = d[y + 1]!;
+  }
+  for (let y = 0; y < h; y++) {
+    f[0] = 0;
+    f[w + 1] = 0;
+    for (let x = 0; x < w; x++) f[x + 1] = g[y * w + x]!;
+    distancePass(f, w + 2, d, v, z);
+    for (let x = 0; x < w; x++) g[y * w + x] = d[x + 1]!;
+  }
+  const rows = h - top;
+  const widest = new Float64Array(rows);
+  let big = 0;
+  for (let i = 0; i < rows; i++) {
+    let best = 0;
+    for (let x = 0; x < w; x++) if (g[(top + i) * w + x]! > best) best = g[(top + i) * w + x]!;
+    widest[i] = Math.sqrt(best);
+    if (i < rows * HEAD_REACH && widest[i]! > big) big = widest[i]!;
+  }
+  let peak = 0;
+  let at = 0;
+  for (let i = 0; i < rows; i++) {
+    if (widest[i]! > peak) {
+      peak = widest[i]!;
+      at = i;
+    } else if (widest[i]! < NECK * peak) {
+      if (peak >= SMALL_PART * big) return at <= rows * HEAD_LOW ? peak / rows : null;
+      // A small part above the head: the climb starts again from here.
+      peak = widest[i]!;
+      at = i;
+    }
+  }
+  return null;
+}
+
+/** The middle of three numbers. */
+const middle = (a: number, b: number, c: number): number => Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
+
+/**
  * The share of the actor's height a pose is drawn at, from its measures and the base drawing's (1: as the actor's
- * height): as far as both its head and its area say, by the milder of the two; 1 where they disagree.
+ * height): the middle of what its head's width, its head's disc and its area say (KI-726). Where either picture's head
+ * was not told apart from its body: as far as both its head's width and its area say, by the milder of the two; 1 where
+ * they disagree.
  */
 export function poseScaleOf(base: FigureSize | null, pose: FigureSize | null): number {
   if (!base || !pose) return 1;
   const byHead = base.head / pose.head;
   const byArea = Math.sqrt(base.area / pose.area);
-  const raw = byHead < 1 && byArea < 1 ? Math.max(byHead, byArea) : byHead > 1 && byArea > 1 ? Math.min(byHead, byArea) : 1;
+  const raw = base.disc && pose.disc ? middle(byHead, base.disc / pose.disc, byArea) : byHead < 1 && byArea < 1 ? Math.max(byHead, byArea) : byHead > 1 && byArea > 1 ? Math.min(byHead, byArea) : 1;
   const s = Math.min(POSE_SCALE.max, Math.max(POSE_SCALE.min, raw));
   return Math.abs(s - 1) < NOISE ? 1 : Math.round(s * 100) / 100;
 }
+
+/**
+ * How many times too large a pose's head is drawn for its body, against its person's base drawing (1: built as the
+ * base; KI-796): what its area says its scale is over what its head says, by the milder of the head's two measures
+ * (both must put the head too large). A prop drawn into the pose (a desk, a flight of stairs) adds area and so reads
+ * the other way, under 1. null where either picture's head was not told apart from its body, or either is not upright
+ * (a lying or flying figure's head is not at its top).
+ */
+export function headForBodyOf(base: FigureSize | null, pose: FigureSize | null): number | null {
+  if (!base?.disc || !pose?.disc || !base.aspect || !pose.aspect || base.aspect > UPRIGHT || pose.aspect > UPRIGHT) return null;
+  return Math.sqrt(base.area / pose.area) / Math.max(base.head / pose.head, base.disc / pose.disc);
+}
+
+/** Whether a pose is drawn off its person's model (KI-796): its head OFF_MODEL times too large for its body, or more. */
+export const offModel = (base: FigureSize | null, pose: FigureSize | null): boolean => (headForBodyOf(base, pose) ?? 1) >= OFF_MODEL;
 
 /** A character's base drawing, from one of its pose sprites' paths (cast/characters/<key>/<pose>.png). */
 export const basePathOf = (sprite: string): string | null => {
@@ -154,18 +313,39 @@ export const basePathOf = (sprite: string): string | null => {
 };
 
 /**
- * The scale of every pose sprite the render has, against its character's base drawing (those of a character whose
- * base was not measured are left out: drawn at the actor's height).
+ * The scale of every pose sprite the render has, against its character's reference: the base drawing, or the drawing
+ * `references` names for it (base path → reference path, KI-796: the base drawing is then sized against it as a pose
+ * is). Those of a character whose reference was not measured are left out: drawn at the actor's height.
  */
-export function poseScales(heads: ReadonlyMap<string, FigureSize | null>): Map<string, number> {
+export function poseScales(heads: ReadonlyMap<string, FigureSize | null>, references?: ReadonlyMap<string, string>): Map<string, number> {
   const out = new Map<string, number>();
   for (const [path, head] of heads) {
     const base = basePathOf(path);
-    if (!base || base === path) continue;
-    const s = poseScaleOf(heads.get(base) ?? null, head);
+    if (!base) continue;
+    const reference = references?.get(base) ?? base;
+    if (reference === path) continue;
+    const s = poseScaleOf(heads.get(reference) ?? null, head);
     if (s !== 1) out.set(path, s);
   }
   return out;
+}
+
+/** The least drawings of a person built unlike their base drawing for one of them to be the person's reference. */
+const REFERENCE_MIN = 2;
+
+/**
+ * The drawing a person's drawings are sized and judged against where it is not their base drawing (KI-796), or null:
+ * the base is the reference. Where most of the drawings a film shows of a person (`poses`, at least REFERENCE_MIN of
+ * them) are built unlike the base, a head OFF_MODEL times too large for the body or more, the base is the odd one out:
+ * the reference is one of those drawings, standing (`low`: seated or low ones are not it), the one in the middle of
+ * them by its build (of an even number, the one nearer the base's). None standing: the base stays.
+ */
+export function referenceOf(base: FigureSize | null, poses: readonly (readonly [string, FigureSize])[], low: (sprite: string) => boolean = () => false): string | null {
+  const known = poses.map(([path, size]) => ({ path, size, by: headForBodyOf(base, size) })).filter((x) => x.by !== null);
+  const unlike = known.filter((x) => x.by! >= OFF_MODEL);
+  if (unlike.length < REFERENCE_MIN || unlike.length * 2 <= known.length) return null;
+  const standing = unlike.filter((x) => !low(x.path)).sort((x, y) => x.by! - y.by! || x.path.localeCompare(y.path));
+  return standing.length ? standing[Math.floor((standing.length - 1) / 2)]!.path : null;
 }
 
 /**
@@ -188,6 +368,65 @@ export function withPoseScales(params: RenderStageParams, scaleOf: (sprite: stri
     return { ...a, poses };
   });
   return changed ? { ...params, actors } : params;
+}
+
+/** What withoutOffModel needs to know of the drawings beyond which are off the model. */
+export interface OffModelOptions {
+  /** Whether a drawing shows its person seated or low (kneeling, crouching): a stand-in holds the person the same way. Absent: none does. */
+  low?: (sprite: string) => boolean;
+  /** The person's reference drawing, standing and on the model, where the run has it (null: none): what stands in for a standing pose with no stand-in in its shot. */
+  reference?: (sprite: string) => string | null;
+}
+
+/**
+ * A stage scene without its drawings off their person's model (KI-796): a pose drawn with a head far too large (or,
+ * against a reference that is not the base, too small) for its body (`off`) is not shown where another drawing can
+ * stand in for it. In its place the person holds a drawing on the model that holds them the same way (standing, or
+ * seated or low: a seated person is never stood up): the one they show before it in the shot, else the one after it,
+ * else, for a standing pose, their reference drawing. One with none of those keeps the pose (`kept`): it is shown as
+ * it is drawn. A stand-in that is the drawing already showing is folded into it (a turn's start kept: the stage needs a
+ * pose there). The stand-in is sized and placed as its own drawing (the build sizes and places every pose after this).
+ * `swapped`: the drawings not shown, once each time.
+ */
+export function withoutOffModel(params: RenderStageParams, off: (sprite: string) => boolean, o: OffModelOptions = {}): { params: RenderStageParams; swapped: string[]; kept: string[] } {
+  const swapped: string[] = [];
+  const kept: string[] = [];
+  const low = (sprite: string): boolean => !!o.low?.(sprite);
+  const actors = params.actors.map((a) => {
+    if (!a.poses.some((p) => off(p.sprite))) return a;
+    const standIn = (i: number): string | null => {
+      const mine = low(a.poses[i]!.sprite);
+      const fits = (sprite: string): boolean => !off(sprite) && low(sprite) === mine;
+      for (let j = i - 1; j >= 0; j--) if (fits(a.poses[j]!.sprite)) return a.poses[j]!.sprite;
+      for (let j = i + 1; j < a.poses.length; j++) if (fits(a.poses[j]!.sprite)) return a.poses[j]!.sprite;
+      const reference = mine ? null : (o.reference?.(a.poses[i]!.sprite) ?? null);
+      return reference && fits(reference) ? reference : null;
+    };
+    const turns = a.turns ?? [];
+    const poses: StagePose[] = [];
+    // Whether the drawing now showing stands in for one not shown: a pose showing the same drawing right after folds into it too.
+    let stoodIn = false;
+    let mine = false;
+    a.poses.forEach((p, i) => {
+      const sprite = off(p.sprite) ? standIn(i) : null;
+      const last = poses.at(-1);
+      if (sprite === null) {
+        if (off(p.sprite)) kept.push(p.sprite);
+        if (stoodIn && last && last.sprite === p.sprite && !turns.includes(p.atMs)) return;
+        poses.push(p);
+        stoodIn = false;
+        return;
+      }
+      mine = true;
+      swapped.push(p.sprite);
+      stoodIn = true;
+      if (last && last.sprite === sprite && !turns.includes(p.atMs)) return;
+      const { scale: _scale, dx: _dx, ...rest } = p;
+      poses.push({ ...rest, sprite });
+    });
+    return mine ? { ...a, poses } : a;
+  });
+  return swapped.length ? { params: { ...params, actors }, swapped, kept } : { params, swapped, kept };
 }
 
 /** Where a pose picture's head is (KI-735): across it, a share of its width, and the picture's width over its height. */
@@ -252,10 +491,19 @@ export function withHeadsKept(params: RenderStageParams, headOf: (sprite: string
   return changed ? { ...params, actors } : params;
 }
 
-/** What the render measures of its character sprites: each pose's scale (STAGE-1) and where each picture's head is (KI-735). */
+/**
+ * What the render measures of its character sprites: each pose's scale (STAGE-1), where each picture's head is
+ * (KI-735), each drawing off its person's model with how many times too large its head is for its body (KI-796; under
+ * 1: too small, against a reference that is not the base), every picture's measures (the check of a head's size
+ * through a change of pose reads them, continuity.ts), and the people whose reference is not their base drawing (base
+ * path → reference path, KI-796).
+ */
 export interface MeasuredPoses {
   scales: Map<string, number>;
   heads: Map<string, PoseHead>;
+  offModel: Map<string, number>;
+  sizes: Map<string, FigureSize>;
+  references: Map<string, string>;
 }
 
 /** The pose scales of the character sprites among `paths`, each picture read with `read` (null: not had; left out). */
@@ -263,8 +511,11 @@ export async function measurePoseScales(paths: Iterable<string>, read: (path: st
   return (await measurePoses(paths, read)).scales;
 }
 
-/** The pose scales and head places of the character sprites among `paths`, each picture read with `read` (null: not had; left out). */
-export async function measurePoses(paths: Iterable<string>, read: (path: string) => Promise<Uint8Array | null>): Promise<MeasuredPoses> {
+/**
+ * The pose scales and head places of the character sprites among `paths`, each picture read with `read` (null: not
+ * had; left out). `low`: whether a drawing shows its person seated or low (never a person's reference, referenceOf).
+ */
+export async function measurePoses(paths: Iterable<string>, read: (path: string) => Promise<Uint8Array | null>, o: { low?: (sprite: string) => boolean } = {}): Promise<MeasuredPoses> {
   const heads = new Map<string, FigureSize | null>();
   for (const path of paths) {
     if (!basePathOf(path) || heads.has(path)) continue;
@@ -279,6 +530,35 @@ export async function measurePoses(paths: Iterable<string>, read: (path: string)
     heads.set(base, bytes ? await figureSizeOf(bytes) : null);
   }
   const places = new Map<string, PoseHead>();
-  for (const [path, size] of heads) if (size?.headX !== undefined && size.aspect) places.set(path, { x: size.headX, aspect: size.aspect });
-  return { scales: poseScales(heads), heads: places };
+  const offModel = new Map<string, number>();
+  const sizes = new Map<string, FigureSize>();
+  // Each person's poses, by their base drawing's path.
+  const byPerson = new Map<string, [string, FigureSize][]>();
+  for (const [path, size] of heads) {
+    if (!size) continue;
+    sizes.set(path, size);
+    if (size.headX !== undefined && size.aspect) places.set(path, { x: size.headX, aspect: size.aspect });
+    const base = basePathOf(path)!;
+    if (base !== path) byPerson.set(base, [...(byPerson.get(base) ?? []), [path, size]]);
+  }
+  // The person's reference: their base drawing, or one of the drawings most of theirs are built like (KI-796).
+  const references = new Map<string, string>();
+  for (const [base, poses] of byPerson) {
+    const reference = referenceOf(heads.get(base) ?? null, poses, o.low);
+    if (reference) references.set(base, reference);
+  }
+  for (const [path, size] of sizes) {
+    const base = basePathOf(path)!;
+    const reference = references.get(base);
+    if (path === (reference ?? base)) continue;
+    const model = heads.get(reference ?? base) ?? null;
+    const by = headForBodyOf(model, size);
+    if (by === null) continue;
+    // Against the base, only a head too large tells. Against a reference that is not the base, the base and the
+    // drawings built like it read too small: there the head's own disc is plainly smaller against the figure's height
+    // as well (a desk or a flight of stairs drawn into a pose adds area and reads small too, with the head as it was).
+    const small = reference !== undefined && by <= 1 / OFF_MODEL && model!.disc! / size.disc! >= OFF_MODEL;
+    if (by >= OFF_MODEL || small) offModel.set(path, Math.round(by * 100) / 100);
+  }
+  return { scales: poseScales(heads, references), heads: places, offModel, sizes, references };
 }
