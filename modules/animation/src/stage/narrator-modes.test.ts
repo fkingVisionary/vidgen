@@ -16,10 +16,10 @@ import {
   type RenderNarrator,
   type StageActor,
 } from '@docengine/core';
-import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox } from '@docengine/render';
+import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox, STAGE_MOTION } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
-import { buildScenes } from './build.ts';
+import { buildScenes, joinCut } from './build.ts';
 import { continuityFlags } from './continuity.ts';
 import type { PlannedScene } from './plan.ts';
 import {
@@ -270,6 +270,50 @@ describe("a presenter beat's room: staging first, the camera only as the fallbac
     const r = presenterRoom(stage(people, at(1.1)), 8000, 2000, 6000, corner, { fps: FPS, room: 'camera' })!;
     expect(r.how).toBe('camera');
     expect(r.params.camera.keys.map((k) => k.zoom).every((z) => z >= 1.1 && z <= PRESENTER_CAMERA.maxZoom)).toBe(true);
+  });
+
+  it('never moves faster than a snap beside a cut: a beat that starts within a snap of the shot’s start opens the shot on its framing, and one that ends within a snap of its end holds it to the end (KI-800)', () => {
+    const { snapMs } = STAGE_MOTION;
+    const people = stage([actor('a', 0.44), actor('b', 0.7)]);
+    // Render 4's newsroom: a beat from 300 ms in to two frames before the cut. The camera eased in over those 300 ms and
+    // back over the two frames: a jump each time.
+    const r = presenterRoom(people, 8000, 300, 7940, corner, { fps: FPS, room: 'camera' })!;
+    expect(r.how).toBe('camera');
+    const [first, last] = r.params.camera.keys;
+    expect(r.params.camera.keys.map((k) => k.atMs)).toEqual([0, 7940]);
+    expect(first!.zoom).toBeGreaterThan(1);
+    expect([last!.zoom, last!.x, last!.y]).toEqual([first!.zoom, first!.x, first!.y]);
+    expect(r.notes[0]).toMatch(/^the camera eases to zoom 1\.\d\d for the narrator's presenter beat \(no staging fits right of him\); the shot opens on it and it is held to the shot's end: a move faster than a snap beside a cut reads as a jump \(KI-800\)$/);
+    // His corner is clear from the shot's first frame to its last, his room through the beat.
+    expect(cornerFrames(r.params, 8000, corner, FPS, 'overlap')).toEqual([]);
+    expect(cornerFrames(r.params, 8000, PRESENTER_ROOM, FPS, 'overlap').filter((f) => f >= 9 && f < 238)).toEqual([]);
+    // A snap or more from each cut, the camera moves as it did: in from the shot's own framing and back to it.
+    const calm = presenterRoom(people, 8000, snapMs, 8000 - snapMs, corner, { fps: FPS, room: 'camera' })!;
+    expect(calm.params.camera.keys.map((k) => [k.atMs, k.zoom])).toEqual([[0, 1], [snapMs, first!.zoom], [8000 - snapMs, first!.zoom], [8000, 1]]);
+    expect(calm.notes[0]).not.toContain('KI-800');
+    // A beat over the whole shot says nothing of it either: there is no move at all.
+    expect(presenterRoom(people, 8000, 0, 8000, corner, { fps: FPS, room: 'camera' })!.notes[0]).not.toContain('KI-800');
+  });
+
+  it('made in a shot the plan has already changed, a room keeps what was made there: an earlier room of the shot, and a camera joined at its cut (KI-800)', () => {
+    const LONG = 12_000;
+    const people = stage([actor('a', 0.44), actor('b', 0.7)]);
+    const inRoom = (p: RenderStageParams, fromMs: number, toMs: number) => cornerFrames(p, LONG, PRESENTER_ROOM, FPS, 'overlap').filter((f) => f >= (fromMs * FPS) / 1000 && f < (toMs * FPS) / 1000);
+    const cam = { fps: FPS, room: 'camera' } as const;
+    // Two beats in one shot: the second room is made in the shot as the first left it, and both stay clear.
+    const first = presenterRoom(people, LONG, 1000, 4000, corner, cam)!;
+    const both = presenterRoom(first.params, LONG, 7000, 10_000, corner, cam)!;
+    expect([first.how, both.how]).toEqual(['camera', 'camera']);
+    expect([inRoom(both.params, 1000, 4000), inRoom(both.params, 7000, 10_000)]).toEqual([[], []]);
+    // Made in the shot as it was staged, the second would have undone the first.
+    const alone = presenterRoom(people, LONG, 7000, 10_000, corner, cam)!;
+    expect(inRoom(alone.params, 1000, 4000).length).toBeGreaterThan(0);
+    // A shot whose camera was joined to the room of the shot before it (it opens on that framing and moves on to its
+    // own): a beat later in the shot leaves the opening as joined.
+    const opening = [{ atMs: 0, zoom: 1.12, x: -0.053, y: 0, ease: 'smooth' as const }, { atMs: 800, zoom: 1, x: 0, y: 0, ease: 'smooth' as const }];
+    const later = presenterRoom(stage([actor('a', 0.44), actor('b', 0.7)], opening), LONG, 7000, 10_000, corner, cam)!;
+    expect(later.params.camera.keys.slice(0, 2)).toEqual(opening);
+    expect(inRoom(later.params, 7000, 10_000)).toEqual([]);
   });
 });
 
@@ -624,5 +668,57 @@ describe('a shot left empty is his to present (KI-799)', () => {
     expect(n.assembled.spec.narrator!.modes).toBeUndefined();
     expect(n.check.detail).toContain('1 shot(s) left empty (nobody and nothing of the story in the picture), 0 presented by him');
     expect(reports.find((r) => r.id === 'SH004')!.notes.join(' ')).toContain('the narrator does not present it (KI-799)');
+  });
+});
+
+describe("the cuts beside a presenter beat's camera room are joined (KI-800)", () => {
+  // The camera variant of the room (a profile that asks for it; Say What?'s falls back on it where no staging fits),
+  // and the last shot cut in two of one place, 350 ms before the story's last line: his beat for that line starts 150 ms
+  // into the second, so the shot opens on the beat's framing, a little closer than the first one ends on.
+  const CAMERA = { ...PROFILE, modes: { ...MODES, presenter: { ...MODES.presenter, room: 'camera' } } } as unknown as ChannelNarrator;
+  const lastLine = sentencesOf(timelineCaptionWords(words, TITLE_MS, 1e9)).at(-1)!;
+  const cut = lastLine.startMs - 350 - TITLE_MS;
+  const story = scenes.flatMap((x) => (x.id === 'SH008' ? [{ ...x, endMs: cut }, { ...x, id: 'SH008b', startMs: cut }] : [x]));
+  const run = (join: boolean) => {
+    const cornerZone = narratorZone(CAMERA, W / H).reserved;
+    const corners = new Map<string, ClearedCorner>();
+    for (const s of story) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
+    const reports = story.map((s) => ({ id: s.id, notes: [] as string[] }));
+    const n = narrate({ final: story, stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })), reports, corners, assemble, shots, narrator: CAMERA, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, ...(join ? { join: joinCut } : {}) });
+    return { n, reports };
+  };
+  const reframes = (n: Narrated) => continuityFlags(n.assembled.spec.scenes.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params, transitionIn: s.transitionIn }))).filter((f) => f.kind === 'REFRAME').map((f) => f.detail);
+  const cameraOf = (n: Narrated, id: string) => (n.assembled.spec.scenes.find((s) => s.id === id)!.params as RenderStageParams).camera.keys;
+  const left = run(false);
+  const joined = run(true);
+  const note = "ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760): the camera eased for the narrator's presenter beat in SH008b had left a small change of framing at this cut (KI-800)";
+
+  it('without the join, the cut into the beat’s shot changes the framing a little: a jump the continuity check names', () => {
+    expect(left.n.modes!.params.get('SH008b')).toMatchObject({ how: 'camera' });
+    expect(left.reports.find((r) => r.id === 'SH008b')!.notes.join(' ')).toContain('the shot opens on it: a move faster than a snap beside a cut reads as a jump (KI-800)');
+    expect(cameraOf(left.n, 'SH008b')[0]).toMatchObject({ atMs: 0, zoom: 1.02 });
+    expect(cameraOf(left.n, 'SH008')).toEqual([{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }]);
+    expect(reframes(left.n)).toEqual(['REFRAME SH008→SH008b: zoom 1.00→1.02, the picture moves 0.9% of the frame']);
+  });
+
+  it('with it, the shot before ends on the beat’s framing, moving there over its last moments, and says so; the beat’s shot keeps its camera', () => {
+    expect(reframes(joined.n)).toEqual([]);
+    const keys = cameraOf(joined.n, 'SH008');
+    expect(keys.map((k) => [k.zoom, k.x, k.y])).toEqual([[1, 0, 0], [1, 0, 0], [1.02, -0.009, 0]]);
+    expect(keys[2]!.atMs - keys[1]!.atMs).toBe(800);
+    expect(cameraOf(joined.n, 'SH008b')).toEqual(cameraOf(left.n, 'SH008b'));
+    expect(joined.n.modes!.params.get('SH008')).toMatchObject({ how: 'joined', notes: [], joins: [note] });
+    expect(joined.reports.find((r) => r.id === 'SH008')!.notes).toContain(note);
+    // A room's own count and notes are as they were: the shot beside it is no room.
+    expect(joined.n.report.modes!.room).toEqual(left.n.report.modes!.room);
+    expect(joined.n.modes!.params.get('SH008b')).toEqual(left.n.modes!.params.get('SH008b'));
+  });
+
+  it('his moments are planned as they were, every rule of the contract holds and he meets nothing', () => {
+    expect(JSON.stringify(joined.n.assembled.spec.narrator!.modes)).toBe(JSON.stringify(left.n.assembled.spec.narrator!.modes));
+    expect(narratorModeIssues(joined.n.assembled.spec.narrator!.modes!, joined.n.assembled.spec.narrator!.windows)).toEqual([]);
+    expect(joined.n.report.modes).toMatchObject({ band: 0, label: 0, short: 0 });
+    expect(joined.n.report.overlaps).toBe(0);
+    expect(joined.n.check.ok).toBe(true);
   });
 });

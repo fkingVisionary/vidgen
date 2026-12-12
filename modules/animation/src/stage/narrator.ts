@@ -70,6 +70,7 @@ import {
   punchedBox,
   shiftTimings,
   specFrames,
+  STAGE_MOTION,
   standingBox,
   standingHeight,
   timedMouthLevels,
@@ -81,10 +82,12 @@ import {
   type NarratorCanvas,
 } from '@docengine/render';
 import sharp from 'sharp';
+import type { JoinOpts, joinCut } from './build.ts';
 import { clearCaptionBand } from './captions.ts';
 import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
 import { leftEmpty } from './empty.ts';
 import { surfacesAt } from './floors.ts';
+import { plainChange } from './framing.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
@@ -534,6 +537,8 @@ export interface NarratorScene {
   endMs: number;
   template: string;
   params: unknown;
+  /** How the scene comes in (the spec's): a dip or a fade is no straight cut (joinRoomCut). */
+  transitionIn?: string | undefined;
 }
 
 export interface NarratorPlanInput {
@@ -1083,8 +1088,14 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
     }
   }
   const ease = PRESENTER_CAMERA.easeMs;
-  const a = Math.max(0, fromMs - ease);
-  const b = Math.min(sceneMs, toMs + ease);
+  // No move faster than a snap beside a cut (KI-800, as a shot's opening has it: KI-761): a beat that starts within a
+  // snap of the shot's start opens the shot on its framing, and one that ends within a snap of its end holds the framing
+  // to the end (render 4's newsroom eased in over the shot's first 300 ms and out over its last two frames: a jump each
+  // time). The cut beside it is then joined (joinRoomCut).
+  const easesIn = fromMs >= STAGE_MOTION.snapMs;
+  const easesOut = sceneMs - toMs >= STAGE_MOTION.snapMs;
+  const a = easesIn ? Math.max(0, fromMs - ease) : 0;
+  const b = easesOut ? Math.min(sceneMs, toMs + ease) : sceneMs;
   const keys = input.camera.keys;
   const hold = (ms: number): StageCameraKey => ({ atMs: Math.round(ms), ...cameraAt(keys, ms), ease: 'smooth' });
   const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
@@ -1095,14 +1106,12 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
     const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
     const cam = cameraAt(keys, fromMs);
     // Looking down as far as the set's carried-down foot lets it (KI-783).
-    const eased: StageCameraKey = { atMs: Math.round(fromMs), zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + (input.set.foot ?? 0)), ease: 'smooth' };
+    const eased: StageCameraKey = { atMs: easesIn ? Math.round(fromMs) : 0, zoom, x, y: clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + (input.set.foot ?? 0)), ease: 'smooth' };
     const next: StageCameraKey[] = [
-      ...keys.filter((k) => k.atMs < a),
-      ...(fromMs > 0 ? [hold(a)] : []),
+      ...(easesIn ? [...keys.filter((k) => k.atMs < a), hold(a)] : []),
       eased,
       { ...eased, atMs: Math.round(toMs) },
-      ...(toMs < sceneMs ? [hold(b)] : []),
-      ...keys.filter((k) => k.atMs > b),
+      ...(easesOut ? [hold(b), ...keys.filter((k) => k.atMs > b)] : []),
     ].filter((k, i, all) => i === 0 || k.atMs > all[i - 1]!.atMs);
     const parsed = RenderStageParams.safeParse({ ...input, camera: { keys: next } });
     if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
@@ -1111,9 +1120,51 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
     if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
     // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
     if (slivers(parsed.data).length) continue;
-    return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})`] };
+    const held = [...(easesIn || fromMs <= 0 ? [] : ['the shot opens on it']), ...(easesOut || toMs >= sceneMs ? [] : ["it is held to the shot's end"])];
+    return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})${held.length ? `; ${held.join(' and ')}: a move faster than a snap beside a cut reads as a jump (KI-800)` : ''}`] };
   }
   return null;
+}
+
+/**
+ * A shot beside a cut as joinRoomCut takes it: its params and length, what the narrator needs clear in it (his corner
+ * where he is on screen; null: nothing), and the spans of it (ms on its clock) his moments out of the corner are on.
+ */
+export interface RoomCutSide {
+  params: RenderStageParams;
+  sceneMs: number;
+  corner: NarratorBox | null;
+  under: readonly (readonly [number, number])[];
+}
+
+/** The scene builder's join of a cut (build.ts joinCut) with what each side keeps clear and the test of what holds under him; the rest of its options are the render's. */
+export type RoomCutJoin = (a: { params: RenderStageParams; sceneMs: number }, b: { params: RenderStageParams; sceneMs: number }, o: Pick<JoinOpts, 'corner' | 'lastCorner' | 'holds'>) => ReturnType<typeof joinCut>;
+
+/**
+ * A straight cut within one place beside a shot given room for a presenter beat, joined where it changes the framing
+ * only a little (KI-800). The scene builder leaves such a cut on one framing or on a plain change (KI-734, KI-760); the
+ * camera eased for his beat (presenterRoom's fallback) then moved one side of it: render 4's newsroom cut from the whole
+ * room to a picture 16% closer and back, twice in ten seconds. The cut is joined as the builder joins its own (the next
+ * shot opens on the last one's framing, or the last one ends on the next one's, or both meet between), with one more
+ * test: no shot's camera changes on a frame of his moments out of the corner (`under`: a beat's room and a pop-up's
+ * place were measured with the camera as it is). Null: not such a cut, or no join holds (the continuity check names it).
+ */
+export function joinRoomCut(prev: RoomCutSide, next: RoomCutSide & { transitionIn?: string | undefined }, join: RoomCutJoin, fps: number): { prev?: { params: RenderStageParams; note: string }; next?: { params: RenderStageParams; note: string } } | null {
+  const place = placeOfSet(next.params.set);
+  if (!place || placeOfSet(prev.params.set) !== place || !prev.params.camera.keys.length || !next.params.camera.keys.length) return null;
+  if (next.transitionIn === 'dip' || next.transitionIn === 'fade') return null;
+  if (plainChange(cameraAt(prev.params.camera.keys, Math.max(0, prev.sceneMs - 1)), cameraAt(next.params.camera.keys, 0))) return null;
+  const unmoved = (side: RoomCutSide, before: RenderStageParams, after: RenderStageParams) =>
+    side.under.every(([from, to]) => {
+      for (let f = msToFrame(from, fps); f < msToFrame(to, fps); f++) {
+        const [p, q] = [cameraAt(before.camera.keys, (f * 1000) / fps), cameraAt(after.camera.keys, (f * 1000) / fps)];
+        if (Math.abs(p.zoom - q.zoom) > 1e-6 || Math.abs(p.x - q.x) > 1e-6 || Math.abs(p.y - q.y) > 1e-6) return false;
+      }
+      return true;
+    });
+  const joined = join({ params: prev.params, sceneMs: prev.sceneMs }, { params: next.params, sceneMs: next.sceneMs }, { corner: next.corner, lastCorner: prev.corner, holds: (side, before, after) => unmoved(side === 'a' ? prev : next, before, after) });
+  if (!joined) return null;
+  return { ...(joined.a ? { prev: joined.a } : {}), ...(joined.b ? { next: joined.b } : {}) };
 }
 
 /** A note about the narrator's corner as one about his presenter beat. */
@@ -1184,13 +1235,19 @@ export interface ModePlanInput {
   height: number;
   fps: number;
   durationMs: number;
-  /** Room for a presenter beat in scene i (ms on the scene's clock); null: none (the beat is not placed there). */
-  room: (i: number, fromMs: number, toMs: number) => PresenterRoom | null;
+  /**
+   * Room for a presenter beat in scene i (ms on the scene's clock); null: none (the beat is not placed there). `current`:
+   * the shot as the plan already has it (an earlier room of its own, or its camera joined to a room's beside it, KI-800),
+   * which the room is then made in; absent: the scene's own.
+   */
+  room: (i: number, fromMs: number, toMs: number, current?: RenderStageParams) => PresenterRoom | null;
   aspect?: SpriteAspect;
   /** The captions' band (captionBandOf). */
   band?: ModeBand;
   /** Stage scenes left empty (empty.ts, KI-799): he steps in large to present each, beside the profile's own presenter beats. */
   empty?: ReadonlySet<string>;
+  /** The scene builder's join of a cut, for the cuts beside a shot given room (KI-800, joinRoomCut); absent: they stay as the room leaves them. */
+  join?: RoomCutJoin;
 }
 
 export type ModeTally = NonNullable<AnimationPresenterReport['modes']>;
@@ -1198,8 +1255,11 @@ export type ModeTally = NonNullable<AnimationPresenterReport['modes']>;
 export interface ModePlan {
   modes: RenderNarratorModes;
   track: PresenterBeat[];
-  /** The stage scenes given room for a presenter beat: their params. */
-  params: Map<string, { params: RenderStageParams; how: 'staging' | 'camera'; notes: string[] }>;
+  /**
+   * The stage scenes given room for a presenter beat: their params. And the shots whose cut beside such a shot was
+   * joined (KI-800, joinRoomCut): theirs, `how` 'joined' where the shot has no room of its own; `joins`: a note a cut.
+   */
+  params: Map<string, { params: RenderStageParams; how: 'staging' | 'camera' | 'joined'; notes: string[]; joins?: string[] }>;
   tally: ModeTally;
   /** Every frame's mode (the overlaps are measured on it). */
   frames: ModeFrame[];
@@ -1342,7 +1402,7 @@ export function planModes(a: ModePlanInput): ModePlan {
     const p = RenderStageParams.safeParse(s.params);
     return p.success ? p.data : null;
   };
-  const params = new Map<string, { params: RenderStageParams; how: 'staging' | 'camera'; notes: string[] }>();
+  const params: ModePlan['params'] = new Map();
   const paramsOf = (i: number) => params.get(a.scenes[i]!.id)?.params ?? stageParams(i);
   const moments: RenderNarratorMoment[] = [];
   const spans: TrackSpan[] = [];
@@ -1370,6 +1430,28 @@ export function planModes(a: ModePlanInput): ModePlan {
     return false;
   };
   const durationOf = (kind: RenderNarratorMoment['kind']) => moments.filter((m) => m.kind === kind).reduce((t, m) => t + m.toMs - m.fromMs, 0);
+  // The cuts beside a shot given room, joined (KI-800, joinRoomCut): as soon as the room is made, so every moment placed
+  // after it is measured with the cameras as they end up, and never by a camera changed under a moment already placed.
+  const sceneMsOf = (i: number) => a.scenes[i]!.endMs - a.scenes[i]!.startMs;
+  const underHim = (i: number): [number, number][] => {
+    const start = a.scenes[i]!.startMs;
+    return moments.filter((m) => m.kind !== 'corner' && m.fromMs < at[i + 1]! && m.toMs > at[i]!).map((m) => [Math.max(0, Math.max(m.fromMs, at[i]!) - start), Math.min(sceneMsOf(i), Math.min(m.toMs, at[i + 1]!) - start)]);
+  };
+  const joinAround = (i: number) => {
+    if (!a.join) return;
+    for (const [p, q] of [[i - 1, i], [i, i + 1]] as const) {
+      const [P, Q] = [p >= 0 ? paramsOf(p) : null, q < n ? paramsOf(q) : null];
+      if (!P || !Q) continue;
+      const side = (k: number, shot: RenderStageParams): RoomCutSide => ({ params: shot, sceneMs: sceneMsOf(k), corner: a.plan.states[k] === null ? cornerZone : null, under: underHim(k) });
+      const joined = joinRoomCut(side(p, P), { ...side(q, Q), transitionIn: a.scenes[q]!.transitionIn }, a.join, fps);
+      for (const [k, j] of [[p, joined?.prev], [q, joined?.next]] as const) {
+        if (!j) continue;
+        const was = params.get(a.scenes[k]!.id);
+        const joins = [...(was?.joins ?? []), `${j.note}: the camera eased for the narrator's presenter beat in ${k === i ? 'this shot' : a.scenes[i]!.id} had left a small change of framing at this cut (KI-800)`];
+        params.set(a.scenes[k]!.id, { params: j.params, how: was?.how ?? 'joined', notes: was?.notes ?? [], joins });
+      }
+    }
+  };
 
   // ── The shots left empty (KI-799) first: he steps in large to present each (emptyShotBeats).
   const forEmpty = new Set<RenderNarratorMoment>();
@@ -1383,6 +1465,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       // The presenting pose: a hand held out to the place he shows.
       spans.push({ fromMs: m.fromMs, toMs: m.toMs, pose: 'presenting' });
     }
+    for (const id of e.rooms.keys()) joinAround(a.scenes.findIndex((s) => s.id === id));
     presented.push(...e.presented);
     notes.push(...e.notes);
   }
@@ -1426,13 +1509,16 @@ export function planModes(a: ModePlanInput): ModePlan {
       if (w.toMs - to < 700) to = w.toMs;
       if (to - from < M.presenter.ms.min || to - from > M.presenter.ms.max || to > s1 + 1) continue;
       if (!free(from, to, cornerGap) || (chosen().reduce((t, m) => t + m.toMs - m.fromMs, 0) + to - from) / a.durationMs > M.shares.presenter.max) continue;
-      const made = a.room(si, from - a.scenes[si]!.startMs, to - a.scenes[si]!.startMs);
+      // Made in the shot as the plan has it: a camera joined to a room's beside it stays joined where this beat leaves it
+      // (KI-800: his moments placed since were measured with it), and an earlier room of the shot's own stays made.
+      const was = params.get(a.scenes[si]!.id);
+      const made = a.room(si, from - a.scenes[si]!.startMs, to - a.scenes[si]!.startMs, was?.params);
       if (!made) {
         room.none++;
         notes.push(`no room for a presenter beat in ${a.scenes[si]!.id}: its staging does not fit right of him and the camera cannot ease enough`);
         continue;
       }
-      params.set(a.scenes[si]!.id, { params: made.params, how: made.how, notes: made.notes });
+      params.set(a.scenes[si]!.id, { params: made.params, how: made.how, notes: [...(was?.notes ?? []), ...made.notes], ...(was?.joins ? { joins: was.joins } : {}) });
       room[made.how]++;
       const atStart = from === w.fromMs;
       const atEnd = to === w.toMs;
@@ -1441,6 +1527,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       const exit = atEnd ? (nextLine >= 0 && cues[nextLine]!.handover ? 'slide-out' : 'drop') : 'spring';
       place({ fromMs: Math.round(from), toMs: Math.round(to), kind: 'presenter', height: M.presenter.height, enter, exit });
       spans.push({ fromMs: from, toMs: to, pose: 'front' });
+      joinAround(si);
     }
   };
   presenterBeats([0, 1]);
@@ -1864,6 +1951,11 @@ export interface NarrateInput {
    * the beat's visit to its place (buildScenes' rooms, KI-760). Absent: a beat's shot is staged on its own.
    */
   rebuild?: (rooms: ReadonlyMap<string, NarratorBox>) => { final: readonly SpecScene[]; stills: NarrateInput['stills']; reports: NarrateInput['reports']; corners?: ReadonlyMap<string, ClearedCorner> };
+  /**
+   * The scene builder's join of a cut (build.ts joinCut). With it, a cut within one place beside a shot whose camera was
+   * eased for a presenter beat is joined again (KI-800, joinRoomCut). Absent: such a cut stays as the room leaves it.
+   */
+  join?: typeof joinCut;
 }
 
 export interface Narrated {
@@ -2006,9 +2098,12 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
         ...(a.aspect ? { aspect: a.aspect } : {}),
         band,
         empty,
-        room: (i, fromMs, toMs) => {
+        ...(a.join
+          ? { join: ((x, y, o) => a.join!(x, y, { ...o, band: a.captionLook ? captionBandFor(a.captionLook) : null, maxHold: a.maxHold, motion: a.motion, ...(a.aspect ? { aspect: a.aspect } : {}), ...(a.large ? { large: a.large } : {}) })) satisfies RoomCutJoin }
+          : {}),
+        room: (i, fromMs, toMs, current) => {
           const s = spec.scenes[i]!;
-          const p = RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
+          const p = current ? ({ success: true, data: current } as const) : RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
           // A prop moved right of his room is set down clear of the captions too (KI-739), where the channel's look burns them.
           // Nothing left barely in the frame that was not (KI-750): its set's things as the scenes' edges were kept.
           return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: surfacesAt(a.surfaces, p.data.set), ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}), things: setThings(a.surfaces?.get(p.data.set.background ?? '')) }) : null;
@@ -2020,7 +2115,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
         const room = modePlan.params.get(s.id);
         if (!room) return s;
         const row = a.reports.find((r) => r.id === s.id);
-        row?.notes.push(...room.notes);
+        row?.notes.push(...room.notes, ...(room.joins ?? []));
         const still = a.stills.find((x) => x.id === s.id);
         if (still) {
           const longest = longestStillMs(room.params, s.endMs - s.startMs, a.motion);

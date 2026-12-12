@@ -70,7 +70,7 @@ import {
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type DefectOutcome, type LookCastDefect, type LookScene } from './look.ts';
 import { stillFrames } from './stills.ts';
-import { buildScenes } from './build.ts';
+import { buildScenes, joinCut } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
@@ -1400,6 +1400,8 @@ class RenderRun {
           // Where a place keeps its people and its camera across a cut (CUT-2), a presenter beat's room is kept clear
           // through its visit to the place, the scenes built again (KI-760).
           ...(sized.places ? { rebuild: (rooms: ReadonlyMap<string, NarratorBox>) => buildScenes({ ...args, rooms }) } : {}),
+          // And a cut the camera eased for a presenter beat left a small change of framing at is joined again (KI-800).
+          ...(sized.places ? { join: joinCut } : {}),
         })
       : null;
     // Each set's pieces (KI-787) drawn over the people and things standing behind them, where the scenes have put them

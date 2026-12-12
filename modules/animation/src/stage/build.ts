@@ -636,9 +636,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
-    // one's opening framing.
+    // one's opening framing. So is a cut whose plain change of framing was eased into a small one since (KI-800: a cut-in
+    // brought most of the way back by keeping everyone in frame reads as a jump as much as one staged that way).
     const opening = turned.camera.keys[0];
-    const joining = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && !plainChange(opening, lastFraming) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
+    const opened = built.params.camera.keys[0];
+    const small = (k: StageCameraKey | undefined) => !!k && !!lastFraming && !plainChange(k, lastFraming);
+    const joining = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && (small(opening) || small(opened)) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
     if (joining?.b) f.notes.push(joining.b.note);
     if (joining?.a) rejoined.set(lastStage!.index, joining.a);
     const m = joining?.b ? { ...built, params: joining.b.params, longestStillMs: longestStillMs(joining.b.params, sceneMs, motion) } : built;
@@ -777,17 +780,25 @@ export interface JoinOpts {
   large?: ReadonlySet<string>;
   maxHold: number;
   motion: StageMotion;
+  /**
+   * A further test of a shot's camera changed for the join ('a': the shot cut from, 'b': the one cut to), false where
+   * the change does not hold (KI-800: the narrator's moments out of his corner were placed with the camera as it was).
+   * Absent: none.
+   */
+  holds?: (side: 'a' | 'b', before: RenderStageParams, after: RenderStageParams) => boolean;
 }
 
 /**
  * `after` (a scene's camera changed from `fromMs` to `toMs`) when it is as good as `before`: valid, nothing in the
  * narrator's corner in a frame where nothing was, no one cut off in a frame where no one was, nothing under the
- * captions that was not (KI-739: a prop, a face or hands, by the cut's check), still for no longer.
+ * captions that was not (KI-739: a prop, a face or hands, by the cut's check), still for no longer, and holding by the
+ * caller's own test (`o.holds`) of that side of the cut.
  */
-function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, o: JoinOpts): RenderStageParams | null {
+function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, o: JoinOpts, side: 'a' | 'b' = 'b'): RenderStageParams | null {
   const parsed = RenderStageParams.safeParse(after);
   if (!parsed.success || stageIssues(parsed.data, sceneMs).length) return null;
   const q = parsed.data;
+  if (o.holds && !o.holds(side, before, q)) return null;
   if (o.corner) {
     const was = new Set(cornerFrames(before, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect));
     if (cornerFrames(q, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect).some((frame) => !was.has(frame))) return null;
@@ -823,16 +834,23 @@ function openingsOn(keys: readonly StageCameraKey[], from: CameraPose): { keys: 
   return out;
 }
 
-/** A shot ending on `to`: its camera, at rest after its last key, moving there over its last moments. */
+/**
+ * A shot ending on `to`: its camera, at rest since its last move, moving there over its last moments. A key that only
+ * holds the framing the camera already has is no move (KI-800: three such keys once left the newsroom's camera the
+ * 400 ms move alone, with seconds of rest before it for the calmer one); those after the move's start go.
+ */
 function closingsOn(keys: readonly StageCameraKey[], to: CameraPose, sceneMs: number): { keys: StageCameraKey[]; fromMs: number; how: string }[] {
   const last = keys[keys.length - 1]!;
+  let rest = keys.length - 1;
+  while (rest > 0 && keys[rest - 1]!.zoom === last.zoom && keys[rest - 1]!.x === last.x && keys[rest - 1]!.y === last.y) rest--;
   const end = Math.floor(frameMs(framesOf(sceneMs) - 1));
   const out: { keys: StageCameraKey[]; fromMs: number; how: string }[] = [];
   for (const ease of JOIN_EASES_MS) {
     const at = end - ease;
-    if (at < last.atMs) continue;
-    const hold = at > last.atMs ? [{ ...last, atMs: at }] : [];
-    out.push({ keys: [...keys, ...hold, { ...last, atMs: end, zoom: to.zoom, x: to.x, y: to.y, ease: 'smooth' }], fromMs: at, how: `the camera moves there over its last ${ease} ms` });
+    if (at < keys[rest]!.atMs) continue;
+    const kept = keys.filter((k) => k.atMs <= at);
+    const hold = kept[kept.length - 1]!.atMs < at ? [{ ...last, atMs: at }] : [];
+    out.push({ keys: [...kept, ...hold, { ...last, atMs: end, zoom: to.zoom, x: to.x, y: to.y, ease: 'smooth' }], fromMs: at, how: `the camera moves there over its last ${ease} ms` });
   }
   return out;
 }
@@ -866,22 +884,22 @@ export function joinCut(a: { params: RenderStageParams; sceneMs: number }, b: { 
   // The last shot is checked against what it keeps clear itself.
   const oa: JoinOpts = o.lastCorner === undefined ? o : { ...o, corner: o.lastCorner };
   for (const c of openingsOn(b.params.camera.keys, end)) {
-    const q = asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o);
+    const q = asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o, 'b');
     if (q) return { b: { params: q, note: `opens on the last shot's framing of this place and ${c.how} (KI-760)` } };
   }
   for (const c of closingsOn(a.params.camera.keys, start, a.sceneMs)) {
-    const q = asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, oa);
+    const q = asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, oa, 'a');
     if (q) return { a: { params: q, note: `ends on the next shot's framing of this place: ${c.how} (KI-760)` } };
   }
   const middle = between(end, start, 0.5);
   const meets = [...MEETS.map((t) => ({ meet: between(end, start, t), how: 'between the two' })), ...WIDER.map((t) => ({ meet: between(middle, WHOLE_SET, t), how: 'wider than either' }))];
   for (const { meet, how } of meets) {
     const closing = closingsOn(a.params.camera.keys, meet, a.sceneMs)
-      .map((c) => ({ c, q: asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, oa) }))
+      .map((c) => ({ c, q: asGood(a.params, { ...a.params, camera: { keys: c.keys } }, a.sceneMs, c.fromMs, a.sceneMs, oa, 'a') }))
       .find((r) => r.q);
     if (!closing) continue;
     const opening = openingsOn(b.params.camera.keys, meet)
-      .map((c) => ({ c, q: asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o) }))
+      .map((c) => ({ c, q: asGood(b.params, { ...b.params, camera: { keys: c.keys } }, b.sceneMs, 0, c.toMs, o, 'b') }))
       .find((r) => r.q);
     if (!opening) continue;
     return {

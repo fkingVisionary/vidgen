@@ -3818,6 +3818,11 @@ scene builder now keeps a place's picture and people as they were:
   off where nothing was, `holdsEveryoneAt` in `motion.ts`; nothing under
   the captions that was not, by the cut's own check, `captionHits`; never
   still for longer). The last shot's change is applied after the loop.
+  The join is tried where the shot's opening is a small change as staged
+  or as built (KI-800: a cut-in staged as a plain change, which keeping
+  everyone in frame then eased most of the way back, is a jump like any).
+  A closing move counts keys that only hold the framing as rest, so the
+  800 ms move is taken where the camera has been still.
 - The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
   a place remembers the pose each person ends a shot in; whoever is
   already there at the cut comes on in it, in place of the drawing's base
@@ -3857,11 +3862,32 @@ scene builder now keeps a place's picture and people as they were:
   beside the room keeps his corner only and is spaced beside that; at a
   join, the shot cut from is held to what it keeps clear itself
   (`JoinOpts.lastCorner`).
+- The cuts beside a room the camera makes (KI-800, `presenterRoom`,
+  `joinRoomCut` and `planModes` in `stage/narrator.ts`): where no staging
+  fits, a beat's room is made by the camera, eased a little toward the
+  set's left over the beat. That move is never faster than a snap beside a
+  cut: a beat that starts within a snap of its shot's start opens the shot
+  on the beat's framing, and one that ends within a snap of its end holds
+  it to the end. The eased shot then stands on another framing than the
+  shots of its place either side, so as soon as a room is made the two
+  cuts beside it are joined with the builder's own join
+  (`NarrateInput.join`, the job's `joinCut`), under one more rule
+  (`JoinOpts.holds`): no shot's camera changes on a frame where he is out
+  of his corner, since a beat's room and a pop-up's place were measured
+  with the camera as it was. A shot changed so says which cut and why on
+  its row (`ModePlan.params`: `how: 'joined'` where it has no room of its
+  own, the notes in `joins`), and a room made later in a shot the plan has
+  already changed is made in the shot as planned (`ModePlanInput.room`'s
+  `current`). Where neither side may move, or the framing under him would
+  cut someone off in the shot beside it, the cut stays a small change and
+  the continuity check counts it (REFRAME).
 
 Render 4 rebuilt with these: 4 faults among the people the check can tell
 apart; 107 corners clear and none blocked, as before. With its 5
 presenter beats staged shot by shot, 8; with their rooms kept through
-their visits, the same 4.
+their visits, the same 4. Story 1 rebuilt as the system stages it now had
+2 camera jumps left at such cuts (the newsroom's beat, whose room the
+camera makes, and a cut-in eased back); with KI-800, none.
 
 Copies of one drawing (KI-767, `copiesMatched`, `copiesNew` in
 `stage/places.ts`): two or more people drawn from one drawing in a shot

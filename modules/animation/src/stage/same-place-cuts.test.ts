@@ -6,7 +6,7 @@ import { captionHits } from './captions.ts';
 import { MAX_CUTAWAYS, SIZE_MIN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingFolded, openingsFolded, posesFolded } from './framing.ts';
 import { actorHalfWidth, holdsEveryoneAt } from './motion.ts';
-import { PRESENTER_ROOM, cornerFrames, presenterRoom } from './narrator.ts';
+import { PRESENTER_ROOM, cornerFrames, joinRoomCut, presenterRoom, type RoomCutJoin, type RoomCutSide } from './narrator.ts';
 import { keepPosing, keepSizes, posesAhead, posingAfter, sizingAfter } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
@@ -493,6 +493,79 @@ describe('a straight cut within one place is joined (KI-760)', () => {
     expect(cornerFrames(r.a!.params, MS, PRESENTER_ROOM, fps, 'clear')).toEqual([]);
     expect(cornerFrames(r.b!.params, MS, corner, fps, 'clear')).toEqual([]);
   });
+
+  it("a caller's own test of each side is one more thing a way must hold by: the first way that passes it is taken (KI-800)", () => {
+    const a = scene(COURT, [actor('j', 'judge', 0.5)], [key(0, 1.2, 0.05)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.1), key(2000, 1.3, 0.05)]);
+    // Left to itself, the next shot opens on the last one's framing (the test above). With the next shot's camera held
+    // as it is, the last shot ends on its opening instead; with both held, the cut stays.
+    const seen: string[] = [];
+    const r = joinCut(shotOf(a), shotOf(b), { ...opts, holds: (side, before, after) => (seen.push(`${side}:${before === (side === 'a' ? a : b)}:${after.camera.keys.length}`), side === 'a') })!;
+    expect(r.b).toBeUndefined();
+    expect(r.a!.params.camera.keys.at(-1)).toMatchObject({ zoom: 1.1, x: 0, y: 0 });
+    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
+    // Each way was put to it with the shot as it was and as the way would have it: three openings of the next shot, then
+    // the last shot's first closing.
+    expect(seen).toEqual(['b:true:2', 'b:true:3', 'b:true:3', 'a:true:3']);
+    expect(joinCut(shotOf(a), shotOf(b), { ...opts, holds: () => false })).toBeNull();
+  });
+
+  it('a shot whose last keys only hold its framing has been at rest since its last move: the calmer move is taken, from before them (KI-800)', () => {
+    // As above, the next shot would cut off someone on the last one's framing, so the last shot ends on its opening. Its
+    // camera holds one framing under three keys; the last, 500 ms before the cut, once left room for the 400 ms move only.
+    const held = [key(0, 1.5, -0.15, 0.15), key(2000, 1.5, -0.15, 0.15), key(3500, 1.5, -0.15, 0.15)];
+    const a = scene(COURT, [actor('j', 'judge', 0.3)], held);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.3)), here(actor('c', 'clerk', 0.85))], [key(0)]);
+    const end = Math.floor((((MS / 1000) * RENDER_LIMITS.fps - 1) * 1000) / RENDER_LIMITS.fps);
+    expect(end - 800).toBeLessThan(3500);
+    const r = joinCut(shotOf(a), shotOf(b), opts)!;
+    expect(r.a!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(2000, 1.5, -0.15, 0.15), key(end - 800, 1.5, -0.15, 0.15), key(end, 1, 0, 0)]);
+    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
+    // A camera still moving 500 ms before the cut is not cut short: the 400 ms move, after it has arrived.
+    const moving = scene(COURT, [actor('j', 'judge', 0.3)], [key(0, 1.4, -0.14, 0.14), key(3500, 1.5, -0.15, 0.15)]);
+    const late = joinCut(shotOf(moving), shotOf(b), opts)!;
+    expect(late.a!.params.camera.keys.map((k) => k.atMs)).toEqual([0, 3500, end - 400, end]);
+    expect(late.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 400 ms (KI-760)");
+  });
+});
+
+describe('a cut-in that keeping everyone in frame eases back to a small change of framing is joined like any (KI-800)', () => {
+  const aspects = new Map<string, number>([
+    [sprite('judge'), 0.45],
+    [sprite('clerk'), 0.45],
+  ]);
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const build = (story: PlannedScene[]) => buildScenes({ planned: story, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: (path) => aspects.get(path) ?? null, places: { rooms: new Map(), vehicles: new Map() } });
+  // Two people far apart in the court, framed a little closer than the whole set; the next shot is staged as a plain
+  // cut-in (1.36 times closer, aimed right and down), which cannot hold them both.
+  const people = () => [actor('j', 'judge', 0.2), actor('c', 'clerk', 0.8)];
+  const wide = [key(0, 1.1, 0, 0.04)];
+  const cutIn = [key(0, 1.5, 0.1, 0.1), key(2500, 1.6, 0.1, 0.1)];
+
+  it('the shot opens on the last one’s framing and its own camera moves on from there: the continuity check finds nothing', () => {
+    const built = build([planned('SH001', 0, scene(COURT, people(), wide)), planned('SH002', 1, scene(COURT, people(), cutIn))]);
+    const [first, second] = built.final.map((s) => s.params as RenderStageParams);
+    expect(first!.camera.keys).toEqual(wide);
+    // Held to both people, the cut-in comes back to a framing 12% closer than the last shot's: a small change, a jump at
+    // the cut. Render 4's roof did so (1.74 to 2.00). Now it is where the shot's camera moves to, from the last framing.
+    expect(second!.camera.keys[0]).toEqual(key(0, 1.1, 0, 0.04));
+    const to = second!.camera.keys[1]!;
+    expect(to.atMs).toBe(2500);
+    expect(to.zoom / 1.1).toBeGreaterThan(1.05);
+    expect(to.zoom / 1.1).toBeLessThan(1.3);
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(["opens on the last shot's framing of this place and its own camera moves on from there (KI-760)", '2 camera key(s) eased so no actor is cut off']));
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+
+  it('a cut-in that holds everyone stays a plain change of framing', () => {
+    // The same cut-in on two people who stand close: nothing to ease, nothing to join.
+    const close = () => [actor('j', 'judge', 0.55), actor('c', 'clerk', 0.68)];
+    const built = build([planned('SH001', 0, scene(COURT, close(), wide)), planned('SH002', 1, scene(COURT, close(), cutIn))]);
+    const second = built.final[1]!.params as RenderStageParams;
+    expect(second.camera.keys[0]!.zoom / 1.1).toBeGreaterThanOrEqual(1.3);
+    expect(built.reports[1]!.notes.join(' ')).not.toContain('KI-760');
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
 });
 
 describe('the scene builder: a place keeps its people as they were through its cuts, cutaways included (KI-761 to KI-764)', () => {
@@ -651,6 +724,93 @@ describe("a presenter beat's room is kept clear through its visit to the place, 
       expect(cornerFrames(p, MS, corner, fps, 'clear')).toEqual([]);
     }
     expect(notesOf(b, 'SH001').join('; ')).toContain('people spread by their drawings’ real widths and kept clear of the narrator’s corner');
+  });
+});
+
+describe("the cuts beside a presenter beat's camera room are joined, never by a camera moved under him (KI-800)", () => {
+  const narrator = { height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } };
+  const corner = narratorZone(narrator, FRAME_ASPECT).reserved;
+  const { fps } = RENDER_LIMITS;
+  const LONG = 8000;
+  // The judge stands in the room a beat needs; the camera variant of the room eases a little toward the set's left.
+  // Both stand a little up the floor, where that closer picture still holds them down to their feet.
+  const people = (y = 0.88) => [actor('j', 'judge', 0.4, { y }), actor('c', 'clerk', 0.7, { y })];
+  const court = (keys: StageCameraKey[] = [key(0)]) => scene(COURT, people(), keys);
+  const side = (params: RenderStageParams, sceneMs: number, under: [number, number][] = []): RoomCutSide => ({ params, sceneMs, corner, under });
+  const calls: string[] = [];
+  const join: RoomCutJoin = (x, y, o) => (calls.push('join'), joinCut(x, y, { ...o, maxHold: 60_000, motion: 'calm' }));
+  const roomOf = (fromMs: number, toMs: number) => presenterRoom(court(), LONG, fromMs, toMs, corner, { fps, room: 'camera' })!;
+  const beatFrames = (p: RenderStageParams, fromMs: number, toMs: number) => cornerFrames(p, LONG, PRESENTER_ROOM, fps, 'overlap').filter((f) => f >= (fromMs * fps) / 1000 && f < (toMs * fps) / 1000);
+  const end = Math.floor((((MS / 1000) * fps - 1) * 1000) / fps);
+
+  it('a beat from the shot’s first frame: the shot before ends on its framing, moving there over its last moments', () => {
+    const room = roomOf(0, 3000);
+    const eased = room.params.camera.keys[0]!;
+    expect(room.how).toBe('camera');
+    expect(eased.zoom).toBeGreaterThan(1.05);
+    expect(beatFrames(court(), 0, 3000).length).toBeGreaterThan(0);
+    expect(beatFrames(room.params, 0, 3000)).toEqual([]);
+    const r = joinRoomCut(side(court(), MS), side(room.params, LONG, [[0, 3000]]), join, fps)!;
+    expect(r.next).toBeUndefined();
+    expect(r.prev!.params.camera.keys).toEqual([key(0), key(end - 800), key(end, eased.zoom, eased.x, eased.y)]);
+    expect(r.prev!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
+    // Without the spans he stands in, the builder's first way is taken: the beat's shot opens on the whole set, and the
+    // judge is in his room while he stands there.
+    const free = joinRoomCut(side(court(), MS), side(room.params, LONG), join, fps)!;
+    expect(free.next!.params.camera.keys[0]).toEqual(key(0));
+    expect(beatFrames(free.next!.params, 0, 3000).length).toBeGreaterThan(0);
+  });
+
+  it('a beat held to the shot’s end: the next shot opens on its framing and moves on to its own', () => {
+    const room = roomOf(3000, LONG - 60);
+    const eased = room.params.camera.keys.at(-1)!;
+    expect(eased).toMatchObject({ atMs: LONG - 60 });
+    expect(eased.zoom).toBeGreaterThan(1.05);
+    const r = joinRoomCut(side(room.params, LONG, [[3000, LONG - 60]]), side(court([key(0), key(2000, 1.1, 0.02)]), MS), join, fps)!;
+    expect(r.prev).toBeUndefined();
+    expect(r.next!.params.camera.keys).toEqual([key(0, eased.zoom, eased.x, eased.y), key(2000, 1.1, 0.02)]);
+    expect(r.next!.note).toBe("opens on the last shot's framing of this place and its own camera moves on from there (KI-760)");
+  });
+
+  it('no camera moves under a moment of his out of the corner: a pop-up over the end of the shot before leaves the cut as it is, one earlier in it does not', () => {
+    const room = roomOf(0, 3000);
+    expect(joinRoomCut(side(court(), MS, [[3000, MS]]), side(room.params, LONG, [[0, 3000]]), join, fps)).toBeNull();
+    expect(joinRoomCut(side(court(), MS, [[500, 2500]]), side(room.params, LONG, [[0, 3000]]), join, fps)!.prev!.params.camera.keys.map((k) => k.atMs)).toEqual([0, end - 800, end]);
+    // He stands large on both sides of the cut, on two framings: neither may move, and the continuity check names it.
+    const [a, b] = [court([key(0, 1.16, -0.068)]), scene(COURT, people().map(here), [key(0, 1.1, -0.045)])];
+    expect(joinRoomCut(side(a, MS, [[0, MS]]), side(b, MS, [[0, MS]]), join, fps)).toBeNull();
+    expect(continuityFlags([
+      { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: a },
+      { id: 'SH002', template: 'stage', startMs: MS, endMs: 2 * MS, params: b },
+    ]).map((f) => f.kind)).toEqual(['REFRAME']);
+  });
+
+  it('never by cutting someone off: a framing under him that ends above the feet of people the shot beside it holds is not taken by that shot', () => {
+    // At the floor line the whole set holds them to their feet; a picture 12% closer on the set's left ends above them.
+    const whole = scene(COURT, people(0.95));
+    const close = scene(COURT, people(0.95), [key(0, 1.12, -0.053)]);
+    expect([holdsEveryoneAt(whole, end), holdsEveryoneAt(close, 0)]).toEqual([true, false]);
+    calls.length = 0;
+    expect(joinRoomCut(side(whole, MS), side(close, LONG, [[0, 3000]]), join, fps)).toBeNull();
+    expect(calls).toEqual(['join']);
+    // Free to move, the closer shot opens on the whole set instead, and holds them.
+    const free = joinRoomCut(side(whole, MS), side(close, LONG), join, fps)!;
+    expect(free.prev).toBeUndefined();
+    expect(free.next!.params.camera.keys).toEqual([key(0)]);
+  });
+
+  it('only a straight cut within one place that changes the framing a little: a dip or a fade, another place and a plain change are left alone', () => {
+    const room = roomOf(0, 3000);
+    const next = side(room.params, LONG, [[0, 3000]]);
+    calls.length = 0;
+    expect(joinRoomCut(side(court(), MS), { ...next, transitionIn: 'dip' }, join, fps)).toBeNull();
+    expect(joinRoomCut(side(court(), MS), { ...next, transitionIn: 'fade' }, join, fps)).toBeNull();
+    expect(joinRoomCut(side(scene(OFFICE, people()), MS), next, join, fps)).toBeNull();
+    expect(joinRoomCut(side(court([key(0, 1.6, 0.05, 0.1)]), MS), next, join, fps)).toBeNull();
+    expect(calls).toEqual([]);
+    // The same framing on both sides: the builder's join has nothing to do.
+    expect(joinRoomCut(side(court(room.params.camera.keys.slice(0, 1)), MS), next, join, fps)).toBeNull();
+    expect(calls).toEqual(['join']);
   });
 });
 
