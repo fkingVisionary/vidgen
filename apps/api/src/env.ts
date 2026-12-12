@@ -21,12 +21,12 @@ const unprefixed = (message: string, key: string) => (message.startsWith(`${key}
 export const modelKey = (model: string): string => model.trim().toLowerCase().replace(/-\d{8}$/, '');
 
 /** The settings that name a model that makes the work (a per-step list names one model per step). */
-const CREATOR_MODEL_SETTINGS = ['AI_MODEL', 'ANIMATION_MODEL', 'ANIMATION_QA_MODEL', 'SCRIPT_MODELS', 'STORYBOARD_MODELS'] as const;
+const CREATOR_MODEL_SETTINGS = ['AI_MODEL', 'ANIMATION_MODEL', 'ANIMATION_QA_MODEL', 'ANIMATION_GAP_READER_MODEL', 'SCRIPT_MODELS', 'STORYBOARD_MODELS'] as const;
 
 /** Every model that makes the work, with the setting that names it ("SCRIPT_MODELS (perform)" for a step's). */
 function creatorModels(env: Partial<Record<(typeof CREATOR_MODEL_SETTINGS)[number], string>>): { setting: string; model: string }[] {
   const out: { setting: string; model: string }[] = [];
-  for (const setting of ['AI_MODEL', 'ANIMATION_MODEL', 'ANIMATION_QA_MODEL'] as const) {
+  for (const setting of ['AI_MODEL', 'ANIMATION_MODEL', 'ANIMATION_QA_MODEL', 'ANIMATION_GAP_READER_MODEL'] as const) {
     const model = env[setting];
     if (model) out.push({ setting, model });
   }
@@ -159,6 +159,12 @@ export const EnvSchema = z
     ANIMATION_RENDER_CONCURRENCY: opt(z.coerce.number().int().min(1).max(32).optional()),
     /** Optional cheaper vision model for the asset QA, the contact-sheet review and the look judge (unset: AI_MODEL). */
     ANIMATION_QA_MODEL: opt(z.string().trim().max(100).optional()),
+    /**
+     * Optional (KI-725, SW-065): the vision model a render asks about the white its local tests leave in a drawing (the
+     * gap reader: paper seen through the drawing is cleared, a white thing is kept). Paid, once per drawing, and never
+     * more than 15% of a render's ceiling in one render. Unset (the default): nobody is asked and that white stays.
+     */
+    ANIMATION_GAP_READER_MODEL: opt(z.string().trim().max(100).optional()),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
     /**

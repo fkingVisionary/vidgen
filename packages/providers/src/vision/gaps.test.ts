@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { findPaperGaps, type DepthReader } from './gaps.ts';
+import { findPaperGaps, type DepthReader, type GapColour, type GapQuestion, type GapReader, type GapVerdict } from './gaps.ts';
 
 /**
  * KI-725: paper a drawing encloses, told from white things drawn in it, by the far-as-the-paper, paper-white and
@@ -110,6 +110,9 @@ describe('paper gaps in a drawing (KI-725)', () => {
     const r = await findPaperGaps(await person().png(), { depth: depth([[GAP, 30], [SHIRT, 190]], calls) });
     expect(calls.n).toBe(1);
     expect(r.read).toBe(true);
+    // No reader was given.
+    expect(r.reader).toBeNull();
+    expect(r.regions.map((g) => [g.clearedBy, g.reader])).toEqual([[null, null], ['far', null], [null, null]]);
     // In reading order: the shirt (from y 94), the gap (y 104), the sheet (y 154).
     expect(r.regions.map((g) => [g.x0, g.y0, g.x1, g.y1, g.area])).toEqual([
       [84, 94, 115, 145, 32 * 52],
@@ -287,5 +290,129 @@ describe('paper gaps in a drawing (KI-725)', () => {
   it('refuses a depth map that is not the size of the picture it read', async () => {
     const wrong: DepthReader = async () => new Uint8Array(await sharp(Buffer.alloc(16 * 16, 30), { raw: { width: 16, height: 16, channels: 1 } }).png().toBuffer());
     await expect(findPaperGaps(await person().png(), { depth: wrong })).rejects.toThrow(/depth map is 16×16/);
+  });
+});
+
+/**
+ * The reader (a vision model) is faked: it answers each question from a list, in turn, and keeps what it was shown.
+ */
+function reader(answers: (Partial<Record<GapColour, GapVerdict>> | null)[], asked: GapQuestion[] = []): GapReader {
+  return async (question) => {
+    asked.push(question);
+    return answers[asked.length - 1] ?? null;
+  };
+}
+
+/** A pixel of a reader's picture (a JPEG: its colours are near what was painted, not exact). */
+async function shown(picture: Uint8Array, x: number, y: number): Promise<number[]> {
+  const { data, info } = await sharp(picture).raw().toBuffer({ resolveWithObject: true });
+  const o = (y * info.width + x) * info.channels;
+  return [data[o]!, data[o + 1]!, data[o + 2]!];
+}
+const near = (got: number[], want: readonly number[]) => got.every((v, i) => Math.abs(v - want[i]!) <= 14);
+
+describe('a reader for what the tests leave white (KI-725)', () => {
+  // The gap read about as near as the arm round it: no test clears it.
+  const kept = () => depth([[GAP, 190], [SHIRT, 190]]);
+
+  it('is shown the drawing twice, the regions left white filled with colours, and only what it calls paper is cleared', async () => {
+    const asked: GapQuestion[] = [];
+    const r = await findPaperGaps(await person().png(), { depth: kept(), reader: reader([{ RED: 'GAP', BLUE: 'THING' }], asked) });
+    // The larger region first: the gap is RED, the shirt BLUE. The sheet lies against the outside: not asked about.
+    expect(asked.map((q) => q.colours)).toEqual([['RED', 'BLUE']]);
+    expect(r.reader).toEqual({ asked: 2, gaps: 1, unanswered: 0 });
+    const [shirt, gap, sheet] = r.regions;
+    expect(gap).toMatchObject({ cleared: true, clearedBy: 'reader', reader: 'GAP' });
+    expect(shirt).toMatchObject({ cleared: false, clearedBy: null, reader: 'THING' });
+    expect(sheet).toMatchObject({ cleared: false, reader: null });
+    expect((await pixel(r.png!, 165, 160))[3]).toBe(0); // the gap
+    expect(await pixel(r.png!, 100, 120)).toEqual([...PAPER]); // the shirt
+    expect(await pixel(r.png!, 30, 170)).toEqual([...PAPER]); // the sheet
+
+    // The picture: a JPEG, each copy of the drawing with 20 pixels of white round it, 16 of grey between the two.
+    const picture = asked[0]!.picture;
+    const meta = await sharp(picture).metadata();
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 2 * (W + 40) + 16, H + 40]);
+    const right = W + 40 + 16;
+    expect(near(await shown(picture, 20 + 165, 20 + 160), [255, 255, 255])).toBe(true); // the gap as drawn
+    expect(near(await shown(picture, right + 20 + 165, 20 + 160), [230, 25, 25])).toBe(true); // the gap, RED
+    expect(near(await shown(picture, 20 + 100, 20 + 120), [255, 255, 255])).toBe(true); // the shirt as drawn
+    expect(near(await shown(picture, right + 20 + 100, 20 + 120), [30, 80, 235])).toBe(true); // the shirt, BLUE
+    expect(near(await shown(picture, right + 20 + 30, 20 + 170), [255, 255, 255])).toBe(true); // the sheet, not asked about
+    expect(near(await shown(picture, right + 20 + 120, 20 + 200), [...BLUE].slice(0, 3))).toBe(true); // the body
+    expect(near(await shown(picture, W + 40 + 8, 100), [112, 112, 112])).toBe(true); // the grey between
+    expect(near(await shown(picture, 5, 5), [255, 255, 255])).toBe(true); // the white round the drawing
+  });
+
+  it('is not asked about what a test cleared, and is asked nothing where nothing is left', async () => {
+    const asked: GapQuestion[] = [];
+    // The gap read as far as the paper: cleared by the far test. Only the shirt is left.
+    const r = await findPaperGaps(await person().png(), { depth: depth([[GAP, 30], [SHIRT, 190]]), reader: reader([{ RED: 'THING' }], asked) });
+    expect(asked.map((q) => q.colours)).toEqual([['RED']]);
+    expect(r.reader).toEqual({ asked: 1, gaps: 0, unanswered: 0 });
+    expect(r.regions.map((g) => [g.clearedBy, g.reader])).toEqual([[null, 'THING'], ['far', null], [null, null]]);
+    expect((await pixel(r.png!, 165, 160))[3]).toBe(0);
+
+    // Regions under the reader's least size (here 20,000 pixels of a drawing 950 pixels long: 1,994 of this one) are left be.
+    const few: GapQuestion[] = [];
+    const big = await findPaperGaps(await person().png(), { depth: kept(), reader: reader([{ RED: 'GAP' }], few), readerMinArea: 20_000 });
+    expect(few.map((q) => q.colours)).toEqual([['RED']]);
+    expect(big.regions.map((g) => g.reader)).toEqual([null, 'GAP', null]);
+    const none: GapQuestion[] = [];
+    const least = await findPaperGaps(await person().png(), { depth: kept(), reader: reader([], none), readerMinArea: 40_000 });
+    expect(none).toEqual([]);
+    expect([least.png, least.reader]).toEqual([null, { asked: 0, gaps: 0, unanswered: 0 }]);
+    // A drawing with no near-white region at all.
+    const plain = await findPaperGaps(await new Drawing().box([60, 60, 154, 280], BLUE).png(), { depth: kept(), reader: reader([], none) });
+    expect([plain.regions, plain.reader, none]).toEqual([[], { asked: 0, gaps: 0, unanswered: 0 }, []]);
+  });
+
+  it('keeps what the reader is not sure of, and counts what it gave no answer for', async () => {
+    // Not sure of the gap, no word on the shirt.
+    const unsure = await findPaperGaps(await person().png(), { depth: kept(), reader: reader([{ RED: 'UNSURE' }]) });
+    expect(unsure.png).toBeNull();
+    expect(unsure.reader).toEqual({ asked: 2, gaps: 0, unanswered: 1 });
+    expect(unsure.regions.map((g) => [g.cleared, g.reader])).toEqual([[false, null], [false, 'UNSURE'], [false, null]]);
+    // The question could not be asked.
+    const silent = await findPaperGaps(await person().png(), { depth: kept(), reader: reader([null]) });
+    expect([silent.png, silent.reader]).toEqual([null, { asked: 2, gaps: 0, unanswered: 2 }]);
+    // An answer that is none of the three is no answer.
+    const odd = await findPaperGaps(await person().png(), { depth: kept(), reader: reader([{ RED: 'PAPER' as GapVerdict, BLUE: 'THING' }]) });
+    expect([odd.png, odd.reader]).toEqual([null, { asked: 2, gaps: 0, unanswered: 1 }]);
+  });
+
+  it('is asked about the largest regions first, six to a picture, and about no more than its most', async () => {
+    // Eight white panels on a body, each taller than the one before.
+    const panel = (k: number): Box => [20 + (k % 4) * 46, 20 + Math.floor(k / 4) * 130, 60 + (k % 4) * 46, 50 + Math.floor(k / 4) * 130 + 8 * k];
+    const d = new Drawing().box([10, 10, 210, 290], BLUE);
+    for (let k = 0; k < 8; k++) d.box(panel(k), PAPER);
+    const flat = depth([], undefined, { near: [[10, 10, 210, 290]] });
+    const asked: GapQuestion[] = [];
+    // Paper: the first colour of the first picture (the largest panel) and of the second (the seventh largest).
+    const r = await findPaperGaps(await d.png(), { depth: flat, reader: reader([{ RED: 'GAP', BLUE: 'THING', GREEN: 'THING', ORANGE: 'THING', MAGENTA: 'THING', CYAN: 'THING' }, { RED: 'GAP' }], asked), readerMax: 7 });
+    expect(asked.map((q) => q.colours)).toEqual([['RED', 'BLUE', 'GREEN', 'ORANGE', 'MAGENTA', 'CYAN'], ['RED']]);
+    expect(r.reader).toEqual({ asked: 7, gaps: 2, unanswered: 0 });
+    // In reading order the panels are 0 to 7: the largest is the last, the seventh largest the second; the smallest was not asked about.
+    expect(r.regions.map((g) => g.reader)).toEqual([null, 'GAP', 'THING', 'THING', 'THING', 'THING', 'THING', 'GAP']);
+    const [x0, y0] = panel(7);
+    expect((await pixel(r.png!, x0 + 20, y0 + 20))[3]).toBe(0);
+    // The second picture marks only its own region: the largest panel is white in it again.
+    expect(near(await shown(asked[1]!.picture, W + 40 + 16 + 20 + x0 + 20, 20 + y0 + 20), [255, 255, 255])).toBe(true);
+  });
+
+  it("is asked about a white surface drawn in pieces too, which no test reads (a stair's steps)", async () => {
+    const calls = { n: 0 };
+    const d = new Drawing().box([60, 60, 154, 280], BLUE).box([80, 100, 130, 180], PAPER).fill([84, 139, 126, 141], INK);
+    const asked: GapQuestion[] = [];
+    const r = await findPaperGaps(await d.png(), { depth: depth([], calls), reader: reader([{ RED: 'THING', BLUE: 'THING' }], asked) });
+    expect([calls.n, r.read, r.png]).toEqual([0, false, null]);
+    expect(asked).toHaveLength(1);
+    expect(r.reader).toEqual({ asked: 2, gaps: 0, unanswered: 0 });
+    // Called paper by the reader, a region is cleared with no depth read at all.
+    const cleared = await findPaperGaps(await d.png(), { depth: depth([], calls), reader: reader([{ RED: 'GAP', BLUE: 'THING' }]) });
+    expect([calls.n, cleared.read]).toEqual([0, false]);
+    expect(cleared.regions.map((g) => g.clearedBy)).toEqual(['reader', null]);
+    expect((await pixel(cleared.png!, 100, 120))[3]).toBe(0);
+    expect(await pixel(cleared.png!, 100, 160)).toEqual([...PAPER]);
   });
 });

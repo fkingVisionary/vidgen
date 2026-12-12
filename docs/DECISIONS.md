@@ -2352,6 +2352,11 @@ each.
 Alternatives not taken: a lower depth bar alone (it cuts shirt fronts first); the cut-out model (above); the paid
 reader now (not approved).
 
+Corrected 2026-12-12 (SW-065): five regions counted above as white things are paper gaps (one of them the "canvas
+bag's inside": it is the loop under the bag's strap), so the library holds 315 gaps and 479 white things. The 245 gaps
+these tests clear are 75% of the gaps' area, not 85%, and 70 gaps (a quarter of the area) are left. The paid reader,
+measured since, costs about US$3 to 5 once for story 1's library, not US$1.
+
 Earlier sessions made these decisions, but no log records them. They are
 listed so they are not lost. Each needs an entry once someone confirms it or
 changes it.
@@ -2436,3 +2441,68 @@ KI-799 (narrowed), under SW-063's rule: a check any story's build runs, a fix it
   the depot yard at 0:22 is presented.
 - **Left.** Things that fly are not staged in the sky: the direction for a shot whose people are never shown asks for
   "the helicopter in the sky", and large objects are grounded. A shot he is away in is counted, not presented.
+
+## SW-065: A reader that knows what it sees is asked about the white the local tests leave
+
+Date: 2026-12-12. Status: built by the technical lead and left OFF. Switching it on is the owner's to approve: it is a
+paid call for every new drawing, and once for each drawing a library already has. On the owner's note after watching
+the opening the system built: "There is some more white to clean up I just saw ... keep pushing until the system is
+basically flawless front to back I don't want to have to be fixing issues like this throughout the build and future".
+Built as KI-725 (a reader for what is left), under SW-063's rule: a check any story's build runs, a fix it makes by
+itself, a count on the report.
+
+- **The problem.** After SW-057 and SW-062 the paper left in story 1's drawings is paper the free depth model reads as
+  near as the drawing: a ladder's rungs, the far gaps of a cage, the loop under a long bag's strap, the air beside a
+  climber on a staircase, an arm raised over the head. Every free measure tried reads those as white things (SW-062,
+  "tried and dropped"). A person tells at a glance; so does a model that sees the picture.
+- **What is built.** Where a render is given a model for it (`ANIMATION_GAP_READER_MODEL`; unset, nobody is asked),
+  each drawing it reads is put to that model after the local tests, about the regions they left white: enclosed (at
+  most a tenth of the outside across the ink), at least 600 px of a drawing 950 px long, the largest first, at most
+  twelve a drawing. It is shown one picture: the drawing on white twice, side by side, as drawn and with up to six
+  regions filled with flat colours (red, blue, green, orange, magenta, cyan). For each colour it says what the white
+  there is, then GAP (bare paper seen through an opening of the drawing), THING (a white part of what is drawn) or
+  UNSURE. Only a GAP is cleared. It is told to say GAP only when it is sure: a wrong GAP cuts a hole through the
+  drawing, which is worse than leaving a gap white.
+- **Once per drawing.** Its answers are kept in the drawing's note beside the cleared copy (SW-057), so a later render
+  asks nothing about that drawing. A question that got no answer (the call failed, or the render had no money left for
+  it) leaves the note unmarked, and a later render asks again. A change to the question or the picture (the reader's
+  version) has each drawing asked about once more.
+- **Under the ceiling.** The reader's calls are on the render's ledger like any other and count toward its ceiling.
+  Three limits hold before each call: its estimate, with the reader's calls in flight and its finished ones, stays
+  within 15% of the render's ceiling; the ceiling has room for it beside what the render's estimate says the rest of
+  the render still needs (the look review, its redraws and the re-staging come after the files); and a call without a
+  price is not made. It is never a reason to fail a render: without an answer a drawing stays as the local tests left
+  it, and the render's progress line says how many questions were not put.
+- **How it was measured.** On story 1's library, where every region was labelled by eye (SW-062): the regions a reader
+  would be asked about (397 in 169 pictures with no cap; 163 pictures of 158 drawings under the cap of twelve) were
+  put to four models as blind readers, each seeing only the pictures and the question. Where a strong reader and the
+  labels disagreed the region was looked at again at full size, and five labels were wrong: the loop under the long
+  canvas bag's strap, an opening in a chair's back, and three gaps beside and between a staircase's balusters. So the
+  library holds 315 gaps and 479 white things, and SW-062's tests clear 245 gaps, 75% of the gaps' area (not the 85%
+  recorded there). With the reader as it would be asked: the two strongest models 290 of the 315 gaps and about 99% of
+  their area, and no white thing; a cheaper one 277 and about 95%, and no white thing; the cheapest cleared a white
+  thing (a map pin's circle) and is not to be used. With no cap, one of the two strongest (`claude-opus-5-5`) made one wrong
+  GAP in 340 white things (a baluster's white face, 1,196 px, in the one hard drawing: a figure on a white
+  staircase); the cap leaves it unasked. The production code was then run on the drawings with a stand-in for the model: it asks about the same
+  regions in the same colours, its pictures identical to the measured ones.
+- **What the measurement is not.** The readers were free helpers of the build, not the production call (one picture, a
+  system prompt, a structured answer, effort medium). The first paid render's answers are logged region by region and
+  are to be scored against the labels before these figures are relied on.
+- **Which model.** The setting names it, so the choice is explicit and does not move when the writing model does. Of
+  those measured: a model of the writing model's class (`claude-opus-5-5`) for the most white cleared, or the cheaper
+  `claude-sonnet-5-5` at half the price for about 95%. The reader changes drawings, so it counts as a maker: the
+  episode QA's model must differ from it (`QA_MODEL`'s startup check).
+- **Cost.** A question is about US$0.02 to 0.04 on the stronger model (US$0.038 as the check before each call prices
+  it), half that on the cheaper. Story 1's library needs 163 once: about US$3 to 5 (about US$2 on the cheaper), of
+  which one render's share (15% of a US$25 ceiling: US$3.75) may leave some for the next render. After that a render
+  pays for its new drawings only, a few cents.
+- **Left.** Regions under 600 px (a gap between fingers) are not asked about. A drawing whose question fails every
+  time is asked about again by each render (a few cents each). The AI's batch service would halve the
+  price and needs the reading split from the asking. New drawings painted on a key colour instead of white would leave
+  nothing to ask about: that needs a paid look test (about US$0.60) and the owner's yes.
+
+Alternatives not taken: the reader on whenever the AI provider is real (a paid step nobody approved); the writing
+model used without naming it (the reader's accuracy would change with a setting made for something else); every
+region asked about (the small ones are where the one wrong call was, and cost the most for the least white); a
+separate, owner-started job for a library's first reading (cleaner accounts, but two ways to do one thing: it can
+follow if a render's share proves too small).

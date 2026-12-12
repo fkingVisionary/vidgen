@@ -262,6 +262,7 @@ export function createContainer(
       priceModel: env.AI_MODEL,
       ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
       ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
+      ...(env.ANIMATION_GAP_READER_MODEL ? { gapReaderModel: env.ANIMATION_GAP_READER_MODEL } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
       sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS,
     });

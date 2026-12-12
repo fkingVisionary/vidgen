@@ -1,9 +1,9 @@
 import { MockStorageProvider } from '@docengine/providers';
-import type { DepthReader } from '@docengine/providers/vision';
+import type { DepthReader, GapQuestion, GapReader, GapVerdict } from '@docengine/providers/vision';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { paperGapsNote } from './job.ts';
-import { drawingGapsOf, gapsNoteKey } from './paper-gaps.ts';
+import { drawingGapsOf, gapsNoteKey, type DrawingReader } from './paper-gaps.ts';
 
 /**
  * KI-725: a drawing's paper gaps cleared once and kept in the library. The depth model is faked (a map drawn to match
@@ -85,8 +85,11 @@ describe('a drawing with its paper gaps cleared, kept in the library (KI-725)', 
     expect(note).toMatchObject({ from: DRAWING, key: first.key, cleared: [{ x0: 150, y0: 104, x1: 175, y1: 225, area: 26 * 122 }], regions: 1 });
 
     const again = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(30, calls) });
-    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false });
+    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null });
     expect(calls.n).toBe(1);
+    // No reader was asked: the note names none.
+    expect(first.reader).toBeNull();
+    expect(note.reader).toBeUndefined();
   });
 
   it('draws a drawing as it is where nothing was cleared, and notes that too', async () => {
@@ -98,7 +101,7 @@ describe('a drawing with its paper gaps cleared, kept in the library (KI-725)', 
     expect(first.bytes).toBe(bytes);
     expect(await storage.list(`library/channels/${CHANNEL}/gaps/`)).toHaveLength(1);
     const again = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190) });
-    expect(again).toEqual({ key: DRAWING, bytes: null, cleared: 0, stored: true, read: false });
+    expect(again).toEqual({ key: DRAWING, bytes: null, cleared: 0, stored: true, read: false, reader: null });
   });
 
   it('reads a drawing again where its cleared copy is gone or its note cannot be read', async () => {
@@ -132,5 +135,98 @@ describe('a drawing with its paper gaps cleared, kept in the library (KI-725)', 
       'white paper cleared inside 2 drawing(s) (3 region(s): between an arm and the body, inside a handle and the like) (1 read now, 4 from earlier readings)',
     );
     expect(paperGapsNote({ drawings: 0, regions: 0, read: 5, stored: 0, failed: ['cast/a.png'] })).toBe('no white paper cleared inside a drawing (5 read now); 1 could not be read and are drawn as they are');
+    // With a gap reader: what it was asked and said; nothing more where it was asked nothing.
+    expect(paperGapsNote({ drawings: 2, regions: 3, read: 6, stored: 0, failed: [], reader: { asked: 9, gaps: 2, unanswered: 0 } })).toBe(
+      'white paper cleared inside 2 drawing(s) (3 region(s): between an arm and the body, inside a handle and the like) (6 read now); the gap reader was asked about 9 region(s) the local tests left white and called 2 paper',
+    );
+    expect(paperGapsNote({ drawings: 0, regions: 0, read: 2, stored: 1, failed: [], reader: { asked: 4, gaps: 0, unanswered: 3 } })).toBe(
+      'no white paper cleared inside a drawing (2 read now, 1 from earlier readings); the gap reader was asked about 4 region(s) the local tests left white and called 0 paper, 3 went unanswered and will be asked about by a later render',
+    );
+    // Where the render had no room left for some of its questions, it says so.
+    expect(paperGapsNote({ drawings: 1, regions: 1, read: 3, stored: 0, failed: [], reader: { asked: 14, gaps: 1, unanswered: 8 }, noRoom: 2 })).toBe(
+      "white paper cleared inside 1 drawing(s) (1 region(s): between an arm and the body, inside a handle and the like) (3 read now); the gap reader was asked about 14 region(s) the local tests left white and called 1 paper, 8 went unanswered (2 question(s) were not put: no room left for them under this render's limit) and will be asked about by a later render",
+    );
+    expect(paperGapsNote({ drawings: 0, regions: 0, read: 0, stored: 3, failed: [], reader: { asked: 0, gaps: 0, unanswered: 0 } })).toBe('no white paper cleared inside a drawing (3 from earlier readings)');
+    expect(paperGapsNote({ drawings: 0, regions: 0, read: 0, stored: 3, failed: [], reader: null })).toBe('no white paper cleared inside a drawing (3 from earlier readings)');
+  });
+});
+
+/** A gap reader that answers each question from a list, in turn (null: no answer), and keeps what it was asked. */
+function reader(answers: (GapVerdict | null)[], asked: GapQuestion[] = [], version = 1): DrawingReader {
+  const ask: GapReader = async (question) => {
+    asked.push(question);
+    const verdict = answers[asked.length - 1] ?? null;
+    return verdict ? { RED: verdict } : null;
+  };
+  return { version, ask };
+}
+
+describe("a drawing's white read by a gap reader too, once (KI-725, SW-065)", () => {
+  const LOOP_BOX = { x0: 150, y0: 104, x1: 175, y1: 225, area: 26 * 122 };
+  const noteOf = async (storage: MockStorageProvider) => JSON.parse(Buffer.from(await storage.get(gapsNoteKey(CHANNEL, DRAWING))).toString('utf8'));
+
+  it('asks about what the depth model leaves white, clears what the reader calls paper, and notes that the reader read the drawing through', async () => {
+    const storage = new MockStorageProvider();
+    const bytes = await person();
+    const asked: GapQuestion[] = [];
+    // The loop's paper read about as near as the arm round it: the depth model keeps it. The reader calls it paper.
+    const first = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190), reader: reader(['GAP'], asked) });
+    expect(asked.map((q) => q.colours)).toEqual([['RED']]);
+    expect(first).toMatchObject({ cleared: 1, stored: false, read: true, reader: { asked: 1, gaps: 1, unanswered: 0, verdicts: [{ ...LOOP_BOX, verdict: 'GAP' }] } });
+    expect(first.key).toMatch(/^library\/channels\/ch-1\/gaps\/[0-9a-f]{32}\.png$/);
+    const { data } = await sharp(await storage.get(first.key)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect(data[(160 * W + 160) * 4 + 3]).toBe(0);
+    expect(await noteOf(storage)).toMatchObject({ from: DRAWING, key: first.key, cleared: [LOOP_BOX], regions: 1, reader: { v: 1, asked: 1, gaps: 1 } });
+
+    // The next render, reader and all: the note, and nothing asked.
+    const again = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190), reader: reader(['THING'], asked) });
+    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null });
+    expect(asked).toHaveLength(1);
+    // With no reader, the note is used as it is, whatever cleared its paper.
+    const off = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190) });
+    expect(off).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null });
+  });
+
+  it('reads a drawing again, once, whose note no reader read through; a drawing with nothing to ask about is noted as read through too', async () => {
+    const storage = new MockStorageProvider();
+    const bytes = await person();
+    const calls = { n: 0 };
+    // Read before the reader was on: nothing cleared.
+    const before = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190, calls) });
+    expect(before).toMatchObject({ key: DRAWING, cleared: 0, reader: null });
+    const asked: GapQuestion[] = [];
+    const on = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190, calls), reader: reader(['THING'], asked) });
+    expect(on).toMatchObject({ key: DRAWING, cleared: 0, stored: false, reader: { asked: 1, gaps: 0, unanswered: 0, verdicts: [{ ...LOOP_BOX, verdict: 'THING' }] } });
+    expect([calls.n, asked.length]).toEqual([2, 1]);
+    expect((await noteOf(storage)).reader).toEqual({ v: 1, asked: 1, gaps: 0 });
+    const next = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190, calls), reader: reader(['GAP'], asked) });
+    expect([next.stored, calls.n, asked.length]).toEqual([true, 2, 1]);
+
+    // The depth model clears the loop: the reader has nothing to ask about, and the note says it read the drawing through.
+    const other = 'library/channels/ch-1/cast/robber/run.png';
+    const none = await drawingGapsOf({ channelId: CHANNEL, drawingKey: other, drawing: async () => bytes, storage, depth: depth(30), reader: reader([], asked) });
+    expect(none).toMatchObject({ cleared: 1, reader: { asked: 0, gaps: 0, unanswered: 0, verdicts: [] } });
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(Buffer.from(await storage.get(gapsNoteKey(CHANNEL, other))).toString('utf8')).reader).toEqual({ v: 1, asked: 0, gaps: 0 });
+  });
+
+  it('asks again, another time, about a drawing the reader gave no answer for, or read under another version of its question', async () => {
+    const storage = new MockStorageProvider();
+    const bytes = await person();
+    const asked: GapQuestion[] = [];
+    // No answer (no room under the ceiling, a failed call): what the depth model did is kept, and the note names no reader.
+    const silent = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190), reader: reader([null], asked) });
+    expect(silent).toMatchObject({ key: DRAWING, cleared: 0, stored: false, reader: { asked: 1, gaps: 0, unanswered: 1, verdicts: [] } });
+    expect((await noteOf(storage)).reader).toBeUndefined();
+    const answered = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190), reader: reader([null, 'GAP'], asked) });
+    expect(answered).toMatchObject({ cleared: 1, stored: false, reader: { asked: 1, gaps: 1, unanswered: 0 } });
+    expect(asked).toHaveLength(2);
+    expect((await noteOf(storage)).reader).toEqual({ v: 1, asked: 1, gaps: 1 });
+
+    // The question changed (version 2): asked again, and what it says now stands.
+    const again: GapQuestion[] = [];
+    const changed = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190), reader: reader(['UNSURE'], again, 2) });
+    expect(changed).toMatchObject({ key: DRAWING, cleared: 0, stored: false, reader: { asked: 1, gaps: 0, unanswered: 0, verdicts: [{ ...LOOP_BOX, verdict: 'UNSURE' }] } });
+    expect((await noteOf(storage)).reader).toEqual({ v: 2, asked: 1, gaps: 0 });
   });
 });

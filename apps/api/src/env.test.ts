@@ -25,6 +25,17 @@ describe('parseEnv', () => {
     expect(frameRenderOptions(parseEnv(base))).toEqual({});
   });
 
+  it('asks no gap reader unless ANIMATION_GAP_READER_MODEL names its model (KI-725, SW-065: a paid call, off by default)', () => {
+    expect(parseEnv(base).ANIMATION_GAP_READER_MODEL).toBeUndefined();
+    expect(parseEnv({ ...base, ANIMATION_GAP_READER_MODEL: '' }).ANIMATION_GAP_READER_MODEL).toBeUndefined();
+    // Spaces alone name no model: off.
+    expect(parseEnv({ ...base, ANIMATION_GAP_READER_MODEL: '   ' }).ANIMATION_GAP_READER_MODEL).toBeFalsy();
+    expect(parseEnv({ ...base, ANIMATION_GAP_READER_MODEL: ' reader-model ' }).ANIMATION_GAP_READER_MODEL).toBe('reader-model');
+    // The writing model may read the drawings too: it makes the work either way.
+    const env = parseEnv({ ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model', ANIMATION_GAP_READER_MODEL: 'maker-model', QA_MODEL: 'checker-model' });
+    expect([env.ANIMATION_GAP_READER_MODEL, env.QA_MODEL]).toEqual(['maker-model', 'checker-model']);
+  });
+
   it('coerces numbers and booleans', () => {
     const env = parseEnv({ ...base, PORT: '8080', WORKER_ENABLED: 'false', WORKER_CONCURRENCY: '2' });
     expect(env).toMatchObject({ PORT: 8080, WORKER_ENABLED: false, WORKER_CONCURRENCY: 2 });
@@ -91,6 +102,8 @@ describe('anthology episodes', () => {
     const on = { ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model' };
     expect(() => parseEnv({ ...on, ANIMATION_MODEL: 'stager-model', QA_MODEL: 'stager-model' })).toThrow(/QA_MODEL is the same model as ANIMATION_MODEL:/);
     expect(() => parseEnv({ ...on, ANIMATION_QA_MODEL: 'look-model', QA_MODEL: 'look-model' })).toThrow(/QA_MODEL is the same model as ANIMATION_QA_MODEL:/);
+    // The gap reader clears paper out of the drawings: it makes the work too.
+    expect(() => parseEnv({ ...on, ANIMATION_GAP_READER_MODEL: 'reader-model', QA_MODEL: 'Reader-Model-20260101' })).toThrow(/QA_MODEL is the same model as ANIMATION_GAP_READER_MODEL:/);
     expect(() => parseEnv({ ...on, SCRIPT_MODELS: 'plan=planner-model, perform=voice-model', QA_MODEL: 'voice-model' })).toThrow(/QA_MODEL is the same model as SCRIPT_MODELS \(perform\):/);
     expect(() => parseEnv({ ...on, STORYBOARD_MODELS: 'shots=shot-model', QA_MODEL: 'shot-model' })).toThrow(/QA_MODEL is the same model as STORYBOARD_MODELS \(shots\):/);
     expect(() => parseEnv({ ...on, ANIMATION_MODEL: 'maker-model', SCRIPT_MODELS: 'write=maker-model', QA_MODEL: 'maker-model' })).toThrow(
@@ -110,7 +123,7 @@ describe('anthology episodes', () => {
   it('start with a QA model of their own', () => {
     expect(parseEnv({ ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model', QA_MODEL: 'checker-model' })).toMatchObject({ EPISODES_ENABLED: true, AI_MODEL: 'maker-model', QA_MODEL: 'checker-model' });
     expect(parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model' }).EPISODES_ENABLED).toBe(true);
-    const all = { ANIMATION_MODEL: 'stager-model', ANIMATION_QA_MODEL: 'look-model', SCRIPT_MODELS: 'perform=voice-model', STORYBOARD_MODELS: 'shots=shot-model' };
+    const all = { ANIMATION_MODEL: 'stager-model', ANIMATION_QA_MODEL: 'look-model', ANIMATION_GAP_READER_MODEL: 'reader-model', SCRIPT_MODELS: 'perform=voice-model', STORYBOARD_MODELS: 'shots=shot-model' };
     expect(parseEnv({ ...base, ...all, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model', QA_MODEL: 'checker-model' }).QA_MODEL).toBe('checker-model');
   });
 });

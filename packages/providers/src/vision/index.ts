@@ -5,7 +5,7 @@ import type * as Ort from 'onnxruntime-node';
 import sharp, { type Metadata } from 'sharp';
 
 export { KeyoutEmptyError, keyoutWhite, type KeyoutBox, type KeyoutOptions, type KeyoutResult } from './keyout.ts';
-export { PAPER_GAPS_VERSION, findPaperGaps, type DepthReader, type PaperGaps, type PaperGapsOptions, type PaperRegion, type PaperTest } from './gaps.ts';
+export { GAP_COLOURS, PAPER_GAPS_VERSION, findPaperGaps, type DepthReader, type GapColour, type GapQuestion, type GapReader, type GapVerdict, type PaperGaps, type PaperGapsOptions, type PaperRegion, type PaperTest } from './gaps.ts';
 
 /**
  * Local vision tools on onnxruntime-node (CPU), free to run:

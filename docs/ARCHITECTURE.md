@@ -3489,7 +3489,7 @@ the server's image (the Dockerfile's `vision` stage runs
 dependency of the API, its CUDA libraries never downloaded,
 `ONNXRUNTIME_NODE_INSTALL=skip`).
 
-Paper gaps (KI-725, SW-057). A cast drawing is painted on white paper
+Paper gaps (KI-725, SW-057, SW-062, SW-065). A cast drawing is painted on white paper
 and keyed out from its edge, so paper the drawing encloses (between an
 arm and the body, inside a bag's handle, between legs joined at the
 feet, between a helicopter's skids) stays opaque white over the set.
@@ -3531,6 +3531,37 @@ character, pose and prop drawing it fetches through it (not a MOCK
 picture), draws the cleared copy, says on its progress line what was
 cleared (`paperGapsNote`, step `gaps`) and lets the model's memory go; a
 drawing that cannot be read is drawn as it is.
+
+The gap reader (SW-065; off unless `ANIMATION_GAP_READER_MODEL` names a
+model, and never with a MOCK AI provider). `findPaperGaps` takes an
+optional `reader` (`GapReader`): after the local tests it asks about the
+regions they left white that are enclosed (`EDGE_OUTSIDE_MAX`) and at
+least `readerMinArea` (600 px of a drawing 950 px long), the largest
+first, `GAP_COLOURS.length` (6) to a question and at most `readerMax`
+(12) a drawing. A question is one JPEG (`questionPicture`): the drawing
+on white twice, side by side, as drawn and with the asked regions filled
+with flat colours, at most 1568 px on its longer side. The answer gives
+each colour a verdict, GAP, THING or UNSURE; a GAP is cleared
+(`clearedBy: 'reader'`), anything else and no answer leave the region as
+it is. `stage/gap-reader.ts` holds the call: the prompt, the answer's
+schema (`GapReaderOutput`), `askGapReader` (one ledgered `generateObject`
+under the task `animation.gap-reader`, effort medium) and its spending
+guard. `GapReaderBudget` makes a call only where its estimate, with the
+reader's calls in flight and what its finished calls cost on the ledger
+(`renderSpendOnTask`), stays within `GAP_READER_SHARE` (15%) of the
+render's ceiling, and where the ceiling has room for it beside what the
+render's estimate says the rest of the render still needs
+(`restOwedUsd`); the estimate is held from before anything is awaited
+until the call's cost is on record, so calls side by side cannot count
+on the same room. `drawingGapsOf` records in the drawing's note that a
+reader read it through (`reader: { v, asked, gaps }`, the reader's
+version): with a reader on, a note without that mark is read again once;
+a drawing with a question unanswered is left unmarked and asked about by
+a later render. The render fetches its files `GAP_READER_POOL` (4) at a
+time while a reader is asked (`eachInPool`, `stage/pool.ts`; one at a
+time otherwise), logs each drawing's verdicts by region, and adds to its
+progress line what the reader was asked, what it called paper, and any
+questions not put for want of room.
 
 Who is never shown (KI-728, SW-058). The art director's answer
 (`ArtDirectionOutput.unseen`, `direction.ts`) lists the story's real
@@ -4177,7 +4208,7 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 After story 1 was staged end to end by the system and watched, each class of
 fault seen got a check any story's build runs, a fix the build makes by
 itself where one is safe, and a count on the report where it is not
-(SW-060, SW-061, SW-063, SW-064). No rule names a story, a place or a
+(SW-060, SW-061, SW-063, SW-064, SW-065). No rule names a story, a place or a
 drawing.
 
 - Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):

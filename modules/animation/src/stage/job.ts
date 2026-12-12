@@ -29,7 +29,7 @@ import {
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
-import { releaseVision } from '@docengine/providers/vision';
+import { releaseVision, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
@@ -79,8 +79,10 @@ import { setPictureOf, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
-import { drawingGapsOf } from './paper-gaps.ts';
+import { drawingGapsOf, type DrawingReader } from './paper-gaps.ts';
+import { GAP_READER_POOL, GAP_READER_SHARE, GAP_READER_TASK, GAP_READER_VERSION, GapReaderBudget, askGapReader, renderSpendOnTask, restOwedUsd } from './gap-reader.ts';
 import { pieceSolids, piecesDrawn } from './pieces.ts';
+import { eachInPool } from './pool.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type PoseHead } from './pose-scale.ts';
@@ -143,6 +145,11 @@ export interface AnimationRenderConfig {
   titleMs?: number;
   /** ANIMATION_QA_MODEL: the cheap vision model of the asset QA, the contact-sheet review and the look judge (the provider's default when unset). */
   qaModel?: string;
+  /**
+   * ANIMATION_GAP_READER_MODEL: the vision model asked about the white the local tests leave in a drawing (KI-725,
+   * SW-065, gap-reader.ts). Unset (the default): nobody is asked and no call is paid for.
+   */
+  gapReaderModel?: string;
   /** A scene whose lowest look score is under this is re-staged once (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
   lookThreshold?: number;
   /**
@@ -240,6 +247,8 @@ class RenderRun {
   private input!: RenderJobInput;
   /** What this render holds back for its sound effects (KI-617; 0 without them), set once its guide is read. */
   private soundReserve = 0;
+  /** The gap reader's calls of this render kept under their share of its ceiling (made with the first question). */
+  private gapBudget: GapReaderBudget | null = null;
 
   constructor(
     private readonly ctx: StageContext,
@@ -479,24 +488,45 @@ class RenderRun {
       const fetchFiles = async (): Promise<boolean> => {
         // With each set's picture, the pieces cut from it (KI-787).
         const pieces = [...this.pieces.values()].flatMap((p) => [...(p.got?.files ?? [])]);
-        const gaps: GapsTally = { drawings: 0, regions: 0, read: 0, stored: 0, failed: [], ran: false };
+        const asks = this.gapReaderOn();
+        const gaps: GapsTally = { drawings: 0, regions: 0, read: 0, stored: 0, failed: [], ran: false, reader: asks ? { asked: 0, gaps: 0, unanswered: 0 } : null };
+        const todo = [...cast.files, ...pieces].filter(([path, key]) => !fetched.has(`${path}\u0000${key}`));
+        // The step's time is the clock's while any drawing is being read (several are, side by side, where a reader is asked).
+        let reading = 0;
+        let since = 0;
+        // A drawing two files share is read once while it is being read.
+        const inHand = new Map<string, Promise<{ key: string; bytes: Uint8Array | null }>>();
+        const drawingOf = async (path: string, key: string) => {
+          if (reading++ === 0) since = Date.now();
+          try {
+            const reads = inHand.get(key) ?? this.withoutPaperGaps(lib, path, key, gaps).finally(() => inHand.delete(key));
+            inHand.set(key, reads);
+            return await reads;
+          } finally {
+            if (--reading === 0) this.stepsMs.gaps = (this.stepsMs.gaps ?? 0) + (Date.now() - since);
+          }
+        };
         try {
-          for (const [path, key] of [...cast.files, ...pieces]) {
-            if (fetched.has(`${path}\u0000${key}`)) continue;
+          // One file at a time, but where a reader is asked: its answers are waited for side by side. The first error
+          // (the job interrupted, a file that cannot be fetched) stops the rest and is the fetch's (pool.ts).
+          await eachInPool(todo, asks ? GAP_READER_POOL : 1, async ([path, key]) => {
+            if (fetched.has(`${path}\u0000${key}`)) return;
             // A person's or a prop's drawing is drawn with the white paper it encloses cleared (KI-725).
-            const drawn = await this.timed('gaps', () => this.withoutPaperGaps(lib, path, key, gaps));
+            const drawn = await drawingOf(path, key);
             if (drawn.bytes) {
               await mkdir(dirname(join(pub, path)), { recursive: true });
               await writeFile(join(pub, path), drawn.bytes);
             } else await this.download(drawn.key, join(pub, path));
             fetched.add(`${path}\u0000${key}`);
             publicFiles.set(path, drawn.key);
-          }
+          });
         } finally {
           // The depth model's memory is let go of before anything else runs.
           if (gaps.ran) await releaseVision();
         }
-        if (gaps.read || gaps.stored || gaps.failed.length) await ctx.progress(`Paper gaps: ${paperGapsNote(gaps)}`, { step: 'gaps', drawings: gaps.drawings, regions: gaps.regions, read: gaps.read, stored: gaps.stored, failed: gaps.failed });
+        const refused = this.gapBudget?.refused ?? null;
+        if (gaps.read || gaps.stored || gaps.failed.length)
+          await ctx.progress(`Paper gaps: ${paperGapsNote({ ...gaps, noRoom: refused ? refused.share + refused.ceiling + refused.unpriced : 0 })}`, { step: 'gaps', drawings: gaps.drawings, regions: gaps.regions, read: gaps.read, stored: gaps.stored, failed: gaps.failed, ...(gaps.reader ? { reader: { ...gaps.reader, notAsked: refused } } : {}) });
         return this.lines ? this.readSetPictures(pub, cast) : false;
       };
       await this.timed('files', async () => {
@@ -1215,7 +1245,8 @@ class RenderRun {
    * The picture a render draws for a cast file (KI-725, paper-gaps.ts): a person's or a prop's drawing with the white
    * paper it encloses cleared (between an arm and the body, inside a handle), read once per drawing by the local depth
    * model, its cleared copy kept in the channel's library; anything else, or a drawing that cannot be read, as it is.
-   * `bytes` is the picture where it was read now (no need to fetch it again).
+   * Where the render is given a gap reader (gap-reader.ts), what the depth model leaves white is asked about too, once
+   * per drawing. `bytes` is the picture where it was read now (no need to fetch it again).
    */
   private async withoutPaperGaps(lib: CastLibrary, path: string, key: string, tally: GapsTally): Promise<{ key: string; bytes: Uint8Array | null }> {
     const { ctx } = this;
@@ -1223,13 +1254,21 @@ class RenderRun {
     // A MOCK picture is not a drawing: nothing is read in it.
     if (ctx.providers.image.info.mock || (kind !== 'character' && kind !== 'pose' && kind !== 'prop')) return { key, bytes: null };
     try {
-      const got = await drawingGapsOf({ channelId: lib.channelId, drawingKey: key, drawing: () => ctx.providers.storage.get(key), storage: ctx.providers.storage });
+      const reader: DrawingReader | null = this.gapReaderOn() ? { version: GAP_READER_VERSION, ask: (question) => this.askGapReader(path, question) } : null;
+      const got = await drawingGapsOf({ channelId: lib.channelId, drawingKey: key, drawing: () => ctx.providers.storage.get(key), storage: ctx.providers.storage, ...(reader ? { reader } : {}) });
       if (got.read) tally.ran = true;
       if (got.stored) tally.stored++;
       else tally.read++;
       if (got.cleared) {
         tally.drawings++;
         tally.regions += got.cleared;
+      }
+      if (got.reader && tally.reader) {
+        tally.reader.asked += got.reader.asked;
+        tally.reader.gaps += got.reader.gaps;
+        tally.reader.unanswered += got.reader.unanswered;
+        // Each verdict by its region, so a render's readings can be checked against the drawings afterwards.
+        if (got.reader.asked) ctx.logger.info({ path, drawing: key, asked: got.reader.asked, gaps: got.reader.gaps, unanswered: got.reader.unanswered, verdicts: got.reader.verdicts }, "a drawing's white read by the gap reader");
       }
       return { key: got.key, bytes: got.bytes };
     } catch (err) {
@@ -1240,6 +1279,33 @@ class RenderRun {
       tally.failed.push(path);
       return { key, bytes: null };
     }
+  }
+
+  /** Whether this render asks a gap reader (KI-725, SW-065): it is given a model for it, and the model is not a MOCK (which sees nothing). */
+  private gapReaderOn(): boolean {
+    return !!this.cfg.gapReaderModel && !this.ctx.providers.ai.info.mock;
+  }
+
+  /**
+   * Whether the gap reader's calls in flight (`usd`) fit beside the rest of the render: under the ceiling together with
+   * what the render's estimate says the rest of it still needs. The reader is asked while the files are fetched; the
+   * look review, its redraws and the re-staging come after, and what the estimate counts for the rest and the rest has
+   * not spent yet is theirs (gap-reader.ts, restOwedUsd).
+   */
+  private async fitsBesideTheRest(usd: number): Promise<boolean> {
+    const [{ total }, reader] = await Promise.all([this.spent(), renderSpendOnTask(this.ctx.db, this.input.renderId, GAP_READER_TASK)]);
+    return this.fits(usd + restOwedUsd(this.input.estimateUsd, total, reader));
+  }
+
+  /**
+   * One question to the gap reader (gap-reader.ts): its verdicts by colour; null where it was not asked (no room under
+   * its share of the render's ceiling, or under the ceiling) or did not answer. Polish, never a reason to fail the
+   * render: what it gives no answer for is left as the local tests left it, and asked about by a later render.
+   */
+  private askGapReader(path: string, question: GapQuestion): Promise<Partial<Record<GapColour, GapVerdict>> | null> {
+    const { ctx, cfg } = this;
+    this.gapBudget ??= new GapReaderBudget({ shareUsd: GAP_READER_SHARE * this.input.maxCostUsd, spent: () => renderSpendOnTask(ctx.db, this.input.renderId, GAP_READER_TASK), fits: (usd) => this.fitsBesideTheRest(usd) });
+    return askGapReader(ctx, { model: cfg.gapReaderModel!, budget: this.gapBudget }, path, question);
   }
 
   /**
@@ -2346,14 +2412,23 @@ interface GapsTally {
   failed: string[];
   /** Whether the depth model may have been loaded (its memory is let go of after the fetch). */
   ran: boolean;
+  /**
+   * The gap reader's part in the drawings read now (null: none was asked): the regions it was asked about, those it
+   * called paper (cleared, counted in `regions` too) and those it gave no answer for (asked about by a later render).
+   */
+  reader: { asked: number; gaps: number; unanswered: number } | null;
 }
 
 /** The progress line's words for a fetch's paper gaps (KI-725). */
-export function paperGapsNote(g: Pick<GapsTally, 'drawings' | 'regions' | 'read' | 'stored' | 'failed'>): string {
+export function paperGapsNote(g: Pick<GapsTally, 'drawings' | 'regions' | 'read' | 'stored' | 'failed'> & Partial<Pick<GapsTally, 'reader'>> & { noRoom?: number }): string {
   const what = g.drawings ? `white paper cleared inside ${g.drawings} drawing(s) (${g.regions} region(s): between an arm and the body, inside a handle and the like)` : 'no white paper cleared inside a drawing';
   const how = [g.read ? `${g.read} read now` : null, g.stored ? `${g.stored} from earlier readings` : null].filter(Boolean).join(', ');
   const failed = g.failed.length ? `; ${g.failed.length} could not be read and are drawn as they are` : '';
-  return `${what}${how ? ` (${how})` : ''}${failed}`;
+  const r = g.reader;
+  // Questions not put for want of room under the render's limit (its regions are among the unanswered).
+  const noRoom = g.noRoom ? ` (${g.noRoom} question(s) were not put: no room left for them under this render's limit)` : '';
+  const reader = r?.asked ? `; the gap reader was asked about ${r.asked} region(s) the local tests left white and called ${r.gaps} paper${r.unanswered ? `, ${r.unanswered} went unanswered${noRoom} and will be asked about by a later render` : ''}` : '';
+  return `${what}${how ? ` (${how})` : ''}${failed}${reader}`;
 }
 
 type Built = ReturnType<RenderRun['build']>;

@@ -37,13 +37,23 @@ import sharp from 'sharp';
  * purer white than the paper-white test asks (EDGE_TINT_MAX, EDGE_LEAST_MIN) and read well past the paper-white bars
  * (EDGE_DEPTH, EDGE_DEPTH_UNDER_HEAD, and EDGE_FAR_MIN from the furthest tenth of what is round it).
  *
- * Over the 247 drawings of story 1's library with near-white regions (818 regions, each judged by eye: 310 paper gaps,
- * 484 white things, 24 too unclear to call), version 1 cleared 137 gaps; version 2 clears 245 (85% of the gaps' area)
- * and still none of the white things. The nearest white things kept: a shirt front under a chin read 0.86 of the way
- * (the under-head bar is 1), a collar point touching the outside, a map pin's head and a canvas bag's inside read past
- * the bars but nearer than their own far parts. The rest of the gaps stay white (KI-725): a ladder's rungs, the far
- * gaps of a cage and an arm raised over the head that the model reads as near as the drawing, and paper a shade off
- * white.
+ * Over the 247 drawings of story 1's library with near-white regions (818 regions, each judged by eye, five of the
+ * labels put right since by what the readers below saw: 315 paper gaps, 479 white things, 24 too unclear to call),
+ * version 1 cleared 137 gaps; version 2 clears 245 (75% of the gaps' area) and still none of the white things. The
+ * nearest white things kept: a shirt front under a chin read 0.86 of the way (the under-head bar is 1), a collar point
+ * touching the outside, a map pin's head read past the bars but nearer than its own far parts. The rest of the gaps
+ * these tests leave white: a ladder's rungs, the far gaps of a cage, the loop under a long bag's strap and an arm
+ * raised over the head that the model reads as near as the drawing, and paper a shade off white.
+ *
+ * A reader (`reader`, a vision model; none by default) is asked about what the tests leave white. It is shown the
+ * drawing on white twice, side by side: as drawn, and with the regions asked about filled with flat colours (up to six
+ * to a picture, the largest first; only regions of at least `readerMinArea` that do not lie against the outside, and at
+ * most `readerMax` of a drawing). It says of each whether it is paper seen through the drawing, a white part of it, or
+ * that it is not sure; only a region it calls paper is cleared. Measured on story 1's library as the readers would be
+ * asked (163 pictures of 158 drawings), four models read blind: the two strongest called 290 of the 315 gaps paper in
+ * all (99% of the gaps' area) and none of the white things; a cheaper one 277 (95%) and none; the cheapest cleared a
+ * white thing (a map pin's circle). A drawing drawn with a whole white staircase, its balusters and the air between
+ * them, is the hard case: its smaller regions are past `readerMax` and stay as they are.
  *
  * A cleared region is made transparent and the ink's anti-aliased edge round it is un-matted from the white (its colour
  * kept at a lower alpha), so no pale halo is left. Pure pixel work but for the depth model, which is passed in.
@@ -52,11 +62,33 @@ import sharp from 'sharp';
 /** Changes to what is cleared change this: a drawing read under another version is read again. */
 export const PAPER_GAPS_VERSION = 2;
 
-/** The tests that clear a region (see above). */
-export type PaperTest = 'far' | 'paper-white' | 'thin-edge';
+/** What clears a region (see above): one of the three local tests, or the reader. */
+export type PaperTest = 'far' | 'paper-white' | 'thin-edge' | 'reader';
+type LocalTest = Exclude<PaperTest, 'reader'>;
 
 /** The depth model's reading of a picture: a greyscale PNG of its size, near = bright (vision/index.ts estimateDepth). */
 export type DepthReader = (picture: Uint8Array) => Promise<Uint8Array>;
+
+/** The flat colours a reader's picture marks its regions with, in the order they are given out (the largest region first). */
+export const GAP_COLOURS = ['RED', 'BLUE', 'GREEN', 'ORANGE', 'MAGENTA', 'CYAN'] as const;
+export type GapColour = (typeof GAP_COLOURS)[number];
+
+/** A reader's answer for a region: paper seen through the drawing, a white part of what is drawn, or not sure (kept). */
+export type GapVerdict = 'GAP' | 'THING' | 'UNSURE';
+
+/** What a reader is shown. */
+export interface GapQuestion {
+  /** A JPEG: the drawing on white twice, side by side: as drawn (left), and with the regions asked about filled with flat colours (right). */
+  picture: Uint8Array;
+  /** The colours used in it. */
+  colours: GapColour[];
+}
+
+/**
+ * A reader of what the local tests leave white (a vision model): its verdict for each colour of the question. Null, or
+ * a colour left out: no answer (the region is kept, and the drawing counts as not read through).
+ */
+export type GapReader = (question: GapQuestion) => Promise<Partial<Record<GapColour, GapVerdict>> | null>;
 
 export interface PaperRegion {
   /** Its box in the drawing (pixels, inclusive). */
@@ -81,8 +113,10 @@ export interface PaperRegion {
   /** It lies just under the head, where a white collar shows: the depth bar is higher there. */
   underHead: boolean;
   cleared: boolean;
-  /** The test that cleared it; null where it is kept. */
+  /** What cleared it; null where it is kept. */
   clearedBy: PaperTest | null;
+  /** The reader's verdict; null where it was not asked about this region, or gave no answer. */
+  reader: GapVerdict | null;
 }
 
 export interface PaperGaps {
@@ -92,6 +126,11 @@ export interface PaperGaps {
   regions: PaperRegion[];
   /** Whether the depth model was run (only where a region is one a test could clear). */
   read: boolean;
+  /**
+   * The reader's part: the regions it was asked about, those it called paper (cleared) and those it gave no answer for;
+   * null where no reader was given.
+   */
+  reader: { asked: number; gaps: number; unanswered: number } | null;
 }
 
 export interface PaperGapsOptions {
@@ -104,6 +143,12 @@ export interface PaperGapsOptions {
    * their own.)
    */
   threshold?: number;
+  /** Asked about what the tests above leave white (see above). None: only the tests clear. */
+  reader?: GapReader;
+  /** The least size of a region the reader is asked about, in pixels of a drawing 950 pixels on its longer side. Default 600. */
+  readerMinArea?: number;
+  /** The most regions of one drawing the reader is asked about, the largest first (six to a picture). Default 12. */
+  readerMax?: number;
 }
 
 /** A near-white pixel: opaque, every channel at least this, the channels within WHITE_SPREAD of each other. */
@@ -173,6 +218,24 @@ const EDGE_FAR_MIN = 0.75;
 const DEFAULT_MIN_AREA = 250;
 const REFERENCE_SIDE = 950;
 const DEFAULT_THRESHOLD = 1;
+/**
+ * The reader's picture: each colour as it is painted, the white margin round each copy of the drawing, the grey strip
+ * between the two, and the longer side it is shrunk to where it is larger (the size the models were measured at).
+ */
+const COLOUR_RGB: Record<GapColour, readonly [number, number, number]> = {
+  RED: [230, 25, 25],
+  BLUE: [30, 80, 235],
+  GREEN: [20, 170, 60],
+  ORANGE: [245, 140, 10],
+  MAGENTA: [225, 30, 200],
+  CYAN: [0, 190, 215],
+};
+const QUESTION_MARGIN = 20;
+const QUESTION_GUTTER = 16;
+const QUESTION_SIDE = 1568;
+const QUESTION_QUALITY = 90;
+const DEFAULT_READER_MIN_AREA = 600;
+const DEFAULT_READER_MAX = 12;
 
 export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions): Promise<PaperGaps> {
   const { data, info } = await sharp(drawing).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -229,7 +292,7 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     }
     if (tail >= minArea) found.push({ id, pixels: queue.slice(0, tail), x0, y0, x1, y1 });
   }
-  if (!found.length) return { png: null, regions: [], read: false };
+  if (!found.length) return { png: null, regions: [], read: false, reader: opts.reader ? { asked: 0, gaps: 0, unanswered: 0 } : null };
 
   // Visits stamped per search, so no array is cleared between them.
   const stamp = new Int32Array(n);
@@ -326,7 +389,7 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     return { tint: round3(spread / pixels.length), least: Math.round((least / pixels.length) * 100) / 100 };
   };
 
-  type Region = PaperRegion & { pixels: Int32Array; id: number; ring: number[]; tests: PaperTest[] };
+  type Region = PaperRegion & { pixels: Int32Array; id: number; ring: number[]; tests: LocalTest[] };
   const regions: Region[] = found.map((f) => ({
     x0: f.x0,
     y0: f.y0,
@@ -341,6 +404,7 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     underHead: underHead(f),
     cleared: false,
     clearedBy: null,
+    reader: null,
     pixels: f.pixels,
     id: f.id,
     ring: [],
@@ -360,50 +424,81 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     if (r.outside > 0 && r.outside <= EDGE_OUTSIDE_MAX && share <= PAPER_RING_WHITE_MAX && r.tint <= EDGE_TINT_MAX && r.least >= EDGE_LEAST_MIN) r.tests.push('thin-edge');
     if (r.tests.length) toRead.push(r);
   }
+  let asked: PaperGaps['reader'] = null;
   const result = (png: Uint8Array | null, read: boolean): PaperGaps => ({
     png,
     regions: regions.map(({ pixels: _p, id: _i, ring: _r, tests: _t, ...r }) => r),
     read,
+    reader: asked,
   });
-  if (!toRead.length) return result(null, false);
 
-  // The depth model reads the drawing back on its paper; its map is cropped back to the drawing.
-  const m = Math.round(Math.max(W, H) * MARGIN);
-  const CW = W + 2 * m;
-  const onPaper = await sharp({ create: { width: CW, height: H + 2 * m, channels: 3, background: '#ffffff' } })
-    .composite([{ input: Buffer.from(px.buffer, px.byteOffset, px.byteLength), raw: { width: W, height: H, channels: 4 }, left: m, top: m }])
-    .png()
-    .toBuffer();
-  const map = await opts.depth(new Uint8Array(onPaper));
-  const { data: dd, info: di } = await sharp(map).extractChannel(0).raw().toBuffer({ resolveWithObject: true });
-  if (di.width !== CW || di.height !== H + 2 * m) throw new Error(`the depth map is ${di.width}×${di.height}, not the picture's ${CW}×${H + 2 * m}`);
-  const depthAt = (i: number) => dd[(Math.floor(i / W) + m) * CW + (i % W) + m]!;
-  // The paper's depth: the drawing's own transparent pixels (the margin where it has almost none).
-  const paper: number[] = [];
-  for (let i = 0; i < n; i++) if (px[i * 4 + 3]! < 128) paper.push(depthAt(i));
-  if (paper.length < 100) {
-    for (let y = 0; y < H + 2 * m; y++)
-      for (let x = 0; x < CW; x++) if (y < m || y >= H + m || x < m || x >= W + m) paper.push(dd[y * CW + x]!);
+  if (toRead.length) {
+    // The depth model reads the drawing back on its paper; its map is cropped back to the drawing.
+    const m = Math.round(Math.max(W, H) * MARGIN);
+    const CW = W + 2 * m;
+    const onPaper = await sharp({ create: { width: CW, height: H + 2 * m, channels: 3, background: '#ffffff' } })
+      .composite([{ input: Buffer.from(px.buffer, px.byteOffset, px.byteLength), raw: { width: W, height: H, channels: 4 }, left: m, top: m }])
+      .png()
+      .toBuffer();
+    const map = await opts.depth(new Uint8Array(onPaper));
+    const { data: dd, info: di } = await sharp(map).extractChannel(0).raw().toBuffer({ resolveWithObject: true });
+    if (di.width !== CW || di.height !== H + 2 * m) throw new Error(`the depth map is ${di.width}×${di.height}, not the picture's ${CW}×${H + 2 * m}`);
+    const depthAt = (i: number) => dd[(Math.floor(i / W) + m) * CW + (i % W) + m]!;
+    // The paper's depth: the drawing's own transparent pixels (the margin where it has almost none).
+    const paper: number[] = [];
+    for (let i = 0; i < n; i++) if (px[i * 4 + 3]! < 128) paper.push(depthAt(i));
+    if (paper.length < 100) {
+      for (let y = 0; y < H + 2 * m; y++)
+        for (let x = 0; x < CW; x++) if (y < m || y >= H + m || x < m || x >= W + m) paper.push(dd[y * CW + x]!);
+    }
+    const dPaper = quantile(paper, 0.5);
+    for (const r of toRead) {
+      const round = r.ring.map(depthAt);
+      const dHere = quantile(Array.from(r.pixels, depthAt), 0.5);
+      const from = (dRound: number) => round3((dRound - dHere) / Math.max(MIN_SEPARATION, dRound - dPaper));
+      const depth = from(quantile(round, 0.5));
+      const far = from(quantile(round, FAR_SHARE));
+      r.depth = depth;
+      r.farDepth = far;
+      const passes: Record<LocalTest, () => boolean> = {
+        far: () => depth >= (r.underHead ? threshold * UNDER_HEAD_FACTOR : threshold) && far >= FAR_MIN,
+        'paper-white': () => depth >= (r.underHead ? PAPER_DEPTH_UNDER_HEAD : PAPER_DEPTH) && far >= FAR_MIN,
+        'thin-edge': () => depth >= (r.underHead ? EDGE_DEPTH_UNDER_HEAD : EDGE_DEPTH) && far >= EDGE_FAR_MIN,
+      };
+      r.clearedBy = r.tests.find((t) => passes[t]()) ?? null;
+      r.cleared = r.clearedBy !== null;
+    }
   }
-  const dPaper = quantile(paper, 0.5);
-  for (const r of toRead) {
-    const round = r.ring.map(depthAt);
-    const dHere = quantile(Array.from(r.pixels, depthAt), 0.5);
-    const from = (dRound: number) => round3((dRound - dHere) / Math.max(MIN_SEPARATION, dRound - dPaper));
-    const depth = from(quantile(round, 0.5));
-    const far = from(quantile(round, FAR_SHARE));
-    r.depth = depth;
-    r.farDepth = far;
-    const passes: Record<PaperTest, () => boolean> = {
-      far: () => depth >= (r.underHead ? threshold * UNDER_HEAD_FACTOR : threshold) && far >= FAR_MIN,
-      'paper-white': () => depth >= (r.underHead ? PAPER_DEPTH_UNDER_HEAD : PAPER_DEPTH) && far >= FAR_MIN,
-      'thin-edge': () => depth >= (r.underHead ? EDGE_DEPTH_UNDER_HEAD : EDGE_DEPTH) && far >= EDGE_FAR_MIN,
-    };
-    r.clearedBy = r.tests.find((t) => passes[t]()) ?? null;
-    r.cleared = r.clearedBy !== null;
+
+  // What the tests left white, the reader is asked about: the largest first, six to a picture.
+  if (opts.reader) {
+    const least = Math.round((opts.readerMinArea ?? DEFAULT_READER_MIN_AREA) * (Math.max(W, H) / REFERENCE_SIDE) ** 2);
+    const ask = regions
+      .filter((r) => !r.cleared && r.outside <= EDGE_OUTSIDE_MAX && r.area >= least)
+      .sort((a, b) => b.area - a.area)
+      .slice(0, Math.max(0, opts.readerMax ?? DEFAULT_READER_MAX));
+    const tally = { asked: ask.length, gaps: 0, unanswered: 0 };
+    asked = tally;
+    for (let at = 0; at < ask.length; at += GAP_COLOURS.length) {
+      const batch = ask.slice(at, at + GAP_COLOURS.length);
+      const colours = GAP_COLOURS.slice(0, batch.length);
+      const answer = await opts.reader({ picture: await questionPicture(px, W, H, batch), colours });
+      batch.forEach((r, k) => {
+        const verdict = answer?.[colours[k]!];
+        if (verdict !== 'GAP' && verdict !== 'THING' && verdict !== 'UNSURE') {
+          tally.unanswered++;
+          return;
+        }
+        r.reader = verdict;
+        if (verdict !== 'GAP') return;
+        r.cleared = true;
+        r.clearedBy = 'reader';
+        tally.gaps++;
+      });
+    }
   }
-  const cleared = toRead.filter((r) => r.cleared);
-  if (!cleared.length) return result(null, true);
+  const cleared = regions.filter((r) => r.cleared);
+  if (!cleared.length) return result(null, toRead.length > 0);
 
   const out = new Uint8Array(px);
   const gone = new Uint8Array(n);
@@ -438,7 +533,44 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
       }
     }
   const png = await sharp(out, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer();
-  return result(new Uint8Array(png), true);
+  return result(new Uint8Array(png), toRead.length > 0);
+}
+
+/**
+ * The picture a reader is shown: the drawing on white twice, side by side, a grey strip between: as drawn, and with each
+ * region asked about filled with its colour (in the order of GAP_COLOURS). A JPEG, at most QUESTION_SIDE on its longer side.
+ */
+async function questionPicture(px: Uint8Array, W: number, H: number, batch: { pixels: Int32Array }[]): Promise<Uint8Array> {
+  const marked = new Uint8Array(px);
+  batch.forEach((r, k) => {
+    const [red, green, blue] = COLOUR_RGB[GAP_COLOURS[k]!];
+    for (const i of r.pixels) {
+      marked[i * 4] = red;
+      marked[i * 4 + 1] = green;
+      marked[i * 4 + 2] = blue;
+    }
+  });
+  const onWhite = (raw: Uint8Array) =>
+    sharp(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength), { raw: { width: W, height: H, channels: 4 } })
+      .flatten({ background: '#ffffff' })
+      .extend({ top: QUESTION_MARGIN, bottom: QUESTION_MARGIN, left: QUESTION_MARGIN, right: QUESTION_MARGIN, background: '#ffffff' })
+      .png()
+      .toBuffer();
+  const [drawn, filled] = await Promise.all([onWhite(px), onWhite(marked)]);
+  const w = W + 2 * QUESTION_MARGIN;
+  const h = H + 2 * QUESTION_MARGIN;
+  const { data, info } = await sharp({ create: { width: 2 * w + QUESTION_GUTTER, height: h, channels: 3, background: '#707070' } })
+    .composite([
+      { input: drawn, left: 0, top: 0 },
+      { input: filled, left: w + QUESTION_GUTTER, top: 0 },
+    ])
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const jpeg = await sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } })
+    .resize({ width: QUESTION_SIDE, height: QUESTION_SIDE, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: QUESTION_QUALITY })
+    .toBuffer();
+  return new Uint8Array(jpeg);
 }
 
 /** The value a share `q` of 8-bit values lies under (0.5: the middle one, the upper of the two middle ones). */
