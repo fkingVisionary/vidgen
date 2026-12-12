@@ -2759,6 +2759,17 @@ report. It finishes what SW-066 left open (a library set with the story's aircra
   place's vehicle in the place no longer drops the vehicle standing there from the shot (a new randomized check that
   builds each run of shots with and without its thoughts found it). Story 1 rebuilds the same to the byte (no thing of
   it is in a bubble); a scene with a helicopter thought of in an office keeps it in the bubble with no flag.
+- **A thought stays with its thinker (KI-806).** The plan trails a bubble's tail to just over its thinker's head, but
+  the scene builder then moves people (to where they last stood in the place, apart, at the set's scale, out of the
+  narrator's corner) and walks them on and off, and the bubble stayed where it was staged: in 300 random runs of shots
+  with a bubble its tail ended off its thinker's head in 138 and nearer someone else's in 49, and it was up before its
+  thinker had walked on in 70 and after they had gone in 91. Now the scene builder finds each bubble's thinker before
+  it moves anyone and, after the last pass that moves people, keeps the bubble with them: up only while they are on
+  stage, its tail just over their head as drawn, moved as far as their head moved with what it holds, kept in the
+  camera's view and clear of the narrator's corner and the captions as near them as that allows, and never over its
+  own tail. The render draws what rides on a shape only while the shape is up. The continuity check counts a bubble
+  trailing to no one (THOUGHT). In those 300 runs and 300 more none trails to no one, none is up without its thinker
+  and none is out of view; story 1 rebuilds the same to the byte (it has no bubbles).
 - **What it costs.** Nothing in a render that needs no twin. Where one is needed: one set painted (the library's roof
   cost US$0.028) and the one reading every new set picture gets, a few cents together, once per library place; every
   later story reuses it. Such a render's checkpoint version changes (`scale-4`), so staging saved before this is not
@@ -2780,8 +2791,11 @@ report. It finishes what SW-066 left open (a library set with the story's aircra
   visit's start. A place that was not made without its vehicle has no memory of a large object beyond a cutaway. The
   first shot that leaves the place's vehicle standing decides where in the picture it stands; which floor of a picture
   it belongs on is not asked. A large object that is not the place's own is brought back across at most two cutaways.
-  A standing vehicle is not yet something the people are spaced around. A bubble's tail does not follow a thinker the
-  scene builder moves (KI-805).
+  A standing vehicle is not yet something the people are spaced around. A thought bubble keeps the offset it was
+  staged at from its thinker, so someone else standing under it can seem to be thinking it (KI-806: 3 of 600 random
+  runs); its tail ends over its thinker's middle, not where a pose draws the head to one side; a bubble whose tail
+  ends far from every head has no thinker and stays as staged (the continuity check counts it); and a camera moved
+  after the bubbles are placed (a join at a cut, KI-748's checks) does not yet look at them.
 
 Alternatives not taken: flying the prop over the painted copy (two helicopters on one roof: the fault SW-066 would not
 make); taking the vehicle out of the library's picture with an image-editing model (a new paid service and a new kind
@@ -2801,4 +2815,8 @@ by its shot's people (what made one helicopter four sizes on one roof); for a th
 aside before the scene builder's passes and putting it back after (KI-805's first plan: a second path to keep in step
 with every pass, where riding its bubble is the contract's own way and most passes already left such a thing be), and
 drawing it at the size staged (a large one was staged at its real size; a thing thought of is as large as its bubble
-holds).
+holds). For a thought bubble whose thinker the scene builder moves (KI-806): pointing only its tail at where they went
+(a long trail across the picture, over other people's heads); letting it ride its thinker in the render (the contract
+lets a thing ride a shape, not a shape ride a person, and it would follow them into the narrator's corner or out of
+the picture); keeping still the people a bubble is staged over (the passes that move them mend real faults); and
+dropping a bubble whose thinker moves (the thought is often the shot's point).

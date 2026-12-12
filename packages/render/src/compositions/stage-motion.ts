@@ -1,4 +1,4 @@
-import type { RenderStageParams, RenderStylePack, StageActor, StageCameraEase, StageCameraKey, StageMotion, StagePose, StageProp, StageRotationKey } from '@docengine/core';
+import type { RenderStageParams, RenderStylePack, StageActor, StageCameraEase, StageCameraKey, StageMotion, StagePose, StageProp, StageRotationKey, StageShape } from '@docengine/core';
 import { msToFrame } from './timing.ts';
 
 /**
@@ -359,6 +359,12 @@ export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'> & Parti
   }
   return state;
 };
+
+/**
+ * Whether a prop riding on a shape is drawn at a time: only while its shape shows (a picture in a thought bubble opens
+ * and ends with it, KI-806); one riding on nothing, always.
+ */
+export const ridesShownAt = (host: Pick<StageShape, 'atMs' | 'untilMs'> | undefined, ms: number): boolean => !host || (ms >= host.atMs && (host.untilMs === undefined || ms <= host.untilMs));
 
 /** A point turned by `deg` about a centre (px; y down, so positive degrees turn clockwise on screen, as CSS rotate does). */
 export const turnAbout = (x: number, y: number, cx: number, cy: number, deg: number) => {

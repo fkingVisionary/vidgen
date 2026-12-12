@@ -3094,6 +3094,8 @@ shared build's and applies to every channel.
   stays (a pop alone); with people it trails to just over the head of the
   one nearest to it. The choreographer is told so. What a bubble with a
   thinker holds is its picture of the thing, drawn in it (KI-805, below).
+  The scene builder keeps the bubble with its thinker wherever it moves
+  them (KI-806, below).
 - **The honesty label is a tag.** The corner label ("Illustration", a
   fiction label) is drawn at 36 design px, upright, on a dark rounded tag
   (`labelStyle: 'tag'`, `SceneLabel` in `packages/render`): about 7 pt on a
@@ -3785,6 +3787,9 @@ SIZE (a person drawn `SIZE_MIN`, 2% of their height, taller or shorter)
 and POSE (another pose at the cut). Since KI-801 it also names CROP, the
 one kind measured within a shot and not at a cut: someone standing on
 stage drawn `CROP_MIN` (1% of the frame) or more past the picture's edge.
+Since KI-806 it also names THOUGHT, within a shot too: a thought bubble
+up for `THOUGHT_SEEN_MS` (100 ms) or more with its tail trailing to no
+one (off every head on stage), or with no one on stage to think it.
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -3814,6 +3819,9 @@ scene builder now keeps a place's picture and people as they were:
   widths where they stood further apart, and no one else moves (KI-769: it
   spread everyone by a standing figure's width, undoing the spacing, and
   moved people in five of render 4's shots who were not in the corner).
+- The thought bubbles (KI-806, `thoughtsFollow` in `stage/thoughts.ts`):
+  right after the corner, each bubble is kept with its thinker, found
+  before any pass moved anyone (`thinkersOf`); see its section below.
 - The join (KI-760, `joinCut` in `build.ts`): where keeping everyone in
   the frame or the corner clear eased a carried framing again at a
   straight cut within one place, the shot opens on the last one's framing
@@ -4653,8 +4661,39 @@ carry, remember, clear or count things already leave a thing riding a
 shape be. Nor is a picture the thing itself (`thingItself`,
 `stage/prop-cuts.ts`): what a place carries on (`objectsKept`) or stands
 before a shot that opens on it (`objectsBefore`), and the continuity
-check, look past it. A bubble's tail does not follow a thinker the
-builder moves.
+check, look past it. A bubble stays with its thinker (KI-806, below).
+
+### A thought bubble stays with its thinker (KI-806, SW-067)
+
+The plan trails a bubble's tail to just over its thinker's head
+(`overHead`, `stage/rules.ts`: 1.02 of their height above their feet). The
+scene builder finds each bubble's thinker as the shot comes to it, before
+any of its passes moves anyone (`thinkersOf`, `stage/thoughts.ts`: the
+person whose head the tail ends at, the nearest within `THINKER_REACH`,
+0.08). After the narrator's corner, its last pass that moves people,
+`thoughtsFollow` keeps each bubble with its thinker. It is up from when
+they have walked on (`ARRIVE_MS` after a walk-on starts; at once for one
+who pops in or is already there) to when they set off (`thinkingTime`),
+unless that leaves it up for less than `THOUGHT_MIN_MS` (300 ms), when its
+times are kept; its pictures come `BUBBLE_OPEN_MS` after it opens, and the
+pops in it go with it. Its tail ends just over their head as drawn, at the
+pose's scale, the highest while it is up (`overHeadAt`). It moves as far
+as that head moved from its tail, its pictures and the pops in it with it.
+Each spot tried (the whole move, three quarters, a half, a quarter, none,
+each as it is and pulled inside the picture) is scored by the frames it
+shows out of the camera's view (`cameraAt`) or meeting, on screen, a box
+the shot keeps clear (the narrator's corner, the captions band); one over
+its own tail is out. The furthest along with no faults is taken; where
+none is clear, the nearest spot round it (in 0.05 steps, up to 0.3 across
+and up, 0.1 down) with the fewest. A note on the scene's row says what
+moved and why, through the builder's guard (`guarded`: a change that would
+make the scene invalid is not made). The render draws what rides on a
+shape only while the shape is up (`ridesShownAt`, `stage-motion.ts`). The
+continuity check's THOUGHT (`thoughtFlags`, `stage/continuity.ts`, by
+`thoughtFaultAt`) counts a stage shot whose bubble is up for
+`THOUGHT_SEEN_MS` (100 ms) or more with no one on stage, or with its tail
+more than `THOUGHT_ACROSS` (0.06) across from every head on stage, that
+far down into the nearest or more than `THOUGHT_ABOVE` (0.25) above it.
 
 ## 20. Decisions
 

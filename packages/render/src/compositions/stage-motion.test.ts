@@ -21,6 +21,7 @@ import {
   poseSquash,
   propAt,
   propMirroredAt,
+  ridesShownAt,
   rotationAt,
   sideOffset,
   springAt,
@@ -455,5 +456,14 @@ describe('a calm stage (an illustrated look)', () => {
     expect(longestStillMs(scene, 9000)).toBe(2000);
     // Calm: the entrance (to 250), then nothing until the drop 6000–6400; the tail to 9000 is still.
     expect(longestStillMs(scene, 9000, 'calm')).toBe(5750);
+  });
+});
+
+describe('what rides on a shape (KI-806)', () => {
+  it('is drawn only while its shape shows; riding on nothing, always', () => {
+    const host = { atMs: 1000, untilMs: 3000 };
+    expect([0, 999, 1000, 2000, 3000, 3001].map((ms) => ridesShownAt(host, ms))).toEqual([false, false, true, true, true, false]);
+    expect([0, 1000, 9000].map((ms) => ridesShownAt({ atMs: 1000 }, ms))).toEqual([false, true, true]);
+    expect(ridesShownAt(undefined, 0)).toBe(true);
   });
 });

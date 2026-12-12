@@ -19,6 +19,7 @@ import {
   poseSquash,
   propAt,
   propMirroredAt,
+  ridesShownAt,
   rotationAt,
   STAGE_SPRINGS,
   stageMotionOf,
@@ -221,6 +222,7 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string
   let y = st.y * height - st.lift * u - st.bounce * h * st.scale;
   let rotation = st.rotation;
   const host = prop.attachTo !== undefined ? shapes.find((s) => s.id === prop.attachTo) : undefined;
+  if (!ridesShownAt(host, ms)) return null;
   if (host) {
     const r = rotationAt(host.rotationKeys, ms);
     ({ x, y } = turnAbout(x, y, host.x * width, host.y * height, r));

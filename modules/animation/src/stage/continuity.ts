@@ -7,6 +7,7 @@ import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
 import { SAME_SPOT, stillThere, taken, thingItself } from './prop-cuts.ts';
 import { FRAME_ASPECT, isInsertCard } from './rules.ts';
+import { thoughtFaultAt } from './thoughts.ts';
 import { SAME_LINE } from './scale.ts';
 
 /**
@@ -83,7 +84,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'THOUGHT';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -106,7 +107,7 @@ export interface ContinuityFlag {
   who?: string;
   /** The object: its drawing's name (absent for a person and for REFRAME). */
   object?: string;
-  /** How far: a MOVE's head move, a REFRAME's picture move and a CROP's reach past the edge, shares of the frame; a SIZE's change, a share of their height; a GROW's, of their head. */
+  /** How far: a MOVE's head move, a REFRAME's picture move, a CROP's reach past the edge and a THOUGHT's tail off the nearest head, shares of the frame; a SIZE's change, a share of their height; a GROW's, of their head. */
   size?: number;
   detail: string;
 }
@@ -173,7 +174,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'OVERLAP', 'CROP', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'OVERLAP', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -231,6 +232,33 @@ function cropFlags(s: ContinuityScene, aspect?: SpriteAspect): ContinuityFlag[] 
   });
 }
 
+/** A thought bubble up this long trailing to no one is flagged (a frame as its thinker sets off is not seen). */
+export const THOUGHT_SEEN_MS = 100;
+
+/** THOUGHT (KI-806, thoughts.ts): a thought bubble up with no one on stage to think it, or its tail trailing to no one: each once, at its worst. */
+function thoughtFlags(s: ContinuityScene): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  const fps = RENDER_LIMITS.fps;
+  const frames = Math.max(1, Math.round(((s.endMs - s.startMs) * fps) / 1000));
+  return p.shapes.flatMap((sh): ContinuityFlag[] => {
+    if (sh.kind !== 'bubble') return [];
+    let worst: { why: string; by: number } | null = null;
+    let count = 0;
+    let first = 0;
+    for (let f = 0; f < frames; f++) {
+      const ms = (f * 1000) / fps;
+      const fault = thoughtFaultAt(p, sh, ms);
+      if (!fault) continue;
+      if (!count) first = ms;
+      count++;
+      if (!worst || fault.by > worst.by) worst = fault;
+    }
+    const long = Math.round((count * 1000) / fps);
+    if (!worst || long < THOUGHT_SEEN_MS) return [];
+    return [{ kind: 'THOUGHT', scene: s.id, from: s.id, cutaways: 0, size: worst.by, detail: `THOUGHT ${s.id} bubble ${sh.id}: ${worst.why}, for ${long} ms from ${Math.round(first)} ms` }];
+  });
+}
+
 /** The changes of pose within a shot at which someone's head is drawn larger or smaller (GROW, KI-726). */
 function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | undefined): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
@@ -257,6 +285,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   const out: ContinuityFlag[] = [];
   if (o.headSize) for (const s of scenes) if (s.template === 'stage') out.push(...growFlags(s, o.headSize));
   for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect));
+  for (const s of scenes) if (s.template === 'stage') out.push(...thoughtFlags(s));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   // A floor of a picture drawn with several is a place of its own (KI-781).
   const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
@@ -381,7 +410,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, and no one on stage is cut off by the frame' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, and no thought bubble trails to no one' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)

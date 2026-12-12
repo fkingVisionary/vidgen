@@ -30,7 +30,7 @@ import {
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, panAcross, pictured, picturesIn, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, overHead, panAcross, pictured, picturesIn, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { SceneLight } from './light.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
@@ -1397,7 +1397,7 @@ export function thoughtBubbles(shapes: readonly StageShape[], actors: readonly S
       return [];
     }
     const thinker = [...actors].sort((a, b) => Math.abs(a.x - sh.x) - Math.abs(b.x - sh.x))[0]!;
-    return [{ ...sh, tail: { x: thinker.x, y: round3(Math.max(0, thinker.y - thinker.height * 1.02)) } }];
+    return [{ ...sh, tail: overHead(thinker) }];
   });
 }
 

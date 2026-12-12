@@ -38,6 +38,9 @@ const FIGURE_ASPECT = 0.55;
 export const FRAME_ASPECT = 16 / 9;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** Just over a person's head (their feet less their height): where a thought bubble's tail trails to (plan.ts thoughtBubbles, KI-806). */
+export const overHead = (a: Pick<StageActor, 'x' | 'y' | 'height'>): { x: number; y: number } => ({ x: a.x, y: round3(Math.max(0, a.y - a.height * 1.02)) });
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** An actor's box across the frame (x fractions). */

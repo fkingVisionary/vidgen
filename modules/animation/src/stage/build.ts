@@ -20,6 +20,7 @@ import { seatedThrough } from './seated.ts';
 import { SAME_SPOT, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
+import { thinkersOf, thoughtsFollow } from './thoughts.ts';
 import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
 import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
@@ -471,6 +472,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     }
     const f = finals[i]!;
     const sceneMs = x.endMs - x.startMs;
+    // Each thought bubble's thinker as the shot comes here, before anyone is moved (KI-806).
+    const thinkers = thinkersOf(f.params);
     // A move in time within one place dips through black at its cut (KI-765): neither the camera nor the cut is carried
     // on into it, nor need anyone walk off before it. What was left lying in the place is still there (KI-766): story 1's
     // decoy boxes wait at the hangar door from before dawn until the water cannon at one in the afternoon.
@@ -813,8 +816,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const cornered = clearing?.cleared && clearing.changed ? guarded(banded.params, clearBox === corner ? "keeping the narrator's corner clear" : "keeping the narrator's corner and the room for his presenter beat clear", clearing) : { params: banded.params, notes: [] };
     const clearedHere = !!clearing?.cleared && clearing.changed && cornered.params === clearing.params;
     if (clearedHere) f.notes.push(...(clearBox === corner ? clearing!.notes : ofBox(clearing!.notes)));
-    const framed = { params: cornered.params, changed: pre.changed + post.changed, stoodIn: pre.params === pulled.params ? 0 : pre.moved };
-    const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
+    // Each thought bubble kept with its thinker, now that everyone has moved and the camera is final (KI-806): as far as
+    // they moved, in view and clear of what the shot keeps clear on screen, up only while they are on.
+    const thinking = thinkers.size ? thoughtsFollow(cornered.params, { thinkers, sceneMs, avoid: [clearBox, a.captions] }) : null;
+    const thought = thinking?.changed ? guarded(cornered.params, 'keeping each thought bubble with its thinker', thinking) : { params: cornered.params, notes: [] };
+    const thoughtHere = !!thinking?.changed && thought.params === thinking.params;
+    if (thoughtHere) f.notes.push(...thinking!.notes);
+    const framed = { params: thought.params, changed: pre.changed + post.changed, stoodIn: pre.params === pulled.params ? 0 : pre.moved };
+    const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere || thoughtHere ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
     // one's opening framing. So is a cut whose plain change of framing was eased into a small one since (KI-800: a cut-in
