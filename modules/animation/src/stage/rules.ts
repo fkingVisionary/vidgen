@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { groupWords, type StageActor, type StageCameraKey, type StagePop, type StageProp } from '@docengine/core';
+import { groupWords, type RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StageProp, type StageShape } from '@docengine/core';
 import { lightOf, namedLight, tintOf, type NamedLight, type StageTint, type TimeOfDayLight } from '../cast/prompts.ts';
+import type { SpriteAspect } from './motion.ts';
 import type { CastPlanCharacter, ShotInput } from './types.ts';
 
 /**
@@ -215,6 +216,64 @@ const KEPT_ID = /^kept\d+$/;
 
 /** Whether a prop is an object carried on from the shot before (prop-cuts.ts's objectsKept): the place's, not the shot's own staging. */
 export const isKept = (prop: Pick<StageProp, 'id'>): boolean => KEPT_ID.test(prop.id);
+
+/**
+ * Whether a prop is a thought bubble's picture of a thing (KI-805): it rides on a bubble of its scene (`attachTo`).
+ * It is the bubble's, drawn in it at the bubble's size, never the thing itself in the place: it is not set on a floor
+ * or a table, held to the floor as a large object, drawn at the place's size, left out as a vehicle the place cannot
+ * have, or kept clear of as a large object people stand beside. (Riding on a shape, it is already never carried over
+ * a cut, remembered where it stood, flown or moved clear of the narrator or the captions.)
+ */
+export const pictured = (p: Pick<RenderStageParams, 'shapes'>, prop: Pick<StageProp, 'attachTo'>): boolean => prop.attachTo !== undefined && p.shapes.some((sh) => sh.id === prop.attachTo && sh.kind === 'bubble');
+
+/** How much of its bubble a thing pictured in it fills (KI-805): the row of the bubble's pictures inside its ellipse, clear of the outline. */
+export const BUBBLE_FILL = 0.8;
+/** The gap between two pictures in one bubble, as a share of their height. */
+const PICTURE_GAP = 0.1;
+
+/**
+ * What a scene's thought bubbles hold, as their pictures of the things (KI-805). A prop of the shot's own staging
+ * whose every key lies inside a bubble (the choreographer's "a thought bubble holding the thing itself"), or that
+ * already rides on one, is that bubble's picture: it rides on the bubble (`attachTo`), still and upright from its first
+ * key's time. A bubble's pictures stand in a row across its middle, in the order they were staged from left to right,
+ * as large as the row fits inside the bubble's ellipse (BUBBLE_FILL of it), each as wide as its drawing (`aspect`; a
+ * square drawing where it is not known): a helicopter someone thinks of is drawn in the thought, not standing in the
+ * room at its real size. Returns the props (each one unchanged where it already was so) and a note for each made a
+ * picture.
+ */
+export function picturesIn(p: Pick<RenderStageParams, 'shapes' | 'props'>, aspect?: SpriteAspect): { props: StageProp[]; notes: string[] } {
+  const bubbles = p.shapes.filter((sh) => sh.kind === 'bubble');
+  if (!bubbles.length) return { props: [...p.props], notes: [] };
+  const inside = (sh: StageShape, k: { x: number; y: number }) => Math.abs(k.x - sh.x) <= sh.w / 2 && Math.abs(k.y - sh.y) <= sh.h / 2;
+  const holder = (prop: StageProp): StageShape | undefined =>
+    prop.attachTo !== undefined ? bubbles.find((sh) => sh.id === prop.attachTo) : prop.piece || isKept(prop) ? undefined : bubbles.find((sh) => prop.keys.every((k) => inside(sh, k)));
+  const held = new Map<StageShape, StageProp[]>();
+  for (const prop of p.props) {
+    const sh = holder(prop);
+    if (sh) held.set(sh, [...(held.get(sh) ?? []), prop]);
+  }
+  const laid = new Map<StageProp, StageProp>();
+  const notes: string[] = [];
+  for (const [sh, things] of held) {
+    const row = [...things].sort((a, b) => a.keys[0]!.x - b.keys[0]!.x);
+    const aspects = row.map((x) => aspect?.(x.sprite) || 1);
+    const across = aspects.reduce((n, a) => n + a, 0) + PICTURE_GAP * (row.length - 1);
+    // The row's box, `height` tall and height·across wide (height·across / FRAME_ASPECT of the frame's width), with its
+    // corners on BUBBLE_FILL of the bubble's ellipse: (width / sh.w)² + (height / sh.h)² = BUBBLE_FILL².
+    const height = round3(clamp(BUBBLE_FILL / Math.hypot(across / FRAME_ASPECT / sh.w, 1 / sh.h), 0.02, 1.5));
+    let left = sh.x - (height * across) / FRAME_ASPECT / 2;
+    for (const [i, x] of row.entries()) {
+      const w = (height * aspects[i]!) / FRAME_ASPECT;
+      const key = { atMs: x.keys[0]!.atMs, x: round3(left + w / 2), y: round3(sh.y), rotation: 0 };
+      left += w + (height * PICTURE_GAP) / FRAME_ASPECT;
+      const { landing: _landing, flight: _flight, turns: _turns, ...rest } = x;
+      const picture: StageProp = { ...rest, height, keys: [key], arc: 0, placement: 'rests', attachTo: sh.id };
+      laid.set(x, JSON.stringify(picture) === JSON.stringify(x) ? x : picture);
+      if (x.attachTo !== sh.id) notes.push(`prop "${x.id}" is the picture in thought bubble "${sh.id}" (KI-805): drawn in the bubble, ${height} of the frame tall, never set on the floor`);
+    }
+  }
+  return { props: p.props.map((x) => laid.get(x) ?? x), notes };
+}
 
 /** A slow pan across the set at a slight zoom: the camera move of a shot without actors. */
 export function panAcross(sceneMs: number): StageCameraKey[] {

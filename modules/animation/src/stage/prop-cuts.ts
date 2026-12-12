@@ -288,8 +288,9 @@ function withStanding(p: RenderStageParams, list: readonly { prop: StageProp; at
  * shots into a visit would start from an empty roof. So it is added to every earlier shot of the run, standing where
  * that shot has it from the first frame to the last, as an object carried on is (`kept1`, `kept2`…: the place's, not
  * the shot's own staging; drawn behind the shot's own props). Not one an earlier shot of the run stages at all (the
- * story shows where it was: arriving, or standing elsewhere), not one in a shape or on an insert card, and never across
- * a cutaway or a move in time: only cuts that are one moment in one place.
+ * story shows where it was: arriving, or standing elsewhere; its picture in someone's thought bubble shows nothing of
+ * where it is, KI-805), not one in a shape or on an insert card, and never across a cutaway or a move in time: only
+ * cuts that are one moment in one place.
  *
  * `scenes`: the story's scenes as staged, in order (null: no stage scene); `joined(i)`: scene i is cut straight from
  * scene i - 1 within one place; `large`: the drawings that are large objects; `fits`: the props of a scene that can be
@@ -320,7 +321,7 @@ export function objectsBefore(
         for (let k = start; k < i; k++) ahead.set(k, [...(ahead.get(k) ?? []), prop]);
       }
     }
-    for (const prop of p.props) seen.add(prop.sprite);
+    for (const prop of p.props) if (thingItself(p, prop)) seen.add(prop.sprite);
   });
   const out = new Map<number, { params: RenderStageParams; added: StageProp[] }>();
   for (const [k, list] of ahead) {
@@ -433,7 +434,8 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
  *   someone is drawn holding it until then or it comes with a shape.
  * - At a straight cut, an object the new shot does not stage at all is carried on where it was left, from the first
  *   frame to the last (`kept1`, `kept2`…), unless someone in the shot takes it up (taken: they have it in their hands),
- *   or the shot stages one like it elsewhere (it may have been moved: the new shot decides), or it would not rest
+ *   or the shot stages one like it elsewhere (it may have been moved: the new shot decides; its picture in someone's
+ *   thought bubble is not one, KI-805), or it would not rest
  *   there. A part of the set (`piece`) is not carried: it is drawn over whoever stands behind it, and the new shot did
  *   not stage anyone there. Carried on, it is drawn behind the shot's own props, or in front of those much larger
  *   set down over it (drawnAt). A thing left hanging in the air (KI-802: a helicopter over the yard) hangs on where
@@ -515,7 +517,8 @@ export function objectsKept(
   }
   if (straight || away) {
     const paired = new Set(pairs.values());
-    const staged = (sprite: string) => p.props.some((prop, n) => prop.sprite === sprite && !pairs.has(n));
+    // The thing itself staged elsewhere: its picture in a thought bubble is not it (KI-805).
+    const staged = (sprite: string) => p.props.some((prop, n) => prop.sprite === sprite && !pairs.has(n) && thingItself(p, prop));
     const room = RENDER_LIMITS.stage.maxProps - props.length;
     const ids = new Set(props.map((x) => x.id));
     // Appended after the shot's own props (whose order is kept: a place remembers its objects by their order, keepInPlace).

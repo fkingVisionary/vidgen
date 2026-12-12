@@ -3033,7 +3033,8 @@ shared build's and applies to every channel.
   than `MAX_PROP_HEIGHT` is brought down to it and set down (sizes are
   checked only on this look), a prop that still hangs over the place is
   left out, and both are written in the scene's notes. A prop in a thought
-  bubble, one riding a shape and one that leaves the frame are allowed.
+  bubble (a large one too, KI-805), one riding a shape and one that leaves
+  the frame are allowed.
 - **Two large objects never stand in each other** (`largeApart` in
   `stage/scale.ts`, after the precheck, KI-790). The resting large objects
   of a shot (a vehicle; `LargeProps`) stand side by side in the plan's
@@ -3091,7 +3092,8 @@ shared build's and applies to every channel.
 - **A thought bubble needs a thinker** (`thoughtBubbles`, `stage/plan.ts`).
   In a scene with nobody on stage a bubble is dropped and what it held
   stays (a pop alone); with people it trails to just over the head of the
-  one nearest to it. The choreographer is told so.
+  one nearest to it. The choreographer is told so. What a bubble with a
+  thinker holds is its picture of the thing, drawn in it (KI-805, below).
 - **The honesty label is a tag.** The corner label ("Illustration", a
   fiction label) is drawn at 36 design px, upright, on a dark rounded tag
   (`labelStyle: 'tag'`, `SceneLabel` in `packages/render`): about 7 pt on a
@@ -4628,6 +4630,31 @@ scale; a note where that differs from the shot's own scale by half a
 percent. The continuity check's `OBJECT_SIZE_MIN` is 3% (it was 10%), a
 difference under `OBJECT_SIZE_SEEN` (0.002 of the frame) is none, and SIZE
 is held across a cutaway where the thing is on the ground on both sides.
+
+### A thought bubble's picture of a thing (KI-805, SW-067)
+
+The choreographer may stage a prop inside a thought bubble: the bubble's
+picture of the thing (someone thinking of the helicopter). Such a prop
+rides on its bubble (`attachTo`; the render draws it at its keys over the
+bubble, `stage.tsx`). `picturesIn` (`stage/rules.ts`) makes one of every
+prop whose keys all lie in a bubble (not a piece of the set, not a thing
+carried on from the shot before): one key in the bubble's middle at its
+first key's time, upright and resting, as large as fits (its drawing's box
+with its corners on `BUBBLE_FILL`, 0.8, of the bubble's ellipse); several
+in one bubble stand in a row in the order staged, `PICTURE_GAP` apart. The
+plan runs it once its bubbles are decided (`thoughtBubbles`) and before it
+sets large objects on the floor; the scene builder runs it again first,
+with the drawings' real widths (`withPictures`, `stage/build.ts`).
+`pictured` is the one test of a picture: settling (`settleProps`), the
+prop check (`propIssues`), vehicles where they fit (`vehiclesThatFit`),
+the spacing from large objects (`largeMiddles`) and the set's scale
+(`toSetScale`: the picture goes with its bubble) use it; the passes that
+carry, remember, clear or count things already leave a thing riding a
+shape be. Nor is a picture the thing itself (`thingItself`,
+`stage/prop-cuts.ts`): what a place carries on (`objectsKept`) or stands
+before a shot that opens on it (`objectsBefore`), and the continuity
+check, look past it. A bubble's tail does not follow a thinker the
+builder moves.
 
 ## 20. Decisions
 

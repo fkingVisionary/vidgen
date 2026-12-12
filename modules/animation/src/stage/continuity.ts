@@ -360,7 +360,8 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       // What hung in the air when the story cut away may have flown on (KI-802).
       if (cutaways && p.aloft) return;
       // After a cutaway, one the story may have moved meanwhile is the new shot's to stage or not.
-      if (!back && cutaways && (!stillThere(p.sprite, away) || B.props.some((x) => x.sprite === p.sprite) || taken(B, { params: A, sceneMs: tA }, p.sprite))) return;
+      // (The thing itself: its picture in a thought bubble is not one staged, KI-805.)
+      if (!back && cutaways && (!stillThere(p.sprite, away) || B.props.some((x) => x.sprite === p.sprite && thingItself(B, x)) || taken(B, { params: A, sceneMs: tA }, p.sprite))) return;
       const name = poseName(p.sprite);
       flag({ kind: 'VANISH', object: name, detail: `VANISH ${a.id}→${b.id}${via} object ${name}${back ? `: gone at the cut, back at ${back.keys[0]!.atMs} ms` : ': not in the new shot'}` });
     });

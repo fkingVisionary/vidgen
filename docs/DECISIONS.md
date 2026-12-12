@@ -2745,6 +2745,20 @@ report. It finishes what SW-066 left open (a library set with the story's aircra
   beside the painted one); the twin painted once and the roof's scenes staged in it; and the next render reusing it,
   painting nothing. After the two reviews' fixes story 1 rebuilds the same to the byte, as staged and with the roof as
   its twin, and the new `OVERLAP` count is 0 in both.
+- **A thing someone thinks of (KI-805).** The choreographer may stage a prop inside a thought bubble: the bubble's
+  picture of the thing (someone thinking of the helicopter). Nothing knew it. The scene builder set such a prop on the
+  shot's floor, out of its bubble; the plan set a large one on the floor before it knew its bubbles and then dropped
+  the bubble as empty; a helicopter thought of in an office was left out as a vehicle in a room; and once out of its
+  bubble it was remembered as the thing itself, so in a place made without its vehicle a thought of the vehicle
+  elsewhere read as the vehicle having left. Now a thing staged with every key inside a bubble rides on it (the
+  contract's `attachTo`, which the render already draws and every pass that carries, remembers, clears or counts
+  things already leaves be), still and upright in the bubble's middle, as large as the bubble holds, several in a row;
+  the plan decides its bubbles before it sets large things on the floor, and the scene builder lays the pictures out
+  again by their drawings' widths before any of its passes. One shared test of a picture (`pictured`) for the five
+  passes that did not leave a thing riding a shape be; and a picture is never the thing itself, so a thought of a
+  place's vehicle in the place no longer drops the vehicle standing there from the shot (a new randomized check that
+  builds each run of shots with and without its thoughts found it). Story 1 rebuilds the same to the byte (no thing of
+  it is in a bubble); a scene with a helicopter thought of in an office keeps it in the bubble with no flag.
 - **What it costs.** Nothing in a render that needs no twin. Where one is needed: one set painted (the library's roof
   cost US$0.028) and the one reading every new set picture gets, a few cents together, once per library place; every
   later story reuses it. Such a render's checkpoint version changes (`scale-4`), so staging saved before this is not
@@ -2766,8 +2780,8 @@ report. It finishes what SW-066 left open (a library set with the story's aircra
   visit's start. A place that was not made without its vehicle has no memory of a large object beyond a cutaway. The
   first shot that leaves the place's vehicle standing decides where in the picture it stands; which floor of a picture
   it belongs on is not asked. A large object that is not the place's own is brought back across at most two cutaways.
-  A standing vehicle is not yet something the people are spaced around. A thing drawn inside a thought bubble is still
-  put on the floor (KI-805, next).
+  A standing vehicle is not yet something the people are spaced around. A bubble's tail does not follow a thinker the
+  scene builder moves (KI-805).
 
 Alternatives not taken: flying the prop over the painted copy (two helicopters on one roof: the fault SW-066 would not
 make); taking the vehicle out of the library's picture with an image-editing model (a new paid service and a new kind
@@ -2783,4 +2797,8 @@ vehicles after the sets (a twin painted for a vehicle that then cannot be had is
 deciding after the staging (the choreographer is told not to stage a vehicle where one is painted in, so it would
 never be staged); keeping the twin whatever the staging did (a place with no vehicle at all where its picture had
 one); failing the render when the twin cannot be painted (the library has a good picture of the place); sizing a thing
-by its shot's people (what made one helicopter four sizes on one roof).
+by its shot's people (what made one helicopter four sizes on one roof); for a thing in a thought bubble, setting it
+aside before the scene builder's passes and putting it back after (KI-805's first plan: a second path to keep in step
+with every pass, where riding its bubble is the contract's own way and most passes already left such a thing be), and
+drawing it at the size staged (a large one was staged at its real size; a thing thought of is as large as its bubble
+holds).

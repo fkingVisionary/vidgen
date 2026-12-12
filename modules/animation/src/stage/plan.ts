@@ -30,7 +30,7 @@ import {
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, panAcross, pictured, picturesIn, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { SceneLight } from './light.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
@@ -1183,6 +1183,9 @@ export function stageFromChoreography(
 
   // Props.
   const props: StageProp[] = [];
+  // Those that are large objects (by the staging's own name for each), set on the floor once the scene's thought
+  // bubbles are known: a thing pictured in one is not.
+  const large = new Map<string, string>();
   for (const [i, p] of scene.props.entries()) {
     const known = ctx.cast.props.some((x) => x.key === p.prop);
     const req = requested.props.get(p.prop);
@@ -1212,14 +1215,11 @@ export function stageFromChoreography(
     const planned = ctx.plan?.props.find((x) => x.key === p.prop);
     const lib = ctx.cast.props.find((x) => x.key === p.prop);
     const kind = !planned && cartoonWithoutGuide(v) ? largeKindOf(lib?.name, lib?.description, req?.spec.name, req?.spec.description) : null;
-    const large = planned ? !!planned.large : !!kind;
-    const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, large ? MAX_LARGE_PROP_HEIGHT : MAX_PROP_HEIGHT)) : kind ? round3(clamp(kind.size * PERSON_HEIGHT, 0.02, MAX_LARGE_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
+    const big = planned ? !!planned.large : !!kind;
+    const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, big ? MAX_LARGE_PROP_HEIGHT : MAX_PROP_HEIGHT)) : kind ? round3(clamp(kind.size * PERSON_HEIGHT, 0.02, MAX_LARGE_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
     const prop: StageProp = { id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height, keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i, placement: p.placement ?? 'rests' };
-    // A large object rests on the floor behind the people (never thrown, dropped or carried); it may drive along it.
-    // One staged in the air is left to the scene builder (KI-802, flight.ts): an aircraft under an open sky flies there,
-    // and anything else is set back on the ground.
-    if (large) notes.push(`prop "${p.id}": a large object at its real size (${height} of the frame tall), ${flies(prop) ? 'staged in the air' : 'on the floor behind the people'}`);
-    props.push(large && !flies(prop) ? onTheFloor(prop) : prop);
+    if (big) large.set(prop.id, p.id);
+    props.push(prop);
   }
 
   // Pops (comic text is drawn by the renderer, never painted into a sprite).
@@ -1312,6 +1312,24 @@ export function stageFromChoreography(
     const thought = thoughtBubbles(shapes, actors, notes);
     shapes.length = 0;
     shapes.push(...thought);
+  }
+  // A thing staged inside a thought bubble is the bubble's picture of it (KI-805): drawn in the bubble, at the bubble's
+  // size, never set on the floor (a large one included: it was, and its bubble was then dropped as empty). What a
+  // bubble left out for want of a thinker held is the thing itself, as staged.
+  const pictures = picturesIn({ shapes, props });
+  notes.push(...pictures.notes);
+  props.length = 0;
+  for (const prop of pictures.props) {
+    // A large object rests on the floor behind the people (never thrown, dropped or carried); it may drive along it.
+    // One staged in the air is left to the scene builder (KI-802, flight.ts): an aircraft under an open sky flies
+    // there, and anything else is set back on the ground.
+    const named = large.get(prop.id);
+    if (named === undefined || pictured({ shapes }, prop)) {
+      props.push(prop);
+      continue;
+    }
+    notes.push(`prop "${named}": a large object at its real size (${prop.height} of the frame tall), ${flies(prop) ? 'staged in the air' : 'on the floor behind the people'}`);
+    props.push(flies(prop) ? prop : onTheFloor(prop));
   }
   // What a bubble holds comes and goes with it (CUT-4): the thing appears once the bubble has opened, and a bubble
   // that still holds a thing at its end stays.

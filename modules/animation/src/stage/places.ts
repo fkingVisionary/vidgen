@@ -4,7 +4,7 @@ import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
 import { poseShift, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
-import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth } from './rules.ts';
+import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth, pictured } from './rules.ts';
 import { anyThing, largeKindOf, largeThingOf } from './scale.ts';
 import { spacingFaults } from './spacing.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
@@ -120,7 +120,8 @@ export function placesOf(plan: Pick<CastPlan, 'sets' | 'props'> | null | undefin
  * (vehicleInPicture: by its `painted` labels, the vehicles the surfaces call found in it, absent where it was not read
  * for them, else by the words the picture is painted from, `described`). Every vehicle left out is noted. Not left
  * out: a vehicle that is another thing than the one of its kind the set's words have in its picture (`things`: the
- * props'; `described`: the set's, KI-803): a platform painted with a train has no fire engine on it.
+ * props'; `described`: the set's, KI-803): a platform painted with a train has no fire engine on it. Nor a thought
+ * bubble's picture of a vehicle (KI-805): someone in an office may think of a helicopter.
  */
 export function vehiclesThatFit(
   p: RenderStageParams,
@@ -130,7 +131,7 @@ export function vehiclesThatFit(
   const notes: string[] = [];
   const props = p.props.filter((x) => {
     const kind = o.vehicles.get(x.sprite);
-    if (!kind) return true;
+    if (!kind || pictured(p, x)) return true;
     if (o.room) {
       notes.push(`prop ${x.id} left out: a ${kind} cannot be inside a room`);
       return false;

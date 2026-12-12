@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageCameraKey, type StageProp } from '@docengine/core';
-import { ACTOR_HEIGHT, FLOOR_Y, flies, halfWidth, isInsertCard } from './rules.ts';
+import { ACTOR_HEIGHT, FLOOR_Y, flies, halfWidth, isInsertCard, pictured } from './rules.ts';
 import type { Stand } from './surfaces.ts';
 
 /**
@@ -113,13 +113,14 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
   // leaves the things their size (a coin 0.03 tall was 0.029 in a shot whose people were moved and 0.03 in the next).
   const kp = propScaleOf(stand) >= SET_SCALE_STILL.scale ? 1 : propScaleOf(stand);
   const sized = (x: StageProp) => (kp === 1 ? x.height : round3(Math.max(0.02, x.height * kp)));
-  const things = p.props.filter((x) => !x.piece).length;
+  // A thought bubble's picture of a thing (KI-805) is not drawn its size against a person: it is its bubble's size.
+  const things = p.props.filter((x) => !x.piece && !pictured(p, x)).length;
   const thingsNote = (k: number) => `${things} thing(s) drawn their size against a person here (${Math.round(kp * 100)}% of the staging's, not ${Math.round(k * 100)}%), the same in every shot of the place (KI-804)`;
   if (!s) {
     // Standing there already: its things are still their size against the set's adult, each on the foot it had.
     if (!things || kp === 1) return { params: p, notes: [], past: 0 };
     const props = p.props.map((x) => {
-      if (x.piece) return x;
+      if (x.piece || pictured(p, x)) return x;
       const height = sized(x);
       if (flies(x)) return { ...x, height };
       return { ...x, height, keys: x.keys.map((key) => (key.y < 0 || key.y > 1 ? key : { ...key, y: round3(key.y + (x.height - height) / 2) })) };
@@ -143,8 +144,10 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
   const same = Math.abs(kp - k) < 1e-9;
   const props = p.props.map((x) => {
     // A piece of the set is cut from it where it is: it stays there, at its size. A thing in the air (KI-802) is at the
-    // set's size, its path the flight pass's to lay in the set's sky.
+    // set's size, its path the flight pass's to lay in the set's sky. A thought bubble's picture of a thing (KI-805) is
+    // laid on the set with its bubble, where it is in the bubble and as large against it.
     if (x.piece) return x;
+    if (pictured(p, x)) return { ...x, height: round3(Math.max(0.02, x.height * k)), keys: x.keys.map((key) => ({ ...key, x: round3(offX(key.x)), y: round3(offY(key.y)) })) };
     // Its size against the set's adult (KI-804), its foot where the staging's scale puts it.
     const height = sized(x);
     if (flies(x)) return { ...x, height };

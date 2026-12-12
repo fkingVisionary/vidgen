@@ -18,7 +18,7 @@ import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { seatedThrough } from './seated.ts';
 import { SAME_SPOT, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
-import { FLOOR_Y, flies } from './rules.ts';
+import { FLOOR_Y, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
 import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
@@ -285,6 +285,18 @@ function atSetScale<T extends { params: RenderStageParams; notes: string[] }>(f:
   return { ...f, params: ok.data, notes: [...f.notes, ...s.notes] };
 }
 
+/**
+ * A stage scene with what its thought bubbles hold drawn in them as their pictures of the things (KI-805, picturesIn),
+ * each as wide as its drawing; as it was where that would make it invalid (and a note says so).
+ */
+function withPictures<T extends { params: RenderStageParams; notes: string[] }>(f: T, aspect: SpriteAspect | undefined, sceneMs: number): T {
+  const laid = picturesIn(f.params, aspect);
+  if (laid.props.every((x, i) => x === f.params.props[i])) return f;
+  const ok = RenderStageParams.safeParse({ ...f.params, props: laid.props });
+  if (!ok.success || stageIssues(ok.data, sceneMs).length) return { ...f, notes: [...f.notes, "drawing what the thought bubbles hold in them skipped: it would have made the scene invalid"] };
+  return { ...f, params: ok.data, notes: [...f.notes, ...laid.notes] };
+}
+
 /** What a scene says of its drawings off their person's model (KI-796): those not shown, and those shown for want of a stand-in. */
 const offModelNotes = (swapped: readonly string[], kept: readonly string[]): string[] => {
   const named = (xs: readonly string[]) => [...new Set(xs)].map((x) => /([^/]+\/[^/]+)\.png$/.exec(x)?.[1] ?? x);
@@ -387,7 +399,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // where the set has several (KI-781), its picture's plain foot carried down where its place's shots need it (KI-783).
   const floored = dressed.scenes.map((x): Floored<ReturnType<typeof finalizeStage>> | null => {
     if (x.template !== 'stage') return null;
-    const whole = finalizeStage(x, has);
+    // What a thought bubble holds is its picture of the thing, by its drawing's width (KI-805): before anything is set
+    // on a floor, spaced, sized to its place or flown.
+    const whole = withPictures(finalizeStage(x, has), a.spriteAspect, x.endMs - x.startMs);
     // A drawing off its person's model is not shown where another of theirs in the shot can stand in (KI-796).
     const model = a.offModel ? withoutOffModel(whole.params, a.offModel, { low: lowDrawn, reference: referenceDrawn }) : null;
     const modelled = model?.swapped.length ? RenderStageParams.safeParse(model.params) : null;
