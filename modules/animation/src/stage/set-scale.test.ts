@@ -1,9 +1,10 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import type { PlannedScene } from './plan.ts';
+import { continuityFlags, type ContinuityScene } from './continuity.ts';
+import { PERSON_HEIGHT, type PlannedScene } from './plan.ts';
 import { FLOOR_Y } from './rules.ts';
-import { SET_SCALE_STILL, STAGED_ADULT, setScaleOf, stagedAdult, toSetScale } from './set-scale.ts';
+import { SET_SCALE_STILL, STAGED_ADULT, propScaleOf, setScaleOf, stagedAdult, toSetScale } from './set-scale.ts';
 import { spaceActors } from './spacing.ts';
 import { MAX_TABLE_RISE, groundedSurfaces, tableRiseOf } from './staging.ts';
 import { FLOORS_LINE, KEEP_CLEAR_LINE, SOLIDS_LINE, STAND_LINE, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type SetSurfaces, type Stand } from './surfaces.ts';
@@ -186,6 +187,123 @@ describe('the staging laid on the set at its own scale (KI-694)', () => {
     expect(child.height).toBeCloseTo(0.3 * (0.13 / STAGED_ADULT), 3);
     const tall = toSetScale(stage({ actors: [actor('a', 0.5, { height: 0.6 })] }), HANGAR_STAND).params.actors[0]!;
     expect(tall.height).toBeCloseTo(0.13, 3);
+  });
+});
+
+describe('a thing is its size against a person, the same in every shot of a place (KI-804)', () => {
+  const HELI = 'cast/props/heli.png';
+  /** One and a half people tall as the plan sizes it (0.825 of the frame against the staging's person), standing on the staging's floor. */
+  const heli = (o: Partial<StageProp> = {}): StageProp => ({ id: 'heli', sprite: HELI, height: 0.825, keys: [{ atMs: 0, x: 0.7, y: FLOOR_Y - 0.825 / 2 }], arc: 0, zIndex: 9, placement: 'rests', ...o });
+  const note = (kp: number, k: number) => `1 thing(s) drawn their size against a person here (${kp}% of the staging's, not ${k}%), the same in every shot of the place (KI-804)`;
+
+  it('the person every prop is sized against is the one the plan sizes it by', () => {
+    expect(STAGED_ADULT).toBe(PERSON_HEIGHT);
+    expect(propScaleOf(HANGAR_STAND)).toBeCloseTo(0.13 / 0.55, 9);
+    // Never grown: on a set that draws its people taller than the staging does, a thing is as staged.
+    expect(propScaleOf({ person: 0.7 })).toBe(1);
+  });
+
+  it("story 1's helicopter on the roof: the same height however tall its shot staged its people, its foot on the set's floor", () => {
+    // The staging draws its people anything from 0.45 to 0.65 of the frame tall; shrunk with them it was 0.24, 0.2 and 0.17.
+    const shots = [0.45, 0.55, 0.65].map((height) => toSetScale(stage({ actors: [actor('a', 0.3, { height })], props: [heli()] }), HANGAR_STAND));
+    expect(shots.map((r) => r.params.props[0]!.height)).toEqual([0.195, 0.195, 0.195]);
+    for (const r of shots) {
+      const k = r.params.props[0]!.keys[0]!;
+      expect(k.y + 0.195 / 2).toBeCloseTo(HANGAR_STAND.y, 2);
+      expect(valid(r.params)).toBe(true);
+    }
+    // The people are at the set's scale as before, whatever their things are.
+    expect(shots.map((r) => r.params.actors[0]!.height)).toEqual([0.13, 0.13, 0.13]);
+    // Said where it is not what shrinking with the people gave.
+    expect(shots.map((r) => r.notes.filter((n) => n.includes('KI-804')))).toEqual([[note(24, 29)], [], [note(24, 20)]]);
+    // Against the people it stands by it is one and a half of them in each.
+    for (const r of shots) expect(r.params.props[0]!.height / r.params.actors[0]!.height).toBeCloseTo(1.5, 9);
+  });
+
+  it('where the staging puts it stays the staging: beside its people as composed, a throw from off the frame still from there', () => {
+    const before = stage({ actors: [actor('a', 0.3, { height: 0.65 })], props: [heli(), { id: 'rock', sprite: 'cast/props/rock.png', height: 0.12, keys: [{ atMs: 0, x: -0.2, y: 0.3 }, { atMs: 900, x: 0.4, y: FLOOR_Y - 0.06 }], arc: 120, zIndex: 31, placement: 'moves' }] });
+    const { params } = toSetScale(before, HANGAR_STAND);
+    const k = 0.13 / 0.65;
+    const kp = 0.13 / 0.55;
+    const [h, rock] = params.props;
+    // Its middle as far from the people's as composed, at the staging's scale.
+    expect(h!.keys[0]!.x).toBeCloseTo(params.actors[0]!.x + (0.7 - 0.3) * k, 3);
+    expect(rock!.keys[0]!.x).toBe(-0.2);
+    expect(rock!.height).toBeCloseTo(0.12 * kp, 3);
+    // Nothing is drawn smaller than the stage draws at all.
+    expect(toSetScale(stage({ actors: [actor('a', 0.3)], props: [heli({ height: 0.05 })] }), HANGAR_STAND).params.props[0]!.height).toBe(0.02);
+    // It lands on the set's floor: its foot where the staging's foot went.
+    expect(rock!.keys[1]!.y + rock!.height / 2).toBeCloseTo(HANGAR_STAND.y, 2);
+    expect(rock!.arc).toBe(Math.round(120 * k));
+  });
+
+  it('one in the air is that size too, its path left to the flight pass; a piece of the set is as it was cut', () => {
+    const path = [{ atMs: 0, x: -0.2, y: 0.2 }, { atMs: 3000, x: 0.6, y: 0.3 }];
+    const piece: StageProp = { id: 'counter', sprite: 'cast/cut/counter.png', height: 0.3, keys: [{ atMs: 0, x: 0.2, y: 0.8 }], arc: 0, zIndex: 40, piece: true };
+    const { params } = toSetScale(stage({ actors: [actor('a', 0.3, { height: 0.65 })], props: [heli({ placement: 'flies', keys: path }), piece] }), HANGAR_STAND);
+    expect(params.props[0]).toMatchObject({ height: 0.195, keys: path });
+    expect(params.props[1]).toEqual(piece);
+  });
+
+  it('on a set whose people stand as staged its things are still their size against its adult, each on the foot it had', () => {
+    // People staged 0.5 tall on a set that draws them 0.5 tall: nothing to lay out, but a prop is sized against 0.55.
+    const stand: Stand = { y: FLOOR_Y, x0: 0, x1: 1, person: 0.5 };
+    const there = stage({ actors: [actor('a', 0.3, { height: 0.5 })], props: [heli()] });
+    expect(setScaleOf(there, stand)).toBeNull();
+    const r = toSetScale(there, stand);
+    expect(r.params.props[0]!.height).toBe(0.75);
+    expect(r.params.props[0]!.keys[0]!.y + 0.75 / 2).toBeCloseTo(FLOOR_Y, 3);
+    expect(r.params.props[0]!.keys[0]!.x).toBe(0.7);
+    expect(r.params.actors).toBe(there.actors);
+    expect(r.notes).toEqual([note(91, 100)]);
+    // The same size in a shot of the place staged with taller people.
+    const taller = toSetScale(stage({ actors: [actor('a', 0.3, { height: 0.6 })], props: [heli()] }), stand);
+    expect(taller.params.props[0]!.height).toBe(0.75);
+    // A set at the staging's own scale: as staged, the scene itself.
+    const same = stage({ actors: [actor('a', 0.3)], props: [heli()] });
+    expect(toSetScale(same, { y: FLOOR_Y, x0: 0, x1: 1, person: 0.55 }).params).toBe(same);
+  });
+
+  it('a set that draws its people within a whisker of the staging leaves its things their size, in every shot alike', () => {
+    // A coin 0.03 tall on a set whose adult is 0.54 of the frame (the staging's is 0.55): it was 0.029 in a shot whose
+    // people were stood on the set's floor and 0.03 in the next, where they stood there already.
+    const coin = (): StageProp => ({ id: 'coin', sprite: 'cast/props/coin.png', height: 0.03, keys: [{ atMs: 0, x: 0.6, y: FLOOR_Y - 0.015 }], arc: 0, zIndex: 9, placement: 'rests' });
+    const stand: Stand = { y: FLOOR_Y, x0: 0, x1: 1, person: 0.54 };
+    const there = stage({ actors: [actor('a', 0.3)], props: [coin()] });
+    expect(setScaleOf(there, stand)).toBeNull();
+    expect(toSetScale(there, stand).params).toBe(there);
+    // The same set with its floor a little higher in its picture: the people are stood on it, the coin with them.
+    const moved = toSetScale(there, { ...stand, y: 0.9 });
+    expect(moved.params.actors[0]!.y).toBe(0.9);
+    expect(moved.params.props[0]!.height).toBe(0.03);
+    expect(moved.params.props[0]!.keys[0]!.y + 0.015).toBeCloseTo(0.9, 3);
+    // A set that draws its people smaller than that sizes its things, in both kinds of shot alike.
+    const smaller: Stand = { ...stand, person: 0.5 };
+    expect(toSetScale(stage({ actors: [actor('a', 0.3, { height: 0.5 })], props: [coin()] }), smaller).params.props[0]!.height).toBe(0.027);
+    expect(toSetScale(there, smaller).params.props[0]!.height).toBe(0.027);
+  });
+
+  it('in the scene builder: two shots of a place staged with people of different heights draw the helicopter the same, on one spot', () => {
+    const planned = (id: string, i: number, params: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params, source: 'choreography', notes: [], needs: [], fallback: { params, needs: [] }, fallbackReasons: [] });
+    const shot = (height: number) => stage({ actors: [actor('pilot', 0.3, { height, enter: { atMs: 0, from: 'here' } })], props: [heli()] });
+    const built = buildScenes({
+      planned: [planned('SH001', 0, shot(0.65)), planned('SH002', 1, shot(0.45))],
+      has: () => true,
+      anchorPath: null,
+      ambient: new Map(),
+      surfaces: new Map([[HANGAR, { floorY: 0.76, surfaces: [], keepClear: [], stand: HANGAR_STAND }]]),
+      maxHold: 60_000,
+      motion: 'calm',
+      grounded: true,
+      spriteAspect: (path) => (path === HELI ? 2 : 0.5),
+      large: { sprites: new Set([HELI]), maxHeight: 0.9 },
+      places: { rooms: new Map(), vehicles: new Map([[HELI, 'helicopter']]) },
+    });
+    const helis = built.final.map((x) => (x.params as RenderStageParams).props.find((y) => y.sprite === HELI)!);
+    expect(helis.map((x) => x.height)).toEqual([0.195, 0.195]);
+    expect(helis[1]!.keys[0]).toEqual(helis[0]!.keys[0]);
+    const checked: ContinuityScene[] = built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
+    expect(continuityFlags(checked, undefined, undefined, { large: (s) => s === HELI }).filter((f) => f.detail.includes('object'))).toEqual([]);
   });
 });
 

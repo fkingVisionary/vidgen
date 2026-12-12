@@ -1,4 +1,5 @@
 import type { RenderStageParams, StageProp } from '@docengine/core';
+import { propMirroredAt } from '@docengine/render';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
@@ -6,6 +7,7 @@ import { FLOOR_LABEL_MAX } from './place.ts';
 import { aloftAt } from './flight.ts';
 import { FLOOR_Y, flies, isInsertCard } from './rules.ts';
 import { onTheFloor, type LargeProps } from './scale.ts';
+import { setOffFrom } from './prop-cuts.ts';
 
 /**
  * Prop physics (2026-12-06, after floating windows, parchments, pipes and
@@ -456,41 +458,103 @@ function nearestLine(x: number, y: number, height: number, s: SetSurfaces | null
 /** Where each object came to rest in a place: sprite → the x of each copy, in the order of the scene's props. */
 export type Placed = Map<string, number[]>;
 
+/** The way each of them faced there (mirrored or not), copy by copy as Placed has their spots. */
+export type Faced = Map<string, boolean[]>;
+
+/** Whether a moving prop is a large object setting off from inside the picture (a van that stood here driving away). */
+const setsOff = (prop: StageProp, large: ((sprite: string) => boolean) | undefined): boolean =>
+  !!large?.(prop.sprite) && prop.placement === 'moves' && prop.keys.length > 1 && inFrame(prop.keys[0]!.x, prop.keys[0]!.y);
+
 /**
  * A prop set down stays where it was put (PILOT-FIX-4): in a later shot in the same place, a resting prop of a sprite
  * that came to rest there before is given that spot again (copy by copy, in order), so a box put down at the hangar door
- * does not jump about from shot to shot. A prop on the move is left as staged; where it stops is remembered.
+ * does not jump about from shot to shot. A prop on the move is left as staged; where it stops is remembered. One staged
+ * within a whisker of where it was put is exactly there (KI-804: a large object 0.007 of the frame aside at a cut
+ * twitched), and nothing is said of it.
+ *
+ * It faces the way it faced there too (`faced`, KI-803: a helicopter that landed nose to the left stood nose to the
+ * right in the next shot, and turned round again in the one after). And a large object that moves off from inside the
+ * picture (`large`: a vehicle, a machine) sets off from where the place has it, not from where its shot staged it
+ * standing: a van left at the gate drove away from the middle of the yard.
  */
-export function keepInPlace(p: RenderStageParams, before: Placed | undefined): { params: RenderStageParams; notes: string[] } {
+export function keepInPlace(p: RenderStageParams, before: Placed | undefined, o: { faced?: Faced | undefined; large?: ((sprite: string) => boolean) | undefined } = {}): { params: RenderStageParams; notes: string[] } {
   if (!before?.size || isInsertCard(p)) return { params: p, notes: [] };
   const seen = new Map<string, number>();
   const notes: string[] = [];
-  const props = p.props.map((prop) => {
-    if ((prop.placement ?? 'rests') !== 'rests' || prop.attachTo !== undefined) return prop;
+  let kept = false;
+  const props = p.props.map((prop): StageProp => {
+    if (prop.attachTo !== undefined) return prop;
+    const rests = (prop.placement ?? 'rests') === 'rests';
+    if (!rests && !setsOff(prop, o.large)) return prop;
     const n = seen.get(prop.sprite) ?? 0;
     seen.set(prop.sprite, n + 1);
     const x = before.get(prop.sprite)?.[n];
-    if (x === undefined || prop.keys.every((k) => Math.abs(k.x - x) <= 0.01)) return prop;
-    notes.push(`prop ${prop.id} kept where it was put in this place before`);
-    return { ...prop, keys: prop.keys.map((k) => ({ ...k, x })) };
+    if (x === undefined) return prop;
+    const flip = o.faced?.get(prop.sprite)?.[n];
+    if (!rests) {
+      // The keys that hold it where it starts move with it, facing the way it faced; the rest of its way is as staged,
+      // nose first (it turns round as it sets off where its way now runs the other way).
+      const off = setOffFrom(prop, { x, ...(flip !== undefined ? { flip } : {}) });
+      if (JSON.stringify(off) === JSON.stringify(prop)) return prop;
+      if (Math.abs(prop.keys[0]!.x - x) > 0.01) notes.push(`prop ${prop.id} sets off from where it stood in this place`);
+      if (!!off.flip !== !!prop.flip || JSON.stringify(off.turns ?? []) !== JSON.stringify(prop.turns ?? [])) notes.push(`prop ${prop.id} faces the way it faced in this place as it sets off${off.turns?.length !== (prop.turns?.length ?? 0) ? ', and turns round to go nose first' : ''}`);
+      kept = true;
+      return off;
+    }
+    const turned = flip !== undefined && !prop.turns?.length && !!prop.flip !== flip;
+    if (!turned && prop.keys.every((k) => k.x === x)) return prop;
+    if (!prop.keys.every((k) => Math.abs(k.x - x) <= 0.01)) notes.push(`prop ${prop.id} kept where it was put in this place before`);
+    if (turned) notes.push(`prop ${prop.id} faces the way it faced in this place before`);
+    kept = true;
+    const { flip: _flip, ...rest } = prop;
+    return { ...(turned ? rest : prop), ...(turned && flip ? { flip: true } : {}), keys: prop.keys.map((k) => ({ ...k, x })) };
   });
-  return notes.length ? { params: { ...p, props }, notes } : { params: p, notes };
+  return kept ? { params: { ...p, props }, notes } : { params: p, notes };
 }
 
-/** The spots a scene's objects came to rest on (a resting prop, or a moving one that stops inside the frame), merged over `before`. */
-export function placedAfter(p: RenderStageParams, before: Placed | undefined): Placed {
-  const out: Placed = new Map(before ?? []);
-  if (isInsertCard(p)) return out;
-  const here = new Map<string, number[]>();
+/** A scene's objects that came to rest in it (a resting prop, or a moving one that stops inside the frame), and the drawings it showed that did not. */
+function restedIn(p: RenderStageParams): { rested: StageProp[]; gone: Set<string> } {
+  const rested: StageProp[] = [];
+  const on = new Set<string>();
   for (const prop of p.props) {
-    if (prop.attachTo !== undefined) continue;
+    if (prop.attachTo !== undefined || prop.piece) continue;
+    on.add(prop.sprite);
     const last = prop.keys[prop.keys.length - 1]!;
     if ((prop.placement ?? 'rests') === 'moves' && !inFrame(last.x, last.y)) continue;
     // A thing that flies came to rest here only where it landed (KI-802).
     if (flies(prop) && (aloftAt(prop, last.y) || !inFrame(last.x, last.y))) continue;
-    here.set(prop.sprite, [...(here.get(prop.sprite) ?? []), last.x]);
+    rested.push(prop);
   }
+  for (const prop of rested) on.delete(prop.sprite);
+  return { rested, gone: on };
+}
+
+/**
+ * The spots a scene's objects came to rest on (a resting prop, or a moving one that stops inside the frame), merged over
+ * `before`. A drawing the scene showed that did not come to rest in it has left the place (it drove out of the picture,
+ * or flew off): the place no longer has a spot for it, so one that comes back is put down where its shot stages it
+ * (KI-803: a helicopter coming back landed on its old spot, where someone now stood, and they were moved aside).
+ */
+export function placedAfter(p: RenderStageParams, before: Placed | undefined): Placed {
+  const out: Placed = new Map(before ?? []);
+  if (isInsertCard(p)) return out;
+  const { rested, gone } = restedIn(p);
+  const here = new Map<string, number[]>();
+  for (const prop of rested) here.set(prop.sprite, [...(here.get(prop.sprite) ?? []), prop.keys[prop.keys.length - 1]!.x]);
+  for (const sprite of gone) out.delete(sprite);
   for (const [sprite, xs] of here) out.set(sprite, xs);
+  return out;
+}
+
+/** The way each of them faced when the scene ended (`sceneMs`), merged over `before` as placedAfter merges their spots. */
+export function facedAfter(p: RenderStageParams, sceneMs: number, before: Faced | undefined): Faced {
+  const out: Faced = new Map(before ?? []);
+  if (isInsertCard(p)) return out;
+  const { rested, gone } = restedIn(p);
+  const here = new Map<string, boolean[]>();
+  for (const prop of rested) here.set(prop.sprite, [...(here.get(prop.sprite) ?? []), propMirroredAt(prop, Math.max(0, sceneMs - 1))]);
+  for (const sprite of gone) out.delete(sprite);
+  for (const [sprite, flips] of here) out.set(sprite, flips);
   return out;
 }
 

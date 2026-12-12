@@ -2596,9 +2596,9 @@ floor behind the people") for an aircraft in flight, and nothing else.
   the fixed code and looked at: the helicopter crosses the sky nose first. Nothing else in story 1 changes size or
   is mirrored at a cut (the continuity count is as it was). In production it shows only in a fresh render, which is the
   owner's to start.
-- **Left.** A library set with the story's aircraft painted in (story 1's three roofs, and the police hangar with
-  two others): the landing on the roof and the lift-off are still not shown, and the roof still shows the helicopter
-  after it has left (KI-803, next). Nothing flies but an aircraft (a rocket, a drone, a bird). The choreographer's
+- **Left.** A library set with the story's aircraft painted in (story 1's two roofs whose words have it, and the
+  police hangar with two others): the landing on the roof and the lift-off are still not shown, and the roof still
+  shows the helicopter after it has left (KI-803; since SW-067 such a roof is staged in a twin without it). Nothing flies but an aircraft (a rocket, a drone, a bird). The choreographer's
   first brief does not yet say which sets show open sky. A standing aircraft is not yet something the people are
   spaced around. The painter is not told which way to draw an aircraft facing, and a ground vehicle is drawn as it
   was painted, whichever way it drives. A helicopter's front read from an unusual drawing can be wrong. A set that
@@ -2611,3 +2611,176 @@ sees); a painted picture of each flight (new paid art for every such shot, and n
 choreographer sizing and turning the aircraft (sizes and facing are code everywhere else, and a model's sizes were
 the toy cars of render 3); a paid vision call for which way an aircraft faces (the shape gives it free, and the
 review sees the drawing anyway).
+
+## SW-067: A vehicle the story casts is never also part of a picture it is staged in, and a thing is one size in a place
+
+Date: 2026-12-12. Status: decided by the technical lead (engineering autonomy: no new service, no new art direction,
+no paid call in a render that needs none; a story that stages its own vehicle in a library place painted with one has
+that place painted once more, a few cents, once per place), on the owner's note after watching the opening the system
+built: "a few empty scenes like this one but it's looking really strange keep pushing until the system is basically
+flawless front to back I don't want to have to be fixing issues like this throughout the build and future". Built as
+KI-803 and KI-804, under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the
+report. It finishes what SW-066 left open (a library set with the story's aircraft painted in).
+
+- **Why the roof showed no landing.** The library's depot roof was painted from the words "Flat depot roof with the
+  glass pyramid in the middle above the atrium, helicopter to one side": the robbers' helicopter is part of that
+  picture. Story 1 casts that helicopter as a prop, lands it on that roof and lifts it off again, and each of those
+  shots lost it: a prop of a kind its set has painted in is left out (two helicopters on one roof would be worse),
+  and the choreographer is told not to stage one there. So the painted helicopter stood still through the take-off
+  the narrator describes, was still on the roof after the story said it had gone, and was another drawing than the
+  one that flies in the other shots. A set painted new is described without the vehicles the story moves (SW-066),
+  but a set reused from the library was painted before this story was known.
+- **The rule.** A vehicle the story casts as a prop is never also part of a picture it is staged in. It is decided
+  before anything is staged, from the words each picture is painted from (the library's for a set it has, the art
+  director's for a new one). Where those words have one vehicle standing in the picture that the story casts a prop
+  of, the story is staged in a picture of the same place without it. For a library set that is a twin: a set of its
+  own beside the first, painted once from the art director's description of the place with the vehicle left out of
+  the words, kept in the library, and reused by every later story that needs it; the first picture stays as it is
+  for stories that cast no such vehicle. For a set this render is yet to paint it is the same set, described without
+  the vehicle. An image model paints what a "without" names, so the description says nothing of the vehicle at all.
+- **Where not.** Where the words name several of the kind ("two helicopters inside"): those are the place's own, and
+  a hangar without its helicopters is another place; a prop of the kind is left out there, as before. Where the
+  story casts no vehicle of that thing: the painted one is scenery (a platform painted with a train is as it is for
+  a story that casts a fire engine, which may stand on it). Where the words only mention the thing without standing
+  one in the picture ("a painted spot for the helicopter", "a helicopter pad", "no cars"): said in a note, left as it
+  is. Where the description is of nothing but the vehicle. And only vehicles: a desk or a table painted into a room
+  is the room's.
+- **Reading a place's words.** A vehicle the words name stands in the picture only where nothing says otherwise. Not
+  after "after", "before", "once", "minus", "until", "without", "like" or "than" ("the roof after the helicopter
+  left"); not where the words say it is not shown, gone, left, away, out of shot, out on a call, elsewhere or left
+  out; not far off ("far out at sea", "on the horizon", "in the distance", "high in the sky"); not a word in another
+  sense ("the coach on the touchline", "a camel train", "a train of wounded men", "a wooden plane on the workbench",
+  "a raft of paperwork"). It stands there all the same where the words only say where ("not far from the gate", "left
+  at the kerb", "left of the pyramid", "off to one side"), after a verb that puts it there ("next to the postbox stands
+  a red car"), and in the air over the place ("a helicopter hovering overhead"). A fire truck is a fire engine; "a
+  boat" or "a ship" may be any boat or ship, so it is the story's one boat or ship where the story casts one. Where
+  the place is described without it, what the words say of the vehicle goes with it: a state it is in ("at anchor",
+  "under sail", "in flames", "under repair", "up on blocks", "out of service"), how it looks ("white with a red
+  stripe"), and its own parts after where it stood ("its back doors open", "rotors still turning"); what is the
+  place's stays ("the glass pyramid, its panes lit from below"), and no link or mark is left hanging ("a square with a
+  fountain and, to the right, a tram waiting." is "A square with a fountain.").
+- **The choreographer is told.** The set's line in its brief says the vehicle is not in this picture and names the
+  prop: stage it in every shot of the set that has it there, standing, arriving or leaving. For every other set the
+  older rule stands word for word (never stage a vehicle where one is painted in).
+- **Only where it holds up.** A place made without its vehicle that no shot then stages the story's own in would
+  show no vehicle at all, where its picture had one in every shot: worse than the fault this mends. So once the
+  story is staged, such a place goes back to how the art director had it (the library's picture, the vehicle in it;
+  a new set as it was described), before anything is painted for it, and the report says so. Kind by kind: a place
+  whose words have two of the story's vehicles, of which the shots stage one, is made without that one alone. And a
+  twin that cannot be had (the picture service refuses it, it fails its checks after its tries, the budget) would
+  leave every shot of its place with no place at all, which stops a render that paints for real: the place goes
+  back to the library's picture too, the story is planned again in it, and the report says the place could not be
+  painted without the vehicle. The next render tries the twin again. And the story's own vehicle a place is made
+  without is drawn before any set is painted: where it cannot be had (it fails its checks after its tries, the
+  budget, a refusal), the place goes back to its picture with the vehicle in it (a new set to the words it was
+  described with), nothing is painted for the place without it, and the report says the story's own could not be
+  drawn. Kind by kind again: a place made without two vehicles keeps the one whose drawing could not be had.
+- **What a picture has in it.** Where a picture is kept with the vehicle in it, the story's own is never drawn beside
+  it: left out, standing or flying. Where the picture was read for its vehicles (the labels of the things in it), the
+  reading decides: a painter can leave out what its words asked for, and words can be read wrong. Where it was not
+  read, the words it is painted from decide. Either way the words say which thing of its kind it is: another thing of
+  the kind is not the one in the picture (a platform painted with a train has no fire engine on it), and a word for
+  any of the kind ("a boat") says no other.
+- **The prop is the place's own, as the painted one was.** Where a shot leaves it standing, it stands in every later
+  shot of that picture, at that spot, that size and facing that way, however long the story was away and whichever
+  floor of the picture the shot's people stand on (the roof, and the yard below it in one drawing), until the story
+  shows the thing itself somewhere else or a shot of the place stages it on the move. Its insert card, its picture
+  in a thought, and a person in a pose named for it ("climbing into the helicopter") are not the thing somewhere
+  else. A copy a shot stages standing at another spot of the picture is that vehicle: it is drawn where the picture
+  has it. Where the last shot had it gone (in the air, or off the picture), the place is without it until a shot
+  brings it back, and has no spot for it: coming back, it lands or stands where its shot stages it. And within one
+  visit, a large object that a later shot opens on, standing, stood there since the story came to the place: it is
+  added to the visit's earlier shots, so nothing that size pops in at a cut and a take-off does not start from an
+  empty roof. Not where an earlier shot of the visit shows it arriving or standing elsewhere, and never across a
+  cutaway or a move in time.
+- **Landing, lift-off and driving off.** An aircraft that comes down lands where its drawing last stood in the place,
+  and stays there; a spot is one aircraft's, so two of one drawing never share one and none comes down on one standing
+  there. One that lifts off holds on the spot where it actually stands for the beat the staging gave it and climbs
+  from there. A vehicle that drives off sets off from where it stood, in any place and on any floor of the picture (it
+  is not slid along the ground to where its shot happened to stage it), nose first: one that drives off the other way
+  turns on its spot and holds a beat before it moves. Put back on the floor, a vehicle keeps the way it faced. One
+  that comes down within a step of its spot lands on the spot and stays there, at the size the place draws it; one the
+  story brings back after showing it elsewhere flies in to its spot, never hops from where it was left. And large
+  objects are kept apart after the story's copies are carried in: a copy standing where the story left it stays, and
+  what moves aside is what the shot itself staged (two copies the story left side by side stay as they were).
+- **One size in a place (KI-804).** The art director sizes every prop against a standing person, and each place draws
+  a person at its own scale (KI-694). A prop took its own shot's scale instead, so the same helicopter on the same
+  roof came out 0.35, 0.31, 0.29 and 0.30 of the frame tall in four shots, 10% smaller at one straight cut. Now a
+  thing is drawn at its size against the place's person, the same in every shot of the place, its foot where the
+  staging put it; never larger than staged, and left its size where the place draws people within a whisker of the
+  staging. One staged within a whisker of where it was put before is put exactly there (a large object 0.007 of the
+  frame aside at a cut twitched).
+- **Counted.** The report's cast plan carries a note for each set made without its vehicle, and for each left as it
+  was and why; the same notes go out as progress while the render runs. Each scene's row says which of the place's
+  vehicles stand there still, which were put where the picture has them, which large objects stand there from the
+  start of the visit, which props were left out because the picture has them, and where things were drawn their
+  size against a person. A twin that could not be painted is on the report's missing cast. The continuity check now
+  counts an object 3% larger or smaller at a cut (it was a tenth, which let the 10% above through; a difference
+  under 0.002 of the frame is not one), holds what stands on the ground to its size across a cutaway too, and counts
+  two large objects drawn over each other where they stand (`OVERLAP`).
+- **Reviewed.** Two more independent reviews, each with probes of its own: one of what the builder does with a place's
+  vehicle from shot to shot (fuzzed over thousands of shot sequences), one of the words, the twins and the render job.
+  They found eleven ways it could still go wrong, and each is now mended and a test: large objects carried into later
+  shots could be drawn over each other with nothing counted; in a picture with two floors, a vehicle staged moving on
+  the other floor jumped floor and size at a straight cut; a parked vehicle turned round as it drove off, and one that
+  stopped inside the frame drove backwards; words that say a vehicle has gone, is far off or is something else ("the
+  roof after the helicopter left", "a camel train") were read as it standing there; a twin was painted where the
+  story's own vehicle then could not be drawn, leaving the place with none; "a fire truck" was a lorry and "a boat"
+  not the story's lifeboat; and a state, a clause after the place and a few strips left words hanging. Run again, the
+  fuzzers find none of them (1,200 sequences on two-floor pictures, every one built).
+- **How it is measured.** The words read free on the real library and story 1's real plan: of the library's 98 sets
+  the reader finds a vehicle standing in four (one helicopter on each of the two roofs, two in each of the police
+  hangar's two pictures) and none wrongly (a hangar named for a helicopter firm, with an empty painted spot and a tow
+  bar, reads as none); story 1's plan gets one twin, the depot roof, and the hangar is left alone. Story 1 rebuilt (no
+  spend): as it is staged nothing appears or goes, and 17 things in 10 of its 107 scenes take their one size in their
+  place (by 15% at most, each on the foot it had); things drawn at several sizes in one place go from 1 of 19 to 0.
+  With the roof as its twin will be, the helicopter the choreographer had staged there is in all 14 shots of the roof
+  at one spot and one size (0.285 of the frame; it was 0.35, 0.31, 0.30 and 0.29), three of them shots that were left
+  empty (8 of 107 to 5), and the continuity count is as it was (18, all small objects; SIZE 0 at the new 3%). Staged
+  by hand to land and to lift off there, it comes down where it stood and climbs from there. End to end through the
+  real render job with stand-in services (MOCK, no spend), five renders, one for each way it can go: no helicopter
+  staged on the roof (made on the library's roof, nothing painted); the story's helicopter that cannot be drawn (the
+  roof kept as the library has it, nothing painted for it, the helicopter on the report's missing cast); the twin
+  refused by the picture service (the render still finishes, on the library's roof, the story's helicopter not drawn
+  beside the painted one); the twin painted once and the roof's scenes staged in it; and the next render reusing it,
+  painting nothing. After the two reviews' fixes story 1 rebuilds the same to the byte, as staged and with the roof as
+  its twin, and the new `OVERLAP` count is 0 in both.
+- **What it costs.** Nothing in a render that needs no twin. Where one is needed: one set painted (the library's roof
+  cost US$0.028) and the one reading every new set picture gets, a few cents together, once per library place; every
+  later story reuses it. Such a render's checkpoint version changes (`scale-4`), so staging saved before this is not
+  reused. In production it shows only in a fresh render, which is the owner's to start.
+- **Left.** The twin is painted again from words, so it is the same place and not the same picture: an edit of the
+  first picture that takes only the vehicle out would keep it stroke for stroke (a paid edit model, not built). A
+  picture with a vehicle its words do not name is not found before staging (the prop is then left out there by its
+  reading, as before). A twin whose painter adds the vehicle anyway is not caught before staging either (the same,
+  with a note). A reading that misses a vehicle painted in a picture kept with it lets the story's own be drawn beside
+  it (the reading of story 1's roof named its helicopter, which is how the fault was first seen). The words' reader
+  takes "a parked car and another car passing" as one car, and what the words hang on the vehicle goes with it ("a
+  helicopter beside the water tank" loses the tank); a second of a kind named with "the" is read as the first ("a
+  security van by the gate and the getaway van behind it" loses both vans); "a big plane by the fountain" is an
+  aircraft, though it may be a tree. A twin the plan names itself whose story's own vehicle cannot be drawn keeps its
+  picture without it. Two pictures of one place (the roof whole, the roof with its broken pane) are two places for
+  what stands in them. A re-staging that takes the only staging of the vehicle out of a twin leaves the twin without
+  it. Where a place is left with the vehicle in its picture, a re-staging's brief does not yet say so (the prop it
+  stages there is left out). A large object that comes on later than a shot's opening is not carried back to the
+  visit's start. A place that was not made without its vehicle has no memory of a large object beyond a cutaway. The
+  first shot that leaves the place's vehicle standing decides where in the picture it stands; which floor of a picture
+  it belongs on is not asked. A large object that is not the place's own is brought back across at most two cutaways.
+  A standing vehicle is not yet something the people are spaced around. A thing drawn inside a thought bubble is still
+  put on the floor (KI-805, next).
+
+Alternatives not taken: flying the prop over the painted copy (two helicopters on one roof: the fault SW-066 would not
+make); taking the vehicle out of the library's picture with an image-editing model (a new paid service and a new kind
+of call, for a picture the painter makes for cents; kept as a later refinement); telling the art director never to
+reuse such a set (an instruction is not a guarantee, and the library's pictures would be lost to every story with a
+vehicle); finding the vehicle in the picture instead of in its words (the picture's reading comes after painting, and
+the choreographer must be told before staging; the words are what the picture was painted from); letting the words
+decide over a reading of the picture (words can be read wrong and a painter can leave a thing out, and a story's own
+vehicle left out of a picture without one is a place with no vehicle at all); reading an aircraft in the air over the
+place as not in its picture (the second review's suggestion: it is painted there, so the story's own would fly beside
+it; read as there, the place is made without it and the story's own flies there alone); drawing the story's own
+vehicles after the sets (a twin painted for a vehicle that then cannot be had is paid for and shows no vehicle);
+deciding after the staging (the choreographer is told not to stage a vehicle where one is painted in, so it would
+never be staged); keeping the twin whatever the staging did (a place with no vehicle at all where its picture had
+one); failing the render when the twin cannot be painted (the library has a good picture of the place); sizing a thing
+by its shot's people (what made one helicopter four sizes on one roof).

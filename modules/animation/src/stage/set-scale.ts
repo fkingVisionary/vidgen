@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, type RenderStageParams, type StageCameraKey } from '@docengine/core';
+import { RENDER_LIMITS, type RenderStageParams, type StageCameraKey, type StageProp } from '@docengine/core';
 import { ACTOR_HEIGHT, FLOOR_Y, flies, halfWidth, isInsertCard } from './rules.ts';
 import type { Stand } from './surfaces.ts';
 
@@ -22,6 +22,12 @@ import type { Stand } from './surfaces.ts';
  *   on the stretch of floor. A piece of the set (cut from it) stays where it is; a key off the frame (a throw or a drop
  *   coming in) stays off it. On a set drawn at the staging's own scale it only stands the people on the set's floor
  *   line.
+ * - A thing is its size against a person (KI-804): the plan sizes every prop as a share of a standing person's height
+ *   (plan.ts's PERSON_HEIGHT, the staging's adult), so at the set's scale it is that share of the set's adult, the
+ *   same in every shot of the place. Shrunk with its shot's people it was not: the staging draws its people anything
+ *   from 0.45 to 0.65 of the frame tall, and a helicopter standing on story 1's roof came out 0.35, 0.31, 0.29 and
+ *   0.30 of the frame tall in four shots of it (10% smaller at one cut). Its foot goes where the staging's scale puts
+ *   it; never grown.
  * - The camera shows the staging as it was composed: as much closer as the staging shrank, as far as the zoom allows
  *   (RENDER_LIMITS.maxZoom, its zooms in proportion), looking where the staging went, inside the set. Where the zoom
  *   runs out, the people are drawn smaller than composed and nearer the middle of the picture. A shot with nobody in
@@ -37,6 +43,12 @@ import type { Stand } from './surfaces.ts';
 
 /** A standing adult as the staging draws one where it has nobody to go by (the middle of ACTOR_HEIGHT). */
 export const STAGED_ADULT = (ACTOR_HEIGHT.min + ACTOR_HEIGHT.max) / 2;
+
+/**
+ * How much of its staged size a thing is drawn at on a set whose adult is `stand.person` tall (KI-804): the set's adult
+ * over the person every prop is sized against (STAGED_ADULT, plan.ts's PERSON_HEIGHT); never grown.
+ */
+export const propScaleOf = (stand: Pick<Stand, 'person'>): number => Math.min(1, stand.person / STAGED_ADULT);
 
 /** Less than this is no change: a scale this near 1 with the feet line and the people's middle this near (shares of the frame). */
 export const SET_SCALE_STILL = { scale: 0.98, move: 0.005 } as const;
@@ -97,7 +109,23 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
   if (isInsertCard(p)) return { params: p, notes: [], past: 0 };
   const staged = p.actors.length || p.props.some((x) => !x.piece) || p.pops.length || p.shapes.length;
   const s = staged ? setScaleOf(p, stand) : null;
-  if (!s) return { params: p, notes: [], past: 0 };
+  // One rule for every shot of the place (KI-804): a set that draws its people within a whisker of the staging's size
+  // leaves the things their size (a coin 0.03 tall was 0.029 in a shot whose people were moved and 0.03 in the next).
+  const kp = propScaleOf(stand) >= SET_SCALE_STILL.scale ? 1 : propScaleOf(stand);
+  const sized = (x: StageProp) => (kp === 1 ? x.height : round3(Math.max(0.02, x.height * kp)));
+  const things = p.props.filter((x) => !x.piece).length;
+  const thingsNote = (k: number) => `${things} thing(s) drawn their size against a person here (${Math.round(kp * 100)}% of the staging's, not ${Math.round(k * 100)}%), the same in every shot of the place (KI-804)`;
+  if (!s) {
+    // Standing there already: its things are still their size against the set's adult, each on the foot it had.
+    if (!things || kp === 1) return { params: p, notes: [], past: 0 };
+    const props = p.props.map((x) => {
+      if (x.piece) return x;
+      const height = sized(x);
+      if (flies(x)) return { ...x, height };
+      return { ...x, height, keys: x.keys.map((key) => (key.y < 0 || key.y > 1 ? key : { ...key, y: round3(key.y + (x.height - height) / 2) })) };
+    });
+    return { params: { ...p, props }, notes: [thingsNote(1)], past: 0 };
+  }
   const k = s.scale;
   const X = (x: number) => s.to.x + (x - s.from.x) * k;
   const Y = (y: number) => s.to.y + (y - s.from.y) * k;
@@ -111,11 +139,18 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
     y: round3(clamp(Y(a.y), L.actorY.min, L.actorY.max)),
     height: round3(clamp(a.height * k, L.actorHeight.min, L.actorHeight.max)),
   }));
-  const props = p.props.map((x) =>
+  // Shrunk as much as its shot's people are (nobody in it, or people the staging's adult tall): the staging's own mapping.
+  const same = Math.abs(kp - k) < 1e-9;
+  const props = p.props.map((x) => {
     // A piece of the set is cut from it where it is: it stays there, at its size. A thing in the air (KI-802) is at the
     // set's size, its path the flight pass's to lay in the set's sky.
-    x.piece ? x : flies(x) ? { ...x, height: round3(Math.max(0.02, x.height * k)) } : { ...x, height: round3(Math.max(0.02, x.height * k)), arc: Math.round(x.arc * k), keys: x.keys.map((key) => ({ ...key, x: round3(offX(key.x)), y: round3(offY(key.y)) })) },
-  );
+    if (x.piece) return x;
+    // Its size against the set's adult (KI-804), its foot where the staging's scale puts it.
+    const height = sized(x);
+    if (flies(x)) return { ...x, height };
+    const footY = (y: number) => (same ? offY(y) : y < 0 || y > 1 ? y : clamp(Y(y + x.height / 2) - (x.height * kp) / 2, -L.offFrame, 1 + L.offFrame));
+    return { ...x, height, arc: Math.round(x.arc * k), keys: x.keys.map((key) => ({ ...key, x: round3(offX(key.x)), y: round3(footY(key.y)) })) };
+  });
   // A flight shot's camera shows the whole place (flight.ts): it is not taken in to the people.
   const flying = p.props.some(flies);
   const pops = p.pops.map((x) => ({ ...x, x: round3(unit(X(x.x))), y: round3(unit(Y(x.y))), size: Math.max(L.popSize.min, Math.round(x.size * k)) }));
@@ -144,5 +179,6 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
   const people = p.actors.length ? `a standing adult is drawn ${round2(stand.person)} of the frame tall here, the staging drew ${round2(stagedAdult(p.actors))}: ` : '';
   const how = shrunk ? `the staging shrunk to ${Math.round(k * 100)}% and stood on the set's floor (feet at ${round2(stand.y)})` : `the people stood on the set's floor (feet at ${round2(stand.y)})`;
   const camera = flying ? ', the camera on the whole place (something flies in the shot)' : s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
-  return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes: [`at the set's own scale (KI-694): ${people}${how}${camera}`], past: round3(Math.max(0, past)) };
+  const notes = [`at the set's own scale (KI-694): ${people}${how}${camera}`, ...(things && Math.abs(kp - k) >= 0.005 ? [thingsNote(k)] : [])];
+  return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes, past: round3(Math.max(0, past)) };
 }

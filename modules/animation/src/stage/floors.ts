@@ -1,4 +1,6 @@
-import type { Floor, SetSurfaces, Solid, Stand, Surface } from './surfaces.ts';
+import type { RenderStageParams, StageProp } from '@docengine/core';
+import type { LargeProps } from './scale.ts';
+import { propIssues, type Floor, type SetSurfaces, type Solid, type Stand, type Surface } from './surfaces.ts';
 
 /**
  * A set's floors (KI-781).
@@ -123,6 +125,34 @@ export function onFloor(s: SetSurfaces | null, floor: string | null | undefined)
   const label = i >= 0 ? s.floors[i]!.label : null;
   const pieces = s.pieces ? { pieces: s.pieces.filter((k) => k.floor === label) } : {};
   return { ...rest, floorY: f.y, stand: f, surfaces: s.surfaces.filter((x) => floorUnder(x, s) === i), ...solids, ...pieces };
+}
+
+/** How far past the ends of another floor's stretch a thing may be read and still stand on that floor (its reading's rounding). */
+const ON_STRETCH = 0.05;
+
+/**
+ * Whether a prop rests somewhere in its set's picture (KI-803): on the floor the scene's people stand on or a surface
+ * on it (`where`: that floor's view, as every prop a scene stages is held to), or, a large object (a vehicle, a
+ * machine), on another floor of the same picture (`full`: the picture's whole reading) along that floor's stretch
+ * wherever the frame shows it (one driving off from where it stood there leaves the frame along that floor). A
+ * place's own vehicle stands where its picture has it whichever floor a shot is on: the helicopter on the roof in the
+ * shot of the yard below it, where it is neither on the yard's ground nor in mid-air. A small thing is held to the
+ * floor its scene is on (a sack down in the basement is not the counting room's, KI-781). One rule for the builder
+ * that keeps the vehicle there and the check that reads the built scene, so the two never disagree (a prop the builder
+ * keeps is never sent back to be staged again).
+ */
+export function restsInPicture(p: RenderStageParams, prop: StageProp, where: SetSurfaces | null, full: SetSurfaces | null | undefined, maxHeight?: number, large?: LargeProps): boolean {
+  const alone = { ...p, props: [prop] };
+  if (!propIssues(alone, where, maxHeight, true, large).length) return true;
+  if (!large?.sprites.has(prop.sprite) || !full?.stand || !full.floors?.length) return false;
+  // Where it is in the picture: standing, or on its way (one driving off from where it stood goes out of the frame).
+  const seen = prop.keys.filter((k) => k.x > 0 && k.x < 1);
+  return [null, ...full.floors.map((f) => f.label)].some((label) => {
+    const view = onFloor(full, label);
+    const stand = view?.stand;
+    if (!view || !stand || view.floorY === where?.floorY) return false;
+    return seen.length > 0 && seen.every((k) => k.x >= stand.x0 - ON_STRETCH && k.x <= stand.x1 + ON_STRETCH) && !propIssues(alone, view, maxHeight, true, large).length;
+  });
 }
 
 /** The reading of the floor a scene's set stands its people on, from the readings by set picture (KI-781). */

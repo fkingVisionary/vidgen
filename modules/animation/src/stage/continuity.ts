@@ -5,8 +5,9 @@ import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
-import { SAME_SPOT, stillThere, taken } from './prop-cuts.ts';
-import { isInsertCard } from './rules.ts';
+import { SAME_SPOT, stillThere, taken, thingItself } from './prop-cuts.ts';
+import { FRAME_ASPECT, isInsertCard } from './rules.ts';
+import { SAME_LINE } from './scale.ts';
 
 /**
  * Continuity at the cuts within one place (KI-740), measured on the scenes as they are rendered: each stage scene
@@ -38,11 +39,13 @@ import { isInsertCard } from './rules.ts';
  *   not show it elsewhere meanwhile, no one in the new shot has it in hand, and no one who stood by it has gone);
  * - APPEAR: an object there from the second shot's first frame was not there when the first ended, though where it is
  *   was in its frame;
- * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width;
- * - SIZE, TURN (KI-802; a straight cut only): an object there on both sides is drawn larger or smaller, by at least
- *   OBJECT_SIZE_MIN, or mirrored. What flies is carried over a cut at its size, facing the way it faced (flight.ts);
- *   this says where anything was not. What hangs in the air is not held to a cutaway: gone when the story comes back,
- *   it flew on; there when it was not, it flew in.
+ * - MOVE: an object there on both sides of the cut is elsewhere, by at least MOVE_MIN of the frame's width (after a
+ *   cutaway, not one the story showed in a shot between: it may have been moved meanwhile);
+ * - SIZE, TURN (KI-802): an object there on both sides is drawn larger or smaller, by at least OBJECT_SIZE_MIN, or (a
+ *   straight cut only) mirrored. What flies is carried over a cut at its size, facing the way it faced (flight.ts);
+ *   this says where anything was not. After a cutaway a thing may have turned round, and what stands on the ground on
+ *   both sides is still the size it was (KI-804). What hangs in the air is not held to a cutaway: gone when the story
+ *   comes back, it flew on; there when it was not, it flew in; down where it was up, it landed.
  * A dissolve between the two is time passing: it is not checked.
  *
  * And within each shot (KI-726), whatever its place:
@@ -54,6 +57,11 @@ import { isInsertCard } from './rules.ts';
  *   to feet (motion.ts keepActorsInFrame), and no later step may cut off someone it held: this says where one did.
  *   Not someone still there at a cut whom the shot does not stage, walking off just after it (KI-792: the shot is
  *   framed without them).
+ * - OVERLAP (KI-803): two large objects (`large`: a vehicle, a machine) standing still on one ground line reach into
+ *   each other, by more than OVERLAP_MIN of the frame's width, when the shot opens or when it ends (`aspect`: their
+ *   pictures' shapes). The staging stands them side by side (scale.ts largeApart, and largeClear once the place's
+ *   objects are carried on): this says where one still stands in another. What flies, and what is on the move at that
+ *   moment, is not measured.
  */
 
 /** The most shots of other places between two shots of one place that are still checked against each other. */
@@ -62,14 +70,20 @@ export const MAX_CUTAWAYS = 2;
 export const MOVE_MIN = 0.0125;
 /** A person drawn this share of their height taller or shorter at a cut has grown or shrunk (13 px of a 1080-line frame's 0.6-tall person). */
 export const SIZE_MIN = 0.02;
-/** An object drawn this share of its size larger or smaller at a straight cut has grown or shrunk (KI-802). */
-export const OBJECT_SIZE_MIN = 0.1;
+/**
+ * An object drawn this share of its size larger or smaller at a cut has grown or shrunk (KI-802). Every shot of a
+ * place draws a thing one size (KI-804, set-scale.ts: its size against the set's adult), so 3% is a fault; it was 10%
+ * while a thing took its own shot's scale, and a helicopter 9.8% smaller at a cut went uncounted.
+ */
+export const OBJECT_SIZE_MIN = 0.03;
+/** ...and by at least this much of the frame's height: under it no one sees it (a coin 0.03 tall drawn 0.029). */
+export const OBJECT_SIZE_SEEN = 0.002;
 /** A head drawn this much larger or smaller from one pose to the next has grown or shrunk (KI-726). */
 export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -159,9 +173,40 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'CROP', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'OVERLAP', 'CROP', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
+/** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
+export const OVERLAP_MIN = 0.01;
+
+/** OVERLAP: large objects standing in each other when the shot opens or ends (see the file's comment). */
+function overlapFlags(s: ContinuityScene, large: (sprite: string) => boolean, aspect: SpriteAspect): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  if (isInsertCard(p)) return [];
+  const last = Math.max(0, s.endMs - s.startMs - 1);
+  const frame = 1000 / RENDER_LIMITS.fps;
+  let worst: { by: number; names: string; at: string } | null = null;
+  for (const [ms, at] of [[0, 'opens'], [last, 'ends']] as const) {
+    const standing = p.props.flatMap((prop) => {
+      if (!large(prop.sprite) || prop.attachTo !== undefined || prop.piece) return [];
+      const here = propAt(prop, ms, 'calm');
+      const near = propAt(prop, ms === 0 ? Math.min(last, frame) : Math.max(0, ms - frame), 'calm');
+      if (!here || !near || aloftAt(prop, here.y) || Math.abs(here.x - near.x) > 1e-3 || here.x <= 0 || here.x >= 1) return [];
+      const h = prop.height * here.scale;
+      return [{ name: poseName(prop.sprite), x: here.x, feet: here.y + h / 2, w: (h * (aspect(prop.sprite) ?? 1)) / FRAME_ASPECT }];
+    });
+    for (let m = 0; m < standing.length; m++)
+      for (let n = m + 1; n < standing.length; n++) {
+        const [u, v] = [standing[m]!, standing[n]!];
+        if (Math.abs(u.feet - v.feet) > SAME_LINE) continue;
+        const by = Math.min(u.x + u.w / 2, v.x + v.w / 2) - Math.max(u.x - u.w / 2, v.x - v.w / 2);
+        if (by > OVERLAP_MIN && (!worst || by > worst.by)) worst = { by, names: `${u.name} and ${v.name}`, at };
+      }
+  }
+  if (!worst) return [];
+  return [{ kind: 'OVERLAP', scene: s.id, from: s.id, cutaways: 0, object: worst.names, size: worst.by, detail: `OVERLAP ${s.id} objects ${worst.names}: standing in each other by ${pct(worst.by)} of the frame as the shot ${worst.at}` }];
+}
+
 function cropFlags(s: ContinuityScene, aspect?: SpriteAspect): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
   const fps = RENDER_LIMITS.fps;
@@ -212,6 +257,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   const out: ContinuityFlag[] = [];
   if (o.headSize) for (const s of scenes) if (s.template === 'stage') out.push(...growFlags(s, o.headSize));
   for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect));
+  if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   // A floor of a picture drawn with several is a place of its own (KI-781).
   const placeOf = (s: ContinuityScene | undefined) => (s?.template === 'stage' ? placeOfSet((s.params as RenderStageParams).set) : null);
   scenes.forEach((b, j) => {
@@ -287,19 +333,22 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
     const twins = left.flatMap((p, i) => opening.flatMap((q, m) => (p.sprite === q.sprite ? [{ i, m, d: Math.hypot(q.x - p.x, q.y - p.y) }] : []))).sort((u, v) => u.d - v.d);
     const gotA = new Set<number>();
     const gotB = new Set<number>();
+    // An object the story showed in a shot between may have been moved meanwhile, as someone seen there has been
+    // elsewhere (KI-803: the place's own helicopter shown hopping across the roof in the shot of the yard below).
+    const shownBetween = new Set(scenes.slice(k + 1, j).flatMap((s) => (s.template === 'stage' ? (s.params as RenderStageParams).props.filter((x) => thingItself(s.params as RenderStageParams, x)).map((x) => x.sprite) : [])));
     for (const { i, m } of twins) {
       if (gotA.has(i) || gotB.has(m)) continue;
       gotA.add(i);
       gotB.add(m);
       const moved = (opening[m]!.x - left[i]!.x) * camB.zoom;
       const name = poseName(left[i]!.sprite);
-      if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', object: name, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} object ${name}: ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot` });
-      // One frame on, the same object is the same size and faces the same way (KI-802); after a cutaway it may have
-      // turned round or been moved nearer.
-      if (cutaways) continue;
+      if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN && !shownBetween.has(left[i]!.sprite)) flag({ kind: 'MOVE', object: name, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} object ${name}: ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot` });
+      // One frame on, the same object is the same size and faces the same way (KI-802). After a cutaway it may have
+      // turned round, and what flies may have landed or taken off; what stands on the ground of the place on both
+      // sides is still the size it was (KI-804).
       const grown = left[i]!.drawn > 0 ? opening[m]!.drawn / left[i]!.drawn - 1 : 0;
-      if (Math.abs(grown) >= OBJECT_SIZE_MIN) flag({ kind: 'SIZE', object: name, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id} object ${name}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'larger' : 'smaller'} at the cut` });
-      if (opening[m]!.mirrored !== left[i]!.mirrored) flag({ kind: 'TURN', object: name, detail: `TURN ${a.id}→${b.id} object ${name}: mirrored at the cut` });
+      if (Math.abs(grown) >= OBJECT_SIZE_MIN && Math.abs(opening[m]!.drawn - left[i]!.drawn) >= OBJECT_SIZE_SEEN && (!cutaways || (!left[i]!.aloft && !opening[m]!.aloft))) flag({ kind: 'SIZE', object: name, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id}${via} object ${name}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'larger' : 'smaller'} at the cut` });
+      if (!cutaways && opening[m]!.mirrored !== left[i]!.mirrored) flag({ kind: 'TURN', object: name, detail: `TURN ${a.id}→${b.id} object ${name}: mirrored at the cut` });
     }
     // After a cutaway (KI-797): what the story showed meanwhile, whether anyone stood here when it left, and whether one
     // of them is here again at the cut.

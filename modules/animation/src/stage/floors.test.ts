@@ -3,7 +3,7 @@ import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, ST
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { buildScenes } from './build.ts';
-import { UNDER_FLOOR, floorNamed, floorUnder, floorWords, onFloor, surfacesAt } from './floors.ts';
+import { UNDER_FLOOR, floorNamed, floorUnder, floorWords, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { continuousFraming, framingAfter } from './framing.ts';
 import { placeOfSet } from './place.ts';
 import { checkNewCast, choreographed, stageFromChoreography, type PlannedScene } from './plan.ts';
@@ -194,6 +194,44 @@ describe('a set seen from one of its floors (KI-781)', () => {
     const surfaces = new Map([[DEPOT, groundedSurfaces(depot)]]);
     expect(stagingProblems({ rules, scenes: [scene(sack(VAULT.label))], shots, surfaces })).toEqual([]);
     expect(stagingProblems({ rules, scenes: [scene(sack())], shots, surfaces }).map((x) => x.check)).toEqual(['props-grounded']);
+  });
+
+  it("a large object stands where its picture has it whichever floor the scene is on; a small thing is held to the scene's own floor (KI-803)", () => {
+    const VAN = 'cast/props/van.png';
+    const SACK = 'cast/props/cash-sack.png';
+    const large = { sprites: new Set([VAN]), maxHeight: 0.9 };
+    const surfaces = new Map([[DEPOT, groundedSurfaces(depot)]]);
+    const full = surfaces.get(DEPOT)!;
+    const thing = (sprite: string, x: number, bottom: number, height = 0.1) => ({ id: 'p1', sprite, height, keys: [{ atMs: 0, x, y: bottom - height / 2, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests' as const });
+    // The scene's people are up in the counting room; the thing is down on the basement's floor line.
+    const upstairs = (prop: ReturnType<typeof thing>) => stage({ actors: [actor('staff', 0.5, { y: MAIN.y, height: 0.15 })], props: [prop] });
+    const rests = (p: RenderStageParams, max?: number) => restsInPicture(p, p.props[0]!, surfacesAt(surfaces, p.set), full, max, large);
+    expect(rests(upstairs(thing(VAN, 0.5, VAULT.y)))).toBe(true);
+    expect(rests(upstairs(thing(VAN, 0.5, MAIN.y)))).toBe(true);
+    // Not past the ends of that floor's stretch, in mid-air between the floors, or larger than a large object may be.
+    expect(rests(upstairs(thing(VAN, 0.1, VAULT.y)))).toBe(false);
+    expect(rests(upstairs(thing(VAN, 0.5, 0.75)))).toBe(false);
+    expect(rests(upstairs(thing(VAN, 0.5, VAULT.y, 0.95)))).toBe(false);
+    // Within its reading's rounding of the ends of that floor's stretch; and on its way out of the frame along that floor (it drives off from where it stood there).
+    expect(rests(upstairs(thing(VAN, VAULT.x1 + 0.03, VAULT.y)))).toBe(true);
+    expect(rests(upstairs(thing(VAN, VAULT.x1 + 0.07, VAULT.y)))).toBe(false);
+    const off = { ...thing(VAN, 0.5, VAULT.y), placement: 'moves' } as unknown as ReturnType<typeof thing>;
+    off.keys.push({ atMs: 3000, x: 1.3, y: VAULT.y - 0.05, rotation: 0 });
+    expect(rests(upstairs(off))).toBe(true);
+    // A sack is its scene's: down in the basement it is not the counting room's (KI-781). Where the large are not named, nothing is.
+    expect(rests(upstairs(thing(SACK, 0.5, VAULT.y, 0.04)))).toBe(false);
+    expect(restsInPicture(upstairs(thing(VAN, 0.5, VAULT.y)), thing(VAN, 0.5, VAULT.y), surfacesAt(surfaces, { background: DEPOT }), full)).toBe(false);
+    // A set of one floor is as it was read: on its floor, or not.
+    const flat = { ...depot, floors: [] };
+    expect(restsInPicture(upstairs(thing(VAN, 0.5, VAULT.y)), thing(VAN, 0.5, VAULT.y), flat, flat, undefined, large)).toBe(false);
+    expect(restsInPicture(upstairs(thing(VAN, 0.5, MAIN.y)), thing(VAN, 0.5, MAIN.y), flat, flat, undefined, large)).toBe(true);
+    // The check that reads the built scene says the same as the builder that keeps it there: nothing to stage again.
+    const shots = SAY_WHAT_FIXTURE.shots.map((s) => ({ ...s }));
+    const scene = (p: RenderStageParams): CheckedScene => ({ id: 'SH002', shotKey: 'SH002', startMs: 0, endMs: MS, template: 'stage', params: p });
+    const rules = { people: true, pops: false, grounded: true };
+    expect(stagingProblems({ rules, scenes: [scene(upstairs(thing(VAN, 0.5, VAULT.y)))], shots, surfaces, large })).toEqual([]);
+    expect(stagingProblems({ rules, scenes: [scene(upstairs(thing(VAN, 0.5, 0.75)))], shots, surfaces, large }).map((x) => x.check)).toEqual(['props-grounded']);
+    expect(stagingProblems({ rules, scenes: [scene(upstairs(thing(VAN, 0.1, VAULT.y)))], shots, surfaces, large }).map((x) => x.check)).toEqual(['props-grounded']);
   });
 });
 

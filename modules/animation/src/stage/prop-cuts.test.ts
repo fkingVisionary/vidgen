@@ -3,10 +3,10 @@ import { propAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
-import { continuityFlags, type ContinuityScene } from './continuity.ts';
+import { OBJECT_SIZE_SEEN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, heldBetween, isKept, objectsKept, objectsLeft, propsFolded, stillThere, type Away } from './prop-cuts.ts';
+import { PROP_OPENING_MS, heldBetween, isKept, objectsBefore, objectsKept, objectsLeft, propsFolded, stillThere, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -215,6 +215,27 @@ describe('an object left in a place is still there after a short cutaway, unless
     expect(stillThere(BOXES, away({ between: [office([], [prop('p1', SACK, 0.3)])] }))).toBe(true);
   });
 
+  it('shown elsewhere is the thing itself in another place: not its insert card, its picture in a thought bubble, nor (a large object) a pose named for it (KI-803)', () => {
+    const large = (s: string) => s === HELI;
+    // A close look at it on a card says nothing of where it is.
+    const card = scene([], [prop('p1', HELI, 0.5, 0, { height: 0.5, keys: [{ atMs: 0, x: 0.5, y: 0.5, rotation: 0 }] })], { set: { colour: '#ffcc00', pattern: 'sunburst' } });
+    expect(stillThere(HELI, away({ between: [card], large }))).toBe(true);
+    expect(stillThere(BOXES, away({ between: [scene([], [prop('p1', BOXES, 0.5)], { set: { colour: '#ffcc00', pattern: 'sunburst' } })] }))).toBe(true);
+    // Someone in the office thinking of it: the bubble's picture, and a thing riding on a shape, are not it.
+    const thought = office([actor('n1', 'reporter', 0.3)], [prop('p1', HELI, 0.7, 0, { height: 0.15, keys: [{ atMs: 0, x: 0.7, y: 0.3, rotation: 0 }] })]);
+    const thinking = { ...thought, shapes: [shape('b1', 'bubble', 0.7, 0.3)] };
+    expect(stillThere(HELI, away({ between: [thinking], large }))).toBe(true);
+    expect(stillThere(HELI, away({ between: [thought], large }))).toBe(false);
+    const riding = scene([], [prop('p1', HELI, 0.5, 0, { attachTo: 's1' })], { set: { background: OFFICE, colour: '#ffffff' }, shapes: [shape('s1', 'rect', 0.5, 0.9)] });
+    expect(stillThere(HELI, away({ between: [riding], large }))).toBe(true);
+    // No one holds a helicopter: "pointing at the helicopter" in another place has not carried it off. A box is carried.
+    const pointing = actor('c1', 'crew-1', 0.4, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'pointing-at-helicopter') }] });
+    expect(stillThere(HELI, away({ between: [office([pointing])], large }))).toBe(true);
+    expect(stillThere(HELI, away({ between: [office([pointing])] }))).toBe(false);
+    expect(stillThere(HELI, away({ between: [office([pointing])], only: (s) => s === HELI }))).toBe(true);
+    expect(stillThere(BOXES, away({ between: [office([carrying])], large }))).toBe(false);
+  });
+
   it('is carried on where it was left, as at a straight cut; one that may have gone is the new shot’s to stage', () => {
     const before = scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.85)]);
     const r = objectsKept(scene([], [prop('p1', TRAY, 0.3)]), last(before), false, { away: away() });
@@ -388,7 +409,66 @@ describe('what flies, left in a place and carried on (KI-802)', () => {
     expect(ids(objectsKept(scene([], []), last(scene([], [flyer(HANGS)])), false, { away }).params)).toEqual([]);
   });
 
-  it('the continuity check: SIZE and TURN, the same object drawn larger or smaller or mirrored one frame on; not after a cutaway', () => {
+  it("a place's own vehicle stands where the last shot of its picture left it, however long the story was away (KI-803)", () => {
+    // The roof painted without the helicopter its picture had: the story's helicopter is the place's own (`only`).
+    const only = (sprite: string) => sprite === HELI;
+    const parked = prop('p1', HELI, 0.6, 0, { height: 0.3, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }] });
+    const roof = last(scene([], [parked, prop('p2', BOXES, 0.3)]));
+    const long = (between: RenderStageParams[] = [office, office, office, office]): Away => ({ between, stood: false, held: false, only });
+    const r = objectsKept(scene([], []), roof, false, { away: long() });
+    // The helicopter only: the boxes are any object's (a short cutaway's to keep).
+    expect(r.params.props).toEqual([{ id: 'kept1', sprite: HELI, height: 0.3, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests' }]);
+    expect(r.notes).toEqual(['1 vehicle(s) of this place standing here still, where its last shot left them: helicopter (KI-803)']);
+    // One that landed there stands where it landed, facing as it came in.
+    expect(objectsKept(scene([], []), last(scene([], [landed])), false, { away: long() }).params.props).toEqual([{ id: 'kept1', sprite: HELI, height: 0.5, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests', flip: true }]);
+    // The story showed it elsewhere meanwhile: it left, and the place is without it until a shot brings it back.
+    expect(ids(objectsKept(scene([], []), roof, false, { away: long([office, scene([], [prop('p7', HELI, 0.2)], { set: { background: OFFICE, colour: '#ffffff' } })]) }).params)).toEqual([]);
+    // Left in the air, it has gone, and a shot that then stages it decides where it is.
+    expect(ids(objectsKept(scene([], []), last(scene([], [flyer(HANGS)])), false, { away: long() }).params)).toEqual([]);
+    const gone = objectsKept(scene([], [prop('p1', HELI, 0.2, 0, { height: 0.3 })]), last(scene([], [flyer(HANGS)])), false, { away: long() });
+    expect(gone.params.props.map((x) => [x.id, x.keys[0]!.x])).toEqual([['p1', 0.2]]);
+    // A copy the shot stages standing elsewhere is that vehicle: it stands where the picture has it, at the size and
+    // facing the way it had there (a shot of the yard below that stood the helicopter in the yard left the roof bare).
+    const elsewhere = objectsKept(scene([], [prop('p1', HELI, 0.2, 0, { height: 0.45, flip: true, zIndex: 7 })]), roof, false, { away: long() });
+    expect(elsewhere.params.props).toEqual([{ id: 'p1', sprite: HELI, height: 0.3, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }], arc: 0, zIndex: 7, placement: 'rests' }]);
+    expect(elsewhere.notes).toEqual(['1 vehicle(s) of this place standing where its picture has them, not where the shot staged them: helicopter (KI-803)']);
+    expect(objectsKept(scene([], [prop('p1', HELI, 0.2, 0, { height: 0.3 })]), last(scene([], [landed])), false, { away: long() }).params.props[0]!.flip).toBe(true);
+    // One the shot stages on the move sets off from where it stands, on its ground line (the second review: a drive-off
+    // staged elsewhere in the picture jumped there at the cut); where it goes is the shot's.
+    const driving = prop('p1', HELI, 0.2, 0, { height: 0.3, keys: [{ atMs: 0, x: 0.2, y: 0.9, rotation: 0 }, { atMs: 3000, x: 1.3, y: 0.9, rotation: 0 }], placement: 'moves' });
+    expect(objectsKept(scene([], [driving]), roof, false, { away: long() }).params.props.map((x) => x.keys.map((k) => [k.atMs, k.x, k.y]))).toEqual([
+      [
+        [0, 0.6, 0.7],
+        [3000, 1.3, 0.7],
+      ],
+    ]);
+    // Not one that would not rest where the picture has it, nor one the story showed elsewhere meanwhile: each is as its shot staged it.
+    expect(objectsKept(scene([], [prop('p1', HELI, 0.2, 0, { height: 0.3 })]), roof, false, { away: long(), rests: (x) => x.keys[0]!.x !== 0.6 }).params.props.map((x) => x.keys[0]!.x)).toEqual([0.2]);
+    const shown = long([office, scene([], [prop('p7', HELI, 0.2)], { set: { background: OFFICE, colour: '#ffffff' } })]);
+    expect(objectsKept(scene([], [prop('p1', HELI, 0.2, 0, { height: 0.3 })]), roof, false, { away: shown }).params.props.map((x) => x.keys[0]!.x)).toEqual([0.2]);
+    // Two of them: each staged copy takes one's place, the rest stand on.
+    const two = last(scene([], [parked, prop('p3', HELI, 0.2, 0, { height: 0.3, keys: [{ atMs: 0, x: 0.2, y: 0.7, rotation: 0 }] })]));
+    expect(objectsKept(scene([], [prop('p1', HELI, 0.4, 0, { height: 0.3 })]), two, false, { away: long() }).params.props.map((x) => [x.id, x.keys[0]!.x])).toEqual([
+      ['p1', 0.6],
+      ['kept1', 0.2],
+    ]);
+    // A pose named for it has not taken it away (no one picks up a helicopter); as a large object at a straight cut too.
+    const climbing = actor('c1', 'crew-1', 0.4, { enter: { atMs: 500, from: 'none' }, poses: [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: 1500, sprite: sprite('crew-1', 'climbing-into-helicopter') }] });
+    expect(ids(objectsKept(scene([climbing], []), roof, false, { away: long() }).params)).toEqual(['kept1']);
+    expect(objectsKept(scene([climbing], []), roof, true, { large: (s) => s === HELI }).params.props.map((x) => x.sprite)).toEqual([HELI, BOXES]);
+    expect(objectsKept(scene([climbing], []), roof, true).params.props.map((x) => x.sprite)).toEqual([BOXES]);
+    // Staged where it was left, it is that helicopter: not doubled.
+    expect(ids(objectsKept(scene([], [prop('p1', HELI, 0.6, 0, { height: 0.3, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }] })]), roof, false, { away: long() }).params)).toEqual(['p1']);
+    // Nothing else the last shot of the picture left is in question: boxes the new shot brings on late, where boxes
+    // stood then, come on when it stages them.
+    const late = objectsKept(scene([], [prop('p2', BOXES, 0.3, 1500)]), roof, false, { away: long() }).params;
+    expect(late.props.map((x) => [x.id, x.keys[0]!.atMs])).toEqual([
+      ['p2', 1500],
+      ['kept1', 0],
+    ]);
+  });
+
+  it('the continuity check: SIZE and TURN, the same object drawn larger or smaller or mirrored one frame on; its size after a cutaway too, where it stands', () => {
     const left = scene([], [prop('p1', BOXES, 0.7)]);
     const larger = scene([], [prop('p1', BOXES, 0.7, 0, { height: 0.12 })]);
     const smaller = scene([], [prop('p1', BOXES, 0.7, 0, { keys: [{ atMs: 0, x: 0.7, y: 0.9, rotation: 0, scale: 0.5 }] })]);
@@ -396,10 +476,20 @@ describe('what flies, left in a place and carried on (KI-802)', () => {
     expect(flags(left, larger)).toEqual(['SIZE SH001→SH002 object decoy-plastic-box: drawn 20.0% larger at the cut']);
     expect(flags(left, smaller)).toEqual(['SIZE SH001→SH002 object decoy-plastic-box: drawn 50.0% smaller at the cut']);
     expect(flags(left, mirrored)).toEqual(['TURN SH001→SH002 object decoy-plastic-box: mirrored at the cut']);
-    // Under a tenth it is the same size.
-    expect(flags(left, scene([], [prop('p1', BOXES, 0.7, 0, { height: 0.108 })]))).toEqual([]);
-    // After a cutaway it may have been turned round, or set down nearer.
-    for (const b of [larger, smaller, mirrored]) expect(back(left, b)).toEqual([]);
+    // A thing is one size in a place (KI-804), so a change of a few hundredths shows: under 3% it is the same size.
+    expect(flags(left, scene([], [prop('p1', BOXES, 0.7, 0, { height: 0.102 })]))).toEqual([]);
+    expect(flags(left, scene([], [prop('p1', BOXES, 0.7, 0, { height: 0.108 })]))).toEqual(['SIZE SH001→SH002 object decoy-plastic-box: drawn 8.0% larger at the cut']);
+    // A change nobody can see is none, however large a share of a tiny thing it is (a coin 0.03 tall drawn 0.031).
+    const tiny = (height: number) => scene([], [prop('p1', BOXES, 0.7, 0, { height })]);
+    expect(OBJECT_SIZE_SEEN).toBe(0.002);
+    expect(flags(tiny(0.03), tiny(0.031))).toEqual([]);
+    expect(flags(tiny(0.03), tiny(0.033))).toEqual(['SIZE SH001→SH002 object decoy-plastic-box: drawn 10.0% larger at the cut']);
+    // After a cutaway it may have been turned round. Standing where it stood, it is still the size it was (KI-804).
+    expect(back(left, mirrored)).toEqual([]);
+    expect(back(left, larger)).toEqual(['SIZE SH001→SH003 (after 1 cutaway) object decoy-plastic-box: drawn 20.0% larger at the cut']);
+    expect(back(left, smaller)).toEqual(['SIZE SH001→SH003 (after 1 cutaway) object decoy-plastic-box: drawn 50.0% smaller at the cut']);
+    // What hung in the air on either side of the cutaway may be nearer or further off by now.
+    expect(back(scene([], [flyer(HANGS, { flip: true })]), scene([], [flyer([{ atMs: 0, x: 0.6, y: 0.15, scale: 0.6 }], { flip: true })]))).toEqual([]);
     // A helicopter that hangs on over the cut as it was, and one that turns round a beat after it: no fault.
     const hover = scene([], [flyer(HANGS, { flip: true })]);
     expect(flags(hover, scene([], [flyer(HANGS, { id: 'kept1', flip: true, flight: { bob: 0.03, phase: MS % 1700 } })]))).toEqual([]);
@@ -422,5 +512,141 @@ describe('what flies, left in a place and carried on (KI-802)', () => {
     // Standing on the ground it is held to the cutaway as any large object is.
     const stood = scene(crew(), [flyer([{ atMs: 0, x: 0.6, y: 0.7 }], { flight: { bob: 0.03, groundY: 0.7 } })]);
     expect(back(stood, without)).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object helicopter: not in the new shot']);
+  });
+});
+
+describe('a large object a shot of a place opens on stood there since the story came to the place (KI-803)', () => {
+  const large = (s: string) => s === HELI;
+  const joined = () => true;
+  const PAD = { atMs: 0, x: 0.6, y: 0.7, rotation: 0 };
+  const heli = (o: Partial<StageProp> = {}) => prop('p1', HELI, 0.6, 0, { height: 0.3, keys: [PAD], ...o });
+  const flyer = (keys: StageProp['keys'], o: Partial<StageProp> = {}): StageProp => ({ id: 'p1', sprite: HELI, height: 0.3, keys, arc: 0, zIndex: 9, placement: 'flies', landing: 'none', flight: { bob: 0.03, groundY: 0.7 }, ...o });
+  const empty = () => scene([], []);
+  const office = scene([], [], { set: { background: OFFICE, colour: '#ffffff' } });
+  const added = (scenes: (RenderStageParams | null)[], o: Partial<Parameters<typeof objectsBefore>[1]> = {}) => [...objectsBefore(scenes, { joined, large, ...o })].map(([i, r]) => [i, r.added.map((x) => x.id)]);
+
+  it("is added to every earlier shot of the visit, standing where the later shot opens on it, behind the shot's own props", () => {
+    const scenes = [empty(), scene([], [prop('p1', BOXES, 0.3, 0, { zIndex: 4 })]), scene([], [heli()])];
+    const r = objectsBefore(scenes, { joined, large });
+    expect([...r.keys()]).toEqual([0, 1]);
+    expect(r.get(0)!.params.props).toEqual([{ id: 'kept1', sprite: HELI, height: 0.3, keys: [PAD], arc: 0, zIndex: 9, placement: 'rests' }]);
+    expect(r.get(0)!.added).toEqual(r.get(0)!.params.props);
+    // The place's, not the shot's own staging: behind what the shot stages itself.
+    expect(r.get(1)!.params.props.map((x) => [x.id, x.sprite, x.zIndex])).toEqual([
+      ['p1', BOXES, 4],
+      ['kept1', HELI, 3],
+    ]);
+    for (const x of r.values()) expect(RenderStageParams.safeParse(x.params).success).toBe(true);
+    // The shot that stages it is its own.
+    expect(r.has(2)).toBe(false);
+  });
+
+  it('one that lifts off from the ground at its first frame stood there; one in the air, coming on later or from beyond the picture did not', () => {
+    // Story 1's roof: the robbers climb out in the first shots, and the helicopter is only staged two shots on, lifting off.
+    const lifts = flyer([{ atMs: 0, x: 0.6, y: 0.7 }, { atMs: 3000, x: 1.2, y: 0.1, scale: 0.48 }], { flip: true });
+    const r = objectsBefore([empty(), scene([], [lifts])], { joined, large });
+    // Standing, as it is before it flies: mirrored as it is, without its flight.
+    expect(r.get(0)!.params.props).toEqual([{ id: 'kept1', sprite: HELI, height: 0.3, keys: [PAD], arc: 0, zIndex: 9, placement: 'rests', flip: true }]);
+    // In the air at its first frame, it came from somewhere: the story shows it arriving.
+    expect(added([empty(), scene([], [flyer([{ atMs: 0, x: 0.6, y: 0.15, scale: 0.48 }])])])).toEqual([]);
+    expect(added([empty(), scene([], [flyer([{ atMs: 0, x: -0.2, y: 0.15, scale: 0.48 }, { atMs: 3000, x: 0.6, y: 0.7 }])])])).toEqual([]);
+    // Keyed on a later beat of its shot (it comes on then), or beyond the picture's edge.
+    expect(added([empty(), scene([], [heli({ keys: [{ ...PAD, atMs: 1500 }] })])])).toEqual([]);
+    expect(added([empty(), scene([], [heli({ keys: [{ ...PAD, x: -0.2 }, { ...PAD, atMs: 2000 }], placement: 'moves' })])])).toEqual([]);
+    // In a thought bubble it is the bubble's picture; riding on a shape it goes with the shape; a piece is the set's.
+    expect(added([empty(), scene([], [heli()], { shapes: [shape('s1', 'bubble', 0.6, 0.7)] })])).toEqual([]);
+    expect(added([empty(), scene([], [heli({ attachTo: 's1' })], { shapes: [shape('s1', 'rect', 0.2, 0.2)] })])).toEqual([]);
+  });
+
+  it('not one an earlier shot of the visit stages, not a small thing, and only within one visit to the place', () => {
+    // The story shows where it was: standing elsewhere, or arriving.
+    expect(added([scene([], [heli({ keys: [{ ...PAD, x: 0.2 }] })]), scene([], [heli()])])).toEqual([]);
+    expect(added([empty(), scene([], [flyer([{ atMs: 0, x: -0.2, y: 0.15, scale: 0.48 }, { atMs: 3000, x: 0.6, y: 0.7 }])]), scene([], [heli()])])).toEqual([]);
+    // A box can be carried in between two shots; a vehicle cannot.
+    expect(added([empty(), scene([], [prop('p1', BOXES, 0.6)])])).toEqual([]);
+    // Only cuts that are one moment in one place: not across a cutaway or a move in time, a shot that is no stage scene, or an insert card.
+    expect(added([empty(), empty(), scene([], [heli()])], { joined: (i) => i !== 2 })).toEqual([]);
+    expect(added([empty(), empty(), scene([], [heli()])], { joined: (i) => i !== 1 })).toEqual([[1, ['kept1']]]);
+    expect(added([empty(), null, scene([], [heli()])])).toEqual([]);
+    const card = scene([], [prop('p1', SACK, 0.5)], { set: { colour: '#ffcc00', pattern: 'sunburst' } });
+    expect(added([empty(), card, scene([], [heli()])])).toEqual([]);
+    // What cannot be in its place at all (a vehicle in a room: left out of its own shot later) is not spread either.
+    expect(added([empty(), scene([], [heli()])], { fits: () => [] })).toEqual([]);
+    expect(added([empty(), scene([], [heli()])], { fits: (p) => p.props })).toEqual([[0, ['kept1']]]);
+    // Another place between ends the visit where the cut to it is not one moment in one place.
+    expect(added([empty(), office, scene([], [heli()])], { joined: (i) => i === 0 })).toEqual([]);
+  });
+
+  it('each of two is added, as far as the shot has room', () => {
+    const VAN = 'cast/props/van.png';
+    const two = scene([], [heli(), prop('p2', VAN, 0.2, 0, { height: 0.2 })]);
+    const both = objectsBefore([empty(), two], { joined, large: (s) => s === HELI || s === VAN });
+    expect(both.get(0)!.params.props.map((x) => [x.id, x.sprite, x.keys[0]!.x])).toEqual([
+      ['kept1', HELI, 0.6],
+      ['kept2', VAN, 0.2],
+    ]);
+    // An id of the shot's own is not taken.
+    const taken = objectsBefore([scene([], [prop('kept1', BOXES, 0.3)]), scene([], [heli()])], { joined, large });
+    expect(taken.get(0)!.params.props.map((x) => x.id)).toEqual(['kept1', 'kept2']);
+    // A shot with no room for another prop is left as it is.
+    const full = scene([], Array.from({ length: RENDER_LIMITS.stage.maxProps }, (_, k) => prop(`p${k + 1}`, BOXES, 0.05 + k * 0.01)));
+    expect(added([full, scene([], [heli()])])).toEqual([]);
+  });
+
+  describe('in the scene builder', () => {
+    const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const build = (scenes: RenderStageParams[], o: { parked?: boolean; large?: boolean } = {}) =>
+      buildScenes({
+        planned: scenes.map((p, i) => planned(`SH00${i + 1}`, i, p)),
+        has: () => true,
+        anchorPath: null,
+        ambient: new Map(),
+        surfaces: new Map(),
+        maxHold: 60_000,
+        motion: 'calm',
+        grounded: true,
+        ...(o.large ? { large: { sprites: new Set([HELI]), maxHeight: 0.9 } } : {}),
+        places: { rooms: new Map(), vehicles: new Map([[HELI, 'helicopter']]), ...(o.parked ? { parked: new Map([[HANGAR, new Set([HELI])]]) } : {}) },
+      });
+    const props = (b: ReturnType<typeof build>, i: number) => (b.final[i]!.params as RenderStageParams).props.map((x) => [x.id, x.sprite, x.keys[0]!.x, x.keys[0]!.y, x.height]);
+    const crew = (id: string, x = 0.3) => actor(id, 'crew-1', x, { enter: { atMs: 0, from: 'here' } });
+    const newsroom = () => scene([actor('n1', 'reporter', 0.5)], [], { set: { background: OFFICE, colour: '#ffffff' } });
+
+    it('a vehicle a later shot of the visit opens on is in the shots before it, on the same spot at the same size', () => {
+      const built = build([scene([crew('a1')], []), scene([crew('a1')], []), scene([crew('a1')], [heli()])], { large: true });
+      const [, , , y, h] = props(built, 2)[0]!;
+      const x = props(built, 2)[0]![2];
+      expect(props(built, 0)).toEqual([['kept1', HELI, x, y, h]]);
+      expect(props(built, 1)).toEqual([['kept1', HELI, x, y, h]]);
+      expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['1 large object(s) a later shot of this visit to the place opens on, standing here from the start: helicopter (KI-803)']));
+      const checked: ContinuityScene[] = built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
+      expect(continuityFlags(checked)).toEqual([]);
+      // Without the large objects named, nothing is spread.
+      expect(props(build([scene([crew('a1')], []), scene([crew('a1')], [heli()])]), 0)).toEqual([]);
+    });
+
+    it("a place made without its vehicle has the story's standing in it still after any number of shots elsewhere (KI-803)", () => {
+      const roof = scene([crew('a1')], [heli()]);
+      const back = () => scene([crew('b1')], []);
+      const long = [roof, newsroom(), newsroom(), newsroom(), newsroom(), back()];
+      const built = build(long, { parked: true });
+      const [, , x, y, h] = props(built, 0)[0]!;
+      expect(props(built, 5)).toEqual([['kept1', HELI, x, y, h]]);
+      expect(built.reports[5]!.notes).toEqual(expect.arrayContaining(['1 vehicle(s) of this place standing here still, where its last shot left them: helicopter (KI-803)']));
+      // And in the shot after, by the straight cut.
+      const on = build([...long, back()], { parked: true });
+      expect(props(on, 6)).toEqual([['kept1', HELI, x, y, h]]);
+      // A place whose picture was not made without it: beyond a short cutaway the new shot decides.
+      expect(props(build(long), 5)).toEqual([]);
+      // The story showed the helicopter somewhere else meanwhile: it left.
+      const elsewhere = scene([actor('n1', 'reporter', 0.5)], [heli({ id: 'p4' })], { set: { background: OFFICE, colour: '#ffffff' } });
+      expect(props(build([roof, newsroom(), elsewhere, newsroom(), newsroom(), back()], { parked: true }), 5)).toEqual([]);
+      // Another floor of the same picture is the same picture: it stands there too.
+      const upstairs = scene([crew('b1')], [], { set: { background: HANGAR, colour: '#ffffff', floor: 'gallery' } });
+      expect(props(build([roof, newsroom(), newsroom(), newsroom(), upstairs], { parked: true }), 4).map((r) => r.slice(0, 2))).toEqual([['kept1', HELI]]);
+      // A shot that stages it itself decides where it is.
+      const staged = scene([crew('b1')], [heli({ keys: [{ ...PAD, x: 0.8 }] })]);
+      expect(props(build([roof, newsroom(), newsroom(), newsroom(), staged], { parked: true }), 4).map((r) => r[0])).toEqual(['p1']);
+    });
   });
 });

@@ -1,7 +1,7 @@
-import { RENDER_LIMITS, type RenderStageParams, type StageProp } from '@docengine/core';
+import { RENDER_LIMITS, type RenderStageParams, type StageProp, type StagePropKey } from '@docengine/core';
 import { FLIGHT_MOTION, STAGE_MOTION, poseIndexAt, propAt, propMirroredAt } from '@docengine/render';
 import type { SpriteAspect } from './motion.ts';
-import { aloftAt, hangingOn } from './flight.ts';
+import { FLIGHT, aloftAt, hangingOn, staysDown } from './flight.ts';
 import { FRAME_ASPECT, flies, isInsertCard, isKept } from './rules.ts';
 
 export { isKept };
@@ -122,14 +122,72 @@ export function heldBetween(p: Pick<RenderStageParams, 'actors'>, sprite: string
  * What says whether an object left in a place is still there when the story comes back to it after a cutaway (KI-797):
  * the stage scenes of other places shown meanwhile, whether anyone stood in the place when the story left it, whether
  * one of them is there again from the new shot's first frame, and which drawings are large objects (a vehicle, a
- * machine).
+ * machine). `only` (KI-803): the story was away for longer than a cutaway, and only those drawings are in question:
+ * the place's own vehicles, which stand in it as the ones painted into its picture did.
  */
 export interface Away {
-  between: readonly Pick<RenderStageParams, 'actors' | 'props'>[];
+  between: readonly (Pick<RenderStageParams, 'actors' | 'props'> & Partial<Pick<RenderStageParams, 'set' | 'shapes'>>)[];
   stood: boolean;
   held: boolean;
   large?: ((sprite: string) => boolean) | undefined;
+  only?: ((sprite: string) => boolean) | undefined;
 }
+
+/** Where a large object stood in a place, for it to set off from there (KI-803). */
+export interface StoodAt {
+  x: number;
+  /** Its centre's height, drawn height and scale there, where they are its picture's rather than the shot's floor's (the place's own vehicle standing on another floor of its picture); absent: as staged. */
+  y?: number | undefined;
+  height?: number | undefined;
+  scale?: number | undefined;
+  /** Mirrored there; absent: not known. */
+  flip?: boolean | undefined;
+}
+
+/**
+ * A large object on the move set off from where it stood (KI-803): the keys that hold it at its start are moved
+ * there, and the rest of its way is as staged, along the line it stood on and at its size there where `at` has them.
+ * It faces the way it faced there when the shot opens, and goes nose first as staged: where its way now runs the other
+ * way from the way it was staged to go (it stood further along than the staging thought), it turns round as it sets
+ * off. The second review found a van parked nose to the left mirrored at the cut as it drove off, and one drive off
+ * backwards from where it stood.
+ */
+/** How long a vehicle that turns round to set off stands first, facing the way it stood (ms): as a thing carried over a cut holds before it turns round (flight.ts). */
+export const TURN_BEAT_MS = FLIGHT.turnMs;
+
+export function setOffFrom(prop: StageProp, at: StoodAt): StageProp {
+  const from = prop.keys[0]!.x;
+  const held = prop.keys.findIndex((k) => Math.abs(k.x - from) > 0.01);
+  const scale = at.scale !== undefined && Math.abs(at.scale - 1) > 1e-6 ? at.scale : undefined;
+  const keys = prop.keys.map((k, i): StagePropKey => {
+    const { scale: _scale, ...plain } = k;
+    const along = at.y === undefined ? k : { ...plain, y: at.y, ...(scale !== undefined ? { scale } : {}) };
+    return held === -1 || i < held ? { ...along, x: at.x } : along;
+  });
+  // The way it goes as staged and as it now sets off; turned round where they differ.
+  const way = (x: number) => (held === -1 ? 0 : Math.sign(prop.keys[held]!.x - x));
+  const reversed = way(from) !== 0 && way(at.x) !== 0 && way(from) !== way(at.x);
+  const opens = at.flip ?? propMirroredAt(prop, 0) !== reversed;
+  const turns = [...(prop.turns ?? [])];
+  // Facing as staged (turned round where reversed) from the moment it sets off. One that sets off at once stands a
+  // beat first, facing the way it stood, and turns there: a turn on the shot's first frames reads as a flicker.
+  if (held !== -1 && opens !== (!!prop.flip !== reversed)) {
+    const stood = keys[held - 1]!.atMs;
+    const beat = Math.min(TURN_BEAT_MS, stood + Math.floor((keys[held]!.atMs - stood) / 3));
+    const t = stood < TURN_BEAT_MS && beat > stood + 1 && keys.length < RENDER_LIMITS.stage.maxKeys ? beat : Math.max(1, stood);
+    if (t !== Math.max(1, stood)) keys.splice(held, 0, { ...keys[held - 1]!, atMs: t });
+    const same = turns.indexOf(t);
+    if (same >= 0) turns.splice(same, 1);
+    else turns.push(t);
+    turns.sort((u, v) => u - v);
+  }
+  const { flip: _flip, turns: _turns, ...rest } = prop;
+  return { ...rest, ...(at.height !== undefined ? { height: at.height } : {}), keys, ...(opens ? { flip: true } : {}), ...(turns.length ? { turns } : {}) };
+}
+
+/** Whether a prop of a scene is the thing itself in the scene's place: not riding on a shape, nor in one (a thing in a thought bubble is the bubble's picture of it). */
+export const thingItself = (p: Partial<Pick<RenderStageParams, 'shapes'>>, prop: StageProp): boolean =>
+  prop.attachTo === undefined && !(p.shapes ?? []).some((sh) => prop.keys.every((k) => Math.abs(k.x - sh.x) <= sh.w / 2 && Math.abs(k.y - sh.y) <= sh.h / 2));
 
 /**
  * Whether an object left in a place is still there after a cutaway (KI-797). Not one the story showed elsewhere
@@ -138,10 +196,18 @@ export interface Away {
  * when the story left (the boxes alone at the door), or someone who did is there again at the cut (the scene goes on),
  * or it is a large object (the helicopter on the roof while its crew is inside: a vehicle that leaves is shown leaving).
  * Where the people who stood by it have gone and it could be carried, the new shot decides.
+ *
+ * Shown elsewhere is the thing itself in another place (KI-803): not its insert card (a close look at it, wherever it
+ * is), not its picture in someone's thought bubble, and for a large object not a pose named for it (no one holds a
+ * helicopter: "pointing at the helicopter" is not it).
  */
 export function stillThere(sprite: string, away: Away): boolean {
-  if (away.between.some((s) => s.props.some((x) => x.sprite === sprite) || heldBetween(s, sprite, 0, Infinity))) return false;
-  return !away.stood || away.held || !!away.large?.(sprite);
+  const large = !!away.large?.(sprite) || !!away.only?.(sprite);
+  const elsewhere = away.between.some((s) => {
+    if (s.set && isInsertCard({ set: s.set, actors: s.actors, props: s.props })) return false;
+    return s.props.some((x) => x.sprite === sprite && thingItself(s, x)) || (!large && heldBetween(s, sprite, 0, Infinity));
+  });
+  return !elsewhere && (!away.stood || away.held || large);
 }
 
 /** Whether a point lies in a shape that only comes on later in the shot (a thought bubble springing open): what is in it comes with it. */
@@ -183,6 +249,85 @@ export function propsFolded(p: RenderStageParams): { params: RenderStageParams; 
     return fromTheStart(prop);
   });
   return folded ? { params: { ...p, props }, folded } : { params: p, folded };
+}
+
+/** Whether a prop stands on the ground inside the set's picture at its shot's first frame: it rests there, or sets off or lifts off from there. */
+const standsAtStart = (p: Pick<RenderStageParams, 'shapes'>, prop: StageProp): boolean => {
+  const first = prop.keys[0]!;
+  if (prop.attachTo !== undefined || prop.piece || first.atMs > 0 || !inSet(first.x, first.y) || inShapeAt(p, first.x, first.y, 0)) return false;
+  return !flies(prop) || (prop.flight ? !aloftAt(prop, first.y) : staysDown(first));
+};
+
+/**
+ * A scene with objects standing in it from its first frame to its last (`kept1`, `kept2`…: not the shot's own
+ * staging; drawn behind the shot's own props), each where `at` has it: as many as the scene has room for. Null where
+ * it has room for none.
+ */
+function withStanding(p: RenderStageParams, list: readonly { prop: StageProp; at: StagePropKey }[]): { params: RenderStageParams; added: StageProp[] } | null {
+  const ids = new Set(p.props.map((x) => x.id));
+  const own = p.props.filter((x) => x.attachTo === undefined);
+  const behind = own.length ? Math.min(...own.map((x) => x.zIndex)) - 1 : Infinity;
+  const added = list.slice(0, Math.max(0, RENDER_LIMITS.stage.maxProps - p.props.length)).map(({ prop, at }): StageProp => {
+    const { landing: _landing, attachTo: _attachTo, flight: _flight, flip: _flip, turns: _turns, ...rest } = prop;
+    let n = 1;
+    while (ids.has(`kept${n}`)) n++;
+    ids.add(`kept${n}`);
+    const keys = [{ atMs: 0, x: at.x, y: at.y, rotation: at.rotation ?? 0, ...(at.scale !== undefined && at.scale !== 1 ? { scale: at.scale } : {}) }];
+    return { ...rest, id: `kept${n}`, keys, arc: 0, placement: 'rests', ...(prop.flip ? { flip: true } : {}), zIndex: Math.max(-100, Math.min(prop.zIndex, behind)) };
+  });
+  return added.length ? { params: { ...p, props: [...p.props, ...added] }, added } : null;
+}
+
+/**
+ * A large object standing in a place when a shot of it opens stood there before that shot (KI-803).
+ *
+ * A vehicle does not pop into a place at a cut within it. Where a run of shots of one place, each cut straight from
+ * the one before, first shows a large object standing on the ground at the very start of one of them (it rests there,
+ * or sets off or lifts off from there), it stood there since the story came to the place: story 1's roof shows the
+ * robbers climbing out of their helicopter and only two shots on the helicopter itself, and a take-off staged two
+ * shots into a visit would start from an empty roof. So it is added to every earlier shot of the run, standing where
+ * that shot has it from the first frame to the last, as an object carried on is (`kept1`, `kept2`…: the place's, not
+ * the shot's own staging; drawn behind the shot's own props). Not one an earlier shot of the run stages at all (the
+ * story shows where it was: arriving, or standing elsewhere), not one in a shape or on an insert card, and never across
+ * a cutaway or a move in time: only cuts that are one moment in one place.
+ *
+ * `scenes`: the story's scenes as staged, in order (null: no stage scene); `joined(i)`: scene i is cut straight from
+ * scene i - 1 within one place; `large`: the drawings that are large objects; `fits`: the props of a scene that can be
+ * in its place at all (a vehicle in a room, or of a kind its set has painted in, is left out of the scene later).
+ * Returns each scene it adds to, by index, with what it added; everything after (where the object rests, how large it
+ * may be, what stands beside it) is the scene's own staging to settle.
+ */
+export function objectsBefore(
+  scenes: readonly (RenderStageParams | null)[],
+  o: { joined: (i: number) => boolean; large: (sprite: string) => boolean; fits?: ((p: RenderStageParams, i: number) => readonly StageProp[]) | undefined },
+): Map<number, { params: RenderStageParams; added: StageProp[] }> {
+  // Scene → the objects later shots of its run open on.
+  const ahead = new Map<number, StageProp[]>();
+  let start = -1;
+  let seen = new Set<string>();
+  scenes.forEach((p, i) => {
+    if (!p || isInsertCard(p)) {
+      start = -1;
+      return;
+    }
+    if (start < 0 || !o.joined(i)) {
+      start = i;
+      seen = new Set();
+    }
+    if (i > start) {
+      for (const prop of o.fits?.(p, i) ?? p.props) {
+        if (!o.large(prop.sprite) || seen.has(prop.sprite) || !standsAtStart(p, prop)) continue;
+        for (let k = start; k < i; k++) ahead.set(k, [...(ahead.get(k) ?? []), prop]);
+      }
+    }
+    for (const prop of p.props) seen.add(prop.sprite);
+  });
+  const out = new Map<number, { params: RenderStageParams; added: StageProp[] }>();
+  for (const [k, list] of ahead) {
+    const more = withStanding(scenes[k]!, list.map((prop) => ({ prop, at: prop.keys[0]! })));
+    if (more) out.set(k, more);
+  }
+  return out;
 }
 
 /** An object as a shot of a place leaves it: the prop, and where and how it is at the shot's last moment. */
@@ -295,19 +440,34 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
  *   it was; one that landed stands where it landed, as any object left.
  * - After a short cutaway (`away`), the same for each object still there (stillThere); what was in the air then may
  *   have flown on, and is the new shot's to stage.
+ * - A place's own vehicle (KI-803, `away.only`; `last`: the last shot of the place's picture that had it on stage,
+ *   whatever floor of the picture its people stood on): a set made without a vehicle its words had in it
+ *   (set-vehicles.ts) showed that vehicle in every shot, as part of its picture; now the story's prop plays it. So
+ *   where that shot left it standing, it stands there still, however long the story was away and whichever floor of
+ *   the picture this shot is on, unless the story showed it elsewhere meanwhile (it left) or this shot stages it on
+ *   the move. A copy this shot stages standing somewhere else in the picture is that vehicle: it stands where the
+ *   picture has it, at the size and facing the way it had there (a shot down in the yard that staged the helicopter
+ *   stood it in the yard, and the roof above was bare). Where that shot's end had it gone (in the air, or off the
+ *   picture), the place is without it until a shot brings it back.
+ *
+ * `large`: the drawings that are large objects (a vehicle, a machine). No one takes one up: a pose named for it
+ * ("climbing into the helicopter") does not carry it off.
  */
 export function objectsKept(
   p: RenderStageParams,
   last: { params: RenderStageParams; sceneMs: number } | null | undefined,
   straight: boolean,
-  o: { rests?: (prop: StageProp) => boolean; aspect?: SpriteAspect; away?: Away | undefined } = {},
+  o: { rests?: (prop: StageProp) => boolean; aspect?: SpriteAspect; away?: Away | undefined; large?: ((sprite: string) => boolean) | undefined } = {},
 ): { params: RenderStageParams; notes: string[] } {
   if (!last || isInsertCard(p)) return { params: p, notes: [] };
-  const left = objectsLeft(last.params, last.sceneMs);
+  // A place's own vehicles (KI-803): nothing else the last shot of its picture left is in question.
+  const only = straight ? undefined : o.away?.only;
+  const big = (sprite: string) => !!o.large?.(sprite) || !!o.away?.large?.(sprite) || !!only?.(sprite);
+  const left = objectsLeft(last.params, last.sceneMs).filter((l) => !only || only(l.prop.sprite));
   if (!left.length) return { params: p, notes: [] };
   const pairs = matched(left, p.props);
   const opened: number[] = [];
-  const props = p.props.map((prop, n) => {
+  let props = p.props.map((prop, n) => {
     const first = prop.keys[0]!;
     if (!pairs.has(n) || first.atMs <= 0 || inLaterShape(p, first.x, first.y) || heldBetween(p, prop.sprite, 0, first.atMs)) return prop;
     opened.push(first.atMs);
@@ -316,6 +476,43 @@ export function objectsKept(
   const notes: string[] = [];
   if (opened.length) notes.push(`${opened.length} object(s) where the last shot of this place left them, there from the first frame rather than coming on ${opened.join(', ')} ms in (KI-766)`);
   const away = straight ? null : (o.away ?? null);
+  if (only && away) {
+    // A copy the shot stages standing elsewhere in the picture is the place's vehicle, where the picture has it.
+    const free = left.map((l, i) => ({ l, i })).filter(({ l, i }) => ![...pairs.values()].includes(i) && !aloftAt(l.prop, l.y) && stillThere(l.prop.sprite, away));
+    const stood: string[] = [];
+    props = props.map((prop, n): StageProp => {
+      if (pairs.has(n) || (prop.placement ?? 'rests') !== 'rests' || prop.piece || !thingItself(p, prop)) return prop;
+      const at = free.findIndex(({ l }) => l.prop.sprite === prop.sprite);
+      if (at === -1) return prop;
+      const { l, i } = free[at]!;
+      const { flip: _flip, turns: _turns, landing: _landing, ...rest } = prop;
+      const there: StageProp = { ...rest, height: l.prop.height, keys: [{ atMs: 0, x: l.x, y: l.y, rotation: l.rotation, ...(l.scale !== 1 ? { scale: l.scale } : {}) }], arc: 0, placement: 'rests', ...(l.flip ? { flip: true } : {}) };
+      if (o.rests && !o.rests(there)) return prop;
+      free.splice(at, 1);
+      pairs.set(n, i);
+      stood.push(nameOf(prop.sprite));
+      return there;
+    });
+    if (stood.length) notes.push(`${stood.length} vehicle(s) of this place standing where its picture has them, not where the shot staged them: ${stood.join(', ')} (KI-803)`);
+    // One the shot stages setting off from inside the picture is that vehicle driving off from where the picture has
+    // it: on the line it stands on and at its size there, whatever floor this shot's people stand on (the second review
+    // found one parked on the roof drive off from the yard below at half as large again), facing the way it faced, and
+    // turning round to go nose first where its way now runs the other way.
+    const set: string[] = [];
+    props = props.map((prop, n): StageProp => {
+      if (pairs.has(n) || prop.placement !== 'moves' || prop.piece || prop.keys.length < 2 || !thingItself(p, prop) || !inSet(prop.keys[0]!.x, prop.keys[0]!.y)) return prop;
+      const at = free.findIndex(({ l }) => l.prop.sprite === prop.sprite);
+      if (at === -1) return prop;
+      const { l, i } = free[at]!;
+      const off = setOffFrom(prop, { x: l.x, y: l.y, height: l.prop.height, scale: l.scale, flip: l.flip });
+      if (o.rests && !o.rests(off)) return prop;
+      free.splice(at, 1);
+      pairs.set(n, i);
+      set.push(nameOf(prop.sprite));
+      return off;
+    });
+    if (set.length) notes.push(`${set.length} vehicle(s) of this place setting off from where its picture has them, at their size there and facing the way they faced: ${set.join(', ')} (KI-803)`);
+  }
   if (straight || away) {
     const paired = new Set(pairs.values());
     const staged = (sprite: string) => p.props.some((prop, n) => prop.sprite === sprite && !pairs.has(n));
@@ -325,7 +522,7 @@ export function objectsKept(
     const own = props.filter((x) => x.attachTo === undefined);
     const behind = own.length ? Math.min(...own.map((x) => x.zIndex)) - 1 : Infinity;
     const carried = left
-      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && !taken(p, last, l.prop.sprite) && (!away || (stillThere(l.prop.sprite, away) && !aloftAt(l.prop, l.y))))
+      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && (big(l.prop.sprite) || !taken(p, last, l.prop.sprite)) && (!away || (stillThere(l.prop.sprite, away) && !aloftAt(l.prop, l.y))))
       .map((l): StageProp => {
         if (aloftAt(l.prop, l.y)) return { ...hangingOn(l.prop, l, 'kept'), zIndex: drawnAt(l, own, behind, o.aspect) };
         // It faces the way it faced at the last shot's end (a landed aircraft that had turned round stays turned).
@@ -344,7 +541,9 @@ export function objectsKept(
     if (carried.length) {
       props.push(...carried);
       notes.push(
-        away
+        away?.only
+          ? `${carried.length} vehicle(s) of this place standing here still, where its last shot left them: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-803)`
+          : away
           ? `${carried.length} object(s) left here when the story cut away still here where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-797)`
           : `${carried.length} object(s) left here by the shot before carried on where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-766)`,
       );

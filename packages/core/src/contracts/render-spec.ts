@@ -468,8 +468,9 @@ export const StageProp = z.object({
   /** Mirror the sprite: an aircraft drawn facing the other way than it flies goes nose first. */
   flip: z.boolean().optional(),
   /**
-   * Times a prop that flies turns round (KI-802): from each, its picture is mirrored the other way until the next, as
-   * an actor's turns are. An aircraft that flies in by one side and back out by it goes nose first both ways.
+   * Times a prop turns round (KI-802): from each, its picture is mirrored the other way until the next, as an actor's
+   * turns are. An aircraft that flies in by one side and back out by it goes nose first both ways; a vehicle that sets
+   * off the other way from the way it stood turns round first (KI-803).
    */
   turns: z.array(Ms).max(L.maxKeys).optional(),
   /**

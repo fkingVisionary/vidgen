@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { AT_THE_CUT_MS, SPOT_MOVED, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, heldAtCut, isRoom, keepBlocking, movedHere, placesOf, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehiclesThatFit } from './places.ts';
+import { AT_THE_CUT_MS, SPOT_MOVED, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, heldAtCut, isRoom, keepBlocking, movedHere, placesOf, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehicleInPicture, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -89,6 +89,41 @@ describe('a vehicle only where one can be', () => {
     const p = scene(ROOF, [], [prop('p1', BELL, 0.58)]);
     expect(vehiclesThatFit(p, { room: false, painted: [], vehicles: places.vehicles })).toEqual({ params: p, notes: [] });
     expect(vehiclesThatFit(p, { room: undefined, painted: ['a crane'], vehicles: places.vehicles }).params.props).toHaveLength(1);
+  });
+
+  it('a picture has the vehicles its reading found in it, the thing its words name of the kind, and where it was not read, what its words have standing in it (KI-803)', () => {
+    const words = new Map([['helicopter', 'helicopter']]);
+    // Read for its vehicles: what it found is in the picture, whatever the words asked for.
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: new Set(['helicopter']), described: words })).toBe(true);
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: new Set(['helicopter']), described: new Map([['car', 'car']]) })).toBe(true);
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: new Set(['helicopter']) })).toBe(true);
+    expect(vehicleInPicture('helicopter', undefined, { painted: new Set(['helicopter']), described: words })).toBe(true);
+    // Read, and none found: the painter left it out, or its words were read wrong ("the roof after the helicopter left").
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: new Set(), described: words })).toBe(false);
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: new Set() })).toBe(false);
+    // Another thing of the kind is not the one in the picture, though the reading names the kind.
+    expect(vehicleInPicture('bus or lorry', 'fire engine', { painted: new Set(['bus or lorry']), described: new Map([['bus or lorry', 'train']]) })).toBe(false);
+    expect(vehicleInPicture('bus or lorry', 'fire engine', { painted: undefined, described: new Map([['bus or lorry', 'train']]) })).toBe(false);
+    // Words that name any of its kind ("a boat"), or a prop named so: not another thing; the reading decides, else the words.
+    const anyBoat = new Map([['boat', 'boat']]);
+    expect(vehicleInPicture('boat', 'lifeboat', { painted: new Set(['boat']), described: anyBoat })).toBe(true);
+    expect(vehicleInPicture('boat', 'lifeboat', { painted: new Set(), described: anyBoat })).toBe(false);
+    expect(vehicleInPicture('boat', 'lifeboat', { painted: undefined, described: anyBoat })).toBe(true);
+    expect(vehicleInPicture('boat', 'boat', { painted: new Set(['boat']), described: new Map([['boat', 'lifeboat']]) })).toBe(true);
+    expect(vehicleInPicture('boat', 'barge', { painted: new Set(['boat']), described: new Map([['boat', 'lifeboat']]) })).toBe(false);
+    // Not read for its vehicles: its words say, for the very thing they name.
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: undefined, described: words })).toBe(true);
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: undefined, described: new Map([['car', 'car']]) })).toBe(false);
+    expect(vehicleInPicture('helicopter', 'helicopter', { painted: undefined })).toBe(false);
+    expect(vehicleInPicture('helicopter', undefined, { painted: undefined, described: words })).toBe(false);
+    // The roof painted with its helicopter, read before it was asked for its vehicles: the story's own is not drawn beside the painted one.
+    const things = new Map([[BELL, 'helicopter']]);
+    const p = scene(ROOF, [], [prop('p1', BELL, 0.58), prop('p2', SACK, 0.3, 0.08)]);
+    const r = vehiclesThatFit(p, { room: false, painted: undefined, vehicles: places.vehicles, things, described: words });
+    expect(r.params.props.map((x) => x.id)).toEqual(['p2']);
+    expect(r.notes).toEqual(['prop p1 left out: the set already has its helicopter painted in']);
+    // Read, with only its glass pyramid found: the story's own stands there.
+    expect(vehiclesThatFit(p, { room: false, painted: ['glass pyramid'], vehicles: places.vehicles, things, described: words }).params).toBe(p);
   });
 });
 

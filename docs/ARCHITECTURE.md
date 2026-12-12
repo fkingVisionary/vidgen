@@ -3366,8 +3366,10 @@ that floor at that scale straight after the openings fold (`build.ts`,
 `atSetScale`; `stage/set-scale.ts`, `toSetScale`): the scale is the set's
 adult over the staging's (`stagedAdult`: the median height of its people
 within `ACTOR_HEIGHT`, so a size gag is left out), never above 1; people,
-objects, pops and shapes shrink about the middle of the people, their feet
-go to the stand's feet line and the group stays on its stretch; the camera
+pops and shapes shrink about the middle of the people, their feet go to
+the stand's feet line and the group stays on its stretch; every object is
+drawn its size against the set's adult, the same in every shot of the
+place (KI-804, `propScaleOf`), its foot where that mapping puts it; the camera
 comes in by the inverse of the scale as far as the zoom limit of 2 allows
 for the scene's closest key, every key in proportion, its aim mapped and
 kept inside the set. A piece of the set, a key off the frame and a shot
@@ -3621,7 +3623,9 @@ now code or prompt (SW-052):
   and description) and each prop's vehicle kind (`largeKindOf`), once per
   render (`placesOf`, `job.ts`; the look bench the same). The scene
   builder (`build.ts`, option `places`) drops a vehicle prop from a room
-  and one whose kind the set has painted in (`vehiclesThatFit`), then
+  and one its set's picture already has (`vehiclesThatFit`; since KI-803
+  by the picture's reading where it was read, else by the words it is
+  painted from, `vehicleInPicture`), then
   stands each person where they last stood in that place
   (`keepBlocking`; the map of places to blocking is carried across the
   render's scenes, `blockingAfter`), then spaces them (STAGE-1b). KI-698,
@@ -4252,7 +4256,7 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 After story 1 was staged end to end by the system and watched, each class of
 fault seen got a check any story's build runs, a fix the build makes by
 itself where one is safe, and a count on the report where it is not
-(SW-060, SW-061, SW-063, SW-064, SW-065, SW-066). No rule names a story, a place
+(SW-060, SW-061, SW-063 to SW-067). No rule names a story, a place
 or a drawing.
 
 - Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):
@@ -4349,9 +4353,10 @@ flies and roughly where.
   look that stages flight, only for a plan that has an aircraft, and never
   with MOCK pictures.
 - Where (`flightsDecided`, before anything else of the scene is settled):
-  left out in a room (`placesOf`'s rooms) and where the set has that kind
-  painted in (`paintedVehicles`, from the labels the surfaces reading
-  gives); in a set with no open sky, or whose sky was not read, it stands
+  left out in a room (`placesOf`'s rooms) and where the set's picture has
+  that aircraft (`vehicleInPicture`, KI-803: by `paintedVehicles`, the
+  labels the surfaces reading gives, where it was read, else by the words
+  the picture is painted from); in a set with no open sky, or whose sky was not read, it stands
   on the ground where its path touches the ground and is left out where it
   never does; on an insert card it is shown still; one whose keys are all
   on the ground just stands there.
@@ -4442,25 +4447,187 @@ flies and roughly where.
   `FLIGHT_LOOK_LINE` after `SCALE_LOOK_LINE` (`stage/look.ts`), and the
   review's FRONTS line only where the cast has an aircraft with a front.
   The older lines are unchanged; such a render's checkpoint version carries
-  `SCALE_PROMPT_SUFFIX` (`scale-3`). The placement `flies` is in every
-  look's answer format; on another look nothing says so and code puts such
-  a prop back under gravity.
+  `SCALE_PROMPT_SUFFIX` (`scale-3`; `scale-4` since KI-803). The placement
+  `flies` is in every look's answer format; on another look nothing says
+  so and code puts such a prop back under gravity.
 - Counted (`flightReport`, `FlightTally`): in the air, stood on the ground
   instead, left out, flown as drawn, cut off by the frame; the build keeps
   what each scene lost (`FlightsLost`, `BuiltScenes.flights`), and the
   job's 'flight' check is information only (`INFORMATION_CHECKS`). The
-  continuity check (`stage/continuity.ts`) reads every large object at a
-  straight cut within one place: `SIZE` where it is drawn a tenth or more
-  larger or smaller (`OBJECT_SIZE_MIN`), `TURN` where it is mirrored. What
+  continuity check (`stage/continuity.ts`) reads every object at a cut
+  within one place: `SIZE` where it is drawn 3% or more larger or smaller
+  (`OBJECT_SIZE_MIN`, a tenth until KI-804) by at least `OBJECT_SIZE_SEEN`
+  (0.002 of the frame), across a cutaway too where it stands on the ground
+  on both sides; `TURN` where it is mirrored, at a straight cut only. What
   hangs in the air (`aloftAt`) is not held to a cutaway: gone when the
-  story comes back, it flew on; there when it was not, it flew in.
+  story comes back, it flew on; there when it was not, it flew in; down
+  where it was up, it landed.
 
 Story 1's sets measured: its three roofs 0.33 to 0.34 deep, the depot yard
 0.18, the police hangar's forecourt 0.17; the map, the forest edge and
-every room none. Not yet: a flight over a set with the aircraft painted in
-(KI-803), anything that flies but an aircraft, the open sky of each set in
-the choreographer's first brief, and a standing aircraft as a thing the
-people are spaced around.
+every room none. Not yet: anything that flies but an aircraft, the open
+sky of each set in the choreographer's first brief, and a standing
+aircraft as a thing the people are spaced around. A set painted with the
+story's own aircraft is staged in a twin without it (KI-803, below).
+
+### A place painted with the story's own vehicle (KI-803, SW-067)
+
+A library set can have a vehicle in its picture that a later story casts as
+a prop: the depot roof was painted from "…the glass pyramid in the middle
+above the atrium, helicopter to one side…", and story 1 lands its own
+helicopter there and flies it off. A prop its set has painted in is left
+out (`vehiclesThatFit`, `flightsDecided`), so none of that was shown and
+the painted one never left. `stage/set-vehicles.ts` settles it before
+anything is staged, on the cut-out cartoon without a guide as every rule of
+where a vehicle can be, and only where the channel's props stand on the
+ground (`staging.grounded`).
+
+- The words (`stage/place-words.ts`): `largeKindsNamed` reads which large
+  things a picture's words have standing in the picture, clause by clause,
+  each with its kind, the thing it is ("train" and "fire engine" are one
+  kind by size and two things), whether one or several ("two helicopters
+  inside", "parked cars", "a row of vans") and whether the kind is named as
+  more than one thing (`mixed`). Not a thing the place is for or without
+  ("a painted spot for the helicopter", "no helicopter", "empty of cars"),
+  a likeness, a trace ("the shadow of a helicopter"), a small copy or a
+  part of another thing's name ("a helicopter pad", "the car park");
+  `largeKindsMentioned` names those, for a note. `withoutLargeKinds` drops
+  each phrase that stands a kind in the picture with the word that led to
+  it and what hangs on it, mends what is left into a description, and
+  returns null where nothing of the place is left. An image model paints
+  what a "without" names, so the stripped words say nothing of the vehicle.
+- Which sets (`setsCleared`, in the job straight after the art director's
+  plan): a set whose painted-from words (the library row's where the
+  library has the key, else the plan entry's) have one vehicle standing in
+  the picture that is the thing a prop of the plan is (`vehiclesCast`:
+  kind, then thing, by `largeThingOf`). A library set gets a twin under
+  `twinKeyOf` (the set's key, "no" and the kinds, through `castKeyOf`),
+  described by the plan entry's own words stripped (the library's stripped
+  where the plan's are of the vehicle alone), in the entry's place in the
+  plan with its shots, `reuse` where the library already has the twin; a
+  set the render is yet to paint is stripped in place. Each carries
+  `without` and `own` (`CastPlan.sets[]` in `stage/types.ts`: the kinds
+  left out, the props that play them). Untouched: a set whose words name
+  several of the kind, a set of a story that casts none of that thing, a
+  description of nothing else. Recognised as made without the vehicle: a
+  twin the plan names itself (`twinsOf`: every choice of the vehicles a
+  library set's words name once), and a set the library has under the
+  plan's key with no such vehicle in its words while the plan's words put
+  one there (a render made again after it painted the set without it). The
+  twin is an ordinary set from there on: painted with the plan's sets, read
+  for surfaces, pieces and sky, kept in the library.
+- The brief (`planBrief` and `ownVehiclesNote` in `stage/prompts.ts`): the
+  set's line ends " — NOT IN THIS PICTURE: the story's helicopter (prop
+  <key>). Stage the prop in every shot of this set that has it there:
+  standing, arriving or leaving". An answer that names the first set is
+  staged in its twin (`inClearedSets`), a re-staging's answer too.
+- Only where it holds up (`setsStaged`, after the first choreography and
+  before anything is painted): a set made without its vehicle in which no
+  scene stages a prop that plays it goes back to how the art director had
+  it (a library set's own picture; a new set's own words), its scenes with
+  it, and the plan's note says so. Kind by kind: where the words have two
+  of the story's vehicles and the scenes stage one, the twin is the place
+  without that one (`asIs`: set → the kinds left in its picture, each
+  `unstaged`, `undrawn` or `unpainted`). Before any set is painted the
+  story's own vehicles those places need are drawn (`ensureCast` with
+  `only`): a place whose vehicle cannot be had (`setsUndrawn`) goes back to
+  the library's picture, and the story is planned again in it, so nothing
+  is painted for a vehicle that is not there. And a twin that cannot be had
+  (`setsUnpainted`, after the cast step: a twin among `cast.missing`, for
+  whatever reason) goes back to the library's picture too: the job settles
+  again (`settle`), plans the story again in it and asks the cast for what
+  that plan needs, where never blank would have stopped the render. The
+  twin stays on the report's missing cast; a later render tries it again.
+  The choreographer was briefed with the first clearing; the render is made
+  with the last one, and `keys` maps every key an answer may still name
+  (the set's, the first twin's) to the one its scenes are staged under
+  (`this.twins`; `this.setOrigins` names a twin's picture by the set it is
+  a picture of for the sound plan).
+- What a picture has in it (`vehicleInPicture` in `stage/places.ts`): where
+  the picture was read for its vehicles, its reading says (the surfaces
+  call's `keepClear` labels, `paintedVehicles`; asked of the cut-out
+  cartoon without a guide, an answer that found none is kept as
+  `keepClear: []`, read and none there), whatever its words asked for (a
+  painter can leave a thing out, and words can be read wrong); where it was
+  not read, its words say (`setsDescribed`, `PlacesOf.described`: picture →
+  kind → the one thing its words have standing in it). The words' thing is
+  never another thing of its kind (a platform painted with a train has no
+  fire engine on it), unless either is a word for any of the kind
+  (`anyThing` in `stage/scale.ts`: "a boat"). A vehicle prop the picture
+  has is left out of it, standing (`vehiclesThatFit`) or flying
+  (`flightsDecided`). So a set left with its vehicle (no shot staged the
+  story's own, the twin could not be painted, several in its words) never
+  shows the story's own beside the painted one where its reading saw it,
+  nor where it was never read. A twin whose picture shows the vehicle all
+  the same is said (`stillPainted`, by its labels, after the surfaces are
+  read) and the prop is left out of it.
+- The place's own vehicle (`PlacesOf.parked`: picture → the props that
+  play the vehicles it was made without; `stage/build.ts`): the builder
+  remembers, picture by picture and prop by prop, the last shot that had
+  that prop on stage (`ownSeen`, whatever floor of the picture the shot's
+  people stood on). In the picture's next shot `objectsKept` runs once
+  more for those props alone (`away.only`): one that shot left standing
+  stands there still, at that spot, size and facing, however long the
+  story was away, unless the story showed the thing itself elsewhere
+  meanwhile (`stillThere`: not its insert card, not a prop inside a shape,
+  not a pose named for a large object) or this shot stages it on the move;
+  a copy this shot stages standing elsewhere in the picture is put where
+  the picture has it; one left in the air or off the picture is gone until
+  a shot brings it back. It rests on any floor of its picture
+  (`restsInPicture` in `stage/floors.ts`, also for the floating check of
+  `stagingProblems`), so a shot of the yard below the roof shows it on the
+  roof.
+- From the start of a visit (`objectsBefore` in `stage/prop-cuts.ts`, run
+  in `stage/build.ts` before anything is settled): within a run of shots
+  of one place, each cut straight from the one before, a large object
+  that a later shot opens on standing on the ground (`standsAtStart`: it
+  rests there, or sets off or lifts off from there) is added to every
+  earlier shot of the run, unless an earlier shot of the run stages that
+  drawing at all or the picture has it (`fits`). Never across a cutaway, a
+  dissolve or an insert card; a scene it would make invalid is left as it
+  was, with a note.
+- Where things stand at cuts, for every place: a place remembers where
+  each drawing came to rest and the way it faced (`placedAfter`,
+  `facedAfter` in `stage/surfaces.ts`: copy by copy, and forgotten once the
+  drawing has left); `keepInPlace` puts a resting prop staged within 0.01
+  of where it was put before exactly there, facing as it did; `onTheFloor`
+  (`stage/scale.ts`) keeps a large object's `flip`. A large object staged
+  to drive off (`placement: 'moves'`) sets off from where it stood
+  (`objectsKept`, `large`), and nobody picks one up: a pose named for it
+  leaves it standing.
+- Landing and lift-off (`flyProps` in `stage/flight.ts`): a path that
+  starts in the air and comes down lands where the drawing last came to
+  rest in the place (`rested`: one spot for each copy) and stays there; a
+  spot is one flyer's, and none comes down on a copy standing there
+  (`stands`, `wasAt` in `stage/build.ts`); the keys that hold a flyer on
+  the ground before it sets off hold it where its first key actually has
+  it.
+- Notes: "set K has a helicopter painted in, and the story casts its own:
+  its scenes are staged in K-no-helicopter, the same place painted without
+  it", "…but no shot stages it there: the set is left as it is", "…but the
+  place could not be painted without it: the set is left as it is", "N
+  vehicle(s) of this place standing here still, where its last shot left
+  them", "…standing where its picture has them, not where the shot staged
+  them", "N large object(s) a later shot of this visit to the place opens
+  on, standing here from the start", "prop P left out: the set already has
+  its helicopter painted in". The plan's notes are on the report
+  (`castPlan.notes`) and go out as progress ("Sets: …").
+
+### One size in a place (KI-804, SW-067)
+
+The plan sizes every prop against a standing person (`PERSON_HEIGHT` in
+`stage/plan.ts`), and a set draws a person at its own scale (KI-694).
+`toSetScale` (`stage/set-scale.ts`) shrank a prop with its own shot's
+people, so one helicopter on one roof was 0.35, 0.31, 0.29 and 0.30 of the
+frame tall in four shots. Now every prop that is not a piece of the set is
+drawn at `propScaleOf(stand)` of its staged size (the set's adult over
+`STAGED_ADULT`, never above 1, never under 0.02 of the frame; 1 where that
+is within `SET_SCALE_STILL` of it, in every shot alike), its foot where the
+staging's scale puts it, also in a shot that already stands at the set's
+scale; a note where that differs from the shot's own scale by half a
+percent. The continuity check's `OBJECT_SIZE_MIN` is 3% (it was 10%), a
+difference under `OBJECT_SIZE_SEEN` (0.002 of the frame) is none, and SIZE
+is held across a cutaway where the thing is on the ground on both sides.
 
 ## 20. Decisions
 

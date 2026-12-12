@@ -4,7 +4,7 @@ import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { stagingRules, visualPolicy, type StagingRules } from '../visual-policy.ts';
 import { captionHits, captionsReason } from './captions.ts';
 import { flies, flightSpans } from './flight.ts';
-import { UNDER_FLOOR, floorUnder, surfacesAt } from './floors.ts';
+import { UNDER_FLOOR, floorUnder, restsInPicture, surfacesAt } from './floors.ts';
 import type { SpriteAspect } from './motion.ts';
 import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
@@ -294,9 +294,12 @@ export function stagingProblems(a: {
       }
     }
     if (a.rules.grounded) {
-      // On the floor of the set its people stand on (KI-781): a prop down in the basement is on its floor there.
+      // On the floor of the set its people stand on (KI-781): a prop down in the basement is on its floor there. Or
+      // on another floor of the same picture (KI-803): the place's own vehicle stands on the roof in the shot of the
+      // yard below it, where the builder keeps it (the same rule, so a prop it keeps is never sent back for staging).
       const where = surfacesAt(a.surfaces, p.set);
-      const floating = propIssues(p, where, undefined, true, a.large).filter((i) => i.kind === 'floats');
+      const full = a.surfaces?.get(p.set.background ?? '');
+      const floating = propIssues(p, where, undefined, true, a.large).filter((i) => i.kind === 'floats' && !p.props.some((x) => x.id === i.prop && restsInPicture(p, x, where, full, undefined, a.large)));
       const left = (a.caught ?? []).filter((c) => c.id === scene.id).flatMap((c) => c.notes.filter((n) => /left out/.test(n)));
       if (floating.length || left.length) {
         out.push({ ...base, check: 'props-grounded', reason: `${[...floating.map((i) => `prop ${i.prop}: ${i.why}`), ...left].join('; ')}: a prop rests on the floor or a table top (placement "rests"), or is held by a character (a pose), never on a wall, a window sill or a shelf, never in the air` });

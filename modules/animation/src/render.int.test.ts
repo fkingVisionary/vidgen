@@ -41,6 +41,11 @@ const db = useTestDatabase();
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 
+/** KI-803: a library set painted from words with a helicopter in them, and the place as a story's art director describes it. */
+const ROOF_SET = 'depot-roof';
+const ROOF_PAINTED = 'a flat grey depot roof with a glass pyramid in the middle, a helicopter to one side';
+const ROOF_PLANNED = 'a flat grey depot roof with a glass pyramid in the middle';
+
 /**
  * The storyboard's planning calls, plus the scripted animation calls: the art
  * director (a bulb trader, a bulb, a quay for the first shot), the
@@ -60,6 +65,13 @@ class FakeRenderAI extends FakeStoryboardAI {
   rejectMap = false;
   /** The contact-sheet review flags the bulb (once per render); off, it flags nothing. */
   reviewFlags = true;
+  /**
+   * KI-803: the art director stages the first shot on the library's depot roof (a set painted with a helicopter in it)
+   * and casts the story's own helicopter; the choreographer stands it on the roof, in the set the brief names.
+   */
+  roof = false;
+  /** KI-803: the choreographer stages no helicopter on the roof, though the brief says it is its prop there. */
+  roofBare = false;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -73,8 +85,11 @@ class FakeRenderAI extends FakeStoryboardAI {
       return answer({
         period: 'Haarlem, 1637',
         characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null }],
-        props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 }],
-        sets: [{ key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
+        props: [
+          { key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 },
+          ...(this.roof ? [{ key: 'getaway-helicopter', name: 'Getaway helicopter', description: 'a small white helicopter with a red stripe', reuse: user.includes('- prop getaway-helicopter'), sizeVsPerson: 1.5 }] : []),
+        ],
+        sets: [this.roof ? { key: ROOF_SET, name: 'Depot roof', description: ROOF_PLANNED, reuse: true, shots: [first] } : { key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
         unseen: [],
         notes: [],
       });
@@ -109,7 +124,8 @@ class FakeRenderAI extends FakeStoryboardAI {
       scenes: [
         {
           shotKey: first.key,
-          set: 'quay-at-dusk',
+          // The roof under the key the brief lists it by.
+          set: this.roof ? /^- set (\S+) — Depot roof:/m.exec(user)![1]! : 'quay-at-dusk',
           colour: '#f2d9a6',
           actors: [
             {
@@ -127,7 +143,10 @@ class FakeRenderAI extends FakeStoryboardAI {
               sizeGag: false,
             },
           ],
-          props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: w(2), x: 0.6, y: -0.2, rotation: 0 }, { at: w(4), x: 0.62, y: 0.62, rotation: 90 }], arc: 60, landing: 'bounce', placement: 'moves' }],
+          props: [
+            { id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: w(2), x: 0.6, y: -0.2, rotation: 0 }, { at: w(4), x: 0.62, y: 0.62, rotation: 90 }], arc: 60, landing: 'bounce', placement: 'moves' },
+            ...(this.roof && !this.roofBare ? [{ id: 'heli', prop: 'getaway-helicopter', height: 0.8, keys: [{ at: w(0), x: 0.78, y: 0.5, rotation: 0 }], arc: 0, landing: 'none' as const, placement: 'rests' as const }] : []),
+          ],
           pops: [{ at: w(4), until: null, text: '!', x: 0.7, y: 0.3, size: 120, colour: null, rotation: -8 }],
           shapes: [],
           camera: [{ at: w(7), zoom: 1.2, x: 0, y: 0, ease: 'snap' }],
@@ -489,6 +508,128 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(report.castReview).toMatchObject({ ran: true, flagged: [{ kind: 'prop', key: 'tulip-bulb', regenerated: true }] });
     expect(report.castReview!.notes.join(' | ')).toMatch(/the props were reviewed against their names on a sheet of their own \(media asset [0-9a-f-]+\)/);
     expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(1);
+  });
+
+  it("Say What? (KI-803): a library set painted with a vehicle the story casts as its own is staged in a twin painted without it, once; the vehicle is the choreographer's prop there", { timeout: 900_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.roof = true;
+    s.ai.reviewFlags = false;
+    // The look judge passes every scene at its first look (the re-staging round is the first test's).
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const { channelId } = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { channelId: true } });
+    // An earlier story left the roof in the library, painted with its helicopter standing on it.
+    const lib = await CastLibrary.forChannel({ db, providers: s.providers }, channelId!);
+    expect((await lib.ensureSet({ key: ROOF_SET, name: 'Depot roof with a helicopter', description: ROOF_PAINTED })).item.status).toBe('APPROVED');
+    // And read, as every set a render shows is read once and its reading kept with its picture: the reading names the
+    // helicopter painted in it (as the real reading of story 1's roof did), and it is the reading that says a picture
+    // has its vehicle, so the story's own is never drawn beside it.
+    const roofRow = await db.castSet.findFirstOrThrow({ where: { channelId: channelId!, key: ROOF_SET }, select: { id: true, imageAssetId: true } });
+    const roofPicture = await db.mediaAsset.findUniqueOrThrow({ where: { id: roofRow.imageAssetId! }, select: { storageKey: true } });
+    const roofRead = { floorY: 0.95, surfaces: [], keepClear: [{ label: 'helicopter', x0: 0.62, x1: 0.88, box: { x0: 0.55, y0: 0.45, x1: 0.95, y1: 0.9 } }], stand: null, floors: [], solids: [], from: roofPicture.storageKey };
+    await db.castSet.update({ where: { id: roofRow.id }, data: { surfaces: roofRead } });
+    const TWIN = `${ROOF_SET}-no-helicopter`;
+    const roofs = () => priced.prompts.filter((p) => p.includes(ROOF_PLANNED));
+    expect(roofs()).toHaveLength(1);
+    type StageScene = { id: string; template: string; params: { set: { background?: string }; props: { id: string; sprite: string }[] } };
+    const run = async (how: 'painted' | 'as the library has it') => {
+      const briefs = s.ai.choreographies.length;
+      const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await s.runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(done.error).toBeNull();
+      expect(done.status).toBe('SUCCEEDED');
+      // Said in the render's progress and kept in its report.
+      const note = `set ${ROOF_SET} has a helicopter painted in, and the story casts its own: its scenes are staged in ${TWIN}, the same place ${how} without it (KI-803)`;
+      const progress = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' } })).map((e) => e.message);
+      expect(progress).toContain(`Sets: ${note}`);
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      expect(report.castPlan!.notes).toContain(note);
+      expect(report.castPlan!.sets.map((x) => x.key)).toContain(TWIN);
+      expect(report.castPlan!.sets.map((x) => x.key)).not.toContain(ROOF_SET);
+      // The choreographer is briefed on the twin, and told the helicopter is its prop to stage there.
+      const brief = s.ai.choreographies[briefs]!;
+      expect(brief).toMatch(new RegExp(`^- set ${TWIN} — Depot roof: ${ROOF_PLANNED} \\(shots SH\\d+\\) — NOT IN THIS PICTURE: the story's helicopter \\(prop getaway-helicopter\\)\\. Stage the prop in every shot of this set that has it there: standing, arriving or leaving$`, 'm'));
+      expect(brief).not.toContain(`- set ${ROOF_SET} —`);
+      // Its scene is in the twin's picture, the story's helicopter standing in it.
+      const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+      const scenes = (row.spec as unknown as { scenes: StageScene[] }).scenes.filter((x) => x.template === 'stage');
+      const onRoof = scenes.filter((x) => x.params.set.background === `cast/sets/${TWIN}.png`);
+      expect(onRoof).toHaveLength(1);
+      expect(onRoof[0]!.params.props.map((p) => p.sprite)).toContain('cast/props/getaway-helicopter.png');
+      expect(scenes.some((x) => x.params.set.background === `cast/sets/${ROOF_SET}.png`)).toBe(false);
+      expect(report.missingCast).toEqual([]);
+    };
+
+    // A render whose roof stays the library's picture, its helicopter painted in: nothing of the twin is used.
+    const leftAsIs = async (because: string) => {
+      const briefs = s.ai.choreographies.length;
+      const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await s.runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(done.error).toBeNull();
+      expect(done.status).toBe('SUCCEEDED');
+      const asIs = `set ${ROOF_SET} has a helicopter painted in and the story casts its own, but ${because}: the set is left as it is (KI-803)`;
+      const progress = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' } })).map((e) => e.message);
+      expect(progress).toContain(`Sets: ${asIs}`);
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      expect(report.castPlan!.notes).toContain(asIs);
+      expect(report.castPlan!.sets.map((x) => x.key)).toContain(ROOF_SET);
+      expect(report.castPlan!.sets.map((x) => x.key)).not.toContain(TWIN);
+      // It was briefed on the twin, and staged its scene there: the scene is shown in the set.
+      expect(s.ai.choreographies[briefs]!).toContain(`- set ${TWIN} — Depot roof:`);
+      const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+      const scenes = (row.spec as unknown as { scenes: StageScene[] }).scenes.filter((x) => x.template === 'stage');
+      const onRoof = scenes.filter((x) => x.params.set.background === `cast/sets/${ROOF_SET}.png`);
+      expect(onRoof).toHaveLength(1);
+      expect(scenes.some((x) => x.params.set.background === `cast/sets/${TWIN}.png`)).toBe(false);
+      // The roof has one helicopter, the one in its picture: the story's own is never drawn beside it.
+      expect(onRoof[0]!.params.props.map((p) => p.sprite)).not.toContain('cast/props/getaway-helicopter.png');
+      return { report, progress };
+    };
+
+    // 0. Told the helicopter is its prop on the roof, the choreographer stages none there: the roof is shown as the
+    // library has it, its helicopter standing, and nothing is painted for it.
+    s.ai.roofBare = true;
+    expect((await leftAsIs('no shot stages it there')).report.missingCast).toEqual([]);
+    expect(roofs()).toHaveLength(1);
+    expect(await db.castSet.findFirst({ where: { channelId: channelId!, key: TWIN } })).toBeNull();
+    s.ai.roofBare = false;
+
+    // 0b. The story's own helicopter cannot be drawn (the picture service refuses it): it is drawn before any set, so
+    // the roof keeps the one painted in, and nothing is painted for a roof without it.
+    priced.fail.on = /a small white helicopter with a red stripe/;
+    const undrawn = await leftAsIs("the story's own could not be drawn");
+    priced.fail.on = null;
+    expect(undrawn.report.missingCast.map((m) => `${m.kind}:${m.key}`)).toEqual(['prop:getaway-helicopter']);
+    expect(roofs()).toHaveLength(1);
+    expect(await db.castSet.findFirst({ where: { channelId: channelId!, key: TWIN } })).toBeNull();
+
+    // 1. The roof cannot be painted without its helicopter (the picture service refuses it): the render is not lost
+    // with its place. It is made in the roof the library has, and says so.
+    priced.fail.on = new RegExp(`^(?![\\s\\S]*helicopter)[\\s\\S]*${ROOF_PLANNED}`);
+    const refused = await leftAsIs('the place could not be painted without it');
+    priced.fail.on = null;
+    expect(roofs()).toHaveLength(2);
+    expect(roofs()[1]).not.toContain('helicopter');
+    expect(refused.report.missingCast.map((m) => `${m.kind}:${m.key}`)).toEqual([`set:${TWIN}`]);
+    expect((await db.castSet.findMany({ where: { channelId: channelId!, key: TWIN } })).filter((x) => x.status === 'APPROVED')).toEqual([]);
+
+    // 2. The next render that needs the roof without its helicopter paints it, from words without one.
+    await run('painted');
+    expect(roofs()).toHaveLength(3);
+    expect(roofs()[0]).toContain('helicopter');
+    expect(roofs()[2]).not.toContain('helicopter');
+    const twin = await db.castSet.findFirstOrThrow({ where: { channelId: channelId!, key: TWIN } });
+    expect(twin).toMatchObject({ status: 'APPROVED', name: 'Depot roof', description: ROOF_PLANNED });
+    // The set it is the twin of is as it was, for the stories that want the roof with its helicopter.
+    expect(await db.castSet.findFirstOrThrow({ where: { channelId: channelId!, key: ROOF_SET } })).toMatchObject({ status: 'APPROVED', description: ROOF_PAINTED });
+
+    // 3. The render after that finds the twin in the library: nothing is painted for the roof again.
+    await run('as the library has it');
+    expect(roofs()).toHaveLength(3);
+    expect((await db.castSet.findFirstOrThrow({ where: { channelId: channelId!, key: TWIN } })).imageAssetId).toBe(twin.imageAssetId);
   });
 
   it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {

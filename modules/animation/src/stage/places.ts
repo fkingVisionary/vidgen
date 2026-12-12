@@ -5,7 +5,7 @@ import { posesFolded } from './framing.ts';
 import { poseShift, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth } from './rules.ts';
-import { largeKindOf } from './scale.ts';
+import { anyThing, largeKindOf, largeThingOf } from './scale.ts';
 import { spacingFaults } from './spacing.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
 
@@ -25,6 +25,12 @@ import { needOfPath, spritePath, type CastPlan } from './types.ts';
 /** The large kinds that are vehicles: a place must be able to hold one (largeKindOf's kinds). */
 export const VEHICLE_KINDS: ReadonlySet<string> = new Set(['helicopter', 'aeroplane', 'airship', 'hot-air balloon', 'van', 'bus or lorry', 'car', 'motorbike', 'boat', 'ship']);
 
+/** The kind of vehicle a prop is by its name and description (VEHICLE_KINDS), or null: it is none. */
+export const vehicleKindOf = (name: string, description?: string | null): string | null => {
+  const kind = largeKindOf(name, description)?.kind;
+  return kind && VEHICLE_KINDS.has(kind) ? kind : null;
+};
+
 /** The kind of aircraft a prop is by its name and description (flight.ts FLYING_KINDS), or null: it never flies. */
 export const flyingKindOf = (name: string, description?: string | null): string | null => {
   const kind = largeKindOf(name, description)?.kind;
@@ -33,6 +39,23 @@ export const flyingKindOf = (name: string, description?: string | null): string 
 
 /** The vehicle kinds a set has painted in it, by its things' labels (the surfaces call's keepClear): it already has those vehicles. */
 export const paintedVehicles = (labels: readonly string[]): Set<string> => new Set(labels.map((l) => largeKindOf(l)?.kind).filter((k): k is string => !!k && VEHICLE_KINDS.has(k)));
+
+/**
+ * Whether a set's picture already has a vehicle prop's thing in it (KI-803). The picture's reading says, where it was
+ * read for its vehicles (`painted`: the kinds the labels of the vehicles it found name; absent: it was not read for
+ * them): the picture is what was painted, whatever its words asked for (a painter can leave a thing out, and words can
+ * be read wrong: "the roof after the helicopter left"). The words it is painted from (`described`: the one thing of
+ * each kind they have standing in it, set-vehicles.ts's setsDescribed) say which thing of the kind it is, so another
+ * thing of the kind is not it (a platform painted with a train has no fire engine on it), and say it is there where
+ * the picture was not read. Words that name it as any of its kind ("a boat", "a ship": scale.ts's anyThing), or a prop
+ * named so, do not say it is another: the picture's reading decides, as for one thing.
+ */
+export function vehicleInPicture(kind: string, thing: string | undefined, o: { painted: ReadonlySet<string> | undefined; described?: ReadonlyMap<string, string> | undefined }): boolean {
+  const theirs = o.described?.get(kind);
+  if (theirs !== undefined && thing !== undefined && theirs !== thing && !anyThing(kind, theirs) && !anyThing(kind, thing)) return false;
+  if (o.painted) return o.painted.has(kind);
+  return theirs !== undefined && thing !== undefined;
+}
 
 /** Words naming a room or another place under a roof that no vehicle is ever parked in. */
 const ROOM =
@@ -60,6 +83,18 @@ export interface PlacesOf {
   rooms: ReadonlyMap<string, boolean>;
   /** A prop sprite's path → its vehicle kind (absent: not a vehicle). */
   vehicles: ReadonlyMap<string, string>;
+  /** A prop sprite's path → the thing it is (scale.ts's largeThingOf: a train and a fire engine are one kind by size, and two things). */
+  things?: ReadonlyMap<string, string>;
+  /**
+   * A set's background path → the story's props (their sprites' paths) that are the vehicles its picture was made
+   * without (KI-803, set-vehicles.ts): there they are the place's own, standing in it as the painted one did.
+   */
+  parked?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * A set's background path → the one thing of each vehicle kind its words have standing in its picture (KI-803,
+   * set-vehicles.ts's setsDescribed): a vehicle of that kind that is another thing may stand there too.
+   */
+  described?: ReadonlyMap<string, ReadonlyMap<string, string>>;
 }
 
 /** The plan's rooms and vehicles (the set's key, name and description; a prop's name and description). */
@@ -70,19 +105,28 @@ export function placesOf(plan: Pick<CastPlan, 'sets' | 'props'> | null | undefin
     if (room !== null) rooms.set(spritePath.set(s.key), room);
   }
   const vehicles = new Map<string, string>();
+  const things = new Map<string, string>();
   for (const p of plan?.props ?? []) {
-    const kind = largeKindOf(p.name, p.description)?.kind;
-    if (kind && VEHICLE_KINDS.has(kind)) vehicles.set(spritePath.prop(p.key), kind);
+    const kind = vehicleKindOf(p.name, p.description);
+    if (!kind) continue;
+    vehicles.set(spritePath.prop(p.key), kind);
+    things.set(spritePath.prop(p.key), largeThingOf(p.name, p.description) ?? kind);
   }
-  return { rooms, vehicles };
+  return { rooms, vehicles, things };
 }
 
 /**
- * A scene's vehicles where they can be: none in a room, and none of a kind the set already has painted in it (its
- * `painted` labels, read by the surfaces call). Every vehicle left out is noted.
+ * A scene's vehicles where they can be: none in a room, and none the set's picture already has in it
+ * (vehicleInPicture: by its `painted` labels, the vehicles the surfaces call found in it, absent where it was not read
+ * for them, else by the words the picture is painted from, `described`). Every vehicle left out is noted. Not left
+ * out: a vehicle that is another thing than the one of its kind the set's words have in its picture (`things`: the
+ * props'; `described`: the set's, KI-803): a platform painted with a train has no fire engine on it.
  */
-export function vehiclesThatFit(p: RenderStageParams, o: { room: boolean | undefined; painted: readonly string[]; vehicles: ReadonlyMap<string, string> }): { params: RenderStageParams; notes: string[] } {
-  const paintedKinds = paintedVehicles(o.painted);
+export function vehiclesThatFit(
+  p: RenderStageParams,
+  o: { room: boolean | undefined; painted: readonly string[] | undefined; vehicles: ReadonlyMap<string, string>; things?: ReadonlyMap<string, string> | undefined; described?: ReadonlyMap<string, string> | undefined },
+): { params: RenderStageParams; notes: string[] } {
+  const paintedKinds = o.painted ? paintedVehicles(o.painted) : undefined;
   const notes: string[] = [];
   const props = p.props.filter((x) => {
     const kind = o.vehicles.get(x.sprite);
@@ -91,7 +135,7 @@ export function vehiclesThatFit(p: RenderStageParams, o: { room: boolean | undef
       notes.push(`prop ${x.id} left out: a ${kind} cannot be inside a room`);
       return false;
     }
-    if (paintedKinds.has(kind)) {
+    if (vehicleInPicture(kind, o.things?.get(x.sprite), { painted: paintedKinds, described: o.described })) {
       notes.push(`prop ${x.id} left out: the set already has its ${kind} painted in`);
       return false;
     }

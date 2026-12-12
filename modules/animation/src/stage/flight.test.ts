@@ -200,6 +200,12 @@ describe('which flights can be flown (flightsDecided)', () => {
     expect(painted).toMatchObject({ left: 1, notes: ['prop p1 (helicopter) left out: the set already has its helicopter painted in (KI-802)'] });
     // Another kind painted in is not it.
     expect(flightsDecided(p, flight(), { painted: new Set(['car']) }).params.props).toHaveLength(1);
+    // Asked of each drawing (KI-803: a picture has what its words have in it, whatever its reading names).
+    const asked: [string, string][] = [];
+    const byWords = flightsDecided(p, flight(), { painted: (sprite, kind) => (asked.push([sprite, kind]), true) });
+    expect(byWords).toMatchObject({ left: 1, notes: ['prop p1 (helicopter) left out: the set already has its helicopter painted in (KI-802)'] });
+    expect(asked).toEqual([[HELI, 'helicopter']]);
+    expect(flightsDecided(p, flight(), { painted: () => false }).params.props).toHaveLength(1);
   });
 
   it('where the set shows no open sky it stands where its path touches the ground, and is left out where it never does', () => {
@@ -362,6 +368,51 @@ describe('a flight placed in the sky of its set (flyProps)', () => {
     expect(hangs(AIRFIELD, 0.05)).toBe(0.135);
   });
 
+  it('standing before it lifts off, it stands where it stood: the keys that hold it there follow the first (KI-803)', () => {
+    // Staged to wait 1.2 s at 0.5 and lift off; the place has the drawing at 0.3.
+    const hold = [key(0, 0.5, 0.85), key(1200, 0.5, 0.85), key(MS, 1.2, 0.1)];
+    const keys = (path: StagePropKey[], o: Partial<Parameters<typeof flyProps>[2]> = {}) => placed(scene([flyer('p1', HELI, path)]), flight(), { aspect: () => 1, ...o }).params.props[0]!.keys;
+    expect(keys(hold, { rested: () => 0.3 }).slice(0, 2)).toEqual([key(0, 0.3, GROUND_Y), key(1200, 0.3, GROUND_Y)]);
+    // It slid 0.2 along the ground to its staged spot before lifting off, when only the first key was moved.
+    expect(keys(hold, { rested: () => 0.3 })[2]!.x).toBe(keys(hold)[2]!.x);
+    // A place that never had it: it waits where it is staged.
+    expect(keys(hold).slice(0, 2)).toEqual([key(0, 0.5, GROUND_Y), key(1200, 0.5, GROUND_Y)]);
+    // A key that takes it along the ground is a move, not a wait: it goes where that key has it.
+    const taxi = keys([key(0, 0.5, 0.85), key(1200, 0.7, 0.85), key(MS, 1.2, 0.1)], { rested: () => 0.3 });
+    expect(taxi.slice(0, 2)).toEqual([key(0, 0.3, GROUND_Y), key(1200, 0.7, GROUND_Y)]);
+    // One that never leaves the ground in what is left of its path stays where it stood throughout.
+    expect(keys([key(0, 0.5, 0.85), key(2000, 0.5, 0.85), key(3000, 0.51, 0.85), key(MS, 1.2, 0.1)], { rested: () => 0.3 }).slice(0, 3).map((k) => k.x)).toEqual([0.3, 0.3, 0.3]);
+  });
+
+  it('flying in, it comes down where the drawing last came to rest in the place: its pad (KI-803)', () => {
+    const keys = (path: StagePropKey[], o: Partial<Parameters<typeof flyProps>[2]> = {}) => placed(scene([flyer('p1', HELI, path)]), flight(), { aspect: () => 1, ...o }).params.props[0]!.keys;
+    const down = [key(0, -0.2, 0.1), key(3000, 0.6, 0.9)];
+    expect(keys(down, { rested: () => 0.3 })[1]).toEqual(key(3000, 0.3, GROUND_Y));
+    // The keys that keep it there after it is down follow it.
+    expect(keys([key(0, -0.2, 0.1), key(2500, 0.6, 0.9), key(MS, 0.6, 0.9)], { rested: () => 0.3 }).slice(1)).toEqual([key(2500, 0.3, GROUND_Y), key(MS, 0.3, GROUND_Y)]);
+    // One it drives on to after landing is where that key has it.
+    expect(keys([key(0, -0.2, 0.1), key(2500, 0.6, 0.9), key(MS, 0.8, 0.9)], { rested: () => 0.3 }).slice(1).map((k) => k.x)).toEqual([0.3, 0.8]);
+    // A place that never had it: it lands where it is staged.
+    expect(keys(down)[1]).toEqual(key(3000, 0.6, GROUND_Y));
+  });
+
+  it("a spot of the place is one aircraft's: two of a drawing never share a pad, and none comes down on one standing there (KI-803)", () => {
+    const down = (x: number) => [key(0, -0.2, 0.1), key(3000, x, 0.9)];
+    const ends = (props: StageProp[], rested: number | readonly number[] | undefined) => placed(scene(props), flight(), { aspect: () => 1, rested: () => rested }).params.props.map((p) => p.keys[p.keys.length - 1]!.x);
+    const two = () => [flyer('p1', HELI, down(0.6)), flyer('p2', HELI, down(0.7))];
+    // Two spots: each flyer takes one, in the order the place has them.
+    expect(ends(two(), [0.3, 0.8])).toEqual([0.3, 0.8]);
+    // One spot: the first takes it and the second lands where it is staged (both came down on it, one drawn over the other).
+    expect(ends(two(), [0.3])).toEqual([0.3, 0.7]);
+    expect(ends(two(), 0.3)).toEqual([0.3, 0.7]);
+    // A copy of the drawing stands on the spot in this shot: it is taken, and the flyer lands where it is staged.
+    const standing = (x: number): StageProp => ({ id: 'p0', sprite: HELI, height: 0.5, keys: [key(0, x, GROUND_Y)], arc: 0, zIndex: 9, placement: 'rests' });
+    expect(ends([standing(0.32), flyer('p1', HELI, down(0.7))], [0.3])).toEqual([0.32, 0.7]);
+    // One standing elsewhere leaves the spot free; another drawing standing on it does too (it is not this one's spot).
+    expect(ends([standing(0.5), flyer('p1', HELI, down(0.7))], [0.3])).toEqual([0.5, 0.3]);
+    expect(ends([{ ...standing(0.3), sprite: CAR }, flyer('p1', HELI, down(0.7))], [0.3])).toEqual([0.3, 0.3]);
+  });
+
   it('an aeroplane never hangs still in the air: it flies through', () => {
     // Staged as a stop in the sky: in from beyond the edge behind it, out past the one ahead, over the whole shot.
     const hung = placed(scene([flyer('p1', PLANE, [key(0, 0.5, 0.1)])]));
@@ -427,6 +478,31 @@ describe('a flight placed in the sky of its set (flyProps)', () => {
     // Staged from the ground anyway: from where it stood, not from where it once rested.
     const same = placed(scene([flyer('p1', HELI, up)]), flight(), { wasAt: () => standing, rested: () => 0.8 });
     expect(same.params.props[0]!.keys[0]).toEqual(key(0, 0.3, GROUND_Y));
+  });
+
+  it('at a cut within one place, standing where the shot before left it: it hops to where it lands, or has landed already (KI-803)', () => {
+    const standing = was({ x: 0.3, y: GROUND_Y, aloft: false, scale: 1 });
+    const of = (path: StagePropKey[]) => placed(scene([flyer('p1', HELI, path)]), flight(), { wasAt: () => standing });
+    // Staged flying in to land across the place: up from where it stands, over, and down there (never slid along the ground).
+    const hop = of([key(0, -0.2, 0.1), key(MS, 0.65, 0.9)]);
+    expect(hop.params.props[0]!.keys).toEqual([key(0, 0.3, GROUND_Y), key(MS / 2, 0.475, 0.156, AIR), key(MS, 0.65, GROUND_Y)]);
+    expect(hop.notes[0]).toContain('hopping over from where the shot before left it standing');
+    // Staged landing about where it stands: it has landed. It stays there, and drives on from there where staged to.
+    const there = of([key(0, -0.2, 0.1), key(MS, 0.33, 0.9)]);
+    expect(there.params.props[0]!.keys).toEqual([key(0, 0.3, GROUND_Y), key(MS, 0.3, GROUND_Y)]);
+    expect(there.notes[0]).toContain('standing where the shot before left it, about where this shot lands it');
+    expect(of([key(0, -0.2, 0.1), key(2000, 0.33, 0.9), key(MS, 0.6, 0.9)]).params.props[0]!.keys).toEqual([key(0, 0.3, GROUND_Y), key(2000, 0.3, GROUND_Y), key(MS, 0.6, GROUND_Y)]);
+  });
+
+  it('in the air at the cut and coming down in this shot: it lands on this floor at its size here, as drawn at the cut (KI-803)', () => {
+    // Left in the air drawn 0.24 tall (0.6 at 0.4) by a shot of another floor of the picture; staged here 0.5 tall.
+    const down = placed(scene([flyer('p1', HELI, [key(0, 0.5, 0.1), key(MS, 0.6, 0.9)])]), flight(), { wasAt: () => was({ x: 0.5, y: 0.2, height: 0.6, scale: 0.4 }) }).params.props[0]!;
+    expect(down.height).toBe(0.5);
+    expect(down.keys).toEqual([key(0, 0.5, 0.2, { scale: 0.48 }), key(MS, 0.6, GROUND_Y)]);
+    // One that stays in the air keeps the size it was drawn at there.
+    const on = placed(scene([flyer('p1', HELI, [key(0, 0.5, 0.1), key(MS, 1.2, 0.1)])]), flight(), { wasAt: () => was({ x: 0.5, y: 0.2, height: 0.6, scale: 0.4 }) }).params.props[0]!;
+    expect(on.height).toBe(0.6);
+    expect(on.keys[0]).toEqual(key(0, 0.5, 0.2, { scale: 0.4 }));
   });
 
   it('at a cut it faces the way it faced, until it travels', () => {

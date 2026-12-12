@@ -129,8 +129,12 @@ export interface CastPlan {
    * 0.8, a bus 1.6), under its own cap, and it stands on the floor behind the people; absent: a hand-held object.
    */
   props: { key: string; name: string; description: string; reuse: boolean; sizeVsPerson: number; large?: boolean }[];
-  /** Each set with the shots staged in it. */
-  sets: { key: string; name: string; description: string; reuse: boolean; shots: string[] }[];
+  /**
+   * Each set with the shots staged in it. without (KI-803, set-vehicles.ts): the kinds of vehicle its picture is made
+   * without though the place has them, because the story casts its own; own: the story's props that are those
+   * vehicles (by key): there they are the place's own, and the choreographer is told to stage them.
+   */
+  sets: { key: string; name: string; description: string; reuse: boolean; shots: string[]; without?: string[]; own?: string[] }[];
   notes: string[];
 }
 

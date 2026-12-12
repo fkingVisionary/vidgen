@@ -89,6 +89,8 @@ export const FLIGHT = {
   shape: 2,
   /** A leg of a flight that travels further than this across (a share of the frame's width) is flown nose first. */
   heading: 0.02,
+  /** A spot a drawing came to rest at is taken where a copy of it stands within this of it across (prop-cuts.ts's SAME_SPOT). */
+  taken: 0.05,
   /** How long an aeroplane staged at one spot in the air takes to cross the picture, at least (where its shot is that long). */
   crossMs: 2500,
   /** How often a flight is read against what the camera shows. */
@@ -252,7 +254,7 @@ function airHeight(prop: Pick<StageProp, 'sprite' | 'height'>, band: { top: numb
 }
 
 /** A key staged on the ground: a take-off or a landing. */
-const staysDown = (k: { y: number }) => k.y >= FLIGHT.groundFrom;
+export const staysDown = (k: { y: number }) => k.y >= FLIGHT.groundFrom;
 
 /** A prop back under gravity: it rests, or moves along the ground, as any other prop of its kind (the settling decides where). */
 function grounded(prop: StageProp, keys: readonly StagePropKey[] = prop.keys): StageProp {
@@ -284,14 +286,15 @@ export const NO_FLIGHTS: FlightTally = { flying: 0, grounded: 0, left: 0, unface
  * Which of a scene's flights can be flown (see the file's comment), before anything else is settled. A prop asked to
  * fly that is no aircraft, or in a render that stages no flight (`flight` absent: another look), is under gravity
  * again, and so is an aircraft that never leaves the ground in the shot (it stands, or moves along the ground, as it
- * was staged). An aircraft in a room, or of a kind its set has painted in (`o.painted`: the kinds), is left out; one in
+ * was staged). An aircraft in a room, or one its set has painted in (`o.painted`: the kinds its picture has, or
+ * whether it has that drawing's own thing: places.ts's vehicleInPicture), is left out; one in
  * a set with no open sky (or whose sky was not read) stands where its path touches the ground, and is left out where it
  * never does. The rest stay in the air for flyProps to place. Every change is noted.
  */
 export function flightsDecided(
   p: RenderStageParams,
   flight: Flight | null | undefined,
-  o: { room?: boolean | undefined; painted?: ReadonlySet<string> | undefined } = {},
+  o: { room?: boolean | undefined; painted?: ReadonlySet<string> | ((sprite: string, kind: string) => boolean) | undefined } = {},
 ): { params: RenderStageParams; notes: string[]; grounded: number; left: number } {
   if (!p.props.some(flies)) return { params: p, notes: [], grounded: 0, left: 0 };
   const notes: string[] = [];
@@ -309,7 +312,8 @@ export function flightsDecided(
     }
     // An insert card shows its object still, where the card has it.
     if (card) return [grounded(prop, [{ ...(prop.keys.find((k) => k.x > 0 && k.x < 1 && k.y > 0 && k.y < 1) ?? prop.keys[0]!), atMs: prop.keys[0]!.atMs }])];
-    const never = o.room ? `no ${kind} flies inside a room` : o.painted?.has(kind) ? `the set already has its ${kind} painted in` : null;
+    const paintedIn = typeof o.painted === 'function' ? o.painted(prop.sprite, kind) : !!o.painted?.has(kind);
+    const never = o.room ? `no ${kind} flies inside a room` : paintedIn ? `the set already has its ${kind} painted in` : null;
     if (never) {
       left++;
       notes.push(`${who} left out: ${never} (KI-802)`);
@@ -407,7 +411,9 @@ export interface FlightWas {
 
 /**
  * A scene's flights placed (see the file's comment). `floorY`: the floor line its aircraft take off from and land on;
- * `rested`: where a drawing last came to rest in this place (a take-off starts there); `wasAt`: where the shot before,
+ * `rested`: where a drawing last came to rest in this place, copy by copy (a take-off starts there, and a thing flying
+ * in lands there; each spot is one flyer's, and none is where a copy of the drawing stands in this shot: a second
+ * helicopter does not come down on the first, nor two on one pad); `wasAt`: where the shot before,
  * cut straight from within this place, left a drawing (the one of them nearest across to where this path starts, `x`:
  * the flight carries on from there, at the size it was drawn and the way it faced); `clear`: what the narrator keeps clear (his corner, or the room for his presenter beat): nothing
  * comes to rest over it. A prop already placed (it carries `flight`) is left as it is.
@@ -419,7 +425,7 @@ export function flyProps(
     floorY: number;
     sceneMs: number;
     aspect?: SpriteAspect | undefined;
-    rested?: ((sprite: string) => number | undefined) | undefined;
+    rested?: ((sprite: string) => number | readonly number[] | undefined) | undefined;
     wasAt?: ((sprite: string, x: number) => FlightWas | undefined) | undefined;
     clear?: { x1: number; y0: number } | null | undefined;
   },
@@ -428,6 +434,16 @@ export function flyProps(
   const sky = p.set.background ? flight.sky(p.set.background) : null;
   const notes: string[] = [];
   let left = 0;
+  // Where each drawing last came to rest here and no copy of it stands now, handed out one flyer each (KI-803).
+  const spots = new Map<string, number[]>();
+  const restedFor = (sprite: string): number | undefined => {
+    if (!spots.has(sprite)) {
+      const r = o.rested?.(sprite);
+      const stands = p.props.filter((x) => x.sprite === sprite && !flies(x) && x.attachTo === undefined && !x.piece).map((x) => x.keys[0]!.x);
+      spots.set(sprite, (r === undefined ? [] : typeof r === 'number' ? [r] : [...r]).filter((x) => !stands.some((at) => Math.abs(at - x) <= FLIGHT.taken)));
+    }
+    return spots.get(sprite)!.shift();
+  };
   const alone = p.actors.length === 0;
   const props = p.props.flatMap((prop): StageProp[] => {
     if (!flies(prop) || prop.flight) return [prop];
@@ -439,8 +455,12 @@ export function flyProps(
       return [];
     }
     const was = o.wasAt?.(prop.sprite, prop.keys[0]!.x);
-    // At a cut within the place it is the size the shot before drew it at: on the ground, and so in the air.
-    const height = was?.height ?? prop.height;
+    // At a cut within the place it is the size the shot before drew it at: on the ground, and so in the air. One in
+    // the air at the cut that comes down in this shot stands on this shot's floor at the floor's size: it grows or
+    // shrinks to it from the size it was drawn at as it comes down (KI-803: it took off from the yard below a roof,
+    // and landed on the roof at the yard's size).
+    const landsHere = !!was?.aloft && prop.keys.some((k) => staysDown(k));
+    const height = landsHere ? prop.height : (was?.height ?? prop.height);
     const sized = { sprite: prop.sprite, height };
     const band = bandOf(sky);
     const air = airHeight(sized, band, o.aspect);
@@ -486,21 +506,43 @@ export function flyProps(
       const t = Math.min(first.atMs + FLIGHT.climbMs, (src[1]?.atMs ?? o.sceneMs + 1) - 1, o.sceneMs);
       if ((first.x <= 0 || first.x >= 1) && src.length > 1) {
         // Staged coming in from beyond an edge: it is here already, so it lifts off and flies on from where it stands.
-        src = [{ ...first, y: 1 }, ...src.slice(1)];
-        carried = ', lifting off from where the shot before left it standing';
+        // Where its path comes straight down to the ground further along, it hops there: up from where it stands and
+        // over, rather than sliding along the ground (KI-803: the place's own helicopter, parked on the roof, was
+        // staged flying in to land below).
+        // Where that is about where it stands already, it stays there: it has landed (no hop of a few steps).
+        const next = src[1]!;
+        const there = staysDown(next) && Math.abs(next.x - was.x) <= FLIGHT.taken;
+        const hop = !there && staysDown(next) && Math.abs(next.x - was.x) > FLIGHT.heading && next.atMs - first.atMs > 2 && src.length < L.maxKeys ? [{ ...first, atMs: Math.round((first.atMs + next.atMs) / 2), x: (was.x + next.x) / 2 }] : [];
+        src = there ? [{ ...first, x: was.x, y: 1 }, ...src.slice(1).map((k) => (staysDown(k) && Math.abs(k.x - next.x) <= FLIGHT.heading ? { ...k, x: was.x } : k))] : [{ ...first, y: 1 }, ...hop, ...src.slice(1)];
+        carried = there ? ', standing where the shot before left it, about where this shot lands it' : hop.length ? ', hopping over from where the shot before left it standing' : ', lifting off from where the shot before left it standing';
       } else if (t > first.atMs && src.length < L.maxKeys) {
         src = [{ ...first, y: 1 }, { ...first, atMs: t }, ...src.slice(1)];
         carried = ', lifting off from where the shot before left it standing';
       }
     }
-    let keys = src.map((k, i): StagePropKey => {
+    // The keys that hold it on the ground where its first key has it (a beat on the pad before the lift-off): it is
+    // held where it actually stands, not slid along the ground to where its shot staged it (KI-803).
+    const start = src[0]!;
+    const sets = staysDown(start) ? src.findIndex((k, i) => i > 0 && !(staysDown(k) && Math.abs(k.x - start.x) <= FLIGHT.heading)) : 1;
+    const holds = sets === -1 ? src.length : sets;
+    // An arrival (its path starts in the air) comes down where the drawing last came to rest in this place, and stays
+    // there: a thing set down keeps its spot in a place (surfaces.ts's keepInPlace), and so does one that lands.
+    const down = staysDown(start) ? -1 : src.findIndex((k) => staysDown(k));
+    const pad = down > 0 ? restedFor(prop.sprite) : undefined;
+    const onPad = (k: StagePropKey, i: number) => pad !== undefined && i >= down && Math.abs(k.x - src[down]!.x) <= FLIGHT.heading;
+    const laid = (k: StagePropKey, i: number): StagePropKey => {
       // Where the shot before left it, exactly: in the air, or standing.
-      if (i === 0 && was?.aloft) return { atMs: k.atMs, x: was.x, y: was.y, ...(was.scale !== 1 ? { scale: was.scale } : {}) };
+      if (i === 0 && was?.aloft) {
+        const atCut = round3((was.scale * was.height) / height);
+        return { atMs: k.atMs, x: was.x, y: was.y, ...(atCut !== 1 ? { scale: atCut } : {}) };
+      }
       if (i === 0 && was && staysDown(k)) return { atMs: k.atMs, x: was.x, y: groundY };
       if (!staysDown(k)) return inAir(k);
       // A take-off starts where the drawing last came to rest in this place.
-      return onFloor(k, i === 0 ? (o.rested?.(prop.sprite) ?? k.x) : k.x);
-    });
+      return onFloor(k, i === 0 ? (restedFor(prop.sprite) ?? k.x) : onPad(k, i) ? pad! : k.x);
+    };
+    const first = laid(start, 0);
+    let keys = src.map((k, i): StagePropKey => (i === 0 ? first : i < holds ? { ...first, atMs: k.atMs } : laid(k, i)));
     const front = frontOf(prop, flight);
     const faced = front === 'left' || front === 'right';
     // An aeroplane never hangs still in the air: where its path starts or ends in the air inside the picture, it comes

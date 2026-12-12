@@ -32,8 +32,10 @@ export const MAX_LARGE_PROP_HEIGHT = 0.9;
  * checks each prop against its name on a props sheet of its own. 3 (KI-802): an aircraft may be staged in flight
  * (placement "flies"), the art director casts it for the shots that show it in the air and keeps a vehicle the story
  * moves out of its set's picture, the judge takes one in the open sky as flying, and the review says which way it faces.
+ * 4 (KI-803): a set painted with a vehicle the story casts is staged in a picture of the place without it, and the
+ * choreographer is told the vehicle is its prop there: an answer staged before that leaves the prop out of the place.
  */
-export const SCALE_PROMPT_SUFFIX = 'scale-3';
+export const SCALE_PROMPT_SUFFIX = 'scale-4';
 
 export interface LargeKind {
   /** What it is, in a word or two ("car", "bus or lorry"). */
@@ -52,47 +54,119 @@ export interface LargeKind {
 /** The words before "balloon" that make it one people ride in or moor over a town, never a toy (the head's own small words would call it one). */
 const BIG_BALLOON = 'hot air|montgolfier|barrage|observation|passenger';
 
-const KINDS: readonly (LargeKind & { words: string; models?: string; general?: string })[] = [
+const KINDS: readonly (LargeKind & { words: string; models?: string; general?: string; things?: readonly (readonly [thing: string, words: string])[]; any?: string })[] = [
   { kind: 'helicopter', size: 1.5, words: 'helicopters?|gyrocopters?|autogyros?|air ambulances?', models: 'jet ?rangers?|long ?rangers?' },
-  { kind: 'aeroplane', size: 1.6, words: "aeroplanes?|airplanes?|aircraft|airliners?|biplanes?|monoplanes?|triplanes?|seaplanes?|jetliners?|(?:fighter|private|jumbo|passenger|business|cargo|military|executive) jets?|(?<!(?:carpenter'?s?|hand|block|jack|smoothing|wood|bench) )planes?" },
+  { kind: 'aeroplane', size: 1.6, words: "aeroplanes?|airplanes?|aircraft|airliners?|biplanes?|monoplanes?|triplanes?|seaplanes?|jetliners?|(?:fighter|private|jumbo|passenger|business|cargo|military|executive) jets?|(?<!(?:carpenter'?s?|hand|block|jack|smoothing|wood|bench|flat|picture|same|inclined|vertical|horizontal|focal) )planes?" },
   { kind: 'airship', size: 1.6, words: 'airships?|zeppelins?|blimps?|dirigibles?' },
   { kind: 'hot-air balloon', size: 1.6, words: `(?:${BIG_BALLOON}) balloons?|montgolfieres?` },
-  { kind: 'van', size: 1.1, words: 'vans?|minivans?|minibus(?:es)?|camper ?vans?|campers?|ambulances?|pick ?ups?(?: trucks?)?|fork ?lifts?(?: trucks?)?' },
+  {
+    kind: 'van',
+    size: 1.1,
+    words: 'vans?|minivans?|minibus(?:es)?|camper ?vans?|campers?|ambulances?|pick ?ups?(?: trucks?)?|fork ?lifts?(?: trucks?)?',
+    things: [
+      ['van', 'vans?|minivans?|camper ?vans?|campers?'],
+      ['minibus', 'minibus(?:es)?'],
+      ['ambulance', 'ambulances?'],
+      ['pickup', 'pick ?ups?(?: trucks?)?'],
+      ['forklift', 'fork ?lifts?(?: trucks?)?'],
+    ],
+  },
   { kind: 'cart', size: 0.6, words: 'carts?|handcarts?|pushcarts?|wheelbarrows?|trolleys?|(?<!station )wagons?|prams?|pushchairs?|strollers?|buggy|buggies|(?:hand|sack) trucks?' },
-  { kind: 'bus or lorry', size: 1.6, words: 'bus(?:es)?|coach(?:es)?|double ?deckers?|trams?|trolleybus(?:es)?|lorry|lorries|trucks?|tractors?|fire engines?|bulldozers?|diggers?|excavators?|trains?|locomotives?|motorhomes?|stagecoach(?:es)?' },
-  { kind: 'car', size: 0.8, words: 'cars?|automobiles?|sedans?|hatchbacks?|coupes?|suvs?|jeeps?|taxis?|taxicabs?|limousines?|limos?|4x4s?|station wagons?', general: 'vehicles?' },
+  {
+    kind: 'bus or lorry',
+    size: 1.6,
+    words: 'bus(?:es)?|coach(?:es)?|double ?deckers?|trams?|street ?cars?|tram ?cars?|trolleybus(?:es)?|lorry|lorries|trucks?|tractors?|fire engines?|bulldozers?|diggers?|excavators?|trains?|locomotives?|motorhomes?|stagecoach(?:es)?',
+    things: [
+      ['bus', 'bus(?:es)?|coach(?:es)?|double ?deckers?|trolleybus(?:es)?'],
+      ['fire engine', 'fire (?:engines?|trucks?)'],
+      ['lorry', 'lorry|lorries|trucks?'],
+      ['tram', 'trams?|street ?cars?|tram ?cars?'],
+      ['tractor', 'tractors?'],
+      ['digger', 'bulldozers?|diggers?|excavators?'],
+      ['train', 'trains?|locomotives?'],
+      ['motorhome', 'motorhomes?'],
+      ['stagecoach', 'stagecoach(?:es)?'],
+    ],
+  },
+  { kind: 'car', size: 0.8, words: '(?<!(?:cable|dining|railway|rail|box|freight|sleeping|restaurant|buffet|goods|tank|side|bumper) )cars?|automobiles?|sedans?|hatchbacks?|coupes?|suvs?|jeeps?|taxis?|taxicabs?|limousines?|limos?|4x4s?|station wagons?', general: 'vehicles?' },
   { kind: 'motorbike', size: 0.6, words: 'motorbikes?|motorcycles?|mopeds?|scooters?' },
   { kind: 'bicycle', size: 0.6, words: 'bicycles?|bikes?|tricycles?' },
-  { kind: 'boat', size: 0.6, words: '(?<!(?:gravy|sauce) )boats?|rowboats?|dinghy|dinghies|canoes?|kayaks?|rafts?' },
-  { kind: 'ship', size: 1.6, words: 'ships?|ferry|ferries|yachts?|trawlers?|tugboats?|submarines?' },
+  {
+    kind: 'boat',
+    size: 0.6,
+    words: '(?<!(?:gravy|sauce) )boats?|rowboats?|speedboats?|motorboats?|sailboats?|lifeboats?|powerboats?|dinghy|dinghies|barges?|canoes?|kayaks?|rafts?',
+    things: [
+      ['lifeboat', 'lifeboats?'],
+      ['motorboat', 'speedboats?|motorboats?|powerboats?'],
+      ['rowing boat', 'rowboats?|row(?:ing)? boats?|dinghy|dinghies'],
+      ['sailing boat', 'sailboats?|sail(?:ing)? boats?'],
+      ['barge', 'barges?'],
+      ['canoe', 'canoes?|kayaks?'],
+      ['raft', 'rafts?'],
+      ['boat', '(?<!(?:gravy|sauce) )boats?'],
+    ],
+    any: 'boat',
+  },
+  {
+    kind: 'ship',
+    size: 1.6,
+    words: 'ships?|ferry|ferries|yachts?|trawlers?|tugboats?|submarines?',
+    things: [
+      ['ship', 'ships?'],
+      ['ferry', 'ferry|ferries'],
+      ['yacht', 'yachts?'],
+      ['trawler', 'trawlers?'],
+      ['tugboat', 'tugboats?'],
+      ['submarine', 'submarines?'],
+    ],
+    any: 'ship',
+  },
   { kind: 'wardrobe', size: 1.1, words: 'wardrobes?|cupboards?|bookcases?|bookshelf|bookshelves|grandfather clocks?|fridges?|refrigerators?|freezers?|vending machines?|cash machines?|atms?|(?:tele)?phone (?:box|boxes|booths?)' },
   { kind: 'piano', size: 0.7, words: 'pianos?' },
   { kind: 'chair', size: 0.5, words: 'chairs?|armchairs?|wheelchairs?|sofas?|couch(?:es)?|settees?' },
   { kind: 'table', size: 0.45, words: 'tables?|desks?|workbench(?:es)?' },
 ];
 
-const KIND_PATTERNS = KINDS.map((k) => ({
+/** Each large kind's words as the last words of a phrase (`re`); its makes and models, and "vehicle", apart; the things it covers, each by its own words. */
+export const KIND_PATTERNS = KINDS.map((k) => ({
   kind: k.kind,
   size: k.size,
   re: new RegExp(`(?:^| )(?:${[k.words, k.models, k.general].filter(Boolean).join('|')})$`),
   model: k.models ? new RegExp(`(?:^| )(?:${k.models})$`) : null,
   general: k.general ? new RegExp(`(?:^| )(?:${k.general})$`) : null,
+  things: (k.things ?? []).map(([thing, words]) => ({ thing, re: new RegExp(`(?:^| )(?:${words})$`) })),
+  any: k.any ?? null,
 }));
+
+/**
+ * The thing a phrase that ends in a large kind's words names (KI-803): a train and a fire engine are both a "bus or
+ * lorry" for their size, and a platform painted with a train has no fire engine on it. The kind itself where it is one
+ * thing (a helicopter, a car), and for a make or a model.
+ */
+export function thingOf(kind: string, phrase: string): string {
+  return KIND_PATTERNS.find((k) => k.kind === kind)?.things.find((t) => t.re.test(phrase))?.thing ?? kind;
+}
+
+/**
+ * Whether a thing is its kind's word for any of them (KI-803): "a boat", "a fishing boat" or "a ship" may be a lifeboat
+ * or a ferry, so words that name one so do not say which it is. A "truck" is a lorry; a fire truck is a fire engine.
+ */
+export const anyThing = (kind: string, thing: string): boolean => KIND_PATTERNS.find((k) => k.kind === kind)?.any === thing;
 
 /**
  * Words in what a name is about that make it a small thing: a toy car, a paper boat, a car-shaped cake. Only its head
  * is read for them, so "a car with a logo on the door" or "a car full of paper" is still a car; "model" is not one of
  * them ("a late-model sedan" is a car). A balloon is one unless it is the kind people ride in (BIG_BALLOON).
  */
-const SMALL_HEAD =
+export const SMALL_HEAD =
   /\b(?:toys?|toy ?like|scale models?|miniatures?|replicas?|cut ?outs?|cardboard|paper|origami|key ?rings?|badges?|stickers?|drawings?|pictures?|photos?|photographs?|posters?|paintings?|prints?|icons?|logos?|figurines?|ornaments?|matchbox|die ?cast|remote ?control(?:led)?|wind ?up|lego|tiny|cakes?|shaped|(?<!(?:hot air|gas|montgolfier|barrage|observation|passenger) )balloons?|inflatable|souvenirs?|magnets?|maps?|diagrams?|sketch(?:es)?)\b/;
 /** A small copy of one, said anywhere in the first clause: a model of a bus, a ship in a bottle, a photo of the car. */
 const SMALL_COPY = /\b(?:in an? (?:glass )?bottle|(?:models?|replicas?|miniatures?|toys?|pictures?|photos?|photographs?|drawings?|paintings?|posters?|maps?|diagrams?|sketch(?:es)?) of)\b/;
 
 /** Where the thing a name is about ends: its first clause, then the words that start what it is with, on, in or near. */
 const CLAUSE_END = /[.;:,()[\]!?"\u201c\u201d]/;
-const HEAD_END =
-  /\b(?:with|of|on|in|at|from|for|by|near|under|beside|behind|inside|outside|across|along|against|into|onto|over|through|holding|carrying|full|filled|loaded|and|or|that|which|where|while|whose|as|to|like|than)\b/;
+const HEAD_WORDS = 'with|of|on|in|at|from|for|by|near|under|beside|behind|inside|outside|across|along|against|into|onto|over|through|holding|carrying|full|filled|loaded|and|or|that|which|where|while|whose|as|to|like|than';
+const HEAD_END = new RegExp(`\\b(?:${HEAD_WORDS})\\b`);
 
 /** Lower case, accents, possessives and hyphens gone, a spaced dash made a comma (it ends a clause). */
 const plain = (text: string) =>
@@ -124,6 +198,12 @@ function headOf(clause: string): string {
 export function largeKindOf(...texts: (string | null | undefined)[]): LargeKind | null {
   const d = decisive(texts);
   return d ? { kind: d.hit.kind, size: d.hit.size } : null;
+}
+
+/** The thing a large prop is (thingOf), by the same words as its kind (largeKindOf); null for anything that is no large object. */
+export function largeThingOf(...texts: (string | null | undefined)[]): string | null {
+  const d = decisive(texts);
+  return d ? thingOf(d.hit.kind, d.head) : null;
 }
 
 /**
@@ -191,8 +271,10 @@ export function onTheFloor(prop: StageProp, floorY: number = FLOOR_Y): StageProp
   const path = (prop.placement ?? 'rests') === 'rests' ? [last] : prop.keys;
   const moves = path.some((k) => Math.abs(k.x - path[0]!.x) > 0.001);
   const keys = moves ? path.map((k) => ({ atMs: k.atMs, x: k.x, y, rotation: 0 })) : [{ atMs: prop.keys[0]!.atMs, x: last.x, y, rotation: 0 }];
-  // Never carried on a plank or a scale pan (attachTo), never bouncing in.
-  return { id: prop.id, sprite: prop.sprite, height: prop.height, keys, arc: 0, ...(moves ? { landing: 'none' as const } : {}), zIndex: Math.min(prop.zIndex, 9), placement: moves ? 'moves' : 'rests' };
+  // Never carried on a plank or a scale pan (attachTo), never bouncing in. It faces as it did (KI-803: the way a
+  // helicopter that landed here faced is the place's to keep, and was lost the moment it was stood on the floor), and
+  // one on the move turns round where it was set to (a van that sets off the other way from the way it was parked).
+  return { id: prop.id, sprite: prop.sprite, height: prop.height, keys, arc: 0, ...(moves ? { landing: 'none' as const } : {}), zIndex: Math.min(prop.zIndex, 9), placement: moves ? 'moves' : 'rests', ...(prop.flip ? { flip: true } : {}), ...(moves && prop.turns?.length ? { turns: prop.turns } : {}) };
 }
 
 /** The gap kept between two large objects standing side by side, as a share of the frame's width. */
@@ -257,6 +339,108 @@ export function largeApart(p: RenderStageParams, aspect: SpriteAspect, large: Pi
       if (x === undefined || Math.abs(x - prop.keys[0]!.x) < 1e-6) return prop;
       notes.push(`prop ${prop.id} moved from x ${Math.round(prop.keys[0]!.x * 1000) / 1000} to ${x}: large objects stand side by side, never in each other`);
       return { ...prop, keys: prop.keys.map((k) => ({ ...k, x })) };
+    });
+  return { params: { ...p, props }, notes };
+}
+
+/** Two large objects stand on one ground line where their feet are this close (a share of the frame's height): on two floors of one picture, one above the other, they do not stand in each other. */
+export const SAME_LINE = 0.03;
+
+/** A drawing's name, for the notes. */
+const nameOf = (sprite: string) => (/([^/]+)\.png$/.exec(sprite)?.[1] ?? sprite).toLowerCase();
+
+/** Where a large object stands in its shot: still the whole shot, or where it comes to rest (a move's last key, inside the frame). */
+interface LargeSpot {
+  prop: StageProp;
+  order: number;
+  x: number;
+  feet: number;
+  w: number;
+  stops: boolean;
+}
+
+/** Whether two large objects on one ground line reach into each other (`x`: where the first would stand). */
+const standsIn = (s: LargeSpot, x: number, q: LargeSpot): boolean =>
+  Math.abs(s.feet - q.feet) <= SAME_LINE && Math.min(x + s.w / 2, q.x + q.w / 2) - Math.max(x - s.w / 2, q.x - q.w / 2) > LARGE_TOUCH;
+
+/** Each large object of a shot where it stands, or comes to rest; what flies, rides on a shape or is part of the set is not one. */
+function largeSpots(p: RenderStageParams, aspect: SpriteAspect, large: Pick<LargeProps, 'sprites'>): LargeSpot[] {
+  return p.props.flatMap((prop, order): LargeSpot[] => {
+    if (!large.sprites.has(prop.sprite) || prop.piece || prop.attachTo !== undefined || flies(prop)) return [];
+    const last = prop.keys[prop.keys.length - 1]!;
+    const stops = standingAt(prop) === null;
+    if (stops && !(last.x > 0.02 && last.x < 0.98)) return [];
+    const h = prop.height * (last.scale ?? 1);
+    return [{ prop, order, x: last.x, feet: last.y + h / 2, w: (h * (aspect(prop.sprite) ?? 1)) / FRAME_ASPECT, stops }];
+  });
+}
+
+/**
+ * Large objects clear of what the place carried on (KI-803). largeApart stands the shot's own staging side by side;
+ * the place's objects are carried on after it (prop-cuts.ts objectsKept: one left at a straight cut or after a short
+ * cutaway, KI-766, KI-797, and the place's own vehicle wherever its picture has it), and the second review found a
+ * helicopter carried on where it was left standing in a van the shot staged there, in that shot and every one after.
+ * Each of `fixed` (carried on, or stood where the picture has it) stands where it is; any other large object standing
+ * in one of them on its ground line, or coming to rest in one (a van that drives in and stops where the helicopter
+ * stands), is moved beside it, the nearest way with room: clear of every other there, wholly in the frame right of
+ * `from` (the narrator's corner). One standing still with no room anywhere is left out; one on the move stops where
+ * it was staged to, and says so. A carried copy standing in another gives way as the shot's own do, but not to one
+ * it was left beside (`together`: both were left so by the shot before, which showed them so): moved or left out at
+ * the cut, it would jump or vanish there. What flies is left as it is. Each change is noted.
+ */
+export function largeClear(
+  p: RenderStageParams,
+  aspect: SpriteAspect,
+  large: Pick<LargeProps, 'sprites'>,
+  from: number,
+  fixed: ReadonlySet<StageProp>,
+  together: (u: StageProp, v: StageProp) => boolean = () => false,
+): { params: RenderStageParams; notes: string[] } {
+  const spots = largeSpots(p, aspect, large);
+  if (!spots.some((s) => fixed.has(s.prop)) || spots.length < 2) return { params: p, notes: [] };
+  const placed: LargeSpot[] = [];
+  const moving: LargeSpot[] = [];
+  for (const s of spots.filter((s) => fixed.has(s.prop))) (placed.some((q) => standsIn(s, s.x, q) && !(fixed.has(q.prop) && together(s.prop, q.prop))) ? moving : placed).push(s);
+  moving.push(...spots.filter((s) => !fixed.has(s.prop)));
+  const notes: string[] = [];
+  const xs = new Map<StageProp, number>();
+  const out = new Set<StageProp>();
+  for (const s of moving.sort((u, v) => u.order - v.order)) {
+    const inIt = placed.filter((q) => standsIn(s, s.x, q));
+    if (!inIt.length) {
+      placed.push(s);
+      continue;
+    }
+    const fits = (x: number) => x - s.w / 2 >= from - 1e-9 && x + s.w / 2 <= 1 + 1e-9 && !placed.some((q) => standsIn(s, x, q));
+    const beside = placed.filter((q) => Math.abs(s.feet - q.feet) <= SAME_LINE).flatMap((q) => [q.x - q.w / 2 - LARGE_GAP - s.w / 2, q.x + q.w / 2 + LARGE_GAP + s.w / 2]);
+    const x = beside.filter(fits).sort((u, v) => Math.abs(u - s.x) - Math.abs(v - s.x))[0];
+    const names = inIt.map((q) => `${q.prop.id} (${nameOf(q.prop.sprite)})`).join(', ');
+    if (x === undefined) {
+      if (s.stops) {
+        placed.push(s);
+        notes.push(`prop ${s.prop.id} (${nameOf(s.prop.sprite)}) stops in ${names} as staged: no room beside ${inIt.length > 1 ? 'them' : 'it'} in the frame (KI-803)`);
+      } else {
+        out.add(s.prop);
+        notes.push(`prop ${s.prop.id} (${nameOf(s.prop.sprite)}) left out: it stood in ${names}, carried on where ${inIt.length > 1 ? 'they were' : 'it was'} left, and the frame has no room beside ${inIt.length > 1 ? 'them' : 'it'} (KI-803)`);
+      }
+      continue;
+    }
+    const at = Math.round(x * 1000) / 1000;
+    xs.set(s.prop, at);
+    placed.push({ ...s, x: at });
+    notes.push(`prop ${s.prop.id} (${nameOf(s.prop.sprite)}) ${s.stops ? 'stops' : 'moved from x ' + Math.round(s.x * 1000) / 1000 + ' to'} ${s.stops ? `at x ${at}, not ${Math.round(s.x * 1000) / 1000}` : at}: it ${s.stops ? 'would have stopped' : 'stood'} in ${names}, carried on where ${inIt.length > 1 ? 'they were' : 'it was'} left; large objects stand side by side, never in each other (KI-803)`);
+  }
+  if (!xs.size && !out.size) return { params: p, notes };
+  const props = p.props
+    .filter((prop) => !out.has(prop))
+    .map((prop) => {
+      const x = xs.get(prop);
+      if (x === undefined) return prop;
+      // Standing still: every key there. On the move: the keys that hold it where it comes to rest.
+      const last = prop.keys[prop.keys.length - 1]!.x;
+      let run = prop.keys.length - 1;
+      while (run > 0 && Math.abs(prop.keys[run - 1]!.x - last) < 1e-6) run--;
+      return { ...prop, keys: prop.keys.map((k, i) => (i >= run ? { ...k, x } : k)) };
     });
   return { params: { ...p, props }, notes };
 }

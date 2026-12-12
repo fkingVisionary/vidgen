@@ -89,7 +89,8 @@ import { drawnFront, setSkyOf } from './set-sky.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
-import { SEATED_POSE, placesOf, type PlacesOf } from './places.ts';
+import { SEATED_POSE, type PlacesOf } from './places.ts';
+import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -377,14 +378,17 @@ class RenderRun {
     );
 
     // 1. The art director: the cast plan of this video (one AI call, checkpointed), or code's derivation.
-    const castPlan = await this.timed('direct', () => this.direct(inputs, title, period));
-    // Its vehicles and other large objects (PILOT-FIX-5a) stand on the floor at their real size, behind the people.
-    this.largeProps = largeSprites(castPlan);
-    this.places = placesOf(castPlan);
-    this.castPlan = castPlan;
+    const directed = await this.timed('direct', () => this.direct(inputs, title, period));
+    // A set painted with a vehicle the story casts as its own prop is staged without it (KI-803, set-vehicles.ts): a
+    // library set's twin, painted once and kept, or a new set described without the vehicle. The choreographer stages
+    // with the plan as this story would stage it. On the cut-out cartoon without a guide, as every rule of where a
+    // vehicle can be, and only where the channel's props stand on the ground: the story's own vehicle is then kept
+    // standing in the place by the rules that keep an object where it was left.
+    const briefed = scaled && staging?.grounded ? setsCleared(directed, inputs.cast) : null;
+    const briefPlan = briefed?.plan ?? directed;
 
     // 2. Choreography: one call per section, with the planned cast only.
-    const outputs = await this.timed('choreograph', async () => {
+    const answers = await this.timed('choreograph', async () => {
       const out: (ChoreographyOutput | null)[] = [];
       // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
       const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
@@ -394,19 +398,72 @@ class RenderRun {
       });
       // SW-044: the sections not staged yet go to the AI's batch service first, as one batch at its price; each
       // section below then takes its answer as its call, and one the batch did not answer is asked as before.
-      const batched = await this.stageInBatch(calls, inputs, title, castPlan);
-      for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, castPlan, call.fixes, undefined, batched));
+      const batched = await this.stageInBatch(calls, inputs, title, briefPlan);
+      for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
       return out;
     });
+    // Such a set is the story's own vehicle's place only where a shot then stages the vehicle in it: one no shot does
+    // goes back to how the art director had it, with nothing painted for it (setsStaged). This is the plan the render
+    // is made with, and an answer that names a set by its other key is staged in the one the story uses.
+    let settled = briefed ? setsStaged(directed, inputs.cast, briefed, answers) : null;
+    let castPlan = settled?.cleared.plan ?? directed;
+    let outputs = settled?.outputs ?? answers;
+    // The story as its sets are settled: the plan, its vehicles and other large objects (PILOT-FIX-5a: on the floor at
+    // their real size, behind the people), its places, and the keys an answer may name.
+    const settle = (now: typeof settled) => {
+      castPlan = now?.cleared.plan ?? directed;
+      outputs = now?.outputs ?? answers;
+      this.twins = now?.keys ?? new Map();
+      this.largeProps = largeSprites(castPlan);
+      this.places = placesWith(castPlan, now?.cleared ?? null, scaled ? inputs.cast : null);
+      this.setOrigins = new Map([...(now?.cleared.origins ?? [])].map(([twin, original]) => [spritePath.set(twin), spritePath.set(original)]));
+      this.castPlan = castPlan;
+    };
+    settle(settled);
+    // Said once the story is staged: what was planned before it may not be what the story is made with.
+    for (const note of settled?.cleared.notes ?? []) await ctx.progress(`Sets: ${note}`, { step: 'choreograph' });
 
     // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
     // Every section's answer is planned at once: one person asked for by two sections is added once, and the render's
     // extra people are counted across them (PILOT-FIX-6).
-    const planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+    let planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
     let plan = planScenes(planCtx, outputs);
     this.extras = plan.extras ?? [];
     const lib = await this.library(period, inputs.guide);
-    const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes));
+    // The story's own vehicles the sets are made without are drawn first (KI-803): a place made without its vehicle
+    // whose own one cannot be had (it failed its checks after its tries, the budget, a refusal) would show none in any
+    // of its shots. Such a set goes back to its picture with the vehicle in it before any set is painted, and the story
+    // is planned again in it; the cast is then asked for whatever that plan needs.
+    const ownVehicles = new Set([...(settled?.cleared.own.values() ?? [])].flat().map((key) => spritePath.prop(key)));
+    const drawn = ownVehicles.size ? await this.timed('cast', () => this.ensureCast(lib, plan.scenes, undefined, ownVehicles)) : undefined;
+    const undrawn = new Set(drawn?.missing.filter((m) => m.kind === 'prop').map((m) => m.key) ?? []);
+    const unheld = settled && undrawn.size ? setsUndrawn(directed, inputs.cast, settled, undrawn) : null;
+    if (unheld) {
+      const before = new Set(settled!.cleared.notes);
+      settled = unheld;
+      settle(settled);
+      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+      plan = planScenes(planCtx, outputs);
+      this.extras = plan.extras ?? [];
+      for (const note of unheld.cleared.notes.filter((n) => !before.has(n))) await ctx.progress(`Sets: ${note}`, { step: 'cast' });
+    }
+    const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes, drawn));
+    // A twin that could not be had (it failed its checks after its tries, the budget, a refusal) would leave every
+    // shot of its place with no place at all, where the library has a good picture of it (KI-803): the set goes back
+    // to that picture, the vehicle in it and the story's own left out of it as before this, the story is planned
+    // again in it, and the cast is asked for whatever that plan needs.
+    const twinsMissing = new Set(cast.missing.filter((m) => m.kind === 'set').map((m) => m.key));
+    const back = settled && twinsMissing.size ? setsUnpainted(directed, inputs.cast, settled, twinsMissing) : null;
+    if (back) {
+      const before = new Set(settled!.cleared.notes);
+      settled = back;
+      settle(settled);
+      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+      plan = planScenes(planCtx, outputs);
+      this.extras = plan.extras ?? [];
+      await this.timed('cast', () => this.ensureCast(lib, plan.scenes, cast));
+      for (const note of back.cleared.notes.filter((n) => !before.has(n))) await ctx.progress(`Sets: ${note}`, { step: 'cast' });
+    }
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
 
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
@@ -448,6 +505,11 @@ class RenderRun {
     if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
     // Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
+    // A picture made without a vehicle that shows one all the same (the painter put one in, or the library's picture
+    // was never as its words say): the story's own is then left out of it, as where one is painted in (places.ts),
+    // and the render says so (KI-803).
+    const setNotes = stillPainted(settled?.cleared ?? null, (key) => (this.surfaces.get(spritePath.set(key))?.keepClear ?? []).map((k) => k.label));
+    for (const note of setNotes) await ctx.progress(`Sets: ${note}`, { step: 'surfaces' });
     // The furniture at people's feet cut from each set's picture (KI-787), so they may stand behind it.
     await this.timed('pieces', () => this.readPieces(lib, cast));
     // The open sky of each set's picture, where the story has an aircraft (KI-802): what flies is staged in it.
@@ -887,7 +949,7 @@ class RenderRun {
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
-        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes]),
+        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes, ...setNotes]),
         chapters: chaptersOf(inputs.shots, reports, inputs.words.map((w) => ({ text: w.text, startMs: w.startMs + assembled.offsetMs }))),
         castQa: cast.qa,
         ...(cast.recheck ? { castRecheck: { ...cast.recheck, costUsd: Math.round(cast.recheck.costUsd * 1e6) / 1e6 } } : {}),
@@ -948,8 +1010,15 @@ class RenderRun {
   private largeProps: ReadonlySet<string> = new Set();
   /** The plan's rooms and vehicles (CUT-2). */
   private places: PlacesOf = { rooms: new Map(), vehicles: new Map() };
-  /** The art director's cast plan (the cast check names the keys a shot may use from it). */
+  /** The art director's cast plan (the cast check names the keys a shot may use from it), its sets as this story stages them (KI-803). */
   private castPlan: CastPlan | null = null;
+  /**
+   * A set key an answer may name → the key its scenes are staged under (KI-803): a library set with the story's own
+   * vehicle painted in → its twin, or the twin of a set no shot staged the vehicle in → back to the set.
+   */
+  private twins: ReadonlyMap<string, string> = new Map();
+  /** A twin's background path → its set's (KI-803): a scene in a twin is in that place, by its name. */
+  private setOrigins: ReadonlyMap<string, string> = new Map();
   /**
    * Where the choreographer may add people (SW-031): the most this render may add (extraPeopleOf its choreographed
    * shots, PILOT-FIX-6) and the people it has added so far, whichever staging added them. A section's call, the
@@ -1866,7 +1935,8 @@ class RenderRun {
     return {
       scenes: spec.scenes.map((x) => {
         const shot = x.shotKey ? shots.get(x.shotKey) : undefined;
-        const staged = x.template === 'stage' ? [named(x.params.set.background), ...x.params.props.filter((p) => !p.piece).map((p) => named(p.sprite))] : [];
+        // A twin is named as the place it is a picture of: its own key says "no helicopter", and names one (KI-803).
+        const staged = x.template === 'stage' ? [named(this.setOrigins.get(x.params.set.background ?? '') ?? x.params.set.background), ...x.params.props.filter((p) => !p.piece).map((p) => named(p.sprite))] : [];
         const shown = shot ? [shot.spec.description, shot.spec.environment.description, ...shot.spec.objects.map((o) => o.name), ...shot.subjects.map((s) => s.detail.action)] : [];
         return {
           id: x.id,
@@ -2488,7 +2558,7 @@ class RenderRun {
     const outputs: ChoreographyOutput[] = [];
     for (const run of runs) {
       const output = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched);
-      if (output) outputs.push(output);
+      if (output) outputs.push(inClearedSets(output, this.twins));
     }
     if (!outputs.length) return null;
     // The people the render added before (PILOT-FIX-6) are known by key and never counted again; whoever this round

@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { plainCharacter, routeOf, routeOfShot, withoutTextClauses } from './plan.ts';
 import { choreographySystemPrompt } from './prompts.ts';
 import { memberOf, singularOf, splitGroup } from './rules.ts';
-import { groundProps, keepInPlace, placedAfter, propIssues, settleProps } from './surfaces.ts';
+import { onTheFloor } from './scale.ts';
+import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps } from './surfaces.ts';
 
 /**
  * Story 1's second render (PILOT-FIX-4). 35 people were rejected: name cards reading "Air Force" or "The review",
@@ -68,7 +69,7 @@ describe('a channel that draws no words on the picture gets no text card', () =>
 
 const hangar = { floorY: 0.9, surfaces: [{ label: 'workbench', y: 0.62, x0: 0.6, x1: 0.85 }] };
 const prop = (id: string, keys: { atMs: number; x: number; y: number }[], placement: 'rests' | 'moves', arc = 0, height = 0.2) => ({ id, sprite: `cast/props/${id}.png`, height, keys: keys.map((k) => ({ ...k, rotation: 0 })), arc, zIndex: 31, placement });
-const scene = (props: ReturnType<typeof prop>[]) => ({ set: { colour: '#000', background: 'cast/sets/hangar.png' }, actors: [], props, pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] }, effects: [] }) as unknown as RenderStageParams;
+const scene = (props: (ReturnType<typeof prop> & { flip?: boolean })[]) => ({ set: { colour: '#000', background: 'cast/sets/hangar.png' }, actors: [], props, pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] }, effects: [] }) as unknown as RenderStageParams;
 
 describe('nothing travels through the air where the channel grounds its props', () => {
   it('a car driven across the sky is left out; as before where props are not grounded', () => {
@@ -113,11 +114,75 @@ describe('an object set down stays where it was put, shot after shot, in the sam
     expect(keepInPlace(next, undefined).params).toBe(next);
   });
 
-  it('where an object on the move stops is remembered; one that leaves the frame is not', () => {
+  it('staged a hair beside where it was put, it is exactly where it was: no twitch at the cut, and nothing to report (KI-804)', () => {
+    const placed = new Map([['cast/props/box.png', [0.552]]]);
+    const near = scene([prop('box', [{ atMs: 0, x: 0.559, y: 0.8 }], 'rests')]);
+    const kept = keepInPlace(near, placed);
+    expect(kept.params.props[0]!.keys[0]!.x).toBe(0.552);
+    expect(kept.notes).toEqual([]);
+    // Exactly there already: the scene itself.
+    const there = scene([prop('box', [{ atMs: 0, x: 0.552, y: 0.8 }], 'rests')]);
+    expect(keepInPlace(there, placed).params).toBe(there);
+  });
+
+  it('where an object on the move stops is remembered; one the place saw leave has no spot in it any more (KI-803)', () => {
     const slid = scene([prop('box', [{ atMs: 0, x: 0.2, y: 0.8 }, { atMs: 900, x: 0.55, y: 0.8 }], 'moves'), prop('car', [{ atMs: 0, x: 0.5, y: 0.8 }, { atMs: 900, x: 1.3, y: 0.8 }], 'moves')]);
     const placed = placedAfter(slid, new Map([['cast/props/car.png', [0.5]]]));
     expect(placed.get('cast/props/box.png')).toEqual([0.55]);
-    expect(placed.get('cast/props/car.png')).toEqual([0.5]);
+    // The car drove out of the picture: when it comes back it is put down where its shot stages it, not on its old spot.
+    expect(placed.get('cast/props/car.png')).toBeUndefined();
+    expect(facedAfter(slid, 4000, new Map([['cast/props/car.png', [true]]])).get('cast/props/car.png')).toBeUndefined();
+    // A shot that does not show it changes nothing: it is still where it was. One of two that stays keeps its spot.
+    const without = scene([prop('box', [{ atMs: 0, x: 0.2, y: 0.8 }], 'rests')]);
+    expect(placedAfter(without, new Map([['cast/props/car.png', [0.5]]])).get('cast/props/car.png')).toEqual([0.5]);
+    const two = scene([prop('car', [{ atMs: 0, x: 0.3, y: 0.8 }], 'rests'), prop('car', [{ atMs: 0, x: 0.5, y: 0.8 }, { atMs: 900, x: 1.3, y: 0.8 }], 'moves')]);
+    expect(placedAfter(two, new Map([['cast/props/car.png', [0.3, 0.5]]])).get('cast/props/car.png')).toEqual([0.3]);
+  });
+
+  it('it faces the way it faced there, copy by copy (KI-803)', () => {
+    const mirrored = { ...prop('car', [{ atMs: 0, x: 0.3, y: 0.8 }], 'rests'), flip: true };
+    const first = scene([mirrored, prop('car', [{ atMs: 0, x: 0.7, y: 0.8 }], 'rests')]);
+    const placed = placedAfter(first, undefined);
+    const faced = facedAfter(first, 4000, undefined);
+    expect(faced.get('cast/props/car.png')).toEqual([true, false]);
+    // Staged the other way round in the next shot of the place: each faces as it did, where it stood.
+    const next = scene([prop('car', [{ atMs: 0, x: 0.3, y: 0.8 }], 'rests'), { ...prop('car', [{ atMs: 0, x: 0.7, y: 0.8 }], 'rests'), flip: true }]);
+    const kept = keepInPlace(next, placed, { faced });
+    expect(kept.params.props.map((p) => [p.keys[0]!.x, !!(p as { flip?: boolean }).flip])).toEqual([
+      [0.3, true],
+      [0.7, false],
+    ]);
+    expect(kept.notes).toEqual(['prop car faces the way it faced in this place before', 'prop car faces the way it faced in this place before']);
+    // Facing as it did already: the scene itself. Without the memory of how it faced, as staged.
+    const same = scene([mirrored, prop('car', [{ atMs: 0, x: 0.7, y: 0.8 }], 'rests')]);
+    expect(keepInPlace(same, placed, { faced }).params).toBe(same);
+    expect(keepInPlace(next, placed).params).toBe(next);
+    // Standing a large object on the floor keeps the way it faces.
+    expect(onTheFloor({ ...mirrored, keys: [{ atMs: 0, x: 0.3, y: 0.5, rotation: 0 }] }, 0.9).flip).toBe(true);
+    expect('flip' in onTheFloor(prop('car', [{ atMs: 0, x: 0.3, y: 0.5 }], 'rests'), 0.9)).toBe(false);
+  });
+
+  it('a large object that drives off sets off from where the place has it, not from where its shot staged it (KI-803)', () => {
+    const placed = new Map([['cast/props/van.png', [0.43]]]);
+    const large = (sprite: string) => sprite === 'cast/props/van.png';
+    const off = scene([prop('van', [{ atMs: 0, x: 0.61, y: 0.8 }, { atMs: 600, x: 0.61, y: 0.8 }, { atMs: 3000, x: 1.3, y: 0.8 }], 'moves')]);
+    const kept = keepInPlace(off, placed, { large });
+    // The keys that hold it where it starts move with it; the rest of its way is as staged.
+    expect(kept.params.props[0]!.keys.map((k) => [k.atMs, k.x])).toEqual([
+      [0, 0.43],
+      [600, 0.43],
+      [3000, 1.3],
+    ]);
+    expect(kept.notes).toEqual(['prop van sets off from where it stood in this place']);
+    // One driving in from beyond the edge is arriving: as staged. So is a small thing pushed across, and a large one where the large are not named.
+    const arriving = scene([prop('van', [{ atMs: 0, x: -0.3, y: 0.8 }, { atMs: 3000, x: 0.6, y: 0.8 }], 'moves')]);
+    expect(keepInPlace(arriving, placed, { large }).params).toBe(arriving);
+    const cart = scene([prop('cart', [{ atMs: 0, x: 0.61, y: 0.8 }, { atMs: 3000, x: 0.9, y: 0.8 }], 'moves')]);
+    expect(keepInPlace(cart, new Map([['cast/props/cart.png', [0.43]]]), { large }).params).toBe(cart);
+    expect(keepInPlace(off, placed).params).toBe(off);
+    // Standing and driving off share the place's spots in the order the shot has them: the second van is the second spot's.
+    const both = scene([prop('van', [{ atMs: 0, x: 0.2, y: 0.8 }], 'rests'), prop('van', [{ atMs: 0, x: 0.61, y: 0.8 }, { atMs: 3000, x: 1.3, y: 0.8 }], 'moves')]);
+    expect(keepInPlace(both, new Map([['cast/props/van.png', [0.25, 0.7]]]), { large }).params.props.map((p) => p.keys[0]!.x)).toEqual([0.25, 0.7]);
   });
 });
 

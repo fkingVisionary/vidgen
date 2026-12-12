@@ -412,6 +412,7 @@ describe('the art director, the choreographer, the look judge and the cast revie
   });
 
   it('a render under these prompts records it: the checkpoints of a render before them are not resumed into it', () => {
-    expect(SCALE_PROMPT_SUFFIX).toBe('scale-3');
+    // 4 (KI-803): a set painted with a vehicle the story casts is staged in a picture of the place without it.
+    expect(SCALE_PROMPT_SUFFIX).toBe('scale-4');
   });
 });

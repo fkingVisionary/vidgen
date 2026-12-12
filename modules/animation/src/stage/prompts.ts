@@ -1,7 +1,8 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
 import { captionsRule } from './captions.ts';
 import { clearOfCornerX } from './narrator.ts';
-import { flyingKindOf } from './places.ts';
+import { flyingKindOf, vehicleKindOf } from './places.ts';
+import { largeThingOf } from './scale.ts';
 import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, unseenOf, wordsOver } from './plan.ts';
 import { captionsBandOf } from './spec.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
@@ -358,6 +359,19 @@ const line = (label: string, value: string | null | undefined) => (value?.trim()
 export const SET_BRIEF_CHARS = 320;
 
 /**
+ * What the brief says of a set made without a vehicle the story casts (KI-803, set-vehicles.ts): the vehicle is not
+ * in that picture, so the choreographer stages the prop in every shot of the set that has it there. Nothing of a set
+ * that is as its picture shows it.
+ */
+export function ownVehiclesNote(plan: Pick<CastPlan, 'props'>, set: CastPlan['sets'][number]): string {
+  const props = plan.props.filter((p) => set.own?.includes(p.key));
+  if (!props.length) return '';
+  const things = [...new Set(props.map((p) => largeThingOf(p.name, p.description) ?? vehicleKindOf(p.name, p.description) ?? 'vehicle'))];
+  const many = props.length > 1;
+  return ` — NOT IN THIS PICTURE: the story's ${things.join(' and ')} (prop${many ? 's' : ''} ${props.map((p) => p.key).join(', ')}). Stage ${many ? 'each of them' : 'the prop'} in every shot of this set that has it there: standing, arriving or leaving`;
+}
+
+/**
  * The art director's cast as the brief lists it (the choreographer stages with it only). A re-staging where the
  * choreographer may add people (`extras`, PILOT-FIX-6) also lists the people the render added before it, by key, and
  * how many more it may add: without them a re-staging could only ask again for a clerk it already had, under a new
@@ -372,7 +386,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
     ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
     ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? `; LARGE: it stands on the floor behind or beside the people, never held${flyingKindOf(p.name, p.description) ? '; FLIES: in the air it has placement "flies"' : ''}` : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
-    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})`),
+    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})${ownVehiclesNote(plan, x)}`),
     ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
   ].join('\n');
 }

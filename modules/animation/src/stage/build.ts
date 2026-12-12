@@ -3,25 +3,25 @@ import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } fr
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
-import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
-import { floorNamed, onFloor, surfacesAt } from './floors.ts';
+import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
+import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type PoseHead } from './pose-scale.ts';
 import { toSetScale } from './set-scale.ts';
 import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
-import { largeApart, type LargeProps } from './scale.ts';
+import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { seatedThrough } from './seated.ts';
-import { objectsKept, objectsLeft, type Away, type LeftObject } from './prop-cuts.ts';
+import { SAME_SPOT, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, flies } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { posesDrawn, stillWhenStanding, walksOnAndOff } from './walking.ts';
-import { groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
+import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
  * The planned scenes as they are rendered, once the cast is known: the one
@@ -325,7 +325,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // flies; as it was where that would make it invalid.
   const flightsOf = <T extends { params: RenderStageParams; notes: string[] }>(f: T, id: string, sceneMs: number, read: SetSurfaces | null): T => {
     const bg = f.params.set.background ?? '';
-    const decided = flightsDecided(f.params, a.flight, { room: a.places?.rooms.get(bg), painted: paintedVehicles((read?.keepClear ?? []).map((k) => k.label)) });
+    // An aircraft its set's picture already has is left out, by the picture's reading or, where it was not read for its vehicles, the words it is painted from (KI-803).
+    const labelled = read?.keepClear ? paintedVehicles(read.keepClear.map((k) => k.label)) : undefined;
+    const described = a.places?.described?.get(bg);
+    const painted = (sprite: string, kind: string) => vehicleInPicture(kind, a.places?.things?.get(sprite), { painted: labelled, described });
+    const decided = flightsDecided(f.params, a.flight, { room: a.places?.rooms.get(bg), painted });
     const widened = wideForFlight(decided.params);
     const ok = RenderStageParams.safeParse(widened.params);
     if (!ok.success || stageIssues(ok.data, sceneMs).length) return { ...f, notes: [...f.notes, 'deciding what flies skipped: it would have made the scene invalid'] };
@@ -342,8 +346,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // Each map below is by place: a set's picture, and its floor where the picture has several (placeOfSet, KI-781).
   // Place → where its objects came to rest so far (grounded only).
   const placed = new Map<string, Placed>();
+  // Place → the way each of them faced there (KI-803), copy by copy as `placed` has their spots.
+  const propsFaced = new Map<string, Faced>();
   // Place → the last shot of it, as built: the objects it left there (places only, KI-766).
   const lastShots = new Map<string, { index: number; params: RenderStageParams; sceneMs: number }>();
+  // Picture → each of the place's own vehicles (KI-803; such places only) → the last shot of the picture that had it on
+  // stage, whatever its floor: where it was left standing, or that it left. A shot without it changes nothing: it is
+  // still where it was (a shot on another floor of the picture, one it could not be kept in).
+  const ownSeen = new Map<string, Map<string, { index: number; params: RenderStageParams; sceneMs: number }>>();
   // Each stage scene as built so far, by its index: what the story showed while it was away from a place (KI-797).
   const shown: (RenderStageParams | undefined)[] = [];
   // Place → where each person last stood in it, and the way they faced (places only).
@@ -401,7 +411,30 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // the last; one who mostly stands there stands throughout (SYS-1g, KI-714). A scene it would make invalid keeps its
   // own staging, and says so.
   const lengths = floored.map((g) => g?.sceneMs ?? 0);
-  const finals = a.places && a.seated ? seatedKept(scaled, seatedThrough(scaled, lengths, dressed.scenes.map((x) => x.transitionIn === 'dip'), { seated: a.seated, has, poseScale: a.poseScale }), lengths) : scaled;
+  const sat = a.places && a.seated ? seatedKept(scaled, seatedThrough(scaled, lengths, dressed.scenes.map((x) => x.transitionIn === 'dip'), { seated: a.seated, has, poseScale: a.poseScale }), lengths) : scaled;
+  // A large object a later shot of a visit to a place opens on stood there since the story came to the place (KI-803,
+  // prop-cuts.ts): no vehicle pops in at a cut within one place, and a take-off starts from where the thing stood.
+  // Added before anything is settled, so each shot then rests it where the place has it. A scene it would make
+  // invalid is as it was, and says so.
+  const placeAt = (i: number): string => (sat[i] ? (placeOfSet(sat[i]!.params.set) ?? '') : '');
+  const namesOf = (props: readonly StageProp[]) => props.map((x) => /([^/]+)\.png$/.exec(x.sprite)?.[1] ?? x.sprite).join(', ');
+  const parked =
+    a.large && a.places
+      ? objectsBefore(sat.map((f) => f?.params ?? null), {
+          joined: (i) => dressed.scenes[i]!.transitionIn !== 'dip' && placeAt(i) !== '' && placeAt(i) === placeAt(i - 1),
+          large: (sprite) => a.large!.sprites.has(sprite),
+          fits: (p) => vehiclesThatFit(p, { room: a.places!.rooms.get(p.set.background ?? ''), painted: a.surfaces.get(p.set.background ?? '')?.keepClear?.map((k) => k.label), vehicles: a.places!.vehicles, things: a.places!.things, described: a.places!.described?.get(p.set.background ?? '') }).params.props,
+        })
+      : null;
+  const finals = parked?.size
+    ? sat.map((f, i) => {
+        const more = parked.get(i);
+        if (!f || !more) return f;
+        const ok = RenderStageParams.safeParse(more.params);
+        if (!ok.success || stageIssues(ok.data, lengths[i]!).length) return { ...f, notes: [...f.notes, 'standing a large object here ahead of the shot that opens on it skipped: it would have made the scene invalid'] };
+        return { ...f, params: ok.data, notes: [...f.notes, `${more.added.length} large object(s) a later shot of this visit to the place opens on, standing here from the start: ${namesOf(more.added)} (KI-803)`] };
+      })
+    : sat;
   // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
   // spaced with room for the poses they take in its later shots (KI-764).
   const prepared = (p: RenderStageParams): RenderStageParams => {
@@ -446,15 +479,20 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
     const light = a.ambient.get(sized.set.background ?? '') ?? null;
     const graded = guarded(sized, 'grading the cast to the set', { params: light ? { ...sized, set: { ...sized.set, ambient: light } } : sized });
-    // An object set down in this place before is where it was put (grounded).
-    const kept = a.grounded ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(placeOfSet(graded.params.set) ?? ''))) : { params: graded.params, notes: [] };
+    // An object set down in this place before is where it was put, facing as it faced; a large one that drives off
+    // sets off from there (grounded).
+    const isLarge = a.large ? (sprite: string) => a.large!.sprites.has(sprite) : undefined;
+    const putIn = placeOfSet(graded.params.set) ?? '';
+    const kept = a.grounded
+      ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(putIn), { ...(propsFaced.get(putIn) ? { faced: propsFaced.get(putIn)! } : {}), ...(isLarge ? { large: isLarge } : {}) }))
+      : { params: graded.params, notes: [] };
     if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);
     // A vehicle only where one can be: never in a room, never a second of a kind the set has painted in (CUT-2).
     const bg = kept.params.set.background ?? '';
     // The place: the set's picture, and its floor where the picture has several (KI-781): who stood where, the objects
     // left lying, the camera carried on at a cut are each a floor's.
     const place = placeOfSet(kept.params.set) ?? '';
-    const fitting = a.places ? vehiclesThatFit(kept.params, { room: a.places.rooms.get(bg), painted: (a.surfaces.get(bg)?.keepClear ?? []).map((k) => k.label), vehicles: a.places.vehicles }) : null;
+    const fitting = a.places ? vehiclesThatFit(kept.params, { room: a.places.rooms.get(bg), painted: a.surfaces.get(bg)?.keepClear?.map((k) => k.label), vehicles: a.places.vehicles, things: a.places.things, described: a.places.described?.get(bg) }) : null;
     const fit = fitting ? guarded(kept.params, 'keeping vehicles where they fit', fitting) : { params: kept.params, notes: [] };
     if (fitting && fit.params === fitting.params) f.notes.push(...fitting.notes);
     // What flies is laid in its set's open sky (KI-802): exactly from where the shot before left it at a straight cut
@@ -471,14 +509,40 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       wide[i] = true;
     }
     // Each object left is one prop's: two aircraft of one drawing each carry on from their own, the nearer across.
+    // One left standing where this shot stages a copy of the drawing standing is that copy's (KI-803): a second
+    // helicopter flying in does not lift off from under the first.
     const taken = new Set<LeftObject>();
-    const wasAt = (sprite: string, near: number): FlightWas | undefined => {
-      const l = leftHere.filter((y) => y.prop.sprite === sprite && !taken.has(y)).sort((u, v) => Math.abs(u.x - near) - Math.abs(v.x - near))[0];
+    const stands = (l: LeftObject) => !aloftAt(l.prop, l.y) && landed.params.props.some((y) => y.sprite === l.prop.sprite && !flies(y) && y.attachTo === undefined && !y.piece && Math.abs(y.keys[0]!.x - l.x) <= SAME_SPOT);
+    // The place's own vehicle (KI-803) is where its picture has it, whatever floor this shot is on and however long the
+    // story was away (unless it showed it elsewhere meanwhile): a lift-off staged in the shot of the yard below starts
+    // on the roof where it stands, at its size there and facing the way it faced (the second review found it lift off
+    // from the yard, half as large again). A copy this shot stages standing is the one parked there.
+    const ownPicture = landed.params.set.background ?? '';
+    const ownSprites = a.flight && ownPicture ? a.places?.parked?.get(ownPicture) : undefined;
+    const ownTaken = new Set<LeftObject>();
+    const ownWas = (sprite: string, near: number): FlightWas | undefined => {
+      const last = ownSprites?.has(sprite) ? ownSeen.get(ownPicture)?.get(sprite) : undefined;
+      if (!last || landed.params.props.some((y) => y.sprite === sprite && !flies(y) && y.attachTo === undefined && !y.piece)) return undefined;
+      const away: Away = { between: shown.slice(last.index + 1, i).filter((s): s is RenderStageParams => !!s), stood: false, held: false, only: (s) => s === sprite };
+      // Staged flying in from beyond an edge once the story has been elsewhere: it is that one coming back (it left
+      // unseen), and comes down on its spot. Only where the story stayed in the picture is it here still to lift off.
+      const comesIn = landed.params.props.some((y) => y.sprite === sprite && flies(y) && (y.keys[0]!.x <= 0 || y.keys[0]!.x >= 1) && !staysDown(y.keys[0]!));
+      if (comesIn && away.between.some((s) => (s.set?.background ?? '') !== ownPicture)) return undefined;
+      if (!stillThere(sprite, away)) return undefined;
+      const l = objectsLeft(last.params, last.sceneMs)
+        .filter((y) => y.prop.sprite === sprite && !ownTaken.has(y) && !aloftAt(y.prop, y.y))
+        .sort((u, v) => Math.abs(u.x - near) - Math.abs(v.x - near))[0];
       if (!l) return undefined;
+      ownTaken.add(l);
+      return { x: l.x, y: l.y, aloft: false, height: l.prop.height, scale: l.scale, flip: l.flip, phase: 0, ground: l.prop.flight?.groundY };
+    };
+    const wasAt = (sprite: string, near: number): FlightWas | undefined => {
+      const l = leftHere.filter((y) => y.prop.sprite === sprite && !taken.has(y) && !stands(y)).sort((u, v) => Math.abs(u.x - near) - Math.abs(v.x - near))[0];
+      if (!l) return ownWas(sprite, near);
       taken.add(l);
       return { x: l.x, y: l.y, aloft: aloftAt(l.prop, l.y), height: l.prop.height, scale: l.scale, flip: l.flip, phase: l.phase, ground: l.prop.flight?.groundY };
     };
-    const flown = a.flight && landed.params.props.some(flies) ? flyProps(landed.params, a.flight, { floorY: surfacesAt(a.surfaces, landed.params.set)?.floorY ?? FLOOR_Y, sceneMs, aspect: a.spriteAspect, rested: (sprite) => placed.get(place)?.get(sprite)?.[0], wasAt, clear: box }) : null;
+    const flown = a.flight && landed.params.props.some(flies) ? flyProps(landed.params, a.flight, { floorY: surfacesAt(a.surfaces, landed.params.set)?.floorY ?? FLOOR_Y, sceneMs, aspect: a.spriteAspect, rested: (sprite) => placed.get(place)?.get(sprite), wasAt, clear: box }) : null;
     const flying = flown ? guarded(landed.params, 'placing what flies', flown) : { params: landed.params, notes: [] };
     if (flown && flying.params === flown.params) {
       f.notes.push(...flown.notes);
@@ -540,12 +604,51 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       lastShot && gone > 0 && gone <= MAX_CUTAWAYS
         ? { between: shown.slice(lastShot.index + 1, i).filter((s): s is RenderStageParams => !!s), stood: standingAfter(lastShot.params, place).people.size > 0, held: hold.size > 0, ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}) }
         : undefined;
-    const keeping = lastShot ? objectsKept(posed.params, lastShot, gone === 0, { ...(rests ? { rests } : {}), ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(away ? { away } : {}) }) : null;
+    const keeping = lastShot ? objectsKept(posed.params, lastShot, gone === 0, { ...(rests ? { rests } : {}), ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(away ? { away } : {}), ...(isLarge ? { large: isLarge } : {}) }) : null;
     const objects = keeping ? guarded(posed.params, 'keeping the objects left here', keeping) : { params: posed.params, notes: [] };
     if (keeping && objects.params === keeping.params) f.notes.push(...keeping.notes);
+    // In a place made without a vehicle its picture had (KI-803, set-vehicles.ts) the story's prop that is that vehicle
+    // is the place's own, as the painted one was: where the last shot of the picture that had it left it standing it
+    // stands still, however long the story was away and whatever floor of the picture this shot's people stand on (on
+    // the roof, in the shot of the yard below: it rests on any floor of the picture), unless the story showed it
+    // elsewhere meanwhile (it left) or this shot stages it on the move. Each vehicle from its own last shot.
+    const picture = objects.params.set.background ?? '';
+    const ownProps = picture ? a.places?.parked?.get(picture) : undefined;
+    const ownShots = new Map<number, { last: { index: number; params: RenderStageParams; sceneMs: number }; sprites: Set<string> }>();
+    for (const [sprite, last] of (ownProps?.size ? ownSeen.get(picture) : undefined) ?? []) {
+      if (!ownProps!.has(sprite)) continue;
+      const of = ownShots.get(last.index) ?? { last, sprites: new Set<string>() };
+      of.sprites.add(sprite);
+      ownShots.set(last.index, of);
+    }
+    const restsOwn = a.grounded ? (prop: StageProp) => restsInPicture(objects.params, prop, where, a.surfaces.get(picture), a.maxPropHeight, a.large) : undefined;
+    let owned: { params: RenderStageParams } = { params: objects.params };
+    for (const { last, sprites } of [...ownShots.values()].sort((u, v) => u.last.index - v.last.index)) {
+      const ownAway: Away = { between: shown.slice(last.index + 1, i).filter((s): s is RenderStageParams => !!s), stood: false, held: false, only: (sprite) => sprites.has(sprite) };
+      const owning = objectsKept(owned.params, last, false, { ...(restsOwn ? { rests: restsOwn } : {}), ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), away: ownAway });
+      const next = guarded(owned.params, "keeping the place's own vehicle", owning);
+      if (next.params === owning.params) f.notes.push(...owning.notes);
+      owned = { params: next.params };
+    }
+    // Large objects side by side once more, with what the place carried on standing where it was left (KI-803):
+    // largeApart stood the shot's own staging side by side before the carry, and a helicopter carried on where it was
+    // left stood in the van the shot staged there. The shot's own large objects stand beside it, never in it.
+    const carriedOn = new Set(owned.params.props.filter((y) => !sideBySide.params.props.includes(y)));
+    // Two carried on as the shot before left them, one reaching into the other, stay so: the cut shows them as they were.
+    const leftThere = lastShot && lastShot.index === i - 1 ? objectsLeft(lastShot.params, lastShot.sceneMs) : [];
+    const leftAt = (y: StageProp) => leftThere.findIndex((l) => l.prop.sprite === y.sprite && Math.abs(l.x - y.keys[y.keys.length - 1]!.x) <= SAME_SPOT);
+    const together = (u: StageProp, v: StageProp) => {
+      const at = leftAt(u);
+      const other = leftAt(v);
+      return at >= 0 && other >= 0 && at !== other;
+    };
+    const unstacking = a.large && a.spriteAspect && carriedOn.size ? largeClear(owned.params, a.spriteAspect, a.large, box?.x1 ?? 0, carriedOn, together) : null;
+    const unstacked = unstacking ? guarded(owned.params, 'standing the large objects clear of what was carried on', unstacking) : { params: owned.params, notes: [] };
+    if (unstacking && unstacked.params === unstacking.params) f.notes.push(...unstacking.notes);
+    owned = { params: unstacked.params };
     // Whoever was in this place before is drawn at their size there (KI-763), whoever is new to it scaled with them...
-    const sizing = a.places && place ? keepSizes(objects.params, sizings.get(place)) : null;
-    const atSize = sizing ? guarded(objects.params, 'keeping people at their size', sizing) : { params: objects.params, notes: [] };
+    const sizing = a.places && place ? keepSizes(owned.params, sizings.get(place)) : null;
+    const atSize = sizing ? guarded(owned.params, 'keeping people at their size', sizing) : { params: owned.params, notes: [] };
     if (sizing && atSize.params === sizing.params) f.notes.push(...sizing.notes);
     // ...and stands where they stood (CUT-2): a cut back to a place never moves its people (their heads where they were,
     // facing as they now do).
@@ -730,7 +833,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (a.places && here) posings.set(here, posingAfter(m.params, posings.get(here)));
     if (a.places && here) sizings.set(here, sizingAfter(m.params, sizings.get(here)));
     if (a.grounded && here) placed.set(here, placedAfter(m.params, placed.get(here)));
+    if (a.grounded && here) propsFaced.set(here, facedAfter(m.params, sceneMs, propsFaced.get(here)));
     if (a.places && here) lastShots.set(here, { index: i, params: m.params, sceneMs });
+    const ownHere = m.params.set.background ? a.places?.parked?.get(m.params.set.background) : undefined;
+    if (ownHere?.size) {
+      const seen = ownSeen.get(m.params.set.background!) ?? new Map<string, { index: number; params: RenderStageParams; sceneMs: number }>();
+      for (const sprite of ownHere) if (m.params.props.some((y) => y.sprite === sprite && thingItself(m.params, y))) seen.set(sprite, { index: i, params: m.params, sceneMs });
+      ownSeen.set(m.params.set.background!, seen);
+    }
     shown[i] = m.params;
     if (corners && clearing) {
       const clear = clearing.cleared && (!clearing.changed || clearedHere);
