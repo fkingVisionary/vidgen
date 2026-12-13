@@ -7,7 +7,7 @@ import { FLOOR_LABEL_MAX } from './place.ts';
 import { aloftAt } from './flight.ts';
 import { FLOOR_Y, flies, isInsertCard, pictured } from './rules.ts';
 import { onTheFloor, type LargeProps } from './scale.ts';
-import { setOffFrom } from './prop-cuts.ts';
+import { SEEN_SCALE, brought, setOffFrom } from './prop-cuts.ts';
 
 /**
  * Prop physics (2026-12-06, after floating windows, parchments, pipes and
@@ -477,6 +477,11 @@ const setsOff = (prop: StageProp, large: ((sprite: string) => boolean) | undefin
  * right in the next shot, and turned round again in the one after). And a large object that moves off from inside the
  * picture (`large`: a vehicle, a machine) sets off from where the place has it, not from where its shot staged it
  * standing: a van left at the gate drove away from the middle of the yard.
+ *
+ * One someone brought on in their hands and sets down is theirs, not the place's (prop-cuts.ts brought, KI-809: the
+ * mechanic crouching with the decoy boxes set his own two down beside the two left at the hangar door, and they were
+ * moved onto the spots of those left, which vanished at the cut): it goes where its shot puts it, and the place's own
+ * copies of its drawing are given the place's spots.
  */
 export function keepInPlace(p: RenderStageParams, before: Placed | undefined, o: { faced?: Faced | undefined; large?: ((sprite: string) => boolean) | undefined } = {}): { params: RenderStageParams; notes: string[] } {
   if (!before?.size || isInsertCard(p)) return { params: p, notes: [] };
@@ -487,6 +492,7 @@ export function keepInPlace(p: RenderStageParams, before: Placed | undefined, o:
     if (prop.attachTo !== undefined) return prop;
     const rests = (prop.placement ?? 'rests') === 'rests';
     if (!rests && !setsOff(prop, o.large)) return prop;
+    if (!o.large?.(prop.sprite) && brought(p, prop)) return prop;
     const n = seen.get(prop.sprite) ?? 0;
     seen.set(prop.sprite, n + 1);
     const x = before.get(prop.sprite)?.[n];
@@ -513,7 +519,11 @@ export function keepInPlace(p: RenderStageParams, before: Placed | undefined, o:
   return kept ? { params: { ...p, props }, notes } : { params: p, notes };
 }
 
-/** A scene's objects that came to rest in it (a resting prop, or a moving one that stops inside the frame), and the drawings it showed that did not. */
+/**
+ * A scene's objects that came to rest in it (a resting prop, or a moving one that stops inside the frame), and the
+ * drawings it showed that did not. One drawn at no size a viewer sees when the scene ends was taken up (KI-809: in
+ * someone's hands) or went: it did not come to rest there.
+ */
 function restedIn(p: RenderStageParams): { rested: StageProp[]; gone: Set<string> } {
   const rested: StageProp[] = [];
   const on = new Set<string>();
@@ -521,6 +531,7 @@ function restedIn(p: RenderStageParams): { rested: StageProp[]; gone: Set<string
     if (prop.attachTo !== undefined || prop.piece) continue;
     on.add(prop.sprite);
     const last = prop.keys[prop.keys.length - 1]!;
+    if (!(flies(prop) && prop.flight) && (last.scale ?? 1) < SEEN_SCALE) continue;
     if ((prop.placement ?? 'rests') === 'moves' && !inFrame(last.x, last.y)) continue;
     // A thing that flies came to rest here only where it landed (KI-802).
     if (flies(prop) && (aloftAt(prop, last.y) || !inFrame(last.x, last.y))) continue;

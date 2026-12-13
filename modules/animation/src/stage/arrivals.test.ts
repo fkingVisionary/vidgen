@@ -1,7 +1,7 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, type StageActor, type StageProp, type StagePropKey, type StageShape } from '@docengine/core';
 import { longestStillMs, propAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
-import { ARRIVE_AFTER_MS, ARRIVE_POP, ARRIVE_SEEN_MS, GROW_MS, arrivals, blinksIn, grownIn, type ArrivalOptions, type ArrivalScene } from './arrivals.ts';
+import { ARRIVE_AFTER_MS, ARRIVE_POP, ARRIVE_SEEN_MS, GROW_MS, arrivals, blinksIn, blinksOut, grownIn, type ArrivalOptions, type ArrivalScene } from './arrivals.ts';
 import { buildScenes } from './build.ts';
 import { propBox } from './captions.ts';
 import { continuityFlags, newAtCuts, type ContinuityScene } from './continuity.ts';
@@ -88,6 +88,40 @@ describe('what blinks into the picture (KI-807)', () => {
     // Someone who takes one up only once it is there did not bring it.
     const takenUp = scene([robber([{ atMs: 0, sprite: sprite('robber') }, { atMs: 2500, sprite: sprite('robber', 'carrying-a-sack') }])], [prop('p1', SACK, 0.6, 2000)]);
     expect(blinksIn(takenUp, takenUp.props[0]!)).toBe(true);
+  });
+});
+
+describe('what blinks out of the picture (KI-809)', () => {
+  /** There from the first frame, at no size from `offMs` (within `overMs`). */
+  const goes = (offMs: number, overMs = 1, x = 0.6, o: Partial<StageProp> = {}) => prop('p1', SACK, x, 0, { keys: [key(0, x), key(offMs - overMs, x), key(offMs, x, { scale: 0 })], ...o });
+
+  it("an object drawn at no size from one frame to the next, in the picture, in no one's hands; the check says so", () => {
+    const p = scene([], [goes(1500)]);
+    expect(blinksOut(p, p.props[0]!, MS)).toBe(1500);
+    expect(continuityFlags([shot('SH001', 0, p)]).map((f) => f.detail)).toEqual(["BLINK SH001 object sack-of-cash: goes off at 1500 ms, from one frame to the next, in no one's hands"]);
+    // Over two frames is still a blink; over longer it is seen shrinking away.
+    const two = Math.floor((2 * 1000) / RENDER_LIMITS.fps);
+    expect(blinksOut(scene([], [goes(1500, two)]), goes(1500, two), MS)).toBe(1500);
+    expect(blinksOut(scene([], [goes(1500, 300)]), goes(1500, 300), MS)).toBeNull();
+  });
+
+  it('not into the hands of someone then drawn holding one like it, nor at the end of the shot, out of the picture, a piece, or on a shape', () => {
+    const robber = (poses: StageActor['poses']) => actor('a1', 'robber', 0.4, { poses });
+    const takes = scene([robber([{ atMs: 0, sprite: sprite('robber') }, { atMs: 1500, sprite: sprite('robber', 'carrying-a-sack') }])], [goes(1500)]);
+    expect(blinksOut(takes, takes.props[0]!, MS)).toBeNull();
+    // Someone who only holds one later is not taking it up then.
+    const later = scene([robber([{ atMs: 0, sprite: sprite('robber') }, { atMs: 2500, sprite: sprite('robber', 'carrying-a-sack') }])], [goes(1500)]);
+    expect(blinksOut(later, later.props[0]!, MS)).toBe(1500);
+    expect(blinksOut(scene([], [goes(MS)]), goes(MS), MS)).toBeNull();
+    expect(blinksOut(scene([], [goes(1500, 1, 1.2)]), goes(1500, 1, 1.2), MS)).toBeNull();
+    const close = { atMs: 0, zoom: 2, x: -0.25, y: 0.25, ease: 'smooth' as const };
+    expect(blinksOut(scene([], [goes(1500)], { camera: { keys: [close] } }), goes(1500), MS)).toBeNull();
+    expect(blinksOut(scene([], [goes(1500, 1, 0.6, { piece: true })]), goes(1500, 1, 0.6, { piece: true }), MS)).toBeNull();
+    const riding = scene([], [goes(1500, 1, 0.6, { attachTo: 's1' })], { shapes: [shape('s1', 'bubble', 0.6, 0.4)] });
+    expect(blinksOut(riding, riding.props[0]!, MS)).toBeNull();
+    // Already too small to see, it does not go off.
+    const speck = prop('p1', SACK, 0.6, 0, { keys: [key(0, 0.6, { scale: SEEN_SCALE / 2 }), key(1499, 0.6, { scale: SEEN_SCALE / 2 }), key(1500, 0.6, { scale: 0 })] });
+    expect(blinksOut(scene([], [speck]), speck, MS)).toBeNull();
   });
 });
 

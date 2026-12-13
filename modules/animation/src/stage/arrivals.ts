@@ -60,6 +60,25 @@ export function blinksIn(p: Pick<RenderStageParams, 'actors' | 'shapes' | 'camer
 }
 
 /**
+ * When a prop blinks out of the picture in the middle of its shot (KI-809), if it does: from a size a viewer sees to
+ * none within two frames, before the shot's end (`sceneMs`), where the set's picture and the camera then show it, and
+ * no one is then drawn holding one like it (taken up, it is in their hands). Not one riding on a shape, nor a piece of
+ * the set. Null: it does not.
+ */
+export function blinksOut(p: Pick<RenderStageParams, 'actors' | 'camera'>, prop: StageProp, sceneMs: number): number | null {
+  if (prop.attachTo !== undefined || prop.piece) return null;
+  const frame = 1000 / RENDER_LIMITS.fps;
+  for (let k = 1; k < prop.keys.length; k++) {
+    const a = prop.keys[k - 1]!;
+    const b = prop.keys[k]!;
+    if (b.atMs >= sceneMs || (a.scale ?? 1) < SEEN_SCALE || (b.scale ?? 1) >= SEEN_SCALE || b.atMs - a.atMs > 2 * frame) continue;
+    if (!inSet(a.x, a.y) || !inView(p, b.atMs, a.x, a.y) || heldBetween(p, prop.sprite, b.atMs, b.atMs + 1)) continue;
+    return b.atMs;
+  }
+  return null;
+}
+
+/**
  * A prop's keys coming on at `atMs`, growing from nothing to its first key's size (past it first, with `pop`), then on
  * as before: where its first key has it, then its later keys (those only holding it there until it is whole go). Null
  * where its next key moves it before it is whole, or there is no key to spare.

@@ -139,6 +139,28 @@ describe('an object set down stays where it was put, shot after shot, in the sam
     expect(placedAfter(two, new Map([['cast/props/car.png', [0.3, 0.5]]])).get('cast/props/car.png')).toEqual([0.3]);
   });
 
+  it('boxes someone brings on and sets down are theirs: where the shot puts them, and the place keeps its spots for its own (KI-809)', () => {
+    const placed = new Map([['cast/props/box.png', [0.2, 0.3]]]);
+    // Story 1's mechanic comes on crouching with two boxes and sets them down 2.8 s in, beside the two left at the door.
+    const mechanic = { id: 'm1', poses: [{ atMs: 0, sprite: 'cast/characters/mechanic/crouch-setting-boxes.png' }], x: 0.8, y: 0.95, height: 0.5, enter: { atMs: 133, from: 'none' }, hops: [], talk: [], zIndex: 10 };
+    const his = { ...scene([prop('box', [{ atMs: 2826, x: 0.6, y: 0.8 }], 'rests'), prop('box', [{ atMs: 2826, x: 0.7, y: 0.8 }], 'rests')]), actors: [mechanic] } as RenderStageParams;
+    expect(keepInPlace(his, placed).params).toBe(his);
+    // Without him the shot's boxes are the place's, on its spots.
+    expect(keepInPlace({ ...his, actors: [] }, placed).params.props.map((p) => p.keys[0]!.x)).toEqual([0.2, 0.3]);
+    // One of the place's own beside one of his: the place's takes its first spot.
+    const mixed = { ...scene([prop('box', [{ atMs: 2826, x: 0.6, y: 0.8 }], 'rests'), prop('box', [{ atMs: 0, x: 0.5, y: 0.8 }], 'rests')]), actors: [mechanic] } as RenderStageParams;
+    expect(keepInPlace(mixed, placed).params.props.map((p) => p.keys[0]!.x)).toEqual([0.6, 0.2]);
+    // A large object is the place's, whoever is drawn with one like it.
+    expect(keepInPlace(his, placed, { large: (sprite) => sprite === 'cast/props/box.png' }).params.props.map((p) => p.keys[0]!.x)).toEqual([0.2, 0.3]);
+  });
+
+  it('one taken up, drawn at no size when the shot ends, did not come to rest there (KI-809)', () => {
+    const gone = { ...prop('box', [{ atMs: 0, x: 0.2, y: 0.8 }], 'rests'), keys: [{ atMs: 0, x: 0.2, y: 0.8, rotation: 0 }, { atMs: 1499, x: 0.2, y: 0.8, rotation: 0 }, { atMs: 1500, x: 0.2, y: 0.8, rotation: 0, scale: 0 }] };
+    expect(placedAfter(scene([gone, prop('box', [{ atMs: 0, x: 0.3, y: 0.8 }], 'rests')]), undefined).get('cast/props/box.png')).toEqual([0.3]);
+    expect(placedAfter(scene([gone]), new Map([['cast/props/box.png', [0.2]]])).get('cast/props/box.png')).toBeUndefined();
+    expect(facedAfter(scene([gone]), 4000, new Map([['cast/props/box.png', [true]]])).get('cast/props/box.png')).toBeUndefined();
+  });
+
   it('it faces the way it faced there, copy by copy (KI-803)', () => {
     const mirrored = { ...prop('car', [{ atMs: 0, x: 0.3, y: 0.8 }], 'rests'), flip: true };
     const first = scene([mirrored, prop('car', [{ atMs: 0, x: 0.7, y: 0.8 }], 'rests')]);

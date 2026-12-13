@@ -2769,7 +2769,8 @@ report. It finishes what SW-066 left open (a library set with the story's aircra
   camera's view and clear of the narrator's corner and the captions as near them as that allows, and never over its
   own tail. The render draws what rides on a shape only while the shape is up. The continuity check counts a bubble
   trailing to no one (THOUGHT). In those 300 runs and 300 more none trails to no one, none is up without its thinker
-  and none is out of view; story 1 rebuilds the same to the byte (it has no bubbles).
+  and none is out of view; story 1 rebuilds the same to the byte (it has no bubbles). (Corrected 2026-12-13, SW-070:
+  the 600 runs were 550 different stories; run again with the generator corrected, 300 different runs, the same.)
 - **What it costs.** Nothing in a render that needs no twin. Where one is needed: one set painted (the library's roof
   cost US$0.028) and the one reading every new set picture gets, a few cents together, once per library place; every
   later story reuses it. Such a render's checkpoint version changes (`scale-4`), so staging saved before this is not
@@ -2793,7 +2794,7 @@ report. It finishes what SW-066 left open (a library set with the story's aircra
   it belongs on is not asked. A large object that is not the place's own is brought back across at most two cutaways.
   A standing vehicle is not yet something the people are spaced around. A thought bubble keeps the offset it was
   staged at from its thinker, so someone else standing under it can seem to be thinking it (KI-806: 3 of 600 random
-  runs); its tail ends over its thinker's middle, not where a pose draws the head to one side; a bubble whose tail
+  runs, 550 of them different; 2 of 300 run again with the generator corrected, SW-070); its tail ends over its thinker's middle, not where a pose draws the head to one side; a bubble whose tail
   ends far from every head has no thinker and stays as staged (the continuity check counts it); and a camera moved
   after the bubbles are placed (a join at a cut, KI-748's checks) does not yet look at them.
 
@@ -2858,6 +2859,8 @@ under SW-063's rule: a check any story's build runs, a fix it makes by itself, a
   come on growing in, 11 of them new at a cut and the calendar sheet mid-shot; nothing else in the story changes; the
   continuity count 18 to 7 (APPEAR 14 to 3, BLINK 0). The 3 left are each held by someone in the shot as it opens. 350
   random stories: 585 objects grown in and 251 left, each left one counted and noted, every count matched by a note.
+  (Corrected 2026-12-13, SW-070: the 350 were 241 different stories; run again with the generator corrected, 200
+  different stories, 355 grown in and 156 left, each left one counted and noted.)
   57 deliberate breaks of the rule each fail a test.
 - **Left.** One too near its shot's end to grow is left blinking in (the commonest in the random runs, 144 of 251;
   none in story 1). One new at a cut that someone in the shot holds one like should be in the place's shot before, in
@@ -2907,9 +2910,12 @@ under SW-063's rule: a check any story's build runs, a fix it makes by itself, a
 - **How it is measured.** Story 1 rebuilt (no spend), as staged and with the roof as its twin: 10 shots with two sacks
   drawn as one, now none; only those sacks moved, nothing else in the story; the continuity count unchanged at 7. 600
   random stories: 1,026 copies set beside another; every pair still counted (303) noted, 154 with no room and 149
-  carried on so; no scene invalid. 31 deliberate breaks of the rule each fail a test.
+  carried on so; no scene invalid. 31 deliberate breaks of the rule each fail a test. (Corrected 2026-12-13, SW-070:
+  the 600 were 364 different stories; run again with the generator corrected, 600 different stories, 1,034 copies set
+  beside another, every pair still counted (331) noted.)
 - **Left.** A pair the place carries on one over the other stays so. A crowded line has no room. The corner's clearing
-  can push a large thing a little further over a copy already set beside another (in 2 of 600 random stories). An
+  can push a large thing a little further over a copy already set beside another (in 2 of 600 random stories; a copy
+  set beside another is pushed back over it by a later pass in 9 of 600 different ones, the generator corrected). An
   object staged wholly behind another drawing is not seen at all, copy or not, and no check counts it yet.
 
 Alternatives not taken: dropping the second copy (the story has two); setting the copies half over each other (copies
@@ -2920,3 +2926,50 @@ one spot, and the corner's clearing makes them by itself); and the builder's mea
 that leaves two copies one over the other that were not (tried: it refused a move whose only new pair was with a copy
 set beside the others in its turn, and so left a stack that need not be; the continuity check counts what is left
 instead).
+
+## SW-070: An object stays where it was left until someone takes it up
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-809,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report.
+
+- **Why things vanished at a cut.** A place remembers the objects left in it (KI-766), but where someone in its next
+  shot was drawn holding one like an object left there, at any time in the shot, the builder took it as gone from the
+  first frame: story 1's tray vanished 1.6 s before the officer offers it, the sack 0.4 s before the masked man shoves
+  the cash into it. And a copy someone carries on and sets down was taken for the one left there, so the two decoy
+  boxes at the hangar door vanished at the cut and came back when the mechanic set his down 2.8 s in.
+- **The rule.** An object left stays where it was until the first moment someone in the shot is drawn holding one
+  like it; from then it is in their hands (drawn at no size from one frame to the next, as a thing picked up leaves
+  the floor). Someone who comes on already holding one brings their own, and so does someone here at the cut who held
+  one when the last shot ended. Each taker, the earliest first, takes the copy nearest them; a pose that names the
+  thing as more than one takes every copy. One taken within 100 ms of the cut went at the cut: seen for less, it would
+  only flash.
+- **Set down again.** Where the shot sets one down again where one was left, and someone takes up the one left first,
+  it is there until they take it, then in their hands until set down. One someone brought on is theirs: the place's
+  own stay beside it, and it goes where the shot puts it.
+- **Where not.** A large object is never taken up (no one walks off with a helicopter); one hanging in the air that
+  anyone takes up is gone from the cut, as before.
+- **Counted.** The continuity check reads takes the same way: after a cutaway only one in someone's hands at the cut is
+  excused, never a large thing; a copy someone brought on is not the place's; what is drawn at less than a fifth of its
+  size is not there (a thing flying far off, drawn small, is). BLINK also names an object that goes off from one frame
+  to the next with no one holding one like it.
+- **How it is measured.** Story 1 rebuilt (no spend): 4 VANISH to none, continuity 7 to 3, only those three shots
+  changed. 1,200 random stories: objects missing at a straight cut 698 to 18 (the 18 from older rules, listed in
+  KI-809), no fault. Of 36 deliberate breaks of the rule, 34 failed a test at first; the other 2 now fail new cases.
+- **The randomized checks' own generator.** While measuring this, the number generator every randomized check draws
+  from was found to repeat: it multiplied past what a double holds exactly, and every seed fell into one loop of
+  10,466 draws. The earlier runs held fewer different stories than they counted (from 58% to all of each run's; the
+  counts are corrected in KI-805 to KI-808 and below in SW-067 to SW-069). Every check now uses an exact 32-bit
+  generator and was run again on this code: none finds a fault of this change; one found an older fault, a person who
+  walks off just after a cut and is standing there again at the next (KI-811).
+- **Left.** A pose named for a thing is read as holding it whatever it does with it, a large thing too (KI-810, next).
+  Someone takes it up from wherever they stand: no one walks over to it first. Where the shot stages a copy elsewhere,
+  one left is not carried on; a copy staged again where one was left keeps its own size; a copy someone was to bring
+  on can be moved onto the place's own spot before the builder knows who is here at the cut.
+
+Alternatives not taken: dropping the object at the cut whenever anyone in the shot will hold one (the old rule: a thing
+gone before anyone touches it); keeping it all shot as well as the one in their hands (two where the story has one);
+fading it out as they take it (a thing picked up does not fade); walking the taker over to it first (a change to the
+choreography the plan did not ask for; left); and counting every copy someone brought on as the place's (the boxes
+vanish at the cut and come back).

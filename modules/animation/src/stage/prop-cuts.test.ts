@@ -6,7 +6,7 @@ import { captionHits, clearCaptionBand } from './captions.ts';
 import { OBJECT_SIZE_SEEN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, heldBetween, isKept, objectsBefore, objectsKept, objectsLeft, propsFolded, stillThere, type Away } from './prop-cuts.ts';
+import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, objectsBefore, objectsKept, objectsLeft, propsFolded, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -170,26 +170,166 @@ describe('the objects a place was left with, in its next shot (KI-766)', () => {
     expect(objectsKept(full, last(before), true).params.props.filter(isKept).map((x) => x.sprite)).toEqual([BOXES]);
   });
 
-  it('not one someone in the shot takes up: only someone who comes on holding their own, or still has the one they held', () => {
+  /** Each prop's id and keys as [atMs, x, scale]. */
+  const timed = (p: RenderStageParams) => p.props.map((x) => [x.id, x.keys.map((k) => [k.atMs, k.x, k.scale ?? 1])]);
+
+  it('one someone in the shot takes up is where it was until they take it up (KI-809); one someone comes on with, or still has, is theirs', () => {
     const tray = scene([actor('o1', 'air-force-officer', 0.6, { poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'shrug') }] })], [prop('p1', TRAY, 0.75)]);
-    // Render 4's officer, there at the cut, offers the tray 1.6 s in: it is in his hands.
-    const offers = scene([actor('o1', 'air-force-officer', 0.6, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'shrug') }, { atMs: 1560, sprite: sprite('air-force-officer', 'offering-tray') }] })], []);
-    expect(objectsKept(offers, last(tray), true).params.props).toEqual([]);
-    expect(heldBetween(offers, TRAY, 0, 1000)).toBe(false);
-    expect(heldBetween(offers, TRAY, 0, Infinity)).toBe(true);
+    // Render 4's officer, there at the cut, offers the tray 1.6 s in: it is where it was until then, then in his hands
+    // (drawn at no size, from one frame to the next).
+    const offersAt = (ms: number) =>
+      scene([actor('o1', 'air-force-officer', 0.6, { enter: { atMs: 0, from: 'here' }, poses: ms > 0 ? [{ atMs: 0, sprite: sprite('air-force-officer', 'shrug') }, { atMs: ms, sprite: sprite('air-force-officer', 'offering-tray') }] : [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }] })], []);
+    const offered = objectsKept(offersAt(1560), last(tray), true);
+    expect(timed(offered.params)).toEqual([
+      [
+        'kept1',
+        [
+          [0, 0.75, 1],
+          [1559, 0.75, 1],
+          [1560, 0.75, 0],
+        ],
+      ],
+    ]);
+    expect(offered.notes).toEqual(['1 object(s) left here by the shot before carried on where they were: gripen-tray (KI-766)', '1 of them where they were until someone takes them up: gripen-tray until 1560 ms (KI-809)']);
+    expect(RenderStageParams.safeParse(offered.params).success).toBe(true);
+    expect(propAt(offered.params.props[0]!, 1559, 'calm')!.scale).toBe(1);
+    expect(propAt(offered.params.props[0]!, 1560, 'calm')!.scale).toBe(0);
+    expect(heldBetween(offersAt(1560), TRAY, 0, 1000)).toBe(false);
+    expect(heldBetween(offersAt(1560), TRAY, 0, Infinity)).toBe(true);
+    expect(takersOf(offersAt(1560), last(tray), TRAY)).toEqual([{ id: 'o1', atMs: 1560, x: 0.6, all: false }]);
+    // In his hands at the cut (or as good as: seen for less, it would flash), it went with him.
+    expect(objectsKept(offersAt(0), last(tray), true).params.props).toEqual([]);
+    expect(objectsKept(offersAt(TAKE_SEEN_MS - 1), last(tray), true).params.props).toEqual([]);
+    expect(objectsKept(offersAt(TAKE_SEEN_MS), last(tray), true).params.props.map((x) => x.keys.map((k) => [k.atMs, k.scale ?? 1]))).toEqual([
+      [
+        [0, 1],
+        [TAKE_SEEN_MS - 1, 1],
+        [TAKE_SEEN_MS, 0],
+      ],
+    ]);
     const sacks = scene([], [prop('p1', SACK, 0.8)]);
-    // Render 4's robbers tumble in with their empty sacks: the sack of cash stays where it was.
+    // Render 4's robbers tumble in with their empty sacks: the sack of cash stays where it was, all shot.
     const tumbling = scene([actor('r1', 'masked-man', 0.4, { enter: { atMs: 760, from: 'right' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: 760, sprite: sprite('masked-man', 'tumbling-in-with-sack') }] })], []);
-    expect(ids(objectsKept(tumbling, last(sacks), true).params)).toEqual(['kept1']);
-    // Someone who comes on empty-handed and then holds one has picked it up.
+    expect(timed(objectsKept(tumbling, last(sacks), true).params)).toEqual([['kept1', [[0, 0.8, 1]]]]);
+    expect(takersOf(tumbling, last(sacks), SACK)).toEqual([]);
+    // Someone who comes on empty-handed and then holds one picks it up then.
     const picks = scene([actor('r1', 'masked-man', 0.4, { enter: { atMs: 500, from: 'none' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: 1500, sprite: sprite('masked-man', 'picking-up-sack') }] })], []);
-    expect(objectsKept(picks, last(sacks), true).params.props).toEqual([]);
+    expect(timed(objectsKept(picks, last(sacks), true).params)).toEqual([
+      [
+        'kept1',
+        [
+          [0, 0.8, 1],
+          [1499, 0.8, 1],
+          [1500, 0.8, 0],
+        ],
+      ],
+    ]);
+    // Someone who leaves before they would take it up does not.
+    const leaves = scene([actor('r1', 'masked-man', 0.4, { enter: { atMs: 0, from: 'here' }, exit: { atMs: 1200, to: 'left' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: 1500, sprite: sprite('masked-man', 'picking-up-sack') }] })], []);
+    expect(timed(objectsKept(leaves, last(sacks), true).params)).toEqual([['kept1', [[0, 0.8, 1]]]]);
     // Someone here who was holding one when the last shot ended still has theirs.
     const craning = (o: Partial<StageActor> = {}) => actor('r1', 'masked-man', 0.4, { poses: [{ atMs: 0, sprite: sprite('masked-man', 'crane-up-open-sack') }], ...o });
     const holdingOne = scene([craning()], [prop('p1', SACK, 0.8)]);
-    expect(ids(objectsKept(scene([craning({ enter: { atMs: 0, from: 'here' } })], []), last(holdingOne), true).params)).toEqual(['kept1']);
+    expect(timed(objectsKept(scene([craning({ enter: { atMs: 0, from: 'here' } })], []), last(holdingOne), true).params)).toEqual([['kept1', [[0, 0.8, 1]]]]);
     // A look at the table is not a sack.
     expect(heldBetween(scene([actor('r1', 'masked-man', 0.4, { poses: [{ atMs: 0, sprite: sprite('masked-man', 'look-down-at-table') }] })], []), SACK, 0, Infinity)).toBe(false);
+  });
+
+  it('copies: each who takes one up takes the one nearest them, the earliest first; a pose named for more than one takes them all (KI-809)', () => {
+    const two = scene([], [prop('p1', SACK, 0.3), prop('p2', SACK, 0.8)]);
+    const picker = (id: string, x: number, at: number, pose = 'picking-up-sack') => actor(id, 'masked-man', x, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: at, sprite: sprite('masked-man', pose) }] });
+    const ends = (actors: StageActor[]) => objectsKept(scene(actors, []), last(two), true).params.props.map((x) => [x.id, x.keys[0]!.x, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1]);
+    expect(ends([picker('r1', 0.7, 1500)])).toEqual([
+      ['kept1', 0.3, 0, 1],
+      ['kept2', 0.8, 1500, 0],
+    ]);
+    expect(ends([picker('r2', 0.2, 2500), picker('r1', 0.7, 1500)])).toEqual([
+      ['kept1', 0.3, 2500, 0],
+      ['kept2', 0.8, 1500, 0],
+    ]);
+    // The first to take one up takes the one nearest them, though it is nearer the next.
+    expect(ends([picker('r1', 0.4, 1500), picker('r2', 0.35, 2500)])).toEqual([
+      ['kept1', 0.3, 1500, 0],
+      ['kept2', 0.8, 2500, 0],
+    ]);
+    // In time order whatever order the shot lists them in.
+    expect(ends([picker('r2', 0.35, 2500), picker('r1', 0.4, 1500)])).toEqual([
+      ['kept1', 0.3, 1500, 0],
+      ['kept2', 0.8, 2500, 0],
+    ]);
+    // Lifting the sacks: both.
+    expect(ends([picker('r1', 0.5, 1500, 'lifting-the-sacks')])).toEqual([
+      ['kept1', 0.3, 1500, 0],
+      ['kept2', 0.8, 1500, 0],
+    ]);
+    expect(takersOf(scene([picker('r1', 0.5, 1500, 'lifting-the-sacks')], []), last(two), SACK)).toEqual([{ id: 'r1', atMs: 1500, x: 0.5, all: true }]);
+    // takenTimes alone: no one; more takers than copies; one who takes all after one who took one.
+    const at = (id: string, atMs: number, x: number, all = false) => ({ id, atMs, x, all });
+    expect(takenTimes([{ x: 0.3 }, { x: 0.8 }], [])).toEqual([null, null]);
+    expect(takenTimes([{ x: 0.3 }, { x: 0.8 }], [at('a', 100, 0.9), at('b', 200, 0.9), at('c', 300, 0.9)])).toEqual([200, 100]);
+    expect(takenTimes([{ x: 0.3 }, { x: 0.8 }, { x: 0.5 }], [at('a', 100, 0.9), at('b', 200, 0, true)])).toEqual([200, 100, 200]);
+    // One hanging in the air that someone takes up is gone with them from the cut; no one taking it, it hangs on.
+    const KITE = 'cast/props/kite.png';
+    const flying = scene([], [prop('p1', KITE, 0.6, 0, { placement: 'flies', landing: 'none', flight: { bob: 0.03 }, keys: [{ atMs: 0, x: 0.6, y: 0.15, rotation: 0 }] })]);
+    expect(objectsKept(scene([picker('r1', 0.5, 1500, 'holding-kite')], []), last(flying), true).params.props).toEqual([]);
+    expect(objectsKept(scene([picker('r1', 0.5, 1500)], []), last(flying), true).params.props.map((x) => [x.id, x.placement, x.keys.length])).toEqual([['kept1', 'flies', 1]]);
+  });
+
+  it('one the shot sets down where one was left: there until someone takes it up, in their hands until set down; one someone brought on is theirs (KI-809)', () => {
+    const tray = scene([], [prop('p1', TRAY, 0.75)]);
+    // The officer, here at the cut, takes the tray up 1.6 s in and the shot sets it down where it was 2.5 s in.
+    const officer = actor('o1', 'air-force-officer', 0.6, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'shrug') }, { atMs: 1560, sprite: sprite('air-force-officer', 'offering-tray') }, { atMs: 2500, sprite: sprite('air-force-officer', 'shrug') }] });
+    const setDown = objectsKept(scene([officer], [prop('p1', TRAY, 0.75, 2500)]), last(tray), true);
+    expect(timed(setDown.params)).toEqual([
+      [
+        'p1',
+        [
+          [0, 0.75, 1],
+          [1559, 0.75, 1],
+          [1560, 0.75, 0],
+          [2499, 0.75, 0],
+          [2500, 0.75, 1],
+        ],
+      ],
+    ]);
+    expect(setDown.notes).toEqual(['1 object(s) where the last shot of this place left them until someone takes them up, then in their hands until set down where the shot puts them: gripen-tray (taken up at 1560 ms, set down at 2500 ms) (KI-809)']);
+    expect(RenderStageParams.safeParse(setDown.params).success).toBe(true);
+    // Taken up at the cut, it is as staged.
+    const atCut = actor('o1', 'air-force-officer', 0.6, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }, { atMs: 2500, sprite: sprite('air-force-officer', 'shrug') }] });
+    expect(timed(objectsKept(scene([atCut], [prop('p1', TRAY, 0.75, 2500)]), last(tray), true).params)).toEqual([['p1', [[2500, 0.75, 1]]]]);
+    // Someone who comes on with one and sets it down there brought their own: the one left stays where it was.
+    const bringing = actor('o2', 'air-force-officer', 0.4, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }, { atMs: 2500, sprite: sprite('air-force-officer', 'shrug') }] });
+    const theirs = prop('p1', TRAY, 0.75, 2500);
+    expect(brought(scene([bringing], [theirs]), theirs)).toBe(true);
+    expect(brought(scene([officer], [theirs]), theirs)).toBe(false);
+    expect(brought(scene([bringing], [prop('p1', TRAY, 0.75)]), prop('p1', TRAY, 0.75))).toBe(false);
+    expect(timed(objectsKept(scene([bringing], [theirs]), last(tray), true).params)).toEqual([
+      ['p1', [[2500, 0.75, 1]]],
+      ['kept1', [[0, 0.75, 1]]],
+    ]);
+    // Set down elsewhere too: it is not the one left staged elsewhere.
+    expect(timed(objectsKept(scene([bringing], [prop('p1', TRAY, 0.3, 2500)]), last(tray), true).params)).toEqual([
+      ['p1', [[2500, 0.3, 1]]],
+      ['kept1', [[0, 0.75, 1]]],
+    ]);
+    // One there before they come on is not theirs.
+    const late = actor('o2', 'air-force-officer', 0.4, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }] });
+    expect(brought(scene([late], [prop('p1', TRAY, 0.75, 300)]), prop('p1', TRAY, 0.75, 300))).toBe(false);
+    // Two left: the officer takes up the one the shot sets down again, and has no hand for the other.
+    const trays = scene([], [prop('p1', TRAY, 0.3), prop('p2', TRAY, 0.75)]);
+    expect(timed(objectsKept(scene([officer], [prop('p1', TRAY, 0.75, 2500)]), last(trays), true).params)).toEqual([
+      [
+        'p1',
+        [
+          [0, 0.75, 1],
+          [1559, 0.75, 1],
+          [1560, 0.75, 0],
+          [2499, 0.75, 0],
+          [2500, 0.75, 1],
+        ],
+      ],
+      ['kept1', [[0, 0.3, 1]]],
+    ]);
   });
 });
 
@@ -252,9 +392,13 @@ describe('an object left in a place is still there after a short cutaway, unless
     // The people who stood by them have gone: nothing is carried.
     const gone = scene([], []);
     expect(objectsKept(gone, last(before), false, { away: away({ stood: true }) })).toEqual({ params: gone, notes: [] });
-    // As at a straight cut: not one someone in the shot takes up, one the shot stages elsewhere, or a part of the set.
+    // As at a straight cut: one someone in the shot takes up is there until they do (KI-809); not one the shot stages
+    // elsewhere, nor a part of the set.
     const lifts = scene([actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] })], []);
-    expect(objectsKept(lifts, last(before), false, { away: away() }).params.props.map((x) => x.sprite)).toEqual([SACK]);
+    expect(objectsKept(lifts, last(before), false, { away: away() }).params.props.map((x) => [x.sprite, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1])).toEqual([
+      [BOXES, 1500, 0],
+      [SACK, 0, 1],
+    ]);
     expect(objectsKept(scene([], [prop('p1', BOXES, 0.2)]), last(before), false, { away: away() }).params.props.map((x) => x.sprite)).toEqual([BOXES, SACK]);
     // A straight cut carries everything, whatever is said of a cutaway.
     expect(ids(objectsKept(scene([], []), last(before), true, { away: away({ stood: true }) }).params)).toEqual(['kept1', 'kept2']);
@@ -337,6 +481,12 @@ describe('the continuity check sees the objects (KI-766)', () => {
     expect(flags(left, scene([], [prop('p1', BOXES, 0.4)]))).toEqual(['MOVE SH001→SH002 object decoy-plastic-box: −30.0% of the frame in the new shot']);
     expect(flags(left, scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.3)]))).toEqual(['APPEAR SH001→SH002 object sack-of-cash: there from the first frame, not there when the shot before ended']);
     expect(flags(left, scene([], [prop('kept1', BOXES, 0.7)]))).toEqual([]);
+    // A thing that flies is there however small it is drawn, far off in the sky (KI-809: only an object drawn at no
+    // size a viewer sees is gone).
+    const far = (id: string) => prop(id, HELI, 0.6, 0, { height: 0.5, placement: 'flies', landing: 'none', flight: { bob: 0.03 }, keys: [{ atMs: 0, x: 0.6, y: 0.15, rotation: 0, scale: 0.16 }] });
+    expect(flags(scene([], [far('p1')]), scene([], []))).toEqual(['VANISH SH001→SH002 object helicopter: not in the new shot']);
+    expect(flags(scene([], []), scene([], [far('p1')]))).toEqual(['APPEAR SH001→SH002 object helicopter: there from the first frame, not there when the shot before ended']);
+    expect(flags(scene([], [far('p1')]), scene([], [far('kept1')]))).toEqual([]);
   });
 
   it('after a short cutaway, one nothing says went is still a fault; one someone may have taken is the new shot’s to stage (KI-797)', () => {
@@ -362,10 +512,31 @@ describe('the continuity check sees the objects (KI-766)', () => {
     const pad = scene([actor('a1', 'crew-1', 0.3)], [prop('p1', HELI, 0.7)]);
     expect(back(pad, scene([], []))).toEqual([]);
     expect(back(pad, scene([], []), office(), (s) => s === HELI)).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object helicopter: not in the new shot']);
-    // The new shot stages one like it elsewhere later, or someone who walks on in it takes it up: it decides. (One that
-    // comes on out of nowhere later still blinks into the picture, KI-807.)
+    // Nor taken up (KI-809): the crewman there again at the cut, drawn holding a model of it, has not got it in hand.
+    const model = scene([actor('a1', 'crew-1', 0.3, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('crew-1', 'holding-helicopter-model') }] })], []);
+    expect(back(pad, model, office(), (s) => s === HELI)).toEqual([
+      'VANISH SH001→SH003 (after 1 cutaway) object helicopter: not in the new shot',
+      'POSE SH001→SH003 (after 1 cutaway) crew-1: base → holding-helicopter-model at the cut',
+    ]);
+    // The new shot stages one like it elsewhere later: it decides. (One that comes on out of nowhere later still blinks
+    // into the picture, KI-807.) Not one someone brought on with them (KI-809): theirs, not the one left.
     expect(back(left, scene([], [prop('p1', BOXES, 0.2, 2000)]))).toEqual(['BLINK SH003 object decoy-plastic-box: comes on at 2000 ms at its size, from one frame to the next']);
-    expect(back(left, scene([actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] })], []))).toEqual([]);
+    const bringing = actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }, { atMs: 2000, sprite: sprite('bomb-technician') }] });
+    expect(back(left, scene([bringing], [prop('p1', BOXES, 0.2, 2000)]))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
+    // Someone who walks on and takes it up 1.5 s in: it is there until then (KI-809), and then in their hands.
+    const lifter = actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] });
+    expect(back(left, scene([lifter], []))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
+    const until = prop('kept1', BOXES, 0.7, 0, { keys: [{ atMs: 0, x: 0.7, y: 0.9, rotation: 0 }, { atMs: 1499, x: 0.7, y: 0.9, rotation: 0 }, { atMs: 1500, x: 0.7, y: 0.9, rotation: 0, scale: 0 }] });
+    expect(back(left, scene([lifter], [until]))).toEqual([]);
+    // Gone from one frame to the next with no one taking it up: a blink.
+    expect(back(left, scene([], [until]))).toEqual(["BLINK SH003 object decoy-plastic-box: goes off at 1500 ms, from one frame to the next, in no one's hands"]);
+    // Someone who stood by it, there again at the cut with it in their hands: it went with them. Taking it up 1.5 s in,
+    // it is there until then.
+    const by = scene([actor('t1', 'bomb-technician', 0.3)], [prop('p1', BOXES, 0.7)]);
+    const holdsAt = (ms: number) => actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 0, from: 'here' }, poses: ms > 0 ? [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: ms, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] : [{ atMs: 0, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] });
+    // (Their pose jumping at the cut is a fault of its own: POSE.)
+    expect(back(by, scene([holdsAt(0)], []))).toEqual(['POSE SH001→SH003 (after 1 cutaway) bomb-technician: base → lifting-the-boxes at the cut']);
+    expect(back(by, scene([holdsAt(1500)], []))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
   });
 
   it('in the scene builder: an object left in the hangar is still there in its next shot', () => {
@@ -381,6 +552,46 @@ describe('the continuity check sees the objects (KI-766)', () => {
     expect(continuityFlags(checked(built))).toEqual([]);
     // Without places, the builder knows no room: the box (and the crewman, there again 300 ms in) blink out at the cut.
     expect(continuityFlags(checked(build(false))).map((f) => f.detail)).toEqual(['VANISH SH001→SH002 crew-1 (base): gone at the cut, back at 300 ms (none)', 'VANISH SH001→SH002 object decoy-plastic-box: not in the new shot']);
+  });
+
+  it('in the scene builder: one someone takes up in the next shot is there until they do; boxes someone brings on are theirs, beside those left (KI-809)', () => {
+    const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+    const build = (...shots: RenderStageParams[]) =>
+      buildScenes({ planned: shots.map((p, i) => planned(`SH00${i + 1}`, i * MS, p)), has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', grounded: true, places: { rooms: new Map(), vehicles: new Map() } });
+    const checked = (b: ReturnType<typeof build>): ContinuityScene[] => b.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
+    // Render 4's officer, there at the cut, offers the tray 1.6 s in (story 1's SH117 to SH125).
+    const officer = (o: Partial<StageActor> = {}) => actor('o1', 'air-force-officer', 0.4, o);
+    const desk = scene([officer()], [prop('p1', TRAY, 0.7)]);
+    const offers = scene([officer({ enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer') }, { atMs: 1560, sprite: sprite('air-force-officer', 'offering-tray') }] })], []);
+    const offered = build(desk, offers);
+    expect((offered.final[1]!.params as RenderStageParams).props.map((x) => [x.id, x.keys.map((k) => [k.atMs, k.x, k.scale ?? 1])])).toEqual([
+      [
+        'kept1',
+        [
+          [0, 0.7, 1],
+          [1559, 0.7, 1],
+          [1560, 0.7, 0],
+        ],
+      ],
+    ]);
+    expect(offered.reports[1]!.notes).toEqual(expect.arrayContaining(['1 of them where they were until someone takes them up: gripen-tray until 1560 ms (KI-809)']));
+    expect(continuityFlags(checked(offered))).toEqual([]);
+    // In the office's next shot the tray is in his hands, not on the desk: nothing was left there to vanish (SH126).
+    const next = build(desk, offers, scene([officer({ enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }, { atMs: 400, sprite: sprite('air-force-officer') }] })], []));
+    expect((next.final[2]!.params as RenderStageParams).props).toEqual([]);
+    expect(continuityFlags(checked(next))).toEqual([]);
+    // Story 1's SH105 to SH106: two decoy boxes left at the hangar door, and the mechanic comes on crouching with two of
+    // his own and sets them down 2.8 s in. Four boxes: his where the shot puts them, the two left where they were.
+    const door = scene([], [prop('p1', BOXES, 0.2), prop('p2', BOXES, 0.3)]);
+    const mechanic = actor('m1', 'mechanic', 0.8, { enter: { atMs: 133, from: 'none' }, poses: [{ atMs: 0, sprite: sprite('mechanic', 'crouch-setting-boxes') }] });
+    const sets = build(door, scene([mechanic], [prop('p1', BOXES, 0.6, 2826), prop('p2', BOXES, 0.7, 2826)]));
+    expect((sets.final[1]!.params as RenderStageParams).props.map((x) => [x.id, x.keys[0]!.atMs, x.keys[0]!.x])).toEqual([
+      ['p1', 2826, 0.6],
+      ['p2', 2826, 0.7],
+      ['kept1', 0, 0.2],
+      ['kept2', 0, 0.3],
+    ]);
+    expect(continuityFlags(checked(sets)).filter((f) => f.kind === 'VANISH' || f.kind === 'BLINK')).toEqual([]);
   });
 });
 
@@ -463,8 +674,15 @@ describe('what flies, left in a place and carried on (KI-802)', () => {
     // A pose named for it has not taken it away (no one picks up a helicopter); as a large object at a straight cut too.
     const climbing = actor('c1', 'crew-1', 0.4, { enter: { atMs: 500, from: 'none' }, poses: [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: 1500, sprite: sprite('crew-1', 'climbing-into-helicopter') }] });
     expect(ids(objectsKept(scene([climbing], []), roof, false, { away: long() }).params)).toEqual(['kept1']);
-    expect(objectsKept(scene([climbing], []), roof, true, { large: (s) => s === HELI }).params.props.map((x) => x.sprite)).toEqual([HELI, BOXES]);
-    expect(objectsKept(scene([climbing], []), roof, true).params.props.map((x) => x.sprite)).toEqual([BOXES]);
+    expect(objectsKept(scene([climbing], []), roof, true, { large: (s) => s === HELI }).params.props.map((x) => [x.sprite, x.keys.length])).toEqual([
+      [HELI, 1],
+      [BOXES, 1],
+    ]);
+    // (Without `large`, a pose named for it takes it up when drawn so, KI-809: there until then.)
+    expect(objectsKept(scene([climbing], []), roof, true).params.props.map((x) => [x.sprite, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1])).toEqual([
+      [HELI, 1500, 0],
+      [BOXES, 0, 1],
+    ]);
     // Staged where it was left, it is that helicopter: not doubled.
     expect(ids(objectsKept(scene([], [prop('p1', HELI, 0.6, 0, { height: 0.3, keys: [{ atMs: 0, x: 0.6, y: 0.7, rotation: 0 }] })]), roof, false, { away: long() }).params)).toEqual(['p1']);
     // Nothing else the last shot of the picture left is in question: boxes the new shot brings on late, where boxes

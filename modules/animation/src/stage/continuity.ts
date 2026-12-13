@@ -2,13 +2,13 @@ import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageA
 import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
-import { blinksIn, inView } from './arrivals.ts';
+import { blinksIn, blinksOut, inView } from './arrivals.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
-import { SAME_SPOT, SEEN_SCALE, inSet, stillThere, taken, thingItself } from './prop-cuts.ts';
-import { FRAME_ASPECT, isInsertCard } from './rules.ts';
+import { SAME_SPOT, SEEN_SCALE, TAKE_SEEN_MS, brought, inSet, stillThere, takersOf, thingItself } from './prop-cuts.ts';
+import { FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
 import { thoughtFaultAt } from './thoughts.ts';
 import { SAME_LINE } from './scale.ts';
 
@@ -39,7 +39,9 @@ import { SAME_LINE } from './scale.ts';
  * And the objects in the place (KI-766), each drawing's copies matched nearest first:
  * - VANISH: an object there when the first shot ends is not there when the second opens, though where it was is in its
  *   frame (after a cutaway, one that comes back later in the shot, or one nothing says went, KI-797: the story did
- *   not show it elsewhere meanwhile, no one in the new shot has it in hand, and no one who stood by it has gone);
+ *   not show it elsewhere meanwhile, no one in the new shot has it in hand at the cut, and no one who stood by it has
+ *   gone; one someone takes up later in the shot is where it was until then, KI-809, and one someone brought on is
+ *   not it);
  * - APPEAR: an object there from the second shot's first frame was not there when the first ended, though where it is
  *   was in its frame (KI-807: the scene builder brings such an object on a beat after the cut, growing in, where it can:
  *   arrivals.ts; newAtCuts says which they are);
@@ -68,7 +70,8 @@ import { SAME_LINE } from './scale.ts';
  *   moment, is not measured.
  * - BLINK (KI-807): an object comes on in the middle of the shot, in the picture, at a size a viewer sees, from one
  *   frame to the next (arrivals.ts blinksIn): not set down by someone drawn holding one like it, nor coming with a
- *   shape. The scene builder has such an object grow in where it can: this says where one still blinks in.
+ *   shape. The scene builder has such an object grow in where it can: this says where one still blinks in. Or one
+ *   goes off so (KI-809, blinksOut): not into the hands of someone then drawn holding one like it.
  * - STACK (KI-808): two copies of one drawing drawn one over the other, more than COPIES_HIDDEN of one hidden behind the
  *   other while both stand still in the camera's picture, for COPIES_SEEN_MS or longer (`aspect`: their pictures'
  *   shapes): a viewer sees one where the story has two. The scene builder sets such copies side by side (copies.ts
@@ -164,14 +167,20 @@ interface SeenObject {
   /** In the air then (a thing that flies, off the ground). */
   aloft: boolean;
 }
-/** The objects on the stage at a moment (a prop riding on a shape goes with the shape, an insert card is not the place, and a piece of the set, KI-787, is the set). */
+/**
+ * The objects on the stage at a moment (a prop riding on a shape goes with the shape, an insert card is not the place, and
+ * a piece of the set, KI-787, is the set), drawn at a size a viewer sees: one drawn at none was taken up (KI-809: it is
+ * in someone's hands), as the scene builder has it (prop-cuts.ts objectsLeft). A thing that flies is there however far
+ * off it is.
+ */
 const objectsAt = (p: RenderStageParams, ms: number): SeenObject[] =>
   isInsertCard(p)
     ? []
     : p.props.flatMap((prop, index) => {
         if (prop.attachTo !== undefined || prop.piece) return [];
         const s = propAt(prop, ms, 'calm');
-        return s ? [{ index, sprite: prop.sprite, x: s.x, y: s.y, drawn: prop.height * s.scale, mirrored: propMirroredAt(prop, ms), aloft: aloftAt(prop, s.y) }] : [];
+        if (!s || (s.scale < SEEN_SCALE && !(flies(prop) && prop.flight))) return [];
+        return [{ index, sprite: prop.sprite, x: s.x, y: s.y, drawn: prop.height * s.scale, mirrored: propMirroredAt(prop, ms), aloft: aloftAt(prop, s.y) }];
       });
 const seenIn = (cam: CameraPose, x: number, y: number) => {
   const p = onScreen(cam, x, y);
@@ -318,14 +327,17 @@ function thoughtFlags(s: ContinuityScene): ContinuityFlag[] {
   });
 }
 
-/** BLINK (KI-807, arrivals.ts): the objects that come on in the middle of the shot from one frame to the next, each once. */
+/** BLINK (KI-807, KI-809, arrivals.ts): the objects that come on, or go off, in the middle of the shot from one frame to the next, each once. */
 function blinkFlags(s: ContinuityScene): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
   if (isInsertCard(p)) return [];
   return p.props.flatMap((prop): ContinuityFlag[] => {
-    if (!blinksIn(p, prop)) return [];
     const name = poseName(prop.sprite);
-    return [{ kind: 'BLINK', scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: comes on at ${prop.keys[0]!.atMs} ms at its size, from one frame to the next` }];
+    const off = blinksOut(p, prop, s.endMs - s.startMs);
+    return [
+      ...(blinksIn(p, prop) ? [{ kind: 'BLINK' as const, scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: comes on at ${prop.keys[0]!.atMs} ms at its size, from one frame to the next` }] : []),
+      ...(off !== null ? [{ kind: 'BLINK' as const, scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: goes off at ${off} ms, from one frame to the next, in no one's hands` }] : []),
+    ];
   });
 }
 
@@ -521,7 +533,17 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       if (cutaways && p.aloft) return;
       // After a cutaway, one the story may have moved meanwhile is the new shot's to stage or not.
       // (The thing itself: its picture in a thought bubble is not one staged, KI-805.)
-      if (!back && cutaways && (!stillThere(p.sprite, away) || B.props.some((x) => x.sprite === p.sprite && thingItself(B, x)) || taken(B, { params: A, sceneMs: tA }, p.sprite))) return;
+      // One someone takes up later in the shot is there until then (KI-809): only one in someone's hands at the cut went
+      // with them, and one someone brought on is theirs, not it.
+      const large = !!o.large?.(p.sprite);
+      if (
+        !back &&
+        cutaways &&
+        (!stillThere(p.sprite, away) ||
+          B.props.some((x) => x.sprite === p.sprite && thingItself(B, x) && (large || !brought(B, x))) ||
+          (!large && takersOf(B, { params: A, sceneMs: tA }, p.sprite).some((t) => t.atMs < TAKE_SEEN_MS)))
+      )
+        return;
       const name = poseName(p.sprite);
       flag({ kind: 'VANISH', object: name, detail: `VANISH ${a.id}→${b.id}${via} object ${name}${back ? `: gone at the cut, back at ${back.keys[0]!.atMs} ms` : ': not in the new shot'}` });
     });

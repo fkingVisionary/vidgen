@@ -3797,6 +3797,9 @@ Since KI-808 it also names STACK, within a shot too: two copies of one
 drawing still, one over the other, more than half of one hidden, for
 half a second or more in the camera's picture (`stackFlags`; see its
 section below).
+Since KI-809 BLINK also names an object that goes off mid-shot from one
+frame to the next in no one's hands (`blinksOut`), and an object drawn at
+less than `SEEN_SCALE` of its size is not counted as there.
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4343,6 +4346,11 @@ or a drawing.
   `stage/copies.ts`): two copies of one drawing that would rest one over
   the other stand side by side, in the builder and in the narrator
   corner's clearing; what is left is STACK. See its section below.
+- An object stays until someone takes it up (KI-809, SW-070, `takersOf`
+  in `stage/prop-cuts.ts`): an object a place's last shot left is there in
+  its next shot until the first moment someone is drawn holding one like
+  it, then in their hands; one someone brings on is theirs. See its
+  section below.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4780,6 +4788,41 @@ corner as `avoid`. The continuity check's STACK (`stackFlags`) counts two
 copies still in the camera's picture, more than `COPIES_HIDDEN` of one
 hidden, for `COPIES_SEEN_MS` or more: each drawing once per shot, at its
 worst.
+
+### An object stays until someone takes it up (KI-809, SW-070)
+
+`objectsKept` (`stage/prop-cuts.ts`) carries on what a place's last shot
+left in it. Who in the new shot takes up an object of a drawing is
+`takersOf`: everyone drawn holding one like it at some time while on the
+stage (`firstHeld`, a pose named for the thing by `holding`), not one who
+comes on already holding one, nor one here at the cut whose drawing held
+one when the last shot ended; the earliest first. `takenTimes` hands each
+taker in turn the copy nearest them of those still there, or every copy
+where their pose names the thing as more than one (`holdsMany`). A copy
+taken at `TAKE_SEEN_MS` (100 ms) or later is carried on where it was left
+until then and drawn at scale 0 from then (keys at 0, the frame before
+and the take); one taken sooner is not carried on (it went at the cut);
+one hanging in the air that is taken at all is not carried on; a large
+thing (`o.large`, `away.large`, a place's own vehicle) has no takers. A
+prop of the shot paired with an object left (it comes on late where one
+was left) that someone holds one like before it comes on: where someone
+takes up the one left in the meantime, its keys become `takenUntil`'s
+(there from the first frame until the take, at scale 0 until it comes on,
+then as staged; past `RENDER_LIMITS.stage.maxKeys` it is left as staged),
+and that taker has taken that drawing; where no one does and it was
+`brought` (someone holding one from the moment they came on, before it
+comes on), the pair is undone and the object left is carried on beside
+it. `keepInPlace` (`stage/surfaces.ts`) does not move a brought prop (not
+large) to where the place's copy stood, and `restedIn` does not count one
+whose last key is below `SEEN_SCALE` (taken up) as resting in the place.
+The continuity check: after a cutaway an object missing is excused by a
+take only at the cut (before `TAKE_SEEN_MS`) and only for a thing not
+large, and a brought copy is not the thing staged; `objectsAt` skips an
+object drawn below `SEEN_SCALE` (not one flying with a flight: far off,
+it is drawn small); `blinkFlags` also reports `blinksOut`
+(`stage/arrivals.ts`): an object that drops from `SEEN_SCALE` or more to
+below it within two frames, before the shot's end, inside the set and the
+camera's view, with no one holding one like it then.
 
 ## 20. Decisions
 

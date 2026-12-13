@@ -21,9 +21,12 @@ export { isKept };
  * - A place remembers the objects left in it when a shot of it ends. In its next shot, one at the spot where that object
  *   was left is there from the first frame however late its first key, and at a straight cut an object the new shot does
  *   not stage at all is carried on where it was left: objectsKept.
- * - Neither where someone in the shot is drawn holding the object (a pose named for it: carrying the boxes, setting them
- *   down, offering the tray): it comes on when they put it down. Someone who comes on already holding one brings their
- *   own (the robbers' empty sacks), as does someone who was holding one when the last shot ended: the one left stays.
+ * - Someone in the shot drawn holding the object (a pose named for it: carrying the boxes, offering the tray) takes it
+ *   up when first drawn so (KI-809): until then it is where it was left, from then it is in their hands; each takes the
+ *   copy nearest them, or every copy where their pose names the thing as more than one. One someone has in their hands
+ *   until the shot sets it down is where it was left until they take it up. Someone who comes on already holding one
+ *   brings their own (the robbers' empty sacks, the mechanic crouching with the boxes he sets down), as does someone who
+ *   was holding one when the last shot ended: the one left stays where it was, and theirs goes where the shot puts it.
  *
  * A straight cut within one place is the same moment (KI-740), so whatever is in the place stays there. After a short
  * cutaway it stays too, unless the story shows or allows that it went (KI-797, stillThere): story 1 rebuilt cut from the
@@ -80,26 +83,114 @@ const holding = (pose: string, thing: readonly string[]) => thingWords(nameOf(po
 /** The drawing a person is drawn from: their poses' folder. */
 const drawingOf = (a: RenderStageParams['actors'][number]) => a.poses[0]!.sprite.split('/').slice(-2, -1)[0] ?? '';
 
+/** Whether a pose's drawing names the thing as more than one (carrying the boxes, where the thing is a box): it holds every copy there is. */
+const holdsMany = (pose: string, thing: readonly string[]) => thingWords(nameOf(pose), false).some((w) => thing.some((t) => sameThing(w, t) && w.length > t.length && w.endsWith('s')));
+
+/** The first moment someone on the stage is drawn holding one like the thing (a pose named for it), and that pose's drawing; null: never. */
+function firstHeld(a: RenderStageParams['actors'][number], thing: readonly string[]): { atMs: number; sprite: string } | null {
+  const on = a.enter.from === 'here' ? 0 : a.enter.atMs;
+  const off = a.exit ? a.exit.atMs : Infinity;
+  if (on >= off) return null;
+  const now = a.poses[poseIndexAt(a.poses, on)]!;
+  if (holding(now.sprite, thing)) return { atMs: on, sprite: now.sprite };
+  const later = a.poses.find((x) => x.atMs > on && x.atMs < off && holding(x.sprite, thing));
+  return later ? { atMs: later.atMs, sprite: later.sprite } : null;
+}
+
+/** Someone in a shot who takes up an object a place's last shot left in it (KI-809). */
+export interface Taker {
+  id: string;
+  /** When they are first drawn holding one like it. */
+  atMs: number;
+  /** Where they stand. */
+  x: number;
+  /** Their pose names the thing as more than one: they take every copy there. */
+  all: boolean;
+}
+
+/** An object taken up this soon after the cut was taken up at the cut (KI-809): seen for less, it would flash. */
+export const TAKE_SEEN_MS = 100;
+
 /**
- * Whether someone in the new shot has the object a place's last shot left in it in their hands at some time (a pose
- * named for one like it): not one who comes on after the cut already holding one (the robbers tumbling in with their
- * empty sacks), nor one already here of a drawing someone was holding one of when the last shot ended (theirs, still in
- * their hands). Someone here at the cut who takes one up (the officer offering the tray 1.6 s in) has the one left.
+ * Who in the new shot takes up the object a place's last shot left in it, the earliest first: someone drawn holding one
+ * like it at some time (a pose named for it), not one who comes on after the cut already holding one (the robbers
+ * tumbling in with their empty sacks), nor one already here of a drawing someone was holding one of when the last shot
+ * ended (theirs, still in their hands). Someone here at the cut who takes one up (the officer offering the tray 1.6 s
+ * in) has the one left from then (KI-809: until then it is where it was).
  */
-export function taken(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): boolean {
+export function takersOf(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): Taker[] {
   const thing = thingWords(nameOf(sprite), true);
-  if (!thing.length) return false;
+  if (!thing.length) return [];
   const end = Math.max(0, last.sceneMs - 1);
   const had = new Set(
     last.params.actors
       .filter((a) => (a.enter.from === 'here' || a.enter.atMs <= end) && (!a.exit || a.exit.atMs > end) && holding(a.poses[poseIndexAt(a.poses, end)]!.sprite, thing))
       .map(drawingOf),
   );
+  return p.actors
+    .flatMap((a): Taker[] => {
+      const held = firstHeld(a, thing);
+      if (!held) return [];
+      const own = a.enter.from === 'here' ? had.has(drawingOf(a)) : holding(a.poses[poseIndexAt(a.poses, a.enter.atMs)]!.sprite, thing);
+      return own ? [] : [{ id: a.id, atMs: held.atMs, x: a.x, all: holdsMany(held.sprite, thing) }];
+    })
+    .sort((u, v) => u.atMs - v.atMs);
+}
+
+/** Whether someone in the new shot takes up the object a place's last shot left in it at some time (takersOf). */
+export const taken = (p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): boolean => takersOf(p, last, sprite).length > 0;
+
+/**
+ * When each copy of a drawing a place's last shot left in it is taken up in the new shot (KI-809), by its place in
+ * `copies`; null where no one takes it. The takers in turn, the earliest first: each takes the copy nearest them of
+ * those still there, or every copy still there where their pose names the thing as more than one.
+ */
+export function takenTimes(copies: readonly { x: number }[], takers: readonly Taker[]): (number | null)[] {
+  const out: (number | null)[] = copies.map(() => null);
+  for (const t of takers) {
+    const free = out.flatMap((at, i) => (at === null ? [i] : []));
+    if (!free.length) break;
+    if (t.all) {
+      for (const i of free) out[i] = t.atMs;
+      continue;
+    }
+    const near = free.reduce((b, i) => (Math.abs(copies[i]!.x - t.x) < Math.abs(copies[b]!.x - t.x) ? i : b));
+    out[near] = t.atMs;
+  }
+  return out;
+}
+
+/**
+ * Whether a prop is one someone brought on (KI-809): it comes on in the middle of the shot, and until then it is in the
+ * hands of someone who holds one like it from the moment they come on (the mechanic who crouches with the boxes and sets
+ * them down 2.8 s in, the robbers tumbling in with their sacks). It is theirs, not the place's: the place's own stay
+ * where they are, and it goes where the shot puts it.
+ */
+export function brought(p: Pick<RenderStageParams, 'actors'>, prop: StageProp): boolean {
+  const first = prop.keys[0]!;
+  const thing = thingWords(nameOf(prop.sprite), true);
+  if (first.atMs <= 0 || !thing.length) return false;
   return p.actors.some((a) => {
-    if (!heldBetween({ actors: [a] }, sprite, 0, Infinity)) return false;
-    const own = a.enter.from === 'here' ? had.has(drawingOf(a)) : holding(a.poses[poseIndexAt(a.poses, a.enter.atMs)]!.sprite, thing);
-    return !own;
+    const on = a.enter.from === 'here' ? 0 : a.enter.atMs;
+    return on < first.atMs && (!a.exit || a.exit.atMs > on) && holding(a.poses[poseIndexAt(a.poses, on)]!.sprite, thing);
   });
+}
+
+/**
+ * A prop of the new shot someone takes up at `atMs` and sets down where its first key has it (KI-809): where that key
+ * has it from the first frame until they take it up, in their hands (drawn at no size) until it comes on, then on as
+ * staged. Null where there is no key to spare.
+ */
+function takenUntil(prop: StageProp, atMs: number): StagePropKey[] | null {
+  const first = prop.keys[0]!;
+  const keys: StagePropKey[] = [
+    { ...first, atMs: 0 },
+    ...(atMs - 1 > 0 ? [{ ...first, atMs: atMs - 1 }] : []),
+    { ...first, atMs, scale: 0 },
+    ...(first.atMs - 1 > atMs ? [{ ...first, atMs: first.atMs - 1, scale: 0 }] : []),
+    ...prop.keys,
+  ];
+  return keys.length <= RENDER_LIMITS.stage.maxKeys ? keys : null;
 }
 
 /**
@@ -430,12 +521,15 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
  * a short cutaway, with what says which objects are still there, KI-797).
  *
  * - A prop of the new shot at the spot where an object of its drawing was left is that object: there from the first
- *   frame, however late its first key (render 4's boxes at the hangar door came back 2.8 s into one shot), unless
- *   someone is drawn holding it until then or it comes with a shape.
+ *   frame, however late its first key (render 4's boxes at the hangar door came back 2.8 s into one shot), unless it
+ *   comes with a shape. Where someone has one like it in their hands until then, it is where it was left until someone
+ *   takes it up, then in their hands until it is set down where the shot puts it (KI-809); taken up at the cut, it is
+ *   as staged. Where the one with it in their hands brought their own (brought), it is theirs, not the one left.
  * - At a straight cut, an object the new shot does not stage at all is carried on where it was left, from the first
- *   frame to the last (`kept1`, `kept2`…), unless someone in the shot takes it up (taken: they have it in their hands),
- *   or the shot stages one like it elsewhere (it may have been moved: the new shot decides; its picture in someone's
- *   thought bubble is not one, KI-805), or it would not rest
+ *   frame to the last (`kept1`, `kept2`…), or until someone in the shot takes it up (KI-809, takersOf: from then it is
+ *   in their hands; each takes the copy nearest them; taken up at the cut, it is not carried on), unless the shot
+ *   stages one like it elsewhere (it may have been moved: the new shot decides; its picture in someone's thought bubble
+ *   is not one, KI-805, nor is one someone brought on, KI-809), or it would not rest
  *   there. A part of the set (`piece`) is not carried: it is drawn over whoever stands behind it, and the new shot did
  *   not stage anyone there. Carried on, it is drawn behind the shot's own props, or in front of those much larger
  *   set down over it (drawnAt). A thing left hanging in the air (KI-802: a helicopter over the yard) hangs on where
@@ -469,14 +563,34 @@ export function objectsKept(
   if (!left.length) return { params: p, notes: [] };
   const pairs = matched(left, p.props);
   const opened: number[] = [];
+  // Who takes up which of what was left (KI-809), each once: one who takes up one the shot sets down again has theirs.
+  const used = new Set<string>();
+  const takersFor = (sprite: string) => (big(sprite) ? [] : takersOf(p, last, sprite).filter((t) => !used.has(`${sprite}|${t.id}`)));
+  const putBack: string[] = [];
   let props = p.props.map((prop, n) => {
     const first = prop.keys[0]!;
-    if (!pairs.has(n) || first.atMs <= 0 || inLaterShape(p, first.x, first.y) || heldBetween(p, prop.sprite, 0, first.atMs)) return prop;
-    opened.push(first.atMs);
-    return fromTheStart(prop);
+    if (!pairs.has(n) || first.atMs <= 0 || inLaterShape(p, first.x, first.y)) return prop;
+    if (!heldBetween(p, prop.sprite, 0, first.atMs)) {
+      opened.push(first.atMs);
+      return fromTheStart(prop);
+    }
+    // Someone has one like it in their hands until then (KI-809). Taken up in the meantime, it is where it was left
+    // until then, and in their hands until they set it down where it comes on.
+    const by = takersFor(prop.sprite).find((t) => t.atMs < first.atMs);
+    if (by && by.atMs >= TAKE_SEEN_MS) {
+      const keys = takenUntil(prop, by.atMs);
+      if (!keys) return prop;
+      if (!by.all) used.add(`${prop.sprite}|${by.id}`);
+      putBack.push(`${nameOf(prop.sprite)} (taken up at ${by.atMs} ms, set down at ${first.atMs} ms)`);
+      return { ...prop, keys };
+    }
+    // Brought on by the one with it in their hands, it is theirs: the one left stays where it was (carried on below).
+    if (!by && !big(prop.sprite) && brought(p, prop)) pairs.delete(n);
+    return prop;
   });
   const notes: string[] = [];
   if (opened.length) notes.push(`${opened.length} object(s) where the last shot of this place left them, there from the first frame rather than coming on ${opened.join(', ')} ms in (KI-766)`);
+  if (putBack.length) notes.push(`${putBack.length} object(s) where the last shot of this place left them until someone takes them up, then in their hands until set down where the shot puts them: ${putBack.join(', ')} (KI-809)`);
   const away = straight ? null : (o.away ?? null);
   if (only && away) {
     // A copy the shot stages standing elsewhere in the picture is the place's vehicle, where the picture has it.
@@ -517,20 +631,35 @@ export function objectsKept(
   }
   if (straight || away) {
     const paired = new Set(pairs.values());
-    // The thing itself staged elsewhere: its picture in a thought bubble is not it (KI-805).
-    const staged = (sprite: string) => p.props.some((prop, n) => prop.sprite === sprite && !pairs.has(n) && thingItself(p, prop));
+    // The thing itself staged elsewhere: its picture in a thought bubble is not it (KI-805), nor one someone brought on (KI-809).
+    const staged = (sprite: string) => p.props.some((prop, n) => prop.sprite === sprite && !pairs.has(n) && thingItself(p, prop) && (big(sprite) || !brought(p, prop)));
     const room = RENDER_LIMITS.stage.maxProps - props.length;
     const ids = new Set(props.map((x) => x.id));
     // Appended after the shot's own props (whose order is kept: a place remembers its objects by their order, keepInPlace).
     const own = props.filter((x) => x.attachTo === undefined);
     const behind = own.length ? Math.min(...own.map((x) => x.zIndex)) - 1 : Infinity;
-    const carried = left
-      .filter((l, i) => !paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && (big(l.prop.sprite) || !taken(p, last, l.prop.sprite)) && (!away || (stillThere(l.prop.sprite, away) && !aloftAt(l.prop, l.y))))
-      .map((l): StageProp => {
+    const free = left.flatMap((l, i) => (!paired.has(i) && !l.prop.piece && !staged(l.prop.sprite) && (!away || (stillThere(l.prop.sprite, away) && !aloftAt(l.prop, l.y))) ? [{ l, i }] : []));
+    // When each is taken up (KI-809), by drawing: each taker the copy nearest them. Taken up at the cut it is not carried
+    // on; later, it is where it was until then. One hanging in the air that anyone takes up is gone.
+    const takenAt = new Map<number, number | null>();
+    for (const sprite of new Set(free.map(({ l }) => l.prop.sprite))) {
+      const copies = free.filter(({ l }) => l.prop.sprite === sprite);
+      const times = takenTimes(
+        copies.map(({ l }) => l),
+        takersFor(sprite),
+      );
+      copies.forEach(({ l, i }, k) => takenAt.set(i, times[k] !== null && aloftAt(l.prop, l.y) ? 0 : times[k]!));
+    }
+    const carried = free
+      .filter(({ i }) => (takenAt.get(i) ?? TAKE_SEEN_MS) >= TAKE_SEEN_MS)
+      .map(({ l, i }): StageProp => {
         if (aloftAt(l.prop, l.y)) return { ...hangingOn(l.prop, l, 'kept'), zIndex: drawnAt(l, own, behind, o.aspect) };
         // It faces the way it faced at the last shot's end (a landed aircraft that had turned round stays turned).
         const { landing: _landing, attachTo: _attachTo, flight: _flight, flip: _flip, turns: _turns, ...rest } = l.prop;
-        const keys = [{ atMs: 0, x: l.x, y: l.y, rotation: l.rotation, ...(l.scale !== 1 ? { scale: l.scale } : {}) }];
+        const at = { atMs: 0, x: l.x, y: l.y, rotation: l.rotation, ...(l.scale !== 1 ? { scale: l.scale } : {}) };
+        // Taken up (KI-809): in their hands from then, drawn at no size.
+        const t = takenAt.get(i) ?? null;
+        const keys = t === null ? [at] : [at, ...(t - 1 > 0 ? [{ ...at, atMs: t - 1 }] : []), { ...at, atMs: t, scale: 0 }];
         return { ...rest, id: 'kept', keys, arc: 0, placement: 'rests', ...(l.flip ? { flip: true } : {}), zIndex: drawnAt(l, own, behind, o.aspect) };
       })
       .filter((x) => !o.rests || o.rests(x))
@@ -550,6 +679,11 @@ export function objectsKept(
           ? `${carried.length} object(s) left here when the story cut away still here where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-797)`
           : `${carried.length} object(s) left here by the shot before carried on where they were: ${carried.map((x) => nameOf(x.sprite)).join(', ')} (KI-766)`,
       );
+      const until = carried.flatMap((x) => {
+        const end = x.keys[x.keys.length - 1]!;
+        return x.keys.length > 1 && end.scale === 0 ? [`${nameOf(x.sprite)} until ${end.atMs} ms`] : [];
+      });
+      if (until.length) notes.push(`${until.length} of them where they were until someone takes them up: ${until.join(', ')} (KI-809)`);
     }
   }
   return notes.length ? { params: { ...p, props }, notes } : { params: p, notes };
