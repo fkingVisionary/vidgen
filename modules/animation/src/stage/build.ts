@@ -8,7 +8,7 @@ import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landing
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
-import { clearNarratorZone, cornerFrames, walkCornerFrames, type ClearedCorner } from './narrator.ts';
+import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner } from './narrator.ts';
 import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, walkBackOn, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
@@ -780,10 +780,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // No one comes on or goes off through someone (KI-749): where everyone now stands, a walk on or off that would slide
     // across someone is a pop where they stand instead (a walk off the build added goes by the other side where that is
     // clear). The spacing and the narrator's corner keep everyone's left to right order, so who is in whose way holds.
-    // (The walks off the build chose for people drawn on the move may go by the other side too.)
-    const ways = waysClear(walked.params, { motion, picked: strolledOff.size ? new Set([...picked, ...strolledOff]) : picked, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}) });
+    // (The walks off the build chose for people drawn on the move may go by the other side too.) Nor past what the shot
+    // keeps clear for the narrator (KI-814): he is drawn over the stage, and a walk by his side slides behind him. Decided
+    // here, before anyone stands up, turns or is given a pose for the way they come on or go off, where they will stand
+    // once his corner is cleared (walksPastCorner).
+    const past = box ? (q: StageActor, way: 'on' | 'off') => walksPastCorner(walked.params, q, way, sceneMs, box, RENDER_LIMITS.fps, motion, a.spriteAspect) : undefined;
+    const ways = waysClear(walked.params, { motion, picked: strolledOff.size ? new Set([...picked, ...strolledOff]) : picked, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(past ? { past } : {}) });
     const sided = ways.params !== walked.params ? guarded(walked.params, 'keeping the ways on and off clear of people', ways) : walked;
-    if (ways.params !== walked.params && sided.params === ways.params) f.notes.push(...ways.notes);
+    if (ways.params !== walked.params && sided.params === ways.params) f.notes.push(...ofBox(ways.notes));
     // No one walks on the spot (SYS-1): a pose drawn on the move shows while its person moves, walking on or off; held
     // while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size.
     const stilling = drawn ? stillWhenStanding(sided.params, sceneMs, { drawn, has, poseScale: a.poseScale }) : null;
@@ -945,23 +949,27 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       const p = x.params as RenderStageParams;
       const sceneMs = x.endMs - x.startMs;
       const box = keptBoxes[i] ?? null;
-      const clear = box ? (q: StageActor) => !cornerFrames({ ...p, actors: [q], props: [], pops: [] }, sceneMs, box, RENDER_LIMITS.fps, 'clear', a.spriteAspect).length : undefined;
+      // Clear of it as the stage draws them, the walk off too (KI-814).
+      const clear = box ? (q: StageActor) => !cornerFrames({ ...p, actors: [q], props: [], pops: [] }, sceneMs, box, RENDER_LIMITS.fps, 'clear', a.spriteAspect, motion).length : undefined;
       const leave = (next?: { params: RenderStageParams; sceneMs: number }) =>
         leaveAfterCut(p, sceneMs, { params: w.params as RenderStageParams, sceneMs: w.endMs - w.startMs }, { has, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), poseScale: a.poseScale, ...(a.seated ? { seated: a.seated } : {}), dress: (actors) => prepared({ ...p, actors }).actors, ...(headAt ? { headAt } : {}), ...(clear ? { clear } : {}), ...(next ? { next } : {}) });
       let going = leave();
       // Whom the next shot of the place has back where they stand as it opens stay through this one instead (KI-811),
       // where both shots are as good as with the walk off in all else: still for no longer, nothing new under the
       // captions or in the narrator's corner, no one cut off. Nor at another's cost: everyone else who walked off still
-      // does (none vanishes for want of a way off clear of them), and every object that came on after the cut, growing
-      // in (KI-807) or set down by the one who had it (KI-813), still does (none is left there whole from the cut). Not
-      // into a dip (a move in time).
+      // does (none vanishes, or pops away where they stand, for want of a way off clear of them: KI-814), and every object
+      // that came on after the cut, growing in (KI-807) or set down by the one who had it (KI-813), still does (none is
+      // left there whole from the cut). Not into a dip (a move in time).
       const following = final[i + 1];
       const nextShot = following && following.template === 'stage' && following.transitionIn !== 'dip' ? { params: following.params as RenderStageParams, sceneMs: following.endMs - following.startMs } : null;
       const staying = nextShot ? leave(nextShot) : null;
       if (staying?.next && nextShot && following) {
         const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
-        // Who walks off or stays just after the cut (the people the shot did not have).
+        // Who walks off or stays just after the cut (the people the shot did not have), who of them walks off by a side,
+        // and who stays.
         const off = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).map(personOf));
+        const walks = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).filter((b) => b.exit?.to === 'left' || b.exit?.to === 'right').map(personOf));
+        const stay = new Set(staying.params.actors.slice(p.actors.length).filter((b) => !b.exit).map(personOf));
         // The objects of this shot and the next that come on after the cut, growing in or set down (the arrivals as the
         // last pass makes them).
         const grown = (here: RenderStageParams, there: RenderStageParams): Set<string> => {
@@ -981,6 +989,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
           !!asGood(going.params, staying.params, sceneMs, 0, sceneMs, { corner: box, ...look }) &&
           !!asGood(nextShot.params, staying.next, nextShot.sceneMs, 0, nextShot.sceneMs, { corner: keptBoxes[i + 1] ?? null, ...look }) &&
           [...off(going.params)].every((who) => off(staying.params).has(who)) &&
+          [...walks(going.params)].every((who) => stay.has(who) || walks(staying.params).has(who)) &&
           ((was, now) => [...was].every((k) => now.has(k)))(grown(going.params, nextShot.params), grown(staying.params, staying.next));
         const n = staying.next.actors.filter((b, k) => b !== nextShot.params.actors[k]).length;
         if (kept) going = staying;
@@ -1151,8 +1160,9 @@ function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: nu
   const q = parsed.data;
   if (o.holds && !o.holds(side, before, q)) return null;
   if (o.corner) {
-    const was = new Set(cornerFrames(before, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect));
-    if (cornerFrames(q, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect).some((frame) => !was.has(frame))) return null;
+    // As the stage draws everyone, walks on and off included (KI-814).
+    const was = new Set(cornerFrames(before, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect, o.motion));
+    if (cornerFrames(q, sceneMs, o.corner, RENDER_LIMITS.fps, 'clear', o.aspect, o.motion).some((frame) => !was.has(frame))) return null;
   }
   const flying = stagesFlight(q);
   for (let frame = 0; frame < framesOf(sceneMs); frame++) {

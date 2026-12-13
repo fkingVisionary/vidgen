@@ -251,11 +251,39 @@ const propMoving = (p: StageProp, ms: number): boolean => {
   return a.x !== b.x || a.y !== b.y;
 };
 
-/** What of a stage scene meets his corner at a time of the scene: whole figures, props and pops (clearing), or faces, pops and labels (the overlap count). */
-function cornerHit(p: RenderStageParams, ms: number, corner: NarratorBox, sceneMs: number, mode: 'clear' | 'overlap', aspect?: SpriteAspect): boolean {
+/** What the corner's checks need to hold each person where the stage draws them (KI-814): the frame rate and the motion style. */
+export interface CornerDrawn {
+  fps: number;
+  motion: StageMotion;
+}
+
+/** A box of someone's figure where the stage draws it: slid on their way on or off a side, and scaled about their feet as they pop in or out (never past their size: a spring's overshoot stays within their place). */
+const drawnBox = (b: Box, a: Pick<StageActor, 'x' | 'y'>, m: { dx: number; dy: number; scale: number }): Box => {
+  const s = Math.min(1, m.scale);
+  const dx = m.dx / FRAME_ASPECT;
+  return { x0: a.x + (b.x0 - a.x) * s + dx, x1: a.x + (b.x1 - a.x) * s + dx, y0: a.y + (b.y0 - a.y) * s + m.dy, y1: a.y + (b.y1 - a.y) * s + m.dy };
+};
+
+/**
+ * What of a stage scene meets his corner at a time of the scene: whole figures, props and pops (clearing), or faces, pops
+ * and labels (the overlap count). With `drawn` (KI-814), each person where the stage draws them then (actorMotionAt),
+ * from the frame they are first drawn until they no longer are: someone on their way on or off by a side meets it by
+ * their whole figure in either mode (a walk is a whole figure crossing behind him: story 1 rebuilt walked 18 people on
+ * or off past him in the shots he is on in, heads and shoulders showing over and beside him), someone popping in or out
+ * at their size then. Without it, each person standing at their spot from the time they come on until the time they
+ * go off: as the corner's clearing moves them, which can move only where people stand.
+ */
+function cornerHit(p: RenderStageParams, ms: number, corner: NarratorBox, sceneMs: number, mode: 'clear' | 'overlap', aspect?: SpriteAspect, drawn?: CornerDrawn): boolean {
   const cam = cameraAt(p.camera.keys, ms);
   const hit = (b: Box | null) => !!b && meets(onScreen(b, cam), corner);
   for (const a of p.actors) {
+    if (drawn) {
+      const m = actorMotionAt(a, msToFrame(ms, drawn.fps), drawn.fps, drawn.motion, FRAME_ASPECT, 1);
+      if (!m || m.scale <= 0) continue;
+      const at = (b: Box | null) => (b ? drawnBox(b, a, m) : null);
+      if (mode === 'clear' || m.dx || m.dy ? hit(at(actorBox(a, aspect))) : hit(at(faceBox(a, aspect))) || hit(at(labelBox(a)))) return true;
+      continue;
+    }
     if (ms < a.enter.atMs || (a.exit && ms >= a.exit.atMs)) continue;
     if (mode === 'clear' ? hit(actorBox(a, aspect)) : hit(faceBox(a, aspect)) || hit(labelBox(a))) return true;
   }
@@ -277,11 +305,12 @@ function cornerHit(p: RenderStageParams, ms: number, corner: NarratorBox, sceneM
   return false;
 }
 
-/** The scene's frames (from its start, at `fps`) where something meets his corner (see cornerHit). */
-export function cornerFrames(p: RenderStageParams, sceneMs: number, corner: NarratorBox, fps: number, mode: 'clear' | 'overlap', aspect?: SpriteAspect): number[] {
+/** The scene's frames (from its start, at `fps`) where something meets his corner (see cornerHit): with `motion`, each person where the stage draws them (KI-814). */
+export function cornerFrames(p: RenderStageParams, sceneMs: number, corner: NarratorBox, fps: number, mode: 'clear' | 'overlap', aspect?: SpriteAspect, motion?: StageMotion): number[] {
   const out: number[] = [];
   const frames = Math.max(1, msToFrame(sceneMs, fps));
-  for (let f = 0; f < frames; f++) if (cornerHit(p, (f * 1000) / fps, corner, sceneMs, mode, aspect)) out.push(f);
+  const drawn = motion ? { fps, motion } : undefined;
+  for (let f = 0; f < frames; f++) if (cornerHit(p, (f * 1000) / fps, corner, sceneMs, mode, aspect, drawn)) out.push(f);
   return out;
 }
 
@@ -302,6 +331,27 @@ export function walkCornerFrames(p: RenderStageParams, a: StageActor, sceneMs: n
     if (meets(onScreen(slid, cam), corner) && !meets(onScreen(box, cam), corner)) out.push(f);
   }
   return out;
+}
+
+/** The set as it is: a camera key at zoom 1 (as the corner's clearing measures where people stand). */
+const SET_AS_IS: readonly StageCameraKey[] = [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }];
+
+/**
+ * Whether someone's walk on (`way` 'on') or off ('off') by a side would pass his corner, or the room kept for his
+ * presenter beat (`corner`), as the stage draws it (KI-814): their whole figure, slid on its spring, meets it at a frame
+ * of that walk where, standing at their spot, they would not (walkCornerFrames). The scene builder decides it with the
+ * ways on and off (waysClear), before the camera is final and before the corner's clearing moves whoever stands in it:
+ * so it is measured where the clearing leaves them (right of it, where they stand in it), with the scene's camera as it
+ * is then and with the set as it is (zoom 1), either one passing it counting. A walk on or off by the corner's side
+ * passes it unless it goes by above it.
+ */
+export function walksPastCorner(p: RenderStageParams, a: StageActor, way: 'on' | 'off', sceneMs: number, corner: NarratorBox, fps: number, motion: StageMotion, aspect?: SpriteAspect): boolean {
+  const moving = way === 'on' ? a.enter.from !== 'none' && a.enter.from !== 'here' : !!a.exit && a.exit.to !== 'none';
+  if (!moving) return false;
+  // Where the clearing stands them (clearActors: rounded up, so their edge is clear of it).
+  const cleared = { ...a, x: Math.max(a.x, Math.ceil((corner.x1 + actorHalfWidth(a, aspect)) * 1000) / 1000) };
+  const exitFrame = a.exit ? msToFrame(a.exit.atMs, fps) : Infinity;
+  return [p.camera.keys, SET_AS_IS].some((keys) => walkCornerFrames({ ...p, camera: { keys: [...keys] } }, cleared, sceneMs, corner, fps, motion, aspect).some((f) => (f >= exitFrame) === (way === 'off')));
 }
 
 // ── Clearing the corner ──────────────────────────────────────────────────────
@@ -1095,12 +1145,22 @@ export interface PresenterRoom {
  * off anyone the shot holds (KI-801): it looks down, or up, as far as whoever is on stage needs where its zoom allows,
  * and a zoom at which someone held from head to feet would no longer be is not taken. Null: neither.
  */
-export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null; things?: readonly EdgeThing[] }): PresenterRoom | null {
+export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs: number, toMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; room?: ModeRoom; band?: NarratorBox | null; things?: readonly EdgeThing[]; motion?: StageMotion }): PresenterRoom | null {
   const fps = opts.fps;
   const zone = PRESENTER_ROOM;
   const aspect = opts.aspect ?? noShape;
   const slivers = (p: RenderStageParams) => (opts.things?.length ? newSlivers(input, p, sceneMs, opts.things, opts.aspect) : []);
   let why = 'no staging fits right of him';
+  // Whoever walks on or off past his room while he stands in it (KI-814): staging moves only where people stand, so it
+  // says so, and the scenes are built again with the room kept clear (narrate: a room staged with notes), where they
+  // come on or go off where they stand instead (waysClear).
+  const walksPast = (p: RenderStageParams): string[] => {
+    if (!opts.motion) return [];
+    const [f0, f1] = [msToFrame(fromMs, fps), msToFrame(toMs, fps)];
+    const walks = (x: StageActor) => (x.enter.from !== 'none' && x.enter.from !== 'here') || (!!x.exit && x.exit.to !== 'none');
+    const past = p.actors.filter((x) => walks(x) && cornerFrames({ ...p, actors: [x], props: [], pops: [] }, sceneMs, zone, fps, 'clear', opts.aspect, opts.motion).some((f) => f >= f0 && f < f1));
+    return past.length ? [`${past.length} person(s) walk on or off past the narrator's room for his presenter beat while he stands in it: staging moves only where people stand (KI-814)`] : [];
+  };
   if ((opts.room ?? 'staging') === 'staging') {
     const staged = clearNarratorZone(input, sceneMs, zone, opts);
     const moved = staged.cleared && staged.changed;
@@ -1111,7 +1171,7 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
     const front = moved && !into.length ? movedInFront(input, staged.params, aspect, opts.large, opts.surfaces?.keepClear) : [];
     if (staged.cleared && !into.length && !front.length) {
       const edged = moved ? slivers(staged.params) : [];
-      if (!edged.length) return { how: 'staging', params: staged.params, notes: staged.changed ? staged.notes.map(ofBeat) : [] };
+      if (!edged.length) return { how: 'staging', params: staged.params, notes: [...(staged.changed ? staged.notes.map(ofBeat) : []), ...walksPast(staged.params)] };
       why = `staging right of him would leave ${sliverWords(edged)} barely in the frame (KI-750)`;
     } else if (into.length || front.length) {
       const kept = into.length
@@ -1119,7 +1179,7 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
         : 'kept off the middle of a vehicle painted in the set or of a large object: moved right of him as usual, someone would have stood in front of it (KI-750)';
       const clear = stagedClearOf(input, sceneMs, zone, kept, opts);
       const edged = clear ? slivers(clear.params) : [];
-      if (clear && !edged.length) return clear;
+      if (clear && !edged.length) return { ...clear, notes: [...clear.notes, ...walksPast(clear.params)] };
       why = edged.length
         ? `staging right of him with its people spaced clear of the set's solid things and painted vehicles would leave ${sliverWords(edged)} barely in the frame (KI-750)`
         : into.length
@@ -1138,7 +1198,7 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
   const b = easesOut ? Math.min(sceneMs, toMs + ease) : sceneMs;
   const keys = input.camera.keys;
   const hold = (ms: number): StageCameraKey => ({ atMs: Math.round(ms), ...cameraAt(keys, ms), ease: 'smooth' });
-  const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
+  const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect, opts.motion).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
   // Whoever is on stage at a frame the camera is eased on, and what holds them all from head to feet (KI-801).
   const easedAt = Array.from({ length: Math.max(1, msToFrame(sceneMs, fps)) }, (_, f) => (f * 1000) / fps).filter((ms) => ms >= a && ms <= b);
   const boxes = easedAt.flatMap((ms) => boxToHoldAt(input, ms, opts.aspect) ?? []);
@@ -1306,6 +1366,8 @@ export interface ModePlanInput {
    */
   room: (i: number, fromMs: number, toMs: number, current?: RenderStageParams) => PresenterRoom | null;
   aspect?: SpriteAspect;
+  /** The stage's motion style: with it, each person is measured where the stage draws them, walks on and off included (KI-814). */
+  motion?: StageMotion;
   /** The captions' band (captionBandOf). */
   band?: ModeBand;
   /** Stage scenes left empty (empty.ts, KI-799): he steps in large to present each, beside the profile's own presenter beats. */
@@ -1489,7 +1551,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       const start = a.scenes[i]!.startMs;
       const f0 = msToFrame(Math.max(from, at[i]!) - start, fps);
       const f1 = msToFrame(Math.min(to, at[i + 1]!) - start, fps);
-      if (cornerFrames(p, a.scenes[i]!.endMs - start, zone, fps, 'overlap', a.aspect).some((f) => f >= f0 && f < f1)) return true;
+      if (cornerFrames(p, a.scenes[i]!.endMs - start, zone, fps, 'overlap', a.aspect, a.motion).some((f) => f >= f0 && f < f1)) return true;
     }
     return false;
   };
@@ -1789,10 +1851,10 @@ function lookTargetNamed(word: string, p: RenderStageParams | null): boolean {
 
 /**
  * The frames his art in a mode out of his corner meets a story face, a pop or a name label (KI-534: each mode's own
- * zone, the art's reach from his antennae down to the frame's foot): must be 0. His corner's frames are
- * narratorOverlaps'.
+ * zone, the art's reach from his antennae down to the frame's foot), or someone on their way on or off by a side (with
+ * `motion`, KI-814): must be 0. His corner's frames are narratorOverlaps'.
  */
-export function modeOverlaps(scenes: readonly NarratorScene[], frames: readonly ModeFrame[], width: number, height: number, fps: number, track: readonly PresenterBeat[], aspect?: SpriteAspect): number {
+export function modeOverlaps(scenes: readonly NarratorScene[], frames: readonly ModeFrame[], width: number, height: number, fps: number, track: readonly PresenterBeat[], aspect?: SpriteAspect, motion?: StageMotion): number {
   const beats = trackFrames(track, fps);
   let count = 0;
   const parsed = scenes.map((s) => (s.template === 'stage' ? RenderStageParams.safeParse(s.params) : null));
@@ -1803,7 +1865,7 @@ export function modeOverlaps(scenes: readonly NarratorScene[], frames: readonly 
     let hit = memo.get(key);
     if (!hit) {
       const s = scenes[i]!;
-      hit = new Set(cornerFrames(p, s.endMs - s.startMs, zone, fps, 'overlap', aspect));
+      hit = new Set(cornerFrames(p, s.endMs - s.startMs, zone, fps, 'overlap', aspect, motion));
       memo.set(key, hit);
     }
     return hit;
@@ -1883,10 +1945,12 @@ export const mouthOffFrames = (levels: ArrayLike<number>, windows: readonly Pick
 
 /**
  * The frames of the video where his corner meets a story face, a pop or a name label while he is on screen (the top
- * NARRATOR_LAYOUT.faceShare of an actor's figure; pops and labels as drawn): it must be 0.
+ * NARRATOR_LAYOUT.faceShare of an actor's figure; pops and labels as drawn), or someone on their way on or off by a side
+ * (their whole figure, with `motion`: each person where the stage draws them, KI-814): it must be 0.
  */
-export function narratorOverlaps(scenes: readonly NarratorScene[], windows: readonly Pick<RenderNarratorWindow, 'fromMs' | 'toMs'>[], corner: NarratorBox, fps: number, aspect?: SpriteAspect): number {
+export function narratorOverlaps(scenes: readonly NarratorScene[], windows: readonly Pick<RenderNarratorWindow, 'fromMs' | 'toMs'>[], corner: NarratorBox, fps: number, aspect?: SpriteAspect, motion?: StageMotion): number {
   let count = 0;
+  const drawn = motion ? { fps, motion } : undefined;
   for (const s of scenes) {
     if (s.template !== 'stage') continue;
     const p = RenderStageParams.safeParse(s.params);
@@ -1896,7 +1960,7 @@ export function narratorOverlaps(scenes: readonly NarratorScene[], windows: read
     for (const w of windows) {
       const a = Math.max(from, msToFrame(w.fromMs, fps));
       const b = Math.min(to, msToFrame(w.toMs, fps));
-      for (let f = a; f < b; f++) if (cornerHit(p.data, (f * 1000) / fps - s.startMs, corner, s.endMs - s.startMs, 'overlap', aspect)) count++;
+      for (let f = a; f < b; f++) if (cornerHit(p.data, (f * 1000) / fps - s.startMs, corner, s.endMs - s.startMs, 'overlap', aspect, drawn)) count++;
     }
   }
   return count;
@@ -2160,6 +2224,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
         fps: spec.fps,
         durationMs: spec.durationMs,
         ...(a.aspect ? { aspect: a.aspect } : {}),
+        motion: a.motion,
         band,
         empty,
         ...(a.join
@@ -2170,7 +2235,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
           const p = current ? ({ success: true, data: current } as const) : RenderStageParams.safeParse(byId.get(s.id)?.params ?? s.params);
           // A prop moved right of his room is set down clear of the captions too (KI-739), where the channel's look burns them.
           // Nothing left barely in the frame that was not (KI-750): its set's things as the scenes' edges were kept.
-          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: surfacesAt(a.surfaces, p.data.set), ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}), things: setThings(a.surfaces?.get(p.data.set.background ?? '')) }) : null;
+          return p.success ? presenterRoom(p.data, s.endMs - s.startMs, fromMs, toMs, cornerZone, { fps: spec.fps, ...(a.aspect ? { aspect: a.aspect } : {}), surfaces: surfacesAt(a.surfaces, p.data.set), ...(a.large ? { large: a.large } : {}), room: M.presenter.room, ...(a.captionLook ? { band: captionBandFor(a.captionLook) } : {}), things: setThings(a.surfaces?.get(p.data.set.background ?? '')), motion: a.motion }) : null;
         },
       })
     : null;
@@ -2232,8 +2297,8 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
   const corner = narratorZone(a.narrator, assembled.spec.width / assembled.spec.height).reserved;
   // His corner's frames, and each mode's own (KI-534).
   const overlaps =
-    narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect) +
-    (modePlan ? modeOverlaps(assembled.spec.scenes, modePlan.frames, assembled.spec.width, assembled.spec.height, assembled.spec.fps, narrator.track, a.aspect) : 0);
+    narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect, a.motion) +
+    (modePlan ? modeOverlaps(assembled.spec.scenes, modePlan.frames, assembled.spec.width, assembled.spec.height, assembled.spec.fps, narrator.track, a.aspect, a.motion) : 0);
   const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps), modePlan?.tally, { shots: empty.size, presented: [...empty].filter((id) => presented.has(id)).length });
   const check = presenterCheck(report, assembled.spec.scenes, plan, M);
   if (plan.taken.length) notes.push(`the narrator steps aside for ${plan.taken.map((t) => `${t.sceneId} (${t.reason})`).join(', ')} to land near his target of ${pct(a.narrator.targetCoverage)}`);

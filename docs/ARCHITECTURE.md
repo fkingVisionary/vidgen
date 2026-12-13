@@ -3707,6 +3707,14 @@ now looks at the next scene's staging as it stages each one
   person drawn more than once at the cut (copies of one drawing, which
   the plan no longer stages, STAGE-1) and someone the next shot brings
   on again later.
+  Since KI-814 (SW-075) the way off is held clear of the narrator's
+  corner and the room for his presenter beat as the stage draws the walk
+  (`cornerFrames` with the motion style: a walk off by his side slides
+  behind him), and one with no clear way off pops away where they stand
+  as soon as they may, as one seated does, where that is clear of
+  everyone (`clearOf`), rather than vanish at the cut; the scene's notes
+  count them (story 1's newspaper reader in the police office, SH015,
+  would otherwise walk off behind him).
   Since KI-811 (SW-072) someone the place's next shot (joined to this
   one by a cut, not a dip: `next`) has pop up as it opens (within
   `AT_THE_CUT_MS`) with their head where it was at the cut, on the same
@@ -3726,8 +3734,9 @@ now looks at the next scene's staging as it stages each one
   around them. `buildScenes` builds the shot both ways and keeps the stay
   only where both shots are as good as with the walk off in all else
   (`asGood`: still for no longer, nothing new under the captions or in
-  the narrator's corner, no one cut off), everyone who walked off still
-  does, and every object of the two shots that came on after the cut,
+  the narrator's corner, as the stage draws everyone since KI-814, no
+  one cut off), everyone who walked off still does (by a side where
+  they did, unless they stay: KI-814), and every object of the two shots that came on after the cut,
   growing in (KI-807) or set down (KI-813), still does (`arrivals` run on
   the three shots, read by its `grown`); else they
   walk off, and the notes say why. The next shot's still is measured
@@ -3787,6 +3796,25 @@ now looks at the next scene's staging as it stages each one
   does not install Remotion (its build refuses a runtime import it
   cannot resolve). Story 1 rebuilt: 11 walks off and 5 walks on became
   pops, one walk off went by the other side.
+  Nor past the narrator (KI-814, SW-075): he is drawn over the stage, and
+  a walk on or off by his side slides behind him, the walker's head and
+  shoulders showing over and beside him. `buildScenes` gives `waysClear`
+  a `past` test (`walksPastCorner` in `stage/narrator.ts`): whether the
+  walk, as the stage draws it, meets what the shot keeps clear for him
+  (his corner, or the room for his presenter beat) at a frame where,
+  standing at their spot, they would not (`walkCornerFrames`). The camera
+  is not final yet and the corner's clearing has not moved anyone, so it
+  is measured where the clearing will stand them, with the shot's camera
+  as it is then and with the set as it is (zoom 1), either one passing
+  it counting; and in every shot, whether or not he ends up on screen in
+  it, since where he is on is planned later. Such a walk is a pop where
+  they stand; a walk off the build chose goes by the other side where
+  that passes no one and not him. The notes name each reason and its KI
+  ("through ..." KI-749, "past the narrator's corner" KI-814, "and the
+  room for his presenter beat" where the shot keeps one). Story 1
+  rebuilt: 22 people walking past his corner in 21 shots, all by the
+  left, to none (21 walks became pops; one walk off just after a cut,
+  `leaveAfterCut`'s, a pop away).
 - `stillWhenStanding` (`stage/walking.ts`, after `waysClear`, before
   `faceTheAction`, KI-791): no one walks on the spot. A pose drawn on the
   move shows only while its person moves (walking on, `ARRIVE_MS`; walking
@@ -3878,6 +3906,12 @@ scene builder now keeps a place's picture and people as they were:
   widths where they stood further apart, and no one else moves (KI-769: it
   spread everyone by a standing figure's width, undoing the spacing, and
   moved people in five of render 4's shots who were not in the corner).
+  Every check of the corner holds each person where the stage draws them
+  (`cornerFrames` with the motion style, KI-814, SW-075: the builder's
+  `asGood`, the way off just after a cut, the presenter report's count,
+  the planner of his modes, the camera made for a presenter beat). The
+  clearing moves only where people stand, so a walk on or off past it is
+  settled with the ways on and off (`waysClear`'s `past`).
 - The thought bubbles (KI-806, `thoughtsFollow` in `stage/thoughts.ts`):
   right after the corner, each bubble is kept with its thinker, found
   before any pass moved anyone (`thinkersOf`); see its section below.
@@ -3927,7 +3961,11 @@ scene builder now keeps a place's picture and people as they were:
   `rooms`) with the beat's room (`PRESENTER_ROOM`) kept clear as well as
   his corner, in the beat's shot and every shot of its visit to the place
   before it (no more than `MAX_CUTAWAYS` shots of other places between
-  each, as the continuity check pairs them). A shot after the beat keeps
+  each, as the continuity check pairs them). Since KI-814 (SW-075) a room
+  whose staging leaves someone walking on or off past it while he stands
+  in it says so in its notes (staging moves only where people stand), so
+  the scenes are built again with it kept clear, where `waysClear` makes
+  that walk a pop where they stand. A shot after the beat keeps
   his corner only: its people stand where they stood. He is planned once
   over copies of the rows to find such beats (the sets' lines left out),
   the scenes built again (at most `ROOM_REBUILDS`, twice), and he is
@@ -4422,6 +4460,15 @@ or a drawing.
   of it, where it was staged; where they keep theirs it is left (APPEAR);
   one only taken up later grows in. See the section on things blinking
   in.
+- No walk behind the narrator (KI-814, SW-075, `waysClear` with `past`
+  in `stage/places.ts`, `walksPastCorner` and `cornerFrames` with the
+  motion style in `stage/narrator.ts`): a walk on or off by a side that
+  would pass what the shot keeps clear for him, his corner or the room
+  for his presenter beat, is a pop where they stand (a walk off the
+  build chose goes by the other side where that is clear), and every
+  check of his corner holds each person where the stage draws them; a
+  walk left by him is counted on the presenter report (its overlaps)
+  and fails its check. See `waysClear` above.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of

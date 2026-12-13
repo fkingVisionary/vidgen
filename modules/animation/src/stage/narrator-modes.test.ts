@@ -33,8 +33,10 @@ import {
   PRESENTER_ROOM,
   clearNarratorZone,
   cornerFrames,
+  modeOverlaps,
   modeSentences,
   narrate,
+  narratorOverlaps,
   overlayTrack,
   presenterCheck,
   presenterRoom,
@@ -797,5 +799,80 @@ describe("the cuts beside a presenter beat's camera room are joined (KI-800)", (
     expect(joined.n.report.modes).toMatchObject({ band: 0, label: 0, short: 0 });
     expect(joined.n.report.overlaps).toBe(0);
     expect(joined.n.check.ok).toBe(true);
+  });
+});
+
+describe('no one walks on or off past him on their way (KI-814)', () => {
+  // The stand-in story narrated over its scenes as given (the scene builder, which keeps his corner clear of such walks,
+  // is not run): SH004's c1 walking off by his side. Then, built as the job builds it, SH007 (his presenter beat) with
+  // someone up on a gallery walking off to the left across the room for it, clear of his corner.
+  const corner = narratorZone(PROFILE, W / H).reserved;
+  const walking = (o: Partial<StageActor>) => scenes.map((s) => (s.id !== 'SH004' ? s : { ...s, params: { ...(s.params as RenderStageParams), actors: (s.params as RenderStageParams).actors.map((a) => (a.id === 'c1' ? { ...a, ...o } : a)) } }));
+  /** His corner's frames and his modes' as the stage draws each person, and as measured with them standing. */
+  const drawn = (n: Narrated) => ({ corner: narratorOverlaps(n.assembled.spec.scenes, n.assembled.spec.narrator!.windows, corner, FPS, undefined, 'cartoon'), modes: modeOverlaps(n.assembled.spec.scenes, n.modes!.frames, W, H, FPS, n.modes!.track, undefined, 'cartoon') });
+  const standing = (n: Narrated) => ({ corner: narratorOverlaps(n.assembled.spec.scenes, n.assembled.spec.narrator!.windows, corner, FPS), modes: modeOverlaps(n.assembled.spec.scenes, n.modes!.frames, W, H, FPS, n.modes!.track) });
+
+  it('the report counts a walk by his corner while he is on screen, by the whole walker as the stage draws them', () => {
+    const n = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, walking({ exit: { atMs: 4000, to: 'left' } }));
+    expect(drawn(n).corner).toBeGreaterThan(0);
+    expect(standing(n).corner).toBe(0);
+    expect(n.report.overlaps).toBe(drawn(n).corner + drawn(n).modes);
+    expect(n.check.ok).toBe(false);
+    // Popping away where they stand instead: nothing.
+    const pops = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, walking({ exit: { atMs: 4000, to: 'none' } }));
+    expect([pops.report.overlaps, pops.check.ok]).toEqual([0, true]);
+  });
+
+  it('his moments out of the corner are planned clear of someone on their way: a peek over a walk is taken later', () => {
+    const before = narrated(PROFILE);
+    const sh4 = before.assembled.spec.scenes.find((s) => s.id === 'SH004')!;
+    const peek = before.assembled.spec.narrator!.modes!.moments.find((m) => m.kind === 'peek' && m.fromMs >= sh4.startMs && m.fromMs < sh4.endMs)!;
+    // c1 walks off by his side just after the peek would begin.
+    const n = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, walking({ exit: { atMs: peek.fromMs - sh4.startMs + 900, to: 'left' } }));
+    const peeks = n.assembled.spec.narrator!.modes!.moments.filter((m) => m.kind === 'peek');
+    expect(peeks.map((m) => [m.fromMs, m.toMs])).not.toContainEqual([peek.fromMs, peek.toMs]);
+    expect(peeks.some((m) => m.fromMs > peek.fromMs && m.fromMs < sh4.endMs + 6000)).toBe(true);
+    expect(drawn(n).modes).toBe(0);
+  });
+
+  describe('a walk across the room for his presenter beat while he stands in it', () => {
+    const story: SpecScene[] = scenes.map((s) => (s.id !== 'SH007' ? s : { ...s, params: stage([actor('physician', 0.6, { label: 'Physician', talk: [[2600, 4200]] }), actor('w2', 0.76, { flip: true }), actor('g1', 0.5, { y: 0.42, height: 0.25, exit: { atMs: 5000, to: 'left' } })]) }));
+    const planned: PlannedScene[] = story.map((s) => ({ id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: s.template, params: s.params, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] }));
+    const args: Parameters<typeof buildScenes>[0] = { planned, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', places: { rooms: new Map(), vehicles: new Map() }, narrator: { height: PROFILE.height, scale: PROFILE.scale, bleed: PROFILE.bleed, aspect: W / H } };
+    type Rebuild = NonNullable<NarrateInput['rebuild']>;
+    const run = (rebuild?: Rebuild) => {
+      const built = buildScenes(args);
+      const n = narrate({ final: built.final, stills: built.stills, reports: built.reports, corners: built.corners!, assemble, shots, narrator: PROFILE, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, ...(rebuild ? { rebuild } : {}) });
+      return { built, n };
+    };
+    const asked: string[][] = [];
+    const alone = run();
+    const kept = run((rooms) => {
+      asked.push([...rooms.keys()]);
+      return buildScenes({ ...args, rooms });
+    });
+    const g1 = (n: Narrated) => (n.final.find((s) => s.id === 'SH007')!.params as RenderStageParams).actors.find((a) => a.id === 'g1')!;
+    const sh7 = alone.n.assembled.spec.scenes.find((s) => s.id === 'SH007')!;
+    const beat = (n: Narrated) => n.assembled.spec.narrator!.modes!.moments.filter((m) => m.kind === 'presenter' && m.fromMs < sh7.endMs && m.toMs > sh7.startMs).map((m) => [m.fromMs, m.toMs]);
+
+    it("built for his corner alone, they walk across his room as he stands there: the room's staging says so, and his report counts it", () => {
+      expect(beat(alone.n)).toHaveLength(1);
+      expect(g1(alone.n).exit).toEqual({ atMs: 5000, to: 'left' });
+      expect(alone.n.modes!.params.get('SH007')).toMatchObject({ how: 'staging', notes: ["1 person(s) walk on or off past the narrator's room for his presenter beat while he stands in it: staging moves only where people stand (KI-814)"] });
+      expect(drawn(alone.n).modes).toBeGreaterThan(0);
+      expect(standing(alone.n).modes).toBe(0);
+      expect(alone.n.report.overlaps).toBe(drawn(alone.n).corner + drawn(alone.n).modes);
+      expect(alone.n.check.ok).toBe(false);
+    });
+
+    it('built again with the room kept clear, they go off where they stand: the same beat, nothing in his way', () => {
+      expect(asked).toEqual([['SH007']]);
+      expect(kept.n.rooms).toEqual(['SH007']);
+      expect(g1(kept.n).exit).toEqual({ atMs: 5000, to: 'none' });
+      expect(kept.built.reports.find((r) => r.id === 'SH007')!.notes).toContain("g1 goes off where they stand rather than walk off to the left past the narrator's corner and the room for his presenter beat (KI-814)");
+      expect(kept.n.modes!.params.get('SH007')).toMatchObject({ how: 'staging', notes: [] });
+      expect(beat(kept.n)).toEqual(beat(alone.n));
+      expect([kept.n.report.overlaps, kept.n.check.ok]).toEqual([0, true]);
+    });
   });
 });

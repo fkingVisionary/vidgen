@@ -627,8 +627,10 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  *   it, the shot's framing has left them, and no one is seen to vanish.
  * - By the first of their ways that is clear (afterCutWays): standing no closer to anyone on with them than the overlap
  *   rule allows (spacingFaults), their walk passing no one (passes), no one's walk on or off passing them, and clear of
- *   what the shot keeps clear for the narrator (`clear`: the narrator's corner, the room for a presenter beat). One with
- *   no clear way vanishes at the cut.
+ *   what the shot keeps clear for the narrator (`clear`: the narrator's corner, the room for a presenter beat, the walk
+ *   off seen as the stage draws it: KI-814). One with no clear way pops away where they stand as soon as they may, as
+ *   one seated does, where that is clear (story 1's newspaper reader in the police office, SH015, would otherwise walk
+ *   off behind the narrator); one for whom even that is not clear vanishes at the cut.
  * - Not a person drawn more than once at the cut (copies of one drawing, which the plan no longer stages: STAGE-1), nor
  *   one this shot draws at all (a walk off here would draw them twice in it), nor where this shot is too short for the
  *   walk (over LEAVE_MIN_MS before its end) or already draws as many people as a stage can.
@@ -756,6 +758,7 @@ export function leaveAfterCut(
   if (short) notes.push(`${short} person(s) still here at the cut vanish at it: the shot before had no time for them to walk off, nor has this one`);
   let full = 0;
   let blocked = 0;
+  let popped = 0;
   for (const { a, from } of timed.filter((t) => !stayers.has(t.a) && t.from <= until)) {
     if (actors.length >= RENDER_LIMITS.stage.maxActors) {
       full++;
@@ -803,6 +806,15 @@ export function leaveAfterCut(
       gone = c;
       break;
     }
+    // No way off clear (someone in the way, or the narrator's corner on it, seen now as the walk passes it: KI-814): they
+    // pop away where they stand as soon as they may, as one seated does, rather than vanish at the cut.
+    if (!gone && !sits) {
+      const c = popAway(from);
+      if (clearOf(c, actors)) {
+        gone = c;
+        popped++;
+      }
+    }
     if (gone) actors.push(gone);
     else blocked++;
   }
@@ -810,10 +822,12 @@ export function leaveAfterCut(
   if (blocked) notes.push(`${blocked} person(s) still here at the cut vanish at it: no way off just after it is clear of the people here${o.clear ? " and of the narrator's corner" : ''}`);
   const going = actors.length - p.actors.length - stayed.size;
   if (!going && !stayed.size) return { params: p, notes };
+  const walking = going - popped;
   return {
     params: { ...p, actors },
     notes: [
-      ...(going ? [`${going} person(s) still here at the cut walk off just after it: the shot before had no time for them to walk off before it, and this shot does not stage them (KI-792)`] : []),
+      ...(walking ? [`${walking} person(s) still here at the cut walk off just after it: the shot before had no time for them to walk off before it, and this shot does not stage them (KI-792)`] : []),
+      ...(popped ? [`${popped} person(s) still here at the cut pop away where they stand just after it: no way off is clear of the people here${o.clear ? " and of the narrator's corner" : ''} (KI-814)`] : []),
       ...(stayed.size ? [`${stayed.size} person(s) still here at the cut stay through this shot: the next shot of this place has them where they stand as it opens (KI-811)`] : []),
       ...notes,
     ],
@@ -1104,14 +1118,29 @@ function passes(a: StageActor, b: StageActor, way: 'on' | 'off', o: { motion: St
  * choreographer chose is not turned round: it may lead to a door or a vehicle the set paints there (doors are not read
  * yet, KI-727). A change can put someone in another's way (one shrinking away where they stand no longer leads the way
  * off), so the people are looked at again until none is.
+ *
+ * Nor past the narrator (KI-814, `past`: whether a walk on or off as it stands would pass what the shot keeps clear for
+ * him, his corner or the room for his presenter beat): he is drawn over the stage, and a walk by his side slides behind
+ * him, the walker's head and shoulders showing over and beside him. Story 1 rebuilt walked 18 people on or off past
+ * him in the shots he is on in, and 4 in shots he is not (where he is on is planned later: the corner is kept clear in
+ * every shot). Such a walk is a pop where they stand too, or, built, goes by the other side where that is clear of
+ * everyone and of him.
  */
-export function waysClear(p: RenderStageParams, o: { motion: StageMotion; aspect?: SpriteAspect; picked?: ReadonlySet<string> }): { params: RenderStageParams; notes: string[] } {
+export function waysClear(p: RenderStageParams, o: { motion: StageMotion; aspect?: SpriteAspect; picked?: ReadonlySet<string>; past?: (a: StageActor, way: 'on' | 'off') => boolean }): { params: RenderStageParams; notes: string[] } {
   const picked = o.picked ?? new Set<string>();
   const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
   let actors = p.actors;
   const why = new Map<string, string>();
   const turned = new Set<string>();
   const names = (os: readonly StageActor[]) => os.map((x) => x.id).join(', ');
+  // Why a way is not taken: through whom, and past the narrator; which KIs say so.
+  const tags = new Set<string>();
+  const through = (way: readonly StageActor[], behind: boolean): string => {
+    if (way.length) tags.add('KI-749');
+    if (behind) tags.add('KI-814');
+    return [way.length ? `through ${names(way)}` : null, behind ? "past the narrator's corner" : null].filter((x) => x !== null).join(' and ');
+  };
+  const past = (a: StageActor, way: 'on' | 'off') => !!o.past?.(a, way);
   // Each person changes at most three times (a walk off turned, then where they stand; a walk on): rounds enough for all.
   for (let round = 0; round <= p.actors.length * 3; round++) {
     const now = actors;
@@ -1121,19 +1150,23 @@ export function waysClear(p: RenderStageParams, o: { motion: StageMotion; aspect
       const exit = a.exit;
       if (exit && (exit.to === 'left' || exit.to === 'right')) {
         const way = passedBy(a, now, 'off', look);
-        if (way.length) {
+        const behind = past(a, 'off');
+        if (way.length || behind) {
           const other = otherSide(exit.to);
-          const turn = picked.has(a.id) && !turned.has(a.id) && !passedBy({ ...a, exit: { atMs: exit.atMs, to: other } }, now, 'off', look).length;
+          const there = { ...a, exit: { atMs: exit.atMs, to: other } };
+          const turn = picked.has(a.id) && !turned.has(a.id) && !passedBy(there, now, 'off', look).length && !past(there, 'off');
           if (turn) turned.add(a.id);
-          why.set(`${a.id} off`, turn ? `${a.id} walks off to the ${other}, not the ${exit.to} through ${names(way)}` : `${a.id} goes off where they stand rather than walk off to the ${exit.to} through ${names(way)}`);
+          const not = through(way, behind);
+          why.set(`${a.id} off`, turn ? `${a.id} walks off to the ${other}, not the ${exit.to} ${not}` : `${a.id} goes off where they stand rather than walk off to the ${exit.to} ${not}`);
           next = { ...next, exit: { atMs: exit.atMs, to: turn ? other : 'none' } };
         }
       }
       const enter = a.enter;
       if (enter.from === 'left' || enter.from === 'right') {
         const way = passedBy(a, now, 'on', look);
-        if (way.length) {
-          why.set(`${a.id} on`, `${a.id} comes on where they stand rather than walk on from the ${enter.from} through ${names(way)}`);
+        const behind = past(a, 'on');
+        if (way.length || behind) {
+          why.set(`${a.id} on`, `${a.id} comes on where they stand rather than walk on from the ${enter.from} ${through(way, behind)}`);
           next = { ...next, enter: { atMs: enter.atMs, from: 'none' } };
         }
       }
@@ -1144,7 +1177,7 @@ export function waysClear(p: RenderStageParams, o: { motion: StageMotion; aspect
     actors = moved;
   }
   if (actors === p.actors) return { params: p, notes: [] };
-  return { params: { ...p, actors }, notes: [`${[...why.values()].join('; ')} (KI-749)`] };
+  return { params: { ...p, actors }, notes: [`${[...why.values()].join('; ')} (${[...tags].sort().join(', ')})`] };
 }
 
 /**

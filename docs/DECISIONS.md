@@ -3126,3 +3126,54 @@ SW-072, for where its stay is not open or not as good.
 Alternatives not taken: leaving them popping up (a person appearing from nothing, which the continuity check counts as
 a fault); walking them on over the narrator's corner (their head would slide over him while their body is hidden); and
 dropping them from the next shot (the story stages them there).
+
+## SW-075: No one walks on or off behind the narrator
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-814,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report.
+
+- **Why.** The narrator is drawn over the stage at the bottom left, and the shot keeps his corner clear. But the
+  corner's clearing and every check of it held each person where they stand, while a walk on or off by a side crosses
+  the frame on its way: a walk by his side slid behind him, the walker's body hidden by him and their head and
+  shoulders showing over and beside him. Story 1 rebuilt walked 22 people on or off past his corner in 21 shots, all
+  by the left (18 in shots he is on in); 1,200 random builds had 417 such walks.
+- **The rule.** Every check of his corner holds each person where the stage draws them (`cornerFrames` with the motion
+  style, played by `actorMotionAt` as the renderer plays it: the slide of a walk on or off and the size of a pop; a
+  walker counts by their whole figure, in the overlap count too): the scene builder's own measure of a change
+  (`asGood`), the way off of someone still there just after a cut (KI-792), the presenter report's count, the planner
+  of his modes and the camera made for his presenter beat. Where the scene builder settles the ways on and off
+  (`waysClear`, KI-749), a walk on or off by a side that would pass what the shot keeps clear for him (his corner, or
+  the room for his presenter beat) is a pop where they stand instead, and a walk off the build chose goes by the other
+  side where that passes no one and not him (`walksPastCorner`). That is decided before the camera is final and
+  before the clearing moves whoever stands in the corner, so it is measured where the clearing will stand them, with
+  the shot's camera as it is then and with the set as it is, either one passing it counting; and in every shot, whether
+  or not he ends up on screen in it, since where he is on is planned later, from the finished scenes (as the corner's
+  clearing already is, KI-760). Someone still there just after a cut with no clear way off pops away where they stand
+  as soon as they may, as one seated does, where that is clear, rather than vanish; and KI-811's stay through the shot
+  between is kept only where everyone else who walked off by a side still does. Where someone walks on or off past
+  the room for his presenter beat while he stands in it, the room's staging says so (it moves only where people
+  stand), and the scenes are built again with the room kept clear.
+- **How it is measured.** Story 1 rebuilt (no spend): 22 people walking past his corner to none (21 walks by the left
+  become pops where they stand; the newspaper reader in the police office, SH015, pops away rather than walk off
+  behind him); the continuity check's findings the same; 17 shots' cameras move a little as a result. 1,200 random
+  builds (KI-811's stories at three seeds, and one again at the channel's 3 s still limit; 487 with the narrator),
+  with this code and with the code before: walks on or off meeting his corner 417 to 0; people gone at a cut 300 to
+  260; out and back 18 to 17 (one more in one story, a trade: a clerk who walked off behind him so a guard could stay
+  through the shot between now walks off the other way, and the guard walks out and back). Story 1's build takes 6 s
+  instead of 4 (the drawn check inside the builder's own measure), small beside a render. Tests: 13 new (9 over the rules one at a time and in the scene builder, 4
+  over a whole narration). Of 34 deliberate breaks of the new rules, 18 failed a test at first; the other 16 (15
+  missed, one first mistyped) now fail new cases.
+- **Left.** A walk the story staged by his side becomes a pop even where it heads for a door the set paints there
+  (doors are not read, KI-727). Someone with no clear way off and no room to pop away still vanishes at the cut,
+  counted. The narrator's own later camera nudges (the sets' lines kept off him, KI-743) have their own guard, not
+  this check: the presenter report counts any walk they bring by him.
+
+Alternatives not taken: stepping the walker aside or moving their spot (the clearing moves where people stand; a
+walk's path crosses the whole side of the frame); turning the story's own walks to the other side (the side the
+choreographer chose may lead to a door or a vehicle the set paints there, KI-727, so only a walk the build chose is
+turned); drawing walkers over him (he presents the story, and someone sliding across him would hide him); deciding it
+late, once the camera and his windows are final (they are planned from the built scenes, and a change then would
+undo what they were planned on); and keeping the walks in shots he is not on in (his windows are planned after the
+scenes are built, so every shot keeps his corner clear).
