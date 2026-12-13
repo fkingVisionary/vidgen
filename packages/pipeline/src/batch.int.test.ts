@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { askInBatch, BATCH_OPERATION, batchCustomId, type BatchItem } from './batch.ts';
 import { createStageContext, type StageContext } from './context.ts';
-import { silentLogger } from './logger.ts';
+import { silentLogger, type Logger } from './logger.ts';
 import { ProjectService } from './project-service.ts';
 
 /**
@@ -68,12 +68,21 @@ async function setup(opts: SimulatedBatchOptions = {}) {
   const ai = withSimulatedBatch(new EchoAI(), opts);
   const providers = { ...createProviders(ALL_MOCK), ai };
   const newJob = () => db.job.create({ data: { projectId: project.id, languageVersionId: languageVersion.id, type: 'RESEARCH', status: 'RUNNING', phaseSeq: 1 } });
+  // What the helper warns of, in order.
+  const warnings: { obj: object; msg?: string }[] = [];
+  const logger: Logger = { ...silentLogger, warn: (obj, msg) => void warnings.push({ obj, msg }), child: () => logger };
   const contextFor = (job: Awaited<ReturnType<typeof newJob>>, signal = new AbortController().signal): StageContext =>
-    createStageContext({ job, project, languageVersion, db, providers, logger: silentLogger, signal });
+    createStageContext({ job, project, languageVersion, db, providers, logger, signal });
   // In the order of their items (n), whatever order they were written in.
   const rows = async () => (await db.providerCall.findMany({ where: { projectId: project.id } })).sort((a, b) => (a.request as { n: number }).n - (b.request as { n: number }).n);
   const notes = async () => (await db.projectEvent.findMany({ where: { projectId: project.id, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
-  return { ai, project, newJob, contextFor, rows, notes };
+  // Every batch row, in the order of their items and then of their batches.
+  const attempts = async () =>
+    (await db.providerCall.findMany({ where: { projectId: project.id } }))
+      .map((r) => ({ n: (r.request as { n: number }).n, batch: r.providerJobId, status: r.status, error: r.error, cost: r.estimatedCostUsd?.toNumber() ?? null }))
+      .sort((a, b) => a.n - b.n || a.batch!.localeCompare(b.batch!));
+  const closing = async () => (await db.projectEvent.findFirstOrThrow({ where: { projectId: project.id, type: 'JOB_PROGRESS', message: { startsWith: 'Batch answered' } }, orderBy: { createdAt: 'desc' } })).data;
+  return { ai, project, newJob, contextFor, rows, notes, attempts, closing, warnings };
 }
 
 describe('askInBatch', () => {
@@ -131,8 +140,10 @@ describe('askInBatch', () => {
     expect(await s.notes()).toEqual([
       "Sent 3 requests to the AI's batch service (half price), waiting at most 0 seconds",
       "The AI's batch service had not finished within 0 seconds: cancelled the batch, taking what it answered",
-      'Batch answered 1 of 3; asking the other 2 at the normal price',
+      'Batch answered 1 of 3; asking the other 2 at the normal price; not answered: 2 × cancelled in the batch before it was answered',
     ]);
+    // Why, for the log too (KI-686).
+    expect(s.warnings).toEqual([{ obj: { unanswered: [{ reason: 'cancelled in the batch before it was answered', count: 2 }], batches: ['simbatch_1'] }, msg: 'the batch service left requests unanswered' }]);
   });
 
   it('on abort stops waiting without cancelling, and the resumed job takes the same batch by id and sends nothing', async () => {
@@ -193,6 +204,92 @@ describe('askInBatch', () => {
     expect(rows[0]!.estimatedCostUsd?.toNumber()).toBe(0.001);
     expect(rows[0]!.response).toBeNull();
     expect(rows[1]).toMatchObject({ jobId: ctx.job.id, status: 'SUCCEEDED', providerJobId: 'simbatch_2' });
+  });
+
+  describe('a request the service refused for a reason the AI provider has since worked around (KI-686)', () => {
+    const NOTE = 'its JSON schema now goes in the instructions';
+    const refusing = (...ns: number[]) => (_id: string, req: ObjectGenerationRequest<unknown>) => (ns.includes(Number(/n=(\d+)/.exec(req.messages[0]!.content)![1])) ? NOTE : undefined);
+
+    it('is sent again at once, in one new batch at the batch price, before anything is asked at the normal price', async () => {
+      const s = await setup({ refuseFirst: refusing(2, 3) });
+      const ctx = s.contextFor(await s.newJob());
+      const answers = await askInBatch(ctx, [item(1), item(2), item(3)], { sleep: instant });
+
+      expect([...answers.keys()].sort()).toEqual(['item-1', 'item-2', 'item-3']);
+      expect(answers.get('item-3')).toMatchObject({ object: { n: 3, double: 6 }, meta: { priceFactor: 0.5 } });
+      expect(s.ai.batch.submitted).toBe(2);
+      expect(s.ai.batch.batches.get('simbatch_2')!.requests.map((r) => r.request.messages[0]!.content)).toEqual(['n=2', 'n=3']);
+      expect(s.ai.calls).toBe(3); // each answered once; the refusals cost nothing
+      expect(await s.attempts()).toEqual([
+        { n: 1, batch: 'simbatch_1', status: 'SUCCEEDED', error: null, cost: 0.001 },
+        { n: 2, batch: 'simbatch_1', status: 'FAILED', error: expect.stringMatching(/test\.echo: errored in the batch \(refused as sent\)/), cost: null },
+        { n: 2, batch: 'simbatch_2', status: 'SUCCEEDED', error: null, cost: 0.001 },
+        { n: 3, batch: 'simbatch_1', status: 'FAILED', error: expect.stringMatching(/refused as sent/), cost: null },
+        { n: 3, batch: 'simbatch_2', status: 'SUCCEEDED', error: null, cost: 0.001 },
+      ]);
+      expect(await s.notes()).toEqual([
+        "Sent 3 requests to the AI's batch service (half price), waiting at most 60 minutes",
+        `Sent 2 requests to the AI's batch service again (half price), waiting at most 60 minutes: ${NOTE}`,
+        'Batch answered 3 of 3',
+      ]);
+      expect(await s.closing()).toEqual({ answered: 3, requests: 3, batches: ['simbatch_1', 'simbatch_2'] });
+      expect(s.warnings).toEqual([]);
+    });
+
+    it('is sent again once only: refused again, it is asked at the normal price, and the closing line says why', async () => {
+      const s = await setup({ refuseFirst: refusing(2), refuseAlways: true });
+      const answers = await askInBatch(s.contextFor(await s.newJob()), [item(1), item(2)], { sleep: instant });
+
+      expect([...answers.keys()]).toEqual(['item-1']);
+      expect(s.ai.batch.submitted).toBe(2);
+      expect((await s.attempts()).map((a) => [a.n, a.batch, a.status])).toEqual([[1, 'simbatch_1', 'SUCCEEDED'], [2, 'simbatch_1', 'FAILED'], [2, 'simbatch_2', 'FAILED']]);
+      expect(await s.notes()).toEqual([
+        "Sent 2 requests to the AI's batch service (half price), waiting at most 60 minutes",
+        `Sent 1 request to the AI's batch service again (half price), waiting at most 60 minutes: ${NOTE}`,
+        'Batch answered 1 of 2; asking the other 1 at the normal price; not answered: 1 × errored in the batch (refused as sent)',
+      ]);
+      expect(await s.closing()).toEqual({ answered: 1, requests: 2, batches: ['simbatch_1', 'simbatch_2'], unanswered: [{ reason: 'errored in the batch (refused as sent)', count: 1 }] });
+      expect(s.warnings.map((w) => w.msg)).toEqual(['the batch service left requests unanswered']);
+    });
+
+    it('is asked at the normal price when the service does not take the batch sending it again, saying so', async () => {
+      const s = await setup({ refuseFirst: refusing(2) });
+      const takes = s.ai.batch.submit.bind(s.ai.batch);
+      let sends = 0;
+      s.ai.batch.submit = async (...args) => {
+        if (++sends === 2) throw new Error('batch quota reached (test)');
+        return takes(...args);
+      };
+      const answers = await askInBatch(s.contextFor(await s.newJob()), [item(1), item(2)], { sleep: instant });
+
+      expect([...answers.keys()]).toEqual(['item-1']);
+      expect(await s.notes()).toEqual([
+        "Sent 2 requests to the AI's batch service (half price), waiting at most 60 minutes",
+        "The AI's batch service did not take the batch (batch quota reached (test)); asking its 1 request at the normal price",
+        'Batch answered 1 of 2; asking the other 1 at the normal price; not answered: 1 × the batch service did not take the batch (batch quota reached (test))',
+      ]);
+    });
+
+    it('a job stopped while the batch sending it again is out takes that batch on resuming, and sends nothing more', async () => {
+      const s = await setup({ refuseFirst: refusing(2), pollsBeforeEnd: 1 });
+      const job = await s.newJob();
+      const stop = new AbortController();
+      // The worker shuts down while the second batch is out.
+      const stopping = async (_ms: number, _signal: AbortSignal) => {
+        if (s.ai.batch.submitted === 2) stop.abort(new Error('shutdown'));
+      };
+      await expect(askInBatch(s.contextFor(job, stop.signal), [item(1), item(2)], { sleep: stopping })).rejects.toThrow('shutdown');
+      expect((await s.attempts()).map((a) => [a.n, a.batch, a.status])).toEqual([[1, 'simbatch_1', 'SUCCEEDED'], [2, 'simbatch_1', 'FAILED'], [2, 'simbatch_2', 'RUNNING']]);
+      // The row still out is the one taken whatever the rows' times: here it is made to look sent first.
+      const first = await db.providerCall.findFirstOrThrow({ where: { jobId: job.id, providerJobId: 'simbatch_1' } });
+      await db.providerCall.updateMany({ where: { jobId: job.id, providerJobId: 'simbatch_2' }, data: { startedAt: new Date(first.startedAt.getTime() - 1_000) } });
+
+      const answers = await askInBatch(s.contextFor(job), [item(1), item(2)], { sleep: instant });
+      expect([...answers.keys()].sort()).toEqual(['item-1', 'item-2']);
+      expect(s.ai.batch.submitted).toBe(2);
+      expect((await s.attempts()).map((a) => [a.n, a.batch, a.status])).toEqual([[1, 'simbatch_1', 'SUCCEEDED'], [2, 'simbatch_1', 'FAILED'], [2, 'simbatch_2', 'SUCCEEDED']]);
+      expect((await s.notes()).slice(-2)).toEqual(["Found 2 requests sent to the AI's batch service before the job stopped; taking their answers", 'Batch answered 2 of 2']);
+    });
   });
 
   it('sends nothing without a batch service, and asks everything at the normal price when the service refuses the batch', async () => {

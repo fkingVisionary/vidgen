@@ -831,7 +831,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
       expect(staging[1]!.costNote).toBeNull();
       expect(Math.abs(staging[1]!.estimatedCostUsd!.toNumber() - listUsd(staging[1]!.usage))).toBeLessThanOrEqual(1e-6);
       expect(Math.abs(staging[2]!.estimatedCostUsd!.toNumber() - listUsd(staging[2]!.usage) / 2)).toBeLessThanOrEqual(1e-6);
-      expect(notes).toContain('Batch answered 0 of 1; asking the other 1 at the normal price');
+      expect(notes).toContain('Batch answered 0 of 1; asking the other 1 at the normal price; not answered: 1 × errored in the batch before it was answered');
       expect(notes.filter((m) => /^Choreographing section .*\(a model call\)$/.test(m))).toHaveLength(1);
     });
   });

@@ -12,6 +12,14 @@ export interface SimulatedBatchOptions {
   priceFactor?: number;
   /** `submit` throws this (the service refused the batch, or could not be reached). */
   failSubmit?: Error;
+  /**
+   * Requests the service refuses the first time they are sent, as worth sending again (`resend`, with this note): as
+   * the real service refuses a JSON schema it will not enforce until the provider gives it in the instructions. Sent
+   * again (in any later batch), they are answered.
+   */
+  refuseFirst?: (customId: string, request: ObjectGenerationRequest<unknown>) => string | undefined;
+  /** With `refuseFirst`: refused every time they are sent, not only the first. */
+  refuseAlways?: boolean;
 }
 
 interface SimulatedBatch {
@@ -33,6 +41,8 @@ export class SimulatedAIBatch implements AIBatchService {
   /** Every call, in order. */
   readonly calls: { op: 'submit' | 'poll' | 'cancel' | 'results'; batchId: string }[] = [];
   private seq = 0;
+  /** Custom ids `refuseFirst` has refused once. */
+  private readonly refused = new Set<string>();
 
   constructor(
     private readonly ai: AIProvider,
@@ -96,6 +106,11 @@ export class SimulatedAIBatch implements AIBatchService {
   }
 
   private async answer(batch: SimulatedBatch, customId: string, request: ObjectGenerationRequest<unknown>): Promise<AIBatchAnswer> {
+    const note = this.opts.refuseFirst?.(customId, request);
+    if (note !== undefined && (this.opts.refuseAlways === true || !this.refused.has(customId))) {
+      this.refused.add(customId);
+      return { answered: false, reason: `${request.task}: errored in the batch (refused as sent)`, resend: note };
+    }
     const leave = this.opts.unanswered ? this.opts.unanswered(customId, request) : batch.cancelled && this.opts.neverEnds === true;
     if (leave) return { answered: false, reason: `${request.task}: ${batch.cancelled ? 'cancelled' : 'errored'} in the batch before it was answered` };
     try {

@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { AIBatchAnswer, AIBatchExpectation, ObjectGenerationRequest } from '../ai.ts';
+import { anyAnswerExpected, type AIBatchAnswer, type AIBatchExpectation, type ObjectGenerationRequest } from '../ai.ts';
 import { ProviderError } from '../types.ts';
 import { AnthropicAIProvider, type AnthropicBatchesLike, type AnthropicClientLike } from './anthropic.ts';
 
@@ -216,5 +216,84 @@ describe('AnthropicAIProvider: the batch service', () => {
     const batch = new AnthropicAIProvider({ model: MODEL, client: f.client }).batch!;
     await expect(batch.submit([{ customId: 'a', request: request(1) }])).rejects.toMatchObject({ retryable: true, message: expect.stringMatching(/^\[anthropic\] batch: HTTP 529/) });
     await expect(batch.results('msgbatch_gone', expected(['a']))).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/^\[anthropic\] batch: HTTP 404/) });
+  });
+});
+
+describe('AnthropicAIProvider: a schema the service will not enforce (KI-686)', () => {
+  const TOO_LARGE = 'The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools.';
+  const errored = (customId: string, type: string, message: string): Line => ({ custom_id: customId, result: { type: 'errored', error: { type: 'error', request_id: null, error: { type, message } } } } as unknown as Line);
+  const tooLarge = new Anthropic.BadRequestError(400, { type: 'error', error: { type: 'invalid_request_error', message: TOO_LARGE } }, `400 ${TOO_LARGE}`, new Headers());
+  const systemText = (params: Record<string, unknown>) => (params.system as { text: string }[])[0]!.text;
+
+  it('reports a request refused for its schema as worth sending again, then sends it with the schema in its instructions, as direct calls are asked from then on', async () => {
+    const f = fakeClient([errored('case-1', 'invalid_request_error', TOO_LARGE), errored('case-2', 'overloaded_error', 'busy')], reply('{"verdict":"yes","reason":"fine"}'));
+    const ai = new AnthropicAIProvider({ model: MODEL, client: f.client });
+    await ai.batch!.submit([
+      { customId: 'case-1', request: request(1) },
+      { customId: 'case-2', request: request(2) },
+    ]);
+    expect(f.created[0]!.params.requests[0]!.params).toMatchObject({ output_config: { effort: 'low', format: { type: 'json_schema' } } });
+
+    const answers = await ai.batch!.results('msgbatch_test_1', expected(['case-1', 'case-2']));
+    expect(answers.get('case-1')).toEqual({ answered: false, reason: `[anthropic] test.judge: errored in the batch (invalid_request_error: ${TOO_LARGE})`, resend: expect.stringMatching(/instructions/) });
+    // Another error is not worth sending again in a batch.
+    expect(answers.get('case-2')).toEqual({ answered: false, reason: '[anthropic] test.judge: errored in the batch (overloaded_error: busy)' });
+
+    // Sent again: no output format, the schema in the instructions (as a direct call's second try sends it).
+    await ai.batch!.submit([{ customId: 'case-1', request: request(1) }]);
+    const again = f.created[1]!.params.requests[0]!.params;
+    expect(again.output_config).toEqual({ effort: 'low' });
+    expect(systemText(again)).toMatch(/^Judge the case\.\n\nOutput format: reply with one JSON object[\s\S]*<json_schema>/);
+    expect(systemText(again)).toContain('"verdict"');
+
+    // A direct call with that schema skips the try that would be refused.
+    await ai.generateObject(request(3));
+    expect(f.streamed).toHaveLength(1);
+    expect(f.streamed[0]!.output_config).toEqual({ effort: 'low' });
+    expect(systemText(f.streamed[0]!)).toContain('<json_schema>');
+  });
+
+  it('sends a schema a direct call found too complex in the instructions, and reads the answers as a direct call reads such a reply', async () => {
+    const lines: Line[] = [
+      succeeded('fenced', reply('Here it is:\n```json\n{"verdict":"no","reason":"stray words"}\n```')),
+      succeeded('plain', reply('{"verdict":"yes","reason":"plain JSON"}')),
+      succeeded('mismatch', reply('{"verdict":"maybe","reason":"unsure"}')),
+    ];
+    const f = fakeClient(lines);
+    const replies: (Msg | Error)[] = [tooLarge, reply('{"verdict":"yes","reason":"direct"}')];
+    f.client.beta.messages.stream = (params) => {
+      f.streamed.push(params as Record<string, unknown>);
+      const next = replies.shift()!;
+      return { finalMessage: async () => (next instanceof Error ? Promise.reject(next) : next) };
+    };
+    const ai = new AnthropicAIProvider({ model: MODEL, client: f.client });
+    expect((await ai.generateObject(request(0))).meta.costNote).toMatch(/JSON schema given as instructions/);
+
+    await ai.batch!.submit(['fenced', 'plain', 'mismatch'].map((customId, n) => ({ customId, request: request(n + 1) })));
+    for (const r of f.created[0]!.params.requests) {
+      expect(r.params.output_config).toEqual({ effort: 'low' });
+      expect(systemText(r.params)).toContain('<json_schema>');
+    }
+    const answers = await ai.batch!.results('msgbatch_test_1', expected(['fenced', 'plain', 'mismatch']));
+    expect(answers.get('fenced')).toMatchObject({ answered: true, object: { verdict: 'no', reason: 'stray words' }, meta: { priceFactor: 0.5, costNote: expect.stringMatching(/; JSON schema given as instructions \(too complex for constrained decoding\)$/) } });
+    // The ledger says how it was asked, whether or not the reply needed the JSON picked out of it.
+    expect(answers.get('plain')).toMatchObject({ answered: true, object: { verdict: 'yes', reason: 'plain JSON' }, meta: { costNote: expect.stringMatching(/; JSON schema given as instructions/) } });
+    expect(answers.get('mismatch')).toMatchObject({ answered: false, reason: expect.stringMatching(/test\.judge: output did not match Verdict/), meta: { priceFactor: 0.5, costNote: expect.stringMatching(/; JSON schema given as instructions/) } });
+  });
+
+  it('reads the JSON in such a reply after a restart has forgotten the refusal; a reply with no JSON fails as a direct one does', async () => {
+    // A new process: nothing remembered, so the request reads as asked with its output format.
+    const lines: Line[] = [succeeded('fenced', reply('```json\n{"verdict":"yes","reason":"kept"}\n```')), succeeded('words', reply('Sure! Here it is'))];
+    const answers = await new AnthropicAIProvider({ model: MODEL, client: fakeClient(lines).client }).batch!.results('msgbatch_test_1', expected(['fenced', 'words']));
+    expect(answers.get('fenced')).toMatchObject({ answered: true, object: { verdict: 'yes', reason: 'kept' }, meta: { costNote: expect.stringMatching(/JSON schema given as instructions/) } });
+    expect(answers.get('words')).toMatchObject({ answered: false, reason: '[anthropic] test.judge: structured output was not valid JSON' });
+  });
+
+  it('settles a stopped job\'s batch from any JSON in a reply, however it was asked, and never asks to send it again', async () => {
+    const lines: Line[] = [succeeded('fenced', reply('```json\n{"anything":[1,2]}\n```')), errored('refused', 'invalid_request_error', TOO_LARGE)];
+    const any = new Map([['fenced', anyAnswerExpected('test.judge')], ['refused', anyAnswerExpected('test.judge')]]);
+    const answers = await new AnthropicAIProvider({ model: MODEL, client: fakeClient(lines).client }).batch!.results('msgbatch_test_1', any);
+    expect(answers.get('fenced')).toMatchObject({ answered: true, object: { anything: [1, 2] } });
+    expect(answers.get('refused')).toEqual({ answered: false, reason: `[anthropic] test.judge: errored in the batch (invalid_request_error: ${TOO_LARGE})` });
   });
 });

@@ -112,7 +112,7 @@ describe('research reads through the batch service', () => {
       expect(direct.get(url)).toMatchObject({ status: 'SUCCEEDED', costNote: null });
       expect(direct.get(url)!.estimatedCostUsd!.toNumber()).toBe((await readCosts(before.job.id, 'generateObject')).get(url)!.estimatedCostUsd!.toNumber());
     }
-    expect(await progressOf(after.projectId)).toContain('Batch answered 11 of 13; asking the other 2 at the normal price');
+    expect(await progressOf(after.projectId)).toContain('Batch answered 11 of 13; asking the other 2 at the normal price; not answered: 2 × errored in the batch before it was answered');
   });
 
   it('reads one by one, as without a batch service, when the batch could pass the cost ceiling', async () => {

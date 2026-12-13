@@ -3177,3 +3177,54 @@ turned); drawing walkers over him (he presents the story, and someone sliding ac
 late, once the camera and his windows are final (they are planned from the built scenes, and a change then would
 undo what they were planned on); and keeping the walks in shots he is not on in (his windows are planned after the
 scenes are built, so every shot keeps his corner clear).
+
+
+## SW-076: A request the batch service refused for its schema is sent again with the schema in its instructions
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no migration,
+no change to any prompt or to what is asked; it makes SW-044's batch discount, which the owner chose, apply at all).
+Built as KI-686, with KI-628, under SW-063's rule: a fault found by the system, fixed by itself, and counted.
+
+- **Why.** No batch production sent ever answered. Since BATCH-1 went live it sent three, all render 4's staging (25,
+  2 and 21 requests); each ended 2 to 6 minutes after it was sent and every request was then asked at the normal
+  price. The log shows no batch that could not be polled or read, and the direct calls that followed were answered at
+  once. The cause, from the evidence (the batch's own error text was never logged): the staging's output schemas are
+  larger than the research synthesis's, which the API already refused to compile for constrained decoding in October
+  (D25): 84 and 91 properties with 14 and 15 alternatives (anyOf), against its 67 with none. A direct call the API
+  refuses for that is asked again with the schema in its instructions (D25); a batch request cannot be, it errors in
+  the batch (unbilled, KI-628). And the closing line said only "Batch answered 0 of 21", so it went unseen for five
+  days.
+- **The rule.** The AI provider remembers, for the life of the process, each JSON Schema the API refused to compile
+  (by a hash of it). A direct call with it gives it in the instructions at once, with no refused first try, and so does
+  a batch request. A batch request refused for its schema comes back as not answered and worth sending again
+  (`resend`), the schema now remembered; `askInBatch` sends those again at once, once, in one new batch at the batch
+  price, and waits for it before anything is asked at the normal price. A job that stops while that batch is out takes
+  it on resuming, as any batch of its own. An answer to a request sent with the schema in its instructions is read as a
+  direct call's is (the JSON in the reply, checked against the same schema; its cost note says so), and so is one sent
+  that way by a process that has since restarted. Why each request went unanswered is in the closing progress line
+  (the two commonest reasons, counted), in its data (the five commonest) and in a warning in the log, for any reason:
+  refused, errored, cancelled at the wait limit, results not readable, batch not taken.
+- **How it is measured.** No real batch was sent: each costs money, and paid calls are the owner's to start. Tests: 5
+  for the provider (a refusal marks the schema and asks for a re-send, which carries the schema in its instructions,
+  as later direct calls do; another schema is still sent constrained; a restarted process reads such an answer, and a
+  reply with no JSON fails as a direct one does; a stopped job's batch read for "any JSON" is never sent again), 4 for
+  the helper against the real ledger (sent again once and answered at half price; refused again and asked at the
+  normal price with the reason in the closing line; a re-send the service does not take; a job stopped while the
+  re-send is out takes it on resuming and sends nothing more), and the closing lines of the cancelled-batch, research
+  and render batch tests. Of 8 deliberate breaks (7 of the provider's rules, 1 of the helper's resume rule), all now
+  fail a test: one (an answer read as constrained, losing the ledger's note) needed a tightened case, and the resume
+  test was made independent of the rows' times.
+- **Left.** After each deploy the first batch with such a schema is still refused once (free, a few minutes) before it
+  is sent again: remembering across deploys would mean storing it, for a refusal that costs nothing. The refusal's
+  words in a batch are not yet seen; the provider matches the words a direct call's refusal has had since D25. If the
+  batch words it otherwise, or errors for another reason, the requests are asked at the normal price as before, and the
+  closing line and the log now say why. How long an answered batch takes, and the saving, is still to be measured
+  (KI-624).
+
+Alternatives not taken: always giving the staging's schema in the instructions (constrained decoding is the better
+answer where the API takes the schema, and the provider learns each schema's fate rather than guessing it); splitting
+or simplifying the staging's schema (it changes what the choreographer is asked, its prompts and its tests, a much
+larger change for no better answer); storing the refused schemas in the database (a migration, for a refusal that
+costs nothing and a few minutes once a deploy); sending again more than once (a second refusal means the work-around
+did not work, and the normal price is the safe answer); and turning the batch off for the staging (the owner chose
+batch mode for its half price).

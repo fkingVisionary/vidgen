@@ -172,6 +172,45 @@ describe('AnthropicAIProvider', () => {
     expect(f.calls).toHaveLength(1);
   });
 
+  it('asks with the schema in the instructions at once once the API has refused to compile it, and only that schema (KI-686)', async () => {
+    const tooComplex = new Anthropic.BadRequestError(
+      400,
+      { type: 'error', error: { type: 'invalid_request_error', message: 'The compiled grammar is too large, which would cause performance issues.' } },
+      '400 The compiled grammar is too large, which would cause performance issues.',
+      new Headers(),
+    );
+    const replies: (Msg | Error)[] = [tooComplex, message({ text: '{"verdict":"MYTH","note":"a"}' }), message({ text: '```json\n{"verdict":"ESTABLISHED","note":"b"}\n```' }), message({ text: '{"ok":true}' })];
+    const calls: Record<string, unknown>[] = [];
+    const client: AnthropicClientLike = {
+      beta: {
+        messages: {
+          stream(params) {
+            calls.push(params as Record<string, unknown>);
+            const next = replies.shift()!;
+            return { finalMessage: async () => (next instanceof Error ? Promise.reject(next) : next) };
+          },
+        },
+      },
+    };
+    const schema = z.object({ verdict: z.enum(['MYTH', 'ESTABLISHED']), note: z.string() });
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client });
+    const ask = (s: z.ZodType, content: string) => ai.generateObject({ task: 'research.synthesize', schemaName: 'V', schema: s, system: 'You are an editor.', messages: [{ role: 'user', content }] });
+    expect((await ask(schema, 'one')).object).toEqual({ verdict: 'MYTH', note: 'a' });
+    expect(calls).toHaveLength(2); // refused, then asked with the schema in the instructions
+
+    // The same schema again (another request): one call, with the schema in the instructions, read as such.
+    const second = await ask(schema, 'two');
+    expect(second.object).toEqual({ verdict: 'ESTABLISHED', note: 'b' });
+    expect(second.meta.costNote).toMatch(/JSON schema given as instructions/);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.output_config).toEqual({});
+    expect((calls[2]!.system as { text: string }[])[0]!.text).toContain('<json_schema>');
+
+    // Another schema is still asked with its output format.
+    expect((await ask(z.object({ ok: z.boolean() }), 'three')).object).toEqual({ ok: true });
+    expect((calls[3]!.output_config as { format?: { type: string } }).format?.type).toBe('json_schema');
+  });
+
   it('clips over-long strings to their schema limits instead of failing the call (KI-597)', async () => {
     const schema = z.object({ shots: z.array(z.object({ key: z.string(), composition: z.string().max(40) })), note: z.string().max(12) });
     const long = 'A wide shot of the courthouse steps at dawn, reporters waiting in the rain';

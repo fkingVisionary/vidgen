@@ -323,7 +323,11 @@ Anthropic provider has one (Message Batches: `submit`, `poll`, `cancel`,
 reply is checked by the same code as a direct call's; one that is cut off,
 declined, errored, cancelled, expired or off its schema comes back as not
 answered, with the usage it was billed. An answer's `meta.priceFactor` is 0.5:
-every token at half the price.
+every token at half the price. A JSON Schema the API refused to compile for
+constrained decoding (D25) is remembered by the provider for the life of the
+process (by a hash of it): direct calls and batch requests give it in the
+instructions from then on, and a batch request refused for it comes back as
+not answered with `resend`, worth sending again (SW-076, KI-686).
 
 **Adding a vendor** = one class implementing the interface + one entry in
 `FACTORIES` in `packages/providers/src/registry.ts` + run the matching
@@ -397,7 +401,13 @@ stateDiagram-v2
   waits for the batch or reads its results again; it never sends a request
   twice. An abort cancels nothing: the rows stay RUNNING for the resumed job.
   Before sending, the rows of the project's batches whose job has ended are
-  settled (best effort). Used by the research reads and the render's staging.
+  settled (best effort). Requests whose answer carries `resend` (a schema the
+  provider now gives in the instructions) are sent again at once, once, in one
+  new batch, before anything is asked at the normal price; on resuming, the
+  newest row of a request still out or answered is the one taken (SW-076). Why
+  each request went unanswered is in the closing progress line (the two
+  commonest reasons, counted), its data and a log warning. Used by the research
+  reads and the render's staging.
 
 **Scaling path (not built, no code changes to stages):**
 

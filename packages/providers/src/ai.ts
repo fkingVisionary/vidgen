@@ -76,8 +76,10 @@ export function anyAnswerExpected(task: string): AIBatchExpectation {
 /**
  * One request's outcome in an ended batch. Not answered: the request errored, was cancelled or expired, stopped
  * for any reason but the end of its turn, or failed validation; `meta` is there when its usage was billed all the same.
+ * `resend` says why the same request sent again in a new batch can be answered (the provider now sends it otherwise:
+ * a JSON schema the service refused to enforce goes in the instructions, KI-686).
  */
-export type AIBatchAnswer<T = unknown> = { answered: true; object: T; meta: CallMeta } | { answered: false; reason: string; meta?: CallMeta };
+export type AIBatchAnswer<T = unknown> = { answered: true; object: T; meta: CallMeta } | { answered: false; reason: string; meta?: CallMeta; resend?: string };
 
 /**
  * The AI's batch service: structured requests sent together, answered within 24 hours at a reduced price (each

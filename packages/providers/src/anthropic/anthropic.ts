@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { Rate, UsageItem } from '@docengine/core';
@@ -31,6 +32,9 @@ import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
  * - Batch service (SW-044): the same structured requests sent together through Message Batches, billed at half
  *   the list price for every token type, not streamed and without the refusal fallback; each answer is validated
  *   exactly as `generateObject` validates a direct reply.
+ * - A schema the API refuses to compile (D25) is remembered for the life of the process: direct calls give it in the
+ *   instructions at once, and so do batch requests, which cannot fall back by themselves; a batch request refused for
+ *   it is reported as worth sending again (KI-686).
  */
 
 const PRICING_SOURCE = 'Anthropic list prices per MTok (Claude API reference, cached 2026-09-25); cache write = 5-minute TTL';
@@ -104,6 +108,11 @@ export class AnthropicAIProvider implements AIProvider {
   readonly info: ProviderInfo = { kind: 'AI', name: 'anthropic', mock: false, rates: ANTHROPIC_RATES };
   readonly batch?: AIBatchService;
   private readonly client: AnthropicClientLike;
+  /**
+   * The JSON Schemas the API refused to compile for constrained decoding (D25), by `schemaKey`: from then on asked
+   * with the schema in the instructions, by direct calls (no refused first try) and by the batch service (KI-686).
+   */
+  private readonly tooComplex = new Set<string>();
 
   constructor(private readonly opts: AnthropicOptions) {
     if (!opts.client && !opts.apiKey) throw new ProviderError('anthropic', 'ANTHROPIC_API_KEY is not set', false);
@@ -120,6 +129,7 @@ export class AnthropicAIProvider implements AIProvider {
         batches,
         (req, format) => this.params(req, format),
         (msg) => this.meta(msg),
+        this.tooComplex,
       );
     }
   }
@@ -132,21 +142,25 @@ export class AnthropicAIProvider implements AIProvider {
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     // JSON Schema derived from the zod schema (the SDK adapts it to what structured outputs support).
     const { schema } = betaZodOutputFormat(req.schema);
-    let msg: Anthropic.Beta.Messages.BetaMessage;
-    let constrained = true;
-    try {
-      msg = await this.run(req, { type: 'json_schema', schema });
-    } catch (err) {
-      if (!isSchemaTooComplex(err)) throw err;
-      // Structured outputs compile the schema into a grammar, and the API refuses grammars over an
-      // internal size limit it does not publish (the request is rejected before any generation, so
-      // nothing is billed). Ask for the same JSON with the schema stated in the instructions; the
-      // answer is validated against the same zod schema below.
-      constrained = false;
-      msg = await this.run(withSchemaInstructions(req, schema), undefined);
+    const key = schemaKey(schema);
+    let msg: Anthropic.Beta.Messages.BetaMessage | null = null;
+    if (!this.tooComplex.has(key)) {
+      try {
+        msg = await this.run(req, { type: 'json_schema', schema });
+      } catch (err) {
+        if (!isSchemaTooComplex(err)) throw err;
+        // Structured outputs compile the schema into a grammar, and the API refuses grammars over an
+        // internal size limit it does not publish (the request is rejected before any generation, so
+        // nothing is billed). Ask for the same JSON with the schema stated in the instructions; the
+        // answer is validated against the same zod schema below. Remembered: the next call with this
+        // schema, and the batch service's requests, give it in the instructions at once (KI-686).
+        this.tooComplex.add(key);
+      }
     }
+    const constrained = msg !== null;
+    msg ??= await this.run(withSchemaInstructions(req, schema), undefined);
     const meta = this.meta(msg);
-    if (!constrained) meta.costNote = `${meta.costNote}; JSON schema given as instructions (too complex for constrained decoding)`;
+    if (!constrained) meta.costNote = `${meta.costNote}; ${INSTRUCTIONS_NOTE}`;
     return { object: structuredObject(req, msg, meta, constrained), meta };
   }
 
@@ -213,6 +227,8 @@ class AnthropicBatchService implements AIBatchService {
     private readonly batches: AnthropicBatchesLike,
     private readonly paramsOf: (req: TextGenerationRequest, format: Record<string, unknown> | undefined) => MessageParams,
     private readonly metaOf: (msg: Anthropic.Beta.Messages.BetaMessage) => CallMeta,
+    /** The provider's: schemas the API refused to compile, shared with its direct calls. */
+    private readonly tooComplex: Set<string>,
   ) {}
 
   async submit(requests: readonly AIBatchRequest[], signal?: AbortSignal): Promise<{ batchId: string }> {
@@ -224,10 +240,12 @@ class AnthropicBatchService implements AIBatchService {
       seen.add(customId);
     }
     const body = {
-      requests: requests.map(({ customId, request }) => ({
-        custom_id: customId,
-        params: this.paramsOf(request, { type: 'json_schema', schema: betaZodOutputFormat(request.schema).schema }),
-      })),
+      requests: requests.map(({ customId, request }) => {
+        // A schema the API refused to compile goes in the instructions, as a direct call's second try sends it.
+        const { schema } = betaZodOutputFormat(request.schema);
+        const params = this.tooComplex.has(schemaKey(schema)) ? this.paramsOf(withSchemaInstructions(request, schema), undefined) : this.paramsOf(request, { type: 'json_schema', schema });
+        return { custom_id: customId, params };
+      }),
     };
     try {
       const created = await this.batches.create(body, signal ? { signal } : undefined);
@@ -275,15 +293,38 @@ class AnthropicBatchService implements AIBatchService {
         const meta: CallMeta = { ...this.metaOf(msg), priceFactor: this.priceFactor };
         const stopped = stopFailure(req.task, msg, req.maxTokens ?? DEFAULT_MAX_TOKENS, () => meta);
         if (stopped) return { answered: false, reason: stopped.message, meta };
+        // Asked with the schema in the instructions when the API refused to compile it; "any JSON" (the sweep of a
+        // stopped job's batch, `zodSchemaKey` null) does not know how it was asked: both read as such a reply.
+        const key = zodSchemaKey(req.schema);
+        const constrained = key !== null && !this.tooComplex.has(key);
+        if (!constrained && key !== null) meta.costNote = `${meta.costNote}; ${INSTRUCTIONS_NOTE}`;
         try {
-          return { answered: true, object: structuredObject(req, msg, meta, true), meta };
+          return { answered: true, object: structuredObject(req, msg, meta, constrained), meta };
         } catch (err) {
+          // Sent with the schema in the instructions by a process that has since restarted (and forgotten the
+          // refusal): the JSON in the reply is read as such a reply's is. A constrained reply is only JSON, so this
+          // changes nothing for one; its own error stands.
+          if (constrained) {
+            try {
+              const object = structuredObject(req, msg, meta, false);
+              meta.costNote = `${meta.costNote}; ${INSTRUCTIONS_NOTE}`;
+              return { answered: true, object, meta };
+            } catch {
+              // the first error says why
+            }
+          }
           return { answered: false, reason: err instanceof Error ? err.message : String(err), meta };
         }
       }
       case 'errored': {
         const error = (result.error as { error?: { type?: string; message?: string } } | undefined)?.error;
-        return { answered: false, reason: `[anthropic] ${req.task}: errored in the batch (${error?.type ?? 'error'}: ${error?.message ?? 'no message'})` };
+        const reason = `[anthropic] ${req.task}: errored in the batch (${error?.type ?? 'error'}: ${error?.message ?? 'no message'})`;
+        // Refused because its schema is too complex to compile (D25): nothing was billed, the schema is remembered,
+        // and the same request sent again goes with the schema in its instructions (KI-686).
+        const key = SCHEMA_TOO_COMPLEX.test(error?.message ?? '') ? zodSchemaKey(req.schema) : null;
+        if (key === null) return { answered: false, reason };
+        this.tooComplex.add(key);
+        return { answered: false, reason, resend: 'the service could not enforce its JSON schema, so it now goes in the instructions' };
       }
       case 'canceled':
         return { answered: false, reason: `[anthropic] ${req.task}: cancelled in the batch before it was answered` };
@@ -364,6 +405,22 @@ const SCHEMA_TOO_COMPLEX = /compiled grammar is too large|schema is too complex/
 
 function isSchemaTooComplex(err: unknown): boolean {
   return err instanceof ProviderError && !err.retryable && SCHEMA_TOO_COMPLEX.test(err.message);
+}
+
+const INSTRUCTIONS_NOTE = 'JSON schema given as instructions (too complex for constrained decoding)';
+
+/** A JSON Schema's identity, to remember that the API refused to compile it. */
+function schemaKey(schema: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify(schema)).digest('base64url');
+}
+
+/** The identity of a zod schema's JSON Schema; null for one structured outputs cannot take ("any JSON"). */
+function zodSchemaKey(schema: ObjectGenerationRequest<unknown>['schema']): string | null {
+  try {
+    return schemaKey(betaZodOutputFormat(schema).schema);
+  } catch {
+    return null;
+  }
 }
 
 function withSchemaInstructions(req: TextGenerationRequest, schema: Record<string, unknown>): TextGenerationRequest {

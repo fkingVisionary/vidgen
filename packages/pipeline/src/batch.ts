@@ -20,6 +20,10 @@ import { priceCall, type StageContext } from './context.ts';
  *   ended: SUCCEEDED at the batch price, or FAILED with the reason (and the cost, when the answer was billed).
  * - A batch not ended within `maxWaitMs` of being sent is cancelled; what it did not answer is missing from the
  *   result, and the caller asks it at the normal price.
+ * - A request the service refused for a reason the AI provider has since worked around (its answer carries `resend`:
+ *   a JSON schema the service would not enforce, now given in the instructions) is sent once more, in one new batch,
+ *   before anything is asked at the normal price (KI-686). Why the rest went unanswered is in the closing progress
+ *   line and the log.
  * - The custom id is a hash of the request, so a job that stopped and resumed finds its own batch rows by it and
  *   takes their answers, waiting for a batch still out or reading an ended one's results again; it never sends a
  *   request twice. On abort nothing is cancelled: the wait stops and the rows stay RUNNING for the resumed job.
@@ -104,6 +108,10 @@ export async function askInBatch<T>(ctx: StageContext, items: readonly BatchItem
   const expected = new Map<string, AIBatchExpectation>();
   for (const [id, [item]] of byId) expected.set(id, expectationOf(item!.request as ObjectGenerationRequest<unknown>));
 
+  // Why each request this call wants is not answered, while it is not (by custom id); and those worth sending again.
+  const why = new Map<string, string>();
+  const resend = new Map<string, string>();
+
   // This job's earlier batches (it stopped and resumed): still out, or ended with an answer it has not used yet.
   const own = await ctx.db.providerCall.findMany({
     where: { jobId: ctx.job.id, operation: BATCH_OPERATION, provider: info.name, providerJobId: { not: null } },
@@ -112,13 +120,20 @@ export async function askInBatch<T>(ctx: StageContext, items: readonly BatchItem
   });
   const tracked = new Map<string, Tracked>();
   const covered = new Set<string>();
+  // A request sent again (KI-686) has two rows: the newest one still out or answered is the one taken, whatever their
+  // times (two batches can be sent within one millisecond).
+  for (const row of own) {
+    const customId = customIdOf(row.request);
+    if (!customId || !byId.has(customId) || covered.has(customId) || (row.status !== 'RUNNING' && row.status !== 'SUCCEEDED')) continue;
+    covered.add(customId);
+    track(tracked, row, maxWaitMs).wanted.add(customId);
+  }
+  // Asked before and not answered, nor sent again since: the caller asks it at the normal price, as it would have then.
   for (const row of own) {
     const customId = customIdOf(row.request);
     if (!customId || !byId.has(customId) || covered.has(customId)) continue;
     covered.add(customId);
-    // Asked before and not answered: the caller asks it at the normal price, as it would have then.
-    if (row.status !== 'RUNNING' && row.status !== 'SUCCEEDED') continue;
-    track(tracked, row, maxWaitMs).wanted.add(customId);
+    why.set(customId, 'not answered by an earlier batch of this job');
   }
   // A batch still out is settled whole, its other rows included (their requests have changed since: nobody waits for them).
   for (const row of own) {
@@ -127,82 +142,134 @@ export async function askInBatch<T>(ctx: StageContext, items: readonly BatchItem
   }
   const resumed = [...tracked.values()].reduce((n, t) => n + t.wanted.size, 0);
 
-  const fresh = [...byId.keys()].filter((id) => !covered.has(id));
-  if (fresh.length > 0) {
-    let batchId: string | null = null;
+  /** Sends `ids` as one batch, its rows recorded and tracked in `into`; false when the service did not take it. */
+  const send = async (ids: readonly string[], into: Map<string, Tracked>, again?: string): Promise<boolean> => {
+    let batchId: string;
     // The wait is counted from here on this clock (not the database's), so a resumed job keeps the same limit.
     const sentAt = new Date();
     try {
       // Not given the job's signal: an abort mid-send could leave a batch out that no row records, paid for twice.
-      batchId = (await service.submit(fresh.map((customId) => ({ customId, request: requestOf(byId.get(customId)![0]!.request) })))).batchId;
+      batchId = (await service.submit(ids.map((customId) => ({ customId, request: requestOf(byId.get(customId)![0]!.request) })))).batchId;
     } catch (err) {
-      ctx.logger.warn({ err: errorMessage(err), requests: fresh.length }, 'the batch service did not take the batch');
-      await ctx.progress(`The AI's batch service did not take the batch (${errorMessage(err).slice(0, 200)}); asking its ${requestsWord(fresh.length)} at the normal price`);
+      ctx.logger.warn({ err: errorMessage(err), requests: ids.length }, 'the batch service did not take the batch');
+      await ctx.progress(`The AI's batch service did not take the batch (${errorMessage(err).slice(0, 200)}); asking its ${requestsWord(ids.length)} at the normal price`);
+      for (const id of ids) why.set(id, `the batch service did not take the batch (${errorMessage(err).slice(0, 200)})`);
+      return false;
     }
-    if (batchId) {
-      await ctx.db.providerCall.createMany({
-        data: fresh.map((customId) => {
-          const item = byId.get(customId)![0]!;
-          return {
-            projectId: ctx.job.projectId,
-            jobId: ctx.job.id,
-            languageVersionId: ctx.job.languageVersionId,
-            shotId: item.shotId ?? null,
-            kind: SLOT_KINDS.ai,
-            provider: info.name,
-            operation: BATCH_OPERATION,
-            isMock: info.mock,
-            status: 'RUNNING' as const,
-            startedAt: sentAt,
-            providerJobId: batchId,
-            request: toJson({ task: item.request.task, ...item.ledger, batch: { id: batchId, customId } }),
-          };
-        }),
-      });
-      const rows = await ctx.db.providerCall.findMany({
-        where: { jobId: ctx.job.id, operation: BATCH_OPERATION, providerJobId: batchId, status: 'RUNNING' },
-        select: { id: true, providerJobId: true, status: true, request: true, startedAt: true },
-      });
-      for (const row of rows) {
-        const t = track(tracked, row, maxWaitMs);
-        t.running.push(row);
-        t.wanted.add(customIdOf(row.request)!);
+    await ctx.db.providerCall.createMany({
+      data: ids.map((customId) => {
+        const item = byId.get(customId)![0]!;
+        return {
+          projectId: ctx.job.projectId,
+          jobId: ctx.job.id,
+          languageVersionId: ctx.job.languageVersionId,
+          shotId: item.shotId ?? null,
+          kind: SLOT_KINDS.ai,
+          provider: info.name,
+          operation: BATCH_OPERATION,
+          isMock: info.mock,
+          status: 'RUNNING' as const,
+          startedAt: sentAt,
+          providerJobId: batchId,
+          request: toJson({ task: item.request.task, ...item.ledger, batch: { id: batchId, customId } }),
+        };
+      }),
+    });
+    const rows = await ctx.db.providerCall.findMany({
+      where: { jobId: ctx.job.id, operation: BATCH_OPERATION, providerJobId: batchId, status: 'RUNNING' },
+      select: { id: true, providerJobId: true, status: true, request: true, startedAt: true },
+    });
+    for (const row of rows) {
+      const t = track(into, row, maxWaitMs);
+      t.running.push(row);
+      t.wanted.add(customIdOf(row.request)!);
+    }
+    const sent = `Sent ${requestsWord(ids.length)} to the AI's batch service${again ? ' again' : ''} (${priceWords(service.priceFactor)}), waiting at most ${waitWords(maxWaitMs)}`;
+    await ctx.progress(again ? `${sent}: ${again}` : sent, { batchId, requests: ids.length });
+    return true;
+  };
+
+  /** Reads the answers of the ended batches into `answers`, settling their rows; what is not answered says why in `why`. */
+  const read = async (batches: Iterable<Tracked>): Promise<void> => {
+    for (const t of batches) {
+      if (t.state !== 'ended') {
+        for (const id of t.wanted) why.set(id, `the batch did not end within ${waitWords(cancelWaitMs)} of being cancelled`);
+        continue;
       }
-      await ctx.progress(`Sent ${requestsWord(fresh.length)} to the AI's batch service (${priceWords(service.priceFactor)}), waiting at most ${waitWords(maxWaitMs)}`, { batchId, requests: fresh.length });
+      const want = new Map<string, AIBatchExpectation>();
+      for (const id of t.wanted) want.set(id, expected.get(id)!);
+      for (const row of t.running) {
+        const id = customIdOf(row.request);
+        if (id && !want.has(id)) want.set(id, anyAnswerExpected(taskOf(row.request)));
+      }
+      const results = await readResults(ctx, service, t.batchId, want, { pollMs, sleep });
+      if (!results) {
+        // Its rows stay RUNNING: a later sweep settles them.
+        for (const id of t.wanted) why.set(id, 'the batch results could not be read');
+        continue;
+      }
+      for (const row of t.running) {
+        const id = customIdOf(row.request);
+        const item = id && t.wanted.has(id) ? byId.get(id)![0] : undefined;
+        await settleRow(ctx, row, id ? results.get(id) : undefined, info.rates, item ? (r) => item.summarize?.(r as ObjectGenerationResult<T>) : undefined);
+      }
+      for (const id of t.wanted) {
+        const answer = results.get(id);
+        resend.delete(id);
+        if (answer?.answered) {
+          why.delete(id);
+          for (const item of byId.get(id)!) answers.set(item.key, { object: answer.object as T, meta: answer.meta });
+        } else {
+          why.set(id, answer ? answer.reason : 'the batch service reported no outcome for this request');
+          if (answer?.resend) resend.set(id, answer.resend);
+        }
+      }
     }
-  }
+  };
+
+  const fresh = [...byId.keys()].filter((id) => !covered.has(id));
+  if (fresh.length > 0) await send(fresh, tracked);
   if (resumed > 0) {
     await ctx.progress(`Found ${requestsWord(resumed)} sent to the AI's batch service before the job stopped; taking their answers`, { batches: [...tracked.keys()] });
   }
   if (tracked.size === 0) return answers;
 
-  await waitForBatches(ctx, service, [...tracked.values()], { pollMs, maxWaitMs, cancelWaitMs, sleep });
+  const waiting = { pollMs, maxWaitMs, cancelWaitMs, sleep };
+  await waitForBatches(ctx, service, [...tracked.values()], waiting);
+  await read(tracked.values());
 
-  let answered = 0;
-  for (const t of tracked.values()) {
-    if (t.state !== 'ended') continue;
-    const want = new Map<string, AIBatchExpectation>();
-    for (const id of t.wanted) want.set(id, expected.get(id)!);
-    for (const row of t.running) {
-      const id = customIdOf(row.request);
-      if (id && !want.has(id)) want.set(id, anyAnswerExpected(taskOf(row.request)));
-    }
-    const results = await readResults(ctx, service, t.batchId, want, { pollMs, sleep });
-    if (!results) continue; // rows stay RUNNING: a later sweep settles them
-    for (const row of t.running) {
-      const id = customIdOf(row.request);
-      const item = id && t.wanted.has(id) ? byId.get(id)![0] : undefined;
-      await settleRow(ctx, row, id ? results.get(id) : undefined, info.rates, item ? (r) => item.summarize?.(r as ObjectGenerationResult<T>) : undefined);
-    }
-    for (const id of t.wanted) {
-      const answer = results.get(id);
-      if (!answer?.answered) continue;
-      answered++;
-      for (const item of byId.get(id)!) answers.set(item.key, { object: answer.object as T, meta: answer.meta });
+  // KI-686: what the service refused for a reason the provider has since worked around (a JSON schema it would not
+  // enforce, now given in the instructions) is sent again at once, in one more batch, rather than asked at the normal
+  // price. Once only: what that batch does not answer is asked at the normal price.
+  const batches = [...tracked.keys()];
+  if (resend.size > 0) {
+    const again = new Map<string, Tracked>();
+    if (await send([...resend.keys()], again, [...new Set(resend.values())].join('; '))) {
+      await waitForBatches(ctx, service, [...again.values()], waiting);
+      await read(again.values());
+      batches.push(...again.keys());
     }
   }
+
+  const answered = [...byId.values()].filter((items) => answers.has(items[0]!.key)).length;
   const rest = byId.size - answered;
-  await ctx.progress(`Batch answered ${answered} of ${byId.size}${rest > 0 ? `; asking the other ${rest} at the normal price` : ''}`, { answered, requests: byId.size, batches: [...tracked.keys()] });
+  // Why the rest were not answered, the commonest reason first (KI-686: three batches answered nothing for five days
+  // before anyone could tell why).
+  const counts = new Map<string, number>();
+  for (const [id, reason] of why) {
+    if (answers.has(byId.get(id)![0]!.key)) continue;
+    const plain = plainReason(reason, byId.get(id)![0]!.request.task);
+    counts.set(plain, (counts.get(plain) ?? 0) + 1);
+  }
+  const unanswered = [...counts].sort((x, y) => y[1] - x[1]).map(([reason, count]) => ({ reason, count }));
+  if (unanswered.length > 0) ctx.logger.warn({ unanswered: unanswered.slice(0, 5), batches }, 'the batch service left requests unanswered');
+  const whyWords = unanswered.length > 0 ? `; not answered: ${unanswered.slice(0, 2).map((u) => `${u.count} × ${clip(u.reason, 160)}`).join(', ')}${unanswered.length > 2 ? ', and more' : ''}` : '';
+  await ctx.progress(`Batch answered ${answered} of ${byId.size}${rest > 0 ? `; asking the other ${rest} at the normal price` : ''}${whyWords}`, {
+    answered,
+    requests: byId.size,
+    batches,
+    ...(unanswered.length > 0 ? { unanswered: unanswered.slice(0, 5) } : {}),
+  });
   return answers;
 }
 
@@ -421,6 +488,14 @@ function taskOf(request: Prisma.JsonValue): string {
 }
 
 const requestsWord = (n: number) => `${n} request${n === 1 ? '' : 's'}`;
+
+/** A request's reason without the provider and task it starts with (`[anthropic] animation.choreograph: `). */
+function plainReason(reason: string, task: string): string {
+  const r = reason.replace(/^\[[^\]]*\]\s*/, '');
+  return r.startsWith(`${task}: `) ? r.slice(task.length + 2) : r;
+}
+
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 function priceWords(factor: number): string {
   return factor === 0.5 ? 'half price' : `${factor} × the price`;
