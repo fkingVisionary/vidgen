@@ -3089,3 +3089,40 @@ Alternatives not taken: putting it into the place's shot before, in their hands,
 already has it in their hands, so a second one there would be two); growing it in beside someone who still holds one
 (a second one growing out of the floor while theirs is still in their hands); and keeping SW-068's rule (story 1's 3
 popped in at the cut).
+
+## SW-074: Someone out and back at a cut walks back on where they cannot stay
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-812,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report. It adds to
+SW-072, for where its stay is not open or not as good.
+
+- **Why.** SW-072 keeps someone standing through the shot between where the place's next shot has them back where they
+  stood. Where it cannot (that shot's camera would cut them off, someone walks past them, the spacing moved them a
+  little, or staying would make a shot worse or cost someone else's walk off), they walked off just after one cut and
+  popped up again from nothing just after the next: KI-811's random stories (1,500 builds) still had 102 such.
+- **The rule.** The scene builder reads each cut as the continuity check does: someone who went off during the place's
+  shot just before a straight cut and pops up where they stand within `AT_THE_CUT_MS` of it walks back on instead, as
+  the shot had them pop up: by the side they went off by (else the nearer side), else the other, turning as they
+  arrive to the way the shot had them face, their head where the shot had it. A way is taken only where it is clear:
+  passing no one, newly passed by no one's walk, no closer to anyone than the overlap rule allows, not crossing what
+  the shot keeps clear for the narrator where popping up did not, and not newly cut off by the frame; and only where
+  there is room (no change of pose or hop on the way, time to arrive and to turn before their next change, their walk
+  off or the shot's end) and the shot is as good in all else by the builder's own measure. Otherwise they pop up as
+  before and the report says why.
+- **How it is measured.** Story 1 rebuilt (no spend), as staged and with the roof as its twin: the same to the byte.
+  KI-811's random stories (1,500 builds), with this code and with the code before: out and back 102 to 23 (79 walk
+  back on); nothing else changed. 900 random set-down stories: people popping up again 15 to 1. 400 random pick-up
+  stories: 7 fewer, nothing new. 1,700 random stories of the other checks: the same to the byte. Of 55 deliberate
+  breaks, 51 failed a test at first and 2 more fail new cases; the other 2 change nothing (one refused by another
+  check all the same, one the same pass seen from the other side: 2,800 random builds the same to the byte).
+- **Left.** Where the narrator's corner is one way and someone stands in the other, people stand in both ways, or
+  someone stands one way and there is no room the other (23 of the 102: 11 with his corner one way and someone in the
+  other, 8 with people both ways, 4 with someone one way and no room the other), they still pop up where they stand,
+  counted with the reason. Where the shot between is short, off just after one cut and back on just after the next
+  still reads as off and straight back on; SW-072's stay is tried first for that reason.
+
+Alternatives not taken: leaving them popping up (a person appearing from nothing, which the continuity check counts as
+a fault); walking them on over the narrator's corner (their head would slide over him while their body is hidden); and
+dropping them from the next shot (the story stages them there).

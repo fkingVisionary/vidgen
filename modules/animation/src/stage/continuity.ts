@@ -417,6 +417,45 @@ export function newAtCuts(scenes: readonly ContinuityScene[]): Map<number, numbe
   return out;
 }
 
+/** Who is standing in the place when the first shot of a cut ends (`elsewhere`: whoever a shot between showed elsewhere, not compared). */
+const standingAtEnd = (c: PlaceCut, headAt: HeadPlace, elsewhere: ReadonlySet<string | null> = new Set()): Seen[] =>
+  c.A.actors
+    .filter((x) => !x.exit && x.enter.atMs <= c.tA)
+    .map((x) => seenAt(x, c.tA, headAt))
+    .filter((s): s is Seen => s !== null && !elsewhere.has(s.who));
+
+/**
+ * At a straight cut within one place, those of the second shot who went off during the first and pop up where they
+ * stand within AT_THE_CUT_MS of its start, where the first shot's last frame showed that place (KI-795): out and back
+ * at the cut. Not someone standing there when the first ended (`before`: theirs is a VANISH), nor someone new to the
+ * place (an entrance). By their place in the second shot's actors, as seen as they pop up.
+ */
+const poppingBack = (c: PlaceCut, before: readonly Seen[], headAt: HeadPlace): { index: number; seen: Seen }[] =>
+  c.cutaways
+    ? []
+    : c.B.actors.flatMap((x, index) => {
+        if (x.enter.from !== 'none' || x.enter.atMs >= AT_THE_CUT_MS) return [];
+        const q = seenAt(x, x.enter.atMs, headAt);
+        if (!q || before.some((p) => p.who === q.who) || !c.A.actors.some((y) => personOf(y) === q.who) || !inFrame(c.camA, q)) return [];
+        return [{ index, seen: q }];
+      });
+
+/**
+ * The people the check finds out and back at the cuts within one place (KI-795, KI-812): by scene (its place in
+ * `scenes`), the places in its actors of those who went off during the place's shot just before and pop up where they
+ * stand as it opens (APPEAR). The scene builder walks them back on instead where it can (places.ts walkBackOn).
+ */
+export function backAtCuts(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  scenes.forEach((_, j) => {
+    const cut = placeCut(scenes, j);
+    if (!cut || cut.cutaways) return;
+    const back = poppingBack(cut, standingAtEnd(cut, headAt), headAt).map((b) => b.index);
+    if (back.length) out.set(j, back);
+  });
+  return out;
+}
+
 /** The changes of pose within a shot at which someone's head is drawn larger or smaller (GROW, KI-726). */
 function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | undefined): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
@@ -463,7 +502,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
     // seen in a shot between: they have been elsewhere).
     const elsewhere = new Set(scenes.slice(k + 1, j).flatMap((s) => (s.template === 'stage' ? (s.params as RenderStageParams).actors.map(personOf) : [])));
     const here = (s: Seen | null): s is Seen => s !== null && !elsewhere.has(s.who);
-    const before = A.actors.filter((x) => !x.exit && x.enter.atMs <= tA).map((x) => seenAt(x, tA, headAt)).filter(here);
+    const before = standingAtEnd(cut, headAt, elsewhere);
     const after = B.actors.filter((x) => x.enter.atMs === 0 && x.enter.from === 'here').map((x) => seenAt(x, 0, headAt)).filter(here);
     // The same person on both sides, nearest first (a person drawn twice is matched once).
     const pairs = before.flatMap((p, i) => after.flatMap((q, m) => (p.who === q.who ? [{ i, m, d: Math.abs(q.x - p.x) }] : []))).sort((u, v) => u.d - v.d);
@@ -494,16 +533,9 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       flag({ kind: 'APPEAR', who: q.who, detail: `APPEAR ${a.id}→${b.id}${via} ${q.who} (${q.pose}): there from the first frame, not there when the shot before ended` });
     });
     // At a straight cut, someone who went off during the shot before and pops up where they stand as this one opens
-    // (KI-795): out and back at the cut. Someone new to the place popping up is an entrance.
-    if (!cutaways) {
-      for (const x of B.actors) {
-        if (x.enter.from !== 'none' || x.enter.atMs >= AT_THE_CUT_MS) continue;
-        const q = seenAt(x, x.enter.atMs, headAt);
-        // Someone standing here when the shot before ended who pops up again is a VANISH above.
-        if (!q || before.some((p) => p.who === q.who) || !A.actors.some((y) => personOf(y) === q.who) || !inFrame(camA, q)) continue;
-        flag({ kind: 'APPEAR', who: q.who, detail: `APPEAR ${a.id}→${b.id} ${q.who} (${q.pose}): went off before the cut and pops up again ${x.enter.atMs} ms after it` });
-      }
-    }
+    // (KI-795): out and back at the cut (someone standing here when the shot before ended who pops up again is a VANISH
+    // above). Someone new to the place popping up is an entrance.
+    for (const { index, seen: q } of poppingBack(cut, before, headAt)) flag({ kind: 'APPEAR', who: q.who, detail: `APPEAR ${a.id}→${b.id} ${q.who} (${q.pose}): went off before the cut and pops up again ${B.actors[index]!.enter.atMs} ms after it` });
     // The objects (KI-766): those left when the first shot ends against those there from the second's first frame, each
     // drawing's copies nearest first.
     const objects = objectsMet(cut);

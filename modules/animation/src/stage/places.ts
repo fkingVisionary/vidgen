@@ -859,6 +859,138 @@ function thereFrom(was: StageActor, stayer: StageActor, sceneMs: number, seated?
   return facingFrom({ ...was, x: stayer.x, enter: { atMs: 0, from: 'here' }, poses }, flip, turned ? [at, ...turns] : turns);
 }
 
+// ── No one out and back at a cut (KI-812) ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * No one pops up again just after a cut within one place where they went off just before it (KI-812): someone the
+ * continuity check finds out and back at a straight cut (`back`: their places in this shot's actors, continuity.ts
+ * backAtCuts: they went off during the place's shot just before, `last`, and pop up where they stand within
+ * AT_THE_CUT_MS of this one's start) walks back on instead, setting off as they popped up: by the side they went off by
+ * (their last walk off by a side in the shot before; else the nearer side), else by the other. They face the way they
+ * walk and turn to the way the shot had them face as they arrive (with a change of pose there if one comes soon after,
+ * as faceTheAction turns a newcomer); their head is where the shot had it all through (`dress`: each pose drawn at its
+ * size with the head kept in place, the build's: they stand that much further over until they turn, and as the shot had
+ * them from then on). KI-811 keeps someone standing through the shot before where it can; this is for where it cannot
+ * (that shot's camera cuts them off, someone walks past them, this one has them a little elsewhere): KI-811's randomized
+ * check still found 55 out and back in 900 random stories.
+ *
+ * - Not one seated, kneeling, crouching or lying (a chair would walk on with them, SYS-1g; no one walks on so).
+ * - With room for it: no change of pose, nor a hop (on a stage that draws them), while they walk on; arrived
+ *   MOVED_POSE_MS before they go off or the shot ends; their turn MOVED_POSE_MS before their next change of pose or
+ *   turn and TURN_GAP before they go off or the shot ends; no more poses or turns than a stage takes.
+ * - By a way clear of everyone: their walk on passing no one (passedBy), no one's walk on or off passing them where it
+ *   did not pass them popping up, standing no closer to anyone than the overlap rule allows where they did not; clear
+ *   of what the shot keeps clear for the narrator (`clear`: their walk, against them popping up); cut off by the frame
+ *   nowhere they were not.
+ * - The shot as good in all else (`ok`: the build's: still for no longer, nothing new under the captions or in the
+ *   narrator's corner, everyone held).
+ * Where none of that holds, they pop up as before, and a note says why.
+ */
+export function walkBackOn(
+  p: RenderStageParams,
+  sceneMs: number,
+  last: RenderStageParams,
+  back: readonly number[],
+  o: {
+    motion: StageMotion;
+    aspect?: SpriteAspect;
+    poseScale?: ((sprite: string) => number | undefined) | undefined;
+    seated?: (sprite: string) => boolean;
+    dress?: (actors: StageActor[]) => StageActor[];
+    headAt?: HeadPlace;
+    clear?: (now: StageActor, was: StageActor) => boolean;
+    ok?: (q: RenderStageParams) => boolean;
+  },
+): { params: RenderStageParams; notes: string[] } {
+  const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
+  const headAt = o.headAt ?? poseShift;
+  const headOf = (x: StageActor, ms: number) => x.x + headAt({ height: x.height, flip: facingAt(x, ms) }, x.poses[poseIndexAt(x.poses, ms)]!);
+  const walksOn = (b: StageActor) => b.enter.from === 'left' || b.enter.from === 'right';
+  const walksOff = (b: StageActor) => b.exit?.to === 'left' || b.exit?.to === 'right';
+  const crosses = (x: StageActor, b: StageActor) => (walksOn(x) && passes(x, b, 'on', look)) || (walksOff(x) && passes(x, b, 'off', look));
+  const close = (b: StageActor, x: StageActor) => !!o.aspect && spacingFaults({ actors: [b, x], props: [] }, o.aspect).overlaps > 0;
+  const frames = Math.max(1, Math.round((sceneMs * RENDER_LIMITS.fps) / 1000));
+  const actors = [...p.actors];
+  const said = { on: 0, low: 0, room: 0, blocked: 0, worse: 0 };
+  for (const i of back) {
+    const was = actors[i];
+    const who = was ? personOf(was) : null;
+    if (!was || who === null || was.enter.from !== 'none') continue;
+    const at = was.enter.atMs;
+    const arrive = at + ARRIVE_MS;
+    const showing = was.poses[poseIndexAt(was.poses, at)]!;
+    if (o.seated?.(showing.sprite) || (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite))) {
+      said.low++;
+      continue;
+    }
+    // The turn to the way the shot had them face: as they arrive, or with a change of pose soon after (null: too late).
+    const turnAt = turnTime(was, arrive, sceneMs - TURN_GAP);
+    const turn = turnAt ?? arrive;
+    const gone = Math.min(was.exit?.atMs ?? sceneMs, sceneMs);
+    const still =
+      !was.poses.some((x) => x.atMs > at && x.atMs < arrive) &&
+      !(o.motion !== 'calm' && was.hops.some((t) => t >= at && t < arrive)) &&
+      gone - arrive >= MOVED_POSE_MS;
+    // Walking on by a side: null where there is no room for it.
+    const walkOn = (side: Side): StageActor | null => {
+      const flip = side === 'right';
+      const turning = flip !== facingAt(was, turn);
+      if (!still) return null;
+      if (turning) {
+        const next = [was.poses.find((x) => x.atMs > turn)?.atMs, (was.turns ?? []).find((t) => t > turn)].filter((t): t is number => t !== undefined);
+        if (turnAt === null || next.some((t) => t - turn < MOVED_POSE_MS) || gone - turn < TURN_GAP) return null;
+      }
+      const turns = [...(turning ? [turn] : []), ...(was.turns ?? []).filter((t) => t > turn)];
+      const poses = turning ? poseStartAt(was.poses, turn) : [...was.poses];
+      if (!poses || turns.length > RENDER_LIMITS.stage.maxKeys) return null;
+      const plain = facingFrom({ ...was, enter: { atMs: at, from: side }, poses }, flip, turns);
+      const dressed = o.dress?.([plain])[0] ?? plain;
+      // Their head where the shot had it: they stand that much further over, and from the turn on as the shot had them.
+      const shift = headOf(was, turn) - headOf(dressed, turn);
+      const c = Math.abs(shift) < 1e-9 ? dressed : { ...dressed, x: dressed.x + shift };
+      const times = [turn, ...c.poses.map((x) => x.atMs).filter((t) => t > turn && t < gone), gone - 1];
+      return times.some((t) => Math.abs(headOf(c, t) - headOf(was, t)) > SAME_PLACE) ? null : c;
+    };
+    // By the side they went off by in the shot before (their last walk off by a side), else the nearer; then the other.
+    const off = last.actors
+      .filter((b) => personOf(b) === who && walksOff(b))
+      .sort((u, v) => u.exit!.atMs - v.exit!.atMs)
+      .pop()?.exit!.to;
+    const first: Side = off === 'left' || off === 'right' ? off : was.x < 0.5 ? 'left' : 'right';
+    const others = actors.filter((_, k) => k !== i);
+    // How far the best way got: 0 no room, 1 not clear, 2 not as good in all else.
+    let reached = 0;
+    let done = false;
+    for (const side of [first, otherSide(first)]) {
+      const c = walkOn(side);
+      if (!c) continue;
+      reached = Math.max(reached, 1);
+      if (passedBy(c, others, 'on', look).length || others.some((b) => (crosses(b, c) && !crosses(b, was)) || (close(c, b) && !close(was, b))) || (o.clear && !o.clear(c, was))) continue;
+      reached = 2;
+      let cut = false;
+      for (let f = 0; f < frames && !cut; f++) {
+        const ms = (f * 1000) / RENDER_LIMITS.fps;
+        cut = !!cutOffAt(p, c, ms, o.aspect) && !cutOffAt(p, was, ms, o.aspect);
+      }
+      if (cut || (o.ok && !o.ok({ ...p, actors: actors.map((b, k) => (k === i ? c : b)) }))) continue;
+      actors[i] = c;
+      done = true;
+      break;
+    }
+    if (done) said.on++;
+    else said[(['room', 'blocked', 'worse'] as const)[reached]!]++;
+  }
+  const gave = (n: number, why: string) => (n ? [`${n} person(s) who went off in the shot before pop up again where they stand: ${why} (KI-812)`] : []);
+  const notes = [
+    ...(said.on ? [`${said.on} person(s) who went off in the shot before walk back on rather than pop up again where they stand (KI-812)`] : []),
+    ...gave(said.low, 'seated, kneeling or crouching there, they cannot walk on so'),
+    ...gave(said.room, "no room to walk on before their next change of pose, turn or walk off, or the shot's end"),
+    ...gave(said.blocked, `no way on clear of the people here${o.clear ? " and of the narrator's corner" : ''}`),
+    ...gave(said.worse, 'walking on would not have been as good in all else'),
+  ];
+  return said.on ? { params: { ...p, actors }, notes } : { params: p, notes };
+}
+
 /**
  * The walk-offs leaveBeforeCut added (`picked`: their actors' ids) go by the side picked again where everyone now
  * stands (KI-772): it picks the side before the spacing, which can then move someone past the people on that side.

@@ -3731,7 +3731,27 @@ now looks at the next scene's staging as it stages each one
   growing in (KI-807) or set down (KI-813), still does (`arrivals` run on
   the three shots, read by its `grown`); else they
   walk off, and the notes say why. The next shot's still is measured
-  again and its narrator corner follows it. What is left is KI-812.
+  again and its narrator corner follows it. What is left is KI-812:
+  since then (SW-074) `walkBackOn` (`stage/places.ts`, after the
+  walk-offs, before KI-802's flight guard) takes each person the
+  continuity check would find out and back at a straight cut
+  (`backAtCuts` in `stage/continuity.ts`: gone off during the place's
+  shot just before, popping up where they stand within `AT_THE_CUT_MS`;
+  the check's own reading, `standingAtEnd` and `poppingBack`) and walks
+  them back on as the shot had them pop up: by the side they went off
+  by, else the nearer, else the other; facing their walk, turning to the
+  shot's facing as they arrive (`ARRIVE_MS`), their head where the shot
+  had it (the builder's `withPoseScales` and `withHeadsKept`, checked at
+  every pose). Not one seated, kneeling or crouching; not without room
+  (no change of pose or hop on the way, `MOVED_POSE_MS` to arrive before
+  their next change, their turn clear of it and of their walk off);
+  only by a way passing no one, newly passed by no one, no closer to
+  anyone than the overlap rule allows, not newly cut off by the frame
+  and not crossing the narrator's corner where popping up did not
+  (`walkCornerFrames` in
+  `stage/narrator.ts`); and only where `asGood` holds. Otherwise they
+  pop up as before, with a note saying why. The shot's longest still is
+  measured again and its narrator corner follows it.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
@@ -4390,6 +4410,12 @@ or a drawing.
   instead of walking off and popping up again, where that is as good in
   all else and costs no one else's walk off or an object's growing in;
   what is left is APPEAR (out and back, KI-812).
+- Back on rather than out and back (KI-812, SW-074, `walkBackOn` in
+  `stage/places.ts`): where that stay is not open or not as good,
+  someone who went off in the place's shot before walks back on as the
+  next opens rather than pop up again where they stand, by a way clear
+  of the people here and of the narrator's corner; what is left is
+  APPEAR, with the reason in the notes.
 - One someone in the shot has (KI-813, SW-073, `whoseAtCut` in
   `stage/arrivals.ts`): an object new at a cut that someone in the shot
   has from the moment they are first seen comes on whole as they let go

@@ -46,6 +46,7 @@ import {
 } from '@docengine/core';
 import { parseMp3 } from '@docengine/providers';
 import {
+  actorMotionAt,
   artRightBelow,
   captionBandFor,
   captionBandOf,
@@ -281,6 +282,25 @@ export function cornerFrames(p: RenderStageParams, sceneMs: number, corner: Narr
   const out: number[] = [];
   const frames = Math.max(1, msToFrame(sceneMs, fps));
   for (let f = 0; f < frames; f++) if (cornerHit(p, (f * 1000) / fps, corner, sceneMs, mode, aspect)) out.push(f);
+  return out;
+}
+
+/**
+ * The frames of a scene (from its start, at `fps`) at which someone on their way on or off by a side meets his corner
+ * where, standing at their spot, they do not (KI-812): cornerFrames holds each figure where it stands, and a walk on or
+ * off crosses the frame. Their whole figure (as the clearing has it), slid as the stage draws the walk (actorMotionAt).
+ */
+export function walkCornerFrames(p: RenderStageParams, a: StageActor, sceneMs: number, corner: NarratorBox, fps: number, motion: StageMotion, aspect?: SpriteAspect): number[] {
+  const out: number[] = [];
+  const frames = Math.max(1, msToFrame(sceneMs, fps));
+  const box = actorBox(a, aspect);
+  for (let f = 0; f < frames; f++) {
+    const m = actorMotionAt(a, f, fps, motion, FRAME_ASPECT, 1);
+    if (!m || (!m.dx && !m.dy)) continue;
+    const cam = cameraAt(p.camera.keys, (f * 1000) / fps);
+    const slid = { x0: box.x0 + m.dx / FRAME_ASPECT, x1: box.x1 + m.dx / FRAME_ASPECT, y0: box.y0 + m.dy, y1: box.y1 + m.dy };
+    if (meets(onScreen(slid, cam), corner) && !meets(onScreen(box, cam), corner)) out.push(f);
+  }
   return out;
 }
 

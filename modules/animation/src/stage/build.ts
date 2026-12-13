@@ -2,14 +2,14 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
-import { MAX_CUTAWAYS, newAtCuts } from './continuity.ts';
+import { MAX_CUTAWAYS, backAtCuts, newAtCuts } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
-import { clearNarratorZone, cornerFrames, type ClearedCorner } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { clearNarratorZone, cornerFrames, walkCornerFrames, type ClearedCorner } from './narrator.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, walkBackOn, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type PoseHead } from './pose-scale.ts';
@@ -1018,6 +1018,41 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         const cn = corners?.get(following.id);
         if (cn) corners!.set(following.id, { ...cn, params: going.next });
       }
+    }
+  }
+  // No one out and back at a cut within one place (KI-812), once every shot is final: whoever went off during the
+  // place's shot just before and pops up where they stand as this one opens (the continuity check's APPEAR: KI-811 could
+  // not keep them there through it) walks back on instead, by a way clear of everyone and of what the shot keeps clear
+  // for the narrator, the shot as good as before in all else (asGood).
+  if (a.places) {
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    for (const [i, back] of backAtCuts(final, headAt)) {
+      const x = final[i]!;
+      const p = x.params as RenderStageParams;
+      const sceneMs = x.endMs - x.startMs;
+      const box = keptBoxes[i] ?? null;
+      const walks = (q: StageActor) => new Set(box ? walkCornerFrames(p, q, sceneMs, box, RENDER_LIMITS.fps, motion, a.spriteAspect) : []);
+      const on = walkBackOn(p, sceneMs, final[i - 1]!.params as RenderStageParams, back, {
+        motion,
+        ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
+        poseScale: a.poseScale,
+        ...(a.seated ? { seated: a.seated } : {}),
+        dress: (actors) => prepared({ ...p, actors }).actors,
+        ...(headAt ? { headAt } : {}),
+        ...(box ? { clear: (now: StageActor, was: StageActor) => ((before) => [...walks(now)].every((f) => before.has(f)))(walks(was)) } : {}),
+        ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look }),
+      });
+      const report = reports.find((r) => r.id === x.id);
+      report?.notes.push(...on.notes);
+      if (on.params === p) continue;
+      final[i] = { ...x, params: on.params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(on.params, sceneMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params: on.params });
     }
   }
   // The last guard of what flies (KI-802), once every camera is final: a camera that cuts off something its shot stages
