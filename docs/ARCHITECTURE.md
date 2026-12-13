@@ -3464,10 +3464,19 @@ real widths (`stagedClearOf`; one someone already stands in,
 `solidsStoodIn`, gave way when the scene was built and stays so), else the
 camera eases, else the planner tries another line. Nor in front of the
 middle of a vehicle painted in the set or of a large object (KI-750,
-below). Left: the
+below). Whoever is left standing in one in the scenes as rendered is
+counted (KI-816, SW-078, `stage/in-solids.ts`): `inSolids` measures each
+stage scene as the spacing does (`peopleInSolids`: more than
+`BODY_IN_FRONT` of a person's width, their widest drawing in the shot,
+over one at their feet on the floor the shot stands its people on; a
+piece is not counted), and each person in one goes on their scene's row
+and into the job's 'solids' check, information only like the continuity
+check (`INFORMATION_CHECKS`), none where no shot's set was read for its
+solid things. Left: the
 choreographer is not told the
 free floor, so a shot with more people than it holds leaves some in a
-solid thing with no piece (KI-787); doors and windows (KI-727).
+solid thing with no piece (KI-787; counted since KI-816); doors and
+windows (KI-727).
 
 Pieces of the set (KI-708, KI-787, SW-056). A solid thing whose front
 meets its floor in front of the floor's feet line (`pieceSolids`,

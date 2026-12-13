@@ -3296,3 +3296,42 @@ of every story, and a newcomer could still be staged on their spot); popping awa
 itself a jump, so it stays the last resort, after the walks and the wait); keeping the newcomer's time and moving
 their spot (the spacing places them, and moving them past someone still walking off would put them in that walk);
 and moving someone already standing in a solid thing out of it (a jump at the cut: it gives way where they stand).
+
+## SW-078: The render's report counts whoever is left standing in a solid thing at their feet
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "I don't want you checking shit by shot I want the system
+to be doing that itself for autonomy in the future". Built as KI-816, under SW-063's rule: a check any story's build
+runs, a fix it makes by itself, a count on the report.
+
+- **Why.** People are drawn over the set, so someone stood where a solid thing comes forward to their feet (crates,
+  shelving, stairs, a desk, a dock) is drawn inside it (KI-709). The scene builder keeps people clear of them where
+  there is room; a solid thing gives way where there is none, or where someone already standing there at the cut
+  stands in it (KI-815), and the scene's note names what gave way. Nothing counted who was left in one, and no check
+  named them: story 1 rebuilt with KI-815 still stood 4 people in 3 shots in them, and only a sim run by hand found
+  them. So the owner would find them by watching, and nothing measured whether a change left more or fewer.
+- **The rule.** After the narrator is placed, the render job measures the scenes as rendered (`inSolids`,
+  `stage/in-solids.ts`) as the spacing measures them (`peopleInSolids`, `stage/spacing.ts`): someone with more than
+  `BODY_IN_FRONT` (20%) of their width, their widest drawing in the shot, over a solid thing at their feet
+  (`solidsAtFeet`) on the floor the shot stands its people on (`surfacesAt`), named with the one they stand furthest
+  into; a piece cut from the set, drawn over whoever stands behind it, is not counted (KI-787). Each is on their
+  scene's row ("in a solid thing: who stands in what, N% of their width over it") and in the 'solids' check, which
+  counts them and their shots and names the first five. The check is information only (`INFORMATION_CHECKS`, as the
+  continuity and flight checks): never counted in `checksPassed`, shown by the Judge as INFO, never a failed check.
+  The dashboard names it "People inside solid things". No such check where no shot's set was read for its solid
+  things with a floor its people stand on (another channel's look reads none). Nothing is moved.
+- **How it is measured.** No spend. Story 1 rebuilt as staged: 4 people in 3 shots (two at SH018's table and
+  chairs, one at SH044's desk, one at SH068's shelves of crates), the same people as the sim's own count; with the
+  code before KI-815, 10 in 6, the same again. One run of the narrator's render test with its set read with a stand
+  and crates put the check in the report (passing: the trader was moved out of the crates) and left `checksPassed` as
+  it was. Tests: 7 new and 1 changed. Of 15 deliberate breaks, 14 fail a test; the 15th, the job leaving the check
+  out of the report, fails none (the job's list of checks is run only by the render tests, as for the continuity and
+  flight checks).
+- **Left.** The 4 in story 1, as KI-815 left them: SH018's and SH044's free floor short for the shot (KI-787), and
+  SH068's with no room clear of both the stairs and the shelves without moving someone already standing there.
+
+Alternatives not taken: a staging check (a shot breaking one is re-staged, a paid call, and the choreographer's new
+staging meets the same floor: what the spacing could not keep clear it could not either); failing the render on it
+(the video is still worth watching, and the owner decides); and counting only the shots whose note says a solid thing
+gave way (later passes, the narrator's corner among them, move people after the spacing, so only the scenes as
+rendered tell who is left in one).

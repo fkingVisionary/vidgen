@@ -5,6 +5,7 @@ import {
   animationNote,
   approvedVersion,
   audioType,
+  checkName,
   confirmKey,
   confirmText,
   costText,
@@ -153,6 +154,13 @@ describe('a render in words', () => {
     expect(levelsText(report())).toEqual({ ok: true, text: 'Pass: under speech the music is at least 22.1 dB below the voice (the rule: 20 dB); between narration at least 9.1 dB below (the rule: 8 dB).' });
     expect(levelsText(report({ levels: { ok: false, rule: { speechDb: 20 }, cues: [{ speechRatioDb: 14.04 }] } })).text).toBe('Fail: under speech the music is at least 14.0 dB below the voice (the rule: 20 dB).');
     expect(levelsText(report({ levels: null, music: { ...report().music, narrationOnly: true } }))).toEqual({ ok: null, text: 'No music: the video is narration only, so there is nothing to measure.' });
+  });
+
+  it('each check by a plain name', () => {
+    expect(checkName({ name: 'look' })).toBe('Look review');
+    // Who is left standing in a solid thing at their feet (KI-816).
+    expect(checkName({ name: 'solids' })).toBe('People inside solid things');
+    expect(checkName({ name: 'continuity' })).toBe('Continuity');
   });
 
   it('render speed and cost', () => {

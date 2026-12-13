@@ -137,6 +137,27 @@ export function solidsStoodIn(p: Pick<RenderStageParams, 'actors'>, s: SetSurfac
 }
 
 /**
+ * Who stands in a solid thing at their feet (KI-709), by the spacing's own measure: more than BODY_IN_FRONT of their
+ * width (their widest drawing here) over it. Each with the one they stand furthest into and how much of their width is
+ * over it (KI-816: the render's 'solids' check counts what the spacing could not keep clear).
+ */
+export function peopleInSolids(p: Pick<RenderStageParams, 'actors'>, s: SetSurfaces | null | undefined, aspect: SpriteAspect): { id: string; solid: Solid; share: number }[] {
+  const solids = solidsAtFeet(s);
+  if (!solids.length) return [];
+  const hw = halfWidths(p.actors, aspect);
+  return p.actors.flatMap((a, i) => {
+    const w = hw[i]!;
+    let deepest: Solid | null = null;
+    let most = 0;
+    for (const k of solids) {
+      const over = overSpan(a.x, w, [k.x0, k.x1]);
+      if (over > most) [deepest, most] = [k, over];
+    }
+    return deepest && standsIn(a.x, w, deepest) ? [{ id: a.id, solid: deepest, share: Math.min(1, most / (2 * w)) }] : [];
+  });
+}
+
+/**
  * The stretch of floor across the middle of each large object that stands still in the scene: one in the air (KI-802)
  * stands on none, nor does one riding on a shape (a thought bubble's picture of a helicopter, KI-805).
  */

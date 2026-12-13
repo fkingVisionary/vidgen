@@ -1,14 +1,16 @@
 import { RenderStageParams, narratorZone, type ChannelNarrator, type StageActor } from '@docengine/core';
 import { SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING, SAY_WHAT_NARRATOR_MODES } from '@docengine/channel';
 import { describe, expect, it } from 'vitest';
+import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { buildScenes } from './build.ts';
 import { newSlivers, type EdgeThing } from './edges.ts';
 import { floorOfSolid, onFloor } from './floors.ts';
+import { inSolids, solidsCheck, type InSolid } from './in-solids.ts';
 import { actorHalfWidth, holdsEveryoneAt } from './motion.ts';
 import { PRESENTER_ROOM, presenterRoom } from './narrator.ts';
 import type { PlannedScene } from './plan.ts';
 import { FLOOR_Y } from './rules.ts';
-import { SOLID_BEHIND, SOLID_MOST, movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors, spacingFaults, type PaintedSpan } from './spacing.ts';
+import { SOLID_BEHIND, SOLID_MOST, movedInFront, movedIntoSolids, peopleInSolids, solidsAtFeet, solidsStoodIn, spaceActors, spacingFaults, type PaintedSpan } from './spacing.ts';
 import { MAX_SOLIDS, SOLIDS_LINE, SURFACES_CLEAR_PROMPT_VERSION, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Floor, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
@@ -433,5 +435,109 @@ describe('a built scene keeps its people clear of the solid things at their feet
     expect(shareOver(now.get('newcomer')!, hw, long)).toBeLessThanOrEqual(0.2 + 1e-6);
     expect(built.reports[1]!.notes.some((n) => /not kept clear in this shot/.test(n))).toBe(false);
     expect(built.reports[1]!.notes.some((n) => /moved out of the long desk \(KI-709\)/.test(n))).toBe(true);
+  });
+
+  it("whoever is left standing in one is who the render's report counts, by the same measure; no one else (KI-816)", () => {
+    const desk: Solid = { label: 'the desk on the left', y: 0.9, x0: 0.12, x1: 0.45 };
+    const shelves: Solid = { label: 'the shelves on the right', y: 0.86, x0: 0.55, x1: 0.88 };
+    const built = build([[actor('a', 0.3), actor('b', 0.5), actor('c', 0.7)]], [shelves, desk]);
+    const found = inSolids(built.final, new Map([[OFFICE, reading([shelves, desk])]]), aspect)!;
+    // The shelves gave way for want of room: whoever stands in them is counted, each drawing measured as it is drawn.
+    const final = built.final[0]!.params as RenderStageParams;
+    const drawn = (a: StageActor) => (a.height * 0.5) / (16 / 9) / 2;
+    const inShelves = final.actors.filter((a) => shareOver(a.x, drawn(a), shelves) > 0.2).map((a) => a.id);
+    expect(inShelves.length).toBeGreaterThan(0);
+    expect(final.actors.filter((a) => shareOver(a.x, drawn(a), desk) > 0.2)).toEqual([]);
+    expect(found.map((f) => f.who).sort()).toEqual(inShelves.sort());
+    for (const f of found) expect(f).toMatchObject({ scene: 'SH001', solid: 'the shelves on the right' });
+    // A clerk staged in a desk was moved out of it: there is no one to count.
+    expect(inSolids(build([[actor('clerk', 0.5)]], [DESK]).final, new Map([[OFFICE, reading([DESK])]]), aspect)).toEqual([]);
+  });
+});
+
+describe("who is left standing in a solid thing at their feet, counted on the render's report (KI-816)", () => {
+  const DEPOT = 'cast/sets/depot.png';
+  /** People on one of the depot's floors (the counting room where none is named), at its own scale. */
+  const on = (actors: StageActor[], floor: Stand = MAIN): RenderStageParams => {
+    const p = stage(actors.map((a) => ({ ...a, y: floor.y, height: floor.person })), DEPOT);
+    return floor === MAIN ? p : { ...p, set: { ...p.set, floor: floor.label! } };
+  };
+  const drawn = (floor: Stand) => (floor.person * 0.5) / (16 / 9) / 2;
+  const main = onFloor(depot, null)!;
+  const scene = (id: string, params: unknown, template = 'stage') => ({ id, template, params });
+
+  it("by the spacing's own measure: more than a fifth of their width over it, with the one they stand furthest into", () => {
+    // The robber stands in the crates; the guard is clear of them; the member of staff reaches 14% of their width in.
+    expect(shareOver(0.385, drawn(MAIN), CRATES)).toBeGreaterThan(0.1);
+    expect(shareOver(0.385, drawn(MAIN), CRATES)).toBeLessThan(0.2);
+    const p = on([actor('robber', 0.33), actor('guard', 0.55), actor('staff', 0.385)]);
+    expect(peopleInSolids(p, main, aspect)).toEqual([{ id: 'robber', solid: CRATES, share: 1 }]);
+    // Between two solid things, in both: the one they stand furthest into.
+    const left: Solid = { label: 'the crates on the left', y: 0.6, x0: 0.3, x1: 0.34 };
+    const right: Solid = { label: 'the cash table', y: 0.6, x0: 0.34, x1: 0.45 };
+    const both = peopleInSolids(on([actor('robber', 0.35)]), { ...main, solids: [left, right] }, aspect);
+    expect(both.map((x) => x.solid)).toEqual([right]);
+    expect(both[0]!.share).toBeCloseTo(shareOver(0.35, drawn(MAIN), right), 6);
+    expect(shareOver(0.35, drawn(MAIN), left)).toBeGreaterThan(0.2);
+  });
+
+  it('never a piece cut from the set (drawn over whoever stands behind it), nor where the set says nothing of them or of where its people stand', () => {
+    const p = on([actor('robber', 0.33)]);
+    const piece = { solid: CRATES, floor: null, box: { x0: 0.3, y0: 0.5, x1: 0.37, y1: 0.6 }, sprite: 'pieces/crates.png' };
+    expect(peopleInSolids(p, { ...main, pieces: [piece] }, aspect)).toEqual([]);
+    expect(peopleInSolids(p, { ...main, solids: [] }, aspect)).toEqual([]);
+    expect(peopleInSolids(p, { ...main, stand: null }, aspect)).toEqual([]);
+    expect(peopleInSolids(p, null, aspect)).toEqual([]);
+  });
+
+  it("each scene on the floor it stands its people on: the counting room's crates, the basement's safe", () => {
+    // The basement's safe stands at its people's feet; the stairs down come no further forward than its back wall.
+    const SAFE: Solid = { label: 'the safe', y: 0.94, x0: 0.6, x1: 0.7 };
+    const read = { ...depot, solids: [...depot.solids!, SAFE] };
+    expect(solidsAtFeet(onFloor(read, VAULT.label))).toEqual([SAFE]);
+    // Each named by the character they play, with their share of width rounded: a member of staff most of the way in.
+    const playing = (id: string, who: string, x: number): StageActor => ({ ...actor(id, x), poses: [{ atMs: 0, sprite: `cast/characters/${who}/base.png` }] });
+    const share = shareOver(0.365, drawn(MAIN), CRATES);
+    expect(share).toBeGreaterThan(0.5);
+    expect(share).toBeLessThan(0.9);
+    const scenes = [
+      scene('SH001', on([actor('robber', 0.33), actor('guard', 0.55)])),
+      scene('SH002', {}, 'map'),
+      // The basement: the clerk in the safe; the robber below the crates, which stand on the floor above.
+      scene('SH003', on([playing('a2', 'clerk', 0.65), actor('robber', 0.33)], VAULT)),
+      scene('SH004', on([playing('a3', 'staff', 0.365)])),
+    ];
+    const found = inSolids(scenes, new Map([[DEPOT, read]]), aspect);
+    const pct = Math.round(share * 100);
+    expect(found).toEqual<InSolid[]>([
+      { scene: 'SH001', who: 'robber', solid: 'the crates on the left', share: 1, detail: 'SH001: robber stands in the crates on the left (100% of their width over it)' },
+      { scene: 'SH003', who: 'clerk', solid: 'the safe', share: 1, detail: 'SH003: clerk stands in the safe (100% of their width over it)' },
+      { scene: 'SH004', who: 'staff', solid: 'the crates on the left', share: pct / 100, detail: `SH004: staff stands in the crates on the left (${pct}% of their width over it)` },
+    ]);
+  });
+
+  it("nothing to count where no scene's set was read for its solid things on a floor its people stand on", () => {
+    const scenes = [scene('SH001', on([actor('robber', 0.33)]))];
+    const { solids: _solids, ...unread } = depot;
+    expect(inSolids(scenes, new Map([[DEPOT, unread]]), aspect)).toBeNull();
+    expect(inSolids(scenes, new Map([[DEPOT, { ...depot, stand: null, floors: [] }]]), aspect)).toBeNull();
+    expect(inSolids(scenes, new Map(), aspect)).toBeNull();
+    expect(inSolids([scene('SH001', {}, 'map')], new Map([[DEPOT, depot]]), aspect)).toBeNull();
+    // Read, and none found: no one stands in one.
+    expect(inSolids(scenes, new Map([[DEPOT, { ...depot, solids: [] }]]), aspect)).toEqual([]);
+  });
+
+  it("the 'solids' check: information only, never failing the render; it counts them and the shots, and names the first five", () => {
+    expect(INFORMATION_CHECKS).toContain('solids');
+    expect(solidsCheck([])).toEqual({ name: 'solids', ok: true, detail: 'no one stands in a solid thing at their feet (crates, shelving, stairs, a desk, a dock) in any shot' });
+    const hit = (scene: string, who: string): InSolid => ({ scene, who, solid: 'the desk', share: 0.5, detail: `${scene}: ${who} stands in the desk (50% of their width over it)` });
+    expect(solidsCheck([hit('SH018', 'clerk'), hit('SH018', 'officer'), hit('SH044', 'clerk')])).toEqual({
+      name: 'solids',
+      ok: false,
+      detail: '3 person(s) left standing in a solid thing at their feet, in 2 shot(s): SH018: clerk stands in the desk (50% of their width over it); SH018: officer stands in the desk (50% of their width over it); SH044: clerk stands in the desk (50% of their width over it)',
+    });
+    const many = solidsCheck(['a', 'b', 'c', 'd', 'e', 'f'].map((who, i) => hit(`SH00${i + 1}`, who)));
+    expect(many.detail).toMatch(/^6 person\(s\) left standing in a solid thing at their feet, in 6 shot\(s\): SH001: a .*; SH005: e stands in the desk \(50% of their width over it\); …$/);
+    expect(many.detail).not.toContain('SH006');
   });
 });

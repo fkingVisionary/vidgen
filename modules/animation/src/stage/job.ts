@@ -89,6 +89,7 @@ import { drawnFront, setSkyOf } from './set-sky.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
+import { inSolids, solidsCheck } from './in-solids.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
@@ -889,6 +890,8 @@ class RenderRun {
         ...(built.continuity ? [continuityCheck(built.continuity)] : []),
         // What flies (information: KI-802): none where the story asked for no flight.
         ...(built.flights?.check ? [built.flights.check] : []),
+        // Who is left standing in a solid thing at their feet (information: KI-816): none where no set was read for them.
+        ...(built.solids ? [solidsCheck(built.solids)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
@@ -1624,7 +1627,11 @@ class RenderRun {
     // 'flight' check, which is information only.
     const lost: FlightsLost = lostBy.get(roomsKey(narrated?.rooms ?? [])) ?? built.flights;
     const flights = flight ? flightReport(assembled.spec.scenes, flight, lost, { aspect: spriteAspect }) : null;
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights };
+    // Who is left standing in a solid thing at their feet, on the scenes as rendered (KI-816): each on their scene's row
+    // and in the 'solids' check, which is information only. None where no set was read for its solid things.
+    const solids = inSolids(assembled.spec.scenes, surfaces, spriteAspect ?? (() => undefined));
+    for (const x of solids ?? []) reports.find((r) => r.id === x.scene)?.notes.push(`in a solid thing: ${x.who} stands in ${x.solid} (${Math.round(x.share * 100)}% of their width over it, KI-816)`);
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids };
   }
 
   /**
