@@ -3391,7 +3391,7 @@ build runs, a fix it makes by itself, a count on the report.
   vanished now walks off (the shots after differ), one moved by the shot's own spacing (KI-819). The 13 earlier
   randomized checks give the same results. Tests: 4 new and 2 changed. Of 8 deliberate breaks of the new rules (the
   walk off's head, the entrance pose, the exemption at the cut and its width, the drawings at each moment, the moments
-  measured, their window, and the fold), each fails a test.
+  measured, their window, and the fold), each fails a test. Built as KI-817: LIVE at `064ed40` (2026-12-13 12:21 UTC).
 - **Left.** KI-818: someone already standing at the cut whom the shot brings on later takes the pose they come on in
   just after the cut, not when the shot has them come on (story 1's officer pushes the door in SH022 1.35 s early, and
   the masked man in SH031 hops 2 s after he stands). KI-819: the shot's own spacing can still move someone standing at
