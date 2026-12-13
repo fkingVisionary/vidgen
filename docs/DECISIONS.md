@@ -3439,7 +3439,7 @@ build runs, a fix it makes by itself, a count on the report.
   one they name is then held at the cut, so that guard was dropped.
 - **Left.** The 14 in the 600 stories who walk off too soon after their entrance: 2 of them could be seen in the pose,
   were the walk off timed after it, and 12 are in shots too short for both. KI-819: the shot's own spacing can still
-  move someone standing at a cut.
+  move someone standing at a cut. Built as KI-818: LIVE at `e93b34b` (2026-12-13 12:58 UTC).
 
 Alternatives not taken: keeping the drawing's base pose (the plan's placeholder) before their entrance, for
 `keepPosing` to replace with the pose they were last seen in (that pose is drawn at another size and may be off-model,
