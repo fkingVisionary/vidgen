@@ -3793,6 +3793,10 @@ one (off every head on stage), or with no one on stage to think it.
 Since KI-807 it also names BLINK, within a shot too: an object that
 comes on after the shot's first frame at its size, from one frame to
 the next (`blinkFlags`, by `blinksIn`; see its section below).
+Since KI-808 it also names STACK, within a shot too: two copies of one
+drawing still, one over the other, more than half of one hidden, for
+half a second or more in the camera's picture (`stackFlags`; see its
+section below).
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4271,7 +4275,7 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
 After story 1 was staged end to end by the system and watched, each class of
 fault seen got a check any story's build runs, a fix the build makes by
 itself where one is safe, and a count on the report where it is not
-(SW-060, SW-061, SW-063 to SW-068). No rule names a story, a place
+(SW-060, SW-061, SW-063 to SW-069). No rule names a story, a place
 or a drawing.
 
 - Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):
@@ -4335,6 +4339,10 @@ or a drawing.
   `stage/arrivals.ts`): an object new at a cut within one place, or one
   that comes on mid-shot, grows in; what is left is APPEAR or BLINK. See
   its section below.
+- Copies side by side (KI-808, SW-069, `copiesApart` in
+  `stage/copies.ts`): two copies of one drawing that would rest one over
+  the other stand side by side, in the builder and in the narrator
+  corner's clearing; what is left is STACK. See its section below.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4736,6 +4744,42 @@ plain grow. A note on the scene's row says what came on and how, or why it
 was left. The still records and the corners' params follow the scenes
 changed. The continuity check's BLINK (`blinkFlags`) counts what is left
 mid-shot by `blinksIn`, APPEAR what is left at a cut.
+
+### Copies of one object side by side (KI-808, SW-069)
+
+The render draws props in their order at one height, later ones over
+earlier ones, so two copies of one drawing staged on one spot are one.
+`copiesApart` (`stage/copies.ts`), the scene builder's pass after the
+large objects are stood apart (`largeClear`), takes the copies of each
+drawing that come to rest in the picture (not large, not flying, not
+riding a shape, not a piece, not a picture in a bubble; none on an insert
+card): what the place carried on first (the builder's `carriedOn`,
+`fixed`), then the shot's own in the plan's order. One that covers a copy
+placed before it, or is covered by it, over more than `COPIES_HIDDEN`
+(half) of the smaller of the two (`hiddenShare`, on the boxes where they
+rest) is set beside one placed, `COPIES_GAP` (a fifth of its width)
+between, on the line it rests on (`lineOf`: a table's top from end to end,
+else the floor across the frame) and in the frame: of the spots either
+side of each placed copy, one the camera shows whole as long as the staged
+spot (`seenMs`) first, then one it shows `COPIES_SEEN_MS` (500 ms), then
+the rest; of those the nearer, and of two as near the side it comes from
+(one riding in), else the right. A spot is passed over where it meets a
+copy placed or one still to come that stays (not over one placed), where
+it hides more than `COPIES_HIDDEN` of something else resting there that is
+drawn under it or more than that of the copy is behind something drawn
+over it (by `zIndex`, then the props' order), where it meets `avoid` (the
+narrator's corner, `box`), where the copy would not rest (`rests`, the
+precheck) and where the shot is not as good as before (`ok`, the builder's
+`asGood`). Only the keys from which the copy rests move (`restingAt`): its
+way there is as staged. What the place carried on is never moved; two of
+it one over the other are noted with `fixedWhy`. A copy with no such spot
+is left as it was, noted. `clearNarratorZone` (`stage/narrator.ts`), which
+sets each prop meeting the corner (or the presenter room) at its edge,
+runs `copiesApart` on what it moved, what it did not move `fixed` and the
+corner as `avoid`. The continuity check's STACK (`stackFlags`) counts two
+copies still in the camera's picture, more than `COPIES_HIDDEN` of one
+hidden, for `COPIES_SEEN_MS` or more: each drawing once per shot, at its
+worst.
 
 ## 20. Decisions
 

@@ -2870,3 +2870,53 @@ sliding it in from the frame's edge (a sack on a table did not walk there); putt
 (that changes what the shot before shows, and the thing may not belong there; it is the natural fix for one someone
 holds, left for later); dropping it (the story staged it there); and a rule in the renderer for every prop's first key
 (props brought on by someone, thrown in or flown in would grow too, and the scene builder's measure would not see it).
+
+## SW-069: Copies of one object stand side by side, never one over the other
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-808,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report.
+
+- **Why two sacks were one.** The plan can stage two copies of one drawing on one spot, and the render draws one over
+  the other: render 4's choreographer put two sacks of cash on one spot of the counting room's table twice, and the
+  place carried the pair on through eight more shots, so ten shots showed one sack where the story had two. Large
+  objects were stood side by side already (KI-790, SW-063); nothing did it for anything else. The narrator's corner
+  made more: its clearing sets each prop that meets the corner at the corner's edge, so two it moves land on one spot.
+- **The rule.** Where more than half of a copy would be hidden behind another copy of its drawing where both come to
+  rest, the later one in the plan's order is set beside the others, a fifth of its width between them: on the line it
+  rests on (the floor, or wholly on the top of the table it is on), in the picture, the nearer side first (one riding
+  in stops short on the side it comes from). A spot the camera shows whole for as long as the staged one comes first,
+  then one it shows for half a second, then the rest: in a close shot a copy set beside the other out of the picture
+  is still one the next wider shot of the place shows beside it. Copies no more than half over each other are left as
+  staged: a pile reads as two.
+- **Never worse in another way.** A copy is never set on another copy, nor on one still to come that stays where it is
+  (it would only stack the two the other way round); never over more than half of anything else resting there that the
+  render draws under it, nor with more than half of it behind something the render draws over it (a small copy stands
+  in front of a large thing, not behind it); never in the narrator's corner; only where it still rests (the precheck)
+  and the shot is as good as before in all else (the measure a join at a cut passes: valid, nothing new in the corner,
+  no one cut off, flights whole, nothing more under the captions, never still for longer). Where no spot passes, it is
+  left as staged, with a note saying why.
+- **Where not.** What the place carried on stays where it was left (moving it would be a jump at the cut); two it
+  carried on one over the other are noted. A copy that comes to rest out of the picture, flies, rides on a shape, is
+  part of the set or is a picture in a thought bubble is not one; nor is a large object (largeApart's).
+- **Where the corner is cleared too.** The corner's clearing (and the room kept for his presenter beats) sets copies
+  it moves out side by side clear of it, what it did not move staying put.
+- **Counted.** The continuity check names STACK: two copies of one drawing still, one over the other, more than half
+  of one hidden, for half a second or more in the camera's picture; each drawing once per shot, at its worst.
+- **How it is measured.** Story 1 rebuilt (no spend), as staged and with the roof as its twin: 10 shots with two sacks
+  drawn as one, now none; only those sacks moved, nothing else in the story; the continuity count unchanged at 7. 600
+  random stories: 1,026 copies set beside another; every pair still counted (303) noted, 154 with no room and 149
+  carried on so; no scene invalid. 31 deliberate breaks of the rule each fail a test.
+- **Left.** A pair the place carries on one over the other stays so. A crowded line has no room. The corner's clearing
+  can push a large thing a little further over a copy already set beside another (in 2 of 600 random stories). An
+  object staged wholly behind another drawing is not seen at all, copy or not, and no check counts it yet.
+
+Alternatives not taken: dropping the second copy (the story has two); setting the copies half over each other (copies
+staged so read as two and are left so, but side by side shows each whole); moving the first copy instead (the plan, or
+the place, put it there first, and a later shot of the place finds it there); moving what the place carried on (a jump
+at the cut, the fault KI-797 mended); a rule in the choreographer's instructions alone (a plan can still stage two on
+one spot, and the corner's clearing makes them by itself); and the builder's measure refusing, at each step, a change
+that leaves two copies one over the other that were not (tried: it refused a move whose only new pair was with a copy
+set beside the others in its turn, and so left a stack that need not be; the continuity check counts what is left
+instead).

@@ -17,6 +17,7 @@ import { toSetScale } from './set-scale.ts';
 import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
+import { copiesApart } from './copies.ts';
 import { seatedThrough } from './seated.ts';
 import { SAME_SPOT, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, flies, picturesIn } from './rules.ts';
@@ -664,6 +665,23 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const unstacked = unstacking ? guarded(owned.params, 'standing the large objects clear of what was carried on', unstacking) : { params: owned.params, notes: [] };
     if (unstacking && unstacked.params === unstacking.params) f.notes.push(...unstacking.notes);
     owned = { params: unstacked.params };
+    // Copies of one drawing side by side, never one over the other (KI-808): the plan's two sacks of cash on one spot
+    // were one sack, and the place carried them on so. What the place carried on stays where it was left; a copy set
+    // beside the others keeps to the line it rests on, in the camera's picture, where the shot is as good as before in all else.
+    const copying = copiesApart(owned.params, {
+      ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
+      surfaces: where,
+      ...(isLarge ? { large: isLarge } : {}),
+      fixed: carriedOn,
+      fixedWhy: 'the two are where the place left them at the cut',
+      sceneMs,
+      ...(rests ? { rests } : {}),
+      avoid: box,
+      ok: (before, after) => !!asGood(before, after, sceneMs, 0, sceneMs, { corner: box, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }),
+    });
+    const copied = guarded(owned.params, 'setting copies of one drawing side by side', copying);
+    if (copied.params === copying.params) f.notes.push(...copying.notes);
+    owned = { params: copied.params };
     // Whoever was in this place before is drawn at their size there (KI-763), whoever is new to it scaled with them...
     const sizing = a.places && place ? keepSizes(owned.params, sizings.get(place)) : null;
     const atSize = sizing ? guarded(owned.params, 'keeping people at their size', sizing) : { params: owned.params, notes: [] };

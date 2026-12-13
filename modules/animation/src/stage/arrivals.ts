@@ -39,7 +39,7 @@ export const ARRIVE_SEEN_MS = 500;
 const nameOf = (sprite: string) => sprite.split('/').pop()!.replace(/\.png$/, '');
 
 /** Whether a point of the set is in the picture the camera shows at a moment. */
-function inView(p: Pick<RenderStageParams, 'camera'>, ms: number, x: number, y: number): boolean {
+export function inView(p: Pick<RenderStageParams, 'camera'>, ms: number, x: number, y: number): boolean {
   const cam = cameraAt(p.camera.keys, ms);
   const sx = 0.5 + cam.zoom * (x - 0.5 - cam.x);
   const sy = 0.5 + cam.zoom * (y - 0.5 - cam.y);

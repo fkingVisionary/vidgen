@@ -84,6 +84,7 @@ import {
 import sharp from 'sharp';
 import type { JoinOpts, joinCut } from './build.ts';
 import { clearCaptionBand } from './captions.ts';
+import { copiesApart } from './copies.ts';
 import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
 import { leftEmpty } from './empty.ts';
 import { flightsWholeAt, stagesFlight } from './flight.ts';
@@ -440,9 +441,9 @@ function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corne
 
 /**
  * A stage scene with his corner clear (see the file's comment): actors, free props and pops moved right of it on the
- * set, then each camera key eased so nothing comes back into it on screen; checked at every frame. A scene that still
- * meets it (a staging that does not fit right of the corner, an object that cannot move) is not cleared: he steps
- * aside for it, and it keeps its own staging.
+ * set (copies of one drawing side by side, KI-808), then each camera key eased so nothing comes back into it on
+ * screen; checked at every frame. A scene that still meets it (a staging that does not fit right of the corner, an
+ * object that cannot move) is not cleared: he steps aside for it, and it keeps its own staging.
  */
 export function clearNarratorZone(input: RenderStageParams, sceneMs: number, corner: NarratorBox, opts: { fps: number; aspect?: SpriteAspect; surfaces?: SetSurfaces | null; large?: ReadonlySet<string>; band?: NarratorBox | null }): ClearedCorner {
   const { fps, aspect } = opts;
@@ -453,6 +454,19 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
   const props = clearProps(input.props, corner, opts.surfaces, aspect, opts.large);
   const pops = clearPops(input.pops, corner);
   let params: RenderStageParams = { ...input, actors: cast.actors, props: props.props, pops: pops.pops };
+  // Copies of one drawing it set down one over the other (it sets each at the corner's edge, so two moved there are
+  // drawn as one) set side by side clear of it instead (KI-808); what it did not move stays where it is.
+  const apart = props.moved
+    ? copiesApart(params, {
+        ...(aspect ? { aspect } : {}),
+        surfaces: opts.surfaces ?? null,
+        ...(opts.large ? { large: (sprite: string) => opts.large!.has(sprite) } : {}),
+        fixed: new Set(params.props.filter((y, n) => y === input.props[n])),
+        sceneMs,
+        avoid: corner,
+      })
+    : null;
+  if (apart?.notes.length) params = { ...params, props: apart.params.props };
   // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors.
   const boxes: Box[] = [...params.actors.map((a) => actorBox(a, aspect)), ...params.pops.map(popBox), ...params.props.filter((p) => p.attachTo === undefined).flatMap((p) => p.keys.filter((k, i) => !propMoving(p, k.atMs) || i === p.keys.length - 1).map((k) => propBox(p, k, aspect)))];
   const right = params.actors.length ? Math.min(1, Math.max(...params.actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN) : 0;
@@ -481,6 +495,7 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
   if (band && banded?.success && !stageIssues(banded.data, sceneMs).length) params = banded.data;
   if (cast.moved) notes.push(`${cast.moved} actor(s) moved right of the narrator's corner`);
   if (props.moved) notes.push(`${props.moved} prop(s) moved right of the narrator's corner`);
+  if (apart?.notes.length) notes.push(...apart.notes);
   if (pops.moved) notes.push(`${pops.moved} pop(s) moved right of the narrator's corner`);
   if (eased) notes.push(`${eased} camera key(s) eased so nothing comes back into the narrator's corner`);
   if (band && params === banded?.data) notes.push(...band.notes);

@@ -567,7 +567,7 @@ export interface PropIssue {
 }
 
 /** How far a prop's bottom may be from the line it rests on and still read as resting there. */
-const REST_TOLERANCE = 0.012;
+export const REST_TOLERANCE = 0.012;
 
 /**
  * The precheck on a scene as it will be rendered: no object is pasted in

@@ -2,11 +2,12 @@ import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageA
 import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
-import { blinksIn } from './arrivals.ts';
+import { blinksIn, inView } from './arrivals.ts';
+import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
-import { SAME_SPOT, stillThere, taken, thingItself } from './prop-cuts.ts';
+import { SAME_SPOT, SEEN_SCALE, inSet, stillThere, taken, thingItself } from './prop-cuts.ts';
 import { FRAME_ASPECT, isInsertCard } from './rules.ts';
 import { thoughtFaultAt } from './thoughts.ts';
 import { SAME_LINE } from './scale.ts';
@@ -68,6 +69,11 @@ import { SAME_LINE } from './scale.ts';
  * - BLINK (KI-807): an object comes on in the middle of the shot, in the picture, at a size a viewer sees, from one
  *   frame to the next (arrivals.ts blinksIn): not set down by someone drawn holding one like it, nor coming with a
  *   shape. The scene builder has such an object grow in where it can: this says where one still blinks in.
+ * - STACK (KI-808): two copies of one drawing drawn one over the other, more than COPIES_HIDDEN of one hidden behind the
+ *   other while both stand still in the camera's picture, for COPIES_SEEN_MS or longer (`aspect`: their pictures'
+ *   shapes): a viewer sees one where the story has two. The scene builder sets such copies side by side (copies.ts
+ *   copiesApart): this says where two are still drawn as one. Large objects are OVERLAP's; what flies, rides on a
+ *   shape, is part of the set or is a picture in a thought bubble is not measured.
  */
 
 /** The most shots of other places between two shots of one place that are still checked against each other. */
@@ -89,7 +95,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'THOUGHT';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -181,7 +187,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'BLINK', 'OVERLAP', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -213,6 +219,52 @@ function overlapFlags(s: ContinuityScene, large: (sprite: string) => boolean, as
   }
   if (!worst) return [];
   return [{ kind: 'OVERLAP', scene: s.id, from: s.id, cutaways: 0, object: worst.names, size: worst.by, detail: `OVERLAP ${s.id} objects ${worst.names}: standing in each other by ${pct(worst.by)} of the frame as the shot ${worst.at}` }];
+}
+
+/** STACK: copies of one drawing drawn one over the other (see the file's comment): each drawing once, at its worst. */
+function stackFlags(s: ContinuityScene, aspect?: SpriteAspect, large?: (sprite: string) => boolean): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  if (isInsertCard(p)) return [];
+  const fps = RENDER_LIMITS.fps;
+  const frame = 1000 / fps;
+  const last = Math.max(0, s.endMs - s.startMs - 1);
+  const frames = Math.max(1, Math.round(((s.endMs - s.startMs) * fps) / 1000));
+  const groups = new Map<string, RenderStageParams['props']>();
+  for (const prop of p.props) {
+    if (prop.attachTo !== undefined || prop.piece || large?.(prop.sprite) || !thingItself(p, prop)) continue;
+    groups.set(prop.sprite, [...(groups.get(prop.sprite) ?? []), prop]);
+  }
+  const out: ContinuityFlag[] = [];
+  for (const [sprite, props] of groups) {
+    if (props.length < 2) continue;
+    let worst = 0;
+    let count = 0;
+    let first = 0;
+    for (let f = 0; f < frames; f++) {
+      const ms = f * frame;
+      const near = f > 0 ? ms - frame : Math.min(last, frame);
+      // Each copy drawn still at this frame, at a size a viewer sees, in the set's picture and the camera's.
+      const still = props.flatMap((prop) => {
+        const here = propAt(prop, ms, 'calm');
+        const by = propAt(prop, near, 'calm');
+        if (!here || !by || here.scale < SEEN_SCALE || !inSet(here.x, here.y) || !inView(p, ms, here.x, here.y) || aloftAt(prop, here.y)) return [];
+        if (Math.abs(here.x - by.x) > 1e-3 || Math.abs(here.y - by.y) > 1e-3 || Math.abs(here.scale - by.scale) > 1e-3) return [];
+        const h = prop.height * here.scale;
+        return [{ x: here.x, y: here.y, h, w: (h * (aspect?.(prop.sprite) ?? 1)) / FRAME_ASPECT }];
+      });
+      let share = 0;
+      for (let m = 0; m < still.length; m++) for (let n = m + 1; n < still.length; n++) share = Math.max(share, hiddenShare(still[m]!, still[n]!));
+      if (share <= COPIES_HIDDEN) continue;
+      if (!count) first = ms;
+      count++;
+      worst = Math.max(worst, share);
+    }
+    const long = Math.round(count * frame);
+    if (long < COPIES_SEEN_MS) continue;
+    const name = poseName(sprite);
+    out.push({ kind: 'STACK', scene: s.id, from: s.id, cutaways: 0, object: name, size: worst, detail: `STACK ${s.id} ${name}: two copies drawn one over the other, ${pct(worst)} of one hidden, for ${long} ms from ${Math.round(first)} ms (a viewer sees one)` });
+  }
+  return out;
 }
 
 function cropFlags(s: ContinuityScene, aspect?: SpriteAspect): ContinuityFlag[] {
@@ -382,6 +434,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   for (const s of scenes) if (s.template === 'stage') out.push(...thoughtFlags(s));
   for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
+  for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   scenes.forEach((b, j) => {
     const cut = placeCut(scenes, j);
     if (!cut) return;
