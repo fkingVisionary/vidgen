@@ -1,6 +1,6 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageMotion, type StageProp, type StagePropKey } from '@docengine/core';
 import { cameraAt } from '@docengine/render';
-import { PROP_OPENING_MS, SEEN_SCALE, heldBetween, holdersOf, inLaterShape, inSet, type Holder } from './prop-cuts.ts';
+import { PROP_OPENING_MS, SEEN_SCALE, heldBetween, holdersOf, inLaterShape, inSet, ownAtCut, type Holder } from './prop-cuts.ts';
 import { flies, isInsertCard } from './rules.ts';
 
 /**
@@ -133,13 +133,16 @@ export function grownIn(prop: Pick<StageProp, 'keys'>, atMs: number, pop: boolea
  * down (someone who has one like it from the moment they are first seen in the shot, prop-cuts.ts holdersOf, and lets
  * go of it before the shot ends), or null where someone in the shot before it would be whole keeps one like it
  * (theirs). One each, those who set one down first, then those who keep theirs, nearest first; one no one has is the
- * place's (it is not in the map).
+ * place's (it is not in the map). Not someone here at the cut who had one like it in their hands as the place's last
+ * shot (`last`) ended and keeps it (KI-815): theirs is the one in their hands, and the one new at the cut is not.
  */
-export function whoseAtCut(p: RenderStageParams, fresh: readonly number[], sceneMs: number, large?: (sprite: string) => boolean): Map<number, number | null> {
+export function whoseAtCut(p: RenderStageParams, fresh: readonly number[], sceneMs: number, large?: (sprite: string) => boolean, last?: { params: RenderStageParams; sceneMs: number } | null): Map<number, number | null> {
   const out = new Map<number, number | null>();
   for (const sprite of new Set(fresh.map((n) => p.props[n]!.sprite))) {
     const copies = fresh.filter((n) => p.props[n]!.sprite === sprite);
     const holders = holdersOf(p, sprite, sceneMs, large);
+    const own = last ? ownAtCut(p, last, sprite) : new Set<string>();
+    const keepers = own.size ? holdersOf({ actors: p.actors.filter((a) => !own.has(a.id)) }, sprite, sceneMs, large) : holders;
     const pair = (who: Holder[]) => {
       const near = who.flatMap((h, w) => copies.filter((n) => !out.has(n)).map((n) => ({ w, n, d: Math.abs(p.props[n]!.keys[0]!.x - h.x) }))).sort((u, v) => u.d - v.d);
       const used = new Set<number>();
@@ -150,7 +153,7 @@ export function whoseAtCut(p: RenderStageParams, fresh: readonly number[], scene
       }
     };
     pair(holders.filter((h) => h.down !== null));
-    pair(holders.filter((h) => h.down === null && h.on < ARRIVE_AFTER_MS + GROW_MS));
+    pair(keepers.filter((h) => h.down === null && h.on < ARRIVE_AFTER_MS + GROW_MS));
   }
   return out;
 }
@@ -167,6 +170,8 @@ export interface ArrivalScene {
 export interface ArrivalOptions {
   /** By scene (its place in the scenes), the places in its props of those new at its cut within one place (continuity.ts newAtCuts). */
   appearing: ReadonlyMap<number, readonly number[]>;
+  /** By scene, the place in the scenes of the shot of its place its cut is compared with (continuity.ts lastShotsOf): who had what in their hands as it ended. */
+  before?: ReadonlyMap<number, number> | undefined;
   /** The stage's motion: on the cartoon's, a thing grows past its size and back. */
   motion: StageMotion;
   /** Whether a prop's drawing is a large object (a vehicle, a machine). */
@@ -193,7 +198,10 @@ export function arrivals(scenes: readonly ArrivalScene[], o: ArrivalOptions): { 
     if (isInsertCard(start)) return;
     const sceneMs = s.endMs - s.startMs;
     const fresh = new Set(o.appearing.get(i) ?? []);
-    const whose = whoseAtCut(start, [...fresh], sceneMs, o.large);
+    const k = fresh.size ? o.before?.get(i) : undefined;
+    const prev = k === undefined ? undefined : scenes[k];
+    const last = prev && prev.template === 'stage' ? { params: prev.params as RenderStageParams, sceneMs: prev.endMs - prev.startMs } : null;
+    const whose = whoseAtCut(start, [...fresh], sceneMs, o.large, last);
     const said: string[] = [];
     let p = start;
     start.props.forEach((prop, n) => {

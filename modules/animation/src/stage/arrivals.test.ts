@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ARRIVE_AFTER_MS, ARRIVE_POP, ARRIVE_SEEN_MS, GROW_MS, arrivals, blinksIn, blinksOut, grownIn, setDownKeys, whoseAtCut, type ArrivalOptions, type ArrivalScene } from './arrivals.ts';
 import { buildScenes } from './build.ts';
 import { propBox } from './captions.ts';
-import { continuityFlags, newAtCuts, type ContinuityScene } from './continuity.ts';
+import { continuityFlags, lastShotsOf, newAtCuts, type ContinuityScene } from './continuity.ts';
 import type { PlannedScene } from './plan.ts';
 import { PROP_OPENING_MS, SEEN_SCALE, holdersOf } from './prop-cuts.ts';
 
@@ -357,6 +357,37 @@ describe('an object new at a cut that someone in the shot has (KI-813)', () => {
     expect(whoseAtCut(p, [0, 1, 2], MS, (s) => s === SACK)).toEqual(new Map());
   });
 
+  it('someone here at the cut who had theirs in their hands as the place\'s last shot ended, and keeps it, has none new at the cut: it grows in (KI-815)', () => {
+    const had = scene([robber('a0', 0.3, [[0, 'carrying-a-sack']])], []);
+    const keeps = robber('a1', 0.3, [[0, 'carrying-a-sack']], here);
+    const p = scene([keeps], [prop('p1', SACK, 0.35)]);
+    expect(whoseAtCut(p, [0], MS)).toEqual(new Map([[0, null]]));
+    expect(whoseAtCut(p, [0], MS, undefined, { params: had, sceneMs: MS })).toEqual(new Map());
+    // Through arrivals, told which shot of the place came before: it grows in; not told, theirs, left as it was.
+    const scenes = [shot('SH001', 0, had), shot('SH002', 1, p)];
+    const r = run(scenes, new Map([[1, [0]]]), { before: lastShotsOf(scenes) });
+    expect(sizes(r.moved.get(1)!.props[0]!)).toEqual(GROWN);
+    expect(r.notes.get(1)).toEqual([growing]);
+    expect(run(scenes, new Map([[1, [0]]])).moved.size).toBe(0);
+    // One who had theirs and lets go of it in the shot still brings this one on as they do (KI-813).
+    const setsDown = robber('a1', 0.3, [[0, 'carrying-a-sack'], [1000, 'base']], here);
+    expect(whoseAtCut(scene([setsDown], [prop('p1', SACK, 0.35)]), [0], MS, undefined, { params: had, sceneMs: MS })).toEqual(new Map([[0, 1000]]));
+    // One who had none then, or whose shot before was another drawing's, keeps theirs and has it (KI-813).
+    for (const before of [scene([robber('a0', 0.3, [[0, 'base']])], []), scene([actor('a0', 'clerk', 0.3, { poses: [{ atMs: 0, sprite: sprite('clerk', 'carrying-a-sack') }] })], [])])
+      expect(whoseAtCut(p, [0], MS, undefined, { params: before, sceneMs: MS })).toEqual(new Map([[0, null]]));
+  });
+
+  it('lastShotsOf: the shot of its place each cut is compared with, just before it or before a short cutaway', () => {
+    const hangar = scene([], []);
+    expect(lastShotsOf([shot('SH001', 0, hangar), shot('SH002', 1, hangar), shot('SH003', 2, office()), shot('SH004', 3, hangar), shot('SH005', 4, office())])).toEqual(
+      new Map([
+        [1, 0],
+        [3, 1],
+        [4, 2],
+      ]),
+    );
+  });
+
   it("holdersOf: those with one like it from the moment they are first seen, and when each lets go of it before going off and before the shot's end", () => {
     const people = [
       robber('a1', 0.2, [[0, 'carrying-a-sack'], [1000, 'carrying-a-sack'], [1500, 'base']], here),
@@ -505,6 +536,18 @@ describe('in the scene builder (KI-807)', () => {
         `sack-of-cash is new at the cut (not there when the place's shot before ended): comes on ${ARRIVE_AFTER_MS} ms after the cut, as someone who has one like it from the moment they are first seen in the shot sets it down (KI-813)`,
       ]),
     );
+    expect(continuityFlags(built.final).filter((f) => f.object !== undefined && (f.kind === 'APPEAR' || f.kind === 'BLINK'))).toEqual([]);
+    expect(built.final.every((s) => RenderStageParams.safeParse(s.params).success)).toBe(true);
+  });
+
+  it('one new at the cut beside someone kept on with their own still in their hands is not theirs: it grows in (KI-815)', () => {
+    const robber = (poses: [number, string][], o: Partial<StageActor> = {}) => actor('a1', 'robber', 0.3, { poses: poses.map(([atMs, name]) => ({ atMs, sprite: sprite('robber', name) })), ...o });
+    const built = build([scene([robber([[0, 'carrying-a-sack']])], [prop('p1', BOXES, 0.7)]), scene([robber([[0, 'carrying-a-sack']], { enter: { atMs: 0, from: 'here' } })], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.45)])]);
+    expect(sizesOf(built, 1, 'p2')).toEqual([
+      [ARRIVE_AFTER_MS, 0],
+      [ARRIVE_AFTER_MS + 200, POP],
+      [ARRIVE_AFTER_MS + 300, 1],
+    ]);
     expect(continuityFlags(built.final).filter((f) => f.object !== undefined && (f.kind === 'APPEAR' || f.kind === 'BLINK'))).toEqual([]);
     expect(built.final.every((s) => RenderStageParams.safeParse(s.params).success)).toBe(true);
   });

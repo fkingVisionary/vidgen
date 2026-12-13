@@ -150,6 +150,38 @@ describe('people spaced clear of the solid things at their feet (KI-709)', () =>
     expect(spaceActors(p, aspect, new Set(), [], new Set(['robber']), undefined, undefined, false, floor, [CRATES]).params).toBe(p);
   });
 
+  it('it gives way where they stand, and only there: a newcomer is not stood in the rest of it (KI-815)', () => {
+    // The robber stands in the crates, held at the cut; the guard, new, is staged at their right, in the crates too.
+    const p = onMain([actor('robber', 0.33), actor('guard', 0.36)]);
+    const r = spaceActors(p, aspect, new Set(), [], new Set(['robber']), undefined, undefined, false, floor, [CRATES]);
+    const at = Object.fromEntries(r.params.actors.map((a) => [a.id, a.x]));
+    expect(at.robber).toBe(0.33);
+    expect(shareOver(at.robber!, hw, CRATES)).toBeGreaterThan(0.2);
+    expect(at.guard).toBeGreaterThan(at.robber!);
+    expect(shareOver(at.guard!, hw, CRATES)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(r.notes[0]).toMatch(/moved out of the crates on the left \(KI-709\) \(the 1 already standing here at the cut kept their spot where the room allowed\)$/);
+    // Not held: both moved out of them.
+    const free = spaceActors(p, aspect, new Set(), [], new Set(), undefined, undefined, false, floor, [CRATES]);
+    for (const a of free.params.actors) expect(shareOver(a.x, hw, CRATES)).toBeLessThanOrEqual(0.2 + 1e-6);
+  });
+
+  it('someone already standing here at the cut reaching a little into it is not moved for it (KI-815)', () => {
+    // The member of staff reaches 14% of their drawing's width into the crates: more than a person may lean into a
+    // solid thing, less than standing in it. The crates kept whole moved them 0.2% of the frame, so the scene builder
+    // gave the crates up whole (a held person is never moved) and a newcomer was stood in them.
+    const drawn = (0.15 * 0.5) / (16 / 9) / 2;
+    const p = onMain([actor('staff', 0.385), actor('robber', 0.32)]);
+    const share = shareOver(0.385, drawn, CRATES);
+    expect(share).toBeGreaterThan(0.1);
+    expect(share).toBeLessThan(0.2);
+    const r = spaceActors(p, aspect, new Set(), [], new Set(['staff']), undefined, undefined, false, floor, [CRATES]);
+    const at = Object.fromEntries(r.params.actors.map((a) => [a.id, a.x]));
+    expect(at.staff).toBe(0.385);
+    expect(shareOver(at.robber!, hw, CRATES)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(spacingFaults(r.params, aspect, new Set(), [], undefined, undefined, [CRATES]).overlaps).toBe(0);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
   it('with no room for them all clear of it, the scene is left as it was and says what is wrong', () => {
     const p = onMain([actor('a', 0.33), actor('b', 0.38), actor('c', 0.43), actor('d', 0.48), actor('e', 0.53), actor('f', 0.6)]);
     const wide: Solid = { label: 'the counting tables', y: 0.6, x0: 0.3, x1: 0.53 };
@@ -380,5 +412,26 @@ describe('a built scene keeps its people clear of the solid things at their feet
     expect(xs(built, 1).get('guard')).toBe(xs(built, 0).get('guard'));
     expect(shareOver(xs(built, 1).get('clerk')!, hw, desk)).toBeLessThanOrEqual(0.2 + 1e-6);
     expect(built.reports[1]!.notes).toContain('no room for them all clear of the filing cabinets without moving whoever is already standing here at the cut: not kept clear in this shot (KI-709)');
+  });
+
+  it('one that gave way for want of room keeps a newcomer out of it at the next cut, where the person in it stands still (KI-815)', () => {
+    // Five along the office and a long desk: no room for them all clear of it, so it gives way, and some stand in it.
+    const long: Solid = { label: 'the long desk', y: 0.88, x0: 0.3, x1: 0.7 };
+    const crowd = ['a', 'b', 'c', 'd', 'e'].map((id, i) => actor(id, 0.15 + i * 0.115));
+    const first = build([crowd], [long]);
+    expect(first.reports[0]!.notes).toContain('no room for them all clear of the long desk: not kept clear in this shot (KI-709)');
+    const [inIt, x] = [...xs(first, 0)].find(([, v]) => shareOver(v, hw, long) > 0.2)!;
+    // At the next cut only one of them is still here, and a newcomer is staged in the rest of the desk beside them.
+    const side = x < (long.x0 + long.x1) / 2 ? 1 : -1;
+    const fresh = actor('newcomer', x + side * 0.1, { enter: { atMs: 1000, from: 'none' } });
+    expect(shareOver(fresh.x, hw, long)).toBeGreaterThan(0.2);
+    const built = build([crowd, [actor(inIt, crowd.find((a) => a.id === inIt)!.x), fresh]], [long]);
+    expect(xs(built, 0)).toEqual(xs(first, 0));
+    const now = xs(built, 1);
+    // They stand where they stood, in the desk; the newcomer stands clear of it, not in the rest of it.
+    expect(now.get(inIt)).toBe(x);
+    expect(shareOver(now.get('newcomer')!, hw, long)).toBeLessThanOrEqual(0.2 + 1e-6);
+    expect(built.reports[1]!.notes.some((n) => /not kept clear in this shot/.test(n))).toBe(false);
+    expect(built.reports[1]!.notes.some((n) => /moved out of the long desk \(KI-709\)/.test(n))).toBe(true);
   });
 });

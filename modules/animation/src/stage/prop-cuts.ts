@@ -162,12 +162,7 @@ export const TAKE_SEEN_MS = 100;
 export function takersOf(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): Taker[] {
   const thing = thingWords(nameOf(sprite));
   if (!thing.length) return [];
-  const end = Math.max(0, last.sceneMs - 1);
-  const had = new Set(
-    last.params.actors
-      .filter((a) => (a.enter.from === 'here' || a.enter.atMs <= end) && (!a.exit || a.exit.atMs > end) && holding(a.poses[poseIndexAt(a.poses, end)]!.sprite, thing))
-      .map(drawingOf),
-  );
+  const had = hadAtEnd(last, thing);
   return p.actors
     .flatMap((a): Taker[] => {
       const held = firstHeld(a, thing);
@@ -176,6 +171,46 @@ export function takersOf(p: Pick<RenderStageParams, 'actors'>, last: { params: P
       return own ? [] : [{ id: a.id, atMs: held.atMs, x: a.x, all: holdsMany(held.sprite, thing) }];
     })
     .sort((u, v) => u.atMs - v.atMs);
+}
+
+/** The drawings of those drawn holding one like the thing as a place's last shot ended (KI-809): theirs, still in their hands at the cut. */
+function hadAtEnd(last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, thing: readonly string[]): Set<string> {
+  const end = Math.max(0, last.sceneMs - 1);
+  return new Set(
+    last.params.actors
+      .filter((a) => (a.enter.from === 'here' || a.enter.atMs <= end) && (!a.exit || a.exit.atMs > end) && holding(a.poses[poseIndexAt(a.poses, end)]!.sprite, thing))
+      .map(drawingOf),
+  );
+}
+
+/** Those here at the cut whose drawing held one like the thing as the place's last shot ended (KI-815): theirs is the one in their hands. */
+export function ownAtCut(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): Set<string> {
+  const thing = thingWords(nameOf(sprite));
+  if (!thing.length) return new Set();
+  const had = hadAtEnd(last, thing);
+  return new Set(p.actors.filter((a) => a.enter.from === 'here' && had.has(drawingOf(a))).map((a) => a.id));
+}
+
+/**
+ * Those here at the cut with their own one like the thing in their hands (their drawing held one as the place's last
+ * shot ended) who never let go of it from the cut until a prop of it comes on (`atMs`), or until they go: that prop is
+ * not theirs set down, they still have theirs (KI-815: a robber kept on from the cut with their phone, and the phone
+ * the last shot left on the floor beside them read as theirs, set down 1.5 s in, so it vanished at the cut). Not one
+ * carrying several (carrying the boxes): they may set one down and keep the rest.
+ */
+export function keepingTheirs(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string, atMs: number): Set<string> {
+  const thing = thingWords(nameOf(sprite));
+  const own = ownAtCut(p, last, sprite);
+  return new Set(
+    p.actors
+      .filter((a) => {
+        if (!own.has(a.id)) return false;
+        const off = a.exit ? a.exit.atMs : Infinity;
+        const shown = a.poses.filter((x, i) => i === poseIndexAt(a.poses, 0) || (x.atMs > 0 && x.atMs < off && x.atMs <= atMs));
+        return shown.every((x) => holding(x.sprite, thing) && !holdsMany(x.sprite, thing));
+      })
+      .map((a) => a.id),
+  );
 }
 
 /** Whether someone in the new shot takes up the object a place's last shot left in it at some time (takersOf). */
@@ -272,11 +307,13 @@ function takenUntil(prop: StageProp, atMs: number): StagePropKey[] | null {
  * Whether someone on the stage at some time from `fromMs` until `toMs` is drawn in a pose named for an object of this
  * drawing (carrying two boxes, setting the boxes down, offering the tray): the object is in their hands then. A large
  * object (`large`: a vehicle, a machine) is in no one's hands (KI-810): a pose named for it has them at it, in it or by it.
+ * Not those in `except`.
  */
-export function heldBetween(p: Pick<RenderStageParams, 'actors'>, sprite: string, fromMs: number, toMs: number, large?: (sprite: string) => boolean): boolean {
+export function heldBetween(p: Pick<RenderStageParams, 'actors'>, sprite: string, fromMs: number, toMs: number, large?: (sprite: string) => boolean, except: ReadonlySet<string> = new Set()): boolean {
   const thing = large?.(sprite) ? [] : thingWords(nameOf(sprite));
   if (!thing.length) return false;
   return p.actors.some((a) => {
+    if (except.has(a.id)) return false;
     const on = Math.max(fromMs, a.enter.from === 'here' ? 0 : a.enter.atMs);
     const off = Math.min(toMs, a.exit ? a.exit.atMs : Infinity);
     if (on >= off) return false;
@@ -601,7 +638,9 @@ function matched(left: readonly LeftObject[], props: readonly StageProp[]): Map<
  *   frame, however late its first key (render 4's boxes at the hangar door came back 2.8 s into one shot), unless it
  *   comes with a shape. Where someone has one like it in their hands until then, it is where it was left until someone
  *   takes it up, then in their hands until it is set down where the shot puts it (KI-809); taken up at the cut, it is
- *   as staged. Where the one with it in their hands brought their own (brought), it is theirs, not the one left.
+ *   as staged. Where the one with it in their hands brought their own (brought), it is theirs, not the one left. Not
+ *   someone who has their own from the last shot in their hands all the while it is not on (keepingTheirs, KI-815): they
+ *   set nothing down, and it is the one left.
  * - At a straight cut, an object the new shot does not stage at all is carried on where it was left, from the first
  *   frame to the last (`kept1`, `kept2`…), or until someone in the shot takes it up (KI-809, takersOf: from then it is
  *   in their hands; each takes the copy nearest them; taken up at the cut, it is not carried on), unless the shot
@@ -647,7 +686,7 @@ export function objectsKept(
   let props = p.props.map((prop, n) => {
     const first = prop.keys[0]!;
     if (!pairs.has(n) || first.atMs <= 0 || inLaterShape(p, first.x, first.y)) return prop;
-    if (!heldBetween(p, prop.sprite, 0, first.atMs, big)) {
+    if (!heldBetween(p, prop.sprite, 0, first.atMs, big, keepingTheirs(p, last, prop.sprite, first.atMs))) {
       opened.push(first.atMs);
       return fromTheStart(prop);
     }

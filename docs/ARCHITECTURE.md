@@ -3445,8 +3445,11 @@ of it; the front-most first). The spacing takes a solid thing's whole
 width as floor no one stands on, a person leaning at most
 `BODY_IN_FRONT` (20%) of their width into it, as into a large object's
 middle (`spaceActors`, `solids`; `spacingFaults` counts `inSolid`); one
-that someone already standing there at the cut stands in gave way in an
-earlier shot of the place and is not kept clear. The scene builder
+that someone already standing there at the cut reaches into gave way for
+them in an earlier shot of the place and gives way where they stand, and
+only there (KI-815, SW-077, `outside`): the rest of it is kept clear of
+the others (the whole of it gave way before, so a newcomer could be
+stood in it). The scene builder
 (`build.ts`) tries its ways of spacing from the one that keeps the most
 (room for the poses of the place's later shots, then the shot's own
 poses, then squeezed: KI-764, KI-774) and in each keeps clear all the
@@ -3667,10 +3670,13 @@ popped everyone in again at each cut and turned people round where someone
 new came on beside them. The scene builder (`build.ts`, option `places`)
 now looks at the next scene's staging as it stages each one
 (`stage/places.ts`):
-- `alreadyHere`: an entrance at the cut (a pop-up, or a walk-on within
-  `AT_THE_CUT_MS`) by someone still standing in the place when its last
-  shot ended is made 'here' from the first frame; a walk-on later keeps
-  its entrance.
+- `alreadyHere`: an entrance by someone still standing in the place when
+  its last shot ended is made 'here' from the first frame: a pop-up or a
+  walk-on, at the cut or later in the shot (KI-815, SW-077: a later one
+  had them vanish at the cut and come on again), opening in the pose and
+  facing they came on in, with no hop from before it (`onFromTheCut`:
+  what the shot staged for them before their entrance was never seen).
+  Whoever walked off before the cut keeps their entrance.
 - `leaveBeforeCut`: whoever the next shot of the place does not open on
   walks off before the cut (`LEAVE_MS` 750 before it, or `SEEN_MS` 400
   after their last action but at least `LEAVE_MIN_MS` 600 before it), out
@@ -3725,6 +3731,20 @@ now looks at the next scene's staging as it stages each one
   everyone (`clearOf`), rather than vanish at the cut; the scene's notes
   count them (story 1's newspaper reader in the police office, SH015,
   would otherwise walk off behind him).
+  Since KI-815 (SW-077) they are fitted in the order that lets most of
+  them go (each order of up to `MAX_ORDERED`, 4, is tried: fewest left
+  without a way off, then fewest newcomers made to wait, then fewest
+  popped away; the order they stood in where those tie), and where
+  someone the shot brings on as it opens stands where they would walk, or
+  walks on past them, the newcomer comes on a moment later instead, once
+  they have gone (`inWayOf`, `roomAt`: the soonest time, `LEAVE_STEP_MS`
+  apart, up to `LEAVE_AFTER_MS` + `NEAR_SPOT_MS`), only where nothing of
+  the shot is timed by their coming on (`waitsFor`: on for `LEAVE_MIN_MS`
+  at least after, no pose, turn, hop or line of theirs, no thought shown,
+  no shape, word or object coming on or moving and no camera move until
+  their entrance is done), someone of the shot before only within
+  `AT_THE_CUT_MS` of the cut, and their walk on passing no one and not
+  the narrator's corner where it did not as staged; the notes count them.
   Since KI-811 (SW-072) someone the place's next shot (joined to this
   one by a cut, not a dip: `next`) has pop up as it opens (within
   `AT_THE_CUT_MS`) with their head where it was at the cut, on the same
@@ -4479,6 +4499,13 @@ or a drawing.
   check of his corner holds each person where the stage draws them; a
   walk left by him is counted on the presenter report (its overlaps)
   and fails its check. See `waysClear` above.
+- No one vanishing at a cut for the order they go in or a newcomer in
+  their way (KI-815, SW-077, `alreadyHere`, `onFromTheCut` and
+  `leaveAfterCut` in `stage/places.ts`): someone still here whom the
+  next shot brings on again later is there from its first frame, and
+  those walking off just after the cut go in the order that lets most of
+  them go, a newcomer in their way coming on once they have gone; what
+  is left is VANISH, with the reason in the notes.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4900,6 +4927,13 @@ counted in `grown`. One whose holder keeps theirs is left as it was, noted.
 Someone first drawn holding one later takes one up: it grows in. One that
 cannot come on as set down (it moves before then, or `asGood` refuses it)
 is noted and brought on as one no one has.
+Someone here at the cut whose drawing held one like it as the place's
+last shot ended, and who never lets go of it until a prop of it comes on,
+has theirs in their hands (KI-815, SW-077: `ownAtCut`, `keepingTheirs`;
+not one carrying several): the one the last shot left is that one, there
+from the first frame, not theirs set down; and one new at the cut is not
+theirs (`whoseAtCut` is told the place's last shot, `lastShotsOf` in
+`stage/continuity.ts`): it grows in.
 
 ### Copies of one object side by side (KI-808, SW-069)
 

@@ -6,7 +6,7 @@ import { captionHits, clearCaptionBand } from './captions.ts';
 import { OBJECT_SIZE_SEEN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, objectsBefore, objectsKept, objectsLeft, propsFolded, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
+import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -335,6 +335,41 @@ describe('the objects a place was left with, in its next shot (KI-766)', () => {
       ],
       ['kept1', [[0, 0.3, 1]]],
     ]);
+  });
+
+  it('someone kept on with their own in their hands all along set nothing down: one the shot brings on where one was left is that one, from the first frame (KI-815)', () => {
+    const PHONE = 'cast/props/burner-phone.png';
+    const robber = (id: string, poses: [number, string][], o: Partial<StageActor> = {}) => actor(id, 'robber', 0.42, { poses: poses.map(([atMs, name]) => ({ atMs, sprite: sprite('robber', name) })), ...o });
+    // The last shot ended with the robber holding their phone and a phone on the floor beside them.
+    const before = last(scene([robber('r0', [[0, 'base'], [3000, 'offering-phone']])], [prop('p1', PHONE, 0.45)]));
+    const here = { enter: { atMs: 0, from: 'here' as const } };
+    // Here from the cut with theirs still in their hands all through; the shot brings a phone on where the one left lies, 1.5 s in.
+    const keeps = robber('r1', [[0, 'offering-phone']], here);
+    const late = prop('p1', PHONE, 0.45, 1500);
+    expect([ownAtCut(scene([keeps], [late]), before, PHONE), keepingTheirs(scene([keeps], [late]), before, PHONE, 1500)]).toEqual([new Set(['r1']), new Set(['r1'])]);
+    const r = objectsKept(scene([keeps], [late]), before, true);
+    expect(timed(r.params)).toEqual([['p1', [[0, 0.45, 1]]]]);
+    expect(r.notes).toEqual(['1 object(s) where the last shot of this place left them, there from the first frame rather than coming on 1500 ms in (KI-766)']);
+    // Gone with theirs before it comes on: the same.
+    expect(keepingTheirs(scene([{ ...keeps, exit: { atMs: 1000, to: 'left' } }], [late]), before, PHONE, 1500)).toEqual(new Set(['r1']));
+    // Letting go of it as it comes on, or before: theirs, set down there, as before (KI-809), and the one left carried on.
+    for (const at of [1500, 1000]) {
+      const setsDown = robber('r1', [[0, 'offering-phone'], [at, 'base']], here);
+      expect(keepingTheirs(scene([setsDown], [late]), before, PHONE, 1500)).toEqual(new Set());
+      expect(timed(objectsKept(scene([setsDown], [late]), before, true).params)).toEqual([
+        ['p1', [[1500, 0.45, 1]]],
+        ['kept1', [[0, 0.45, 1]]],
+      ]);
+    }
+    // Not one carrying several: they may set one down and keep the rest.
+    expect(keepingTheirs(scene([robber('r1', [[0, 'carrying-the-phones']], here)], [late]), last(scene([robber('r0', [[0, 'carrying-the-phones']])], [prop('p1', PHONE, 0.45)])), PHONE, 1500)).toEqual(new Set());
+    // Nor one who had none in their hands as the last shot ended (taken up at the cut, KI-809), nor one who comes on after the cut.
+    const empty = last(scene([robber('r0', [[0, 'base']])], [prop('p1', PHONE, 0.45)]));
+    expect([ownAtCut(scene([keeps], [late]), empty, PHONE), keepingTheirs(scene([keeps], [late]), empty, PHONE, 1500)]).toEqual([new Set(), new Set()]);
+    expect(timed(objectsKept(scene([keeps], [late]), empty, true).params)).toEqual([['p1', [[1500, 0.45, 1]]]]);
+    expect(ownAtCut(scene([robber('r1', [[0, 'offering-phone']], { enter: { atMs: 300, from: 'left' } })], [late]), before, PHONE)).toEqual(new Set());
+    // Nor where the thing has no name to hold it by.
+    expect(ownAtCut(scene([keeps], []), before, 'cast/props/x.png')).toEqual(new Set());
   });
 });
 

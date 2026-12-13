@@ -3228,3 +3228,71 @@ larger change for no better answer); storing the refused schemas in the database
 costs nothing and a few minutes once a deploy); sending again more than once (a second refusal means the work-around
 did not work, and the normal price is the safe answer); and turning the batch off for the staging (the owner chose
 batch mode for its half price).
+
+
+## SW-077: Someone still standing at a cut is kept or walks off rather than vanish, and a solid thing gives way only where they stand
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-815,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report.
+
+- **Why.** The continuity check counts someone standing as a place's shot ends who is not there as its next opens
+  (VANISH): to a viewer they blink out of the room at the cut. After KI-814, 300 random stories (KI-811's, with the
+  narrator) still had 72, and story 1 rebuilt 6. Four causes. Someone the next shot stages to come on again later in
+  it vanished at the cut and came back (31 of the 72): only an entrance within `AT_THE_CUT_MS` was kept from the first
+  frame. Of those with no time to walk off before the cut (KI-792), some had their walk off just after it blocked only
+  by the order they were tried in (one walking off passed another still standing, whose every way was then blocked,
+  where the other way round both went), or by someone the next shot brings on as it opens where they stand or walking
+  on past them (the choreographer, not knowing they were still there, staged a newcomer on their spot). The rest had no
+  way off clear of the narrator's corner. Objects too: someone kept on from the cut with their own phone in their
+  hands, beside a phone the last shot left on the floor, was taken as setting that one down 1.5 s in (KI-813), so the
+  floor's phone vanished at the cut. And fixing story 1's case stood a newcomer in the middle of the depot's crates: a
+  solid thing someone already standing there at the cut reaches into gave way whole for them (KI-709), so others could
+  be placed in it; story 1 had 10 people in solid things, most on the basement's stairs.
+- **The rule.** Someone still standing at the cut whom the next shot of the place brings on again, at the cut or
+  later, is there from its first frame (`alreadyHere`), opening in the pose and facing they came on in, with no hop
+  from before it (`onFromTheCut`: what the shot staged for them before their entrance was never seen); their lines
+  stay. Those with no time to walk off before the cut walk off just after it (`leaveAfterCut`) in the order that lets
+  most of them go: each order of up to `MAX_ORDERED` (4, so 24 orders) is tried; fewest left without a way off, then
+  fewest newcomers made to wait, then fewest popped away; the order they stood in where those tie. Where someone the
+  shot brings on as it opens stands where they would walk, or walks on past them, the newcomer comes on a moment later
+  instead, once they have gone (the soonest time, `LEAVE_STEP_MS` apart, up to `LEAVE_AFTER_MS` + `NEAR_SPOT_MS`,
+  1.2 s; their walks tried before the pop), only where nothing of the shot is timed by the newcomer's coming on
+  (`waitsFor`: on for `LEAVE_MIN_MS` at least after, no pose, turn, hop or line of theirs, no thought shown, no shape,
+  word or object coming on or moving and no camera move until their entrance is done), someone of the shot before
+  only within `AT_THE_CUT_MS` of the cut (as the continuity check and `walkBackOn` take them), and a walk on passing
+  no one and not the narrator's corner where it did not as staged; the scene's notes count them. Someone here at the
+  cut whose drawing held one like an object as the place's last shot ended, and who never lets go of it until a prop
+  of it comes on (`keepingTheirs`, `ownAtCut`; not one carrying several), set nothing down: the one left is that one,
+  there from the first frame; and one new at the cut is not theirs (`whoseAtCut`, told the place's last shot by
+  `lastShotsOf`): it grows in. A solid thing someone already standing there at the cut reaches into gives way where
+  they stand, and only there (`outside` in `spaceActors`): the rest of it is kept clear of the others.
+- **How it is measured.** No spend: every story built with this code and with the code before. KI-814's random
+  stories, 300 at seed 1: people vanishing at a cut 72 to 13, walks off just after a cut 164 to 189, 23 shots with a
+  newcomer made to wait; 300 at seed 2: 56 to 11; seed 1 again at the channel's 3 s still limit: 74 to 14; each left
+  with no way off clear of the narrator's corner. Out and back 4 to 7, 6 to 9 and 4 to 7: in each, 3 people who
+  vanished at a cut now walk off just after it and are back where they stood at the place's next cut, with no clear
+  way back on (KI-812's left). KI-809's 400 pick-up stories: flags 431 to 389 (people gone at a cut 47 to 10, objects
+  there from the cut 38 to 34); KI-813's 300 set-down stories: people gone at a cut 17 to 3, objects there from the
+  cut 19 to 15; nothing new in any. The earlier checks' 1,500 random stories: the same. None of those has a solid
+  thing: a random-layout check of the solid things through the builder's own search (3 seeds, 4,000 layouts each)
+  stood a newcomer in one about 1,830 times a seed before and 660 now, with no layout newly short of room and no one
+  already standing there moved more. Story 1 rebuilt as staged: continuity 14 to 13 (a member of the depot's staff
+  no longer vanishes at the SH054 to SH055 cut); people in solid things 10 in 6 shots to 4 in 3 (the basement's
+  stairs kept clear: its shots' median zoom 2.00 instead of 1.84, 9 shots changed); stage issues, captions and empty
+  shots the same. Tests: 16 new and 1 rewritten. Of 35 deliberate breaks, 33 fail a test; the other 2 change nothing
+  (an early refusal in `inWayOf` that `waitsFor` repeats; the KI-811 trial built without the place's last shot, both
+  of whose builds compare like with like, the final pass told).
+- **Left.** 13 of the 300 still vanish at a cut, each with no way off clear of the narrator's corner and no room to
+  pop away, counted with the reason in the notes. The 3 more out and back above. A newcomer made to wait comes on up
+  to 1.2 s later than staged. Story 1 keeps 4 people in solid things: two at SH018's table and chairs and one at
+  SH044's desk (the free floor short for the shot, KI-787), and one at the edge of SH068's shelves of crates, with no
+  room clear of both the stairs and the shelves without moving someone already standing there. The report counts
+  them only in each shot's note ("not kept clear in this shot"), not as a total.
+
+Alternatives not taken: telling the choreographer who is still standing at each cut (a prompt change and a re-staging
+of every story, and a newcomer could still be staged on their spot); popping away whoever a newcomer blocks (a pop is
+itself a jump, so it stays the last resort, after the walks and the wait); keeping the newcomer's time and moving
+their spot (the spacing places them, and moving them past someone still walking off would put them in that walk);
+and moving someone already standing in a solid thing out of it (a jump at the cut: it gives way where they stand).

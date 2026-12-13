@@ -417,6 +417,19 @@ export function newAtCuts(scenes: readonly ContinuityScene[]): Map<number, numbe
   return out;
 }
 
+/**
+ * By scene (its place in `scenes`), the place in them of the shot of its place its cut is compared with (placeCut: just
+ * before it, or before a short cutaway). The scene builder's arrivals reads who had what in their hands as it ended.
+ */
+export function lastShotsOf(scenes: readonly ContinuityScene[]): Map<number, number> {
+  const out = new Map<number, number>();
+  scenes.forEach((_, j) => {
+    const cut = placeCut(scenes, j);
+    if (cut) out.set(j, cut.k);
+  });
+  return out;
+}
+
 /** Who is standing in the place when the first shot of a cut ends (`elsewhere`: whoever a shot between showed elsewhere, not compared). */
 const standingAtEnd = (c: PlaceCut, headAt: HeadPlace, elsewhere: ReadonlySet<string | null> = new Set()): Seen[] =>
   c.A.actors

@@ -1,4 +1,5 @@
 import { RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
+import { facingAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import { AT_THE_CUT_MS, SPOT_MOVED, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, heldAtCut, isRoom, keepBlocking, movedHere, placesOf, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehicleInPicture, vehiclesThatFit } from './places.ts';
@@ -292,15 +293,61 @@ describe('no one pops up again at a cut (CUT-3)', () => {
     expect(r.params.actors.map((a) => a.enter.from)).toEqual(['here', 'here', 'none']);
     expect(r.notes).toEqual(['2 person(s) already standing here at the cut, as in the shot before']);
   });
-  it('someone who left, a walk-on later in the shot and another place keep their entrance', () => {
-    const before = standingAfter(scene(HANGAR, [exiting(actor('a1', 'crew-1', 0.4)), actor('a2', 'crew-2', 0.6)]), HANGAR);
-    const walk = { ...actor('b3', 'crew-2', 0.6), enter: { atMs: AT_THE_CUT_MS, from: 'left' as const } };
+  it('someone who left keeps their entrance, popping up or walking on later; another place keeps everyone\'s', () => {
+    const before = standingAfter(scene(HANGAR, [exiting(actor('a1', 'crew-1', 0.4)), exiting(actor('a2', 'crew-2', 0.6)), actor('a3', 'mechanic', 0.8)]), HANGAR);
+    const walk = { ...actor('b2', 'crew-2', 0.6), enter: { atMs: AT_THE_CUT_MS, from: 'left' as const } };
     expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-1', 0.4), walk]), before, HANGAR).params.actors.map((a) => a.enter)).toEqual([
       { atMs: 0, from: 'none' },
       { atMs: AT_THE_CUT_MS, from: 'left' },
     ]);
-    expect(alreadyHere(scene(BASE, [actor('b1', 'crew-2', 0.6)]), before, BASE).notes).toEqual([]);
-    expect(alreadyHere(scene(HANGAR, [actor('b1', 'crew-2', 0.6)]), null, HANGAR).notes).toEqual([]);
+    expect(alreadyHere(scene(BASE, [actor('b1', 'mechanic', 0.8)]), before, BASE).notes).toEqual([]);
+    expect(alreadyHere(scene(HANGAR, [actor('b1', 'mechanic', 0.8)]), null, HANGAR).notes).toEqual([]);
+  });
+  it('someone still standing at the cut whom the shot walks on later had no time to walk off: there from the first frame (KI-815)', () => {
+    const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
+    const walk = { ...actor('b1', 'crew-1', 0.4), enter: { atMs: AT_THE_CUT_MS, from: 'left' as const } };
+    const latest = { ...actor('b2', 'crew-2', 0.6), enter: { atMs: 2400, from: 'right' as const } };
+    const newcomer = { ...actor('b3', 'mechanic', 0.8), enter: { atMs: 1200, from: 'left' as const } };
+    const r = alreadyHere(scene(HANGAR, [walk, latest, newcomer]), before, HANGAR);
+    expect(r.params.actors.map((a) => a.enter)).toEqual([{ atMs: 0, from: 'here' }, { atMs: 0, from: 'here' }, { atMs: 1200, from: 'left' }]);
+    expect(r.notes).toEqual([
+      '2 person(s) already standing here at the cut, as in the shot before',
+      `2 of them staged to come on ${AT_THE_CUT_MS} ms or more into the shot: still standing here at the cut (no time to walk off in the shot before), so there from its first frame (KI-815)`,
+    ]);
+  });
+  it('someone kept on from the first frame opens as they came on: what the shot staged for them before their entrance was never seen (KI-815)', () => {
+    const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4)]), HANGAR);
+    const pose = (key: string) => `cast/characters/crew-1/${key}.png`;
+    const walk: StageActor = {
+      ...actor('b1', 'crew-1', 0.4),
+      enter: { atMs: 1100, from: 'left' },
+      poses: [
+        { atMs: 0, sprite: pose('holding-the-phone') },
+        { atMs: 400, sprite: pose('base') },
+        { atMs: 1100, sprite: pose('shrug') },
+        { atMs: 2000, sprite: pose('pointing') },
+      ],
+      flip: true,
+      turns: [500, 1500],
+      hops: [200, 1100, 1800],
+      talk: [[300, 900]],
+    };
+    const [r] = alreadyHere(scene(HANGAR, [walk]), before, HANGAR).params.actors;
+    // In the pose they came on in from the first frame, those after it as staged.
+    expect(r!.poses).toEqual([
+      { atMs: 0, sprite: pose('shrug') },
+      { atMs: 2000, sprite: pose('pointing') },
+    ]);
+    // Facing as they came on (turned once by then), turning later as staged.
+    expect([r!.flip, r!.turns]).toEqual([undefined, [1500]]);
+    expect([0, 1499, 1500].map((t) => facingAt(r!, t))).toEqual([facingAt(walk, 1100), facingAt(walk, 1100), facingAt(walk, 1500)]);
+    // No hop from before they came on; their line stays: they are here, talking.
+    expect([r!.hops, r!.talk, r!.enter]).toEqual([[1100, 1800], [[300, 900]], { atMs: 0, from: 'here' }]);
+    // Facing the other way by then: flipped from the first frame.
+    expect(alreadyHere(scene(HANGAR, [{ ...walk, flip: false }]), before, HANGAR).params.actors[0]!.flip).toBe(true);
+    // Nothing staged before their entrance that a viewer would have missed: all as staged.
+    const plain: StageActor = { ...walk, poses: [{ atMs: 0, sprite: pose('shrug') }, { atMs: 2000, sprite: pose('pointing') }], turns: [1500], hops: [1100] };
+    expect(alreadyHere(scene(HANGAR, [plain]), before, HANGAR).params.actors[0]).toEqual({ ...plain, enter: { atMs: 0, from: 'here' } });
   });
   it('someone still standing who walks on at the cut, timed by the first word, is there from the first frame (KI-740)', () => {
     const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);

@@ -44,8 +44,11 @@ import type { SetSurfaces, Solid } from './surfaces.ts';
  * shelving, stairs, a desk, a dock): people are drawn over the set, never behind what is painted in it, so one drawn
  * over a stack of crates whose front comes to their feet stands inside it (render 4 rebuilt with the depot's floors
  * stood a robber over the counting room's crates). The whole of such a thing is taken floor, a person leaning into it
- * as into a large object's middle. One that someone already standing here at the cut stands in gave way in an earlier
- * shot of the place: it is not kept clear in this one, since moving them out of it would be a jump at the cut.
+ * as into a large object's middle. One that someone already standing here at the cut reaches into gave way for them in
+ * an earlier shot of the place: moving them out of it would be a jump at the cut, so it gives way where they stand, and
+ * only there (KI-815): the rest of it is kept clear of the others. Render 4's depot kept a member of staff at a cut
+ * where they had stood sorting bundles, their later poses reaching a little into the crates on the right; the crates
+ * gave way whole for them, and a newcomer was stood in the middle of the crates.
  */
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
@@ -258,6 +261,16 @@ function halfWidths(actors: readonly StageActor[], aspect: SpriteAspect, later?:
 const cornerHalfWidths = (actors: readonly StageActor[], aspect: SpriteAspect, hw: readonly number[], later?: LaterPoses): number[] =>
   actors.map((a, i) => Math.max(hw[i]!, actorHalfWidth({ height: a.height, poses: [...allPoses(a, later)] }, aspect)));
 
+/**
+ * What is left of a solid thing at people's feet (KI-709) outside the stretches given (where those already standing here
+ * at the cut stand, KI-815): the parts either side of them, each as wide as it is, named as the whole is.
+ */
+function outside<K extends PaintedSpan>(k: K, taken: readonly (readonly [number, number])[]): K[] {
+  let parts: [number, number][] = [[k.x0, k.x1]];
+  for (const [l, r] of taken) parts = parts.flatMap(([a, b]): [number, number][] => (r <= a || l >= b ? [[a, b]] : [...(l > a ? [[a, l] as [number, number]] : []), ...(r < b ? [[r, b] as [number, number]] : [])]));
+  return parts.length === 1 && parts[0]![0] === k.x0 && parts[0]![1] === k.x1 ? [k] : parts.filter(([a, b]) => b - a > 1e-9).map(([x0, x1]) => ({ ...k, x0, x1 }));
+}
+
 /** How much of a person's drawing (centre `x`, half width `w`) is over a stretch of the picture. */
 const overSpan = (x: number, w: number, [l, r]: readonly [number, number]) => Math.max(0, Math.min(r, x + w) - Math.max(l, x - w));
 /** Whether a person (centre `x`, half width `w`) stands in a solid thing: more than BODY_IN_FRONT of their width over it (KI-709). */
@@ -294,8 +307,10 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   if (p.actors.length === 0) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const hw = halfWidths(order, aspect, later);
-  // A solid thing someone already standing here at the cut stands in gave way in an earlier shot of the place (KI-709).
-  const clearOf = solids.filter((k) => !order.some((a, i) => hold.has(a.id) && standsIn(a.x, hw[i]!, k)));
+  // A solid thing someone already standing here at the cut reaches into gave way for them in an earlier shot of the
+  // place (KI-709): it gives way where they stand, and only there (KI-815).
+  const heldAt = order.flatMap((a, i) => (hold.has(a.id) ? [[a.x - hw[i]!, a.x + hw[i]!] as const] : []));
+  const clearOf = solids.flatMap((k) => outside(k, heldAt));
   const faults = spacingFaults(p, aspect, large, painted, corner, later, clearOf);
   if (!faults.overlaps && !faults.inFront && !faults.inCorner && !faults.inSolid) return { params: p, notes: [] };
   // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles and the

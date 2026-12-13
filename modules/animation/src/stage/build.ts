@@ -2,7 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
-import { MAX_CUTAWAYS, backAtCuts, newAtCuts } from './continuity.ts';
+import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
@@ -976,6 +976,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
           const three = [w, { ...x, params: here }, { ...following, params: there }];
           const came = arrivals(three, {
             appearing: newAtCuts(three),
+            before: lastShotsOf(three),
             motion,
             ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}),
             ok: (j, before, after) => {
@@ -1091,6 +1092,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const look = { ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     const came = arrivals(final, {
       appearing: a.places ? newAtCuts(final) : new Map(),
+      before: a.places ? lastShotsOf(final) : new Map(),
       motion,
       ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}),
       ok: (i, before, after) => {
