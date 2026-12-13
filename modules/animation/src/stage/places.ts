@@ -650,12 +650,12 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  * No one vanishes at a straight cut for want of time to walk off before it (SYS-1, KI-792): someone still standing in
  * the place when the shot just before ended, for whom leaveBeforeCut found no time to walk off after their last action
  * (a shrug or a hop on that shot's last words), and whom this shot does not stage at all, is still here at the cut as
- * they were (where they stood, facing the way they faced, in the pose they ended in) and walks off just after it: as
- * soon as they have been seen SEEN_MS after their last action (across the cut; a beat after it at the soonest), within
- * LEAVE_AFTER_MS of it, standing up first from a seated, kneeling or crouching pose (their base drawing, where the
- * render has it), turning to the way they go as they set off; someone sitting on a seat (`seated`) pops away where
- * they sit instead (SYS-1g). Story 1 rebuilt from render 4's choreography cut from a
- * room to the same room without someone this way 6 times.
+ * they were (facing the way they faced, in the pose they ended in, their head where it was: the pose drawn on its own,
+ * with no sideways move, stands that much further over, KI-817) and walks off just after it: as soon as they have been
+ * seen SEEN_MS after their last action (across the cut; a beat after it at the soonest), within LEAVE_AFTER_MS of it,
+ * standing up first from a seated, kneeling or crouching pose (their base drawing, where the render has it), turning to
+ * the way they go as they set off; someone sitting on a seat (`seated`) pops away where they sit instead (SYS-1g).
+ * Story 1 rebuilt from render 4's choreography cut from a room to the same room without someone this way 6 times.
  *
  * `p` is the shot as staged, its camera final: they are fitted in last and change nothing of it. Staged with the
  * shot's own people, they had the spacing move those people away from them, the place's newcomers drawn at their size
@@ -665,21 +665,24 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  * - Only where the shot shows them: their head inside the frame as it opens (as the continuity check has it). Out of
  *   it, the shot's framing has left them, and no one is seen to vanish.
  * - By the first of their ways that is clear (afterCutWays): standing no closer to anyone on with them than the overlap
- *   rule allows (spacingFaults), their walk passing no one (passes), no one's walk on or off passing them, and clear of
- *   what the shot keeps clear for the narrator (`clear`: the narrator's corner, the room for a presenter beat, the walk
- *   off seen as the stage draws it: KI-814). One with no clear way pops away where they stand as soon as they may, as
- *   one seated does, where that is clear (story 1's newspaper reader in the police office, SH015, would otherwise walk
- *   off behind the narrator); one for whom even that is not clear vanishes at the cut.
+ *   rule allows (spacingFaults), the two drawn as they are at each moment both stand at their spots (KI-817: the
+ *   spacing's own measure counts a pose's sideways move both ways, which left people with room to walk off popping away
+ *   or vanishing), not counting one who stood as close at the cut (there from its first frame as the shot before left
+ *   them: its spacing stood them so), their walk passing no one (passes), no one's walk on or off passing them, and
+ *   clear of what the shot keeps clear for the narrator (`clear`: the narrator's corner, the room for a presenter beat,
+ *   the walk off seen as the stage draws it: KI-814). One with no clear way pops away where they stand as soon as they
+ *   may, as one seated does, where that is clear (story 1's newspaper reader in the police office, SH015, would
+ *   otherwise walk off behind the narrator); one for whom even that is not clear vanishes at the cut.
  * - In the order that lets most of them go (KI-815): one walking off can be in another's way, so each order of up to
  *   MAX_ORDERED of them is tried (fewest left without a way off, then fewest newcomers made to wait, then fewest popped
  *   away). Where someone this shot brings on stands where they would walk, or walks on past them, the newcomer comes on
  *   a moment later instead, once they have gone (the soonest time, LEAVE_STEP_MS apart, up to LEAVE_AFTER_MS +
- *   NEAR_SPOT_MS; their walks tried before the pop): only where nothing of the shot is timed by the newcomer's coming on
- *   (waitsFor: on for LEAVE_MIN_MS at least, no pose, turn, hop or line of theirs, no thought shown, no shape, word or
- *   object coming on or moving and no camera move until their entrance is done), someone of the shot before only within
- *   AT_THE_CUT_MS of the cut, and a walk on that passes no one and keeps clear of the narrator's corner where it did as
- *   staged. 300 random stories vanished 72 people at a cut within one place this way or for want of time (alreadyHere);
- *   13 now, each with no way off clear of the narrator's corner.
+ *   NEAR_SPOT_MS; their walks tried before the pop): only where nothing of the shot is timed by the newcomer's coming
+ *   on (waitsFor: on for LEAVE_MIN_MS at least, no pose but the one they come on in, turn, hop or line of theirs, no
+ *   thought shown, no shape, word or object coming on or moving and no camera move until their entrance is done),
+ *   someone of the shot before only within AT_THE_CUT_MS of the cut, and a walk on that passes no one and keeps clear
+ *   of the narrator's corner where it did as staged. 300 random stories vanished 72 people at a cut within one place
+ *   this way or for want of time (alreadyHere); 13 now, each with no way off clear of the narrator's corner.
  * - Not a person drawn more than once at the cut (copies of one drawing, which the plan no longer stages: STAGE-1), nor
  *   one this shot draws at all (a walk off here would draw them twice in it), nor where this shot is too short for the
  *   walk (over LEAVE_MIN_MS before its end) or already draws as many people as a stage can.
@@ -744,10 +747,39 @@ export function leaveAfterCut(
   const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
   const walksOn = (b: StageActor) => b.enter.from === 'left' || b.enter.from === 'right';
   const walksOff = (b: StageActor) => b.exit?.to === 'left' || b.exit?.to === 'right';
-  // Clear of everyone on the stage: no one stood on (the spacing's rule), walked past, or walking past them.
+  // Someone's drawing at a moment, on their own: the pose they show then drawn where it is (its move in where they
+  // stand), facing as they do then.
+  const drawnAt = (x: StageActor, ms: number): StageActor => {
+    const { turns: _turns, exit: _exit, ...rest } = x;
+    const shown = x.poses[poseIndexAt(x.poses, ms)]!;
+    const { dx: _dx, ...pose } = shown;
+    const flip = facingAt(x, ms);
+    return { ...rest, x: x.x + poseShift({ height: x.height, flip }, shown), poses: [{ ...pose, atMs: 0 }], enter: { atMs: 0, from: 'here' }, flip };
+  };
+  // When someone stands at (or about) their spot (spacing.ts): from coming on, once there if they walk on, until a little after they set off.
+  const spot = (x: StageActor): [number, number] => [x.enter.atMs + (walksOn(x) ? NEAR_SPOT_MS : 0), x.exit ? x.exit.atMs + NEAR_SPOT_MS : Number.POSITIVE_INFINITY];
+  const tooClose = (c: StageActor, b: StageActor) => spacingFaults({ actors: [c, b], props: [] }, o.aspect!).overlaps > 0;
+  // Each person of the shot before (drawn once) as they stood at the cut.
+  const stoodAtCut = new Map(last.params.actors.filter((x) => atCut(x) && before.get(personOf(x) ?? '') === 1).map((x) => [personOf(x)!, drawnAt(x, end - 1)]));
+  // Stood on: closer to someone than the overlap rule allows (the spacing's), the two drawn as they are at each moment
+  // both stand at their spots (a pose's sideways move one way only: the spacing counts it both ways), unless they stood
+  // as close at the cut (KI-817): there from the first frame as the shot before left them (`c` is, where its head was),
+  // the shot before's spacing stood them so.
+  const stoodOn = (c: StageActor, b: StageActor): boolean => {
+    if (!o.aspect) return false;
+    const [c0, c1] = spot(c);
+    const [b0, b1] = spot(b);
+    const from = Math.max(c0, b0);
+    const to = Math.min(c1, b1);
+    if (from >= to) return false;
+    const was = b.enter.from === 'here' && b.enter.atMs === 0 ? stoodAtCut.get(personOf(b) ?? '') : undefined;
+    if (was && tooClose(drawnAt(c, 0), was)) return false;
+    const changes = [...c.poses, ...b.poses].map((x) => x.atMs).concat(c.turns ?? [], b.turns ?? []);
+    return [from, ...changes.filter((t) => t > from && t < to)].some((t) => tooClose(drawnAt(c, t), drawnAt(b, t)));
+  };
+  // Clear of everyone on the stage: no one stood on, walked past, or walking past them.
   const clearOf = (c: StageActor, all: readonly StageActor[]): boolean =>
-    (!o.clear || o.clear(c)) &&
-    all.every((b) => !(o.aspect && spacingFaults({ actors: [c, b], props: [] }, o.aspect).overlaps) && !passes(c, b, 'off', look) && !(walksOn(b) && passes(b, c, 'on', look)) && !(walksOff(b) && passes(b, c, 'off', look)));
+    (!o.clear || o.clear(c)) && all.every((b) => !stoodOn(c, b) && !passes(c, b, 'off', look) && !(walksOn(b) && passes(b, c, 'on', look)) && !(walksOff(b) && passes(b, c, 'off', look)));
   const taken = new Set(p.actors.map((a) => a.id));
   const fresh = (id: string): string => {
     for (let k = 1; ; k++) {
@@ -825,7 +857,8 @@ export function leaveAfterCut(
   const waitsFor = (b: StageActor, atMs: number, all: readonly StageActor[]): StageActor | null => {
     if (b.enter.from === 'here' || (inLast.has(personOf(b) ?? '') && atMs >= AT_THE_CUT_MS) || atMs + LEAVE_MIN_MS > Math.min(b.exit?.atMs ?? sceneMs, sceneMs)) return null;
     const by = atMs + STAGE_MOTION.actionMs;
-    const own = [...b.poses.slice(1).map((x) => x.atMs), ...(b.turns ?? []), ...b.hops, ...b.talk.map(([t]) => t)];
+    // A pose from their entrance on (the one they come on in shows when they do: it comes on with them).
+    const own = [...b.poses.slice(1).filter((x) => x.atMs > b.enter.atMs).map((x) => x.atMs), ...(b.turns ?? []), ...b.hops, ...b.talk.map(([t]) => t)];
     if (own.some((t) => t < by) || timedOn.some((t) => t < by)) return null;
     const d: StageActor = { ...b, enter: { atMs, from: b.enter.from } };
     if (!walksOn(b)) return d;
@@ -867,7 +900,7 @@ export function leaveAfterCut(
     // Standing up takes a moment after the cut (afterCutWays): in a shot too short for it, they walk off as they are.
     const w: AfterCut = { from, until, standsUp: low && showing.sprite !== base && o.has(base) && Math.max(from, TURN_FROM) <= until };
     const flip = facingAt(a, end);
-    const out: StageActor = {
+    const plain: StageActor = {
       id: outIds.get(a)!,
       poses: [{ atMs: 0, sprite: showing.sprite }],
       x: a.x,
@@ -880,6 +913,10 @@ export function leaveAfterCut(
       zIndex: a.zIndex,
       ...(a.label ? { label: a.label } : {}),
     };
+    // Their head where it was at the cut (KI-817): the pose they show drawn on its own, with no sideways move, stands
+    // that much further over (as one staying through the shot does: stayFor).
+    const shift = headOf(a, end - 1) - headOf(o.dress?.([plain])[0] ?? plain, 0);
+    const out = Math.abs(shift) < 1e-9 ? plain : { ...plain, x: plain.x + shift };
     // Setting off one way: standing up, and turning to the way they go, as they set off.
     const setOff = (way: { atMs: number; to: 'left' | 'right' }): StageActor => {
       let poses: StagePose[] = [...out.poses, ...(w.standsUp ? [{ atMs: way.atMs, sprite: base }] : [])];

@@ -192,6 +192,28 @@ describe('nor for want of time: someone with no time to walk off before the cut 
     expect(as.poses.map((x) => x.sprite)).toEqual([sprite('reader', 'seated-at-desk'), sprite('reader', 'seated-at-desk')]);
   });
 
+  it('their head is where it was at the cut, the pose they show drawn on its own (KI-817)', () => {
+    // The pose they ended in is drawn with a sideways move (its head kept on the pose before it, KI-735): their head is
+    // not where they stand. Walking off, they show the pose drawn on its own (its move is the shot before's), moved by
+    // as much: 300 random stories jumped heads so at the cut by up to 1.1% of the frame.
+    const moved: StageActor = { ...shrug, poses: [shrug.poses[0]!, { ...shrug.poses[1]!, dx: 0.1 }] };
+    const head = 0.62 - (0.1 * 0.5) / (16 / 9);
+    const out = leaveAfterCut(scene(HANGAR, []), MS, last([moved]), calm).params.actors[0]!;
+    expect(out.poses).toEqual([{ atMs: 0, sprite: sprite('reader', 'shrug') }, { atMs: TURN_FROM, sprite: sprite('reader', 'shrug') }]);
+    expect(out.x).toBeCloseTo(head, 9);
+    // As the build draws them (each pose at its size with the head kept in place): standing up from a seat as they set
+    // off, the head where it was at the cut and kept there as they stand up.
+    const pic = new Map([[sprite('reader', 'seated-at-desk'), { x: 0.3, aspect: 0.9 }], [sprite('reader'), { x: 0.5, aspect: 0.5 }]]);
+    const headAt = headPlaceOf((x) => pic.get(x));
+    const dress = (xs: StageActor[]) => withHeadsKept(scene(HANGAR, xs), (x) => pic.get(x)).actors;
+    const sat = dress([actor('a2', 'reader', 0.3, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('reader') }, { atMs: 1000, sprite: sprite('reader', 'seated-at-desk') }] })])[0]!;
+    expect(sat.poses[1]!.dx).toBeGreaterThan(0.1);
+    const place = (x: StageActor, ms: number) => x.x + headAt({ height: x.height, flip: facingAt(x, ms) }, x.poses[poseIndexAt(x.poses, ms)]!);
+    const up = leaveAfterCut(scene(HANGAR, []), MS, last([sat]), { ...calm, dress, headAt }).params.actors[0]!;
+    expect(up.poses.map((x) => x.sprite)).toEqual([sprite('reader', 'seated-at-desk'), sprite('reader')]);
+    for (const ms of [0, TURN_FROM - 1, TURN_FROM]) expect(place(up, ms)).toBeCloseTo(place(sat, MS - 1), 9);
+  });
+
   it('changes nothing for someone this shot stages (later as well), someone who left before the cut, a person drawn twice, another place, a shot too short for the walk, or a shot that opens framed away from them', () => {
     const none = (p: RenderStageParams, l: ReturnType<typeof last> | null, sceneMs = MS) => {
       const r = leaveAfterCut(p, sceneMs, l, calm);
@@ -238,6 +260,25 @@ describe('nor for want of time: someone with no time to walk off before the cut 
     const up = leaveAfterCut(scene(HANGAR, [actor('a1', 'officer', 0.15, { enter: { atMs: 0, from: 'here' } })]), MS, last([seated]), look).params.actors[1]!;
     expect([up.exit, up.turns]).toEqual([{ atMs: TURN_FROM, to: 'right' }, undefined]);
     expect(up.poses).toEqual([{ atMs: 0, sprite: sprite('reader', 'seated-at-desk') }, { atMs: TURN_FROM, sprite: sprite('reader') }]);
+  });
+
+  it('stood on only as the drawings stand at each moment, and not by someone as close as they stood at the cut (KI-817)', () => {
+    const look = { ...calm, aspect: () => 0.5 };
+    const blocked = '1 person(s) still here at the cut vanish at it: no way off just after it is clear of the people here';
+    const point = (dx: number) => [{ atMs: 0, sprite: sprite('officer') }, { atMs: 200, sprite: sprite('officer', 'point'), dx }];
+    const officer = (x: number, o: Partial<StageActor> = {}) => actor('a1', 'officer', x, { enter: { atMs: 0, from: 'here' }, ...o });
+    // Beside the reader at the cut, as the shot before stood them (closer than the overlap rule allows): the reader walks
+    // off from there, by the side away from them.
+    const near = leaveAfterCut(scene(HANGAR, [officer(0.6)]), MS, last([officer(0.6), shrug]), look);
+    expect([near.notes, near.params.actors[1]!.exit]).toEqual([[note()], { atMs: TURN_FROM, to: 'right' }]);
+    // Standing elsewhere at the cut, this shot has them there: the reader's every way is stood on, as before.
+    expect(leaveAfterCut(scene(HANGAR, [officer(0.6)]), MS, last([officer(0.3), shrug]), look).notes).toEqual([blocked]);
+    // Clear of the reader at the cut, they take a pose a moment in that moves its drawing away from them: the spacing
+    // counts a pose's sideways move both ways, but it is drawn one way only, and the reader walks off. Moved towards
+    // the reader, past the overlap rule while they still stand there, it blocks them.
+    const away = leaveAfterCut(scene(HANGAR, [officer(0.49, { poses: point(-0.1) })]), MS, last([officer(0.49), shrug]), look);
+    expect(away.notes).toEqual([note()]);
+    expect(leaveAfterCut(scene(HANGAR, [officer(0.49, { poses: point(0.1) })]), MS, last([officer(0.49), shrug]), look).notes).toEqual([blocked]);
   });
 
   it('two still here at the cut go one after the other: the one behind waits until the way is clear', () => {
@@ -361,6 +402,9 @@ describe('nor for want of room: whoever this shot brings on where someone still 
     const own = (atMs: number): Partial<StageActor>[] => [point(atMs), { turns: [atMs] }, { hops: [atMs] }, { talk: [[atMs, atMs + 500]] }];
     for (const o of own(by - 1)) expect(on(o)).toEqual([blocked]);
     for (const o of own(by)) expect(on(o)).toEqual([walk(), waited]);
+    // The pose they come on in (from their entrance) comes on with them, later (KI-817); one after it is theirs.
+    expect(on({ enter: { atMs: 100, from: 'none' }, ...point(100) })).toEqual([walk(), waited]);
+    expect(on({ enter: { atMs: 100, from: 'none' }, ...point(101) })).toEqual([blocked]);
     // On for less than LEAVE_MIN_MS after.
     expect(on({ exit: { atMs: 300 + LEAVE_MIN_MS - 1, to: 'none' } })).toEqual([blocked]);
     expect(on({ exit: { atMs: 300 + LEAVE_MIN_MS, to: 'none' } })).toEqual([walk(), waited]);

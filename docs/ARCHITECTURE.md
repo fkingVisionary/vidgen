@@ -3342,7 +3342,11 @@ are now code:
   sideways so the head stays where the first upright pose had it
   (`withHeadsKept`; `StagePose.dx`, a share of the actor's height, -0.5 to
   0.5, mirrored with the actor; lying or flying poses wider than 1.2 times
-  their height, unmeasured ones and moves over 0.25 stay put). The
+  their height, unmeasured ones and moves over 0.25 stay put). The pose a
+  person opens a shot in is never moved: a sideways move left on it
+  (someone kept on from the cut opens in the pose they came on in, its
+  head kept on a pose since taken off: KI-815) is folded into where they
+  stand, where every step before stood them (KI-817, SW-079). The
   renderer draws the pose that far to the side (`poseShiftOf`) and keeps
   the name label over the head; staging's boxes (`figureAt`,
   `actorHalfWidth`, the spacing) count the move, and a place remembers each
@@ -3685,7 +3689,9 @@ now looks at the next scene's staging as it stages each one
   had them vanish at the cut and come on again), opening in the pose and
   facing they came on in, with no hop from before it (`onFromTheCut`:
   what the shot staged for them before their entrance was never seen).
-  Whoever walked off before the cut keeps their entrance.
+  Whoever walked off before the cut keeps their entrance. KI-818 (open):
+  `keepPosing` then takes that pose a snap after the cut, not when the
+  shot has them come on.
 - `leaveBeforeCut`: whoever the next shot of the place does not open on
   walks off before the cut (`LEAVE_MS` 750 before it, or `SEEN_MS` 400
   after their last action but at least `LEAVE_MIN_MS` 600 before it), out
@@ -3749,11 +3755,22 @@ now looks at the next scene's staging as it stages each one
   they have gone (`inWayOf`, `roomAt`: the soonest time, `LEAVE_STEP_MS`
   apart, up to `LEAVE_AFTER_MS` + `NEAR_SPOT_MS`), only where nothing of
   the shot is timed by their coming on (`waitsFor`: on for `LEAVE_MIN_MS`
-  at least after, no pose, turn, hop or line of theirs, no thought shown,
+  at least after, no pose but the one they come on in, which comes on
+  with them (KI-817), no turn, hop or line of theirs, no thought shown,
   no shape, word or object coming on or moving and no camera move until
   their entrance is done), someone of the shot before only within
   `AT_THE_CUT_MS` of the cut, and their walk on passing no one and not
   the narrator's corner where it did not as staged; the notes count them.
+  Since KI-817 (SW-079) they stand with their head where it was at the
+  cut (the pose they show, drawn on its own with no sideways move, stands
+  that much further over), and a way off is refused only where the two
+  drawings, as they are at each moment both stand at their spots (from
+  coming on, once there if they walk on, until a little after they set
+  off: the spacing's window), are closer than the overlap rule allows,
+  and not by someone who stood as close at the cut (there from the first
+  frame as the shot before left them: its spacing stood them so). The
+  spacing's own measure counts a pose's sideways move both ways, and so
+  turned away walks there was room for.
   Since KI-811 (SW-072) someone the place's next shot (joined to this
   one by a cut, not a dip: `next`) has pop up as it opens (within
   `AT_THE_CUT_MS`) with their head where it was at the cut, on the same

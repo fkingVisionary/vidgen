@@ -3165,6 +3165,11 @@ under SW-063's rule: a check any story's build runs, a fix it makes by itself, a
   instead of 4 (the drawn check inside the builder's own measure), small beside a render. Tests: 13 new (9 over the rules one at a time and in the scene builder, 4
   over a whole narration). Of 34 deliberate breaks of the new rules, 18 failed a test at first; the other 16 (15
   missed, one first mistyped) now fail new cases.
+  Story 1's figures here are render 4's staging as it was (with copies of one drawing in 52 of its 107 shots, which
+  the plan no longer stages: STAGE-1). As the plan stages it (one drawing per person; measured after, 2026-12-13): 11
+  people in 11 shots walked past his corner, all by the left, 8 of them in shots he is on in, to none (the scenes'
+  notes name 13 people who now come on or go off where they stand, 10, or walk the other way, 3); continuity 0 before
+  and after; 34 shots changed, 22 of them with a camera moving a little.
 - **Left.** A walk the story staged by his side becomes a pop even where it heads for a door the set paints there
   (doors are not read, KI-727). Someone with no clear way off and no room to pop away still vanishes at the cut,
   counted. The narrator's own later camera nudges (the sets' lines kept off him, KI-743) have their own guard, not
@@ -3284,6 +3289,13 @@ under SW-063's rule: a check any story's build runs, a fix it makes by itself, a
   shots the same. Tests: 16 new and 1 rewritten. Of 35 deliberate breaks, 33 fail a test; the other 2 change nothing
   (an early refusal in `inWayOf` that `waitsFor` repeats; the KI-811 trial built without the place's last shot, both
   of whose builds compare like with like, the final pass told).
+  Story 1's figures here, above and below are render 4's staging as it was (with copies of one drawing in 52 of its
+  107 shots, which the plan no longer stages: STAGE-1). As the plan stages it (one drawing per person; measured after,
+  2026-12-13): continuity 0 to 1 (a man reading a newspaper moved 2% of the frame at the SH121 to SH122 cut: KI-817,
+  fixed by SW-079); no one vanishing at a cut, before or after; people in solid things 2 in 1 shot (SH018's table and
+  chairs) before and after; 18 shots changed (15 by KI-817's cause, put back by SW-079; 2 by KI-818's, someone already
+  here whom a shot brings on later taking the pose they come on in just after the cut; 1 a repeated pose dropped, with
+  no change seen).
 - **Left.** 13 of the 300 still vanish at a cut, each with no way off clear of the narrator's corner and no room to
   pop away, counted with the reason in the notes. The 3 more out and back above. A newcomer made to wait comes on up
   to 1.2 s later than staged. Story 1 keeps 4 people in solid things: two at SH018's table and chairs and one at
@@ -3327,6 +3339,10 @@ runs, a fix it makes by itself, a count on the report.
   it was. Tests: 7 new and 1 changed. Of 15 deliberate breaks, 14 fail a test; the 15th, the job leaving the check
   out of the report, fails none (the job's list of checks is run only by the render tests, as for the continuity and
   flight checks).
+  Story 1's figures here are render 4's staging as it was (with copies of one drawing in 52 of its 107 shots, which
+  the plan no longer stages: STAGE-1). As the plan stages it (one drawing per person; measured after, 2026-12-13): 2
+  people in 1 shot (SH018's table and chairs), with the code before KI-815 and before KI-814 too; so what is left in
+  story 1 is those 2. Built as KI-816: LIVE at `0272bad` (2026-12-13 11:24 UTC).
 - **Left.** The 4 in story 1, as KI-815 left them: SH018's and SH044's free floor short for the shot (KI-787), and
   SH068's with no room clear of both the stairs and the shelves without moving someone already standing there.
 
@@ -3335,3 +3351,56 @@ staging meets the same floor: what the spacing could not keep clear it could not
 (the video is still worth watching, and the owner decides); and counting only the shots whose note says a solid thing
 gave way (later passes, the narrator's corner among them, move people after the spacing, so only the scenes as
 rendered tell who is left in one).
+
+## SW-079: Someone kept on at a cut, or walking off just after it, keeps their head where it was
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "a lot of small nuances and ensuring they don't reappear
+in similar ways on the future regardless of the topic". Built as KI-817, under SW-063's rule: a check any story's
+build runs, a fix it makes by itself, a count on the report.
+
+- **Why.** Story 1 as the plan stages it (one drawing per person) had one continuity finding left after KI-815: the
+  man reading a newspaper in the police office moved 2% of the frame at the SH121 to SH122 cut. Someone kept on from
+  the cut opens in the pose they came on in (KI-815), and that pose was drawn with a sideways move: its head kept on a
+  pose since taken off before it (KI-740). The step that keeps each head in place at a change of pose
+  (`withHeadsKept`) measures every pose from the opening one, so it set that move again from nothing, while every step
+  before it had stood the person by where the pose was drawn: they moved by the move, at the cut, and the spacing,
+  which places each person by their first pose (KI-774), moved 13 more of story 1's shots with them. A new randomized
+  check of where each person's head is at every cut within one place, drawn as the renderer draws it (300 random
+  stories at each of two seeds), found more of the class: someone walking off just after a cut (KI-792) was stood
+  where they stood with the sideways move of the pose they show dropped, so their head jumped at the cut, just before
+  they walked. 155 heads moved 0.2% of the frame or more at a cut, 77 of them 1.25% or more (what the continuity check
+  counts as a move), up to 4%.
+- **The rule.** The pose someone opens a shot in is never moved: a sideways move left on it is folded into where they
+  stand (`withHeadsKept`), where every step before already stood them; nothing else changes. Someone walking off just
+  after a cut has their head where it was at the cut: the pose they show, drawn on its own with no sideways move,
+  stands that much further over (`leaveAfterCut`), as someone staying through the shot already did (KI-811). Keeping
+  their head there showed the walk off's overlap rule to be stricter than the spacing's own: it measured them with the
+  spacing's reach, which counts a pose's sideways move both ways, so some with room to walk off popped away or
+  vanished instead. A way off is now refused only where the two drawings, as they are at each moment both stand at
+  their spots (from coming on, once there if they walk on, until a little after they set off: the spacing's own
+  window), are closer than the overlap rule allows, and not by someone who stood as close at the cut (there from the
+  first frame as the shot before left them: its spacing stood them so). And the pose a newcomer comes on in no longer
+  stops them coming on a moment later (`waitsFor`: it comes on with them).
+- **How it is measured.** No spend. Story 1 as the plan stages it: continuity 1 to 0 (the reader stays put); 15 shots
+  back where they were before KI-815; people in solid things (2, in SH018), empty shots (8), stage issues (0) and
+  captions the same. The new check, 600 random stories against the code before: heads moving 0.2% of the frame or more
+  at a cut 155 to 46, 1.25% or more 77 to 23, the largest 4% before and after (one left at seed 2, there before too);
+  people moving at a cut 93 to 29, vanishing 12 to 6 (each now walking off), appearing (15) and changing pose (8) the
+  same; no opening pose moved, before or after. 2 people move at a cut who did not: one in a story where someone who
+  vanished now walks off (the shots after differ), one moved by the shot's own spacing (KI-819). The 13 earlier
+  randomized checks give the same results. Tests: 4 new and 2 changed. Of 8 deliberate breaks of the new rules (the
+  walk off's head, the entrance pose, the exemption at the cut and its width, the drawings at each moment, the moments
+  measured, their window, and the fold), each fails a test.
+- **Left.** KI-818: someone already standing at the cut whom the shot brings on later takes the pose they come on in
+  just after the cut, not when the shot has them come on (story 1's officer pushes the door in SH022 1.35 s early, and
+  the masked man in SH031 hops 2 s after he stands). KI-819: the shot's own spacing can still move someone standing at
+  the cut (29 people in the 600 stories, none in story 1): it counts a pose's sideways move both ways, as the walk
+  off's rule did.
+
+Alternatives not taken: measuring the spacing's spot by the opening pose as drawn rather than folding its move into
+where they stand (the head-keeping step would still have set the move again; folding gives the same drawing with one
+number fewer, and every later check reads where they stand); placing the walk off by their feet as before (their head
+jumps at the cut, where the eye is); and keeping the spacing's measure for the walk off while letting through only
+those who stood as close at the cut (tried: alone it changed nothing, as the poses after the cut still counted both
+ways).

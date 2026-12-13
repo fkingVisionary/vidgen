@@ -1,5 +1,5 @@
 import type { RenderStageParams, StageActor, StagePose } from '@docengine/core';
-import { poseShiftOf } from '@docengine/render';
+import { facingAt, poseShiftOf } from '@docengine/render';
 import sharp from 'sharp';
 import { FRAME_ASPECT } from './rules.ts';
 
@@ -462,12 +462,18 @@ export const headPlaceOf =
  * first pose's, at their scales (withPoseScales first). The first upright measured pose is the anchor; a pose not
  * measured, lying or flying (wider than UPRIGHT), or that would move by more than MAX_POSE_SHIFT stays where it stands.
  * A pose drawn after the actor turns round (KI-740) is mirrored, so it is moved to put its mirrored head on the same
- * place (a turn starts a pose: places.ts puts one there). Nothing else changes.
+ * place (a turn starts a pose: places.ts puts one there). The pose the actor opens in is never moved (KI-817): a
+ * sideways move left on it (its head kept on a pose since taken off before it: someone kept on from the cut opens in
+ * the pose they came on in, KI-815) is folded into where they stand, since every step before this one stood them by
+ * where that pose is drawn: taken off, story 1's newspaper reader moved 2% of the frame at a cut. Nothing else changes.
  */
 export function withHeadsKept(params: RenderStageParams, headOf: (sprite: string) => PoseHead | undefined): RenderStageParams {
   const upright = (sprite: string) => uprightHead(headOf, sprite);
   let changed = false;
   const actors = params.actors.map((a) => {
+    // The opening pose drawn where it is: its own move is where they stand (every pose's move is set again below).
+    const opening = a.poses[0]?.dx ?? 0;
+    const x = opening ? a.x + poseShiftOf({ dx: opening }, a.height, facingAt(a, a.poses[0]!.atMs)) / FRAME_ASPECT : a.x;
     const anchor = a.poses.findIndex((p) => upright(p.sprite));
     const at = anchor < 0 ? 0 : headOffset(upright(a.poses[anchor]!.sprite)!, a.poses[anchor]!.scale);
     // Turned round from the anchor's way (an odd number of turns between them): the head's offset is mirrored.
@@ -486,7 +492,7 @@ export function withHeadsKept(params: RenderStageParams, headOf: (sprite: string
     });
     if (!mine) return a;
     changed = true;
-    return { ...a, poses };
+    return { ...a, x, poses };
   });
   return changed ? { ...params, actors } : params;
 }

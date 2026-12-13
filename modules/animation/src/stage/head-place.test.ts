@@ -119,7 +119,7 @@ describe('each head kept where the first pose had it', () => {
     expect(headAt(500)).toBeCloseTo(0.045, 9);
   });
 
-  it('changes nothing for one pose or unmeasured poses, takes a stale move off, and gives the same answer twice', () => {
+  it('changes nothing for one pose or unmeasured poses, takes a move off the opening pose into where they stand, and gives the same answer twice', () => {
     const p = scene([actor('a1', [pose(0, 'base')]), actor('a2', [pose(0, 'base'), pose(500, 'swing')], 0.2, { id: 'a2', poses: [{ atMs: 0, sprite: 'cast/characters/ghost/base.png' }, { atMs: 500, sprite: 'cast/characters/ghost/run.png' }] })]);
     expect(withHeadsKept(p, headOf)).toBe(p);
     expect(withHeadsKept(p, () => undefined)).toBe(p);
@@ -127,7 +127,34 @@ describe('each head kept where the first pose had it', () => {
     const once = withHeadsKept(stale, headOf);
     expect(once.actors[0]!.poses.map((x) => x.dx)).toEqual([undefined, 0.16]);
     expect('dx' in once.actors[0]!.poses[0]!).toBe(false);
+    // The opening pose is drawn where it was (KI-817): its move is now where they stand, and the swing keeps that head.
+    expect(once.actors[0]!.x).toBeCloseTo(0.5 + (0.2 * 0.5) / FRAME_ASPECT, 9);
     expect(withHeadsKept(once, headOf)).toBe(once);
+  });
+
+  it('the pose they open in is never moved (KI-817): its head stays where it was drawn, facing either way, upright or not', () => {
+    // Story 1's newspaper reader, kept on from a cut, opened in the pose they came on in, still moved to keep its head
+    // on a base drawing taken off before it (KI-815); keeping the heads took that move off and they moved 2% of the frame.
+    const headAt = headPlaceOf(headOf);
+    const drawn = (a: StageActor, i: number) => a.x + headAt({ height: a.height, flip: facingAt(a, a.poses[i]!.atMs) }, a.poses[i]!);
+    for (const [extra, dx] of [
+      [{}, -0.16],
+      [{ flip: true }, -0.16],
+      [{ turns: [400] }, 0.16],
+    ] as [Partial<StageActor>, number][]) {
+      const kept = scene([actor('a1', [pose(0, 'swing', { dx: 0.16 }), pose(500, 'base')], 0.4, extra)]);
+      const out = withHeadsKept(kept, headOf).actors[0]!;
+      expect(drawn(out, 0)).toBeCloseTo(drawn(kept.actors[0]!, 0), 9);
+      expect(drawn(out, 0)).toBeCloseTo(0.4, 9);
+      expect(out.poses.map((x) => x.dx)).toEqual([undefined, dx]);
+      // The later pose's head where the opening pose's is (mirrored after a turn, KI-740).
+      expect(drawn(out, 1)).toBeCloseTo(drawn(out, 0), 9);
+    }
+    // Lying (no head measured as upright), the opening pose's move is where they stand all the same.
+    const lying = scene([actor('a1', [pose(0, 'lying', { dx: 0.1 }), pose(500, 'base'), pose(1000, 'swing')])]);
+    const up = withHeadsKept(lying, headOf).actors[0]!;
+    expect(up.x).toBeCloseTo(0.5 + (0.1 * 0.5) / FRAME_ASPECT, 9);
+    expect(up.poses.map((x) => x.dx)).toEqual([undefined, undefined, 0.16]);
   });
 });
 
@@ -200,6 +227,23 @@ describe('the scene builder keeps the heads (with poseHead)', () => {
     expect(third!.x).toBeCloseTo(first!.x, 9);
     expect(third!.poses.map((p) => p.dx)).toEqual([undefined, 0.16]);
     expect(built.reports.flatMap((r) => r.notes).join(' ')).not.toMatch(/keeping each head in place at a change of pose skipped/);
+  });
+
+  it('someone kept on from the cut opens in the pose they came on in, its head where the shot before left it (KI-817)', () => {
+    // Story 1's newspaper reader: the next shot of the place staged them popping up 40 ms in, in the pose they ended the
+    // shot before in, moved to keep its head on the base drawing's. Kept on from the cut, they open in that pose
+    // (KI-815), and keeping the heads took its move off: their head moved 2% of the frame at the cut.
+    const shots = [
+      planned('SH001', 0, scene([actor('a1', [pose(0, 'base'), pose(1500, 'swing')])])),
+      planned('SH002', 3000, scene([actor('a1', [pose(0, 'base'), pose(40, 'swing')], 0.5, { enter: { atMs: 40, from: 'none' } })])),
+    ];
+    const built = buildScenes({ planned: shots, has: (p) => all.has(p), anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', places, poseHead: headOf });
+    const headAt = headPlaceOf(headOf);
+    const [first, second] = built.final.map((s) => (s.params as RenderStageParams).actors[0]!);
+    expect(second!.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(second!.poses[0]!.sprite).toBe(ROBBER('swing'));
+    const left = first!.x + headAt({ height: first!.height, flip: facingAt(first!, 3000) }, first!.poses[first!.poses.length - 1]!);
+    expect(second!.x + headAt({ height: second!.height, flip: facingAt(second!, 0) }, second!.poses[0]!)).toBeCloseTo(left, 9);
   });
 
   it('without poseHead, every pose stands where its actor does, as before', () => {
