@@ -315,6 +315,11 @@ describe('the objects a place was left with, in its next shot (KI-766)', () => {
     // One there before they come on is not theirs.
     const late = actor('o2', 'air-force-officer', 0.4, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }] });
     expect(brought(scene([late], [prop('p1', TRAY, 0.75, 300)]), prop('p1', TRAY, 0.75, 300))).toBe(false);
+    // Nor one there as they come on: it is in their hands then.
+    expect(brought(scene([bringing], [prop('p1', TRAY, 0.75, 500)]), prop('p1', TRAY, 0.75, 500))).toBe(false);
+    // Nor by someone gone by the time they would come on, never in the shot (the schema refuses such a scene: checked on its own).
+    const never = actor('o2', 'air-force-officer', 0.4, { enter: { atMs: 500, from: 'left' }, exit: { atMs: 500, to: 'left' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer', 'offering-tray') }, { atMs: 2500, sprite: sprite('air-force-officer', 'shrug') }] });
+    expect(brought({ actors: [never] }, theirs)).toBe(false);
     // Two left: the officer takes up the one the shot sets down again, and has no hand for the other.
     const trays = scene([], [prop('p1', TRAY, 0.3), prop('p2', TRAY, 0.75)]);
     expect(timed(objectsKept(scene([officer], [prop('p1', TRAY, 0.75, 2500)]), last(trays), true).params)).toEqual([

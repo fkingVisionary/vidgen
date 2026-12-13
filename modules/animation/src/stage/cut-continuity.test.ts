@@ -549,7 +549,7 @@ describe('nor out and back: someone the next shot of the place has back where th
     expect([stays(beat), beat.reports[1]!.notes]).toEqual([true, expect.arrayContaining([stay])]);
   });
 
-  it('in the scene builder: they walk off as before where staying would cost someone else their walk off, or leave something new at the next cut there whole from its first frame', () => {
+  it('in the scene builder: they walk off as before where staying would cost someone else their walk off; something new at the next cut comes on there as it would have', () => {
     // Someone else still here at the cut walks off after them, right past where they stand (the officer is in the way
     // the other side): with them staying there, no way off is clear, and that one would vanish at the cut.
     const crew = actor('c1', 'crew-1', 0.65, { poses: [{ atMs: 0, sprite: sprite('crew-1') }, { atMs: MS - 200, sprite: sprite('crew-1', 'point') }] });
@@ -557,14 +557,16 @@ describe('nor out and back: someone the next shot of the place has back where th
     const crowded = build([{ ...one!, params: scene(HANGAR, [officer('a1'), reader(), crew]) }, two!, three!]);
     expect([paramsOf(crowded)[1]!.actors.map((a) => `${a.id} ${a.exit?.to ?? 'stays'}`), crowded.reports[1]!.notes]).toEqual([['n1 stays', 'a2-out right', 'c1-out right'], expect.arrayContaining([notGood])]);
     // A box new at the next cut comes on a beat after it, growing in (KI-807). Staying, drawn holding one like it as
-    // that shot opens, they would leave it there whole from its first frame (one drawn holding one like it may be
-    // setting it down there). Not holding one, they stay and it grows in; with the box there all along, they stay.
+    // that shot opens, they take its own first pose a beat after the cut and set it down then: it comes on whole as
+    // they do (KI-813), and they stay (before KI-813 it was left there whole from the first frame, and they walked off).
+    // Not holding one, they stay and it grows in; with the box there all along, they stay.
     const box = (p: PlannedScene) => ({ ...p, params: RenderStageParams.parse({ ...(p.params as RenderStageParams), props: [{ id: 'p1', sprite: 'cast/props/box.png', height: 0.1, keys: [{ atMs: 0, x: 0.6, y: 0.9, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests' }] }) });
     const grows = (b: ReturnType<typeof build>) => paramsOf(b)[2]!.props[0]!.keys.map((k) => [k.atMs, k.scale ?? 1]);
     const holding = reader({ poses: [{ atMs: 0, sprite: sprite('reader') }, { atMs: MS - 665, sprite: sprite('reader', 'holding-box') }] });
     const [h1, h2, h3] = shots({ reader: holding });
     const brought = build([h1!, h2!, box(h3!)]);
-    expect([stays(brought), brought.reports[1]!.notes, grows(brought)]).toEqual([false, expect.arrayContaining([notGood]), [[400, 0], [700, 1]]]);
+    expect([stays(brought), brought.reports[1]!.notes, grows(brought)]).toEqual([true, expect.arrayContaining([stay]), [[400, 1]]]);
+    expect(brought.reports[2]!.notes).toEqual(expect.arrayContaining([expect.stringContaining('sets it down (KI-813)')]));
     const [s1, s2, s3] = shots();
     const plain = build([s1!, s2!, box(s3!)]);
     expect([stays(plain), grows(plain)]).toEqual([true, [[400, 0], [700, 1]]]);

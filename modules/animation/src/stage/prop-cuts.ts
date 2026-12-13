@@ -212,8 +212,42 @@ export function brought(p: Pick<RenderStageParams, 'actors'>, prop: StageProp): 
   const thing = thingWords(nameOf(prop.sprite));
   if (first.atMs <= 0 || !thing.length) return false;
   return p.actors.some((a) => {
-    const on = a.enter.from === 'here' ? 0 : a.enter.atMs;
-    return on < first.atMs && (!a.exit || a.exit.atMs > on) && holding(a.poses[poseIndexAt(a.poses, on)]!.sprite, thing);
+    const on = firstSeen(a);
+    return on !== null && on < first.atMs && holding(a.poses[poseIndexAt(a.poses, on)]!.sprite, thing);
+  });
+}
+
+/** Someone's first moment in a shot: its first frame for one here at the cut, else as they come on; null where they are never in it. */
+const firstSeen = (a: RenderStageParams['actors'][number]): number | null => {
+  const on = a.enter.from === 'here' ? 0 : a.enter.atMs;
+  return a.exit && a.exit.atMs <= on ? null : on;
+};
+
+/** Someone in a shot who has one like a thing from the moment they are first seen in it (KI-813). */
+export interface Holder {
+  /** Where they stand. */
+  x: number;
+  /** When they are first seen: 0 for one here at the cut. */
+  on: number;
+  /** When they set it down: their first later pose not named for it, before they go off; null where they keep it. */
+  down: number | null;
+}
+
+/**
+ * Those in a shot who have one like the thing from the moment they are first seen in it (KI-813): here at the cut and
+ * drawn holding one in its first frame (as the place's shot before left them), or coming on drawn holding one (they
+ * bring theirs); and when each sets it down, before `beforeMs` (the shot's end). Not someone first drawn holding one
+ * later, who takes one up in the shot. A large object (`large`) is in no one's hands.
+ */
+export function holdersOf(p: Pick<RenderStageParams, 'actors'>, sprite: string, beforeMs: number, large?: (sprite: string) => boolean): Holder[] {
+  const thing = large?.(sprite) ? [] : thingWords(nameOf(sprite));
+  if (!thing.length) return [];
+  return p.actors.flatMap((a) => {
+    const on = firstSeen(a);
+    if (on === null || !holding(a.poses[poseIndexAt(a.poses, on)]!.sprite, thing)) return [];
+    const off = Math.min(beforeMs, a.exit ? a.exit.atMs : Infinity);
+    const down = a.poses.find((x) => x.atMs > on && x.atMs < off && !holding(x.sprite, thing));
+    return [{ x: a.x, on, down: down ? down.atMs : null }];
   });
 }
 

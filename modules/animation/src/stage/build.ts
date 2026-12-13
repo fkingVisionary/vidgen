@@ -952,8 +952,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       // Whom the next shot of the place has back where they stand as it opens stay through this one instead (KI-811),
       // where both shots are as good as with the walk off in all else: still for no longer, nothing new under the
       // captions or in the narrator's corner, no one cut off. Nor at another's cost: everyone else who walked off still
-      // does (none vanishes for want of a way off clear of them), and every object that came on growing in (KI-807)
-      // still does (none is left as it was for their being drawn holding one like it). Not into a dip (a move in time).
+      // does (none vanishes for want of a way off clear of them), and every object that came on after the cut, growing
+      // in (KI-807) or set down by the one who had it (KI-813), still does (none is left there whole from the cut). Not
+      // into a dip (a move in time).
       const following = final[i + 1];
       const nextShot = following && following.template === 'stage' && following.transitionIn !== 'dip' ? { params: following.params as RenderStageParams, sceneMs: following.endMs - following.startMs } : null;
       const staying = nextShot ? leave(nextShot) : null;
@@ -961,7 +962,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
         // Who walks off or stays just after the cut (the people the shot did not have).
         const off = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).map(personOf));
-        // The objects of this shot and the next that come on growing in (the arrivals as the last pass makes them).
+        // The objects of this shot and the next that come on after the cut, growing in or set down (the arrivals as the
+        // last pass makes them).
         const grown = (here: RenderStageParams, there: RenderStageParams): Set<string> => {
           const three = [w, { ...x, params: here }, { ...following, params: there }];
           const came = arrivals(three, {

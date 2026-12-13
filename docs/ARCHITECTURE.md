@@ -3727,8 +3727,9 @@ now looks at the next scene's staging as it stages each one
   only where both shots are as good as with the walk off in all else
   (`asGood`: still for no longer, nothing new under the captions or in
   the narrator's corner, no one cut off), everyone who walked off still
-  does, and every object of the two shots that grew in (KI-807) still
-  does (`arrivals` run on the three shots, read by its `grown`); else they
+  does, and every object of the two shots that came on after the cut,
+  growing in (KI-807) or set down (KI-813), still does (`arrivals` run on
+  the three shots, read by its `grown`); else they
   walk off, and the notes say why. The next shot's still is measured
   again and its narrator corner follows it. What is left is KI-812.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
@@ -4389,6 +4390,12 @@ or a drawing.
   instead of walking off and popping up again, where that is as good in
   all else and costs no one else's walk off or an object's growing in;
   what is left is APPEAR (out and back, KI-812).
+- One someone in the shot has (KI-813, SW-073, `whoseAtCut` in
+  `stage/arrivals.ts`): an object new at a cut that someone in the shot
+  has from the moment they are first seen comes on whole as they let go
+  of it, where it was staged; where they keep theirs it is left (APPEAR);
+  one only taken up later grows in. See the section on things blinking
+  in.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4780,19 +4787,36 @@ there. `grownIn` gives it keys from scale 0 to its size over `GROW_MS`
 is not calm, then its staged keys; none where a later key moves, turns,
 lifts or resizes it before it is whole (keys that only hold are passed
 over) or where the keys would pass `RENDER_LIMITS.stage.maxKeys`. A large
-object (the job's `large.sprites`), one that flies (`flies`), one whose
-shot ends before it has been seen whole for `ARRIVE_SEEN_MS` (500 ms), and
-(new at a cut) one someone in the shot is drawn holding one like it from
-the cut until it has grown in are left as they were. Each change is judged
+object (the job's `large.sprites`), one that flies (`flies`) and one whose
+shot ends before it has been seen whole for `ARRIVE_SEEN_MS` (500 ms) are
+left as they were; one new at a cut that someone in the shot has is theirs
+(KI-813, below). Each change is judged
 on the shot as it then is by the join's own measure (`asGood`, with the
 shot's narrator corner and the captions band): the pop first, then the
 plain grow. A note on the scene's row says what came on and how, or why it
 was left. The still records and the corners' params follow the scenes
 changed. The continuity check's BLINK (`blinkFlags`) counts what is left
 mid-shot by `blinksIn`, APPEAR what is left at a cut. It also returns,
-by scene, the props that grew in (`grown`): the scene builder reads it so
-that someone staying through a shot (KI-811) costs no object its growing
-in.
+by scene, the props brought on, growing in or set down (`grown`): the
+scene builder reads it so that someone staying through a shot (KI-811)
+costs no object its coming on after the cut.
+
+One new at a cut that someone in the shot has is theirs (KI-813, SW-073).
+`holdersOf` (`stage/prop-cuts.ts`) names those in the shot who have one
+like it from the moment they are first seen (`firstSeen`: its first frame
+for one here at the cut, else as they come on; their drawing then read for
+what is in hand, KI-810; a large thing is in no one's hands) and when each
+lets go of it: their first later pose not holding one, before they go off
+and before the shot ends. `whoseAtCut` (`stage/arrivals.ts`) gives each
+holder one copy, nearest first: those who let go first, then those first
+seen before it would be whole (`ARRIVE_AFTER_MS + GROW_MS`) who keep
+theirs. One whose holder lets go comes on whole at that moment where its
+first key has it (`setDownKeys`: the keys only holding it there until then
+go; none where a key by then moves it), judged by `asGood` like a grow and
+counted in `grown`. One whose holder keeps theirs is left as it was, noted.
+Someone first drawn holding one later takes one up: it grows in. One that
+cannot come on as set down (it moves before then, or `asGood` refuses it)
+is noted and brought on as one no one has.
 
 ### Copies of one object side by side (KI-808, SW-069)
 

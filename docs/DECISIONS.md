@@ -3052,3 +3052,40 @@ KI-792's walk off just after a cut.
 
 Alternatives not taken: walking them back on just after the next cut (off and straight back on again, which reads as
 a slip); and dropping them from the next shot (the story stages them there).
+
+## SW-073: An object new at a cut that someone in the shot has comes on as they set it down
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-813,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report. It replaces one
+of SW-068's "where not" cases: one new at a cut that someone in the shot is drawn holding one like as it comes on.
+
+- **Why.** SW-068 left such an object there whole from the cut wherever someone in the shot was drawn holding one like
+  it in its first 700 ms, taking it as brought or set down. But someone holding one from the moment they are first
+  seen who lets go of it only later sets it down only then: until then it stood beside them, whole, while they still
+  held theirs. And someone who takes one up only after the cut brought nothing: it popped in at the cut where it could
+  have grown in. Story 1's last 3 continuity faults were these: the ladder the robber lets go of 0.4 s into SH037, the
+  bag the robber kneels to pull 0.4 s into SH034, the third phone tapped 0.4 s into SH044.
+- **The rule.** Those in the shot who have one like it from the moment they are first seen in it (here at the cut and
+  drawn holding one, as the place's shot before left them, or coming on holding one) are its holders, each with one
+  copy, the nearest first. Where a holder lets go of it (their first later pose not holding one, before they go off
+  and before the shot ends), it comes on whole at that moment, where it was staged: set down, as KI-809 has one taken
+  up go into their hands. Where a holder first seen before it would be whole keeps theirs, it is left as it was (it
+  may be the very one in their hands). Someone who only takes one up later brought nothing: it grows in (SW-068), as
+  does one that cannot come on as set down (the staging moves it before then, or the shot would be worse by the
+  builder's own measure). A set-down counts as brought on, as a grow does, for SW-072's stay.
+- **How it is measured.** Story 1 rebuilt (no spend), as staged and with the roof as its twin: continuity 3 to 0, the
+  ladder set down, the bag and the phone grown in, nothing else changed. 900 random stories built to have it, with
+  this code and with the code before: objects there whole from the cut 307 to 70 (130 set down; 41 left with someone
+  who keeps theirs, 29 for SW-068's other reasons), no fault of the change and nothing new. 400 random pick-up
+  stories: 150 to 38. 400 random arrival stories: 45 to 40. 1,900 random stories of the other checks: the same.
+  Of 32 deliberate breaks of the rule, 26 failed a test at first; the other 6 now fail new cases.
+- **Left.** One whose holder keeps theirs is still there from the cut, counted. Where the one setting it down stands
+  is not weighed: it comes on where it was staged, however far from their hands (story 1's ladder stands about a
+  fifth of the frame from the robber), as KI-809's taking up takes it from wherever they stand.
+
+Alternatives not taken: putting it into the place's shot before, in their hands, as SW-068 suggested (their drawing
+already has it in their hands, so a second one there would be two); growing it in beside someone who still holds one
+(a second one growing out of the floor while theirs is still in their hands); and keeping SW-068's rule (story 1's 3
+popped in at the cut).

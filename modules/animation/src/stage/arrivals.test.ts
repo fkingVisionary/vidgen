@@ -1,12 +1,12 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, type StageActor, type StageProp, type StagePropKey, type StageShape } from '@docengine/core';
 import { longestStillMs, propAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
-import { ARRIVE_AFTER_MS, ARRIVE_POP, ARRIVE_SEEN_MS, GROW_MS, arrivals, blinksIn, blinksOut, grownIn, type ArrivalOptions, type ArrivalScene } from './arrivals.ts';
+import { ARRIVE_AFTER_MS, ARRIVE_POP, ARRIVE_SEEN_MS, GROW_MS, arrivals, blinksIn, blinksOut, grownIn, setDownKeys, whoseAtCut, type ArrivalOptions, type ArrivalScene } from './arrivals.ts';
 import { buildScenes } from './build.ts';
 import { propBox } from './captions.ts';
 import { continuityFlags, newAtCuts, type ContinuityScene } from './continuity.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, SEEN_SCALE } from './prop-cuts.ts';
+import { PROP_OPENING_MS, SEEN_SCALE, holdersOf } from './prop-cuts.ts';
 
 /**
  * KI-807: no object blinks into the picture. A prop is hidden before its first key and drawn whole from it, so story 1
@@ -202,7 +202,7 @@ describe('objects coming on (KI-807)', () => {
     expect(r.moved.get(0)!.props[0]!.keys).toEqual([key(2000, 0.5, { scale: 0 }), key(2300, 0.5)]);
   });
 
-  it("left as it was, and noted: a large object, what flies, one someone is drawn holding, too near the shot's end, on the move, no key to spare", () => {
+  it("left as it was, and noted: a large object, what flies, one someone has and keeps, too near the shot's end, on the move, no key to spare", () => {
     const left = (p: StageProp, o: { isNew?: boolean; ms?: number; actors?: StageActor[]; large?: boolean } = {}) => {
       const r = run([shot('SH001', 0, scene(o.actors ?? [], [p]), o.ms)], new Map(o.isNew ? [[0, [0]]] : []), o.large ? { large: (s: string) => s === p.sprite } : {});
       expect(r.moved.size).toBe(0);
@@ -214,11 +214,11 @@ describe('objects coming on (KI-807)', () => {
     // A large one is noted though a pose in the shot is named for it: no one carries a helicopter on (KI-810).
     const pilot = actor('a1', 'pilot', 0.3, { poses: [{ atMs: 0, sprite: sprite('pilot', 'carrying-helicopter') }] });
     expect(left(prop('p1', HELI, 0.5, 2000), { actors: [pilot], large: true })).toEqual(['helicopter blinks into the picture at 2000 ms: left as it was, a large object (a vehicle does not grow out of the floor) (KI-807)']);
-    const carrying = actor('a1', 'robber', 0.3, { poses: [{ atMs: 0, sprite: sprite('robber', 'carrying-a-sack') }, { atMs: 600, sprite: sprite('robber') }] });
-    expect(left(prop('p1', SACK, 0.5), { isNew: true, actors: [carrying] })).toEqual([`sack-of-cash ${isNew} someone in the shot is drawn holding one like it (KI-807)`]);
-    // Or takes one up before it would be whole.
-    const takes = actor('a1', 'robber', 0.3, { poses: [{ atMs: 0, sprite: sprite('robber') }, { atMs: ARRIVE_AFTER_MS + GROW_MS - 100, sprite: sprite('robber', 'carrying-a-sack') }] });
-    expect(left(prop('p1', SACK, 0.5), { isNew: true, actors: [takes] })).toEqual([`sack-of-cash ${isNew} someone in the shot is drawn holding one like it (KI-807)`]);
+    // Someone in the shot from the cut keeps one like it all through: theirs (KI-813).
+    const keeps = actor('a1', 'robber', 0.3, { poses: [{ atMs: 0, sprite: sprite('robber', 'carrying-a-sack') }] });
+    expect(left(prop('p1', SACK, 0.5), { isNew: true, actors: [keeps] })).toEqual([
+      `sack-of-cash ${isNew} someone in the shot before it would be whole has one like it from the moment they are first seen, and keeps it (theirs, KI-813) (KI-807)`,
+    ]);
     expect(left(prop('p1', SACK, 0.5, 2000), { ms: 2000 + GROW_MS + ARRIVE_SEEN_MS - 1 })).toEqual([`sack-of-cash blinks into the picture at 2000 ms: left as it was, too near the shot's end to be seen whole for ${ARRIVE_SEEN_MS} ms (KI-807)`]);
     expect(left(prop('p1', SACK, 0.5, 2000, { keys: [key(2000, 0.5), key(2100, 0.6)], placement: 'moves' }))).toEqual(['sack-of-cash blinks into the picture at 2000 ms: left as it was, it moves on before it could grow in (KI-807)']);
     const n = RENDER_LIMITS.stage.maxKeys;
@@ -259,6 +259,160 @@ describe('objects coming on (KI-807)', () => {
     expect(run([shot('SH001', 0, card)], new Map([[0, [0]]])).notes.size).toBe(0);
     expect(continuityFlags([shot('SH001', 0, card)])).toEqual([]);
     expect(run([{ ...shot('SH001', 0, scene([], [prop('p1', SACK, 0.5, 2000)])), template: 'title' }]).notes.size).toBe(0);
+  });
+});
+
+describe('an object new at a cut that someone in the shot has (KI-813)', () => {
+  const yes: ArrivalOptions['ok'] = (_i, _before, after) => after;
+  const run = (scenes: ArrivalScene[], appearing: Map<number, number[]>, o: Partial<ArrivalOptions> = {}) => arrivals(scenes, { appearing, motion: 'cartoon', ok: yes, ...o });
+  /** A robber at `x` drawn in each named pose from its time. */
+  const robber = (id: string, x: number, poses: [number, string][], o: Partial<StageActor> = {}) => actor(id, 'robber', x, { poses: poses.map(([atMs, name]) => ({ atMs, sprite: sprite('robber', name) })), ...o });
+  const here = { enter: { atMs: 0, from: 'here' as const } };
+  /** One shot whose props (all of them, or those at `fresh`) are new at its cut. */
+  const one = (actors: StageActor[], props: StageProp[], o: Partial<ArrivalOptions> = {}, fresh = props.map((_, n) => n)) => run([shot('SH001', 0, scene(actors, props))], new Map([[0, fresh]]), o);
+  const isNew = "sack-of-cash is new at the cut (not there when the place's shot before ended)";
+  const setDown = (ms: number) => `${isNew}: comes on ${ms} ms after the cut, as someone who has one like it from the moment they are first seen in the shot sets it down (KI-813)`;
+  const growing = `${isNew}: comes on 400 ms after the cut, growing in (KI-807)`;
+  const notDown = (ms: number, why: string) => `${isNew}: not brought on as someone in the shot sets one like it down ${ms} ms after the cut (${why}), so it is one no one has (KI-813)`;
+  const GROWN = [
+    [400, 0],
+    [600, POP],
+    [700, 1],
+  ];
+
+  it('one someone here at the cut was last seen holding comes on whole as they let go of it, where it was staged; the check finds neither APPEAR nor BLINK', () => {
+    const scenes = [
+      shot('SH001', 0, scene([robber('a1', 0.3, [[0, 'carrying-a-sack']])], [prop('p1', BOXES, 0.7)])),
+      shot('SH002', 1, scene([robber('a1', 0.3, [[0, 'carrying-a-sack'], [ARRIVE_AFTER_MS, 'base']], here)], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.35)])),
+    ];
+    const objects = (s: ContinuityScene[]) => continuityFlags(s).filter((f) => f.object !== undefined && (f.kind === 'APPEAR' || f.kind === 'BLINK')).map((f) => f.detail);
+    expect(objects(scenes)).toEqual(['APPEAR SH001→SH002 object sack-of-cash: there from the first frame, not there when the shot before ended']);
+    const r = run(scenes, newAtCuts(scenes));
+    expect(r.moved.get(1)!.props[1]!.keys).toEqual([key(ARRIVE_AFTER_MS, 0.35)]);
+    expect(r.moved.get(1)!.props[0]).toBe((scenes[1]!.params as RenderStageParams).props[0]);
+    expect(r.notes.get(1)).toEqual([setDown(ARRIVE_AFTER_MS)]);
+    // Counted as brought on, as one grown in is (the scene builder's KI-811 measures with it).
+    expect(r.grown).toEqual(new Map([[1, [1]]]));
+    expect(objects(scenes.map((s, i) => ({ ...s, params: r.moved.get(i) ?? s.params })))).toEqual([]);
+  });
+
+  it('one who comes on with one sets it down whenever they let go, though later than it would be whole; one who comes on with one after then, or leaves with theirs, did not have this one', () => {
+    const walksOn = robber('a1', 0.3, [[0, 'carrying-a-sack'], [2500, 'base']], { enter: { atMs: 1500, from: 'left' } });
+    const r = one([walksOn], [prop('p1', SACK, 0.35)]);
+    expect(r.moved.get(0)!.props[0]!.keys).toEqual([key(2500, 0.35)]);
+    expect(r.notes.get(0)).toEqual([setDown(2500)]);
+    // Coming on with one as it would be whole, or after, and keeping it or taking it off with them: it grows in.
+    const late = robber('a1', 0.3, [[0, 'carrying-a-sack']], { enter: { atMs: ARRIVE_AFTER_MS + GROW_MS, from: 'left' } });
+    const off = robber('a1', 0.3, [[0, 'carrying-a-sack'], [3000, 'base']], { enter: { atMs: 1500, from: 'left' }, exit: { atMs: 2500, to: 'right' } });
+    for (const who of [late, off]) expect(sizes(one([who], [prop('p1', SACK, 0.35)]).moved.get(0)!.props[0]!)).toEqual(GROWN);
+    // Coming on with one just before it would be whole, and keeping it: theirs.
+    const sooner = robber('a1', 0.3, [[0, 'carrying-a-sack']], { enter: { atMs: ARRIVE_AFTER_MS + GROW_MS - 1, from: 'left' } });
+    expect(one([sooner], [prop('p1', SACK, 0.35)]).moved.size).toBe(0);
+    // Here from the cut and going off with theirs: it is left as it was (theirs).
+    const leaves = robber('a1', 0.3, [[0, 'carrying-a-sack'], [3000, 'base']], { ...here, exit: { atMs: 2500, to: 'right' } });
+    expect(one([leaves], [prop('p1', SACK, 0.35)]).moved.size).toBe(0);
+    // Here from the cut and letting go of it only after the shot ends: they keep it.
+    const after = robber('a1', 0.3, [[0, 'carrying-a-sack'], [MS + 500, 'base']], here);
+    expect(one([after], [prop('p1', SACK, 0.35)]).moved.size).toBe(0);
+  });
+
+  it('someone who only takes one up after the cut brought nothing: it grows in, as one no one has does', () => {
+    const takes = robber('a1', 0.3, [[0, 'base'], [ARRIVE_AFTER_MS + GROW_MS - 100, 'carrying-a-sack']]);
+    const r = one([takes], [prop('p1', SACK, 0.5)]);
+    expect(sizes(r.moved.get(0)!.props[0]!)).toEqual(GROWN);
+    expect(r.notes.get(0)).toEqual([growing]);
+  });
+
+  it('one each, nearest first: those who set one down, then those who keep theirs; the rest grow in', () => {
+    const sacks = [prop('p1', SACK, 0.2), prop('p2', SACK, 0.8), prop('p3', SACK, 0.5)];
+    const a1 = robber('a1', 0.25, [[0, 'carrying-a-sack'], [1000, 'base']]);
+    const a2 = robber('a2', 0.75, [[0, 'carrying-a-sack'], [2000, 'base']]);
+    const p = scene([a1, a2], sacks);
+    expect(whoseAtCut(p, [0, 1, 2], MS)).toEqual(
+      new Map([
+        [0, 1000],
+        [1, 2000],
+      ]),
+    );
+    // Only those new at the cut.
+    expect(whoseAtCut(p, [1], MS)).toEqual(new Map([[1, 2000]]));
+    // Only copies of the one they have: a box beside them is not theirs.
+    expect(whoseAtCut(scene([a1], [prop('p1', BOXES, 0.26), prop('p2', SACK, 0.6)]), [0, 1], MS)).toEqual(new Map([[1, 1000]]));
+    // Only those new at the cut are anyone's: one there before stays as it was, though nearer them.
+    const earlier = one([a1], [prop('p1', SACK, 0.26), prop('p2', SACK, 0.6)], {}, [1]);
+    expect(earlier.moved.get(0)!.props.map((x) => x.keys)).toEqual([[key(0, 0.26)], [key(1000, 0.6)]]);
+    const r = one([a1, a2], sacks);
+    expect(r.moved.get(0)!.props.map((x) => x.keys)).toEqual([[key(1000, 0.2)], [key(2000, 0.8)], grownIn(sacks[2]!, ARRIVE_AFTER_MS, true)]);
+    expect(r.notes.get(0)).toEqual([setDown(1000), setDown(2000), growing]);
+    // One who keeps theirs has the nearest of those left: the one setting theirs down has the nearest to them first.
+    const keeps = robber('a2', 0.75, [[0, 'carrying-a-sack']]);
+    const far = robber('a1', 0.75, [[0, 'carrying-a-sack'], [1000, 'base']]);
+    expect(whoseAtCut(scene([keeps, far], sacks), [0, 1, 2], MS)).toEqual(
+      new Map([
+        [1, 1000],
+        [2, null],
+      ]),
+    );
+    // A large object is in no one's hands.
+    expect(whoseAtCut(p, [0, 1, 2], MS, (s) => s === SACK)).toEqual(new Map());
+  });
+
+  it("holdersOf: those with one like it from the moment they are first seen, and when each lets go of it before going off and before the shot's end", () => {
+    const people = [
+      robber('a1', 0.2, [[0, 'carrying-a-sack'], [1000, 'carrying-a-sack'], [1500, 'base']], here),
+      robber('a2', 0.4, [[0, 'carrying-a-sack']], { enter: { atMs: 800, from: 'left' } }),
+      robber('a3', 0.6, [[0, 'base'], [500, 'carrying-a-sack'], [900, 'base']]),
+      robber('a4', 0.8, [[0, 'carrying-a-sack'], [2500, 'base']], { exit: { atMs: 2000, to: 'right' } }),
+      robber('a5', 0.9, [[0, 'carrying-a-sack'], [3000, 'base']]),
+      // Gone by the time they would come on: never in the shot.
+      robber('a6', 0.1, [[0, 'carrying-a-sack'], [3000, 'base']], { enter: { atMs: 1000, from: 'left' }, exit: { atMs: 1000, to: 'left' } }),
+      // Drawn without one before they come on: only their poses from then count.
+      robber('a7', 0.5, [[0, 'base'], [1000, 'carrying-a-sack'], [2500, 'base']], { enter: { atMs: 1500, from: 'left' } }),
+    ];
+    expect(holdersOf({ actors: people }, SACK, 2800)).toEqual([
+      { x: 0.2, on: 0, down: 1500 },
+      { x: 0.4, on: 800, down: null },
+      { x: 0.8, on: 0, down: null },
+      { x: 0.9, on: 0, down: null },
+      { x: 0.5, on: 1500, down: 2500 },
+    ]);
+    expect(holdersOf({ actors: people }, SACK, 2800, (s) => s === SACK)).toEqual([]);
+    expect(holdersOf({ actors: people }, BOXES, 2800)).toEqual([]);
+  });
+
+  it('set down where its first key has it, the keys only holding it there until then dropped; one that moves by then is one no one has, and noted', () => {
+    const held = prop('p1', SACK, 0.6, 0, { keys: [key(0, 0.6), key(300, 0.6), key(2000, 0.8)], placement: 'moves' });
+    expect(setDownKeys(held, 400)).toEqual([key(400, 0.6), key(2000, 0.8)]);
+    for (const at of [300, 400]) expect(setDownKeys(prop('p1', SACK, 0.6, 0, { keys: [key(0, 0.6), key(at, 0.7)], placement: 'moves' }), 400)).toBeNull();
+    const a1 = robber('a1', 0.3, [[0, 'carrying-a-sack'], [ARRIVE_AFTER_MS, 'base']], here);
+    const moving = prop('p1', SACK, 0.6, 0, { keys: [key(0, 0.6), key(300, 0.7)], placement: 'moves' });
+    const r = one([a1], [moving]);
+    expect(r.moved.size).toBe(0);
+    expect(r.notes.get(0)).toEqual([notDown(ARRIVE_AFTER_MS, 'it moves before then'), `${isNew}: left as it was, it moves on before it could grow in (KI-807)`]);
+    // One that moves before they let go but not before it would be whole grows in.
+    const a2 = robber('a1', 0.3, [[0, 'carrying-a-sack'], [1000, 'base']], here);
+    const later = prop('p1', SACK, 0.6, 0, { keys: [key(0, 0.6), key(800, 0.7)], placement: 'moves' });
+    const g = one([a2], [later]);
+    expect(g.moved.get(0)!.props[0]!.keys).toEqual(grownIn(later, ARRIVE_AFTER_MS, true));
+    expect(g.notes.get(0)).toEqual([notDown(1000, 'it moves before then'), growing]);
+    expect(g.grown).toEqual(new Map([[0, [0]]]));
+  });
+
+  it('where coming on so would leave the shot worse in other ways, it is one no one has: it grows in where that does not, and is noted', () => {
+    const a1 = robber('a1', 0.3, [[0, 'carrying-a-sack'], [ARRIVE_AFTER_MS, 'base']], here);
+    const worse = notDown(ARRIVE_AFTER_MS, "the shot would be worse in other ways: the narrator's corner, the captions, someone out of the picture, or too long a still");
+    const r = one([a1], [prop('p1', SACK, 0.35)], { ok: () => null });
+    expect(r.moved.size).toBe(0);
+    expect(r.grown.size).toBe(0);
+    expect(r.notes.get(0)).toEqual([
+      worse,
+      `${isNew}: left as it was, growing in would leave the shot worse in other ways (the narrator's corner, the captions, someone out of the picture, or too long a still) (KI-807)`,
+    ]);
+    // Only coming on whole as they let go is worse: it grows in.
+    const g = one([a1], [prop('p1', SACK, 0.35)], { ok: (_i, _before, after) => (after.props[0]!.keys[0]!.scale === 0 ? after : null) });
+    expect(sizes(g.moved.get(0)!.props[0]!)).toEqual(GROWN);
+    expect(g.notes.get(0)).toEqual([worse, growing]);
+    expect(g.grown).toEqual(new Map([[0, [0]]]));
   });
 });
 
@@ -334,6 +488,25 @@ describe('in the scene builder (KI-807)', () => {
     const still = built.stills.find((s) => s.id === 'SH002')!;
     expect(still.longestStillMs).toBe(longestStillMs(built.final[1]!.params as RenderStageParams, MS, 'cartoon'));
     expect(still.longestStillMs).toBeLessThan(MS);
+  });
+
+  it("one someone here at the cut was last seen holding comes on as they take the shot's own first pose, set down whole (KI-813)", () => {
+    const robber = (poses: [number, string][], o: Partial<StageActor> = {}) => actor('a1', 'robber', 0.3, { poses: poses.map(([atMs, name]) => ({ atMs, sprite: sprite('robber', name) })), ...o });
+    const built = build([scene([robber([[0, 'carrying-a-sack']])], [prop('p1', BOXES, 0.7)]), scene([robber([[0, 'pointing']], { enter: { atMs: 0, from: 'here' } })], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.45)])]);
+    const p = built.final[1]!.params as RenderStageParams;
+    // As the place's shot before left them, then their own first pose a beat after the cut (KI-762).
+    expect(p.actors[0]!.poses.map((x) => [x.atMs, x.sprite])).toEqual([
+      [0, sprite('robber', 'carrying-a-sack')],
+      [ARRIVE_AFTER_MS, sprite('robber', 'pointing')],
+    ]);
+    expect(sizesOf(built, 1, 'p2')).toEqual([[ARRIVE_AFTER_MS, 1]]);
+    expect(built.reports[1]!.notes).toEqual(
+      expect.arrayContaining([
+        `sack-of-cash is new at the cut (not there when the place's shot before ended): comes on ${ARRIVE_AFTER_MS} ms after the cut, as someone who has one like it from the moment they are first seen in the shot sets it down (KI-813)`,
+      ]),
+    );
+    expect(continuityFlags(built.final).filter((f) => f.object !== undefined && (f.kind === 'APPEAR' || f.kind === 'BLINK'))).toEqual([]);
+    expect(built.final.every((s) => RenderStageParams.safeParse(s.params).success)).toBe(true);
   });
 
   it('a vehicle coming on mid-shot is left as it was and noted', () => {
