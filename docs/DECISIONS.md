@@ -3396,7 +3396,7 @@ build runs, a fix it makes by itself, a count on the report.
   just after the cut, not when the shot has them come on (story 1's officer pushes the door in SH022 1.35 s early, and
   the masked man in SH031 hops 2 s after he stands). KI-819: the shot's own spacing can still move someone standing at
   the cut (29 people in the 600 stories, none in story 1): it counts a pose's sideways move both ways, as the walk
-  off's rule did.
+  off's rule did. KI-818 is fixed by SW-080.
 
 Alternatives not taken: measuring the spacing's spot by the opening pose as drawn rather than folding its move into
 where they stand (the head-keeping step would still have set the move again; folding gives the same drawing with one
@@ -3404,3 +3404,44 @@ number fewer, and every later check reads where they stand); placing the walk of
 jumps at the cut, where the eye is); and keeping the spacing's measure for the walk off while letting through only
 those who stood as close at the cut (tried: alone it changed nothing, as the poses after the cut still counted both
 ways).
+
+## SW-080: Someone already standing at a cut takes the pose they come on in when the shot has them come on
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "a lot of small nuances and ensuring they don't reappear
+in similar ways on the future regardless of the topic". Built as KI-818, under SW-063's rule: a check any story's
+build runs, a fix it makes by itself, a count on the report.
+
+- **Why.** Someone still standing at a cut within one place whom the next shot of it brings on later (popping up or
+  walking on) is there from its first frame (KI-815, SW-077), opening in the pose they come on in; `keepPosing`
+  (KI-762) then opened them in the pose they were last seen in and took that pose a snap (400 ms) after the cut. A
+  pose the choreographer timed by a word came early, and a hop timed with it was left on its own: story 1's officer in
+  SH022 pushed the door at 0.4 s rather than 1.75 s, and the masked man in SH031 stood at 0.4 s and hopped alone at
+  2.4 s, where before KI-815 he stood up with the hop. Of 600 random stories, 309 such beats came early, by about 370
+  ms on average and up to 740 ms.
+- **The rule.** `alreadyHere` says when the shot has each person it keeps on from after its first frame come on
+  (`cues`: their entrance's time), and `keepPosing` takes the pose they come on in then, the pose they were last seen
+  in until then: where that is later than a snap after the cut, leaves half a snap before their next pose, and is seen
+  for `SEEN_MS` (400 ms) before they walk off (the walk off before the cut was timed by the poses after it,
+  `leaveBeforeCut`). Else a snap after the cut, as for anyone already here. Someone coming on in the drawing's base
+  pose (the plan's placeholder) stays in the pose they were last seen in, and someone last seen in the pose they come
+  on in is unchanged, as before.
+- **How it is measured.** No spend. Story 1 as the plan stages it: 2 shots change, each back as it was before KI-815
+  (SH022's officer pushes the door at 1.75 s with the narration; SH031's masked man stands up with his hop at 2.4 s);
+  continuity (0), empty shots (8), stage issues (0), captions and people in solid things (2, in SH018) the same. A new
+  count in KI-817's randomized check of heads at cuts, 600 random stories against the code before: of 355 people kept
+  on at a cut whom the shot staged to come on after a snap in a pose of its own, 309 took it early and 3 on time
+  before; now 298 on time and 14 early, each of them walking off 750 ms into a 1.5 s shot, too soon after their
+  entrance for the pose to be seen then (43 were last seen in that pose, before and after; 144 more come on in the
+  drawing's base pose and stay as last seen). People flags, heads at cuts and the 13 earlier randomized checks give
+  the same results. Tests: 3 new (the cues, the rule and its limits, and two shots built end to end). Of 11 deliberate
+  breaks, 10 fail a test; the 11th (passing the cues when `alreadyHere`'s change is skipped) can change nothing, as no
+  one they name is then held at the cut, so that guard was dropped.
+- **Left.** The 14 in the 600 stories who walk off too soon after their entrance: 2 of them could be seen in the pose,
+  were the walk off timed after it, and 12 are in shots too short for both. KI-819: the shot's own spacing can still
+  move someone standing at a cut.
+
+Alternatives not taken: keeping the drawing's base pose (the plan's placeholder) before their entrance, for
+`keepPosing` to replace with the pose they were last seen in (that pose is drawn at another size and may be off-model,
+and a seated person would read as standing up at the cut); and timing the walk off before the cut after the beat (2 of
+the 14 left would gain, the walk off's rule would change for everyone).

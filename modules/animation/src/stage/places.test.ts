@@ -349,6 +349,24 @@ describe('no one pops up again at a cut (CUT-3)', () => {
     const plain: StageActor = { ...walk, poses: [{ atMs: 0, sprite: pose('shrug') }, { atMs: 2000, sprite: pose('pointing') }], turns: [1500], hops: [1100] };
     expect(alreadyHere(scene(HANGAR, [plain]), before, HANGAR).params.actors[0]).toEqual({ ...plain, enter: { atMs: 0, from: 'here' } });
   });
+  it('says when the shot has each of those it keeps on come on, for keepPosing to time the pose they come on in by (KI-818)', () => {
+    const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6), actor('a3', 'mechanic', 0.8), actor('a4', 'pilot', 0.2)]), HANGAR);
+    const pops = { ...actor('b1', 'crew-1', 0.4), enter: { atMs: 1750, from: 'none' as const } };
+    const walks = { ...actor('b2', 'crew-2', 0.6), enter: { atMs: 40, from: 'right' as const } };
+    const fromTheCut = actor('b3', 'mechanic', 0.8);
+    const there = { ...actor('b4', 'pilot', 0.2), enter: { atMs: 0, from: 'here' as const } };
+    const newcomer = { ...actor('b5', 'guard', 0.9), enter: { atMs: 900, from: 'left' as const } };
+    const r = alreadyHere(scene(HANGAR, [pops, walks, fromTheCut, there, newcomer]), before, HANGAR);
+    // Each kept on from after the first frame, at their entrance's time; no one on from the cut, already here, or new.
+    expect([...r.cues]).toEqual([
+      ['b1', 1750],
+      ['b2', 40],
+    ]);
+    // A copy of a person new to the place keeps its entrance; another place, or no one standing here: no cues.
+    expect([...alreadyHere(scene(HANGAR, [pops]), before, HANGAR, new Set(['b1'])).cues]).toEqual([]);
+    expect([...alreadyHere(scene(BASE, [pops]), before, BASE).cues]).toEqual([]);
+    expect([...alreadyHere(scene(HANGAR, [pops]), null, HANGAR).cues]).toEqual([]);
+  });
   it('someone still standing who walks on at the cut, timed by the first word, is there from the first frame (KI-740)', () => {
     const before = standingAfter(scene(HANGAR, [actor('a1', 'crew-1', 0.4), actor('a2', 'crew-2', 0.6)]), HANGAR);
     const r = alreadyHere(scene(HANGAR, [{ ...actor('b1', 'crew-1', 0.4), enter: { atMs: 40, from: 'right' } }, { ...actor('b2', 'crew-2', 0.6), enter: { atMs: AT_THE_CUT_MS - 1, from: 'left' } }]), before, HANGAR);

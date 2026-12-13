@@ -3689,9 +3689,10 @@ now looks at the next scene's staging as it stages each one
   had them vanish at the cut and come on again), opening in the pose and
   facing they came on in, with no hop from before it (`onFromTheCut`:
   what the shot staged for them before their entrance was never seen).
-  Whoever walked off before the cut keeps their entrance. KI-818 (open):
-  `keepPosing` then takes that pose a snap after the cut, not when the
-  shot has them come on.
+  Whoever walked off before the cut keeps their entrance. It says when
+  the shot has each of those it keeps on come on (`cues`: their
+  entrance's time), and `keepPosing` takes the pose they come on in then
+  (KI-818, SW-080: a beat the choreographer timed by a word).
 - `leaveBeforeCut`: whoever the next shot of the place does not open on
   walks off before the cut (`LEAVE_MS` 750 before it, or `SEEN_MS` 400
   after their last action but at least `LEAVE_MIN_MS` 600 before it), out
@@ -3994,6 +3995,10 @@ scene builder now keeps a place's picture and people as they were:
   pose (the plan's placeholder), or, where the shot opens them on a pose
   of its own, that pose follows a snap after the cut when their next pose
   leaves half a snap; each pose then drawn at its size, the head kept.
+  Someone the shot staged to come on later (`alreadyHere`'s `cues`)
+  takes it when the shot has them come on, where that is later still,
+  leaves half a snap before their next pose and is seen for `SEEN_MS`
+  before they walk off (KI-818, SW-080).
 - The size (KI-763, `keepSizes` and `sizingAfter`): a place remembers how
   tall each person is drawn there; whoever was there is drawn as tall as
   they were, and a newcomer is scaled as they were (the median of their

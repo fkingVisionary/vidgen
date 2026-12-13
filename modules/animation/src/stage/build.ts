@@ -606,8 +606,10 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const facingOn = hold.size ? keepFacing(left.params, hold, facings.get(place)) : null;
     const faced = facingOn ? guarded(left.params, 'keeping the way people face at the cut', facingOn) : { params: left.params, notes: [] };
     if (facingOn && faced.params === facingOn.params) f.notes.push(...facingOn.notes);
-    // ...and comes on in the pose they were last seen in here (KI-762), each pose drawn at its size, the head kept.
-    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(place), a.seated) : null;
+    // ...and comes on in the pose they were last seen in here (KI-762), each pose drawn at its size, the head kept: one
+    // the shot staged to come on later takes the pose they come on in when it has them come on (KI-818: alreadyHere's
+    // cues; were its change skipped, no one they name would be held).
+    const posingOn = hold.size ? keepPosing(faced.params, hold, posings.get(place), a.seated, staying?.cues) : null;
     const posing = posingOn && posingOn.params !== faced.params ? { ...posingOn, params: a.poseHead ? withHeadsKept(a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params, a.poseHead) : a.poseScale ? withPoseScales(posingOn.params, a.poseScale) : posingOn.params } : null;
     const posed = posing ? guarded(faced.params, 'keeping the pose people had at the cut', posing) : { params: faced.params, notes: [] };
     if (posing && posed.params === posing.params) f.notes.push(...posing.notes);

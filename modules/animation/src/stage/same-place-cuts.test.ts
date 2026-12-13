@@ -7,7 +7,7 @@ import { MAX_CUTAWAYS, SIZE_MIN, continuityFlags, type ContinuityScene } from '.
 import { openingFolded, openingsFolded, posesFolded } from './framing.ts';
 import { actorHalfWidth, holdsEveryoneAt } from './motion.ts';
 import { PRESENTER_ROOM, cornerFrames, joinRoomCut, presenterRoom, type RoomCutJoin, type RoomCutSide } from './narrator.ts';
-import { keepPosing, keepSizes, posesAhead, posingAfter, sizingAfter } from './places.ts';
+import { SEEN_MS, keepPosing, keepSizes, posesAhead, posingAfter, sizingAfter } from './places.ts';
 import type { PlannedScene } from './plan.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
 import { AIR, spaceActors, spacingFaults } from './spacing.ts';
@@ -152,6 +152,42 @@ describe('whoever is already standing here at the cut comes on in the pose they 
     const one = keepPosing(twice, new Set(['c1', 'c2']), posings(['clerk', 'writing', 0.75]));
     expect(one.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([sprite('clerk', 'base'), sprite('clerk', 'writing')]);
     expect(one.notes).toEqual(['1 person(s) already here come on in the pose they were last seen in here (KI-762)']);
+  });
+
+  it('one the shot staged to come on later takes the pose they come on in when the shot has them come on: a beat timed by a word (KI-818)', () => {
+    // Story 1's SH022: an officer still standing at the cut, staged to pop up pushing the door at 1.75 s, kept on from the
+    // cut (alreadyHere, which opens them in the pose they come on in and says when the shot has them come on).
+    const before = posings(['officer', 'base'], ['clerk', 'writing']);
+    const officer = (o: Partial<StageActor> = {}) => here(actor('o', 'officer', 0.5, { poses: [pose(0, 'officer', 'pushing-door'), pose(3350, 'officer', 'looking-down')], ...o }));
+    const clerk = here(actor('c', 'clerk', 0.3, { poses: [pose(0, 'clerk', 'holding-paper')] }));
+    const p = scene(OFFICE, [officer(), clerk]);
+    const r = keepPosing(p, new Set(['o', 'c']), before, undefined, new Map([['o', 1750]]));
+    expect(r.params.actors.map((a) => a.poses)).toEqual([
+      [pose(0, 'officer'), pose(1750, 'officer', 'pushing-door'), pose(3350, 'officer', 'looking-down')],
+      // No cue: a snap after the cut, as before.
+      [pose(0, 'clerk', 'writing'), pose(snapMs, 'clerk', 'holding-paper')],
+    ]);
+    expect(r.notes).toEqual([
+      `2 person(s) already here come on in the pose they were last seen in here (1 of them taking this shot's first pose ${snapMs} ms after the cut) (1 of them taking the pose they come on in when the shot has them come on, KI-818) (KI-762)`,
+    ]);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+    const posesWith = (a: StageActor, cue: number) => keepPosing(scene(OFFICE, [a]), new Set(['o']), before, undefined, new Map([['o', cue]])).params.actors[0]!.poses.map((q) => q.atMs);
+    // Their next pose at least half a snap after it, and seen for a moment before they walk off: the cue.
+    expect(posesWith(officer({ poses: [pose(0, 'officer', 'pushing-door'), pose(1750 + snapMs / 2, 'officer', 'looking-down')] }), 1750)).toEqual([0, 1750, 1750 + snapMs / 2]);
+    expect(posesWith(officer({ exit: { atMs: 1750 + SEEN_MS, to: 'right' } }), 1750)).toEqual([0, 1750, 3350]);
+    // A snap after the cut where it does not: their next pose too soon after it, or walking off too soon after it...
+    expect(posesWith(officer({ poses: [pose(0, 'officer', 'pushing-door'), pose(1750 + snapMs / 2 - 1, 'officer', 'looking-down')] }), 1750)).toEqual([0, snapMs, 1750 + snapMs / 2 - 1]);
+    expect(posesWith(officer({ exit: { atMs: 1750 + SEEN_MS - 1, to: 'right' } }), 1750)).toEqual([0, snapMs, 3350]);
+    // ...or staged to come on before the snap (walking on at the first word), or at it.
+    expect(posesWith(officer(), 300)).toEqual([0, snapMs, 3350]);
+    expect(posesWith(officer(), snapMs)).toEqual([0, snapMs, 3350]);
+    // A cue changes nothing for one who comes on in the drawing's base pose (the plan's placeholder: the last pose seen
+    // takes its place), one already in the pose they were last seen in, or one not held at the cut.
+    const placeholder = scene(OFFICE, [officer({ poses: [pose(0, 'officer'), pose(3350, 'officer', 'looking-down')] })]);
+    expect(keepPosing(placeholder, new Set(['o']), posings(['officer', 'kneeling']), undefined, new Map([['o', 1750]])).params.actors[0]!.poses).toEqual([pose(0, 'officer', 'kneeling'), pose(3350, 'officer', 'looking-down')]);
+    const same = scene(OFFICE, [officer()]);
+    expect(keepPosing(same, new Set(['o']), posings(['officer', 'pushing-door']), undefined, new Map([['o', 1750]]))).toEqual({ params: same, notes: [] });
+    expect(keepPosing(same, new Set(), before, undefined, new Map([['o', 1750]])).params).toBe(same);
   });
 });
 
@@ -868,5 +904,30 @@ describe('someone stands from their first shot of a place where a later shot of 
     expect(Math.max(...overlaps)).toBeGreaterThan(MAX_OVERLAP);
     expect(Math.max(...overlaps)).toBeLessThan(0.26);
     expect(built.reports[0]!.notes.join(' ')).toMatch(/no room for them all within the overlap rule: squeezed evenly, two overlapping by up to 2\d% of the narrower drawing, not 15% \(KI-774\)/);
+  });
+});
+
+describe('a beat timed by a word stays on its word for someone already here at the cut (KI-818)', () => {
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const build = (story: PlannedScene[]) => buildScenes({ planned: story, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.45, places: { rooms: new Map(), vehicles: new Map() } });
+  // As the choreographer stages story 1's SH021 and SH022: the officer standing in the office, then staged to pop up
+  // pushing the door at 1.75 s (the plan's placeholder, the drawing's base pose, before it) and to look down at the
+  // desk at 3.35 s; the clerk at their desk through both.
+  const story = [
+    planned('SH001', 0, scene(OFFICE, [actor('o', 'officer', 0.6), actor('c', 'clerk', 0.3)])),
+    planned('SH002', 1, scene(OFFICE, [actor('o', 'officer', 0.6, { enter: { atMs: 1750, from: 'none' }, poses: [pose(0, 'officer'), pose(1750, 'officer', 'pushing-door'), pose(3350, 'officer', 'looking-down')] }), actor('c', 'clerk', 0.3)])),
+  ];
+  const built = build(story);
+  const officer = (built.final[1]!.params as RenderStageParams).actors.find((a) => a.id === 'o')!;
+
+  it('still standing at the cut, they are there from its first frame in the pose they were last seen in, and push the door at 1.75 s', () => {
+    expect(officer.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(officer.poses.map((q) => [q.atMs, q.sprite])).toEqual([
+      [0, sprite('officer')],
+      [1750, sprite('officer', 'pushing-door')],
+      [3350, sprite('officer', 'looking-down')],
+    ]);
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) already here come on in the pose they were last seen in here (1 of them taking the pose they come on in when the shot has them come on, KI-818) (KI-762)']));
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
   });
 });

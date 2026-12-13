@@ -398,7 +398,8 @@ const opensOn = (a: StageActor): boolean => a.enter.from === 'here' || a.enter.f
  * Someone kept on from the cut's first frame who was staged to come on later (alreadyHere): what the shot staged for them
  * before their entrance was never seen, so they open in the pose they came on in, facing the way they came on, with no
  * hop from before it (KI-815: a robber staged to walk on 1.1 s in opened holding a phone the shot had never shown them
- * with). Their lines stay: they are here, talking. keepPosing and keepFacing then open them as they were last seen here.
+ * with). Their lines stay: they are here, talking. keepPosing and keepFacing then open them as they were last seen here,
+ * keepPosing until the time the shot has them come on (alreadyHere's `cues`, KI-818).
  */
 function onFromTheCut(a: StageActor): StageActor {
   const at = a.enter.atMs;
@@ -429,9 +430,12 @@ function onFromTheCut(a: StageActor): StageActor {
  * time to (an action until the shot's end), and walking on again later would be vanishing at the cut and coming back
  * (31 of 72 such VANISH flags in 300 random stories). Whoever walked off has gone (an exit: not standing here) and
  * keeps their walk-on. A copy of a person new to the place (`fresh`: copiesNew) keeps its entrance, as a newcomer does.
+ * `cues`: when the shot has each of those kept on from after its first frame come on (actor id → their entrance's time):
+ * keepPosing takes the pose they come on in then (KI-818), a beat the choreographer timed by a word.
  */
-export function alreadyHere(p: RenderStageParams, before: Standing | null, place: string, fresh: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[] } {
-  if (!before || before.place !== place || !before.people.size) return { params: p, notes: [] };
+export function alreadyHere(p: RenderStageParams, before: Standing | null, place: string, fresh: ReadonlySet<string> = new Set()): { params: RenderStageParams; notes: string[]; cues: ReadonlyMap<string, number> } {
+  const cues = new Map<string, number>();
+  if (!before || before.place !== place || !before.people.size) return { params: p, notes: [], cues };
   let kept = 0;
   let later = 0;
   const actors = p.actors.map((a) => {
@@ -439,12 +443,13 @@ export function alreadyHere(p: RenderStageParams, before: Standing | null, place
     if (who === null || !before.people.has(who) || fresh.has(a.id) || a.enter.from === 'here') return a;
     kept += 1;
     if (!opensOn(a)) later += 1;
+    if (a.enter.atMs > 0) cues.set(a.id, a.enter.atMs);
     return onFromTheCut(a);
   });
-  if (!kept) return { params: p, notes: [] };
+  if (!kept) return { params: p, notes: [], cues };
   const notes = [`${kept} person(s) already standing here at the cut, as in the shot before`];
   if (later) notes.push(`${later} of them staged to come on ${AT_THE_CUT_MS} ms or more into the shot: still standing here at the cut (no time to walk off in the shot before), so there from its first frame (KI-815)`);
-  return { params: { ...p, actors }, notes };
+  return { params: { ...p, actors }, notes, cues };
 }
 
 /**
@@ -1524,12 +1529,21 @@ const MOVED_POSE_MS = STAGE_MOTION.snapMs / 2;
  * shot opens them on follows a snap's time after the cut (`STAGE_MOTION.snapMs`), where their next pose leaves room: a
  * change seen happening rather than a jump at the cut. Their opening poses are folded first (posesFolded, KI-761):
  * they are on from the cut. Each copy of a person drawn more than once comes on in the pose of the copy it is
- * (copiesMatched, KI-767).
+ * (copiesMatched, KI-767). Someone the shot staged to come on later (`cues`: alreadyHere) takes the pose they come on in
+ * when the shot has them come on, where that is later still (KI-818): a beat the choreographer timed by a word (story 1's
+ * officer pushing the door at 1.75 s came 0.4 s after the cut, and its masked man stood up 2 s before his hop).
  */
-export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, before: Posing | undefined, seated?: (sprite: string) => boolean): { params: RenderStageParams; notes: string[] } {
+export function keepPosing(
+  p: RenderStageParams,
+  held: ReadonlySet<string>,
+  before: Posing | undefined,
+  seated?: (sprite: string) => boolean,
+  cues: ReadonlyMap<string, number> = new Map(),
+): { params: RenderStageParams; notes: string[] } {
   if (!held.size) return { params: p, notes: [] };
   let kept = 0;
   let moved = 0;
+  let cued = 0;
   let changed = false;
   const match = copiesMatched(p, before);
   const actors = p.actors.map((a) => {
@@ -1561,14 +1575,22 @@ export function keepPosing(p: RenderStageParams, held: ReadonlySet<string>, befo
       kept++;
       return out([lastPose, ...poses.slice(1)]);
     }
-    const at = first.atMs + STAGE_MOTION.snapMs;
+    const snap = first.atMs + STAGE_MOTION.snapMs;
+    // When the shot has them come on (KI-818), where that leaves room before their next pose and is seen before they
+    // walk off (leaveBeforeCut timed that by the poses after it): else a snap after the cut, as for anyone here.
+    const cue = cues.get(a.id) ?? 0;
+    const fits = cue > snap && (!next || next.atMs - cue >= MOVED_POSE_MS) && (!a.exit || a.exit.atMs - cue >= SEEN_MS);
+    const at = fits ? cue : snap;
     if (next && next.atMs - at < MOVED_POSE_MS) return folded();
     kept++;
-    moved++;
+    if (fits) cued++;
+    else moved++;
     return out([lastPose, { ...first, atMs: at }, ...poses.slice(1)]);
   });
   if (!changed) return { params: p, notes: [] };
-  const notes = kept ? [`${kept} person(s) already here come on in the pose they were last seen in here${moved ? ` (${moved} of them taking this shot's first pose ${STAGE_MOTION.snapMs} ms after the cut)` : ''} (KI-762)`] : [];
+  const snapped = moved ? ` (${moved} of them taking this shot's first pose ${STAGE_MOTION.snapMs} ms after the cut)` : '';
+  const timed = cued ? ` (${cued} of them taking the pose they come on in when the shot has them come on, KI-818)` : '';
+  const notes = kept ? [`${kept} person(s) already here come on in the pose they were last seen in here${snapped}${timed} (KI-762)`] : [];
   return { params: { ...p, actors }, notes };
 }
 
