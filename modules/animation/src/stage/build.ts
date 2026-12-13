@@ -410,7 +410,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const modelled = model?.swapped.length ? RenderStageParams.safeParse(model.params) : null;
     const stoodIn = !!modelled?.success && !stageIssues(modelled.data, x.endMs - x.startMs).length;
     const f = model && (model.swapped.length || model.kept.length) ? { ...whole, params: stoodIn ? modelled!.data! : whole.params, notes: [...whole.notes, ...(stoodIn ? offModelNotes(model.swapped, model.kept) : offModelNotes([], [...model.kept, ...model.swapped]))] } : whole;
-    const o = openingsFolded(f.params);
+    const o = openingsFolded(f.params, a.large ? (sprite) => a.large!.sprites.has(sprite) : undefined);
     const ok = o.notes.length ? RenderStageParams.safeParse(o.params) : null;
     const folded = ok?.success && !stageIssues(ok.data, x.endMs - x.startMs).length ? { ...f, params: ok.data, notes: [...f.notes, ...o.notes] } : f;
     const read = a.surfaces.get(folded.params.set.background ?? '') ?? null;

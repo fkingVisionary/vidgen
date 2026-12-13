@@ -102,9 +102,9 @@ export function posesFolded<P extends Pick<StagePose, 'atMs'>>(poses: readonly P
 
 /**
  * A shot with its camera and its people's poses opening on their first beats (see openingFolded and posesFolded), and
- * its props there from its first frame (propsFolded, KI-776).
+ * its props there from its first frame (propsFolded, KI-776; `large`: the drawings that are large objects, KI-810).
  */
-export function openingsFolded(p: RenderStageParams): { params: RenderStageParams; notes: string[] } {
+export function openingsFolded(p: RenderStageParams, large?: (sprite: string) => boolean): { params: RenderStageParams; notes: string[] } {
   const keys = openingFolded(p.camera.keys);
   let posed = 0;
   const actors = p.actors.map((a) => {
@@ -114,7 +114,7 @@ export function openingsFolded(p: RenderStageParams): { params: RenderStageParam
     return { ...a, poses };
   });
   const framed = keys.length !== p.camera.keys.length;
-  const { params: withProps, folded } = propsFolded(p);
+  const { params: withProps, folded } = propsFolded(p, large);
   if (!framed && !posed && !folded) return { params: p, notes: [] };
   const notes = [
     ...(framed ? [`opens on its first camera beat's framing: a key within ${STAGE_MOTION.snapMs} ms of the start made a jump one or a few frames in (KI-761)`] : []),

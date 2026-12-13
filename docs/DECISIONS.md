@@ -2973,3 +2973,42 @@ gone before anyone touches it); keeping it all shot as well as the one in their 
 fading it out as they take it (a thing picked up does not fade); walking the taker over to it first (a change to the
 choreography the plan did not ask for; left); and counting every copy someone brought on as the place's (the boxes
 vanish at the cut and come back).
+
+## SW-071: A pose's name is read for what is in their hands
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-810,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report. It refines how
+SW-070 reads who holds what.
+
+- **Why.** SW-070 keeps an object left in a place until the first moment someone is drawn holding one like it, and
+  reads that from the name of their pose. Any word of the name that named the thing counted, so someone pointing at
+  the sacks took up the sacks, someone at the top of a ladder took up the ladder, and a pose named for a helicopter
+  took up a helicopter. Story 1 has two such poses ("pointing-at-sacks", "ladder-top-hammer-shoulder"); neither takes
+  anything up in it today, but in another story the object would go off from one frame to the next as the pose came
+  on, and the check, reading poses the same way, would count nothing.
+- **The rule.** Only the words of a pose's name that name a thing in their hands count. Not a thing after a word of
+  where they are or which way they look, go or point (at, to, on, in, into, by, over, out of and the like); not one
+  after a doing word whose thing is looked at, pointed at, or gone onto or into (looking, watching, pointing, climbing,
+  riding, boarding and the like), until "with" or another doing word ("running to the van with the bag": the bag is in
+  hand); not the thing a name starts with where a word of position follows it ("ladder top": at the top of the
+  ladder). "On" as the first word is the phone's ("on the phone": it is in their hand). The builder and the check
+  both read these words alone.
+- **A large thing is in no one's hands.** A vehicle or an aircraft (what the builder already keeps apart as large) is
+  never taken up, whatever a pose says of it: one the place left is there from the next shot's first frame, one keyed
+  in a shot's first moments is there from its first frame, and one that comes on or goes off from one frame to the
+  next is not taken as carried, so the check counts it.
+- **How it is measured.** Story 1 rebuilt (no spend): the same to the byte. 1,800 random stories of the earlier
+  checks: the same. 1,200 random pick-up stories: missing at a cut 18 to 15; 4 helicopters a pose named are no longer
+  gone at a cut; 34 helicopters that come on mid-shot at their size, which the check had excused as carried, are now
+  counted. Of 22 deliberate breaks of the rule, 16 failed a test at first; the other 6 (two in the reading of words:
+  "grab" or "hold" ending a phrase of where they are, and taking every copy read from every word; four places that did
+  not pass on what is large: the builder's opening fold, its arrivals pass, the blink-out reading and the check's call
+  of it) now fail new tests or cases.
+- **Left.** A doing word not in the lists is read as having its thing in hand ("repairing the clock"); a large thing
+  staged to come on mid-shot at its size is counted, not brought on (KI-807's left).
+
+Alternatives not taken: a list of every pose name that holds its thing (each new drawing would have to be added; the
+words rule reads any name); and reading no pose names at all (no take could be seen, and SW-070's tray and sack would
+vanish at the cut again).

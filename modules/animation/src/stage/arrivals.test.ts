@@ -125,6 +125,20 @@ describe('what blinks out of the picture (KI-809)', () => {
   });
 });
 
+describe("a large object goes off in no one's hands, whatever a pose's name says of it (KI-810)", () => {
+  const large = (s: string) => s === HELI;
+  const heli = prop('p1', HELI, 0.6, 0, { height: 0.4, keys: [key(0, 0.6), key(1499, 0.6), key(1500, 0.6, { scale: 0 })] });
+  const p = scene([actor('a1', 'pilot', 0.3, { poses: [{ atMs: 0, sprite: sprite('pilot') }, { atMs: 1500, sprite: sprite('pilot', 'carrying-helicopter') }] })], [heli]);
+
+  it('drawn at no size from one frame to the next as a pose named for it comes on, it blinks out; the check says so', () => {
+    expect(blinksOut(p, heli, MS)).toBeNull();
+    expect(blinksOut(p, heli, MS, large)).toBe(1500);
+    const blinks = (o: Parameters<typeof continuityFlags>[3]) => continuityFlags([shot('SH001', 0, p)], undefined, undefined, o).filter((f) => f.kind === 'BLINK').map((f) => f.detail);
+    expect(blinks({})).toEqual([]);
+    expect(blinks({ large })).toEqual(["BLINK SH001 object helicopter: goes off at 1500 ms, from one frame to the next, in no one's hands"]);
+  });
+});
+
 describe('growing in where it comes on (KI-807)', () => {
   it(`from nothing to its size over ${GROW_MS} ms, past it by ${ARRIVE_POP * 100}% first on the cartoon's stage`, () => {
     const s = prop('p1', SACK, 0.6, 2000);
@@ -197,6 +211,9 @@ describe('objects coming on (KI-807)', () => {
     const isNew = "is new at the cut (not there when the place's shot before ended): left as it was,";
     expect(left(prop('p1', HELI, 0.5), { isNew: true, large: true })).toEqual([`helicopter ${isNew} a large object (a vehicle does not grow out of the floor) (KI-807)`]);
     expect(left(prop('p1', HELI, 0.5, 2000, { keys: [key(2000, 0.5, { y: 0.3 })], placement: 'flies' }))).toEqual(['helicopter blinks into the picture at 2000 ms: left as it was, it flies (it comes on flying, KI-802) (KI-807)']);
+    // A large one is noted though a pose in the shot is named for it: no one carries a helicopter on (KI-810).
+    const pilot = actor('a1', 'pilot', 0.3, { poses: [{ atMs: 0, sprite: sprite('pilot', 'carrying-helicopter') }] });
+    expect(left(prop('p1', HELI, 0.5, 2000), { actors: [pilot], large: true })).toEqual(['helicopter blinks into the picture at 2000 ms: left as it was, a large object (a vehicle does not grow out of the floor) (KI-807)']);
     const carrying = actor('a1', 'robber', 0.3, { poses: [{ atMs: 0, sprite: sprite('robber', 'carrying-a-sack') }, { atMs: 600, sprite: sprite('robber') }] });
     expect(left(prop('p1', SACK, 0.5), { isNew: true, actors: [carrying] })).toEqual([`sack-of-cash ${isNew} someone in the shot is drawn holding one like it (KI-807)`]);
     // Or takes one up before it would be whole.

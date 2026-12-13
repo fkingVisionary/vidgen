@@ -65,10 +65,51 @@ const DESCRIBING = new Set(
 /** A drawing's name: its file's name in lower case. */
 const nameOf = (sprite: string) => (/([^/]+)\.png$/.exec(sprite)?.[1] ?? sprite).toLowerCase();
 
-/** The words of a name that can name a thing. A prop's name loses where it lies and what it lacks ("on the table", "no brand logo"). */
-function thingWords(name: string, prop: boolean): string[] {
-  const what = prop ? name.split(/-(?:on|at|in|under|by|beside|with|no|without)-/)[0]! : name;
+/** The words of a prop's name that can name a thing: it loses where it lies and what it lacks ("on the table", "no brand logo"). */
+function thingWords(name: string): string[] {
+  const what = name.split(/-(?:on|at|in|under|by|beside|with|no|without)-/)[0]!;
   return what.split(/[^a-z]+/).filter((w) => w.length >= 3 && !DESCRIBING.has(w));
+}
+
+/** Words of where someone is, or which way they look, go or point: the thing a pose names next is not in their hands (KI-810). */
+const PLACING = new Set('at to toward towards into onto on in inside outside behind beside by near past through across around against under beneath below above over off from for along beyond upon'.split(' '));
+/** Doing words whose thing is looked at, pointed at, or gone onto or into, not held ("watching the helicopter", "climbing the ladder"). */
+const NOT_IN_HAND = new Set(
+  'look looks looking point points pointing stare stares staring peer peering glance glancing gaze gazing eyeing watching gesturing nodding guarding admiring climb climbing riding driving boarding entering approaching kicking jumping facing mounting straddling'.split(' '),
+);
+/** Doing words whose thing is in hand ("hold the tray", "grab the bag"); any other word ending in -ing is another doing word too. */
+const IN_HAND = new Set('hold holds carry carries grab grabs grip grips lift lifts clutch clutches hug hugs take takes pick picks raise raises swing swings offer offers pass passes'.split(' '));
+/** A thing a pose's name starts with is where they are when one of these follows it ("ladder top": at the top of the ladder). */
+const POSITION = new Set(['top', 'bottom', 'edge', 'corner', 'rim']);
+
+/**
+ * The words of a pose's name that name a thing in their hands (KI-810): not one after a word of where they are or which
+ * way they look or go ("pointing-at-sacks", "seated-hand-on-paper", "stepping-out-of-van"), nor one after a doing word
+ * whose thing is looked at, pointed at, or gone onto or into ("climbing-ladder", "watching-helicopter"), until "with"
+ * or another doing word ("seated-at-desk-holding-phone", "running-to-van-with-bag"); nor the thing the name starts with
+ * where a word of position follows it ("ladder-top-hammer-shoulder"). "On" first is the phone's ("on-phone-listening":
+ * on the phone, it is in their hand).
+ */
+function heldWords(name: string): string[] {
+  const words = name.split(/[^a-z]+/).filter(Boolean);
+  const out: { word: string; held: boolean }[] = [];
+  let placed = false;
+  words.forEach((w, i) => {
+    if ((w === 'out' && words[i + 1] === 'of') || (PLACING.has(w) && (i > 0 || w !== 'on'))) {
+      placed = true;
+      return;
+    }
+    if (w === 'with') {
+      placed = false;
+      return;
+    }
+    if (w.length < 3 || DESCRIBING.has(w)) return;
+    if (POSITION.has(w) && out.length === 1) out[0]!.held = false;
+    out.push({ word: w, held: !placed });
+    if (NOT_IN_HAND.has(w)) placed = true;
+    else if (IN_HAND.has(w) || w.endsWith('ing')) placed = false;
+  });
+  return out.flatMap((x) => (x.held ? [x.word] : []));
 }
 
 /** Two words for the same thing: one is the other with at most two more letters (box and boxes, phone and phones). */
@@ -77,14 +118,14 @@ const sameThing = (a: string, b: string) => {
   return l.startsWith(s) && l.length - s.length <= 2;
 };
 
-/** Whether a pose's drawing is named for the thing (`thing`: a prop's thing words). */
-const holding = (pose: string, thing: readonly string[]) => thingWords(nameOf(pose), false).some((w) => thing.some((t) => sameThing(w, t)));
+/** Whether a pose's drawing is named for the thing in their hands (`thing`: a prop's thing words; heldWords, KI-810). */
+const holding = (pose: string, thing: readonly string[]) => heldWords(nameOf(pose)).some((w) => thing.some((t) => sameThing(w, t)));
 
 /** The drawing a person is drawn from: their poses' folder. */
 const drawingOf = (a: RenderStageParams['actors'][number]) => a.poses[0]!.sprite.split('/').slice(-2, -1)[0] ?? '';
 
 /** Whether a pose's drawing names the thing as more than one (carrying the boxes, where the thing is a box): it holds every copy there is. */
-const holdsMany = (pose: string, thing: readonly string[]) => thingWords(nameOf(pose), false).some((w) => thing.some((t) => sameThing(w, t) && w.length > t.length && w.endsWith('s')));
+const holdsMany = (pose: string, thing: readonly string[]) => heldWords(nameOf(pose)).some((w) => thing.some((t) => sameThing(w, t) && w.length > t.length && w.endsWith('s')));
 
 /** The first moment someone on the stage is drawn holding one like the thing (a pose named for it), and that pose's drawing; null: never. */
 function firstHeld(a: RenderStageParams['actors'][number], thing: readonly string[]): { atMs: number; sprite: string } | null {
@@ -119,7 +160,7 @@ export const TAKE_SEEN_MS = 100;
  * in) has the one left from then (KI-809: until then it is where it was).
  */
 export function takersOf(p: Pick<RenderStageParams, 'actors'>, last: { params: Pick<RenderStageParams, 'actors'>; sceneMs: number }, sprite: string): Taker[] {
-  const thing = thingWords(nameOf(sprite), true);
+  const thing = thingWords(nameOf(sprite));
   if (!thing.length) return [];
   const end = Math.max(0, last.sceneMs - 1);
   const had = new Set(
@@ -168,7 +209,7 @@ export function takenTimes(copies: readonly { x: number }[], takers: readonly Ta
  */
 export function brought(p: Pick<RenderStageParams, 'actors'>, prop: StageProp): boolean {
   const first = prop.keys[0]!;
-  const thing = thingWords(nameOf(prop.sprite), true);
+  const thing = thingWords(nameOf(prop.sprite));
   if (first.atMs <= 0 || !thing.length) return false;
   return p.actors.some((a) => {
     const on = a.enter.from === 'here' ? 0 : a.enter.atMs;
@@ -195,10 +236,11 @@ function takenUntil(prop: StageProp, atMs: number): StagePropKey[] | null {
 
 /**
  * Whether someone on the stage at some time from `fromMs` until `toMs` is drawn in a pose named for an object of this
- * drawing (carrying two boxes, setting the boxes down, offering the tray): the object is in their hands then.
+ * drawing (carrying two boxes, setting the boxes down, offering the tray): the object is in their hands then. A large
+ * object (`large`: a vehicle, a machine) is in no one's hands (KI-810): a pose named for it has them at it, in it or by it.
  */
-export function heldBetween(p: Pick<RenderStageParams, 'actors'>, sprite: string, fromMs: number, toMs: number): boolean {
-  const thing = thingWords(nameOf(sprite), true);
+export function heldBetween(p: Pick<RenderStageParams, 'actors'>, sprite: string, fromMs: number, toMs: number, large?: (sprite: string) => boolean): boolean {
+  const thing = large?.(sprite) ? [] : thingWords(nameOf(sprite));
   if (!thing.length) return false;
   return p.actors.some((a) => {
     const on = Math.max(fromMs, a.enter.from === 'here' ? 0 : a.enter.atMs);
@@ -328,14 +370,15 @@ function fromTheStart(prop: StageProp): StageProp {
  * A shot's props open with it (KI-776): a prop whose first key comes within PROP_OPENING_MS of the start is there from
  * the first frame, where that key has it. Not one riding on a shape, nor one in a shape that only comes on later (it
  * comes with the shape), nor one somebody is drawn holding until its first key (they set it down then), nor one thrown
- * in from outside the frame (nothing is seen until it comes in).
+ * in from outside the frame (nothing is seen until it comes in). `large`: the drawings that are large objects, which no
+ * one holds (KI-810).
  */
-export function propsFolded(p: RenderStageParams): { params: RenderStageParams; folded: number } {
+export function propsFolded(p: RenderStageParams, large?: (sprite: string) => boolean): { params: RenderStageParams; folded: number } {
   let folded = 0;
   const props = p.props.map((prop) => {
     const first = prop.keys[0]!;
     if (first.atMs <= 0 || first.atMs >= PROP_OPENING_MS || prop.attachTo !== undefined || !inSet(first.x, first.y)) return prop;
-    if (inLaterShape(p, first.x, first.y) || heldBetween(p, prop.sprite, 0, first.atMs)) return prop;
+    if (inLaterShape(p, first.x, first.y) || heldBetween(p, prop.sprite, 0, first.atMs, large)) return prop;
     folded++;
     return fromTheStart(prop);
   });
@@ -570,7 +613,7 @@ export function objectsKept(
   let props = p.props.map((prop, n) => {
     const first = prop.keys[0]!;
     if (!pairs.has(n) || first.atMs <= 0 || inLaterShape(p, first.x, first.y)) return prop;
-    if (!heldBetween(p, prop.sprite, 0, first.atMs)) {
+    if (!heldBetween(p, prop.sprite, 0, first.atMs, big)) {
       opened.push(first.atMs);
       return fromTheStart(prop);
     }

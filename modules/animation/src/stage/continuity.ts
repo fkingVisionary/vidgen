@@ -69,8 +69,8 @@ import { SAME_LINE } from './scale.ts';
  *   objects are carried on): this says where one still stands in another. What flies, and what is on the move at that
  *   moment, is not measured.
  * - BLINK (KI-807): an object comes on in the middle of the shot, in the picture, at a size a viewer sees, from one
- *   frame to the next (arrivals.ts blinksIn): not set down by someone drawn holding one like it, nor coming with a
- *   shape. The scene builder has such an object grow in where it can: this says where one still blinks in. Or one
+ *   frame to the next (arrivals.ts blinksIn): not set down by someone drawn holding one like it (no one holds a large
+ *   object, KI-810), nor coming with a shape. The scene builder has such an object grow in where it can: this says where one still blinks in. Or one
  *   goes off so (KI-809, blinksOut): not into the hands of someone then drawn holding one like it.
  * - STACK (KI-808): two copies of one drawing drawn one over the other, more than COPIES_HIDDEN of one hidden behind the
  *   other while both stand still in the camera's picture, for COPIES_SEEN_MS or longer (`aspect`: their pictures'
@@ -328,14 +328,14 @@ function thoughtFlags(s: ContinuityScene): ContinuityFlag[] {
 }
 
 /** BLINK (KI-807, KI-809, arrivals.ts): the objects that come on, or go off, in the middle of the shot from one frame to the next, each once. */
-function blinkFlags(s: ContinuityScene): ContinuityFlag[] {
+function blinkFlags(s: ContinuityScene, large?: (sprite: string) => boolean): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
   if (isInsertCard(p)) return [];
   return p.props.flatMap((prop): ContinuityFlag[] => {
     const name = poseName(prop.sprite);
-    const off = blinksOut(p, prop, s.endMs - s.startMs);
+    const off = blinksOut(p, prop, s.endMs - s.startMs, large);
     return [
-      ...(blinksIn(p, prop) ? [{ kind: 'BLINK' as const, scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: comes on at ${prop.keys[0]!.atMs} ms at its size, from one frame to the next` }] : []),
+      ...(blinksIn(p, prop, large) ? [{ kind: 'BLINK' as const, scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: comes on at ${prop.keys[0]!.atMs} ms at its size, from one frame to the next` }] : []),
       ...(off !== null ? [{ kind: 'BLINK' as const, scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: goes off at ${off} ms, from one frame to the next, in no one's hands` }] : []),
     ];
   });
@@ -444,7 +444,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   if (o.headSize) for (const s of scenes) if (s.template === 'stage') out.push(...growFlags(s, o.headSize));
   for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...thoughtFlags(s));
-  for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s));
+  for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s, o.large));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   scenes.forEach((b, j) => {

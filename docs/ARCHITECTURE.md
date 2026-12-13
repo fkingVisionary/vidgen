@@ -3800,6 +3800,10 @@ section below).
 Since KI-809 BLINK also names an object that goes off mid-shot from one
 frame to the next in no one's hands (`blinksOut`), and an object drawn at
 less than `SEEN_SCALE` of its size is not counted as there.
+Since KI-810 who holds what is read only from what a pose's name has in
+hand (`heldWords`), and a large thing is in no one's hands, so one that
+comes on or goes off from one frame to the next is BLINK, a pose named
+for it or not.
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4351,6 +4355,10 @@ or a drawing.
   its next shot until the first moment someone is drawn holding one like
   it, then in their hands; one someone brings on is theirs. See its
   section below.
+- A pose's name read for what is in hand (KI-810, SW-071, `heldWords` in
+  `stage/prop-cuts.ts`): only a thing a pose's name has in their hands
+  counts as held, not one they point at, look at, stand on or go into;
+  a large thing is in no one's hands. See the section on objects staying.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4823,6 +4831,19 @@ it is drawn small); `blinkFlags` also reports `blinksOut`
 (`stage/arrivals.ts`): an object that drops from `SEEN_SCALE` or more to
 below it within two frames, before the shot's end, inside the set and the
 camera's view, with no one holding one like it then.
+
+Since KI-810 (SW-071) `holding` and `holdsMany` read `heldWords`, not
+every word of a pose's name. A word after one of `PLACING` (where they
+are, or which way they look, go or point; "out of" too, and "on" but not
+as the first word, which is the phone's) or after one of `NOT_IN_HAND`
+(looking, pointing, climbing, riding and the like) is not held, until
+"with", a word of `IN_HAND` or another word ending in -ing; the thing a
+name starts with is not held where one of `POSITION` (top, bottom, edge,
+corner, rim) follows it. `heldBetween` takes the builder's `large` and
+finds no one holding a large thing; `propsFolded` and `openingsFolded`
+(the builder passes `a.large`), `objectsKept` (its `big`), `blinksIn`,
+`blinksOut`, the arrivals pass and the continuity check's `blinkFlags`
+(`o.large`) pass it on.
 
 ## 20. Decisions
 

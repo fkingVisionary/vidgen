@@ -50,29 +50,29 @@ export function inView(p: Pick<RenderStageParams, 'camera'>, ms: number, x: numb
  * Whether a prop blinks into the picture in the middle of its shot: it comes on after the first frame, drawn at a size a
  * viewer sees, where the set's picture and the camera then show it. Not one riding on a shape, nor one in a shape that
  * only comes on later (it comes with the shape), nor a piece of the set, nor one somebody is drawn holding one like
- * until then (they set it down there).
+ * until then (they set it down there). `large`: the drawings that are large objects, which no one holds (KI-810).
  */
-export function blinksIn(p: Pick<RenderStageParams, 'actors' | 'shapes' | 'camera'>, prop: StageProp): boolean {
+export function blinksIn(p: Pick<RenderStageParams, 'actors' | 'shapes' | 'camera'>, prop: StageProp, large?: (sprite: string) => boolean): boolean {
   const first = prop.keys[0]!;
   if (first.atMs <= 0 || prop.attachTo !== undefined || prop.piece || (first.scale ?? 1) < SEEN_SCALE) return false;
   if (!inSet(first.x, first.y) || !inView(p, first.atMs, first.x, first.y)) return false;
-  return !inLaterShape(p, first.x, first.y) && !heldBetween(p, prop.sprite, 0, first.atMs);
+  return !inLaterShape(p, first.x, first.y) && !heldBetween(p, prop.sprite, 0, first.atMs, large);
 }
 
 /**
  * When a prop blinks out of the picture in the middle of its shot (KI-809), if it does: from a size a viewer sees to
  * none within two frames, before the shot's end (`sceneMs`), where the set's picture and the camera then show it, and
  * no one is then drawn holding one like it (taken up, it is in their hands). Not one riding on a shape, nor a piece of
- * the set. Null: it does not.
+ * the set. Null: it does not. `large`: as blinksIn.
  */
-export function blinksOut(p: Pick<RenderStageParams, 'actors' | 'camera'>, prop: StageProp, sceneMs: number): number | null {
+export function blinksOut(p: Pick<RenderStageParams, 'actors' | 'camera'>, prop: StageProp, sceneMs: number, large?: (sprite: string) => boolean): number | null {
   if (prop.attachTo !== undefined || prop.piece) return null;
   const frame = 1000 / RENDER_LIMITS.fps;
   for (let k = 1; k < prop.keys.length; k++) {
     const a = prop.keys[k - 1]!;
     const b = prop.keys[k]!;
     if (b.atMs >= sceneMs || (a.scale ?? 1) < SEEN_SCALE || (b.scale ?? 1) >= SEEN_SCALE || b.atMs - a.atMs > 2 * frame) continue;
-    if (!inSet(a.x, a.y) || !inView(p, b.atMs, a.x, a.y) || heldBetween(p, prop.sprite, b.atMs, b.atMs + 1)) continue;
+    if (!inSet(a.x, a.y) || !inView(p, b.atMs, a.x, a.y) || heldBetween(p, prop.sprite, b.atMs, b.atMs + 1, large)) continue;
     return b.atMs;
   }
   return null;
@@ -140,7 +140,7 @@ export function arrivals(scenes: readonly ArrivalScene[], o: ArrivalOptions): { 
     let p = start;
     start.props.forEach((prop, n) => {
       const isNew = fresh.has(n);
-      if (!isNew && !blinksIn(start, prop)) return;
+      if (!isNew && !blinksIn(start, prop, o.large)) return;
       const atMs = isNew ? ARRIVE_AFTER_MS : prop.keys[0]!.atMs;
       const name = nameOf(prop.sprite);
       const what = isNew ? `${name} is new at the cut (not there when the place's shot before ended)` : `${name} blinks into the picture at ${atMs} ms`;

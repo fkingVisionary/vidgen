@@ -333,6 +333,163 @@ describe('the objects a place was left with, in its next shot (KI-766)', () => {
   });
 });
 
+describe("a pose's name is read for what is in their hands, not what they point at, look at or stand on (KI-810)", () => {
+  const ladder = 'cast/props/long-ladder.png';
+  const bag = 'cast/props/long-canvas-bag.png';
+  const phone = 'cast/props/burner-phone-domino.png';
+  const posed = (pose: string) => scene([actor('a1', 'crew-1', 0.4, { poses: [{ atMs: 0, sprite: sprite('crew-1', pose) }] })], []);
+  const holds = (pose: string, what: string) => heldBetween(posed(pose), what, 0, Infinity);
+
+  it("story 1's poses that name a prop: in hand, but not pointing at the sacks nor at the top of the ladder", () => {
+    const inHand: [string, string][] = [
+      ['bag-over-shoulder-step', bag],
+      ['carrying-two-boxes', BOXES],
+      ['crane-up-open-sack', SACK],
+      ['crouch-placing-boxes', BOXES],
+      ['crouch-setting-cracked-boxes', BOXES],
+      ['feeding-ladder', ladder],
+      ['hauling-sack', SACK],
+      ['holding-phone-neutral', phone],
+      ['holding-tray-low', TRAY],
+      ['holding-tray-up', TRAY],
+      ['hop-out-with-bag', bag],
+      ['hurrying-with-bag', bag],
+      ['kneel-pulling-bag', bag],
+      ['offering-tray', TRAY],
+      ['on-phone-listening', phone],
+      ['on-phone-shrug', phone],
+      ['passing-bag-down', bag],
+      ['shoving-cash', SACK],
+      ['stuffing-sack', SACK],
+      ['tapping-domino', phone],
+      ['tumbling-in-with-sack', SACK],
+      ['walk-carrying-bag', bag],
+      ['walking-with-gear-bag', bag],
+    ];
+    expect(inHand.filter(([pose, what]) => !holds(pose, what))).toEqual([]);
+    expect(holds('pointing-at-sacks', SACK)).toBe(false);
+    expect(holds('ladder-top-hammer-shoulder', ladder)).toBe(false);
+    expect(holds('look-down-at-table', SACK)).toBe(false);
+  });
+
+  it('what they look at, point at, stand or sit on, climb, ride or go into is not in their hands; what they have with them is', () => {
+    const not: [string, string][] = [
+      ['looking-at-box', BOXES],
+      ['eyeing-the-sacks', SACK],
+      ['watching-helicopter', HELI],
+      ['guarding-sacks', SACK],
+      ['point-at-tray', TRAY],
+      ['sitting-on-box', BOXES],
+      ['standing-by-boxes', BOXES],
+      ['climbing-ladder', ladder],
+      ['climbing-into-helicopter', HELI],
+      ['stepping-out-of-helicopter', HELI],
+      ['reaching-for-phone', phone],
+      ['taking-cash-from-tray', TRAY],
+      ['seated-hand-on-tray', TRAY],
+      ['standing-on-ladder-holding-sack', ladder],
+      ['running-to-helicopter-with-bag', HELI],
+    ];
+    expect(not.filter(([pose, what]) => holds(pose, what))).toEqual([]);
+    const held: [string, string][] = [
+      ['standing-on-ladder-holding-sack', SACK],
+      ['running-to-helicopter-with-bag', bag],
+      ['seated-at-desk-holding-phone', phone],
+      ['box-under-arm', BOXES],
+      ['handing-sack-to-guard', SACK],
+      ['holding-sack-bottom', SACK],
+      ['pulling-out-phone', phone],
+      ['shrug-tray-in-hand', TRAY],
+      ['standing-at-van-grab-bag', bag],
+      ['by-the-door-hold-tray', TRAY],
+    ];
+    expect(held.filter(([pose, what]) => !holds(pose, what))).toEqual([]);
+  });
+
+  it('in the scene builder: sacks left are still there all shot while someone comes on and points at them, and the check says nothing', () => {
+    const sacks = scene([], [prop('p1', SACK, 0.3), prop('p2', SACK, 0.8)]);
+    const pointer = actor('r1', 'masked-man', 0.5, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: 1500, sprite: sprite('masked-man', 'pointing-at-sacks') }] });
+    const r = objectsKept(scene([pointer], []), last(sacks), true);
+    expect(r.params.props.map((x) => [x.id, x.keys.length])).toEqual([
+      ['kept1', 1],
+      ['kept2', 1],
+    ]);
+    expect(takersOf(scene([pointer], []), last(sacks), SACK)).toEqual([]);
+    const shots = (next: RenderStageParams): ContinuityScene[] => [
+      { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: sacks },
+      { id: 'SH002', template: 'stage', startMs: MS, endMs: 2 * MS, params: next },
+    ];
+    expect(continuityFlags(shots(r.params)).filter((f) => f.detail.includes('sack'))).toEqual([]);
+    // Built as before, the sacks went off into the hands of someone only pointing at them: the check now counts it.
+    const gone = { ...r.params, props: r.params.props.map((x) => ({ ...x, keys: [...x.keys, { ...x.keys[0]!, atMs: 1499 }, { ...x.keys[0]!, atMs: 1500, scale: 0 }] })) };
+    expect(continuityFlags(shots(gone)).filter((f) => f.kind === 'BLINK').map((f) => f.detail)).toEqual([
+      "BLINK SH002 object sack-of-cash: goes off at 1500 ms, from one frame to the next, in no one's hands",
+      "BLINK SH002 object sack-of-cash: goes off at 1500 ms, from one frame to the next, in no one's hands",
+    ]);
+    // Holding one while pointing at the rest, they take up only the one nearest them.
+    const one = actor('r1', 'masked-man', 0.5, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: 1500, sprite: sprite('masked-man', 'holding-sack-pointing-at-sacks') }] });
+    expect(takersOf(scene([one], []), last(sacks), SACK).map((t) => [t.atMs, t.all])).toEqual([[1500, false]]);
+    expect(objectsKept(scene([one], []), last(sacks), true).params.props.map((x) => [x.id, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1])).toEqual([
+      ['kept1', 1500, 0],
+      ['kept2', 0, 1],
+    ]);
+    // Lifting them instead, they are taken up (both: the pose names more than one).
+    const lifter = actor('r1', 'masked-man', 0.5, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('masked-man') }, { atMs: 1500, sprite: sprite('masked-man', 'lifting-the-sacks') }] });
+    expect(objectsKept(scene([lifter], []), last(sacks), true).params.props.map((x) => [x.id, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1])).toEqual([
+      ['kept1', 1500, 0],
+      ['kept2', 1500, 0],
+    ]);
+  });
+});
+
+describe("a large object is in no one's hands, whatever a pose's name says of it (KI-810)", () => {
+  const pilot = () => actor('a1', 'pilot', 0.3, { poses: [{ atMs: 0, sprite: sprite('pilot', 'helicopter-pilot-wave') }] });
+  const large = (s: string) => s === HELI;
+  const heli = (id: string, atMs: number) => prop(id, HELI, 0.6, atMs, { height: 0.4 });
+
+  it('a pose named for it is not it in their hands; anything else is read as before', () => {
+    const p = scene([pilot()], []);
+    expect(heldBetween(p, HELI, 0, Infinity)).toBe(true);
+    expect(heldBetween(p, HELI, 0, Infinity, large)).toBe(false);
+    const boxes = scene([actor('a1', 'crew-1', 0.3, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'carrying-two-boxes') }] })], []);
+    expect(heldBetween(boxes, BOXES, 0, Infinity, large)).toBe(true);
+  });
+
+  it(`keyed within ${PROP_OPENING_MS} ms of the start, it is there from the first frame though a pose in the shot is named for it`, () => {
+    const p = scene([pilot()], [heli('p1', Math.round(PROP_OPENING_MS / 2))]);
+    expect(propsFolded(p).folded).toBe(0);
+    expect(propsFolded(p, large).folded).toBe(1);
+    expect(openingsFolded(p, large).params.props[0]!.keys[0]!.atMs).toBe(0);
+  });
+
+  it('in the scene builder: keyed in its first moments, it is there from the first frame though a pose in the shot is named for it', () => {
+    const planned: PlannedScene[] = [
+      { id: 'SH001', shotKey: 'SH001', startMs: 0, endMs: MS, template: 'stage', params: scene([pilot()], [heli('p1', Math.round(PROP_OPENING_MS / 2))]), source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] },
+    ];
+    const build = (o: { large?: { sprites: Set<string>; maxHeight: number } }) =>
+      buildScenes({ planned, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', spriteAspect: () => 2, ...o });
+    const first = (built: ReturnType<typeof buildScenes>) => (built.final[0]!.params as RenderStageParams).props.find((x) => x.id === 'p1')!.keys[0]!.atMs;
+    expect(first(build({ large: { sprites: new Set([HELI]), maxHeight: 0.9 } }))).toBe(0);
+    expect(first(build({}))).toBe(Math.round(PROP_OPENING_MS / 2));
+  });
+
+  it('left in a place, it is where it was from the first frame of the next shot of it, though a pose there is named for it', () => {
+    const left = scene([], [heli('p1', 0)]);
+    const next = scene([pilot()], [heli('h1', 800)]);
+    expect(objectsKept(next, last(left), true).params.props[0]!.keys[0]!.atMs).toBe(800);
+    const kept = objectsKept(next, last(left), true, { large });
+    expect(kept.params.props[0]!.keys[0]!.atMs).toBe(0);
+    expect(kept.notes.join(' ')).toContain('there from the first frame');
+  });
+
+  it('the check counts one that comes on in the middle of its shot from one frame to the next, a pose named for it or not', () => {
+    const shot: ContinuityScene = { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: scene([pilot()], [heli('p1', 1000)]) };
+    const blinks = (o: Parameters<typeof continuityFlags>[3]) => continuityFlags([shot], undefined, undefined, o).filter((f) => f.kind === 'BLINK');
+    expect(blinks({})).toEqual([]);
+    expect(blinks({ large }).map((f) => f.detail)).toEqual(['BLINK SH001 object helicopter: comes on at 1000 ms at its size, from one frame to the next']);
+  });
+});
+
 describe('an object left in a place is still there after a short cutaway, unless something says it went (KI-797)', () => {
   const away = (o: Partial<Away> = {}): Away => ({ between: [], stood: false, held: false, ...o });
   const office = (actors: StageActor[] = [], props: StageProp[] = []) => scene(actors, props, { set: { background: OFFICE, colour: '#ffffff' } });
@@ -368,11 +525,14 @@ describe('an object left in a place is still there after a short cutaway, unless
     expect(stillThere(HELI, away({ between: [thought], large }))).toBe(false);
     const riding = scene([], [prop('p1', HELI, 0.5, 0, { attachTo: 's1' })], { set: { background: OFFICE, colour: '#ffffff' }, shapes: [shape('s1', 'rect', 0.5, 0.9)] });
     expect(stillThere(HELI, away({ between: [riding], large }))).toBe(true);
-    // No one holds a helicopter: "pointing at the helicopter" in another place has not carried it off. A box is carried.
+    // No one holds a helicopter: "carrying the helicopter" in another place has not carried it off (it reads as in hand
+    // only where it is not a large object). Pointing at it is not having it in hand at all (KI-810). A box is carried.
+    const lifting = actor('c1', 'crew-1', 0.4, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'carrying-helicopter') }] });
+    expect(stillThere(HELI, away({ between: [office([lifting])], large }))).toBe(true);
+    expect(stillThere(HELI, away({ between: [office([lifting])] }))).toBe(false);
+    expect(stillThere(HELI, away({ between: [office([lifting])], only: (s) => s === HELI }))).toBe(true);
     const pointing = actor('c1', 'crew-1', 0.4, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'pointing-at-helicopter') }] });
-    expect(stillThere(HELI, away({ between: [office([pointing])], large }))).toBe(true);
-    expect(stillThere(HELI, away({ between: [office([pointing])] }))).toBe(false);
-    expect(stillThere(HELI, away({ between: [office([pointing])], only: (s) => s === HELI }))).toBe(true);
+    expect(stillThere(HELI, away({ between: [office([pointing])] }))).toBe(true);
     expect(stillThere(BOXES, away({ between: [office([carrying])], large }))).toBe(false);
   });
 
@@ -678,9 +838,20 @@ describe('what flies, left in a place and carried on (KI-802)', () => {
       [HELI, 1],
       [BOXES, 1],
     ]);
-    // (Without `large`, a pose named for it takes it up when drawn so, KI-809: there until then.)
-    expect(objectsKept(scene([climbing], []), roof, true).params.props.map((x) => [x.sprite, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1])).toEqual([
+    // Nor without `large`: climbing into it is not having it in hand (KI-810). A pose that reads as having it in hand
+    // takes it up when drawn so, where it is not a large object (KI-809: there until then).
+    const end = (r: ReturnType<typeof objectsKept>) => r.params.props.map((x) => [x.sprite, x.keys[x.keys.length - 1]!.atMs, x.keys[x.keys.length - 1]!.scale ?? 1]);
+    expect(end(objectsKept(scene([climbing], []), roof, true))).toEqual([
+      [HELI, 0, 1],
+      [BOXES, 0, 1],
+    ]);
+    const lifting = { ...climbing, poses: [climbing.poses[0]!, { atMs: 1500, sprite: sprite('crew-1', 'carrying-helicopter') }] };
+    expect(end(objectsKept(scene([lifting], []), roof, true))).toEqual([
       [HELI, 1500, 0],
+      [BOXES, 0, 1],
+    ]);
+    expect(end(objectsKept(scene([lifting], []), roof, true, { large: (s) => s === HELI }))).toEqual([
+      [HELI, 0, 1],
       [BOXES, 0, 1],
     ]);
     // Staged where it was left, it is that helicopter: not doubled.
