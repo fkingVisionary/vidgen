@@ -3012,3 +3012,41 @@ SW-070 reads who holds what.
 Alternatives not taken: a list of every pose name that holds its thing (each new drawing would have to be added; the
 words rule reads any name); and reading no pose names at all (no take could be seen, and SW-070's tray and sack would
 vanish at the cut again).
+
+## SW-072: Someone back where they stood at the next cut stays through the shot between
+
+Date: 2026-12-13. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "keep pushing until the system is basically flawless
+front to back I don't want to have to be fixing issues like this throughout the build and future". Built as KI-811,
+under SW-063's rule: a check any story's build runs, a fix it makes by itself, a count on the report. It refines
+KI-792's walk off just after a cut.
+
+- **Why.** Someone still in a place at a cut whom the next shot does not stage walks off just after the cut (KI-792),
+  so no one vanishes. Where the place's shot after that has them again, standing where they stood, they were there
+  from its first frame: gone, then back without walking on (the continuity check's out and back). Random stories
+  built to have it showed 296 in 1,500 builds; story 1 has none.
+- **The rule.** Where the place's next shot (joined by a cut, not a dip) has them pop up as it opens, their head
+  where it was at the cut, on the same floor line and at the same size, they stay through the shot between instead,
+  as they were, where that is clear of everyone and of the narrator's corner and its camera never cuts them off. The
+  next shot has them there from its first frame, taking its own pose and facing a snap after the cut, where no one
+  there walks past them or stands too close and its camera does not cut them off, where none of that was so of them
+  popping up. The builder keeps the stay only where both shots are as good as with the walk off in all else: still
+  for no longer, nothing new under the captions or in the narrator's corner, no one cut off.
+- **Not at another's cost.** Everyone else who walked off still does: a stayer in the only way off of someone else
+  would make that one vanish. And every object that came on growing in still does: a stayer drawn holding a sack
+  would leave the sacks new at the next cut there whole from its first frame (an object new at a cut is left as it
+  was where someone in the shot is drawn holding one like it, KI-807). Where either would happen, they walk off as
+  before, and the report says so. The first big run of the fix found one story of each in 400; both now come out as
+  with the code before.
+- **How it is measured.** Story 1 rebuilt (no spend), as staged and with the roof as its twin: the same to the byte.
+  Random stories built to have it (900, 600 of them built again at the channel's still limit): out and back 296 to
+  102, people gone at a cut 421 to 366, 274 stays, 19 walked off where staying was not as good. 400 random pick-up
+  stories: 17 out and back and 4 people gone at a cut fewer, nothing new. 200 random arrival stories: the 4 people
+  popping up again gone. 1,300 random stories of the earlier checks: the same. Of 67 deliberate breaks of the rule,
+  every one now fails a test (9 new tests).
+- **Left.** Where staying is not open to them or not as good (this shot's camera would cut them off, they are not
+  clear of the others, the spacing moved them a little, or it would cost another's walk off or an object's growing
+  in), they are still out and back (KI-812).
+
+Alternatives not taken: walking them back on just after the next cut (off and straight back on again, which reads as
+a slip); and dropping them from the next shot (the story stages them there).

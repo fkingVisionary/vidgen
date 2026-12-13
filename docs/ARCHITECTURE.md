@@ -3707,6 +3707,30 @@ now looks at the next scene's staging as it stages each one
   person drawn more than once at the cut (copies of one drawing, which
   the plan no longer stages, STAGE-1) and someone the next shot brings
   on again later.
+  Since KI-811 (SW-072) someone the place's next shot (joined to this
+  one by a cut, not a dip: `next`) has pop up as it opens (within
+  `AT_THE_CUT_MS`) with their head where it was at the cut, on the same
+  floor line and at the same size (`SAME_PLACE`), stays through this shot
+  instead of walking off: as they were, in the pose they showed at the
+  cut, their head where it was, where that is clear of everyone
+  (`clearOf`) and of the narrator's corner and this shot's camera never
+  cuts them off (`cutOffAt`, at every frame). The next shot has them
+  there from its first frame ('here'), taking its own pose and facing as
+  it had them pop up, a snap after the cut at the soonest (`thereFrom`:
+  not from a seat to standing or the other way round, nor with less than
+  `MOVED_POSE_MS` before their next pose, turn, walk off or the shot's
+  end, nor over a stage's poses or turns), where none of its people walks
+  on or off past them, stands closer to them than the overlap rule allows
+  or is cut off by its camera, where none of that was so of them popping
+  up. Stayers are placed before the walkers, whose ways are then tried
+  around them. `buildScenes` builds the shot both ways and keeps the stay
+  only where both shots are as good as with the walk off in all else
+  (`asGood`: still for no longer, nothing new under the captions or in
+  the narrator's corner, no one cut off), everyone who walked off still
+  does, and every object of the two shots that grew in (KI-807) still
+  does (`arrivals` run on the three shots, read by its `grown`); else they
+  walk off, and the notes say why. The next shot's still is measured
+  again and its narrator corner follows it. What is left is KI-812.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
@@ -4359,6 +4383,12 @@ or a drawing.
   `stage/prop-cuts.ts`): only a thing a pose's name has in their hands
   counts as held, not one they point at, look at, stand on or go into;
   a large thing is in no one's hands. See the section on objects staying.
+- Back where they stood at the next cut (KI-811, SW-072, `leaveAfterCut`
+  with `next` in `stage/places.ts`): someone the place's next shot has
+  back where they stood as it opens stays through the shot between
+  instead of walking off and popping up again, where that is as good in
+  all else and costs no one else's walk off or an object's growing in;
+  what is left is APPEAR (out and back, KI-812).
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
@@ -4759,7 +4789,10 @@ shot's narrator corner and the captions band): the pop first, then the
 plain grow. A note on the scene's row says what came on and how, or why it
 was left. The still records and the corners' params follow the scenes
 changed. The continuity check's BLINK (`blinkFlags`) counts what is left
-mid-shot by `blinksIn`, APPEAR what is left at a cut.
+mid-shot by `blinksIn`, APPEAR what is left at a cut. It also returns,
+by scene, the props that grew in (`grown`): the scene builder reads it so
+that someone staying through a shot (KI-811) costs no object its growing
+in.
 
 ### Copies of one object side by side (KI-808, SW-069)
 

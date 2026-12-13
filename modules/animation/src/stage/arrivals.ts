@@ -124,11 +124,13 @@ export interface ArrivalOptions {
 /**
  * Each object new at a cut within one place brought on a beat after it, growing in, and each one blinking into the
  * picture in the middle of a shot grown in where it comes on (see above): the scenes changed (by their place in
- * `scenes`), and a note on each scene of what came on so and what was left, and why.
+ * `scenes`), and a note on each scene of what came on so and what was left, and why; and `grown`, by scene, the places
+ * in its props of those that grow in (the scene builder's KI-811 measures with it what staying changes).
  */
-export function arrivals(scenes: readonly ArrivalScene[], o: ArrivalOptions): { moved: Map<number, RenderStageParams>; notes: Map<number, string[]> } {
+export function arrivals(scenes: readonly ArrivalScene[], o: ArrivalOptions): { moved: Map<number, RenderStageParams>; notes: Map<number, string[]>; grown: Map<number, number[]> } {
   const moved = new Map<number, RenderStageParams>();
   const notes = new Map<number, string[]>();
+  const grown = new Map<number, number[]>();
   const pop = o.motion !== 'calm';
   scenes.forEach((s, i) => {
     if (s.template !== 'stage') return;
@@ -158,6 +160,7 @@ export function arrivals(scenes: readonly ArrivalScene[], o: ArrivalOptions): { 
         const next = o.ok(i, p, { ...p, props: p.props.map((x, m) => (m === n ? { ...x, keys } : x)) });
         if (!next) continue;
         p = next;
+        grown.set(i, [...(grown.get(i) ?? []), n]);
         said.push(isNew ? `${what}: comes on ${atMs} ms after the cut, growing in (KI-807)` : `${what}: grows in there instead (KI-807)`);
         return;
       }
@@ -166,5 +169,5 @@ export function arrivals(scenes: readonly ArrivalScene[], o: ArrivalOptions): { 
     if (p !== start) moved.set(i, p);
     if (said.length) notes.set(i, said);
   });
-  return { moved, notes };
+  return { moved, notes, grown };
 }
