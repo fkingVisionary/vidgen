@@ -2448,8 +2448,10 @@ KI-799 (narrowed), under SW-063's rule: a check any story's build runs, a fix it
 
 ## SW-065: A reader that knows what it sees is asked about the white the local tests leave
 
-Date: 2026-12-12. Status: built by the technical lead and left OFF. Switching it on is the owner's to approve: it is a
-paid call for every new drawing, and once for each drawing a library already has. On the owner's note after watching
+Date: 2026-12-12. Status: built by the technical lead and left OFF; switched on in production on the owner's yes on
+2026-12-13 at 04:43 UTC, with `claude-opus-5-5` ("Yeah that's fine you can switch the gap render on"). Switching it
+on was the owner's to approve: it is a paid call for every new drawing, and once for each drawing a library already
+has. On the owner's note after watching
 the opening the system built: "There is some more white to clean up I just saw ... keep pushing until the system is
 basically flawless front to back I don't want to have to be fixing issues like this throughout the build and future".
 Built as KI-725 (a reader for what is left), under SW-063's rule: a check any story's build runs, a fix it makes by
