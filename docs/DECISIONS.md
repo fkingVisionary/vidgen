@@ -3548,3 +3548,38 @@ Alternatives not taken: holding every change of camera to holding everyone whole
 hold everyone, someone walking out of the picture, no change would pass, the narrator's corner's clearing included);
 comparing the whole shot's shortfall rather than each person's (someone already cut would excuse leaving out
 another); and comparing the worst side only (someone cut at the top would excuse leaving them out at the side).
+
+## SW-083: Someone walking off just after a cut is counted where the shot leaves them at the frame's edge
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. Built as KI-821.
+
+- **Why.** After KI-820, 9 shots of 900 random stories still have a camera that does not hold everyone (76 frames). Each
+  is of someone the shot before left standing in the place, whom the staging keeps there at the cut and walks off just
+  after it (KI-792, `leaveAfterCut`); in 6 of them the frame's edge cuts them (42 person-frames, up to 21.1% of the
+  figure). The continuity check leaves such a walk off out on purpose (CROP), so nothing said so.
+- **The rule.** They stay fitted in last, so the shot, its camera included, is what it was without them, and each sets
+  off as soon as the rules let them: `LEAVE_STEP_MS` (100 ms) after the cut at the soonest, `SEEN_MS` after their last
+  action, `TURN_FROM` (300 ms) where they turn or stand up to go (a turn at the cut reads as a jump: KI-740, KI-762), by
+  the nearer side where it is clear. Where the shot's camera does not hold one of them inside its margin at some frame
+  before they set off, the scene's notes count them: "N person(s) still here at the cut stand at the frame's edge until
+  they go, cut or inside its margin: the shot is framed without them (KI-821)".
+- **How it is measured.** No spend. 900 random stories (3 seeds of 300): of the 9 shots KI-820 left whose camera does
+  not hold everyone (76 frames), every person already sets off at the soonest those rules allow: 100 ms after the cut
+  (2), 300 ms as they turn or stand up to go (6), and 640 ms, a beat after their last action (1); they stand there 3 to
+  20 frames, and in 6 the frame's edge cuts them (42 person-frames, up to 21.1% of the figure). The note is on those 9
+  shots and no other; the shots themselves are as they were (the change adds a note only). Story 1 as the plan stages it
+  is built byte for byte as before; its one walk off just after a cut (SH103) is held whole, so it has no such note.
+  Tests: 1 new (`cut-continuity.test.ts`: pushed in, the frame's right edge through them, they are counted; the wide
+  shot holds them whole and they are not).
+- **Left.** They are still seen at the frame's edge for that moment (0.1 to 0.7 s), counted in the scene's notes. Built
+  as KI-821: on staging, for the next deploy.
+
+Alternatives not taken: framing them with the shot's own people (KI-792's first try, which flattened story 1's push-ins
+on the masked man in the hangar, SH002, and on the officers in the police office, SH015, and changed 16 more shots);
+framing them only where that changes nothing else the camera is checked for (a camera widened for a moment to hold
+someone walking off is a jump at the cut where the cut is joined, KI-734 and KI-800, or else a pull back and in again
+just after it that the story did not stage); setting them off at the cut itself (a turn or a stand-up at the cut reads
+as a jump, KI-740 and KI-762, and someone gone at the cut was never seen there); popping them away where they stand
+(someone seen to vanish, the fault KI-792 fixed).

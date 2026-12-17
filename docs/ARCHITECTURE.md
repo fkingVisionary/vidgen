@@ -3777,6 +3777,13 @@ now looks at the next scene's staging as it stages each one
   frame as the shot before left them: its spacing stood them so). The
   spacing's own measure counts a pose's sideways move both ways, and so
   turned away walks there was room for.
+  Since KI-821 (SW-083) the scene's notes also count those of them the
+  shot's camera, framed without them, does not hold inside its margin at
+  some frame before they set off (`heldShortAt`, each on their own): cut
+  at the frame's edge, or nearer it than the margin, for that moment.
+  They already set off as soon as the rules allow (`afterCutWays`), and
+  framing them would change the shot's own camera, so they are counted,
+  not moved.
   Since KI-811 (SW-072) someone the place's next shot (joined to this
   one by a cut, not a dip: `next`) has pop up as it opens (within
   `AT_THE_CUT_MS`) with their head where it was at the cut, on the same
@@ -4539,8 +4546,10 @@ or a drawing.
   its sideways move, no margin), and names CROP where they are
   `CROP_MIN` (1% of the frame) or more past an edge: each person once, at
   their worst, with the side, the share and for how long. Someone walking
-  off just after a cut (KI-792) is not counted, and a walk on or off is
-  measured from where the person stands, not on the way. The job passes
+  off just after a cut (KI-792) is not counted here (the scene's notes
+  count those the shot leaves at the frame's edge before they go: KI-821,
+  SW-083), and a walk on or off is measured from where the person
+  stands, not on the way. The job passes
   the pictures' shapes (`ContinuityOptions.aspect`); without them a
   figure's usual width is used.
 - Nothing blinks into the picture (KI-807, SW-068, `arrivals` in
