@@ -3629,3 +3629,46 @@ shot's push in and, at a cut within one place, is a jump or ripples into the joi
 KI-820, SW-083's objection to framing them); marking the shot 'zone' outright whatever the run (a narrator blink of one
 shot, KI-757, or away for longer than a visit may leave him off, 15 s); keeping them on into the next shot unasked (the
 next shot's staging does not have them, and the story did not stage them there).
+
+## SW-085: Someone with no way back on clear of the narrator's corner walks on by it, the narrator stepping aside for that shot
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. Built as KI-823.
+
+- **Why.** Since KI-812 (SW-074), someone who went off in a place's shot and is back where they stood as its next shot
+  opens walks back on, by a way clear of the people there and of the narrator's corner; where none is, they pop up again
+  where they stand (an out and back, APPEAR). In 475 random stories (seeds of 300 and 175) 11 people still did, and for
+  6 of them his corner was all that stood in the way (one way crossing it, the other passing someone or crossing it
+  too). Their note blamed the people here and his corner alike whenever he was on screen, so it did not say which.
+- **The rule.** `walkBackOn` names what blocks a way back on: the people here, where every way with room passes someone,
+  or the narrator's corner, where a way clear of them crosses it. The build records each shot where someone pops up for
+  want of a way clear of his corner, or of one as good in all else with it kept clear. Once every shot is final it
+  offers each such shot staged again without his corner (`walkBackOn` without `clear`, its `asGood` with no corner to
+  keep: a `CornerAside`, as KI-822's): whoever can now walk back on does, by the same rules otherwise (a way clear of
+  the people here, room, cut off by the frame nowhere they were not, the shot as good in all else); the rest pop up as
+  before; nothing else of the shot changes. It is not offered where the shot is a KI-822 one itself or opens with
+  someone a KI-822 shot has stay through it (which plays would hang on the other), nor after a dip or a fade (a move in
+  time, which the continuity check does not compare across). The narrator plan steps him aside for it as for KI-822
+  ('zone', `leave`: held to the nearer change of place, his run away no longer than `maxAwayMs`, never in an empty
+  shot). Only where he is away is the shot played so staged, the scene's notes for those who pop up then giving way to
+  the aside's: a `CornerAside` now carries its notes, the notes they replace and his reason for stepping aside, so
+  KI-822's offers and these share one path.
+- **How it is measured.** No spend. The same 475 random stories: the shot is offered for 6 people in 6 shots and the
+  plan steps him aside in all 6; out and back goes from 7 to 5 and from 4 to 0; people vanishing at a cut are as before;
+  no new continuity flag; every shot so staged is valid (the render contract and `stageIssues`); each build is the same
+  twice. Story 1 as the plan stages it is built byte for byte as before (it has none). Tests: 3 new
+  (`cut-continuity.test.ts`: the walk back on offered with him aside and the continuity check clean as played; of two
+  popping up, the one his corner blocks walking on and the other's note kept; nothing after a dip or for want of room)
+  and 3 widened (`walkBackOn` telling the people and his corner apart; `narrate` replacing several notes where the first
+  stood and giving his reason from the aside; KI-822's offers in the new form). Of 13 deliberate breaks of the change,
+  12 failed a test; the 13th (offering wherever anyone pops up, not only where his corner is named) changes no result,
+  his corner being all the offer takes away.
+- **Left.** 5 of those 11 still pop up: 4 with people in every way back on and 1 with no room (KI-812's left). Where his
+  run away would pass 15 s (a long visit of one place) he stays on and they pop up as before, counted in the scene's
+  notes. Built as KI-823.
+
+Alternatives not taken: walking them on through his corner with him on screen (a person over the mascot, the fault
+KI-814 fixed); easing the shot's camera back until their way is clear of his corner (SW-084's objection: it flattens the
+shot's push in and, at a cut within one place, is a jump or ripples into the joined cuts beside it); moving the people
+in the way (another person's staging changed, which the story did not ask for).

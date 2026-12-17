@@ -892,7 +892,11 @@ describe('nor out and back where staying is not as good: someone who went off ju
     const stays = (r: ReturnType<typeof back>, why: string) => expect([r.params, r.notes]).toEqual([r.p, [pops(why)]]);
     const blocked = 'no way on clear of the people here';
     stays(back([actor('n1', 'officer', 0.35), popped(), actor('n2', 'crew-1', 0.85)]), blocked);
-    stays(back([popped()], went(), { clear: () => false }), `${blocked} and of the narrator's corner`);
+    stays(back([popped()], went(), { clear: () => false }), "no way on clear of the narrator's corner");
+    // Blocked by people both ways, the narrator's corner kept clear too: the people are what block them.
+    stays(back([actor('n1', 'officer', 0.35), popped(), actor('n2', 'crew-1', 0.85)], went(), { clear: () => false }), blocked);
+    // Someone in the way of one side and the other not clear for the narrator: his corner is what blocks them.
+    stays(back([popped(), actor('n2', 'crew-1', 0.85)], went(), { clear: () => false }), "no way on clear of the narrator's corner");
     expect(walker(back([popped()], went(), { clear: (now) => now.enter.from === 'left' })).enter.from).toBe('left');
     // Seated, kneeling or crouching where it has them pop up: a chair would walk on with them.
     const low = 'seated, kneeling or crouching there, they cannot walk on so';
@@ -1607,8 +1611,9 @@ describe("someone with no way off clear of the narrator's corner: offered going 
     expect(aside.params.actors.slice(p.actors.length)).toMatchObject([{ id: 'a2-out', x: 0.3, enter: { atMs: 0, from: 'here' }, exit: { to: 'left' } }]);
     expect({ ...aside.params, actors: p.actors }).toEqual(p);
     expect(RenderStageParams.safeParse(aside.params).success).toBe(true);
-    expect(aside.replaces).toBe(vanish);
-    expect(aside.note).toBe("1 person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (1 walking off) (KI-822)");
+    expect(aside.replaces).toEqual([vanish]);
+    expect(aside.notes).toEqual(["1 person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (1 walking off) (KI-822)"]);
+    expect(aside.why).toBe('someone still here at the cut has no way off clear of his corner (KI-822)');
     expect(aside.next).toBeUndefined();
     expect(flags(played(b))).toEqual([]);
     // Without him the walk off is the shot as built, and nothing is offered.
@@ -1624,9 +1629,9 @@ describe("someone with no way off clear of the narrator's corner: offered going 
     const stays = aside.params.actors.at(-1)!;
     expect(stays).toMatchObject({ id: 'a2-out', enter: { atMs: 0, from: 'here' } });
     expect(stays.exit).toBeUndefined();
-    expect(aside.note).toBe(
+    expect(aside.notes).toEqual([
       "1 person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (1 staying through it where they stand, the next shot of this place having them back as it opens) (KI-822)",
-    );
+    ]);
     expect(aside.next).toMatchObject({ id: 'SH003', note: '1 person(s) there as the shot opens, not popping up: they stayed through the shot before, the narrator stepping aside for it (KI-822)' });
     expect(aside.next!.params).not.toEqual(b.final[2]!.params);
     expect(RenderStageParams.safeParse(aside.next!.params).success).toBe(true);
@@ -1640,5 +1645,89 @@ describe("someone with no way off clear of the narrator's corner: offered going 
     expect(b.reports[1]!.notes).toContain(vanish);
     expect(flags(b.final)).toEqual([]);
     expect(b.asides).toBeUndefined();
+  });
+});
+
+describe("someone with no way back on clear of the narrator's corner: offered walking on by it with him stepped aside (KI-823)", () => {
+  const planned = (id: string, startMs: number, p: RenderStageParams, o: Partial<PlannedScene> = {}): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [], ...o });
+  const reader = (x: number) => actor('a2', 'reader', x, { poses: [{ atMs: 0, sprite: sprite('reader') }, { atMs: MS - 665, sprite: sprite('reader', 'shrug') }] });
+  const shots = (o: { x?: number; off?: number; side?: 'left' | 'right'; pass?: number; dip?: boolean } = {}) => [
+    planned('SH001', 0, scene(HANGAR, [actor('a1', 'officer', o.off ?? 0.75), reader(o.x ?? 0.45)])),
+    planned('SH002', MS, scene(HANGAR, [actor('n1', 'officer', o.off ?? 0.75, { enter: { atMs: 200, from: 'none' } }), actor('c2', 'crew-1', o.pass ?? o.x ?? 0.45, { enter: { atMs: 1500, from: o.side ?? 'right' }, exit: { atMs: 3200, to: o.side ?? 'right' } })])),
+    planned('SH003', 2 * MS, scene(HANGAR, [actor('n1', 'officer', o.off ?? 0.75), actor('r3', 'reader', o.x ?? 0.45, { poses: [{ atMs: 0, sprite: sprite('reader', 'shrug') }] })]), o.dip ? { transitionIn: 'dip' } : {}),
+  ];
+  const build = (planned: PlannedScene[], narrator = true) =>
+    buildScenes({ planned, has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() }, ...(narrator ? { narrator: { height: 0.4 } } : {}) });
+  const flags = (final: ReturnType<typeof build>['final']) =>
+    continuityFlags(final.map((x) => ({ id: x.id, template: x.template, startMs: x.startMs, endMs: x.endMs, params: x.params, ...(x.transitionIn ? { transitionIn: x.transitionIn } : {}) })))
+      .filter((f) => f.who)
+      .map((f) => `${f.kind} ${f.who}`);
+  const played = (b: ReturnType<typeof build>) => b.final.map((x) => (b.asides?.get(x.id) ? { ...x, params: b.asides.get(x.id)!.params } : x));
+  const pops = "1 person(s) who went off in the shot before pop up again where they stand: no way on clear of the narrator's corner (KI-812)";
+
+  // The reader has no time to walk off before the first cut; a crewman comes on where they stand in the shot between,
+  // so they go just after it (KI-792), and the next shot of the place has them back where they stood as it opens.
+  // With him on screen their way off and back on by the left passes his corner, and by the right the officer: they pop
+  // away (KI-814), and pop up again as the third shot opens.
+  it('built with him there they pop up again; the shot offered has them walk back on by his corner, nothing else of it changed', () => {
+    const b = build(shots());
+    expect(b.reports[2]!.notes).toContain(pops);
+    expect(flags(b.final)).toEqual(['APPEAR reader']);
+    expect([...b.asides!.keys()]).toEqual(['SH003']);
+    const aside = b.asides!.get('SH003')!;
+    const p = b.final[2]!.params as RenderStageParams;
+    expect(aside.params.actors.find((a) => a.id === 'r3')!.enter).toEqual({ atMs: 0, from: 'left' });
+    for (const [k, x] of p.actors.entries()) if (x.id !== 'r3') expect(aside.params.actors[k]).toBe(x);
+    expect({ ...aside.params, actors: p.actors }).toEqual(p);
+    expect(RenderStageParams.safeParse(aside.params).success).toBe(true);
+    expect(aside.replaces).toEqual([pops]);
+    expect(aside.notes).toEqual([
+      "1 person(s) who went off in the shot before, with no way back on clear of the narrator's corner, walk back on rather than pop up again where they stand, he stepping aside for this shot (KI-823)",
+    ]);
+    expect(aside.why).toBe('someone who went off in the shot before has no way back on clear of his corner (KI-823)');
+    expect(aside.next).toBeUndefined();
+    expect(flags(played(b))).toEqual([]);
+    // Without him they walk off and back on by the left in the shots as built, and nothing is offered.
+    const plain = build(shots(), false);
+    expect(plain.asides).toBeUndefined();
+    expect((plain.final[2]!.params as RenderStageParams).actors.find((a) => a.id === 'r3')!.enter).toEqual({ atMs: 0, from: 'left' });
+    expect(flags(plain.final)).toEqual([]);
+  });
+
+  it('of two popping up, the one his corner blocks walks back on in the shot offered; the one with no room still pops up, as its note says', () => {
+    // The crew member beside the reader goes as they do (a second crewman comes on where they stand), and the third
+    // shot has them back with a change of pose 400 ms in: no room to walk on.
+    const late = actor('a3', 'crew-2', 0.6, { poses: [{ atMs: 0, sprite: sprite('crew-2') }, { atMs: MS - 665, sprite: sprite('crew-2', 'shrug') }] });
+    const [a, b2, c] = shots();
+    const add = (x: PlannedScene, actor: StageActor): PlannedScene => ({ ...x, params: scene(HANGAR, [...(x.params as RenderStageParams).actors, actor]) });
+    const b = build([
+      add(a!, late),
+      add(b2!, actor('c3', 'crew-1', 0.6, { enter: { atMs: 1500, from: 'right' }, exit: { atMs: 3200, to: 'right' } })),
+      add(c!, actor('r4', 'crew-2', 0.6, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'shrug') }, { atMs: 400, sprite: sprite('crew-2', 'point') }] })),
+    ]);
+    const room = "1 person(s) who went off in the shot before pop up again where they stand: no room to walk on before their next change of pose, turn or walk off, or the shot's end (KI-812)";
+    expect(b.reports[2]!.notes).toEqual(expect.arrayContaining([room, pops]));
+    expect(flags(b.final)).toEqual(['APPEAR reader', 'APPEAR crew-2']);
+    const aside = b.asides!.get('SH003')!;
+    expect(aside.params.actors.find((x) => x.id === 'r3')!.enter).toEqual({ atMs: 0, from: 'left' });
+    expect(aside.params.actors.find((x) => x.id === 'r4')).toBe((b.final[2]!.params as RenderStageParams).actors.find((x) => x.id === 'r4'));
+    expect(aside.replaces).toEqual([room, pops]);
+    expect(aside.notes).toEqual([
+      "1 person(s) who went off in the shot before, with no way back on clear of the narrator's corner, walk back on rather than pop up again where they stand, he stepping aside for this shot (KI-823)",
+      room,
+    ]);
+    expect(flags(played(b))).toEqual(['APPEAR crew-2']);
+  });
+
+  it('nothing offered after a dip (a move in time: they may be back where they stood), nor where they pop up for want of room', () => {
+    const dipped = build(shots({ dip: true }));
+    expect(dipped.asides).toBeUndefined();
+    expect(flags(dipped.final)).toEqual([]);
+    // A change of pose just after the third shot opens leaves them no room to walk on: they pop up as before.
+    const [a, b2, c] = shots();
+    const busy = { ...c!, params: { ...(c!.params as RenderStageParams), actors: (c!.params as RenderStageParams).actors.map((x) => (x.id === 'r3' ? { ...x, poses: [...x.poses, { atMs: 400, sprite: sprite('reader', 'point') }] } : x)) } };
+    const room = build([a!, b2!, busy]);
+    expect(room.reports[2]!.notes).toContain("1 person(s) who went off in the shot before pop up again where they stand: no room to walk on before their next change of pose, turn or walk off, or the shot's end (KI-812)");
+    expect(room.asides).toBeUndefined();
   });
 });

@@ -1141,7 +1141,7 @@ export function walkBackOn(
   const close = (b: StageActor, x: StageActor) => !!o.aspect && spacingFaults({ actors: [b, x], props: [] }, o.aspect).overlaps > 0;
   const frames = Math.max(1, Math.round((sceneMs * RENDER_LIMITS.fps) / 1000));
   const actors = [...p.actors];
-  const said = { on: 0, low: 0, room: 0, blocked: 0, worse: 0 };
+  const said = { on: 0, low: 0, room: 0, blocked: 0, corner: 0, worse: 0 };
   for (const i of back) {
     const was = actors[i];
     const who = was ? personOf(was) : null;
@@ -1188,15 +1188,18 @@ export function walkBackOn(
       .pop()?.exit!.to;
     const first: Side = off === 'left' || off === 'right' ? off : was.x < 0.5 ? 'left' : 'right';
     const others = actors.filter((_, k) => k !== i);
-    // How far the best way got: 0 no room, 1 not clear, 2 not as good in all else.
+    // How far the best way got: 0 no room, 1 not clear of the people here, 2 not clear of what the shot keeps clear for
+    // the narrator, 3 not as good in all else.
     let reached = 0;
     let done = false;
     for (const side of [first, otherSide(first)]) {
       const c = walkOn(side);
       if (!c) continue;
       reached = Math.max(reached, 1);
-      if (passedBy(c, others, 'on', look).length || others.some((b) => (crosses(b, c) && !crosses(b, was)) || (close(c, b) && !close(was, b))) || (o.clear && !o.clear(c, was))) continue;
-      reached = 2;
+      if (passedBy(c, others, 'on', look).length || others.some((b) => (crosses(b, c) && !crosses(b, was)) || (close(c, b) && !close(was, b)))) continue;
+      reached = Math.max(reached, 2);
+      if (o.clear && !o.clear(c, was)) continue;
+      reached = 3;
       let cut = false;
       for (let f = 0; f < frames && !cut; f++) {
         const ms = (f * 1000) / RENDER_LIMITS.fps;
@@ -1208,14 +1211,15 @@ export function walkBackOn(
       break;
     }
     if (done) said.on++;
-    else said[(['room', 'blocked', 'worse'] as const)[reached]!]++;
+    else said[(['room', 'blocked', 'corner', 'worse'] as const)[reached]!]++;
   }
   const gave = (n: number, why: string) => (n ? [`${n} person(s) who went off in the shot before pop up again where they stand: ${why} (KI-812)`] : []);
   const notes = [
     ...(said.on ? [`${said.on} person(s) who went off in the shot before walk back on rather than pop up again where they stand (KI-812)`] : []),
     ...gave(said.low, 'seated, kneeling or crouching there, they cannot walk on so'),
     ...gave(said.room, "no room to walk on before their next change of pose, turn or walk off, or the shot's end"),
-    ...gave(said.blocked, `no way on clear of the people here${o.clear ? " and of the narrator's corner" : ''}`),
+    ...gave(said.blocked, 'no way on clear of the people here'),
+    ...gave(said.corner, "no way on clear of the narrator's corner"),
     ...gave(said.worse, 'walking on would not have been as good in all else'),
   ];
   return said.on ? { params: { ...p, actors }, notes } : { params: p, notes };

@@ -3847,6 +3847,17 @@ now looks at the next scene's staging as it stages each one
   `stage/narrator.ts`); and only where `asGood` holds. Otherwise they
   pop up as before, with a note saying why. The shot's longest still is
   measured again and its narrator corner follows it.
+  Since KI-823 (SW-085) the note names what blocks them: the people here,
+  where every way with room passes someone, or the narrator's corner,
+  where a way clear of them crosses it. Once every shot is final,
+  `buildScenes` offers each shot where someone pops up for want of a way
+  clear of his corner (or of one as good in all else with it kept clear)
+  staged again without it (`walkBackOn` without `clear`, `asGood` with no
+  corner: a `CornerAside`, as KI-822's, whose notes replace the pop-up
+  notes), not where the shot is a KI-822 one or opens with someone a
+  KI-822 shot has stay. `planNarrator` steps him aside for it (`leave`);
+  `narrateOnce` plays it only where he is away, his reason for stepping
+  aside taken from the aside (`why`).
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
@@ -4633,6 +4644,11 @@ or a drawing.
   so only where he is away, and the job's continuity check reads the
   shots as played (`narrated.final`). What is left is VANISH, with the
   reason in the notes.
+- No one out and back at a cut for want of a way back on clear of the
+  narrator's corner (KI-823, SW-085, the same `CornerAside` and `leave`):
+  such a shot is offered with them walking back on, his corner no longer
+  kept clear, and played so only where the plan steps him aside for it.
+  What is left is APPEAR, with the reason in the notes.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of

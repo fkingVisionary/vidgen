@@ -371,18 +371,22 @@ export interface ClearedCorner {
 }
 
 /**
- * A stage scene as it is played where he steps aside for it (KI-822): someone still here at a cut within one place who
- * has no way off just after it clear of his corner, and so vanishes at the cut with him on screen, goes by his corner
- * instead (walking off, or popping away where they stand), or stays in it through the scene where the next shot of the
- * place has them back as it opens (KI-811), nothing else of the scene changed. planNarrator steps him aside for it where
- * that leaves him away for no lone shot of its place and for no run longer than maxAwayMs.
+ * A stage scene as it is played where he steps aside for it, nothing else of it changed: someone still here at a cut
+ * within one place who has no way off just after it clear of his corner, and so vanishes at the cut with him on screen,
+ * goes by his corner instead (walking off, or popping away where they stand), or stays in it through the scene where
+ * the next shot of the place has them back as it opens (KI-811) (KI-822); someone who went off in the place's shot just
+ * before and has no way back on clear of his corner, and so pops up again where they stand as the scene opens with him
+ * on screen, walks back on by it instead (KI-823). planNarrator steps him aside for it where that leaves him away for
+ * no lone shot of its place and for no run longer than maxAwayMs.
  */
 export interface CornerAside {
-  /** The scene with them going by his corner, or staying in it. */
+  /** The scene with them going by his corner, or staying in it, or walking back on by it. */
   params: RenderStageParams;
-  /** Its report row's note, in place of `replaces` (the note saying they vanish at the cut). */
-  note: string;
-  replaces: string;
+  /** Its report row's notes, in place of `replaces` (the notes saying they vanish at the cut, or pop up again). */
+  notes: string[];
+  replaces: string[];
+  /** Why he steps aside for it: his note on its row, where he would be on screen without it. */
+  why: string;
   /**
    * Where any of them stay through the scene (the next shot of its place having them back as it opens, KI-811): that
    * next scene (by id) as it is played after it, opening with them there where they stood, and its report row's note.
@@ -675,10 +679,11 @@ export interface NarratorPlanInput {
   empty?: ReadonlySet<string>;
   /**
    * Stage scenes someone still here at the cut vanishes at with him on screen, for want of a way off clear of his corner,
-   * and goes by it were he away (KI-822, CornerAside): he steps aside for each (as for a corner that cannot be cleared,
-   * 'zone') where that leaves him away for no lone shot of its place (held to the nearer change of place as a required
-   * step-aside is) and for no run longer than maxAwayMs; else he stays and they vanish at the cut. Never in a shot left
-   * empty (it would show nobody once they have gone).
+   * and goes by it were he away (KI-822), or someone who went off in the shot before pops up again in as it opens, for
+   * want of a way back on clear of it, and walks back on by it were he away (KI-823) (CornerAside): he steps aside for
+   * each (as for a corner that cannot be cleared, 'zone') where that leaves him away for no lone shot of its place (held
+   * to the nearer change of place as a required step-aside is) and for no run longer than maxAwayMs; else he stays and
+   * they vanish at the cut, or pop up again. Never in a shot left empty (it would show nobody once they have gone).
    */
   leave?: ReadonlySet<string>;
 }
@@ -843,9 +848,10 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
     for (const k of way.added) held.push({ i: k, for: i, reason: withHolds[i]! });
     withHolds.splice(0, n, ...way.s);
   }
-  // He steps aside where someone still here at a cut can go only by his corner (KI-822, `leave`), as for a corner that
-  // cannot be cleared, where that leaves him away for no lone shot of its place (held to the nearer change of place as
-  // above) and for no run longer than maxAwayMs; else he stays, and they vanish at the cut.
+  // He steps aside where someone still here at a cut can go only by his corner (KI-822), or someone back as it opens can
+  // walk on only by it (KI-823) (`leave`), as for a corner that cannot be cleared, where that leaves him away for no lone
+  // shot of its place (held to the nearer change of place as above) and for no run longer than maxAwayMs; else he stays,
+  // and they vanish at the cut, or pop up again.
   a.scenes.forEach((x, i) => {
     if (!a.leave?.has(x.id) || withHolds[i] !== null || a.empty?.has(x.id)) return;
     const s = [...withHolds];
@@ -2103,7 +2109,7 @@ export interface NarrateInput {
   reports: { id: string; notes: string[] }[];
   /** buildScenes' corners: each stage scene's params with the corner clear, or null where it cannot be cleared. */
   corners: ReadonlyMap<string, ClearedCorner>;
-  /** buildScenes' asides (KI-822): a scene as it is played where he steps aside for it, so that someone still here at its cut goes by his corner rather than vanish. */
+  /** buildScenes' asides: a scene as it is played where he steps aside for it, so that someone still here at its cut goes by his corner rather than vanish (KI-822), or someone back as it opens walks on by it rather than pop up again (KI-823). */
   asides?: ReadonlyMap<string, CornerAside>;
   /** The spec assembled from scenes, with or without the narrator. */
   assemble: (scenes: readonly SpecScene[], narrator?: RenderNarrator) => AssembledSpec;
@@ -2255,7 +2261,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
     const hold = plan.held.find((h) => h.sceneId === s.id);
     const aside = a.asides?.get(s.id);
     if (hold && reason !== null) row?.notes.push(`the narrator stays aside to the change of place: he steps aside for ${hold.for} (${hold.reason}), and one shot away between two of its place reads as him missing (KI-757)`);
-    else if (reason === 'zone') row?.notes.push(`the narrator steps aside: ${aside && c?.cleared ? 'someone still here at the cut has no way off clear of his corner (KI-822)' : c?.notes.join('; ') || 'his corner could not be cleared'}`);
+    else if (reason === 'zone') row?.notes.push(`the narrator steps aside: ${aside && c?.cleared ? aside.why : c?.notes.join('; ') || 'his corner could not be cleared'}`);
     else if (reason === 'look') row?.notes.push('the narrator steps aside: the look judge found him in the way');
     else if (reason && reason !== 'template') row?.notes.push(`the narrator steps aside (${reason}): the shot plays full frame`);
     if (plan.blinks.includes(s.id)) row?.notes.push(`the narrator steps aside for this one shot of its place: held to a change of place he would be away longer than ${a.narrator.maxAwayMs / 1000} s (KI-757)`);
@@ -2270,12 +2276,14 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
       return { ...s, params: carry.params };
     }
     // Away from it, whoever had no way off clear of his corner goes by it (or stays in it) rather than vanish at the cut
-    // (KI-822).
+    // (KI-822), and whoever had no way back on clear of it walks on by it rather than pop up again (KI-823): the notes
+    // saying otherwise give way to the aside's, where the first of them stood.
     if (!on.has(s.id) && aside) {
       if (row) {
-        const k = row.notes.indexOf(aside.replaces);
-        if (k >= 0) row.notes.splice(k, 1, aside.note);
-        else row.notes.push(aside.note);
+        const k = row.notes.findIndex((x) => aside.replaces.includes(x));
+        const kept = row.notes.filter((x) => !aside.replaces.includes(x));
+        kept.splice(k >= 0 ? k : kept.length, 0, ...aside.notes);
+        row.notes.splice(0, row.notes.length, ...kept);
       }
       const still = a.stills.find((x) => x.id === s.id);
       if (still) {

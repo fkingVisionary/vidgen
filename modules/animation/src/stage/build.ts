@@ -1064,6 +1064,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // place's shot just before and pops up where they stand as this one opens (the continuity check's APPEAR: KI-811 could
   // not keep them there through it) walks back on instead, by a way clear of everyone and of what the shot keeps clear
   // for the narrator, the shot as good as before in all else (asGood).
+  // Of the shots with a corner kept clear where someone of them still pops up for want of a way on clear of it, or one
+  // as good in all else, the notes saying who pops up there (KI-823, below).
+  const poppedBack = new Map<number, string[]>();
   if (a.places) {
     const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     for (const [i, back] of backAtCuts(final, headAt)) {
@@ -1084,6 +1087,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       });
       const report = reports.find((r) => r.id === x.id);
       report?.notes.push(...on.notes);
+      const popped = on.notes.filter((y) => y.includes(' pop up again where they stand: '));
+      if (box && popped.some((y) => y.includes("the narrator's corner") || y.includes('as good in all else'))) poppedBack.set(i, popped);
       if (on.params === p) continue;
       final[i] = { ...x, params: on.params };
       const still = stills.find((s) => s.id === x.id);
@@ -1186,10 +1191,52 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const there = going.next && following ? going.next.actors.filter((b, k) => b !== (following.params as RenderStageParams).actors[k]).length : 0;
     asides.set(x.id, {
       params: going.params,
-      note: `${n} person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (${how}) (KI-822)`,
-      replaces: `${n} person(s) still here at the cut vanish at it: no way off just after it is clear of the people here and of the narrator's corner`,
+      notes: [`${n} person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (${how}) (KI-822)`],
+      replaces: [`${n} person(s) still here at the cut vanish at it: no way off just after it is clear of the people here and of the narrator's corner`],
+      why: 'someone still here at the cut has no way off clear of his corner (KI-822)',
       ...(going.next && following ? { next: { id: following.id, params: going.next, note: `${there} person(s) there as the shot opens, not popping up: they stayed through the shot before, the narrator stepping aside for it (KI-822)` } } : {}),
     });
+  }
+  // Where he steps aside (KI-823): a shot in which someone who went off in the place's shot just before pops up again
+  // where they stand as it opens, for want of a way back on clear of his corner (or one as good in all else with his
+  // corner kept clear), as it is played with him away from it. The shot as it is now (every pass above done), whoever of
+  // them can walk back on with his corner no longer kept clear doing so as above (walkBackOn: by a way clear of the
+  // people here, with room, cut off by the frame nowhere they were not, the shot as good in all else), the rest popping
+  // up as before; nothing else of the shot changed. Not where it is one of the shots above (KI-822), nor the next shot of
+  // one that has someone stay through it (which of the two plays would hang on the other). The cut is a straight one
+  // within one place (backAtCuts: never across a dip or a fade). The narrator plan steps him aside for it as above.
+  if (poppedBack.size) {
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const carriedTo = new Set([...asides.values()].flatMap((y) => (y.next ? [y.next.id] : [])));
+    for (const [i, popped] of poppedBack) {
+      const x = final[i]!;
+      const w = final[i - 1]!;
+      if (asides.has(x.id) || carriedTo.has(x.id)) continue;
+      const back = backAtCuts([w, x], headAt).get(1);
+      if (!back?.length) continue;
+      const p = x.params as RenderStageParams;
+      const sceneMs = x.endMs - x.startMs;
+      const on = walkBackOn(p, sceneMs, w.params as RenderStageParams, back, {
+        motion,
+        ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
+        poseScale: a.poseScale,
+        ...(a.seated ? { seated: a.seated } : {}),
+        dress: (actors) => prepared({ ...p, actors }).actors,
+        ...(headAt ? { headAt } : {}),
+        ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: null, ...look }),
+      });
+      if (on.params === p) continue;
+      const n = on.params.actors.filter((b, k) => b !== p.actors[k]).length;
+      asides.set(x.id, {
+        params: on.params,
+        notes: [
+          `${n} person(s) who went off in the shot before, with no way back on clear of the narrator's corner, walk back on rather than pop up again where they stand, he stepping aside for this shot (KI-823)`,
+          ...on.notes.filter((y) => y.includes(' pop up again where they stand: ')),
+        ],
+        replaces: popped,
+        why: 'someone who went off in the shot before has no way back on clear of his corner (KI-823)',
+      });
+    }
   }
   return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights }, needs, jumps };
 }

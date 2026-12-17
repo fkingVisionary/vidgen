@@ -773,15 +773,18 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
     const replaces = "1 person(s) still here at the cut vanish at it: no way off just after it is clear of the people here and of the narrator's corner";
     // The next shot as it opens with whoever stayed: told apart here by its first person a little further right.
     const moved = (p: RenderStageParams): RenderStageParams => ({ ...p, actors: p.actors.map((a, k) => (k ? a : { ...a, x: a.x + 0.01 })) });
-    // Each such shot as offered: someone more, popping away where they stand just after the cut.
+    // Each such shot as offered: someone more, popping away where they stand just after the cut. Its notes (two) stand
+    // in for the two it replaces, where the first of them stood.
+    const other = 'OTHER';
     const offered = (b: ReturnType<typeof build>, id: string, next?: string): CornerAside => {
       const p = b.final.find((s) => s.id === id)!.params as RenderStageParams;
       const who = p.actors[0]!;
-      b.reports.find((r) => r.id === id)!.notes.push(replaces);
+      b.reports.find((r) => r.id === id)!.notes.push(replaces, other);
       return {
         params: { ...p, actors: [...p.actors, { ...who, id: `${who.id}-out`, enter: { atMs: 0, from: 'here' }, exit: { atMs: LEAVE_STEP_MS, to: 'none' } }] },
-        note: 'NOTE',
-        replaces,
+        notes: ['NOTE', 'NOTE 2'],
+        replaces: [replaces, other],
+        why: 'WHY',
         ...(next ? { next: { id: next, params: moved(b.final.find((s) => s.id === next)!.params as RenderStageParams), note: 'NEXT' } } : {}),
       };
     };
@@ -793,6 +796,7 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
       const i = b.final.findIndex((x) => x.id === id);
       const next = b.final[i + 1]?.template === 'stage' ? b.final[i + 1]!.id : undefined;
       const aside = offered(b, id, next);
+      const at = b.reports.find((r) => r.id === id)!.notes.indexOf(replaces);
       const n = run(b, new Map([[id, aside]]), narrator);
       const k = n.assembled.spec.scenes.findIndex((x) => x.id === id);
       const row = (x: string) => b.reports.find((r) => r.id === x)!.notes;
@@ -802,6 +806,7 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
         kept++;
         expect(played(id)).toEqual((narrator === never ? plainNever : plain).final.find((x) => x.id === id)!.params);
         expect(row(id)).toContain(replaces);
+        expect(row(id)).toContain(other);
         expect(row(id)).not.toContain('NOTE');
         if (next) expect(row(next)).not.toContain('NEXT');
         continue;
@@ -811,8 +816,10 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
       taken++;
       expect(played(id)).toEqual(aside.params);
       expect(row(id)).toContain('NOTE');
+      expect(row(id).slice(at, at + 2)).toEqual(['NOTE', 'NOTE 2']);
       expect(row(id)).not.toContain(replaces);
-      if (plain.plan.states[k] === null) expect(row(id)).toContain('the narrator steps aside: someone still here at the cut has no way off clear of his corner (KI-822)');
+      expect(row(id)).not.toContain(other);
+      if (plain.plan.states[k] === null) expect(row(id)).toContain('the narrator steps aside: WHY');
       if (next) {
         expect(played(next)).toEqual(aside.next!.params);
         expect(row(next)).toContain('NEXT');
