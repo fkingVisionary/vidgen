@@ -4,7 +4,7 @@ import { checksFigures } from '../cast/qa.ts';
 import { imageModelOf, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
 import { LOOK_BATCH_SCENES } from './look.ts';
-import { addsPeople, choreographed, extraPeopleOf, simpleStaging } from './plan.ts';
+import { SECOND_MEMBERS_MAX, SECOND_MEMBER_POSES, addsPeople, choreographed, extraPeopleOf, groupSubject, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
@@ -112,6 +112,25 @@ export function extraNeeds(inputs: Pick<RenderInputs, 'shots'> & { guide?: Pick<
 }
 
 /**
+ * The second members a render may draw for a group a shot needs two of (GROUP-1, KI-834), as the estimate counts them:
+ * one for each group subject its choreographed shots show, at most SECOND_MEMBERS_MAX, each a new person and
+ * SECOND_MEMBER_POSES poses. A render that draws fewer spends less. None where nobody may be added, or no shot shows a
+ * group: every other render's estimate is what it was.
+ */
+export function secondMemberNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects'> & { guide?: Pick<RenderInputs['guide'], 'content'> }): CastNeed[] {
+  if (!inputs.guide || !addsPeople(inputs.guide.content)) return [];
+  const subjects = new Map(inputs.subjects.map((s) => [s.key, s]));
+  const groups = new Set(inputs.shots.filter(choreographed).flatMap((s) => s.subjects.map((x) => x.subjectKey).filter((k) => groupSubject(subjects.get(k)))));
+  return Array.from({ length: Math.min(SECOND_MEMBERS_MAX, groups.size) }, (_, i): CastNeed[] => {
+    const key = `second-member-${i + 1}`;
+    return [
+      { kind: 'character', key, spec: { key, name: `Second member ${i + 1}`, description: 'a second person of a group a shot needs two of', role: 'a member of a group', basis: 'GENERIC', costume: 'the clothes of the group', features: 'another build and face' } },
+      ...Array.from({ length: SECOND_MEMBER_POSES }, (_, k): CastNeed => ({ kind: 'pose', key: `${key}/pose-${k + 1}`, character: key, pose: `pose-${k + 1}`, description: null })),
+    ];
+  }).flat();
+}
+
+/**
  * Why the image model a guide version's cast is drawn with cannot be priced
  * by the image provider (null: it can; a MOCK provider prices everything at
  * $0). The channel's model (its profile's production.imageModel), else the
@@ -158,8 +177,9 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }
-  // The people the choreographer may add (PILOT-FIX-6) are pictures like the others: their images and QA are counted.
-  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs)];
+  // The people the choreographer may add (PILOT-FIX-6) and the second members of a group (GROUP-1) are pictures like
+  // the others: their images and QA are counted.
+  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs)];
   const period = title;
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), opts.model));

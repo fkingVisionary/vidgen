@@ -3,7 +3,7 @@ import { captionsRule } from './captions.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { flyingKindOf, vehicleKindOf } from './places.ts';
 import { largeThingOf } from './scale.ts';
-import { chartItemsOf, chartMarkOf, placesOf, routeOf, stagedChart, stagedMap, unseenOf, wordsOver } from './plan.ts';
+import { PAIR, chartItemsOf, chartMarkOf, isSecondMember, placesOf, routeOf, stagedChart, stagedMap, unseenOf, wordsOver } from './plan.ts';
 import { captionsBandOf } from './spec.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -35,9 +35,11 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * (SEATS: each seated pose is drawn with its own chair, and code keeps the one shown longest, seated.ts). 9 (SRC-1,
  * KI-833): a shot with no person of its own the video shows takes anyone of the story only where it is a telling (an
  * absence, a legend, competing versions, a document, a source a shot naming no one presents); any other takes only
- * people who play no one (OWN_SHOTS_RULE).
+ * people who play no one (OWN_SHOTS_RULE). 10 (GROUP-1, KI-834): where a shot needs two of a group and the cast has one,
+ * the choreographer stages that character twice and code draws a second member for the repeat (ONE_DRAWING_RULE); a
+ * re-staging is told the second members the render drew, whom each is a second of and whom it plays.
  */
-export const STAGING_PROMPT_VERSION = 'staging-9';
+export const STAGING_PROMPT_VERSION = 'staging-10';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -57,10 +59,13 @@ export const KNOWN_CAST_RULE =
 /**
  * STAGE-1, a channel with staging rules: story 1's fourth render showed the same crew member twice, side by side, in 52
  * of its 107 scenes (two copies of one drawing read as clones). Code plays a repeat by another member of its group, or
- * leaves it out (stageFromChoreography).
+ * leaves it out (stageFromChoreography). GROUP-1 (KI-834): the rule had asked for the second of a kind as a new person
+ * in newCast, which the art director's plan refuses (only generic people for no subject may be added), so story 1's
+ * masked man stood alone for the robbers in 15 shots. Now the choreographer stages the character twice and code draws a
+ * second member of its group (secondMembersOf).
  */
 export const ONE_DRAWING_RULE =
-  '- NEVER THE SAME CHARACTER TWICE IN A SCENE: two crew members are two characters of the cast (its "-1" and "-2"), never one character twice (two copies of one drawing read as clones). Where the cast has only one of a kind and the shot needs two (two robbers), ask for the second as ONE new person in newCast.characters with a visibly different build, height or shade of clothes, else stage one. Code plays a repeat by another member of its group, or leaves it out.';
+  '- NEVER THE SAME DRAWING TWICE IN A SCENE: two crew members are two characters of the cast (its "-1" and "-2"), never one character twice (two copies of one drawing read as clones). Where the shot needs two of a group and the cast has only one of them (two robbers, two depot staff), stage that character twice, each with its own place, poses and moves: code draws a second member of the group (another build, face and shade of the same clothes) and plays the second by it. Never ask newCast.characters for a person of the story (it is refused); where one of them is enough, stage one.';
 
 /**
  * KI-793, a channel with staging rules: story 1's fourth render stood its newspaper reader among the robbers on the roof
@@ -386,7 +391,11 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
   return [
     `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${playsNote(c)} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
-    ...(extras?.added ?? []).map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`),
+    ...(extras?.added ?? []).map((c) =>
+      isSecondMember(c)
+        ? `- character ${c.key} — ${c.name}${playsNote(c)} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (a second member drawn in this video for ${c.group!.slice(PAIR.length)}: where a shot needs two of them, stage both keys, never one twice)`
+        : `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`,
+    ),
     ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? `; LARGE: it stands on the floor behind or beside the people, never held${flyingKindOf(p.name, p.description) ? '; FLIES: in the air it has placement "flies"' : ''}` : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})${ownVehiclesNote(plan, x)}`),

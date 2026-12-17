@@ -4697,6 +4697,13 @@ or a drawing.
   any other, about someone never shown (even with its source held up)
   or naming no one, takes only people who play no one (`shotPeopleOf`
   gives it an empty set: KI-833, SW-094).
+- A second member of a group (KI-834, SW-095, `secondMembersOf` in
+  `stage/plan.ts`): a person of the plan staged twice in a shot of a group
+  they play, with no other member to play the repeat, gets one: drawn as
+  one single person of the group in the first's clothes in another shade,
+  or reused from the library, at most 3 a render in the 8 poses its
+  repeats use most; the report's 'groups' check counts the scenes it plays
+  and the repeats still left out.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

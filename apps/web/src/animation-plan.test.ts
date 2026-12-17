@@ -160,6 +160,8 @@ describe('a render in words', () => {
     expect(checkName({ name: 'look' })).toBe('Look review');
     // Who is left standing in a solid thing at their feet (KI-816).
     expect(checkName({ name: 'solids' })).toBe('People inside solid things');
+    // What became of a person staged twice in a scene (GROUP-1, KI-834).
+    expect(checkName({ name: 'groups' })).toBe('Groups shown by two people');
     expect(checkName({ name: 'continuity' })).toBe('Continuity');
   });
 

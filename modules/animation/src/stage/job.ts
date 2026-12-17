@@ -86,7 +86,7 @@ import { eachInPool } from './pool.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { FLYING_KINDS, flightReport, flightsKept, type Flight, type FlightsLost, type SetSky } from './flight.ts';
 import { drawnFront, setSkyOf } from './set-sky.ts';
-import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
+import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, genericExtrasOf, groupsCheck, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type HeadShape, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
@@ -920,6 +920,8 @@ class RenderRun {
         ...(built.solids ? [solidsCheck(built.solids)] : []),
         // Whose head is left on the set's painted lines (information: KI-829): none where no set's picture was read.
         ...(built.heads ? [headsCheck(built.heads)] : []),
+        // What became of a person staged twice in a scene (information: GROUP-1, KI-834): where people may be added.
+        ...(addsPeople(inputs.guide.content) ? [groupsCheck(built.planned)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
@@ -1840,7 +1842,7 @@ class RenderRun {
     const system = choreographySystemPrompt(inputs.guide.content);
     // A re-staging is told the people the render added before it (PILOT-FIX-6): in the cast list by key, and how many
     // more it may add. A section's first call is asked as it was (the sections are asked together, as one batch).
-    const extras = step && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - this.extras.length), limit: this.extraLimit } : null;
+    const extras = step && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - genericExtrasOf(this.extras).length), limit: this.extraLimit } : null;
     const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}) });
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const sound = sfxOf(inputs.guide.content.profile) !== null;

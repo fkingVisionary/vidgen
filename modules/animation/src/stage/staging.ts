@@ -6,7 +6,7 @@ import { captionHits, captionsReason } from './captions.ts';
 import { flies, flightSpans } from './flight.ts';
 import { UNDER_FLOOR, floorUnder, restsInPicture, surfacesAt } from './floors.ts';
 import type { SpriteAspect } from './motion.ts';
-import { addsPeople, castKeysFor, choreographed, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
+import { addsPeople, castKeysFor, choreographed, genericExtrasOf, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
 import { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { LargeProps } from './scale.ts';
 import { propIssues, type SetSurfaces, type Surface } from './surfaces.ts';
@@ -173,7 +173,7 @@ export function castHelpOf(a: { shots: readonly ShotInput[]; plan: CastPlan | nu
   const v = visualPolicy(a.guide.profile);
   return {
     keys: (shotKey) => castKeysFor(a.shots.find((s) => s.key === shotKey), a.plan, a.extras.added, gone, v),
-    extras: addsPeople(a.guide) ? { limit: a.extras.limit, left: Math.max(0, a.extras.limit - a.extras.added.length) } : null,
+    extras: addsPeople(a.guide) ? { limit: a.extras.limit, left: Math.max(0, a.extras.limit - genericExtrasOf(a.extras.added).length) } : null,
   };
 }
 

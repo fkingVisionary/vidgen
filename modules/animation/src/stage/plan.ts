@@ -810,6 +810,11 @@ export interface RequestedCast {
    * here, in that order (each is also in `characters`). Empty where nobody may be added.
    */
   extras: CastPlanCharacter[];
+  /**
+   * The poses each second member (GROUP-1) is drawn in, at most SECOND_MEMBER_POSES: those its repeats are staged in
+   * most (secondMembersOf). Absent: no second member, or a caller that chose none (every pose asked for is drawn).
+   */
+  memberPoses?: Map<string, Set<string>>;
 }
 
 /**
@@ -855,9 +860,15 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     const limit = extraLimitOf(ctx);
     if (extras) {
       for (const c of ctx.extras?.added ?? []) {
-        if (planned('characters', c.key) || req.characters.has(c.key)) continue;
-        req.characters.set(c.key, needOfPlanCharacter(c));
+        // A second member (GROUP-1) is carried on even once the library holds its drawing (reused, or drawn earlier in
+        // the render): it plays its first's repeats and counts against the render's second members.
+        const carried = isSecondMember(c) && !ctx.plan.characters.some((p) => p.key === c.key) && !req.extras.some((e) => e.key === c.key);
+        if (!carried && (planned('characters', c.key) || req.characters.has(c.key))) continue;
+        // A second member the library already holds is no new picture.
+        if (!c.reuse && !ctx.cast.characters.some((x) => x.key === c.key)) req.characters.set(c.key, needOfPlanCharacter(c));
         req.extras.push(c);
+        // A second member an earlier staging drew (GROUP-1) plays the repeats of its first again.
+        if (isSecondMember(c)) req.groups.set(c.group!, [c.group!.slice(PAIR.length), c.key]);
       }
     }
     const asked = new Set<string>();
@@ -876,7 +887,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       const plain = plainCharacter(one);
       const c = plain.character;
       if (plain.stripped) notes.push(`new character "${c.key}": what would put text into the picture was taken out of its description`);
-      if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && req.extras.length < limit) {
+      if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && genericExtrasOf(req.extras).length < limit) {
         const problem = isPresenter(v, c.key, c.name) ? PRESENTER_NEVER_PAINTED : characterProblem(c, undefined);
         if (problem) refuse(`character "${c.key}"`, problem);
         else {
@@ -955,6 +966,164 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     }
   }
   return req;
+}
+
+// ── GROUP-1: a second member of a group a shot needs two of ─────────────────
+
+/** The group id of a render's second member (GROUP-1): `pair:` and the key of the character it is a second of. Never a character key (keys have no colon): an actor's character is looked up in the groups to split it. */
+export const PAIR = 'pair:';
+/**
+ * The most second members one render draws (GROUP-1), and the most poses each is drawn in: each is a paid picture, as
+ * any new person is. Story 1 needs three (the masked man as the robbers, the depot worker as the depot staff, a police
+ * officer); its robbers' repeats are staged in 20 different poses, the most-used 8 cover the most of them.
+ */
+export const SECOND_MEMBERS_MAX = 3;
+export const SECOND_MEMBER_POSES = 8;
+
+/** Whether a character is a second member a render drew (GROUP-1). */
+export const isSecondMember = (c: Pick<CastPlanCharacter, 'group'>): boolean => !!c.group?.startsWith(PAIR);
+
+/** The render's extra people counted against its limit (PILOT-FIX-6): those a shot asked for, never a second member (GROUP-1). */
+export const genericExtrasOf = <T extends Pick<CastPlanCharacter, 'group'>>(extras: readonly T[]): T[] => extras.filter((c) => !isSecondMember(c));
+
+/** Whether a subject is a group of people (GROUP-1): a real group, or a character whose name names several. */
+export const groupSubject = (s: SubjectInput | undefined): boolean => !!s && s.spec.kind === 'CHARACTER' && (s.spec.castKind === 'REAL_GROUP' || isGroup({ name: s.spec.name, description: '' }));
+
+/** The note of a scene whose repeat was left out (STAGE-1), and of one played by a second member (GROUP-1): the 'groups' check counts them. */
+export const LEFT_OUT_NOTE = 'has no other member to play a second one; left out';
+export const SECOND_MEMBER_NOTE = 'a second member drawn in this render';
+/** The note of a repeat whose pose its second member is not drawn in (GROUP-1): the 'groups' check counts them. */
+export const UNDRAWN_POSE_NOTE = 'is not drawn for the second member';
+
+/**
+ * GROUP-1 (KI-834): a second member drawn for a person of the plan the choreographer staged twice in shots of a group
+ * they play, where nobody else of the group could play the repeat. With the art director's plan a new person of the
+ * story is refused (checkNewCast), and a repeat with no other member was left out (STAGE-1): story 1's masked man stood
+ * alone for the robbers in 15 shots the choreographer had staged two of them in, its depot worker for the depot staff in
+ * 10. The second member is one single person of the group (splitGroup's second: the first's clothes in another shade,
+ * another build, face and age), cast for the group subject the first was most often doubled for and also playing the
+ * others; the repeats are then played by it (stageFromChoreography). At most SECOND_MEMBERS_MAX a render, the most
+ * doubled first; the rest are noted and their repeats left out, as before. A second member an earlier render drew for the
+ * same person (in the library under the first's key and a number) is reused, never drawn again. Each is drawn in the
+ * SECOND_MEMBER_POSES poses its repeats use most. Only where the choreographer may add people (addsPeople) and with the
+ * art director's plan; a person the video never shows, the guide and the presenter never get one.
+ */
+export function secondMembersOf(scenes: readonly SceneOutput[], ctx: Pick<PlanContext, 'shots' | 'subjects' | 'cast' | 'plan'> & { guide?: PlanGuide | null }, req: RequestedCast, notes: string[]): void {
+  const plan = ctx.plan;
+  if (!plan || !addsPeople(ctx.guide)) return;
+  const v = planPolicy(ctx);
+  const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  const shots = new Map(ctx.shots.map((s) => [s.key, s]));
+  const hidden = unseenOf(plan);
+  const known = (key: string) => ctx.cast.characters.some((c) => c.key === key) || req.characters.has(key) || plan.characters.some((c) => c.key === key);
+  const castPlan = { characters: [...plan.characters, ...req.extras] };
+  const had = req.extras.filter(isSecondMember);
+  const seconded = new Set(had.map((m) => m.group!.slice(PAIR.length)));
+  const repeats = new Map<string, { shots: Set<string>; groups: Map<string, number> }>();
+  for (const scene of scenes) {
+    const shot = shots.get(scene.shotKey);
+    if (!shot) continue;
+    const groups = shot.subjects.map((x) => x.subjectKey).filter((k) => !hidden.subjects.has(k) && groupSubject(subjects.get(k)));
+    if (!groups.length) continue;
+    const people = shotPeopleOf(shot, subjects, plan, v);
+    const staged = new Map<string, number>();
+    for (const a of scene.actors) staged.set(a.character, (staged.get(a.character) ?? 0) + 1);
+    for (const [key, n] of staged) {
+      const c = plan.characters.find((x) => x.key === key);
+      if (n < 2 || !c || seconded.has(key) || c.basis === 'FICTION' || hidden.characters.has(key) || isPresenter(v, c.key, c.name)) continue;
+      const played = subjectsPlayed(c).filter((k) => groups.includes(k));
+      if (!played.length) continue;
+      // The repeats another member of its group, off stage in this scene and one of the shot's people, can play.
+      const free = otherMemberOf(key, known, req.groups).filter((k) => !staged.has(k) && !strangerTo(people, castPlan, k));
+      if (n - 1 <= free.length) continue;
+      const r = repeats.get(key) ?? { shots: new Set<string>(), groups: new Map<string, number>() };
+      r.shots.add(shot.key);
+      for (const g of played) r.groups.set(g, (r.groups.get(g) ?? 0) + 1);
+      repeats.set(key, r);
+    }
+  }
+  const ranked = [...repeats].sort(([a, x], [b, y]) => y.shots.size - x.shots.size || a.localeCompare(b));
+  let room = SECOND_MEMBERS_MAX - had.length;
+  for (const [key, r] of ranked) {
+    const doubled = `"${key}" was staged twice in ${r.shots.size} shot(s) of ${[...r.groups.keys()].join(', ')} with no other member`;
+    if (room <= 0) {
+      notes.push(`${doubled}: this render already draws ${SECOND_MEMBERS_MAX} second members, its repeats are left out`);
+      continue;
+    }
+    const c = plan.characters.find((x) => x.key === key)!;
+    const groups = [...r.groups].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([g]) => g);
+    const group = subjects.get(groups[0]!)!;
+    const stem = key.replace(/-\d+$/, '').slice(0, 56);
+    const plays = { subjectKey: group.key, ...(groups.length > 1 ? { alsoPlays: groups.slice(1) } : {}), group: `${PAIR}${key}` };
+    // The second member an earlier render drew for this person (the first's key and a number, in the library, no one of
+    // this plan) is reused: the same second robber in every render of the story, never drawn again.
+    const earlier = ctx.cast.characters.find((x) => x.key !== key && x.key.startsWith(`${stem}-`) && /^\d+$/.test(x.key.slice(stem.length + 1)) && !plan.characters.some((p) => p.key === x.key) && !req.characters.has(x.key) && !req.extras.some((e) => e.key === x.key));
+    if (earlier) {
+      const m: CastPlanCharacter = { key: earlier.key, name: earlier.name, basis: earlier.basis, reuse: true, description: earlier.description, costume: c.costume, features: '', role: c.role, genericFigure: null, ...plays };
+      req.extras.push(m);
+      req.groups.set(m.group!, [key, m.key]);
+      castPlan.characters.push(m);
+      room--;
+      notes.push(`${doubled}: "${m.key}" (${m.name}), the second member an earlier render drew, plays the repeats (one drawing per person)`);
+      continue;
+    }
+    let n = 2;
+    while (known(`${stem}-${n}`) && n < 99) n++;
+    // One single person of the group in the first's clothes (another shade), with another build, face and age: never the
+    // first's own marks (its build, its hair), which would draw a twin.
+    const two = splitGroup({ key, name: group.spec.name, description: c.description, costume: c.costume, features: '', role: c.role, subjectKey: group.key, basis: c.basis }, 2, v.periodCostume, coherentGroups(v), false)[1]!;
+    const m: CastPlanCharacter = { ...two, key: `${stem}-${n}`, ...plays };
+    const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, group.spec);
+    if (problem) {
+      notes.push(`${doubled}: a second member "${m.key}" refused (${problem}); its repeats are left out`);
+      continue;
+    }
+    req.characters.set(m.key, needOfPlanCharacter(m));
+    req.extras.push(m);
+    req.groups.set(m.group!, [key, m.key]);
+    castPlan.characters.push(m);
+    room--;
+    notes.push(`${doubled}: new character "${m.key}" (${m.name}) drawn as a second member of ${group.spec.name} to play the repeats (one drawing per person)`);
+  }
+  // The poses each second member is drawn in: those its repeats (and any actor cast as it) are staged in most, at most
+  // SECOND_MEMBER_POSES; a repeat in another pose keeps the one before (stageFromChoreography).
+  const pairs = req.extras.filter(isSecondMember);
+  if (!pairs.length) return;
+  const memberFor = new Map(pairs.map((m) => [m.group!.slice(PAIR.length), m.key]));
+  const members = new Set(pairs.map((m) => m.key));
+  const counts = new Map<string, Map<string, number>>();
+  for (const scene of scenes) {
+    const seen = new Map<string, number>();
+    for (const a of scene.actors) {
+      const k = (seen.get(a.character) ?? 0) + 1;
+      seen.set(a.character, k);
+      const member = members.has(a.character) ? a.character : k >= 2 ? memberFor.get(a.character) : undefined;
+      if (!member) continue;
+      const c = counts.get(member) ?? new Map<string, number>();
+      // A pose the member's library drawing already has costs nothing and is never capped.
+      const own = ctx.cast.characters.find((x) => x.key === member)?.poses ?? [];
+      for (const pose of new Set(a.poses.map((x) => x.pose))) if (pose !== 'neutral' && !own.includes(pose)) c.set(pose, (c.get(pose) ?? 0) + 1);
+      counts.set(member, c);
+    }
+  }
+  req.memberPoses = new Map(pairs.map((m) => [m.key, new Set([...(counts.get(m.key) ?? [])].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, SECOND_MEMBER_POSES).map(([pose]) => pose))]));
+}
+
+/**
+ * What became of the repeats of a person staged twice in a scene (GROUP-1, KI-834), as the render's scenes noted it:
+ * played by a second member drawn in this render, or left out with no other member to play them (STAGE-1). Information
+ * only: a repeat left out loses a person the choreographer staged, never a drawing twice.
+ */
+export function groupsCheck(planned: readonly Pick<PlannedScene, 'id' | 'notes'>[]): { name: 'groups'; ok: boolean; detail: string } {
+  const left = planned.filter((p) => p.notes.some((n) => n.includes(LEFT_OUT_NOTE)));
+  const second = planned.filter((p) => p.notes.some((n) => n.includes(SECOND_MEMBER_NOTE)));
+  const undrawn = planned.filter((p) => p.notes.some((n) => n.includes(UNDRAWN_POSE_NOTE)));
+  const ids = (xs: typeof planned) => `${xs.slice(0, 12).map((x) => x.id).join(', ')}${xs.length > 12 ? `, … (${xs.length - 12} more)` : ''}`;
+  return {
+    name: 'groups',
+    ok: left.length === 0,
+    detail: `${second.length} scene(s) where a second member drawn in this render plays a repeat${second.length ? ` (${ids(second)})` : ''}${undrawn.length ? `, ${undrawn.length} of them with a pose it is not drawn in (${ids(undrawn)})` : ''}; ${left.length} scene(s) where a repeat with no other member was left out${left.length ? ` (${ids(left)})` : ''}`,
+  };
 }
 
 export { PRESENTER_NEVER_PAINTED };
@@ -1104,13 +1273,16 @@ export function stageFromChoreography(
   // people is dropped, and the cast check sends the shot back with the keys it may use. A channel without staging
   // rules keeps its scenes as they were.
   const people = rules ? shotPeopleOf(shot, subjects, ctx.plan, v) : null;
+  // The plan's people and the render's added ones (a second member plays its group, GROUP-1; an extra plays no one).
+  const castPlan = ctx.plan ? { characters: [...ctx.plan.characters, ...requested.extras] } : ctx.plan;
+  const second = new Set(requested.extras.filter(isSecondMember).map((m) => m.key));
   for (const [i, staged] of expanded.entries()) {
     if ((staged.subjectKey && hidden.subjects.has(staged.subjectKey)) || hidden.characters.has(staged.character)) {
       const who = ctx.plan?.unseen?.find((u) => u.subjectKey === staged.subjectKey || u.characters.includes(staged.character));
       notes.push(`actor "${staged.id}": ${who ? `${who.name} (${who.subjectKey})` : `"${staged.character}"`} is never shown in this video; dropped`);
       continue;
     }
-    const stranger = strangerTo(people, ctx.plan, staged.character);
+    const stranger = strangerTo(people, castPlan, staged.character);
     if (stranger) {
       notes.push(`actor "${staged.id}": "${staged.character}" plays ${stranger.join(', ')}, ${people!.size ? `none of ${shot.key}'s people (${[...people!].join(', ')})` : `and ${shot.key} shows no one of the story (only people who play no one stand in it)`}; dropped`);
       unknown.push({ actor: staged.id, character: staged.character, plays: stranger });
@@ -1119,12 +1291,13 @@ export function stageFromChoreography(
     let a = staged;
     let borrowedFrom: string | null = null;
     if (cast_.has(a.character)) {
-      const other = otherMemberOf(a.character, knownKey, requested.groups).find((k) => !cast_.has(k));
+      // Another member off stage that is one of the shot's people (never a member cast for another subject).
+      const other = otherMemberOf(a.character, knownKey, requested.groups).find((k) => !cast_.has(k) && !strangerTo(people, castPlan, k));
       if (!other) {
-        notes.push(`actor "${a.id}": "${a.character}" is already on stage and has no other member to play a second one; left out (never the same drawing twice in a scene)`);
+        notes.push(`actor "${a.id}": "${a.character}" is already on stage and ${LEFT_OUT_NOTE} (never the same drawing twice in a scene)`);
         continue;
       }
-      notes.push(`actor "${a.id}": "${a.character}" is already on stage: played by "${other}" (never the same drawing twice in a scene)`);
+      notes.push(`actor "${a.id}": "${a.character}" is already on stage: played by "${other}"${second.has(other) ? `, ${SECOND_MEMBER_NOTE}` : ''} (never the same drawing twice in a scene)`);
       borrowedFrom = a.character;
       a = { ...a, character: other };
     }
@@ -1149,7 +1322,14 @@ export function stageFromChoreography(
       const t = at(p.at, `actor "${a.id}" pose ${p.pose}`);
       if (t === null) continue;
       const has = p.pose === 'neutral' || known?.poses.includes(p.pose);
-      const asked = requested.poses.get(`${a.character}/${p.pose}`) ?? (borrowedFrom && !has ? borrowedPose(requested.poses.get(`${borrowedFrom}/${p.pose}`), a.character) : undefined);
+      // A second member (GROUP-1) is drawn in the poses its first is staged in: the first's library pose too.
+      const firsts = borrowedFrom && second.has(a.character) && !has && indexChar(borrowedFrom)?.poses.includes(p.pose) ? { kind: 'pose' as const, key: `${a.character}/${p.pose}`, character: a.character, pose: p.pose, description: null } : undefined;
+      const asked = requested.poses.get(`${a.character}/${p.pose}`) ?? (borrowedFrom && !has ? (borrowedPose(requested.poses.get(`${borrowedFrom}/${p.pose}`), a.character) ?? firsts) : undefined);
+      const chosen = second.has(a.character) ? requested.memberPoses?.get(a.character) : undefined;
+      if (asked && chosen && !chosen.has(p.pose)) {
+        notes.push(`actor "${a.id}": pose "${p.pose}" ${UNDRAWN_POSE_NOTE} "${a.character}" (drawn in the ${SECOND_MEMBER_POSES} poses its repeats use most); dropped`);
+        continue;
+      }
       if (!has && !asked) {
         notes.push(`actor "${a.id}": pose "${p.pose}" is neither in the library nor a checked request; dropped`);
         continue;
@@ -1660,6 +1840,7 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
     merged.newCast.sets.push(...o.newCast.sets);
   }
   const requested = checkNewCast(merged.newCast, ctx, notes);
+  secondMembersOf(merged.scenes, ctx, requested, notes);
   const lively = cartoonWithoutGuide(planPolicy(ctx));
   // The actors an answer dropped for want of a character (KI-649) are kept with the scene where the channel checks its
   // staging (the cast check); every other channel's planned scenes are as they were.

@@ -354,7 +354,7 @@ const MEMBER_LOOKS: Record<MemberSex, readonly { build: string; age: string; mar
 /** The shade of the group's clothes each member wears (the same garments). */
 const MEMBER_SHADES = [null, 'a lighter shade', 'a darker shade', 'a more faded shade'] as const;
 
-function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n: number, period: boolean): CastPlanCharacter[] {
+function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n: number, period: boolean, from = true): CastPlanCharacter[] {
   const one = singularOf(c.name);
   const hash = createHash('sha256').update(c.key).digest();
   const h = hash[0]! % 4;
@@ -370,7 +370,7 @@ function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' |
   const group = (c.description ?? '').split(';').map((x) => x.trim()).filter(fits).join('; ');
   // Who they are, as ONE of them (PILOT-FIX-4): "one of the bomb technicians" drew three technicians; "a bomb
   // technician" draws one. A name with no plural person in it (a force, a court, a company) is where they are from.
-  const of_ = memberOf(c.name, one);
+  const of_ = from ? memberOf(c.name, one) : null;
   // The group's clothes and marks, as one person's: a clause that counts or names several people goes.
   const single = (x: string | null | undefined) => {
     const kept = (x ?? '').split(';').map((y) => y.split(',').filter((z) => !SEVERAL.test(z) && !SPRITE_TEXT.test(z)).join(',').trim()).filter(Boolean).join('; ');
@@ -440,10 +440,12 @@ export const isGroup = (c: { name: string; description: string }) => groupWords(
  * members stay inside the group's description and differ in face, build, age,
  * hair and the shade of their clothes, never the clothes; each is said to be a
  * man or a woman (the group's own words or clothes decide; where they leave it
- * open, the members alternate); facial hair is each member's own mark (a man's only), never the group's.
+ * open, the members alternate); facial hair is each member's own mark (a man's only), never the group's. `from` false
+ * (a second member of a person of the plan, GROUP-1): the member is not said to be from the group's name (story 1's
+ * "the 21 G4S staff in the building" would put a count and a company into the picture); the first's own words say who.
  */
-export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n = 3, period = true, coherent = false): CastPlanCharacter[] {
-  if (coherent) return coherentMembers(c, n, period);
+export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n = 3, period = true, coherent = false, from = true): CastPlanCharacter[] {
+  if (coherent) return coherentMembers(c, n, period, from);
   const one = singularOf(c.name);
   const h = createHash('sha256').update(c.key).digest()[0]! % VARIATIONS.length;
   return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {

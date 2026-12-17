@@ -4103,3 +4103,59 @@ Alternatives not taken: a rule by the shot's treatment alone (a plain reconstruc
 one); dropping anyone of the story from every shot with no person of its own (it would empty SW-031's tellings: the
 townsfolk at the shrine, the clerk at the ledger, the reader with the paper); asking the art director who may stand in
 such shots (one more answer to check, for what code can tell from the storyboard).
+
+## SW-095: A group a shot needs two of is shown by two people: code draws a second member
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no change to the approved
+look; the pictures it adds are the render's own people, as any person of the plan is, counted in the estimate shown
+before the owner starts a render and held to the render's ceiling). It completes SW-051 (never one drawing twice in a
+scene) where the plan has one person for a group, and serves SW-031: a shot shows the people the narration speaks of.
+From story 1 through the plan's rules. Built as KI-834.
+
+- **Why.** The art director's plan has one person for a group the story names (story 1's masked man also plays the
+  robbers; a depot worker plays the depot staff). Where the choreographer stages two of them, SW-051 never shows one
+  drawing twice, and the rule told it to ask newCast for the second as one new person; with the plan, only a generic
+  person for no subject may be added (PILOT-FIX-6), so the request was refused and the repeat left out. Story 1, render
+  4's staging through the plan's rules: in 32 shots 44 people the choreographer staged were left out; the gang stood as
+  one masked man in 15.
+- **What is decided.** Where a person of the plan is staged twice in a shot of a group they play and no other member of
+  the group, off stage and one of the shot's people, can play the repeat, code draws a second member of the group: one
+  single person in the first's clothes in another shade, with another build, face and age (never the first's own marks,
+  which would draw a twin), cast for the group it was doubled for most and also playing the others. The repeat is then
+  played by it. At most 3 a render, the most doubled first, each in the 8 poses its repeats use most; the rest are left
+  out as before, and a repeat in a pose not drawn keeps the one before. One an earlier render drew is reused, never
+  drawn again. Never for a person the video never shows, the guide or the presenter, and only where the choreographer
+  may add people. The choreographer stages the same character twice where two of a group are needed and never asks for a
+  person of the story.
+- **What is built.** `secondMembersOf` (`stage/plan.ts`), called after the cast is checked: it counts the people of the
+  plan staged twice in shots of groups they play (`groupSubject`: a REAL_GROUP subject, or one whose name names
+  several), draws or reuses a second member (`splitGroup` with `from` false, `stage/rules.ts`: the member is not said to
+  be from the group's name, so no count or company goes into the picture), registers it as the pair `pair:<first>`, and
+  picks its poses (`memberPoses`). `stageFromChoreography` plays a repeat by a free member who is one of the shot's
+  people, asks for the first's library pose for the second member, and drops a pose not drawn for it (noted). A second
+  member is carried on to the render's re-stagings and never counts against its generic people (`genericExtrasOf`). The
+  staging rule says it (`ONE_DRAWING_RULE`, staging prompt 10); a re-staging's brief lists the second member. The
+  estimate counts up to 3 second members with 8 poses each (`secondMemberNeeds`). The report's 'groups' check
+  (information) counts the scenes played by a second member, those in a pose it is not drawn in, and those where a
+  repeat was left out.
+- **How it was measured.** No spend. Render 4's staging of story 1 through the plan's rules: three second members, a
+  second robber (15 shots), a second depot staff member (10) and a second police officer (1); the district court's
+  judges, a fourth, over the cap. Left out 44 to 18 (in 13 shots), played by another member 17 to 43, 26 of them by a
+  second member. Of 44 poses the repeats are staged in, 15 are not among the 8 drawn (26 with 4). The second robber is
+  "one single robber, a man, in his twenties, short and round with rosy cheeks", in the first's balaclava outfit in a
+  lighter shade.
+- **Cost.** At most 27 pictures more a render (3 people, 8 poses each): about 3 US cents each to draw with Seedream 5.5
+  (SW-050) and 2 to 7 cents for its drawing check, as the check's model is priced, so at most about US$1.30 to 2.60 a
+  render. They are counted in the estimate shown before the owner starts a render and held to its ceiling; fewer are
+  drawn where a library drawing is reused or a story has fewer groups. The staging prompt's version moves (staging 10),
+  so a render's saved staging from before is not reused.
+- **Tests.** 18 new (`group-1.test.ts`) and 3 changed (the staging rule in `stage-1.test.ts`, the web's check names, the
+  information checks pinned in `sfx.test.ts`); of 41 deliberate breaks of the change, every one failed a test.
+- **Left.** A third of a group in one shot is still left out (one second member a person). A fourth group over the cap
+  is left out as before. A library character outside the plan gets no second. A repeat in a shot of no group (story 1's
+  newspaper reader at the split stage of two news sources) is still left out.
+
+Alternatives not taken: letting the choreographer ask newCast for a person of the story (the art director's plan names
+the cast, and a request is checked against no description of the group); asking the art director for two people for
+every group (more pictures in every render, for shots that may stage one); showing the same drawing twice (SW-051); a
+member drawn for every repeat (a third, a fourth: a picture each, for repeats a crowd card could show).
