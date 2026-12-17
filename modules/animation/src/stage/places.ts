@@ -705,7 +705,9 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  *
  * `last` is the shot just before, when it is a stage of this place joined to this one by a straight cut (null:
  * anything else); on a calm stage hops and lines are not drawn, so they are not actions. `dress` draws each pose at its
- * size with the head kept in place (the build's), before the ways are measured.
+ * size with the head kept in place (the build's), before the ways are measured. `blocked`: how many of them vanish at the
+ * cut for want of a way off (or of room to pop away) clear of the people here and of `clear` (KI-822 offers the shot
+ * again without `clear`, the narrator stepping aside for it).
  */
 export function leaveAfterCut(
   p: RenderStageParams,
@@ -722,7 +724,7 @@ export function leaveAfterCut(
     clear?: (a: StageActor) => boolean;
     next?: { params: RenderStageParams; sceneMs: number } | undefined;
   },
-): { params: RenderStageParams; notes: string[]; next?: RenderStageParams } {
+): { params: RenderStageParams; notes: string[]; next?: RenderStageParams; blocked?: number } {
   const none = { params: p, notes: [] };
   const place = placeOfSet(p.set);
   if (!last || !place || placeOfSet(last.params.set) !== place) return none;
@@ -1001,7 +1003,7 @@ export function leaveAfterCut(
   if (full) notes.push(`${full} person(s) still here at the cut vanish at it: this shot already draws as many people as a stage can`);
   if (blocked) notes.push(`${blocked} person(s) still here at the cut vanish at it: no way off just after it is clear of the people here${o.clear ? " and of the narrator's corner" : ''}`);
   const going = best.all.length - p.actors.length - stayed.size;
-  if (!going && !stayed.size) return { params: p, notes };
+  if (!going && !stayed.size) return { params: p, notes, ...(blocked ? { blocked } : {}) };
   const walking = going - popped;
   // Counted (KI-821): those of them the shot's camera, framed without them, does not hold inside its margin while they
   // are still here (cut at the frame's edge, or nearer it than the margin), for a moment before they go.
@@ -1021,6 +1023,7 @@ export function leaveAfterCut(
       ...notes,
     ],
     ...(next && stayed.size ? { next: { ...next.params, actors: next.params.actors.map((b, n) => stayed.get(n) ?? b) } } : {}),
+    ...(blocked ? { blocked } : {}),
   };
 }
 

@@ -1567,6 +1567,7 @@ class RenderRun {
           stills,
           reports,
           corners: built.corners ?? new Map(),
+          ...(built.asides ? { asides: built.asides } : {}),
           assemble,
           shots: inputs.shots,
           narrator,

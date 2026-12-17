@@ -8,7 +8,7 @@ import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landing
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
-import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner } from './narrator.ts';
+import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
 import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, walkBackOn, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
@@ -111,6 +111,12 @@ export interface BuiltScenes {
    * cannot be (absent without one).
    */
   corners?: Map<string, ClearedCorner>;
+  /**
+   * With `narrator` (KI-822): each stage scene in which someone still here at a cut within one place vanishes at it for
+   * want of a way off clear of his corner, as it is played where he steps aside for it (planNarrator's `leave`): the
+   * same scene, with them going by his corner just after the cut.
+   */
+  asides?: Map<string, CornerAside>;
   /** What the build lost of the flights it was asked for (KI-802), by scene: those stood on the ground, and those left out. */
   flights: FlightsLost;
 }
@@ -945,6 +951,50 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // left standing here, and this shot does not stage, is still here at the cut where it shows them and walks off just
   // after it, by a way clear of everyone and of what it keeps clear for the narrator. Once every shot is final, so that
   // they change nothing of it: not its people, its camera, nor what the place remembers.
+  // Whether staying through shot i (KI-811: `staying`, with the next shot of the place as it has them back as it opens)
+  // is as good as `going` (walking off) in all else: both shots still for no longer, nothing new under the captions or
+  // in the narrator's corner (`box` for this shot, none where he is away for it), no one cut off; everyone else who
+  // walked off still does (none vanishes, or pops away where they stand, for want of a way off clear of them: KI-814),
+  // and every object that came on after the cut, growing in (KI-807) or set down by the one who had it (KI-813), still
+  // does (none is left there whole from the cut). Shots i - 1, i and i + 1 as `final` has them now.
+  const stayKept = (i: number, going: RenderStageParams, staying: { params: RenderStageParams; next: RenderStageParams }, box: NarratorBox | null): boolean => {
+    const w = final[i - 1]!;
+    const x = final[i]!;
+    const following = final[i + 1]!;
+    const p = x.params as RenderStageParams;
+    const sceneMs = x.endMs - x.startMs;
+    const nextShot = { params: following.params as RenderStageParams, sceneMs: following.endMs - following.startMs };
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    // Who walks off or stays just after the cut (the people the shot did not have), who of them walks off by a side,
+    // and who stays.
+    const off = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).map(personOf));
+    const walks = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).filter((b) => b.exit?.to === 'left' || b.exit?.to === 'right').map(personOf));
+    const stay = new Set(staying.params.actors.slice(p.actors.length).filter((b) => !b.exit).map(personOf));
+    // The objects of this shot and the next that come on after the cut, growing in or set down (the arrivals as the
+    // last pass makes them).
+    const grown = (here: RenderStageParams, there: RenderStageParams): Set<string> => {
+      const three = [w, { ...x, params: here }, { ...following, params: there }];
+      const came = arrivals(three, {
+        appearing: newAtCuts(three),
+        before: lastShotsOf(three),
+        motion,
+        ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}),
+        ok: (j, before, after) => {
+          const ms = three[j]!.endMs - three[j]!.startMs;
+          return asGood(before, after, ms, 0, ms, { corner: j === 1 ? box : (keptBoxes[i - 1 + j] ?? null), ...look });
+        },
+      });
+      return new Set([...came.grown].flatMap(([j, ns]) => (j ? ns.map((n) => `${j} ${n}`) : [])));
+    };
+    return (
+      !!asGood(going, staying.params, sceneMs, 0, sceneMs, { corner: box, ...look }) &&
+      !!asGood(nextShot.params, staying.next, nextShot.sceneMs, 0, nextShot.sceneMs, { corner: keptBoxes[i + 1] ?? null, ...look }) &&
+      [...off(going)].every((who) => off(staying.params).has(who)) &&
+      [...walks(going)].every((who) => stay.has(who) || walks(staying.params).has(who)) &&
+      ((was, now) => [...was].every((k) => now.has(k)))(grown(going, nextShot.params), grown(staying.params, staying.next))
+    );
+  };
+  const cornered = new Map<number, number>();
   if (a.places) {
     for (let i = 1; i < final.length; i++) {
       const x = final[i]!;
@@ -968,45 +1018,21 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       const nextShot = following && following.template === 'stage' && following.transitionIn !== 'dip' ? { params: following.params as RenderStageParams, sceneMs: following.endMs - following.startMs } : null;
       const staying = nextShot ? leave(nextShot) : null;
       if (staying?.next && nextShot && following) {
-        const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
-        // Who walks off or stays just after the cut (the people the shot did not have), who of them walks off by a side,
-        // and who stays.
-        const off = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).map(personOf));
-        const walks = (q: RenderStageParams) => new Set(q.actors.slice(p.actors.length).filter((b) => b.exit?.to === 'left' || b.exit?.to === 'right').map(personOf));
-        const stay = new Set(staying.params.actors.slice(p.actors.length).filter((b) => !b.exit).map(personOf));
-        // The objects of this shot and the next that come on after the cut, growing in or set down (the arrivals as the
-        // last pass makes them).
-        const grown = (here: RenderStageParams, there: RenderStageParams): Set<string> => {
-          const three = [w, { ...x, params: here }, { ...following, params: there }];
-          const came = arrivals(three, {
-            appearing: newAtCuts(three),
-            before: lastShotsOf(three),
-            motion,
-            ...(a.large ? { large: (sprite: string) => a.large!.sprites.has(sprite) } : {}),
-            ok: (j, before, after) => {
-              const ms = three[j]!.endMs - three[j]!.startMs;
-              return asGood(before, after, ms, 0, ms, { corner: keptBoxes[i - 1 + j] ?? null, ...look });
-            },
-          });
-          return new Set([...came.grown].flatMap(([j, ns]) => (j ? ns.map((n) => `${j} ${n}`) : [])));
-        };
-        const kept =
-          !!asGood(going.params, staying.params, sceneMs, 0, sceneMs, { corner: box, ...look }) &&
-          !!asGood(nextShot.params, staying.next, nextShot.sceneMs, 0, nextShot.sceneMs, { corner: keptBoxes[i + 1] ?? null, ...look }) &&
-          [...off(going.params)].every((who) => off(staying.params).has(who)) &&
-          [...walks(going.params)].every((who) => stay.has(who) || walks(staying.params).has(who)) &&
-          ((was, now) => [...was].every((k) => now.has(k)))(grown(going.params, nextShot.params), grown(staying.params, staying.next));
+        const kept = stayKept(i, going.params, { params: staying.params, next: staying.next }, box);
         const n = staying.next.actors.filter((b, k) => b !== nextShot.params.actors[k]).length;
         if (kept) going = staying;
         else going = { ...going, notes: [...going.notes, `${n} person(s) still here at the cut walk off though the next shot of this place has them back as it opens: staying would not have been as good in all else (KI-811)`] };
       }
       const report = reports.find((r) => r.id === x.id);
+      // Whom it leaves with no way off clear of his corner (KI-822: offered again with him away, once every shot is final).
+      if (box && going.blocked) cornered.set(i, going.blocked);
       if (going.params === p) {
         report?.notes.push(...going.notes);
         continue;
       }
       const ok = RenderStageParams.safeParse(going.params);
       if (!ok.success || stageIssues(ok.data, sceneMs).length) {
+        cornered.delete(i);
         report?.notes.push('walking off just after the cut skipped: it would have made the scene invalid');
         continue;
       }
@@ -1117,7 +1143,55 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       if (c) corners!.set(x.id, { ...c, params });
     }
   }
-  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), flights }, needs, jumps };
+  // Where he steps aside (KI-822): a shot in which someone still here at the cut vanishes at it for want of a way off
+  // clear of his corner, as it is played with him away from it. The shot as it is now (every pass above done), with
+  // them no longer kept from his corner: whom the next shot of the place has back where they stand as it opens stay
+  // through this one (KI-811, the next shot then opening with them there), where that is as good in all else as going
+  // (stayKept, his corner not this shot's to keep clear); the rest go just after the cut, by the first way clear of
+  // everyone (else popping away where they stand), none of them popping up again as the next shot opens (an out and
+  // back at the cut: they vanish at it rather). Nothing else of the shot changed: no one made to wait, every one of them
+  // gone or staying. Not where the next shot is one of these itself (which of the two plays would hang on the other),
+  // nor into anything but a straight cut (a dip or a fade, a move in time: no one is seen to vanish across it, as the
+  // continuity check takes it; a dip is never recorded above, and the plan makes no fade but a story's first). The
+  // narrator plan steps him aside for it where that leaves him away for no lone shot of its place, and for no run
+  // longer than he may be away.
+  const asides = new Map<string, CornerAside>();
+  for (const [i, n] of cornered) {
+    const x = final[i]!;
+    const w = final[i - 1]!;
+    if (x.template !== 'stage' || w.template !== 'stage' || ![undefined, 'cut'].includes(x.transitionIn as string | undefined)) continue;
+    const p = x.params as RenderStageParams;
+    const sceneMs = x.endMs - x.startMs;
+    const away = (next?: { params: RenderStageParams; sceneMs: number }) =>
+      leaveAfterCut(p, sceneMs, { params: w.params as RenderStageParams, sceneMs: w.endMs - w.startMs }, { has, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), poseScale: a.poseScale, ...(a.seated ? { seated: a.seated } : {}), dress: (actors) => prepared({ ...p, actors }).actors, ...(headAt ? { headAt } : {}), ...(next ? { next } : {}) });
+    const following = final[i + 1];
+    const nextShot = following && following.template === 'stage' && following.transitionIn !== 'dip' && !cornered.has(i + 1) ? { params: following.params as RenderStageParams, sceneMs: following.endMs - following.startMs } : null;
+    let going = away();
+    const staying = nextShot ? away(nextShot) : null;
+    if (staying?.next && !staying.blocked && stayKept(i, going.params, { params: staying.params, next: staying.next }, null)) going = staying;
+    const gone = going.params.actors.slice(p.actors.length);
+    if (going.blocked || gone.length !== n || !p.actors.every((b, k) => going.params.actors[k] === b)) continue;
+    const ok = RenderStageParams.safeParse(going.params);
+    if (!ok.success || stageIssues(ok.data, sceneMs).length) continue;
+    // None of those going pops up again as the next shot of the place opens (KI-812's out and back), where none did.
+    if (!going.next && following && (backAtCuts([{ ...x, params: going.params }, following], headAt).get(1)?.length ?? 0) > (backAtCuts([x, following], headAt).get(1)?.length ?? 0)) continue;
+    const stays = gone.filter((b) => !b.exit).length;
+    const popping = gone.filter((b) => b.exit?.to === 'none').length;
+    const walking = gone.length - stays - popping;
+    const how = [
+      ...(walking ? [`${walking} walking off`] : []),
+      ...(popping ? [`${popping} popping away where they stand`] : []),
+      ...(stays ? [`${stays} staying through it where they stand, the next shot of this place having them back as it opens`] : []),
+    ].join(', ');
+    const there = going.next && following ? going.next.actors.filter((b, k) => b !== (following.params as RenderStageParams).actors[k]).length : 0;
+    asides.set(x.id, {
+      params: going.params,
+      note: `${n} person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (${how}) (KI-822)`,
+      replaces: `${n} person(s) still here at the cut vanish at it: no way off just after it is clear of the people here and of the narrator's corner`,
+      ...(going.next && following ? { next: { id: following.id, params: going.next, note: `${there} person(s) there as the shot opens, not popping up: they stayed through the shot before, the narrator stepping aside for it (KI-822)` } } : {}),
+    });
+  }
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights }, needs, jumps };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */

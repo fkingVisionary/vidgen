@@ -3586,3 +3586,45 @@ someone walking off is a jump at the cut where the cut is joined, KI-734 and KI-
 just after it that the story did not stage); setting them off at the cut itself (a turn or a stand-up at the cut reads
 as a jump, KI-740 and KI-762, and someone gone at the cut was never seen there); popping them away where they stand
 (someone seen to vanish, the fault KI-792 fixed).
+
+## SW-084: Someone with no way off clear of the narrator's corner goes by it, the narrator stepping aside for that shot
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. Built as KI-822.
+
+- **Why.** Since KI-815, someone still standing at a cut within one place whom the shot before had no time to walk off
+  (KI-792) goes just after it, in the order that lets most of them go. What was left: 13 people in 300 random stories,
+  and 5 in 175 with another seed, still vanish at the cut, each because the next shot's framing (a push in, say) puts
+  where they stand in the narrator's corner, every way off passes him or someone here, and popping away where they stand
+  meets his corner too (KI-814 holds every way clear of him). Someone standing in the room is gone at the cut.
+- **The rule.** The build records how many vanish so in each shot. Once every shot is final it offers each such shot
+  staged again as if his corner were not there (`leaveAfterCut` without `clear`, a `CornerAside`): they walk off by the
+  first way clear of the people here, else pop away where they stand, or, where the place's next shot (joined by a cut)
+  has them back where they stood as it opens, stay through the shot (KI-811), the next shot then opening with them
+  there, where that is as good in all else. It is not offered where the shot comes in on a fade or a dip (a move in
+  time: no one is seen to vanish across it), where the next shot is one of these itself (which plays would hang on the
+  other), where walking off would have them pop up again at the next cut (an out and back, `backAtCuts`), or where
+  anything else of the shot would change. The narrator plan then steps him aside for that shot ('zone', `leave`), as for
+  a corner that cannot be cleared: held to the nearer change of place where it would leave him away for one lone shot of
+  its place (KI-757), only where his run away is no longer than `maxAwayMs` (15 s for Say What?), and never in an empty
+  shot (KI-799, which is his to present). Only where he is away is the shot played so staged, its note saying so;
+  elsewhere they vanish as before, counted. The job's continuity check reads the shots as played.
+- **How it is measured.** No spend. 475 random stories (seeds of 300 and 175): the shot is offered for 12 people in 12
+  shots (11 walking off, 1 staying through it) and the plan steps him aside in all 12; people vanishing at a cut go from
+  13 to 4 and from 5 to 2; no new continuity flag in either; every shot so staged is valid (the render contract and
+  `stageIssues`). Story 1 as the plan stages it is built byte for byte as before (it has none). Tests: 8 new
+  (`narrator.test.ts`: the plan's step-aside taken at a change of place, held to the nearer change of place, refused
+  over `maxAwayMs` and never in an empty shot, and `narrate` playing it, replacing the note and carrying the next shot's
+  opening; `cut-continuity.test.ts`: walking off and staying through it with him aside, the continuity check clean as
+  played, and nothing offered into a fade). 12 deliberate breaks of the change each failed a test.
+- **Left.** 6 of those 18 still vanish: 5 where walking off would make an out and back at the next cut, and 1 where
+  someone the shot brings on stands in every way off, his corner aside. Where his run away would pass 15 s (a long visit
+  of one place) he stays on and they vanish as before, counted in the scene's notes.
+
+Alternatives not taken: walking or popping them away through his corner with him on screen (a person over the mascot,
+the fault KI-814 fixed); easing the shot's camera back until where they stand is clear of his corner (it flattens the
+shot's push in and, at a cut within one place, is a jump or ripples into the joined cuts beside it, KI-760, KI-800 and
+KI-820, SW-083's objection to framing them); marking the shot 'zone' outright whatever the run (a narrator blink of one
+shot, KI-757, or away for longer than a visit may leave him off, 15 s); keeping them on into the next shot unasked (the
+next shot's staging does not have them, and the story did not stage them there).

@@ -44,9 +44,11 @@ import {
   restFaceOf,
   sceneHalo,
   storyIssues,
+  type CornerAside,
   type NarratorPlanInput,
   type NarratorScene,
 } from './narrator.ts';
+import { LEAVE_STEP_MS } from './places.ts';
 import { planScenes } from './plan.ts';
 import { halfWidth, MAX_OVERLAP } from './rules.ts';
 import { assembleSpec, type SpecScene } from './spec.ts';
@@ -285,6 +287,98 @@ describe('one shot away within a place (KI-757)', () => {
     expect(p.states).toEqual([null, 'look', null]);
     expect(p.held).toEqual([]);
     expect(p.blinks).toEqual([]);
+  });
+});
+
+describe('stepping aside for someone with no way off clear of his corner (KI-822)', () => {
+  // Someone still here at a cut within one place whom the next shot's framing puts in his corner, with every way off
+  // past him or someone else: with him on screen they vanish at the cut. The build offers the shot with them going by
+  // his corner (`leave`); he steps aside for it as for a corner that cannot be cleared, within the same limits.
+  const run = (rows: [string, number, string][], o: { leave?: string[]; look?: string[]; empty?: string[] } = {}) => {
+    const scenes = placesOf(rows);
+    return planNarrator({
+      scenes,
+      durationMs: rows.reduce((m, r) => m + r[1], 0),
+      shots: scenes.map((s) => shot(s.id)),
+      narrator: NARRATOR,
+      ...(o.leave ? { leave: new Set(o.leave) } : {}),
+      ...(o.look ? { look: new Set(o.look) } : {}),
+      ...(o.empty ? { empty: new Set(o.empty) } : {}),
+    });
+  };
+
+  it('taken where it is no lone shot of its place: he goes at the change of place into it', () => {
+    const rows: [string, number, string][] = [
+      ['a', 6000, 'office'],
+      ['b', 5000, 'roof'],
+      ['c', 6000, 'yard'],
+      ['d', 8000, 'hangar'],
+    ];
+    expect(run(rows).states).toEqual([null, null, null, null]);
+    const p = run(rows, { leave: ['b'] });
+    expect(p.states).toEqual([null, 'zone', null, null]);
+    expect(p.held).toEqual([]);
+    expect(p.blinks).toEqual([]);
+  });
+
+  it('one shot between two of its place: held to the nearer change of place, as a required step-aside is', () => {
+    const p = run(
+      [
+        ['a', 6000, 'office'],
+        ['b', 5000, 'roof'],
+        ['c', 4000, 'roof'],
+        ['d', 3000, 'roof'],
+        ['e', 3500, 'roof'],
+        ['f', 8000, 'hangar'],
+      ],
+      { leave: ['c'] },
+    );
+    expect(p.states).toEqual([null, 'zone', 'zone', null, null, null]);
+    expect(p.held).toEqual([{ sceneId: 'b', for: 'c', reason: 'zone' }]);
+    // Never left as a blink: an optional reason to be away, not a required one.
+    expect(p.blinks).toEqual([]);
+  });
+
+  it('not taken where holding it either way, or the run away it makes, is longer than he may be away', () => {
+    // Held either way: 16 s away.
+    const held = run(
+      [
+        ['a', 8000, 'office'],
+        ['b', 12_000, 'roof'],
+        ['c', 4000, 'roof'],
+        ['d', 12_000, 'roof'],
+        ['e', 8000, 'hangar'],
+      ],
+      { leave: ['c'] },
+    );
+    expect(held.states).toEqual([null, null, null, null, null]);
+    expect(held.held).toEqual([]);
+    expect(held.blinks).toEqual([]);
+    // No blink, but joined to the required step-aside after it: 18 s away.
+    const joined = run(
+      [
+        ['a', 8000, 'office'],
+        ['b', 10_000, 'roof'],
+        ['c', 8000, 'yard'],
+        ['d', 8000, 'hangar'],
+      ],
+      { leave: ['b'], look: ['c'] },
+    );
+    expect(joined.states).toEqual([null, null, 'look', null]);
+    // Alone, the same shot is taken.
+    expect(run([['a', 8000, 'office'], ['b', 10_000, 'roof'], ['c', 8000, 'yard'], ['d', 8000, 'hangar']], { leave: ['b'] }).states).toEqual([null, 'zone', null, null]);
+  });
+
+  it('never in a shot left empty, and a shot he is away for already keeps its reason', () => {
+    const rows: [string, number, string][] = [
+      ['a', 6000, 'office'],
+      ['b', 5000, 'roof'],
+      ['c', 6000, 'yard'],
+      ['d', 8000, 'hangar'],
+    ];
+    expect(run(rows, { leave: ['b'], empty: ['b'] }).states).toEqual([null, null, null, null]);
+    expect(run(rows, { leave: ['b'], look: ['b'] }).states).toEqual(run(rows, { look: ['b'] }).states);
+    expect(run(rows, { look: ['b'] }).states).toEqual([null, 'look', null, null]);
   });
 });
 
@@ -667,6 +761,65 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
       if (s.template !== 'stage' || n.plan.states[i] !== null) continue;
       expect(cornerFrames(RenderStageParams.parse(s.params), s.endMs - s.startMs, corner, FPS, 'clear'), s.id).toEqual([]);
     }
+  });
+
+  it('a shot offered with someone going by his corner (KI-822): played, with its note, wherever he steps aside for it, and the next shot opening with whoever stays', () => {
+    const run = (b: ReturnType<typeof build>, asides: ReadonlyMap<string, CornerAside>, narrator = NARRATOR) =>
+      narrate({ final: b.final, stills: b.stills, reports: b.reports, corners: b.corners!, asides, assemble, shots: f.shots, narrator, files: presenterMascotFilesIn('mascot'), envelope: null, maxHold, motion: 'cartoon' });
+    const plain = run(build(), new Map());
+    // He may be away for no time at all: no shot is stepped aside for (a required step-aside still is).
+    const never = { ...NARRATOR, maxAwayMs: 1 };
+    const plainNever = run(build(), new Map(), never);
+    const replaces = "1 person(s) still here at the cut vanish at it: no way off just after it is clear of the people here and of the narrator's corner";
+    // The next shot as it opens with whoever stayed: told apart here by its first person a little further right.
+    const moved = (p: RenderStageParams): RenderStageParams => ({ ...p, actors: p.actors.map((a, k) => (k ? a : { ...a, x: a.x + 0.01 })) });
+    // Each such shot as offered: someone more, popping away where they stand just after the cut.
+    const offered = (b: ReturnType<typeof build>, id: string, next?: string): CornerAside => {
+      const p = b.final.find((s) => s.id === id)!.params as RenderStageParams;
+      const who = p.actors[0]!;
+      b.reports.find((r) => r.id === id)!.notes.push(replaces);
+      return {
+        params: { ...p, actors: [...p.actors, { ...who, id: `${who.id}-out`, enter: { atMs: 0, from: 'here' }, exit: { atMs: LEAVE_STEP_MS, to: 'none' } }] },
+        note: 'NOTE',
+        replaces,
+        ...(next ? { next: { id: next, params: moved(b.final.find((s) => s.id === next)!.params as RenderStageParams), note: 'NEXT' } } : {}),
+      };
+    };
+    const stage = plain.final.filter((s) => s.template === 'stage' && (s.params as RenderStageParams).actors.length).map((s) => s.id);
+    let taken = 0;
+    let kept = 0;
+    for (const [id, narrator] of [...stage.map((x) => [x, NARRATOR] as const), ...stage.filter((x) => plainNever.plan.states[plainNever.assembled.spec.scenes.findIndex((y) => y.id === x)] === null).map((x) => [x, never] as const)]) {
+      const b = build();
+      const i = b.final.findIndex((x) => x.id === id);
+      const next = b.final[i + 1]?.template === 'stage' ? b.final[i + 1]!.id : undefined;
+      const aside = offered(b, id, next);
+      const n = run(b, new Map([[id, aside]]), narrator);
+      const k = n.assembled.spec.scenes.findIndex((x) => x.id === id);
+      const row = (x: string) => b.reports.find((r) => r.id === x)!.notes;
+      const played = (x: string) => n.final.find((y) => y.id === x)!.params;
+      if (n.plan.states[k] === null) {
+        // Not taken: he stays, the shot plays as built, and its note still says they vanish at the cut.
+        kept++;
+        expect(played(id)).toEqual((narrator === never ? plainNever : plain).final.find((x) => x.id === id)!.params);
+        expect(row(id)).toContain(replaces);
+        expect(row(id)).not.toContain('NOTE');
+        if (next) expect(row(next)).not.toContain('NEXT');
+        continue;
+      }
+      // Taken (or away for it already): the shot as offered, its note in place of the vanish one, and the next shot
+      // opening as offered.
+      taken++;
+      expect(played(id)).toEqual(aside.params);
+      expect(row(id)).toContain('NOTE');
+      expect(row(id)).not.toContain(replaces);
+      if (plain.plan.states[k] === null) expect(row(id)).toContain('the narrator steps aside: someone still here at the cut has no way off clear of his corner (KI-822)');
+      if (next) {
+        expect(played(next)).toEqual(aside.next!.params);
+        expect(row(next)).toContain('NEXT');
+      }
+    }
+    expect(taken).toBeGreaterThan(0);
+    expect(kept).toBeGreaterThan(0);
   });
 
   it("bigger and a bit off the screen (Say What?'s v6 narrator, SW-031): the spec carries his scale and bleed, and the story keeps clear of his larger corner", () => {

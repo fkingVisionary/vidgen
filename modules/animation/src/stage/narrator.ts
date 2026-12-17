@@ -370,6 +370,26 @@ export interface ClearedCorner {
   notes: string[];
 }
 
+/**
+ * A stage scene as it is played where he steps aside for it (KI-822): someone still here at a cut within one place who
+ * has no way off just after it clear of his corner, and so vanishes at the cut with him on screen, goes by his corner
+ * instead (walking off, or popping away where they stand), or stays in it through the scene where the next shot of the
+ * place has them back as it opens (KI-811), nothing else of the scene changed. planNarrator steps him aside for it where
+ * that leaves him away for no lone shot of its place and for no run longer than maxAwayMs.
+ */
+export interface CornerAside {
+  /** The scene with them going by his corner, or staying in it. */
+  params: RenderStageParams;
+  /** Its report row's note, in place of `replaces` (the note saying they vanish at the cut). */
+  note: string;
+  replaces: string;
+  /**
+   * Where any of them stay through the scene (the next shot of its place having them back as it opens, KI-811): that
+   * next scene (by id) as it is played after it, opening with them there where they stood, and its report row's note.
+   */
+  next?: { id: string; params: RenderStageParams; note: string };
+}
+
 /** How much closer than they stood two people may end when the corner's clearing pushes one on (the spacing's slack). */
 const PUSH_SLACK = 0.002;
 
@@ -653,6 +673,14 @@ export interface NarratorPlanInput {
   sentences?: readonly SpecSentence[];
   /** Stage scenes left empty (empty.ts, KI-799): a place with nobody and nothing of the story in it is his to present, so he takes no optional step-aside in one. */
   empty?: ReadonlySet<string>;
+  /**
+   * Stage scenes someone still here at the cut vanishes at with him on screen, for want of a way off clear of his corner,
+   * and goes by it were he away (KI-822, CornerAside): he steps aside for each (as for a corner that cannot be cleared,
+   * 'zone') where that leaves him away for no lone shot of its place (held to the nearer change of place as a required
+   * step-aside is) and for no run longer than maxAwayMs; else he stays and they vanish at the cut. Never in a shot left
+   * empty (it would show nobody once they have gone).
+   */
+  leave?: ReadonlySet<string>;
 }
 
 /** A window of the spec, and the scenes it holds. */
@@ -783,10 +811,8 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
   // side that adds the least time away, if the run away it makes stays within maxAwayMs (else it stays one shot).
   const held: { i: number; for: number; reason: NarratorAwayReason }[] = [];
   const blinks: number[] = [];
-  const withHolds = normalize(required);
-  for (let i = 1; i < n - 1; i++) {
-    if (!blinkAt(withHolds, i)) continue;
-    const reason = withHolds[i]!;
+  const holdOf = (base: readonly (NarratorAwayReason | null)[], i: number) => {
+    const reason = base[i]!;
     let lo = i;
     while (lo > 0 && place[lo - 1] === place[i]) lo--;
     let hi = i + 1;
@@ -796,7 +822,7 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
       [i + 1, hi],
     ]
       .map(([from, to]) => {
-        const s = [...withHolds];
+        const s = [...base];
         const added: number[] = [];
         for (let k = from!; k < to!; k++) if (s[k] === null) (s[k] = reason), added.push(k);
         const r = runAt(s, i);
@@ -804,14 +830,39 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
       })
       .filter((w) => w.longest <= a.narrator.maxAwayMs)
       .sort((x, y) => x.addedMs - y.addedMs);
-    const way = ways[0];
+    return ways[0] ?? null;
+  };
+  const withHolds = normalize(required);
+  for (let i = 1; i < n - 1; i++) {
+    if (!blinkAt(withHolds, i)) continue;
+    const way = holdOf(withHolds, i);
     if (!way) {
       blinks.push(i);
       continue;
     }
-    for (const k of way.added) held.push({ i: k, for: i, reason });
+    for (const k of way.added) held.push({ i: k, for: i, reason: withHolds[i]! });
     withHolds.splice(0, n, ...way.s);
   }
+  // He steps aside where someone still here at a cut can go only by his corner (KI-822, `leave`), as for a corner that
+  // cannot be cleared, where that leaves him away for no lone shot of its place (held to the nearer change of place as
+  // above) and for no run longer than maxAwayMs; else he stays, and they vanish at the cut.
+  a.scenes.forEach((x, i) => {
+    if (!a.leave?.has(x.id) || withHolds[i] !== null || a.empty?.has(x.id)) return;
+    const s = [...withHolds];
+    s[i] = 'zone';
+    let out = normalize(s);
+    let added: number[] = [];
+    if (blinkAt(out, i)) {
+      const way = holdOf(out, i);
+      if (!way) return;
+      out = way.s;
+      added = way.added;
+    }
+    const r = runAt(out, i);
+    if (spanMs(r.from, r.to) > a.narrator.maxAwayMs) return;
+    for (const k of added) held.push({ i: k, for: i, reason: 'zone' });
+    withHolds.splice(0, n, ...out);
+  });
   const withTaken = (taken: readonly { i: number; reason: NarratorAwayReason }[]) => {
     const s = [...withHolds];
     for (const c of taken) s[c.i] = c.reason;
@@ -2052,6 +2103,8 @@ export interface NarrateInput {
   reports: { id: string; notes: string[] }[];
   /** buildScenes' corners: each stage scene's params with the corner clear, or null where it cannot be cleared. */
   corners: ReadonlyMap<string, ClearedCorner>;
+  /** buildScenes' asides (KI-822): a scene as it is played where he steps aside for it, so that someone still here at its cut goes by his corner rather than vanish. */
+  asides?: ReadonlyMap<string, CornerAside>;
   /** The spec assembled from scenes, with or without the narrator. */
   assemble: (scenes: readonly SpecScene[], narrator?: RenderNarrator) => AssembledSpec;
   shots: NarratorPlanInput['shots'];
@@ -2085,7 +2138,7 @@ export interface NarrateInput {
    * The scenes built again with the room each presenter beat needs kept clear, by the id of the scene it is in, through
    * the beat's visit to its place (buildScenes' rooms, KI-760). Absent: a beat's shot is staged on its own.
    */
-  rebuild?: (rooms: ReadonlyMap<string, NarratorBox>) => { final: readonly SpecScene[]; stills: NarrateInput['stills']; reports: NarrateInput['reports']; corners?: ReadonlyMap<string, ClearedCorner> };
+  rebuild?: (rooms: ReadonlyMap<string, NarratorBox>) => { final: readonly SpecScene[]; stills: NarrateInput['stills']; reports: NarrateInput['reports']; corners?: ReadonlyMap<string, ClearedCorner>; asides?: ReadonlyMap<string, CornerAside> };
   /**
    * The scene builder's join of a cut (build.ts joinCut). With it, a cut within one place beside a shot whose camera was
    * eased for a presenter beat is joined again (KI-800, joinRoomCut). Absent: such a cut stays as the room leaves it.
@@ -2134,7 +2187,7 @@ export function narrate(a: NarrateInput): Narrated {
     const cleared = (id: string) => built.corners?.get(id)?.cleared ?? false;
     if (![...dry.on].filter((id) => input.corners.get(id)?.cleared).every(cleared)) break;
     for (const [id, room] of next) rooms.set(id, room);
-    input = { ...input, final: built.final, corners: built.corners ?? new Map(), stills: built.stills, reports: built.reports };
+    input = { ...input, final: built.final, corners: built.corners ?? new Map(), asides: built.asides ?? new Map(), stills: built.stills, reports: built.reports };
   }
   if (input !== a) {
     // The rows and stills are the caller's (the render's report): the rebuilt ones in their place.
@@ -2188,8 +2241,11 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
     ...(a.emotions ? { emotions: a.emotions } : {}),
     ...(living ? { sentences } : {}),
     empty,
+    ...(a.asides?.size ? { leave: new Set(a.asides.keys()) } : {}),
   });
   const on = new Set(spec.scenes.filter((_, i) => plan.states[i] === null).map((s) => s.id));
+  // Whom a scene he steps aside for has stay through it are there as the next scene opens (KI-822, CornerAside.next).
+  const carried = new Map([...(a.asides ?? [])].flatMap(([id, x]) => (x.next && !on.has(id) ? [[x.next.id, x.next] as const] : [])));
   const notes: string[] = [];
   const scenes = a.final.map((s) => {
     const c = a.corners.get(s.id);
@@ -2197,11 +2253,37 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
     const i = spec.scenes.findIndex((x) => x.id === s.id);
     const reason = i >= 0 ? plan.states[i] : null;
     const hold = plan.held.find((h) => h.sceneId === s.id);
+    const aside = a.asides?.get(s.id);
     if (hold && reason !== null) row?.notes.push(`the narrator stays aside to the change of place: he steps aside for ${hold.for} (${hold.reason}), and one shot away between two of its place reads as him missing (KI-757)`);
-    else if (reason === 'zone') row?.notes.push(`the narrator steps aside: ${c?.notes.join('; ') || 'his corner could not be cleared'}`);
+    else if (reason === 'zone') row?.notes.push(`the narrator steps aside: ${aside && c?.cleared ? 'someone still here at the cut has no way off clear of his corner (KI-822)' : c?.notes.join('; ') || 'his corner could not be cleared'}`);
     else if (reason === 'look') row?.notes.push('the narrator steps aside: the look judge found him in the way');
     else if (reason && reason !== 'template') row?.notes.push(`the narrator steps aside (${reason}): the shot plays full frame`);
     if (plan.blinks.includes(s.id)) row?.notes.push(`the narrator steps aside for this one shot of its place: held to a change of place he would be away longer than ${a.narrator.maxAwayMs / 1000} s (KI-757)`);
+    const carry = carried.get(s.id);
+    if (carry) {
+      row?.notes.push(carry.note);
+      const still = a.stills.find((x) => x.id === s.id);
+      if (still) {
+        const longest = longestStillMs(carry.params, s.endMs - s.startMs, a.motion);
+        Object.assign(still, { longestStillMs: longest, ok: longest <= a.maxHold });
+      }
+      return { ...s, params: carry.params };
+    }
+    // Away from it, whoever had no way off clear of his corner goes by it (or stays in it) rather than vanish at the cut
+    // (KI-822).
+    if (!on.has(s.id) && aside) {
+      if (row) {
+        const k = row.notes.indexOf(aside.replaces);
+        if (k >= 0) row.notes.splice(k, 1, aside.note);
+        else row.notes.push(aside.note);
+      }
+      const still = a.stills.find((x) => x.id === s.id);
+      if (still) {
+        const longest = longestStillMs(aside.params, s.endMs - s.startMs, a.motion);
+        Object.assign(still, { longestStillMs: longest, ok: longest <= a.maxHold });
+      }
+      return { ...s, params: aside.params };
+    }
     if (!on.has(s.id) || !c?.cleared || !c.changed) return s;
     row?.notes.push(...c.notes);
     const still = a.stills.find((x) => x.id === s.id);

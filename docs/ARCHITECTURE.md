@@ -3784,6 +3784,23 @@ now looks at the next scene's staging as it stages each one
   They already set off as soon as the rules allow (`afterCutWays`), and
   framing them would change the shot's own camera, so they are counted,
   not moved.
+  Since KI-822 (SW-084) the result also counts (`blocked`) those of them
+  who vanish for want of a way off (or of room to pop away) clear of the
+  people here and of `clear`. Once every shot is final, `buildScenes`
+  offers each shot where the narrator's corner is what left them so (a
+  stage of one place, joined by a straight cut, neither a fade nor a dip)
+  staged again without `clear` (`CornerAside` in `stage/narrator.ts`, on
+  `BuiltScenes.asides`): they walk off by the first clear way, else pop
+  away where they stand, or, with `next` where the place's next shot
+  (joined by a cut, not itself such a shot) has them back as it opens,
+  stay through it, the next shot then opening with them there (`stayKept`,
+  with no corner of his to keep). It is offered only where every one of
+  them is gone or staying, the shot's own people are as they were, the
+  shot is valid (the render contract and `stageIssues`), and walking off
+  makes no new out and back at the next cut (`backAtCuts`). `planNarrator`
+  steps him aside for it (`leave`, as 'zone'); `narrateOnce` plays it only
+  where he is away, replacing the scene's vanish note with the aside's and
+  carrying `next` into the following shot.
   Since KI-811 (SW-072) someone the place's next shot (joined to this
   one by a cut, not a dip: `next`) has pop up as it opens (within
   `AT_THE_CUT_MS`) with their head where it was at the cut, on the same
@@ -4606,6 +4623,16 @@ or a drawing.
   those walking off just after the cut go in the order that lets most of
   them go, a newcomer in their way coming on once they have gone; what
   is left is VANISH, with the reason in the notes.
+- No one vanishing at a cut for want of a way off clear of the narrator's
+  corner (KI-822, SW-084, `CornerAside` from `buildScenes`, `leave` in
+  `planNarrator`, both in `stage/narrator.ts` and `stage/build.ts`): such
+  a shot is offered staged without his corner, and the plan steps him
+  aside for it ('zone') where that leaves him away for no lone shot of
+  its place (held to the nearer change of place, KI-757) and for no run
+  longer than `maxAwayMs`, never in an empty shot (KI-799); it is played
+  so only where he is away, and the job's continuity check reads the
+  shots as played (`narrated.final`). What is left is VANISH, with the
+  reason in the notes.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
