@@ -3526,13 +3526,13 @@ the server's image (the Dockerfile's `vision` stage runs
 dependency of the API, its CUDA libraries never downloaded,
 `ONNXRUNTIME_NODE_INSTALL=skip`).
 
-Paper gaps (KI-725, SW-057, SW-062, SW-065). A cast drawing is painted on white paper
+Paper gaps (KI-725, SW-057, SW-062, SW-065, SW-087). A cast drawing is painted on white paper
 and keyed out from its edge, so paper the drawing encloses (between an
 arm and the body, inside a bag's handle, between legs joined at the
 feet, between a helicopter's skids) stays opaque white over the set.
 `findPaperGaps` (`@docengine/providers/vision`, `vision/gaps.ts`)
-clears a near-white region that passes one of three tests
-(`PaperTest`, recorded as the region's `clearedBy`; SW-062). Far as the
+clears a near-white region that passes one of four tests
+(`PaperTest`, recorded as the region's `clearedBy`; SW-062, SW-087). Far as the
 paper (version 1's only test): nothing transparent lies just across the
 ink round it (`OUTSIDE_MAX`); hardly anything near-white lies round it
 (`RING_WHITE_MAX`, 8% of the opaque pixels 3 to 10 pixels off: a stair's
@@ -3555,10 +3555,17 @@ furthest tenth. Thin edge: a region with a little of the outside across
 thin ink (at most `EDGE_OUTSIDE_MAX`, 10%: a balance scale's chains, a
 door pushed open), purer white still (`EDGE_TINT_MAX` 0.3,
 `EDGE_LEAST_MIN` 253) and read well past those bars (`EDGE_DEPTH` 0.9,
-`EDGE_DEPTH_UNDER_HEAD` 1.1, `EDGE_FAR_MIN` 0.75). The tests' structure
-and colour are pixel work: a drawing with no region left after them runs
-no model. A cleared region is made transparent and the ink's
-anti-aliased edge round it un-matted from the white. `drawingGapsOf` (`stage/paper-gaps.ts`)
+`EDGE_DEPTH_UNDER_HEAD` 1.1, `EDGE_FAR_MIN` 0.75). Row (KI-826, version
+3): a region passing the paper-white test's colour and ring, not just
+under the head and read at least `ROW_DEPTH` (0.05) of the way to the
+paper, is cleared where it is one of three such in a row (`inARow`: alike
+in size by `ROW_AREA` and `ROW_SIDE`, middles in a line by `ROW_LINE`,
+evenly spaced by `ROW_STEP` and `ROW_REACH`), as a ladder's rungs and a
+cage's bars are; a region another test cleared counts towards a row. The
+tests' structure and colour are pixel work: a drawing with no region left
+after them runs no model. A cleared region is made transparent and the
+ink's anti-aliased edge round it un-matted from the white.
+`drawingGapsOf` (`stage/paper-gaps.ts`)
 reads a drawing once: the cleared copy and a note of the reading are
 kept in the channel's library (`library/channels/{id}/gaps/`), the note
 named from the drawing's storage key and `PAPER_GAPS_VERSION`, so the
@@ -3974,6 +3981,12 @@ Since KI-810 who holds what is read only from what a pose's name has in
 hand (`heldWords`), and a large thing is in no one's hands, so one that
 comes on or goes off from one frame to the next is BLINK, a pose named
 for it or not.
+Since KI-825 it also names BREATH, within a shot: the camera moving in and
+straight back out (or out and back in), each 5% or more, with less than
+`holdMs` (1 s) between (`breaths` in `camera-pace.ts`); and WHIP at a
+straight cut within one place that is no plain change: the shot's first
+move, starting within 600 ms of the cut, faster than `paceMs` of its size
+(`openingKeepsPace`).
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4013,6 +4026,19 @@ scene builder now keeps a place's picture and people as they were:
 - The thought bubbles (KI-806, `thoughtsFollow` in `stage/thoughts.ts`):
   right after the corner, each bubble is kept with its thinker, found
   before any pass moved anyone (`thinkersOf`); see its section below.
+- The pace (KI-825, SW-086, `steadyCamera` in `stage/camera-pace.ts`,
+  applied at the end of `buildPass` once the shot's camera is final): a
+  move after a cut within one place takes at least `paceMs` of its size
+  (400 ms plus 6 s a share of the frame, the larger of its change of zoom
+  and of aim), and the camera holds `holdMs` (1 s) between a move in and
+  one back out. A breath is mended by holding off the move back, staying
+  on the framing moved to or leaving out the move it would undo; a first
+  move too fast by easing it longer, later, straight on to the next
+  framing or part of the way, else by opening the shot on the framing it
+  moved to where that is a plain change (a cut in or out), else by holding
+  the opening framing. Each change is checked as a join is (`asGood` over
+  the whole shot) and the one with the fewest pace faults kept; what is
+  left goes in the notes.
 - The join (KI-760, `joinCut` in `build.ts`): where keeping everyone in
   the frame or the corner clear eased a carried framing again at a
   straight cut within one place, the shot opens on the last one's framing
@@ -4031,6 +4057,12 @@ scene builder now keeps a place's picture and people as they were:
   everyone in frame then eased most of the way back, is a jump like any).
   A closing move counts keys that only hold the framing as rest, so the
   800 ms move is taken where the camera has been still.
+  Since KI-825 the join's eases are never faster than that pace
+  (`joinEases`), each side it changes is steadied the same way keeping the
+  framing it meets on (`steadied`), a closing may retarget the last move
+  or cut it short, no join is made where the shot cut in, and only where
+  nothing else holds does the last shot still hurry its close or meet, as
+  before.
 - The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
   a place remembers the pose each person ends a shot in; whoever is
   already there at the cut comes on in it, in place of the drawing's base

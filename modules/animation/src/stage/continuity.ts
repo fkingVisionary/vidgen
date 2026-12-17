@@ -3,6 +3,7 @@ import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPos
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
+import { CAMERA_PACE, breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
@@ -98,7 +99,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -196,7 +197,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -325,6 +326,19 @@ function thoughtFlags(s: ContinuityScene): ContinuityFlag[] {
     if (!worst || long < THOUGHT_SEEN_MS) return [];
     return [{ kind: 'THOUGHT', scene: s.id, from: s.id, cutaways: 0, size: worst.by, detail: `THOUGHT ${s.id} bubble ${sh.id}: ${worst.why}, for ${long} ms from ${Math.round(first)} ms` }];
   });
+}
+
+/** BREATH (KI-825, camera-pace.ts): the camera moving in and straight back out (or out and back in) in a shot, each once. */
+function breathFlags(s: ContinuityScene): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  return breaths(p.camera.keys).map((b) => ({
+    kind: 'BREATH' as const,
+    scene: s.id,
+    from: s.id,
+    cutaways: 0,
+    size: Math.min(Math.abs(b.a.change), Math.abs(b.b.change)),
+    detail: `BREATH ${s.id}: the camera zooms ${b.a.change > 0 ? 'in' : 'out'} ${pct(Math.abs(b.a.change))} by ${Math.round(b.a.toMs)} ms and straight back ${b.a.change > 0 ? 'out' : 'in'} ${pct(Math.abs(b.b.change))} from ${Math.round(b.b.fromMs)} ms, ${Math.max(0, Math.round(b.holdMs))} ms between (at least ${CAMERA_PACE.holdMs})`,
+  }));
 }
 
 /** BLINK (KI-807, KI-809, arrivals.ts): the objects that come on, or go off, in the middle of the shot from one frame to the next, each once. */
@@ -499,6 +513,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s, o.large));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
+  for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
   scenes.forEach((b, j) => {
     const cut = placeCut(scenes, j);
     if (!cut) return;
@@ -510,6 +525,13 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
     if (!cutaways && !plainChange(camA, camB)) {
       const shift = Math.max(Math.abs(camA.x - camB.x), Math.abs(camA.y - camB.y)) * Math.max(camA.zoom, camB.zoom);
       if (ratio - 1 >= FRAMING_CUT.same || shift >= FRAMING_CUT.same) flag({ kind: 'REFRAME', size: shift, detail: `REFRAME ${a.id}→${b.id}: zoom ${camA.zoom.toFixed(2)}→${camB.zoom.toFixed(2)}, the picture moves ${pct(shift)} of the frame` });
+      // The camera moving on from there faster than a camera does (KI-825): the jump a few frames after the cut.
+      const keys = B.camera.keys;
+      if (keys.length > 1 && (b.transitionIn ?? 'cut') === 'cut' && !openingKeepsPace(keys)) {
+        const size = moveSize(keys[0]!, keys[1]!);
+        const [from, to] = moveSpan(keys, 1);
+        flag({ kind: 'WHIP', size, detail: `WHIP ${a.id}→${b.id}: the picture moves ${pct(size)} of the frame in ${Math.round(to - from)} ms from ${Math.round(from)} ms after the cut (at least ${paceMs(size)} ms)` });
+      }
     }
     // Who is standing there when the first shot ends, and who is there from the second's first frame (not whoever was
     // seen in a shot between: they have been elsewhere).

@@ -2,6 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, type NarratorBox, type 
 import { STAGE_MOTION } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { buildScenes, joinCut, visitBoxes, type JoinOpts } from './build.ts';
+import { breaths, openingKeepsPace, paceMs } from './camera-pace.ts';
 import { captionHits } from './captions.ts';
 import { MAX_CUTAWAYS, SIZE_MIN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingFolded, openingsFolded, posesFolded } from './framing.ts';
@@ -464,8 +465,10 @@ describe('a straight cut within one place is joined (KI-760)', () => {
     expect(r.b).toBeUndefined();
     // The last frame's time (the camera is checked there: the continuity check compares the frame before the cut).
     const end = Math.floor((((MS / 1000) * RENDER_LIMITS.fps - 1) * 1000) / RENDER_LIMITS.fps);
-    expect(r.a!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(end - 800, 1.5, -0.15, 0.15), key(end, 1, 0, 0)]);
-    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
+    // At a camera's pace (KI-825): half the frame's change of zoom takes 3.4 s.
+    expect(paceMs(0.5)).toBe(3400);
+    expect(r.a!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(end - 3400, 1.5, -0.15, 0.15), key(end, 1, 0, 0)]);
+    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 3400 ms (KI-760)");
   });
 
   it('where neither holds, both meet on a framing between the two, or wider than either', () => {
@@ -485,7 +488,7 @@ describe('a straight cut within one place is joined (KI-760)', () => {
     const last = r.a!.params.camera.keys.at(-1)!;
     expect([last.zoom, last.x, last.y]).toEqual([1.25, 0, 0.075]);
     expect(r.b!.params.camera.keys[0]).toEqual(key(0, 1.25, 0, 0.075));
-    expect(r.a!.note).toBe("ends on a framing wider than either (its own and the next shot's of this place), which that shot opens on: the camera moves there over its last 800 ms (KI-760)");
+    expect(r.a!.note).toBe("ends on a framing wider than either (its own and the next shot's of this place), which that shot opens on: the camera moves there over its last 1840 ms (KI-760)");
     expect(r.b!.note).toBe("opens on the framing the last shot of this place ends on, wider than either (that one's and its own), and its own camera moves on from there (KI-760)");
     expect(continuityFlags([
       { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: r.a!.params },
@@ -504,12 +507,14 @@ describe('a straight cut within one place is joined (KI-760)', () => {
     expect(captionHits(at(b, a.camera.keys), MS, band)).toEqual([{ kind: 'prop', id: 'paper', share: 1 }]);
     // Without the captions, the next shot opens on the last one's framing and holds it.
     expect(joinCut(shotOf(a), shotOf(b), opts)!.b!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15)]);
-    // With them, it opens there and eases into its own framing: the paper is under the band for less than a quarter of
-    // its time on screen, as the cut's check has it.
+    // With them, opening there and easing into its own framing at a camera's pace (3.4 s for half the frame, KI-825)
+    // keeps the paper under the band too long, as the cut's check has it: the last shot ends on the next one's framing
+    // instead, and the paper is never under the band.
     const r = joinCut(shotOf(a), shotOf(b), { ...opts, band })!;
-    expect(r.b!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(800, 1, 0, 0)]);
-    expect(r.b!.note).toBe("opens on the last shot's framing of this place and the camera eases into its own framing over 800 ms (KI-760)");
-    expect(captionHits(r.b!.params, MS, band)).toEqual([]);
+    expect(captionHits(at(b, [key(0, 1.5, -0.15, 0.15), key(paceMs(0.5), 1, 0, 0)]), MS, band)).not.toEqual([]);
+    expect(r.b).toBeUndefined();
+    expect(r.a!.params.camera.keys.at(-1)).toMatchObject({ zoom: 1, x: 0, y: 0 });
+    expect(captionHits(b, MS, band)).toEqual([]);
   });
 
   it("the last shot is held to what it keeps clear itself: a presenter beat's room there, his corner only in the next", () => {
@@ -543,29 +548,57 @@ describe('a straight cut within one place is joined (KI-760)', () => {
     const r = joinCut(shotOf(a), shotOf(b), { ...opts, holds: (side, before, after) => (seen.push(`${side}:${before === (side === 'a' ? a : b)}:${after.camera.keys.length}`), side === 'a') })!;
     expect(r.b).toBeUndefined();
     expect(r.a!.params.camera.keys.at(-1)).toMatchObject({ zoom: 1.1, x: 0, y: 0 });
-    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
-    // Each way was put to it with the shot as it was and as the way would have it: three openings of the next shot, then
-    // the last shot's first closing.
-    expect(seen).toEqual(['b:true:2', 'b:true:3', 'b:true:3', 'a:true:3']);
+    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 945 ms (KI-760)");
+    // Each way was put to it with the shot as it was and as the way would have it: the next shot's openings (its own
+    // camera on from there, then eases of 945, 1200 and 1600 ms, none faster than a camera's pace, each moving out and
+    // straight back in, so the steadier cameras for them too: KI-825), then the last shot's first closing.
+    expect(seen[0]).toBe('b:true:2');
+    expect(seen.filter((x) => x.startsWith('a:'))).toEqual(['a:true:3']);
+    expect(seen.at(-1)).toBe('a:true:3');
+    expect(seen.every((x) => x.split(':')[1] === 'true')).toBe(true);
     expect(joinCut(shotOf(a), shotOf(b), { ...opts, holds: () => false })).toBeNull();
   });
 
   it('a shot whose last keys only hold its framing has been at rest since its last move: the calmer move is taken, from before them (KI-800)', () => {
     // As above, the next shot would cut off someone on the last one's framing, so the last shot ends on its opening. Its
     // camera holds one framing under three keys; the last, 500 ms before the cut, once left room for the 400 ms move only.
+    // The move takes 3.4 s at a camera's pace (KI-825), from before both later keys.
     const held = [key(0, 1.5, -0.15, 0.15), key(2000, 1.5, -0.15, 0.15), key(3500, 1.5, -0.15, 0.15)];
     const a = scene(COURT, [actor('j', 'judge', 0.3)], held);
     const b = scene(COURT, [here(actor('j', 'judge', 0.3)), here(actor('c', 'clerk', 0.85))], [key(0)]);
     const end = Math.floor((((MS / 1000) * RENDER_LIMITS.fps - 1) * 1000) / RENDER_LIMITS.fps);
-    expect(end - 800).toBeLessThan(3500);
+    expect(end - paceMs(0.5)).toBeLessThan(2000);
     const r = joinCut(shotOf(a), shotOf(b), opts)!;
-    expect(r.a!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(2000, 1.5, -0.15, 0.15), key(end - 800, 1.5, -0.15, 0.15), key(end, 1, 0, 0)]);
-    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
-    // A camera still moving 500 ms before the cut is not cut short: the 400 ms move, after it has arrived.
+    expect(r.a!.params.camera.keys).toEqual([key(0, 1.5, -0.15, 0.15), key(end - 3400, 1.5, -0.15, 0.15), key(end, 1, 0, 0)]);
+    expect(r.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 3400 ms (KI-760)");
+    // A camera still moving when that move must start is cut short where it then is (KI-825): a move of a camera's pace
+    // into the cut, not its own move finished and then a 400 ms one.
     const moving = scene(COURT, [actor('j', 'judge', 0.3)], [key(0, 1.4, -0.14, 0.14), key(3500, 1.5, -0.15, 0.15)]);
     const late = joinCut(shotOf(moving), shotOf(b), opts)!;
-    expect(late.a!.params.camera.keys.map((k) => k.atMs)).toEqual([0, 3500, end - 400, end]);
-    expect(late.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 400 ms (KI-760)");
+    expect(late.a!.params.camera.keys.map((k) => k.atMs)).toEqual([0, end - 3400, end]);
+    expect(late.a!.params.camera.keys[1]!.zoom).toBeGreaterThan(1.4);
+    expect(late.a!.params.camera.keys[1]!.zoom).toBeLessThan(1.5);
+    expect(late.a!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 3400 ms (KI-760)");
+  });
+
+  it('no way it takes moves the camera in and straight back out, or on faster than a camera moves, where the shot did not (KI-825)', () => {
+    // The last shot moves in towards its end, and the next opens on the whole set: ending on that framing moves straight
+    // back out. With a caller's test that lets through only such ways (and none of the next shot's), none is taken.
+    const a = scene(COURT, [actor('j', 'judge', 0.5, { y: 0.8 })], [key(0), key(2500, 1.2)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5, { y: 0.8 }))], [key(0)]);
+    const tried: number[] = [];
+    const breathing = (side: 'a' | 'b', _: RenderStageParams, after: RenderStageParams) => side === 'a' && (tried.push(breaths(after.camera.keys).length), breaths(after.camera.keys).length > 0);
+    expect(joinCut(shotOf(a), shotOf(b), { ...opts, holds: breathing })).toBeNull();
+    expect(tried.some((n) => n > 0)).toBe(true);
+    // The next shot's own first move is too small to see; opening on the last one's framing, it would move on 30% of the
+    // frame in 800 ms. With a caller's test that lets through only such openings (and none of the last shot's), none is.
+    const c = scene(COURT, [actor('j', 'judge', 0.5, { y: 0.8 })], [key(0)]);
+    const d = scene(COURT, [here(actor('j', 'judge', 0.5, { y: 0.8 }))], [key(0, 1.25, 0.05), key(800, 1.3, 0.05)]);
+    expect(openingKeepsPace(d.camera.keys)).toBe(true);
+    const fast: boolean[] = [];
+    const hurried = (side: 'a' | 'b', _: RenderStageParams, after: RenderStageParams) => side === 'b' && (fast.push(!openingKeepsPace(after.camera.keys)), !openingKeepsPace(after.camera.keys));
+    expect(joinCut(shotOf(c), shotOf(d), { ...opts, holds: hurried })).toBeNull();
+    expect(fast.some(Boolean)).toBe(true);
   });
 });
 
@@ -792,8 +825,8 @@ describe("the cuts beside a presenter beat's camera room are joined, never by a 
     expect(beatFrames(room.params, 0, 3000)).toEqual([]);
     const r = joinRoomCut(side(court(), MS), side(room.params, LONG, [[0, 3000]]), join, fps)!;
     expect(r.next).toBeUndefined();
-    expect(r.prev!.params.camera.keys).toEqual([key(0), key(end - 800), key(end, eased.zoom, eased.x, eased.y)]);
-    expect(r.prev!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 800 ms (KI-760)");
+    expect(r.prev!.params.camera.keys).toEqual([key(0), key(end - 1120), key(end, eased.zoom, eased.x, eased.y)]);
+    expect(r.prev!.note).toBe("ends on the next shot's framing of this place: the camera moves there over its last 1120 ms (KI-760)");
     // Without the spans he stands in, the builder's first way is taken: the beat's shot opens on the whole set, and the
     // judge is in his room while he stands there.
     const free = joinRoomCut(side(court(), MS), side(room.params, LONG), join, fps)!;
@@ -815,7 +848,7 @@ describe("the cuts beside a presenter beat's camera room are joined, never by a 
   it('no camera moves under a moment of his out of the corner: a pop-up over the end of the shot before leaves the cut as it is, one earlier in it does not', () => {
     const room = roomOf(0, 3000);
     expect(joinRoomCut(side(court(), MS, [[3000, MS]]), side(room.params, LONG, [[0, 3000]]), join, fps)).toBeNull();
-    expect(joinRoomCut(side(court(), MS, [[500, 2500]]), side(room.params, LONG, [[0, 3000]]), join, fps)!.prev!.params.camera.keys.map((k) => k.atMs)).toEqual([0, end - 800, end]);
+    expect(joinRoomCut(side(court(), MS, [[500, 2500]]), side(room.params, LONG, [[0, 3000]]), join, fps)!.prev!.params.camera.keys.map((k) => k.atMs)).toEqual([0, end - 1120, end]);
     // He stands large on both sides of the cut, on two framings: neither may move, and the continuity check names it.
     const [a, b] = [court([key(0, 1.16, -0.068)]), scene(COURT, people().map(here), [key(0, 1.1, -0.045)])];
     expect(joinRoomCut(side(a, MS, [[0, MS]]), side(b, MS, [[0, MS]]), join, fps)).toBeNull();

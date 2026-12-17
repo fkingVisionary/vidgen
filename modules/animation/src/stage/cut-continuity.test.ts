@@ -326,8 +326,9 @@ describe('nor for want of time: someone with no time to walk off before the cut 
       planned('SH002', MS, scene(HANGAR, [actor('n1', 'officer', 0.35, { enter: { atMs: 200, from: 'none' } })], cam)),
     ];
     const build = (cam: { keys: StageCameraKey[] }) => buildScenes({ planned: shots(cam), has, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() } });
-    // The camera pushes in on the officer: held in frame with them, the reader would have pulled it back to 1.4.
-    const built = build({ keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 2000, zoom: 1.5, x: -0.1, y: 0, ease: 'smooth' }] });
+    // The camera pushes in on the officer (at a camera's pace, KI-825): held in frame with them, the reader would have
+    // pulled it back to 1.4.
+    const built = build({ keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 3500, zoom: 1.5, x: -0.1, y: 0, ease: 'smooth' }] });
     const [first, second] = built.final.map((x) => x.params as RenderStageParams);
     expect(first!.actors.find((a) => a.id === 'a2')!.exit).toBeUndefined();
     const out = second!.actors.find((a) => a.id === 'a2-out')!;
@@ -346,6 +347,13 @@ describe('nor for want of time: someone with no time to walk off before the cut 
     expect((away.final[1]!.params as RenderStageParams).actors.map((a) => a.id)).toEqual(['n1']);
     expect(away.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) still here at the cut not drawn: this shot opens framed away from where they stand']));
     expect(flags(away).filter((f) => f.kind === 'VANISH')).toEqual([]);
+    // Pushed in faster than a camera moves (KI-825): the shot cuts straight in on the officer, as if opened there.
+    const fast = build({ keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 2000, zoom: 1.5, x: -0.1, y: 0, ease: 'smooth' }] });
+    expect((fast.final[1]!.params as RenderStageParams).camera.keys).toHaveLength(1);
+    expect((fast.final[1]!.params as RenderStageParams).camera.keys[0]!.zoom).toBe(1.5);
+    expect((fast.final[1]!.params as RenderStageParams).actors.map((a) => a.id)).toEqual(['n1']);
+    expect(fast.reports[1]!.notes).toEqual(expect.arrayContaining([expect.stringContaining('(a cut in) (KI-825)'), '1 person(s) still here at the cut not drawn: this shot opens framed away from where they stand']));
+    expect(flags(fast).filter((f) => f.kind === 'VANISH' || f.kind === 'WHIP' || f.kind === 'REFRAME')).toEqual([]);
   });
 });
 
@@ -1287,7 +1295,8 @@ describe('no one comes on or goes off behind the narrator (KI-814)', () => {
   it('a camera changed after the ways are settled (a cut joined within one place) brings no walk into his corner', () => {
     // The shot before is framed close and up on a gallery; the next would open on that framing and move on from there,
     // where its gallery walker, walking on clear of his corner with the shot's own camera and the set as it is, would
-    // cross it. It eases into its own framing first instead.
+    // cross it. Easing from twice as close to the whole set is more than a camera moves within the shot at its pace
+    // (KI-825), so the two shots meet on a framing between the two instead, with no walk into his corner either.
     const g = actor('g1', 'reader', 0.6, { y: 0.4, height: 0.3, enter: { atMs: 1000, from: 'left' } });
     const up = camera(2, 0, -0.25);
     const a = scene(HANGAR, [actor('s1', 'officer', 0.7, { y: 0.4, height: 0.3 })], up);
@@ -1295,8 +1304,9 @@ describe('no one comes on or goes off behind the narrator (KI-814)', () => {
     expect(cornerFrames(b, MS, corner, fps, 'clear', calm.aspect, 'calm')).toEqual([]);
     expect(cornerFrames({ ...b, camera: up }, MS, corner, fps, 'clear', calm.aspect, 'calm').length).toBeGreaterThan(0);
     const joined = joinCut({ params: a, sceneMs: MS }, { params: b, sceneMs: MS }, { corner, maxHold: 60_000, ...calm })!;
-    expect(joined.b!.note).toContain('the camera eases into its own framing');
+    expect(joined.b!.note).toContain('between the two');
     expect(cornerFrames(joined.b!.params, MS, corner, fps, 'clear', calm.aspect, 'calm')).toEqual([]);
+    expect(cornerFrames(joined.a!.params, MS, corner, fps, 'clear', calm.aspect, 'calm')).toEqual([]);
   });
 });
 

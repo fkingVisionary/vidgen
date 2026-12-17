@@ -8,7 +8,7 @@ import sharp from 'sharp';
  * near-white too, and clearing one cuts a hole through the drawing, which is worse than the patch. The depth model,
  * reading the drawing back on its paper, tells them apart: paper seen between an arm and the body reads about as far
  * away as the paper round the drawing, a white thing about as near as what is round it. A region is cleared by one of
- * three tests.
+ * four tests.
  *
  * Far as the paper (version 1's only test), where all of these hold:
  *
@@ -37,13 +37,26 @@ import sharp from 'sharp';
  * purer white than the paper-white test asks (EDGE_TINT_MAX, EDGE_LEAST_MIN) and read well past the paper-white bars
  * (EDGE_DEPTH, EDGE_DEPTH_UNDER_HEAD, and EDGE_FAR_MIN from the furthest tenth of what is round it).
  *
+ * Row (version 3, KI-826): where bars are many and close, as a ladder's rungs and a cage's bars are, the depth model
+ * reads the paper between them almost as near as the bars. But such paper comes as a row of gaps alike in size and
+ * evenly spaced, and of the white things drawn in story 1's drawings none that came in rows was both the paper's
+ * colour and read past what is round it (a stack of cards is a shade off it and reads level with it; a stair's steps
+ * have white close round them; a collar and the two sides of a shirt front lie just under the head). So a region that
+ * passes the paper-white test's colour and ring, does not lie just under the head and reads at least ROW_DEPTH of the
+ * way to the paper is cleared where it is one of three such regions in a row: each two alike in size (the smaller at
+ * least ROW_AREA of the larger's area and ROW_SIDE of its width and of its height), their middles in a line (the middle
+ * one at most ROW_LINE of the ends' distance off the line between them) and evenly spaced (the longer step between
+ * neighbours at most ROW_STEP times the shorter, and at most ROW_REACH times the longest side among them). A ladder's
+ * gaps read 0.09 to 0.13 of the way, a cage's 0.24 to 0.46; the cards, 0.015 at most.
+ *
  * Over the 247 drawings of story 1's library with near-white regions (818 regions, each judged by eye, five of the
  * labels put right since by what the readers below saw: 315 paper gaps, 479 white things, 24 too unclear to call),
- * version 1 cleared 137 gaps; version 2 clears 245 (75% of the gaps' area) and still none of the white things. The
- * nearest white things kept: a shirt front under a chin read 0.86 of the way (the under-head bar is 1), a collar point
- * touching the outside, a map pin's head read past the bars but nearer than its own far parts. The rest of the gaps
- * these tests leave white: a ladder's rungs, the far gaps of a cage, the loop under a long bag's strap and an arm
- * raised over the head that the model reads as near as the drawing, and paper a shade off white.
+ * version 1 cleared 137 gaps; version 2, 245 (75% of the gaps' area); version 3 clears 253 (78% of it) and still
+ * none of the white things. The nearest white things kept: a shirt front under a chin read 0.86 of the way (the
+ * under-head bar is 1), a collar point touching the outside, a map pin's head read past the bars but nearer than its
+ * own far parts, and by the row test, a collar and a shirt front's two sides in a row under a chin. The rest of the
+ * gaps these tests leave white: a cage's gaps with thin bars between them, the loop under a long bag's strap and an
+ * arm raised over the head that the model reads as near as the drawing, and paper a shade off white.
  *
  * A reader (`reader`, a vision model; none by default) is asked about what the tests leave white. It is shown the
  * drawing on white twice, side by side: as drawn, and with the regions asked about filled with flat colours (up to six
@@ -60,11 +73,12 @@ import sharp from 'sharp';
  */
 
 /** Changes to what is cleared change this: a drawing read under another version is read again. */
-export const PAPER_GAPS_VERSION = 2;
+export const PAPER_GAPS_VERSION = 3;
 
-/** What clears a region (see above): one of the three local tests, or the reader. */
-export type PaperTest = 'far' | 'paper-white' | 'thin-edge' | 'reader';
-type LocalTest = Exclude<PaperTest, 'reader'>;
+/** What clears a region (see above): one of the four local tests, or the reader. */
+export type PaperTest = 'far' | 'paper-white' | 'thin-edge' | 'row' | 'reader';
+/** The tests a region's own reading decides (the row test needs its neighbours too). */
+type LocalTest = Exclude<PaperTest, 'row' | 'reader'>;
 
 /** The depth model's reading of a picture: a greyscale PNG of its size, near = bright (vision/index.ts estimateDepth). */
 export type DepthReader = (picture: Uint8Array) => Promise<Uint8Array>;
@@ -215,6 +229,13 @@ const EDGE_LEAST_MIN = 253;
 const EDGE_DEPTH = 0.9;
 const EDGE_DEPTH_UNDER_HEAD = 1.1;
 const EDGE_FAR_MIN = 0.75;
+/** The row test (KI-826): alike in size (area, then width and height), in a line, evenly spaced, read a little past what is round it. */
+const ROW_AREA = 0.5;
+const ROW_SIDE = 0.4;
+const ROW_LINE = 0.15;
+const ROW_STEP = 1.35;
+const ROW_REACH = 2.2;
+const ROW_DEPTH = 0.05;
 const DEFAULT_MIN_AREA = 250;
 const REFERENCE_SIDE = 950;
 const DEFAULT_THRESHOLD = 1;
@@ -468,6 +489,20 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
       r.clearedBy = r.tests.find((t) => passes[t]()) ?? null;
       r.cleared = r.clearedBy !== null;
     }
+    // The row test: paper-white regions, not just under the head, read a little past what is round them, three or more
+    // alike in a row (a ladder's rungs, a cage's bars). One a test above cleared counts towards a row too.
+    const inRows = toRead.filter((r) => r.tests.includes('paper-white') && !r.underHead && r.depth !== null && r.depth >= ROW_DEPTH);
+    for (let i = 0; i < inRows.length; i++)
+      for (let j = i + 1; j < inRows.length; j++)
+        for (let k = j + 1; k < inRows.length; k++) {
+          const three = [inRows[i]!, inRows[j]!, inRows[k]!] as const;
+          if (!inARow(three)) continue;
+          for (const r of three) {
+            if (r.cleared) continue;
+            r.cleared = true;
+            r.clearedBy = 'row';
+          }
+        }
   }
 
   // What the tests left white, the reader is asked about: the largest first, six to a picture.
@@ -534,6 +569,32 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     }
   const png = await sharp(out, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer();
   return result(new Uint8Array(png), toRead.length > 0);
+}
+
+type Boxed = Pick<PaperRegion, 'x0' | 'y0' | 'x1' | 'y1' | 'area'>;
+
+/** Two regions alike in size for the row test: area, width and height each within its share of the larger's. */
+function alike(a: Boxed, b: Boxed): boolean {
+  const within = (p: number, q: number, share: number) => Math.min(p, q) >= share * Math.max(p, q);
+  return within(a.area, b.area, ROW_AREA) && within(a.x1 - a.x0 + 1, b.x1 - b.x0 + 1, ROW_SIDE) && within(a.y1 - a.y0 + 1, b.y1 - b.y0 + 1, ROW_SIDE);
+}
+
+/** Three regions in a row (the row test): alike in size, their middles in a line and evenly spaced. */
+function inARow(three: readonly [Boxed, Boxed, Boxed]): boolean {
+  const [a, b, c] = three;
+  if (!alike(a, b) || !alike(b, c) || !alike(a, c)) return false;
+  const mid = three.map((r) => [(r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2] as const);
+  const apart = (p: number, q: number) => Math.hypot(mid[p]![0] - mid[q]![0], mid[p]![1] - mid[q]![1]);
+  // The ends: the two furthest apart. The third lies between them.
+  let [m, n] = [0, 1];
+  for (const [p, q] of [[0, 2], [1, 2]] as const) if (apart(p, q) > apart(m, n)) [m, n] = [p, q];
+  const k = 3 - m - n;
+  const ends = apart(m, n);
+  const [s1, s2] = [apart(m, k), apart(k, n)];
+  const longest = Math.max(...three.map((r) => Math.max(r.x1 - r.x0 + 1, r.y1 - r.y0 + 1)));
+  if (Math.min(s1, s2) <= 0 || Math.max(s1, s2) > ROW_STEP * Math.min(s1, s2) || Math.max(s1, s2) > ROW_REACH * longest) return false;
+  const [[x0, y0], [x1, y1], [x2, y2]] = [mid[m]!, mid[k]!, mid[n]!];
+  return Math.abs((x2 - x0) * (y0 - y1) - (x0 - x1) * (y2 - y0)) / ends <= ROW_LINE * ends;
 }
 
 /**

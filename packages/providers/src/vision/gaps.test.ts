@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { findPaperGaps, type DepthReader, type GapColour, type GapQuestion, type GapReader, type GapVerdict } from './gaps.ts';
 
 /**
- * KI-725: paper a drawing encloses, told from white things drawn in it, by the far-as-the-paper, paper-white and
- * thin-edge tests. The depth model is faked: a map drawn to match the picture (the paper far, the drawing near, each
- * white region read as far as the test says).
+ * KI-725: paper a drawing encloses, told from white things drawn in it, by the far-as-the-paper, paper-white,
+ * thin-edge and row (KI-826) tests. The depth model is faked: a map drawn to match the picture (the paper far, the
+ * drawing near, each white region read as far as the test says).
  */
 
 const W = 220;
@@ -414,5 +414,70 @@ describe('a reader for what the tests leave white (KI-725)', () => {
     expect(cleared.regions.map((g) => g.clearedBy)).toEqual(['reader', null]);
     expect((await pixel(cleared.png!, 100, 120))[3]).toBe(0);
     expect(await pixel(cleared.png!, 100, 160)).toEqual([...PAPER]);
+  });
+});
+
+
+describe('a row of paper gaps the depth model reads near the drawing (KI-826)', () => {
+  /** A ladder: rails and rungs (BLUE, ink-bordered) round paper gaps 68 by 40 inside 4 pixels of ink, at the tops given. */
+  const LADDER: Box = [60, 20, 160, 290];
+  const rung = (top: number, right = 148): Box => [72, top, right, top + 48];
+  const gapOf = ([x0, y0, x1, y1]: Box): Box => [x0 + 4, y0 + 4, x1 - 4, y1 - 4];
+  const ladder = (rungs: Box[], inside: RGBA = PAPER) => rungs.reduce((d, b) => d.box(b, inside), new Drawing().box(LADDER, BLUE));
+  /** The rungs' gaps read `v` (the ladder 200, the paper 30): 183 is a tenth of the way to the paper. */
+  const read = (rungs: Box[], v = 183) => depth(rungs.map((b) => [gapOf(b), v] as [Box, number]), undefined, { near: [LADDER] });
+  const FOUR = [32, 92, 152, 212].map((t) => rung(t));
+
+  it("clears paper-white gaps alike and evenly spaced in a row, read a little past the bars (a ladder's rungs), and asks the reader nothing", async () => {
+    const asked: GapQuestion[] = [];
+    const r = await findPaperGaps(await ladder(FOUR).png(), { depth: read(FOUR), reader: reader([], asked) });
+    expect(r.regions.map((g) => [g.depth, g.clearedBy])).toEqual(FOUR.map(() => [0.1, 'row']));
+    expect([asked, r.reader]).toEqual([[], { asked: 0, gaps: 0, unanswered: 0 }]);
+    for (const t of [32, 92, 152, 212]) expect((await pixel(r.png!, 110, t + 24))[3]).toBe(0);
+    expect(await pixel(r.png!, 66, 60)).toEqual([...BLUE]); // a rail
+    expect(await pixel(r.png!, 110, 86)).toEqual([...BLUE]); // a rung
+  });
+
+  it('counts a gap another test cleared towards a row', async () => {
+    const three = FOUR.slice(0, 3);
+    const d = depth([[gapOf(three[0]!), 30], [gapOf(three[1]!), 183], [gapOf(three[2]!), 183]], undefined, { near: [LADDER] });
+    const r = await findPaperGaps(await ladder(three).png(), { depth: d });
+    expect(r.regions.map((g) => g.clearedBy)).toEqual(['far', 'row', 'row']);
+  });
+
+  it('keeps fewer than three, a row read level with the bars, and a row a shade off the paper', async () => {
+    const two = FOUR.slice(0, 2);
+    expect((await findPaperGaps(await ladder(two).png(), { depth: read(two) })).regions.map((g) => g.clearedBy)).toEqual([null, null]);
+    // 197: under a fiftieth of the way to the paper.
+    const level = await findPaperGaps(await ladder(FOUR).png(), { depth: read(FOUR, 197) });
+    expect(level.regions.map((g) => [g.depth, g.clearedBy])).toEqual(FOUR.map(() => [0.018, null]));
+    expect(level.png).toBeNull();
+    const off = await findPaperGaps(await ladder(FOUR, OFF_WHITE).png(), { depth: read(FOUR) });
+    expect(off.regions.map((g) => g.clearedBy)).toEqual(FOUR.map(() => null));
+  });
+
+  it('keeps three unalike in size, unevenly spaced, or not in a line', async () => {
+    // The third a gap 20 wide, not 68.
+    const narrow = [rung(32), rung(92), rung(152, 100)];
+    expect((await findPaperGaps(await ladder(narrow).png(), { depth: read(narrow) })).regions.map((g) => g.clearedBy)).toEqual([null, null, null]);
+    // Steps of 60 and 120.
+    const uneven = [rung(32), rung(92), rung(212)];
+    expect((await findPaperGaps(await ladder(uneven).png(), { depth: read(uneven) })).regions.map((g) => g.clearedBy)).toEqual([null, null, null]);
+    // Two one above the other, the third beside the second (on a wider body).
+    const BODY: Box = [20, 20, 200, 290];
+    const bent: Box[] = [[28, 32, 96, 80], [28, 92, 96, 140], [104, 92, 172, 140]];
+    const d = bent.reduce((dr, b) => dr.box(b, PAPER), new Drawing().box(BODY, BLUE));
+    const r = await findPaperGaps(await d.png(), { depth: depth(bent.map((b) => [gapOf(b), 183] as [Box, number]), undefined, { near: [BODY] }) });
+    expect(r.regions.map((g) => [g.depth, g.clearedBy])).toEqual([[0.1, null], [0.1, null], [0.1, null]]);
+  });
+
+  it('keeps a row just under the head, where a collar and the two sides of a shirt front show, and clears the same row lower down', async () => {
+    const row = (top: number): Box[] => [62, 95, 128].map((x) => [x, top, x + 30, top + 30] as Box);
+    const drawn = (boxes: Box[]) => boxes.reduce((d, b) => d.box(b, PAPER), new Drawing().box([80, 20, 140, 96], BLUE).box([50, 90, 170, 290], BLUE));
+    const reads = (boxes: Box[]) => depth(boxes.map((b) => [gapOf(b), 183] as [Box, number]), undefined, { near: HEADED });
+    const under = await findPaperGaps(await drawn(row(121)).png(), { depth: reads(row(121)) });
+    expect(under.regions.map((g) => [g.underHead, g.depth, g.clearedBy])).toEqual([0, 1, 2].map(() => [true, 0.1, null]));
+    const lower = await findPaperGaps(await drawn(row(201)).png(), { depth: reads(row(201)) });
+    expect(lower.regions.map((g) => [g.underHead, g.clearedBy])).toEqual([0, 1, 2].map(() => [false, 'row']));
   });
 });

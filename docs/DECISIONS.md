@@ -3672,3 +3672,91 @@ Alternatives not taken: walking them on through his corner with him on screen (a
 KI-814 fixed); easing the shot's camera back until their way is clear of his corner (SW-084's objection: it flattens the
 shot's push in and, at a cut within one place, is a jump or ripples into the joined cuts beside it); moving the people
 in the way (another person's staging changed, which the story did not ask for).
+
+## SW-086: The camera keeps a camera's pace: no move in and straight back out, no slide just after a cut within one place
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. Built as KI-825.
+
+- **Why.** Story 1 in full on the system (SYS-6, a local render, no spend) had the camera push in and straight back out
+  (or pull back and straight back in) 22 times in 21 of its 106 shots: a beat of the choreographer's moved it in on a
+  word and the next moved it back on the next, with no moment at the framing between. Four independent reviewers read it
+  as the picture "breathing". And 8 shots cut to the same place on the last shot's framing (KI-734, so the cut itself
+  was continuous) and then slid 5 to 16% of the frame to their own framing in about 400 ms: the jump came a few frames
+  after the cut. Both are the camera moving faster than a camera does. In 475 random stories (seeds of 300 and 175) the
+  slide came 76 times and the breath 6.
+- **The rule** (`stage/camera-pace.ts`). A move's size is the larger of its change of zoom (factor less 1) and of aim (a
+  share of the frame). A shot's first move after a cut within one place, where it starts within `afterCutMs` (600 ms) of
+  the cut and is `minZoom` (5%) or larger, takes at least `paceMs` of its size: 400 ms plus 6 s for each share of the
+  frame (a 10% move, 1 s). Keys that only hold the opening framing are no move. Between a move in and a move back out
+  (or out and back in), each 5% or larger, the camera holds at least `holdMs` (1 s): less is a breath.
+- **The fix** (`steadyCamera`, once a shot's camera is final in `buildPass`). A breath is mended by holding off the move
+  back, staying on the framing moved to, or leaving out the move it would undo. A first move too fast is mended by
+  easing it over its own span, easing it over the time its size needs, the same with the moves after it shifted later,
+  going straight on to the framing after it, or going part of the way (at least 30%); else, where the framing it moves
+  to is a plain change of framing (`FRAMING_CUT`: a zoom of 1.3 times or a shift of a quarter of the frame), the shot
+  opens on that framing, a cut in, out or across as an editor would make it; else it holds the framing it opened on.
+  Each change is checked by the caller as a join is (`asGood`, over the whole shot: no one cut off more, nothing into
+  the narrator's corner or under the captions, never still for longer), and of those that hold the one leaving the
+  fewest pace faults is kept, then the earliest in that order. What is left is said in the shot's notes.
+- **The join** (KI-760, `joinCut`). Its eases are never faster than a camera moves that far (`joinEases`); each side it
+  changes is steadied the same way, keeping the framing the join meets on (`steadied`); a closing may retarget the last
+  move or cut it short where the camera then is; and a change that adds a breath or loses an opening's pace is not as
+  good (`asGood`). No join is made where the shot cut in (the slide would come back). Only where nothing else holds does
+  the last shot still hurry its close to the cut, or both meet with it hurrying, as before: a quick move ending at the
+  cut reads better than a jump.
+- **Counted.** The continuity check names BREATH (within a shot: in and straight back out, with the hold between) and
+  WHIP (the first move after a straight cut within one place that is not a plain change, faster than the pace).
+- **How it is measured.** No spend. Story 1 rebuilt as the plan stages it (render 4's drawings): breaths 22 to 0; slides
+  after a cut within one place 8 to 0; moves of more than 5% of the picture in under 800 ms 16 to 9. The same 475 random
+  stories: WHIP 76 to 1, BREATH 6 to 0, REFRAME 5 to 3 (all 3 there before), people vanishing at a cut 18 to 17, out and
+  back as before; every story built and valid; each build the same twice. Tests: 17 new (`camera-pace.test.ts`: the
+  pace, breaths, each mend in order, holding keys, the cut in and the hold, the caller's check), 1 new and 1 slowed to
+  pace (`cut-continuity.test.ts`: a fast push after a cut within one place becomes a cut in, with no VANISH, WHIP or
+  REFRAME), 1 new in `same-place-cuts.test.ts` (no join takes a way that moves the camera in and straight back out, or
+  on too fast, where the shot did not) and its eases at pace. Of 18 deliberate breaks of the change, all failed a test,
+  two only once that last test was added (the join's own refusal of a way that adds a breath or loses an opening's
+  pace).
+- **Left.** 9 quick moves in story 1 come mid-shot or after a cut from another place, where no rule yet asks a pace; 1
+  slide in the 475 random stories, where no change held, said in the shot's notes. Built as KI-825.
+
+Alternatives not taken: a dissolve at every cut within one place (it softens the slide but blurs two framings and
+doubles the people moving between them); slowing every move of the camera (a beat timed to a word then lands late, and a
+long shot drifts); dropping every move back out (a push in held to the end of a shot can leave the next cut no framing
+to meet); and a jump at the cut in place of the hurried close (the fault KI-800 fixed).
+
+## SW-087: A row of paper-white gaps alike and evenly spaced is paper (a ladder's rungs, a cage's bars)
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule. Built as KI-826.
+
+- **Why.** The owner, on story 1 in full (a local render, without the paid gap reader): "There is still some whites in
+  the middle of props like the guy going up the ladder". Where bars are many and close, the depth model reads the paper
+  between them almost as near as the bars: a ladder's rung gaps 0.09 to 0.13 of the way to the paper, a cage's 0.24 to
+  0.46, under the paper-white test's 0.55 (SW-062). No one region tells them from a white thing. But such paper comes as
+  a row of gaps alike and evenly spaced, and of the white things drawn in story 1's library none that came in rows was
+  both the paper's colour and read past what is round it: a stack of cards is a shade off the paper and reads level with
+  it (0.015 at most), a stair's steps have white close round them, and a collar and a shirt front's two sides lie just
+  under the head.
+- **The rule** (`vision/gaps.ts`, version 3). A region that passes the paper-white test's colour and ring, does not lie
+  just under the head and reads at least `ROW_DEPTH` (0.05) of the way to the paper is cleared where it is one of three
+  such regions in a row: each two alike in size (the smaller at least `ROW_AREA`, half, of the larger's area and
+  `ROW_SIDE`, 40%, of its width and of its height), their middles in a line (the middle one at most `ROW_LINE`, 15%, of
+  the ends' distance off the line between them) and evenly spaced (the longer step between neighbours at most
+  `ROW_STEP`, 1.35, times the shorter and `ROW_REACH`, 2.2, times the longest side among them). A gap another test
+  cleared counts towards a row. It is recorded as `clearedBy: 'row'`.
+- **How it is measured.** No spend: production's `findPaperGaps` over story 1's library with the depth read from the
+  study's cache, every region matched with its label (818 regions of 247 drawings: 315 gaps, 479 white things, 24
+  unclear). 253 gaps cleared, from 245 (the ladder's 4 rung gaps and 4 of a cage's), 78% of the gaps' area, from 75%;
+  still none of the white things; the ladder and the cage checked before and after on a dark set. Each drawing is read
+  again once (version 3). Tests: 5 new (`gaps.test.ts`: a ladder cleared with the reader asked nothing; a gap another
+  test cleared counting towards a row; fewer than three, a row read level with the bars and a row a shade off the paper
+  kept; three unalike, unevenly spaced or not in a line kept; a row just under the head kept and the same row lower down
+  cleared). Of 7 deliberate breaks of the row test, all failed a test.
+- **Left.** 57 gaps, 22% of their area: 39 large enough for the gap reader (on since 2026-12-13) to be asked about, and
+  18 under its 600 px of a drawing 950 px long (a cage's slivers beside its bars, between fingers). Built as KI-826.
+
+Alternatives not taken: lowering the paper-white test's bar (the cards and steps would go with the rungs); a test for
+two in a row (a shirt front's two sides are two); and leaving rows to the gap reader (it is paid, it is not asked about
+regions under 600 px, and a local render has none).
