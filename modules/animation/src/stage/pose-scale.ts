@@ -101,20 +101,76 @@ export interface FigureSize {
 
 /** A picture's head and area against its height (null: no figure in it, or it could not be read). */
 export async function figureSizeOf(bytes: Uint8Array): Promise<FigureSize | null> {
+  return (await figureOf(bytes)).size;
+}
+
+/** A picture's measures (figureSizeOf) and its head's outline (headShapeOfAlpha), from one reading of it. */
+export async function figureOf(bytes: Uint8Array): Promise<{ size: FigureSize | null; shape: HeadShape | null }> {
   try {
     const { data, info } = await sharp(bytes).ensureAlpha().extractChannel('alpha').raw().toBuffer({ resolveWithObject: true });
     const { width, height } = info;
-    if (!width || !height) return null;
+    if (!width || !height) return { size: null, shape: null };
     const head = headShareOfAlpha(data, width, height);
     let solid = 0;
     for (let i = 0; i < width * height; i++) if (data[i]! > SOLID) solid++;
-    if (!head || !solid) return null;
+    if (!head || !solid) return { size: null, shape: null };
     const headX = headXOfAlpha(data, width, height);
-    const disc = headDiscOfAlpha(data, width, height);
-    return { head, area: solid / (height * height), ...(headX === null ? {} : { headX, aspect: width / height }), ...(disc === null ? {} : { disc }) };
+    const at = headDiscAtOfAlpha(data, width, height);
+    const disc = at?.disc ?? null;
+    const size = { head, area: solid / (height * height), ...(headX === null ? {} : { headX, aspect: width / height }), ...(disc === null ? {} : { disc }) };
+    return { size, shape: at ? headShapeOf(data, width, height, at) : null };
   } catch {
-    return null;
+    return { size: null, shape: null };
   }
+}
+
+/**
+ * A drawing's head as the set's lines are checked against it (KI-829, heads.ts): the middle of its disc (headDiscOfAlpha)
+ * and the figure's outline round it, along HEAD_RAYS.count rays fanned from straight up to HEAD_RAYS.reach either side.
+ */
+export interface HeadShape {
+  /** The disc's middle: across (a share of the picture's width) and down (a share of its height). */
+  x: number;
+  y: number;
+  /** The disc's radius, a share of the picture's height. */
+  r: number;
+  /** Along each ray (from the left round over the top to the right): where the figure ends, a share of the picture's height from the middle. */
+  out: Float32Array;
+  /** And where the figure starts again further out (an arm raised beside the head, a shoulder); Infinity: not within a radius of the end. */
+  back: Float32Array;
+}
+
+/** The head's rays (HeadShape): how many, and how far round from straight up they reach either side (radians). */
+export const HEAD_RAYS = { count: 41, reach: (2 * Math.PI) / 3 } as const;
+
+/** A ray's angle from straight up, toward the picture's right (radians). */
+export const headRayAngle = (k: number): number => -HEAD_RAYS.reach + (2 * HEAD_RAYS.reach * k) / (HEAD_RAYS.count - 1);
+
+/** The head's outline round its disc's middle (HeadShape), over one alpha channel; the picture's edge ends the figure. */
+export function headShapeOf(alpha: Uint8Array, width: number, height: number, at: { x: number; y: number; r: number }): HeadShape {
+  const inside = (x: number, y: number) => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    return ix >= 0 && iy >= 0 && ix < width && iy < height && alpha[iy * width + ix]! > SOLID;
+  };
+  const out = new Float32Array(HEAD_RAYS.count);
+  const back = new Float32Array(HEAD_RAYS.count);
+  const step = 0.5;
+  // A ray's end is looked for out to as far again as the picture is tall; its figure again a radius past the end.
+  const far = Math.max(width, height);
+  for (let k = 0; k < HEAD_RAYS.count; k++) {
+    const t = headRayAngle(k);
+    const dx = Math.sin(t);
+    const dy = -Math.cos(t);
+    let d = 0;
+    while (d < far && inside(at.x + dx * d, at.y + dy * d)) d += step;
+    out[k] = d / height;
+    let e = d + step;
+    const until = d + Math.max(at.r, 2);
+    while (e <= until && !inside(at.x + dx * e, at.y + dy * e)) e += step;
+    back[k] = e <= until ? e / height : Number.POSITIVE_INFINITY;
+  }
+  return { x: at.x / width, y: at.y / height, r: at.r / height, out, back };
 }
 
 /** The figure's own top row (the picture is cut to its box, but a faint fringe may sit above the head); null: no figure. */
@@ -210,6 +266,11 @@ function distancePass(f: Float64Array, n: number, d: Float64Array, v: Int32Array
  * where it sits lower than a head does (HEAD_LOW). Over one alpha channel (a byte per pixel, rows top to bottom).
  */
 export function headDiscOfAlpha(alpha: Uint8Array, width: number, height: number): number | null {
+  return headDiscAtOfAlpha(alpha, width, height)?.disc ?? null;
+}
+
+/** The head's disc (headDiscOfAlpha) and where its middle is in the picture (px: across, down). */
+export function headDiscAtOfAlpha(alpha: Uint8Array, width: number, height: number): { disc: number; x: number; y: number; r: number } | null {
   if (!width || !height) return null;
   // The figure sampled down: the measure is a share of its height.
   const step = Math.max(1, height / DISC_ROWS);
@@ -264,7 +325,15 @@ export function headDiscOfAlpha(alpha: Uint8Array, width: number, height: number
       peak = widest[i]!;
       at = i;
     } else if (widest[i]! < NECK * peak) {
-      if (peak >= SMALL_PART * big) return at <= rows * HEAD_LOW ? peak / rows : null;
+      if (peak >= SMALL_PART * big) {
+        if (at > rows * HEAD_LOW) return null;
+        // The disc's middle: the deepest cells of its row (their mean, where a ridge has several), in the picture's pixels.
+        const deepest = peak * peak;
+        let sum = 0;
+        let n = 0;
+        for (let x = 0; x < w; x++) if (g[(top + at) * w + x]! >= deepest - 0.5) (sum += x), n++;
+        return { disc: peak / rows, x: (sum / Math.max(1, n) + 0.5) * step, y: (top + at + 0.5) * step, r: peak * step };
+      }
       // A small part above the head: the climb starts again from here.
       peak = widest[i]!;
       at = i;
@@ -510,6 +579,8 @@ export interface MeasuredPoses {
   offModel: Map<string, number>;
   sizes: Map<string, FigureSize>;
   references: Map<string, string>;
+  /** Each picture's head outline, where its head is told apart from its body (KI-829, heads.ts). */
+  shapes: Map<string, HeadShape>;
 }
 
 /** The pose scales of the character sprites among `paths`, each picture read with `read` (null: not had; left out). */
@@ -523,17 +594,22 @@ export async function measurePoseScales(paths: Iterable<string>, read: (path: st
  */
 export async function measurePoses(paths: Iterable<string>, read: (path: string) => Promise<Uint8Array | null>, o: { low?: (sprite: string) => boolean } = {}): Promise<MeasuredPoses> {
   const heads = new Map<string, FigureSize | null>();
+  const shapes = new Map<string, HeadShape>();
+  const measureOne = async (path: string) => {
+    const bytes = await read(path);
+    const { size, shape } = bytes ? await figureOf(bytes) : { size: null, shape: null };
+    heads.set(path, size);
+    if (shape) shapes.set(path, shape);
+  };
   for (const path of paths) {
     if (!basePathOf(path) || heads.has(path)) continue;
-    const bytes = await read(path);
-    heads.set(path, bytes ? await figureSizeOf(bytes) : null);
+    await measureOne(path);
   }
   // A character's base drawing is measured even where no scene shows it.
   for (const path of [...heads.keys()]) {
     const base = basePathOf(path)!;
     if (heads.has(base)) continue;
-    const bytes = await read(base);
-    heads.set(base, bytes ? await figureSizeOf(bytes) : null);
+    await measureOne(base);
   }
   const places = new Map<string, PoseHead>();
   const offModel = new Map<string, number>();
@@ -566,5 +642,5 @@ export async function measurePoses(paths: Iterable<string>, read: (path: string)
     const small = reference !== undefined && by <= 1 / OFF_MODEL && model!.disc! / size.disc! >= OFF_MODEL;
     if (by >= OFF_MODEL || small) offModel.set(path, Math.round(by * 100) / 100);
   }
-  return { scales: poseScales(heads, references), heads: places, offModel, sizes, references };
+  return { scales: poseScales(heads, references), heads: places, offModel, sizes, references, shapes };
 }

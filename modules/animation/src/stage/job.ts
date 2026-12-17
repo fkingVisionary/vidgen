@@ -75,7 +75,7 @@ import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.
 import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
 import type { LinesMemo } from './lines.ts';
-import { setPictureOf, type SetPicture } from './tangents.ts';
+import { LINES, edgeField, setPictureOf, type EdgeField, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
@@ -87,9 +87,10 @@ import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { FLYING_KINDS, flightReport, flightsKept, type Flight, type FlightsLost, type SetSky } from './flight.ts';
 import { drawnFront, setSkyOf } from './set-sky.ts';
 import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, planScenes, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
-import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type PoseHead } from './pose-scale.ts';
+import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type HeadShape, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
+import { headsCheck, headsOnLines } from './heads.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
@@ -613,7 +614,8 @@ class RenderRun {
         const refused = this.gapBudget?.refused ?? null;
         if (gaps.read || gaps.stored || gaps.failed.length)
           await ctx.progress(`Paper gaps: ${paperGapsNote({ ...gaps, noRoom: refused ? refused.share + refused.ceiling + refused.unpriced : 0 })}`, { step: 'gaps', drawings: gaps.drawings, regions: gaps.regions, read: gaps.read, stored: gaps.stored, failed: gaps.failed, ...(gaps.reader ? { reader: { ...gaps.reader, notAsked: refused } } : {}) });
-        return this.lines ? this.readSetPictures(pub, cast) : false;
+        // Each set's picture: people's heads are kept off its lines (KI-829), and the narrator, where he is on (KI-743).
+        return this.readSetPictures(pub, cast);
       };
       await this.timed('files', async () => {
         await fetchFiles();
@@ -650,6 +652,7 @@ class RenderRun {
         this.poseOff = measured.offModel;
         this.poseSizes = measured.sizes;
         this.poseReference = measured.references;
+        this.poseShapes = measured.shapes;
         return Math.max(1, changed);
       };
       /** What the measures say, for the progress line (`again`: how many drawings were measured again, after the first time). */
@@ -911,6 +914,8 @@ class RenderRun {
         ...(built.flights?.check ? [built.flights.check] : []),
         // Who is left standing in a solid thing at their feet (information: KI-816): none where no set was read for them.
         ...(built.solids ? [solidsCheck(built.solids)] : []),
+        // Whose head is left on the set's painted lines (information: KI-829): none where no set's picture was read.
+        ...(built.heads ? [headsCheck(built.heads)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
@@ -1088,16 +1093,25 @@ class RenderRun {
   private poseReference = new Map<string, string>();
   /** Character sprite → its measures (pose-scale.ts): the check of each head's size through a change of pose reads them. */
   private poseSizes = new Map<string, FigureSize>();
+  /** Character sprite → its head's outline (KI-829, pose-scale.ts), measured with the scales. */
+  private poseShapes = new Map<string, HeadShape>();
+  /**
+   * Each set's picture (by path) and the stored file it was read from (a set drawn again is read again): people's
+   * heads are kept off its lines (KI-829), and the narrator, where he is on (KI-743).
+   */
+  private readonly setPictures = { sets: new Map<string, SetPicture>(), from: new Map<string, string>() };
+  /** Background path → its edges as the stage draws the whole set (KI-829), with the picture they were made from. */
+  private readonly headFields = new Map<string, { picture: SetPicture; field: EdgeField }>();
   /** The cast's pose sprites drawn sitting on a seat (SYS-1g: the render's cast state's). */
   private seated: ReadonlySet<string> = new Set();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
   private readonly cornerLuma = new Map<string, number | null>();
   /**
    * The set's lines kept off the narrator (KI-743), from the build after the narration is placed: his drawing in pieces,
-   * each set's picture (by path, and the stored file it was read from: a set drawn again is read again) and what each
-   * run of shots came to, so a later build works again only the runs that changed.
+   * each set's picture (setPictures') and what each run of shots came to, so a later build works again only the runs
+   * that changed.
    */
-  private lines: { figure: NarratorFigure; sets: Map<string, SetPicture>; from: Map<string, string>; memo: LinesMemo } | null = null;
+  private lines: { figure: NarratorFigure; sets: Map<string, SetPicture>; memo: LinesMemo } | null = null;
   /** With a narrator: the scenes the look judge found him in the way in (he steps aside for them, reason 'look'). */
   private readonly lookAway = new Set<string>();
   /** With a narrator: the narration placed on the output timeline (its file outside the public directory) and metered. */
@@ -1175,7 +1189,7 @@ class RenderRun {
           poseDrawings((k) => text.get(k === 'master' ? files.master : files.poses[k])!),
           { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed },
         );
-        this.lines = { figure, sets: new Map(), from: new Map(), memo: new Map() };
+        this.lines = { figure, sets: this.setPictures.sets, memo: new Map() };
       } catch (err) {
         this.ctx.signal.throwIfAborted();
         this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the narrator's drawing could not be read: the set's lines are not kept off him");
@@ -1186,29 +1200,39 @@ class RenderRun {
   }
 
   /**
-   * Each set's picture for the line check, read again where its stored file changed; true where any did. A picture
+   * Each set's picture for the line checks, read again where its stored file changed; true where any did. A picture
    * that cannot be read leaves its scenes unchecked, and is not tried again until its stored file changes.
    */
   private async readSetPictures(pub: string, cast: CastState): Promise<boolean> {
-    const lines = this.lines;
-    if (!lines) return false;
+    const read = this.setPictures;
     const sets: [string, string][] = [...cast.files].filter(([path]) => needOfPath(path)?.kind === 'set');
     if (this.lastResortSet) sets.push([ANCHOR_SET_PATH, this.lastResortSet.assetId]);
     let changed = false;
     for (const [path, key] of sets) {
-      if (lines.from.get(path) === key) continue;
+      if (read.from.get(path) === key) continue;
       changed = true;
       try {
-        lines.sets.set(path, await setPictureOf(await readFile(join(pub, path))));
-        lines.from.set(path, key);
+        read.sets.set(path, await setPictureOf(await readFile(join(pub, path))));
+        read.from.set(path, key);
       } catch (err) {
         this.ctx.signal.throwIfAborted();
-        lines.sets.delete(path);
-        lines.from.set(path, key);
-        this.ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's picture could not be read: its lines are not kept off the narrator");
+        read.sets.delete(path);
+        read.from.set(path, key);
+        this.ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's picture could not be read: its lines are not kept off people's heads or the narrator");
       }
     }
     return changed;
+  }
+
+  /** A set's edges as the stage draws the whole set (KI-829), made once for each picture read; undefined where none was. */
+  private headFieldOf(background: string): EdgeField | undefined {
+    const picture = this.setPictures.sets.get(background);
+    if (!picture) return undefined;
+    const hit = this.headFields.get(background);
+    if (hit?.picture === picture) return hit.field;
+    const field = edgeField(picture, { zoom: 1, x: 0, y: 0 }, { x0: 0, y0: 0, x1: LINES.screen.width, y1: LINES.screen.height });
+    this.headFields.set(background, { picture, field });
+    return field;
   }
 
   /**
@@ -1558,7 +1582,10 @@ class RenderRun {
     const captions = captionsBandOf(inputs.guide.content);
     // The same look stages what flies in the sky of the sets that show one (KI-802, flight.ts).
     const flight = sized.places ? this.flightOf() : null;
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}) };
+    // The same look keeps people's heads off the set's painted lines (KI-829): each set's edges, each drawing's head.
+    const shapes = this.poseShapes;
+    const heads = sized.places && shapes.size ? { field: (background: string) => this.headFieldOf(background), shape: (sprite: string) => shapes.get(sprite) } : undefined;
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     // What a build lost of the flights it was asked for (KI-802), by the presenter rooms it was built with: the scenes
@@ -1651,7 +1678,11 @@ class RenderRun {
     // and in the 'solids' check, which is information only. None where no set was read for its solid things.
     const solids = inSolids(assembled.spec.scenes, surfaces, spriteAspect ?? (() => undefined));
     for (const x of solids ?? []) reports.find((r) => r.id === x.scene)?.notes.push(`in a solid thing: ${x.who} stands in ${x.solid} (${Math.round(x.share * 100)}% of their width over it, KI-816)`);
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids };
+    // Whose head is left on the set's painted lines, on the scenes as rendered (KI-829): each on their scene's row and in
+    // the 'heads' check, which is information only. None where no set's picture was read.
+    const headsLeft = heads ? headsOnLines(assembled.spec.scenes, heads.field, heads.shape, spriteAspect) : null;
+    for (const x of headsLeft ?? []) reports.find((r) => r.id === x.scene)?.notes.push(`on the set's lines: ${x.who}'s head (${Math.round(x.contact * 100)}% of the band round it on them, KI-829)`);
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids, heads: headsLeft };
   }
 
   /**

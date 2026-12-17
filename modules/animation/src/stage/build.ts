@@ -13,15 +13,17 @@ import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, typ
 import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
-import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type PoseHead } from './pose-scale.ts';
+import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
 import { toSetScale } from './set-scale.ts';
-import { solidsAtFeet, spaceActors, turnsKeptClear } from './spacing.ts';
+import { EDGE as STAND_EDGE, solidsAtFeet, spaceActors, spacingFaults, turnsKeptClear } from './spacing.ts';
+import { headsClear, keptForHeads, movesKept } from './heads.ts';
+import type { EdgeField } from './tangents.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
 import { seatedThrough } from './seated.ts';
 import { SAME_SPOT, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
-import { FLOOR_Y, flies, picturesIn } from './rules.ts';
+import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
 import { posesDrawn, standingPose, stillWhenStanding, walksOnAndOff } from './walking.ts';
@@ -182,6 +184,11 @@ export function buildScenes(a: {
    * was staged in the air is set back on the ground.
    */
   flight?: Flight;
+  /**
+   * The sets' painted lines and each drawing's head (KI-829, heads.ts): with `places`, someone new to a place whose head
+   * is on its set's lines stands a little aside, off them. Absent: no one is moved for them.
+   */
+  heads?: { field: (background: string) => EdgeField | undefined; shape: (sprite: string) => HeadShape | undefined };
 }): BuiltScenes {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
@@ -817,7 +824,45 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const turnRoom = a.places && a.poseHead && a.spriteAspect ? turnsKeptClear(headsKept, a.spriteAspect, later, headAt) : null;
     const roomTurned = turnRoom ? guarded(headsKept, 'keeping the turns clear of the people beside them', turnRoom) : { params: headsKept, notes: [] };
     if (turnRoom && roomTurned.params === turnRoom.params) f.notes.push(...turnRoom.notes);
-    const turned = roomTurned.params;
+    // Heads off the set's painted lines (KI-829), now that everyone stands and faces where they will: someone new to the
+    // place whose head the outline of a thing painted in the set runs along or ends at (the hangar's tail rotor on the
+    // crew's crowns) stands a little aside, alone or with the people beside them, each move checked as the spacing
+    // checks its own (no one more overlapping, in front of a large object, in the narrator's corner or in a solid thing,
+    // the left to right order kept, on the floor's stretch). Not someone already standing here at the cut, nor one a
+    // later shot of the place needs where they stand, nor one seated; nor where the spacing had to squeeze them or found
+    // no room for them all: the place's next shot may space them again, undoing the move at its cut (story 1's bank,
+    // SH038: two masked men left overlapping, the right one moved 2% of the frame off the cash cage's bars, squeezed back
+    // at the next cut, his head jumping 3.5% of the frame). Nor does a move bring anyone nearer someone on stage with them
+    // where that leaves less than AIR between their drawings, counting whoever stood here at the end of the place's shot
+    // just before and is not in this one (they may stay on to walk off after the cut, KI-792): crowded so, the place's
+    // later shots had no way on or off clear of them (775 random stories: 5 more people popping up, shrinking away or out
+    // and back at a cut).
+    const facedAll = roomTurned.params;
+    const headField = a.heads && a.places && a.spriteAspect && facedAll.set.background ? a.heads.field(facedAll.set.background) : undefined;
+    const heading = headField && spacing !== squeezing && !noRoom(spacing)
+      ? (() => {
+          const usedLater = spacing === ownPoses ? undefined : later;
+          const usedEdge = crowded ? corner!.x1 : box?.x1;
+          const usedSolids = atFeet.slice(0, keptClear);
+          const faultsOf = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, usedEdge, usedLater, usedSolids, hold, headAt);
+          const lo = Math.max(STAND_EDGE, floor?.[0] ?? 0);
+          const hi = Math.min(1 - STAND_EDGE, floor?.[1] ?? 1);
+          const keep = keptForHeads(facedAll, hold, spots.get(place), a.seated);
+          const halfOf = (q: StageActor) => Math.max(0, ...q.poses.map((y) => (q.height * (a.spriteAspect!(y.sprite) ?? 0)) / FRAME_ASPECT / 2));
+          const here = new Set(facedAll.actors.map(personOf));
+          const stillHere = !dip && lastStage && placeOfSet(lastStage.params.set) === place ? lastStage.params.actors.filter((q) => !q.exit && !here.has(personOf(q))) : [];
+          return headsClear(facedAll, sceneMs, {
+            field: headField,
+            shape: a.heads!.shape,
+            aspect: a.spriteAspect!,
+            keep,
+            ok: (before, after) => movesKept(before, after, { lo, hi, halfOf, stillHere, faultsOf }),
+          });
+        })()
+      : null;
+    const headed = heading?.moved.length ? guarded(facedAll, "keeping heads off the set's painted lines", heading) : { params: facedAll, notes: [] };
+    if (heading?.moved.length && headed.params === heading.params) f.notes.push(...heading.notes);
+    const turned = headed.params;
     // A straight cut to the same place opens on the last shot's framing unless the framing changes plainly (CUT-5,
     // KI-734): story 1's hand-made cut had to fix every small change of zoom or aim at such a cut, which read as a jump.
     const carrying = a.places ? continuousFraming(turned, lastFraming) : null;

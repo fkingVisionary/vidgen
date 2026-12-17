@@ -65,7 +65,7 @@ export const LARGE_MIDDLE = 0.5;
 /** The share of a person's width that may be in front of that middle (an elbow, a heel). */
 export const BODY_IN_FRONT = 0.2;
 /** The edge of the frame people keep clear of (a share of its width). */
-const EDGE = 0.04;
+export const EDGE = 0.04;
 /**
  * How much more a person already standing here at the cut weighs against a newcomer when the people are spread
  * (KI-740): the layout moves the newcomers and leaves the person held where they stood unless the room leaves nothing
