@@ -62,6 +62,11 @@ import { SAME_LINE } from './scale.ts';
  *   the system stages it had 57 people pop up so, 18 of them 300 ms or more into their shot; its reviewers saw them
  *   appear from nowhere. The scene builder has them there from the cut, or walk on by a side, where it can (places.ts
  *   noPopIns): this says where one still pops up.
+ * - GONE (KI-828): someone shrinks away to nothing in the shot, going off where they stand before it ends, their head
+ *   in the camera's picture as they do (popsAway). Story 1 as the system stages it had 11 people go so, 10 of them
+ *   with a second or more of their shot left, most for want of a way off clear of the narrator's corner (KI-814). The
+ *   scene builder has them walk off by a side, or stay to the shot's end, where it can (places.ts noPopAways): this
+ *   says where one still goes so.
  * - GROW: someone's head is drawn larger or smaller from one pose to the next, by at least GROW_MIN (`headSize`: each
  *   drawing's head against its height, pose-scale.ts; each pose at its own scale). Poses are sized so that it is not:
  *   this says where the measures of a drawing disagree, or a pose was sized by hand.
@@ -105,7 +110,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -203,7 +208,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -398,6 +403,24 @@ function placeCut(scenes: readonly ContinuityScene[], j: number): PlaceCut | nul
   return { k, cutaways, A, B, tA, camA: cameraAt(A.camera.keys, Math.max(0, tA - 1)), camB: cameraAt(B.camera.keys, 0) };
 }
 
+/**
+ * How someone seen as a shot of a place ends (`p`) is seen as its next shot opens (`q`), each change where the check
+ * flags it: their head moved (a share of the frame, in the new shot: MOVE), drawn taller or shorter (SIZE), in another
+ * pose (POSE; after a cutaway, sitting down or getting up is not one), facing the other way (TURN).
+ */
+function changedAtCut(p: Seen, q: Seen, c: PlaceCut, seated?: (sprite: string) => boolean): { moved: number | null; grown: number | null; posed: boolean; turned: boolean } {
+  const ratio = Math.max(c.camA.zoom, c.camB.zoom) / Math.min(c.camA.zoom, c.camB.zoom);
+  const moved = (q.x - p.x) * c.camB.zoom;
+  const grown = q.actor.height / p.actor.height - 1;
+  const sat = c.cutaways > 0 && !!seated && seated(p.sprite) !== seated(q.sprite);
+  return {
+    moved: Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN ? moved : null,
+    grown: Math.abs(grown) >= SIZE_MIN ? grown : null,
+    posed: p.pose !== q.pose && !sat,
+    turned: p.flip !== q.flip,
+  };
+}
+
 /** The objects at a cut within one place (KI-766): those left when the first shot ends against those there from the second's first frame, each drawing's copies matched nearest first. */
 function objectsMet(c: PlaceCut): { left: SeenObject[]; opening: SeenObject[]; met: { i: number; m: number }[]; gotA: Set<number>; gotB: Set<number> } {
   const left = objectsAt(c.A, c.tA - 1);
@@ -551,6 +574,93 @@ export function popsIn(scenes: readonly ContinuityScene[], headAt: HeadPlace = p
   return out;
 }
 
+/** Someone shrinking away to nothing in a shot (KI-828), as the check finds them (popsAway). */
+export interface PopAway {
+  /** Their place in the shot's actors. */
+  index: number;
+  /** Within AT_THE_CUT_MS of the shot's end: going as it ends, which being there to its end plays as the cut. */
+  late: boolean;
+  /**
+   * There to the shot's end, the check would flag them at the cut to the place's next shot (flaggedAtCut): vanishing at
+   * it, or moved, resized, re-posed or turned round across it.
+   */
+  flaggedAtCut: boolean;
+}
+
+/**
+ * Scene j's people who shrink away to nothing (GONE, KI-828): a person going off where they stand ('none') before the
+ * shot ends, their head in the camera's picture as they do, by their place in its actors.
+ */
+function goingAway(scenes: readonly ContinuityScene[], j: number, headAt: HeadPlace, seated?: (sprite: string) => boolean): (PopAway & { seen: Seen })[] {
+  const s = scenes[j]!;
+  if (s.template !== 'stage') return [];
+  const p = s.params as RenderStageParams;
+  if (isInsertCard(p)) return [];
+  const sceneMs = s.endMs - s.startMs;
+  // The place's next shot, as the check cuts to it (placeCut: within MAX_CUTAWAYS, not across a fade or a dip straight
+  // after), and who is seen in a shot between (they have been elsewhere: the check does not hold them to it).
+  const place = placeOf(s);
+  const n = place ? scenes.findIndex((y, m) => m > j && placeOf(y) === place) : -1;
+  const cut = n > j ? placeCut(scenes, n) : null;
+  const next = cut && cut.k === j ? cut : null;
+  const elsewhere = new Set(next ? scenes.slice(j + 1, n).flatMap((y) => (y.template === 'stage' ? (y.params as RenderStageParams).actors.map(personOf) : [])) : []);
+  return p.actors.flatMap((x, index) => {
+    const off = x.exit;
+    if (!off || off.to !== 'none' || off.atMs >= sceneMs || off.atMs <= x.enter.atMs) return [];
+    const seen = seenAt(x, off.atMs - 1, headAt);
+    if (!seen || !inFrame(cameraAt(p.camera.keys, off.atMs), seen)) return [];
+    const flagged = !!next && !elsewhere.has(seen.who) && flaggedAtCut(next, seen, headAt, seated);
+    return [{ index, late: off.atMs > sceneMs - AT_THE_CUT_MS, flaggedAtCut: flagged, seen }];
+  });
+}
+
+/**
+ * Whether someone seen as a shot of a place ends (`p`) is flagged at its cut to the place's next shot, as the check
+ * takes the people there: met by whoever of them opens it (there from its first frame, or back where they stand within
+ * AT_THE_CUT_MS, whom the scene builder has there from the cut: noPopIns; as they come on, the nearest), moved,
+ * resized, re-posed or turned round across it (changedAtCut); met by no one, vanishing at it where it shows where they
+ * stood (VANISH; after a cutaway, only where they are back later in it).
+ */
+function flaggedAtCut(c: PlaceCut, p: Seen, headAt: HeadPlace, seated?: (sprite: string) => boolean): boolean {
+  const opening = c.B.actors
+    .filter((y) => personOf(y) === p.who && (y.enter.from === 'here' ? y.enter.atMs === 0 : y.enter.from === 'none' && y.enter.atMs < AT_THE_CUT_MS))
+    .map((y) => seenAt(y, y.enter.atMs, headAt))
+    .filter((q): q is Seen => q !== null)
+    .sort((u, v) => Math.abs(u.x - p.x) - Math.abs(v.x - p.x));
+  const q = opening[0];
+  if (!q) return inFrame(c.camB, p) && (!c.cutaways || c.B.actors.some((y) => personOf(y) === p.who));
+  const { moved, grown, posed, turned } = changedAtCut(p, q, c, seated);
+  return moved !== null || grown !== null || posed || turned;
+}
+
+/**
+ * The people the check finds shrinking away to nothing (GONE, KI-828): by scene (its place in `scenes`), each such
+ * person of its actors (goingAway). The scene builder has them walk off by a side, or stay to the shot's end, where it
+ * can (places.ts noPopAways).
+ */
+export function popsAway(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean): Map<number, PopAway[]> {
+  const out = new Map<number, PopAway[]>();
+  scenes.forEach((_, j) => {
+    const gone = goingAway(scenes, j, headAt, seated).map(({ index, late, flaggedAtCut: flagged }) => ({ index, late, flaggedAtCut: flagged }));
+    if (gone.length) out.set(j, gone);
+  });
+  return out;
+}
+
+/** GONE (KI-828): the people of scene j who shrink away to nothing, each once. */
+function goneFlags(scenes: readonly ContinuityScene[], j: number, headAt: HeadPlace): ContinuityFlag[] {
+  const s = scenes[j]!;
+  const p = s.params as RenderStageParams;
+  return goingAway(scenes, j, headAt).map(({ index, seen }) => ({
+    kind: 'GONE' as const,
+    scene: s.id,
+    from: s.id,
+    cutaways: 0,
+    who: seen.who,
+    detail: `GONE ${s.id} ${seen.who} (${seen.pose}): shrinks away to nothing ${p.actors[index]!.exit!.atMs} ms into the shot`,
+  }));
+}
+
 /** POP (KI-827): the people of scene j who pop up from nothing, each once (one returning is the VANISH's). */
 function popFlags(scenes: readonly ContinuityScene[], j: number, headAt: HeadPlace): ContinuityFlag[] {
   const s = scenes[j]!;
@@ -597,6 +707,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
   scenes.forEach((_, j) => out.push(...popFlags(scenes, j, headAt)));
+  scenes.forEach((_, j) => out.push(...goneFlags(scenes, j, headAt)));
   scenes.forEach((b, j) => {
     const cut = placeCut(scenes, j);
     if (!cut) return;
@@ -632,13 +743,11 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       metB.add(m);
       const p = before[i]!;
       const q = after[m]!;
-      const moved = (q.x - p.x) * camB.zoom;
-      if (Math.abs(moved) >= (ratio < FRAMING_CUT.minRatio ? 1 : 3) * MOVE_MIN) flag({ kind: 'MOVE', who: p.who, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} ${p.who}: head ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot (${p.pose} → ${q.pose})` });
-      const grown = q.actor.height / p.actor.height - 1;
-      if (Math.abs(grown) >= SIZE_MIN) flag({ kind: 'SIZE', who: p.who, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id}${via} ${p.who}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'taller' : 'shorter'} (${p.actor.height} → ${q.actor.height} of the frame)` });
-      const sat = cutaways > 0 && !!seated && seated(p.sprite) !== seated(q.sprite);
-      if (p.pose !== q.pose && !sat) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
-      if (p.flip !== q.flip) flag({ kind: 'TURN', who: p.who, detail: `TURN ${a.id}→${b.id}${via} ${p.who}: faces the other way (${p.pose} → ${q.pose})` });
+      const { moved, grown, posed, turned } = changedAtCut(p, q, cut, seated);
+      if (moved !== null) flag({ kind: 'MOVE', who: p.who, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} ${p.who}: head ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot (${p.pose} → ${q.pose})` });
+      if (grown !== null) flag({ kind: 'SIZE', who: p.who, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id}${via} ${p.who}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'taller' : 'shorter'} (${p.actor.height} → ${q.actor.height} of the frame)` });
+      if (posed) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
+      if (turned) flag({ kind: 'TURN', who: p.who, detail: `TURN ${a.id}→${b.id}${via} ${p.who}: faces the other way (${p.pose} → ${q.pose})` });
     }
     before.forEach((p, i) => {
       if (metA.has(i) || !inFrame(camB, p)) return;
@@ -711,7 +820,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing, no object blinks into the picture, and no thought bubble trails to no one' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no object blinks into the picture, and no thought bubble trails to no one' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)

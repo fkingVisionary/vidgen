@@ -3885,6 +3885,21 @@ now looks at the next scene's staging as it stages each one
   again without the corner (a `CornerAside`, as KI-822's and KI-823's, not
   where the shot already has one or is carried to by one), and
   `planNarrator` steps him aside for it where it may.
+- `noPopAways` (`stage/places.ts`, KI-828, SW-089; after `noPopIns`): each
+  person the continuity check finds shrinking away to nothing (`popsAway`)
+  goes another way where one holds, by `comingOn`'s measures: a walk off
+  by the nearer side, else the other (`walkOff`: turning to the way they
+  go, set off where the shot had them go or `LEAVE_MIN_MS` before its end,
+  a low person standing up in their base drawing, no one walking off from
+  a seat), else there to the shot's end (`toTheEnd`); one going within
+  `AT_THE_CUT_MS` of the end is kept first. Never kept to the end where
+  the cut to the place's next shot would flag them (`flaggedAtCut`: gone
+  at it, or moved, grown, posed or turned) or a copy of them comes on
+  after. Their head stays where the shot had it until they go. What is
+  left shrinks away as before, with a note saying why; where that is for
+  want of a way clear of the narrator's corner, or of one as good in all
+  else with it kept, the shot is offered without the corner (one
+  `CornerAside` with `noPopIns`'s), as above.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
@@ -4012,6 +4027,10 @@ they stand ('none'), their head in the camera's picture as they do
 (`popsIn`); not one out and back at a cut within one place (APPEAR) nor
 one who stood here as the place's last shot ended and is back where they
 stand (VANISH).
+Since KI-828 it also names GONE, within a shot: someone going off where
+they stand ('none') after they came on and before the shot ends, their
+head in the camera's picture as they do (`popsAway`); not one walking off,
+nor one there to the shot's end.
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4714,6 +4733,13 @@ or a drawing.
   they arrive); where only his corner is in the way, the shot is offered
   with him stepped aside. What is left is POP, with the reason in the
   notes.
+- No one shrinking away to nothing (KI-828, SW-089, `noPopAways` in
+  `stage/places.ts`, GONE in `stage/continuity.ts`): someone a shot takes
+  off where they stand walks off by a way clear of the people here and of
+  the narrator's corner (standing up, where they kneel, crouch or lie),
+  else stays to the shot's end where no cut after would show them gone or
+  changed; where only his corner is in the way, the shot is offered with
+  him stepped aside. What is left is GONE, with the reason in the notes.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of

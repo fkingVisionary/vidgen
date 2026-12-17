@@ -604,9 +604,12 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     expect(priest(alone.n, 'SH007').x).toBeGreaterThan(0.36);
     // The priest and the physician, new to the place, pop up where they stand at their shots' first frame: walking on
     // would cross the narrator's corner, and being there from the first frame would have them appear at the cut (KI-827).
+    // The physician, not in the beat after, shrinks away where they stand: each way off passes the priest or a
+    // listener, and the beat after shows where they stood (KI-828).
     expect(continuityFlags(alone.n.assembled.spec.scenes).map((f) => [f.kind, f.from, f.scene, f.who])).toEqual([
       ['POP', 'SH005', 'SH005', 'priest'],
       ['POP', 'SH007', 'SH007', 'physician'],
+      ['GONE', 'SH007', 'SH007', 'physician'],
       ['MOVE', 'SH005', 'SH007', 'priest'],
     ]);
   });
@@ -622,8 +625,12 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     const xs = ['SH005', 'SH007', 'SH008'].map((id) => priest(kept.n, id).x);
     expect(new Set(xs).size).toBe(1);
     expect(xs[0]! - halfWidth({ height: 0.58 })).toBeGreaterThanOrEqual(PRESENTER_ROOM.x1 - 1e-9);
-    // No jump: only the two who pop up as before (KI-827).
-    expect(continuityFlags(kept.n.assembled.spec.scenes).map((f) => [f.kind, f.who])).toEqual([['POP', 'priest'], ['POP', 'physician']]);
+    // No jump: only the two who pop up as before (KI-827), and the physician shrinking away as before (KI-828).
+    expect(continuityFlags(kept.n.assembled.spec.scenes).map((f) => [f.kind, f.who])).toEqual([
+      ['POP', 'priest'],
+      ['POP', 'physician'],
+      ['GONE', 'physician'],
+    ]);
     // His corner is as clear as before, and the check as good.
     expect(kept.n.report.overlaps).toBe(0);
     expect(kept.n.check.ok).toBe(true);

@@ -3812,9 +3812,59 @@ entrance" (KI-795) for one who grows in where they stand. Built as KI-827.
 - **Left.** In story 1, 2 people on a seat and 1 blocked by the people there; in the random stories, 64 with no way on
   clear of the people here (as KI-812's left, KI-824). Someone leaving where they stand mid-shot still shrinks away, in
   a step aside as elsewhere: not counted by POP yet. Built as KI-827.
+  (Since SW-089, 2026-12-17: counted, GONE, and walked off or kept to the shot's end where one holds.)
 
 Alternatives not taken: a fade in for each newcomer (a ghost of them over the set, and the look fades no one); always
 there from the first frame (one the last shot showed the spot without appears at the cut, and an entrance timed to a
 word comes early); always a walk on (at a cut the cut is the entrance, and a walk there holds back the shot's first
 moment); and new standing drawings for low people (new art needs the owner's approval; their base drawing is used, where
 it stands).
+
+## SW-089: No one shrinks away to nothing: someone a shot takes off where they stand walks off or stays to its end
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. It is SW-088's other half (someone going, where SW-088 is
+someone coming), and narrows KI-749's and KI-814's "goes off where they stand". Built as KI-828.
+
+- **Why.** SW-088 left it: someone the choreographer has go off 'none' before their shot ends shrinks away where they
+  stand, and no check counted it. Counted, story 1 had 11 (a leave timed to a word, or one the builder had left to
+  shrink for want of a way off clear of someone, KI-749 and KI-814); 475 random stories (seeds of 300 and 175) had 225.
+  A cartoon takes people off by walking them out of the picture or by a cut, not into thin air.
+- **Counted** (`popsAway` in `stage/continuity.ts`). GONE: someone going off 'none' after they came on and before their
+  shot ends, their head in the camera's picture as they do. Not one walking off, one there to the shot's end, or a prop.
+  The check also says whether they go within `AT_THE_CUT_MS` (600 ms) of the shot's end (`late`) and whether the cut to
+  the place's next shot would flag them were they kept to the end (`flaggedAtCut`: not in it though in its picture,
+  where no shot between has them; or in it moved, grown, in another pose or turned, the nearest copy of them there from
+  its start being the one compared).
+- **The rule** (`noPopAways` in `stage/places.ts`, from `buildScenes` once every shot is final, after SW-088's pass).
+  Each such person goes another way where one holds, by the measures SW-088's walks on use (`comingOn`): they walk off
+  by the nearer side, else the other, turning to the way they go (`walkOff`), else they stay to the shot's end as they
+  were as they went (`toTheEnd`); one going late stays first. A walk off sets off where the shot had them go, or
+  `LEAVE_MIN_MS` (600 ms) before the end where that is sooner, and then only where they had arrived and do nothing in
+  between. Never kept to the end where they are `flaggedAtCut` (the same fault a cut later) or a copy of them comes on
+  after (drawn twice). Their head stays where the shot had it until they go.
+- **Low people.** No one walks off seated, kneeling, crouching or lying. One kneeling, crouching or lying stands up as
+  they set off, in their base drawing where the run has it and it stands (`stand`); one on a seat does not walk off (the
+  seat would go with them) and is kept to the end where that holds.
+- **The step aside.** Where someone still shrinks away for want of a way clear of the narrator's corner, or of one as
+  good in all else with the corner kept, `buildScenes` offers the shot staged again without it (a `CornerAside`; where
+  the shot also has someone popping up, one aside does both, SW-088's pass first), and `planNarrator` steps him aside
+  for it under KI-822's limits.
+- **How it is measured.** No spend. Story 1 rebuilt as the plan stages it (render 4's drawings): 11 to 5 as built (4
+  walk off, 2 stay to the end); 4 of the 5 are in shots offered his step aside, which the story 1 sim does not play
+  (with all 4 taken, 1 is left). The same 475 random stories: 225 to 93 as built and 34 as played (58 shots offered the
+  step aside, 57 taken); no new fault of any other kind as built; every story built and valid; each build the same
+  twice. As played, two stories trade one fault for another: someone now kept to the end stands in the way of another's
+  walk on (one more POP), and a step aside for someone going leaves the narrator no time away for the next shot's (one
+  more out and back). Tests: 15 new (`gone-aways.test.ts`: the check's reading and `flaggedAtCut`, each way in its
+  order, the stuck cases and their notes, standing up to walk off, the head kept, the builder's pass and its step
+  aside), and KI-749's, KI-814's and KI-823's tests updated for people now walking off or there to the end; of 38
+  deliberate breaks of the change, every one failed a test.
+- **Left.** In story 1, 1 person blocked by the people there; in the random stories, those with no way off clear of the
+  people here (as SW-088's left), and the two trades above (one step aside in place of another). Built as KI-828.
+
+Alternatives not taken: a fade out (the look fades no one); always kept to the end (a leave timed to a word is lost, and
+one the next cut has elsewhere would jump at it); always a walk off (one going in a shot's last moments would set off
+too late to leave the picture, and a leave just before a cut is better kept to it); and new standing drawings for low
+people (new art needs the owner's approval; their base drawing is used, where it stands).

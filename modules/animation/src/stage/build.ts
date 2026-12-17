@@ -3,14 +3,14 @@ import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } fr
 import { arrivals } from './arrivals.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
-import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsIn } from './continuity.ts';
+import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopIns, walkBackOn, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type PoseHead } from './pose-scale.ts';
@@ -1114,6 +1114,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       if (c) corners!.set(x.id, { ...c, params: on.params });
     }
   }
+  // One kneeling or crouching walks on, or off, in their base drawing, where it stands (KI-827, KI-828).
+  const standIn = (sprite: string): string | null => ((base) => (base && has(base) && standingPose(base, a.poseScale) && !a.seated?.(base) ? base : null))(basePathOf(sprite));
   // No one pops up from nothing (KI-827), once every shot is final and the out and back above is done: whoever the
   // continuity check finds growing in where they stand (its POP: an entrance the choreographer gave a word, or a walk on
   // the builder took for passing someone) is there from the cut, or walks on by a side, where that holds as walkBackOn's
@@ -1122,8 +1124,6 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // Of the shots with a corner kept clear where someone still pops up for want of a way on clear of it, or one as good
   // in all else, the notes saying who pops up there (KI-827's step aside, below).
   const poppedIn = new Map<number, string[]>();
-  // One kneeling or crouching walks on in their base drawing, where it stands (KI-827).
-  const standIn = (sprite: string): string | null => ((base) => (base && has(base) && standingPose(base, a.poseScale) && !a.seated?.(base) ? base : null))(basePathOf(sprite));
   {
     const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     for (const [i, pops] of popsIn(final, headAt)) {
@@ -1155,6 +1155,47 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       }
       const c = corners?.get(x.id);
       if (c) corners!.set(x.id, { ...c, params: on.params });
+    }
+  }
+  // No one shrinks away to nothing (KI-828), once every shot is final and the pop-ins above are done: whoever the
+  // continuity check finds going off where they stand before their shot ends (its GONE: a walk off the builder took for
+  // passing someone or the narrator's corner) walks off by a side, or stays to the shot's end, where that holds as
+  // noPopIns's ways do (clear of everyone and of what the shot keeps clear for the narrator, the shot as good as before
+  // in all else: asGood); never staying where the cut to the place's next shot would flag them.
+  // Of the shots with a corner kept clear where someone still shrinks away for want of a way off clear of it, or one as
+  // good in all else, the notes saying who shrinks away there (the step aside, below).
+  const wentAway = new Map<number, string[]>();
+  {
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    for (const [i, aways] of popsAway(final, headAt, a.seated)) {
+      const x = final[i]!;
+      const p = x.params as RenderStageParams;
+      const sceneMs = x.endMs - x.startMs;
+      const box = keptBoxes[i] ?? null;
+      const walks = (q: StageActor) => new Set(box ? walkCornerFrames(p, q, sceneMs, box, RENDER_LIMITS.fps, motion, a.spriteAspect) : []);
+      const off = noPopAways(p, sceneMs, aways, {
+        motion,
+        ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
+        poseScale: a.poseScale,
+        ...(a.seated ? { seated: a.seated } : {}),
+        dress: (actors) => prepared({ ...p, actors }).actors,
+        ...(headAt ? { headAt } : {}),
+        ...(box ? { clear: (now: StageActor, was: StageActor) => ((before) => [...walks(now)].every((f) => before.has(f)))(walks(was)) } : {}),
+        ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look }),
+        stand: standIn,
+      });
+      reports.find((r) => r.id === x.id)?.notes.push(...off.notes);
+      const gone = off.notes.filter((y) => y.includes(' still shrink away to nothing where they stand: '));
+      if (box && gone.some((y) => y.includes("the narrator's corner") || y.includes('as good in all else'))) wentAway.set(i, gone);
+      if (off.params === p) continue;
+      final[i] = { ...x, params: off.params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(off.params, sceneMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params: off.params });
     }
   }
   // The last guard of what flies (KI-802), once every camera is final: a camera that cuts off something its shot stages
@@ -1295,43 +1336,63 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       });
     }
   }
-  // Where he steps aside (KI-827): a shot in which someone still pops up from nothing where they stand for want of a way
-  // on clear of his corner (or one as good in all else with his corner kept clear), as it is played with him away from
-  // it. The shot as it is now (every pass above done), whoever of them can come on with his corner no longer kept clear
-  // doing so as above (noPopIns: there from the cut, or walking on, by a way clear of the people here, the shot as good
-  // in all else), the rest popping up as before; nothing else of the shot changed. Not where it is one of the shots
-  // above (KI-822, KI-823), nor the next shot of one that has someone stay through it. The narrator plan steps him aside
-  // for it as above.
-  if (poppedIn.size) {
+  // Where he steps aside (KI-827, KI-828): a shot in which someone still pops up from nothing, or shrinks away to
+  // nothing, where they stand for want of a way on or off clear of his corner (or one as good in all else with his
+  // corner kept clear), as it is played with him away from it. The shot as it is now (every pass above done), whoever of
+  // them can go another way with his corner no longer kept clear doing so as above (noPopIns: there from the cut, or
+  // walking on; then noPopAways: walking off, or there to the shot's end; each by a way clear of the people here, the
+  // shot as good in all else), the rest as before; nothing else of the shot changed. Not where it is one of the shots above
+  // (KI-822, KI-823), nor the next shot of one that has someone stay through it. The narrator plan steps him aside for
+  // it as above.
+  if (poppedIn.size || wentAway.size) {
     const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     const carriedTo = new Set([...asides.values()].flatMap((y) => (y.next ? [y.next.id] : [])));
-    const found = popsIn(final, headAt);
-    for (const [i, popped] of poppedIn) {
+    const foundIn = popsIn(final, headAt);
+    const foundAway = popsAway(final, headAt, a.seated);
+    for (const i of [...new Set([...poppedIn.keys(), ...wentAway.keys()])].sort((m, n) => m - n)) {
       const x = final[i]!;
-      const pops = found.get(i);
-      if (asides.has(x.id) || carriedTo.has(x.id) || !pops?.length) continue;
+      const pops = poppedIn.has(i) ? (foundIn.get(i) ?? []) : [];
+      const aways = wentAway.has(i) ? (foundAway.get(i) ?? []) : [];
+      if (asides.has(x.id) || carriedTo.has(x.id) || (!pops.length && !aways.length)) continue;
       const p = x.params as RenderStageParams;
       const sceneMs = x.endMs - x.startMs;
-      const on = noPopIns(p, sceneMs, pops, {
+      const opts = (q: RenderStageParams): ComeOnOpts => ({
         motion,
         ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
         poseScale: a.poseScale,
         ...(a.seated ? { seated: a.seated } : {}),
-        dress: (actors) => prepared({ ...p, actors }).actors,
+        dress: (actors) => prepared({ ...q, actors }).actors,
         ...(headAt ? { headAt } : {}),
-        ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: null, ...look }),
+        ok: (r) => !!asGood(p, r, sceneMs, 0, sceneMs, { corner: null, ...look }),
         stand: standIn,
       });
-      if (on.params === p) continue;
-      const n = on.params.actors.filter((b, k) => b !== p.actors[k]).length;
+      const on = pops.length ? noPopIns(p, sceneMs, pops, opts(p)) : { params: p, notes: [] };
+      const q = on.params;
+      const off = aways.length ? noPopAways(q, sceneMs, aways, opts(q)) : { params: q, notes: [] };
+      if (off.params === p) continue;
+      const came = q.actors.filter((b, k) => b !== p.actors[k]).length;
+      const went = off.params.actors.filter((b, k) => b !== q.actors[k]).length;
       asides.set(x.id, {
-        params: on.params,
+        params: off.params,
         notes: [
-          `${n} person(s) with no way on clear of the narrator's corner come on rather than pop up from nothing where they stand, he stepping aside for this shot (KI-827)`,
-          ...on.notes.filter((y) => y.includes(' still pop up from nothing where they stand: ')),
+          ...(came
+            ? [
+                `${came} person(s) with no way on clear of the narrator's corner come on rather than pop up from nothing where they stand, he stepping aside for this shot (KI-827)`,
+                ...on.notes.filter((y) => y.includes(' still pop up from nothing where they stand: ')),
+              ]
+            : []),
+          ...(went
+            ? [
+                `${went} person(s) with no way off clear of the narrator's corner walk off, or stay to the end of the shot, rather than shrink away to nothing where they stand, he stepping aside for this shot (KI-828)`,
+                ...off.notes.filter((y) => y.includes(' still shrink away to nothing where they stand: ')),
+              ]
+            : []),
         ],
-        replaces: popped,
-        why: 'someone has no way on clear of his corner and would pop up from nothing (KI-827)',
+        replaces: [...(came ? (poppedIn.get(i) ?? []) : []), ...(went ? (wentAway.get(i) ?? []) : [])],
+        why: [
+          ...(came ? ['someone has no way on clear of his corner and would pop up from nothing (KI-827)'] : []),
+          ...(went ? ['someone has no way off clear of his corner and would shrink away to nothing (KI-828)'] : []),
+        ].join('; '),
       });
     }
   }
