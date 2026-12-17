@@ -88,6 +88,34 @@ describe('the light a shot names (KI-765)', () => {
     expect(namedLight('a wash from night to')).toBe('night');
   });
 
+  it('"early morning" the same words call dark blue is the dark before sunrise (GRADE-1, KI-845)', () => {
+    // Story 1's roof at five twenty-one in the morning, graded as a warm dawn half an hour before the hangar's pre-dawn.
+    expect(namedLight('Flat even light; dark blue early-morning wash, red light flashing flat on and off. G4S cash depot building with a flat roof and a glass pyramid, under an early-morning dark blue colour wash.')).toBe('pre-dawn');
+    expect(namedLight('Wide flat stage at early morning under a deep-blue colour wash')).toBe('pre-dawn');
+    expect(namedLight('early morning, the sky navy blue and blue-black')).toBe('pre-dawn');
+    // No dark blue named: early morning is still dawn.
+    expect(namedLight('Flat even light; early-morning colour wash.')).toBe('dawn');
+    expect(namedLight('Flat even light; early-morning cream wash.')).toBe('dawn');
+    expect(namedLight('Deadpan; a dark comedy in the early morning.')).toBe('dawn');
+    expect(namedLight('early morning, a pale blue sky')).toBe('dawn');
+    // Dawn and sunrise named outright keep their light, dark blue or not.
+    expect(namedLight('Flat even light; dark blue dawn wash.')).toBe('dawn');
+    expect(namedLight('a dark-blue sky at sunrise')).toBe('dawn');
+    // A dark blue the light changes from is not where it settles.
+    expect(namedLight('the wash shifts from night blue to warm cream in the early morning')).toBe('dawn');
+    expect(namedLight('early morning, the sky going from dark blue to gold')).toBe('dawn');
+    expect(namedLight('early morning, the sky going dark blue to gold')).toBe('dawn');
+  });
+
+  it('a visit opened under a dark blue early-morning wash stays in the dark before sunrise (GRADE-1)', () => {
+    const roof = 'cast/sets/set-flat-depot-roof.png';
+    const words = ['Flat even light; dark blue early-morning wash.', 'Flat even light; early-morning colour wash.', 'Flat even light; early-morning colour wash.'];
+    const scenes = words.map((w, i) => shot(`SH${i + 1}`, i, roof, namedLight(w)));
+    const { scenes: out } = lightsKept(scenes);
+    expect(litAs(out)).toEqual(['pre-dawn', 'pre-dawn', 'pre-dawn']);
+    expect(dipsOf(out)).toEqual([]);
+  });
+
   it("the time-of-day light and its tints: pre-dawn's grade is the hand-made cut's", () => {
     expect(lightOf('a pre-dawn wash')).toBe('pre-dawn');
     expect(lightOf('a midday wash')).toBeNull();

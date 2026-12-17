@@ -4455,6 +4455,12 @@ words inside a longer light's are that light's ("dawn" in "pre-dawn");
 where the words name a change of light, the light it settles in counts
 ("shifting dawn to midday": daylight) unless that is all they name.
 
+"Early morning" the same words call dark blue ("a dark blue early-morning
+wash") is pre-dawn, not dawn (KI-845, SW-105, `DARK_BLUE`): story 1's roof
+at 5:21 was graded a warm dawn half an hour before the hangar's pre-dawn.
+A dark blue the light changes from does not count, and "dawn" or "sunrise"
+named outright keep their light.
+
 The planner gives each stage scene of a graded channel without dramatic
 light the light its shot names (`PlannedScene.light`); History &
 Economics' plain tints are as they were. The scene builder, once the sets

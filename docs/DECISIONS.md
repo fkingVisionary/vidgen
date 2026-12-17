@@ -4562,3 +4562,31 @@ Alternatives not taken: changing the art director's rule so it sizes a ladder it
 1 again, a paid call, and an answer that leaves the size out still falls to the hand-held cap); hiding the standing
 ladder while the robber's drawing holds one (it would blink on and off: a large thing does not come or go from one frame
 to the next, KI-810); drawing the robber's pose again without the ladder (a painting, the owner's to start).
+
+## SW-105: "Early morning" under a dark blue wash is the dark before sunrise
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no new kind of paid call,
+no change to the approved look or to any prompt the owner approved). KI-845.
+
+- **Why.** A shot's light is read from its words (KI-765), and "early morning" was read as dawn, the warm grade,
+  whatever colour the same words gave it. Story 1's roof at five twenty-one asked for "a dark blue early-morning wash"
+  and was graded a warm dawn for nine shots, while the hangar half an hour later was pre-dawn blue: a reviewer saw the
+  morning brighten and darken again.
+- **What is decided.** "Early morning" the same words call dark blue (dark, deep, night, navy, midnight, inky or steel
+  blue, or blue-black) is pre-dawn. "Dawn" and "sunrise" named outright keep their light, as does a dark blue the light
+  changes from ("from night blue to warm cream"); a pale blue, or "dark" alone ("a dark comedy"), does not count.
+- **What is built.** `cast/prompts.ts`: `DARK_BLUE` and the check in `namedLight`; the visit's light (KI-765) carries it
+  through the place's later shots as before.
+- **Cost.** None for Say What?: its grade is drawn at render time. A channel with dramatic light paints its sets by the
+  light named, so a shot under such words gets a pre-dawn set (none is in use).
+- **Tests.** 2 unit (`light.test.ts`); of 5 deliberate breaks, every one failed a test. Story 1 (no spend): one of 107
+  shots names another light; the roof's first visit, nine shots, graded pre-dawn; continuity flags, empty shots and
+  heads on set lines unchanged.
+- **Left.** Story 1's roof at 5:50 (SH109, SH110), named "dawn colour wash" by the storyboard, stays warm beside the
+  hangar's pre-dawn at the same minute.
+
+Alternatives not taken: lighting a short cutaway as the place it cuts away from and back to (tried: it lit story 1's
+one-shot flashback to the roof at dawn, amid the hangar at midday, as daylight, since dawn and daylight count as one
+time, and it did not reach SH109 and SH110, five shots from the hangar); reading the time from the narration's clock
+("five twenty-one in the morning"), which needs the place's sunrise for the date; reading "early morning" as pre-dawn
+always, which darkens every sunny early-morning shot.

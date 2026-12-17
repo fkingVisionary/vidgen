@@ -500,6 +500,14 @@ const DAYLIGHT = /\b(midday|mid-day|noon|afternoon|day-?time|daylight|broad day|
 /** Where a light named is where a change of light starts ("shifts from night blue to", "dawn to midday"), not where it settles. */
 const FROM_BEFORE = /\bfrom\s+(?:[a-z-]+\s+)?$/;
 const TO_AFTER = /^(?:\s+[a-z-]+)?\s+to\b/;
+/**
+ * A wash or sky the words call dark blue (GRADE-1, KI-845): "early morning" so named is the dark before sunrise, not its
+ * warm light. Story 1's storyboard put the roof at "five twenty-one in the morning" under "a dark blue early-morning
+ * wash" and got the warm dawn grade, lighter than the hangar's pre-dawn half an hour later. "Dawn" and "sunrise" named
+ * outright keep their light, as does a dark blue the light changes from ("from night blue to warm cream").
+ */
+const DARK_BLUE = /\b(?:dark|deep|night|navy|midnight|inky|steel)[- ]blue\b|\bblue[- ]black\b/g;
+const EARLY_MORNING = /^early[- ]morning$/;
 /** A set's time-of-day tint as the stage draws it. */
 export interface StageTint {
   colour: string;
@@ -514,12 +522,14 @@ export interface StageTint {
  * Where the words name a change of light, the light it starts from is passed over for the one it settles in ("the
  * wash shifts from night blue to warm cream ... at sunrise": dawn; "a wash shifting dawn to midday": daylight), unless
  * that is all they name.
+ * "Early morning" the same words call dark blue is the dark before sunrise (DARK_BLUE).
  */
 export function namedLight(text: string): NamedLight | null {
   const t = text.toLowerCase();
   const found: { light: NamedLight; from: number; to: number }[] = [];
+  const darkBlue = [...t.matchAll(DARK_BLUE)].some((m) => !FROM_BEFORE.test(t.slice(0, m.index)) && !TO_AFTER.test(t.slice(m.index + m[0].length)));
   for (const [light, words] of [...LIGHTS.map((l) => [l.light, l.words] as const), ['day', DAYLIGHT] as const]) {
-    for (const m of t.matchAll(words)) found.push({ light, from: m.index, to: m.index + m[0].length });
+    for (const m of t.matchAll(words)) found.push({ light: light === 'dawn' && darkBlue && EARLY_MORNING.test(m[0]) ? 'pre-dawn' : light, from: m.index, to: m.index + m[0].length });
   }
   const own = found.filter((f) => !found.some((g) => g !== f && g.from <= f.from && g.to >= f.to && g.to - g.from > f.to - f.from));
   const settled = own.filter((f) => !FROM_BEFORE.test(t.slice(0, f.from)) && !TO_AFTER.test(t.slice(f.to)));
