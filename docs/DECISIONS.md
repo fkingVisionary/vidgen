@@ -3539,9 +3539,12 @@ build runs, a fix it makes by itself, a count on the report.
   (among them: the floor taken after the move, the scale left out across or up, the check whole or not, everyone taken
   together, the sides taken together, no cap for those barely in, a looser slack, no rounding, someone coming on
   excused or held to nothing).
-- **Left.** KI-821: someone walking off just after a cut within one place is added once the shot's camera is final,
-  and can stand inside its margin or be cut at its edge before they go. Things a shot stages in the air
-  (`flightsWholeAt`, KI-802) are still checked whole or not, in the joins and a presenter beat's room alike. Built as
+- **Left.** KI-821: someone walking off just after a cut within one place is added once the shot's camera is final, and
+  can stand inside its margin or be cut at its edge before they go. Things a shot stages in the air (`flightsWholeAt`,
+  KI-802) are still checked whole or not, in the joins and a presenter beat's room alike (measured since, 2026-12-17:
+  900 random stories with helicopters hovering, lifting off, landing and crossing (3,446 shots staging a flight, 1,680
+  push-ins staged, half with the narrator) leave nothing in the air cut in any of 346,137 frames, and the last guard
+  (`flightsKept`) never had to put a camera back; whole or not is the stricter rule there, so no change). Built as
   KI-820: LIVE at `a3bd7a1` (2026-12-17 01:16 UTC).
 
 Alternatives not taken: holding every change of camera to holding everyone whole (where the shot's own camera does not

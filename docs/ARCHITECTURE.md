@@ -4071,7 +4071,10 @@ scene builder now keeps a place's picture and people as they were:
   (`presenterRoom`) use it; before, a frame a hair short of its margin
   excused any framing of that person, and in a random story a later
   framing left a clerk out of the picture for 3.6 s. Things staged in
-  the air are still checked whole or not (`flightsWholeAt`).
+  the air are still checked whole or not (`flightsWholeAt`): the framing
+  holds the whole place while anything is aloft in the picture, so
+  before any later change they are always whole and whole or not is the
+  stricter rule. Measured (2026-12-17, no spend): 900 random stories with helicopters hovering, lifting off, landing and crossing (3,446 shots staging a flight, 1,680 push-ins staged, half with the narrator) leave nothing in the air cut in any of 346,137 frames, and the last guard (`flightsKept`) never had to put a camera back.
 - The presenter beat's room (KI-760, `narrate` in `stage/narrator.ts`,
   `visitBoxes` in `build.ts`): a presenter beat sets him beside the action,
   and where its shot had to be staged to make room for him
