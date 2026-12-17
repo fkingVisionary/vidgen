@@ -3541,7 +3541,8 @@ build runs, a fix it makes by itself, a count on the report.
   excused or held to nothing).
 - **Left.** KI-821: someone walking off just after a cut within one place is added once the shot's camera is final,
   and can stand inside its margin or be cut at its edge before they go. Things a shot stages in the air
-  (`flightsWholeAt`, KI-802) are still checked whole or not, in the joins and a presenter beat's room alike.
+  (`flightsWholeAt`, KI-802) are still checked whole or not, in the joins and a presenter beat's room alike. Built as
+  KI-820: LIVE at `a3bd7a1` (2026-12-17 01:16 UTC).
 
 Alternatives not taken: holding every change of camera to holding everyone whole (where the shot's own camera does not
 hold everyone, someone walking out of the picture, no change would pass, the narrator's corner's clearing included);
