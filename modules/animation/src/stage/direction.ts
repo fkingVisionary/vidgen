@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
 import { isFictional } from '@docengine/storyboard';
+import { kindDrawingsFor } from './kinds.ts';
 import { splitGroup } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
@@ -556,6 +557,12 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
     if (FIXTURE.test(name)) continue;
     props.push(sized({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE }));
+  }
+  // The story's own things of a kind the plan draws another of, and a staged shot's storyboard names, are drawn too
+  // (KIND-1, KI-838): story 1's plan drew the robbers' helicopter only, and its police helicopters were played by it.
+  for (const p of kindDrawingsFor(props, { shots: ctx.shots.filter(choreographed), subjects: ctx.subjects, library: ctx.cast.props }, (name) => castKeyOf(name), notes)) {
+    const { large: _large, ...plain } = p;
+    props.push(scaled ? p : { ...plain, sizeVsPerson: propSize(p.sizeVsPerson) });
   }
   // The cast's cap (KI-793): story 1's fourth render lost the eleven people code derived for its unplayed subjects (the
   // robbers, the couriers, the appeal judges) without a word, and its choreographer stood others in for them.

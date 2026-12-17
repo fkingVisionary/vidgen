@@ -128,6 +128,15 @@ const TIME = set('night dawn dusk day daytime daylight evening morning noon midn
 const FEATURE = set(
   'pad pads park parks parking stop stops station stations shelter shelters lane lanes rank ranks depot depots garage garages shed sheds ramp ramps bay bays hangar hangars track tracks terminal terminals port ports yard yards dock docks house houses landing crossing crossings bridge bridges tunnel tunnels road roads route routes wash showroom showrooms factory museum hire rental stand stands shop shops dealership workshop workshops works line lines rails platform platforms timetable timetables sign signs lift',
 );
+/**
+ * Words after a kind's word that make the phrase name something of it, not it (KIND-1): a part ("a helicopter rotor"),
+ * its people ("the helicopter crews"), a happening ("the helicopter robbery"), a picture of one ("a helicopter
+ * pictogram"), a place ("the police helicopter base"). The words are read without knowing which are nouns, so "the
+ * helicopter turns up" is the helicopter itself.
+ */
+const OF_IT = set(
+  'rotor rotors blade blades skid skids tail tails cockpit cockpits cabin cabins door doors seat seats window windows engine engines wheel wheels wing wings propeller propellers nose hull deck roof bonnet boot bumper tyre tyres tire tires pilot pilots crew crews driver drivers passenger passengers owner owners firm firms company companies school service services robbery robberies heist heists theft thefts crash crashes chase chases ride rides trip trips journey journeys pictogram pictograms icon icons symbol symbols shape shapes silhouette silhouettes doodle doodles sketch sketches drawing drawings model models toy toys base bases',
+);
 /** Words left hanging when what they led to is gone: "a rope tied [to the boat]", "a kiosk next [to a van]". */
 const HANGS = set('parked standing stacked piled tied moored roped chained hitched attached lashed tethered leading lined dominated flanked surrounded overlooked guarded blocked crowded framed dwarfed seen viewed shown next close adjacent right just directly immediately loaded filled full packed');
 /** A clause that starts with one of these is about what the clause before it ended on. */
@@ -168,6 +177,10 @@ interface Mention {
   same: boolean;
   thing: string;
   phrase: string;
+  /** The words before the kind's word after the last that only points at it ("a", "their", "two"), plain (KIND-1): "stolen" in "a stolen helicopter", "robbers" in "the robbers' helicopter". */
+  mods: string[];
+  /** The kind's word names the thing itself, not something of it ("a helicopter rotor", "the helicopter crews": OF_IT). */
+  head: boolean;
 }
 
 interface Clause {
@@ -352,7 +365,10 @@ function readClause(text: string): Clause {
         group ||
         // "One helicopter of two inside" (not "a train of six carriages": those are the carriages).
         (isHead && next?.lead?.n === 'of' && counts(next.np[0]) && next.np.slice(1).every((t) => !t.n || THERE.has(t.n) || hit.re.test(t.n)));
-      const m: Mention = { kind: hit.kind, seg: i, counted, several, same: SAME.has(first), thing: thingOf(hit.kind, upTo), phrase: joined(np) };
+      // What picks the thing out among others of its kind (KIND-1): the words after the last that only points at it.
+      const pointer = earlier.findLastIndex((t) => DET.has(t.n) || COUNT.has(t.n) || ONE_OF.has(t.n) || NOT.has(t.n));
+      const mods = earlier.slice(pointer + 1).flatMap((t) => t.n.split('-')).filter(Boolean);
+      const m: Mention = { kind: hit.kind, seg: i, counted, several, same: SAME.has(first), thing: thingOf(hit.kind, upTo), phrase: joined(np), mods, head: !OF_IT.has(np[at + 1]?.n ?? '') };
       mentions.push(m);
       if (counted) last = m;
     }
@@ -430,6 +446,28 @@ export function largeKindsMentioned(text: string | null | undefined): Set<string
   const { cut } = clausesOf(text ?? '');
   const out = new Set<string>();
   for (let c = 0; c < cut.length; c += 2) for (const m of readClause(cut[c]!).mentions) out.add(m.kind);
+  return out;
+}
+
+/** A large kind a text names (KIND-1): whether it names several, and the words that pick out which (see Mention.mods). */
+export interface KindMention {
+  kind: string;
+  several: boolean;
+  mods: string[];
+  phrase: string;
+  /** The kind's word names the thing itself (not "a helicopter rotor", "the helicopter crews"). */
+  head: boolean;
+}
+
+/**
+ * Every naming of a large kind in a text, in any way (standing there or not, in quotes or not), but as a thing of the
+ * place named after it ("a helicopter pad"), in order (KIND-1): which of the story's things of a kind it may be is read
+ * from whether it names several and the words that pick it out.
+ */
+export function kindMentions(text: string | null | undefined): KindMention[] {
+  const { cut } = clausesOf(text ?? '');
+  const out: KindMention[] = [];
+  for (let c = 0; c < cut.length; c += 2) for (const m of readClause(cut[c]!).mentions) out.push({ kind: m.kind, several: m.several, mods: m.mods, phrase: m.phrase, head: m.head });
   return out;
 }
 

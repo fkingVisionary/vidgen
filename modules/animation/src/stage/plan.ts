@@ -33,6 +33,7 @@ import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cart
 import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, overHead, panAcross, pictured, picturesIn, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import { DANGER_WORDS, HANDLER_WORDS, keptFromDanger, type SceneDanger } from './danger.ts';
 import type { SceneLight } from './light.ts';
+import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, drawingThing, seenOf, standInFor, storyThings, wrongThing } from './kinds.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
@@ -1422,7 +1423,29 @@ export function stageFromChoreography(
   // Those that are large objects (by the staging's own name for each), set on the floor once the scene's thought
   // bubbles are known: a thing pictured in one is not.
   const large = new Map<string, string>();
-  for (const [i, p] of scene.props.entries()) {
+  // One particular thing's drawing is never another thing of its kind (KIND-1, KI-838): where the shot names one it
+  // cannot be (the police's helicopters, never the robbers'), the drawing of the one it names stands in (the plan's,
+  // the library's, this render's requests), else one of the kind that is no particular thing, else the prop is left out.
+  const things = storyThings(ctx.subjects);
+  const drawings = [...(ctx.plan?.props ?? []), ...ctx.cast.props, ...[...requested.props.values()].map((r) => ({ key: r.key, name: r.spec.name, description: r.spec.description }))];
+  const heard = wordsOver(ctx.words, shot)
+    .map((w) => w.text)
+    .join(' ');
+  for (const [i, asked] of scene.props.entries()) {
+    let p = asked;
+    const drawing = drawings.find((d) => d.key === p.prop);
+    const own = drawing ? drawingThing(drawing, things) : null;
+    const wrong = own ? wrongThing(own, heard, seenOf(shot), things) : null;
+    if (own && wrong) {
+      const not = `"${p.prop}" is ${own.name}, not ${wrong.meant ? wrong.meant.name : `the thing "${wrong.phrase}" names`}`;
+      const stand = standInFor(wrong, own, drawings, things);
+      if (!stand) {
+        notes.push(`prop "${p.id}" ${KIND_LEFT_OUT_NOTE}: ${not}, and no drawing of that one can stand in (KIND-1)`);
+        continue;
+      }
+      notes.push(`prop "${p.id}": "${stand}" ${KIND_STAND_IN_NOTE}: ${not} (KIND-1)`);
+      p = { ...p, prop: stand };
+    }
     const known = ctx.cast.props.some((x) => x.key === p.prop);
     const req = requested.props.get(p.prop);
     if (!known && !req) {

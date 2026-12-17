@@ -4323,8 +4323,55 @@ narration names is seen whole, not a piece of it. From story 1 as the system sta
   it and stages it as a prop where the story moves it; where that picture cannot be had, as in the sim of story 1's
   roof, the push-ins of SH040, SH104 and SH109 cut the painted helicopter). Where the people and the thing cannot both
   be held at a push-in, the shot loses its push-in (SH018, 3.8 s, now still; its people still move). The wrong drawing
-  for a thing the words name (SH018's police helicopters drawn as the abandoned Bell 206) is its own fault (SYS-7).
+  for a thing the words name (SH018's police helicopters drawn as the abandoned Bell 206) is its own fault (KI-838).
 
 Alternatives not taken: telling the choreographer to frame the thing (a model's camera is not held to it, and the
 build's own passes move the camera after); holding every large prop in a shot (one in the background the words do not
 name would widen every push-in for nothing); counting it at the check only (the check counts, the build fixes).
+
+## SW-099: One particular thing's drawing is never another thing of its kind
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no change to the approved
+look; one more picture where a story needs it, a few US cents, counted in the estimate). It serves SW-031 (a shot shows
+what the narration says): the thing the narration names is that thing, not another of its kind. From story 1 as the
+system stages it (SYS-7). Built as KI-838.
+
+- **Why.** Story 1 has two helicopters of its own: the police's two EC135s and the robbers' stolen Bell 206. The plan
+  drew neither; the library had "The abandoned Bell 206 JetRanger" from an earlier render, and the choreographer staged
+  it, brick red, as the police's helicopters at Sörentorp and Panaxia (SH018, SH019, SH020, SH024). The viewer saw the
+  robbers' helicopter at the police's base a month before the robbery. Nothing knew which particular thing a drawing is.
+- **What is decided.** The storyboard's own things of a large kind (a vehicle or a large object) are each picked out
+  among their kind by the words of their name and their description's first words ("police", "EC135"; "stolen", "Bell",
+  "206", "robbers'"), and a drawing is the one its words pick out, else itself where its name is a particular one, else
+  no particular thing (it may stand for any of its kind). Where a shot names the kind (by the words heard over it; where
+  those do not tell, by what the storyboard says is seen and why), a particular thing's drawing stands in it only where
+  a naming may be that thing: never where every one names several and it is one, nor where every one picks out another
+  and not it. A part of one, its people, a happening, a picture or a place named after it is no naming. Elsewhere the
+  drawing of the thing meant stands in, else one of the kind that is no particular thing, else the prop is left out: a
+  shot without the helicopters, never with the wrong one. Before staging, the plan draws a story thing it has no drawing
+  of where it draws another of its kind and a staged shot's storyboard names it, at most 2 a render, reusing the
+  library's drawing of it where there is one.
+- **What is built.** `stage/kinds.ts`: `storyThings`, `drawingThing`, `wrongThing`, `standInFor`, `kindDrawingsFor`,
+  `kindDrawingsAtMost`, `kindsCheck`. `stage/place-words.ts`: `kindMentions` (each naming of a large kind, whether it
+  names several, the words after the last that only points at it, and whether it is the thing itself). `stage/plan.ts`:
+  the swap or the leaving out, in `stageFromChoreography`, noted on the scene's row. `stage/direction.ts`: the plan's
+  added drawings, in `checkCastPlan`. `stage/estimate.ts`: `kindDrawingNeeds`. `stage/job.ts` and `sfx/checks.ts`: the
+  'kinds' check (information).
+- **How it was measured.** No spend. Story 1's plan (render 4's) with its storyboard and library: the plan adds "police
+  EC135 helicopter" (white and sky blue, 1.5 people high); the staged Bell 206 is read as the wrong thing in SH018,
+  SH019, SH020 and SH024, the police's one standing in, and as the right thing in SH082, SH084, SH085 and SH088 (the
+  abandoned helicopter).
+- **Cost.** One more picture in story 1's next render (a few US cents with its check), counted in the estimate; at most
+  2 in any render. The staging prompt is unchanged, so a render's saved staging is reused.
+- **Tests.** 25 unit (`kind-1.test.ts`); of 36 deliberate breaks, every one failed a test (tests were added for the 10
+  the first run missed).
+- **Left.** A drawing named by a make or model alone, with no word of its kind in its name or its description's first
+  words, is not known as a large thing. Small things (a cup, a box, a ring) are not read. A shot whose words and
+  storyboard name the kind in no way keeps what was staged. Past the first 2 undrawn things of a story, a drawing of the
+  kind that is no particular one stands in, else the prop is left out.
+
+Alternatives not taken: telling the choreographer only (a model's staging is not held to it, and it had only the one
+drawing to stage); a paid call to ask which thing each drawing is (strict rules read the storyboard's own words the same
+way every time, for nothing); drawing every one of the story's own things whatever is staged (a picture for each, where
+most stories show one of a kind); swapping by the drawing's name alone ("the abandoned …" is the robbers' helicopter
+only by the storyboard's words for it).

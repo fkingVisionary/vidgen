@@ -97,6 +97,7 @@ import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
 import { thingsAbout } from './framed.ts';
+import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -954,6 +955,8 @@ class RenderRun {
         ...(built.heads ? [headsCheck(built.heads)] : []),
         // What became of a person staged twice in a scene (information: GROUP-1, KI-834): where people may be added.
         ...(addsPeople(inputs.guide.content) ? [groupsCheck(built.planned)] : []),
+        // The props that were another thing of their kind (information: KIND-1, KI-838): where the story has things of its own.
+        ...(storyThings(inputs.subjects).length || built.planned.some((x) => x.notes.some((n) => n.includes(KIND_STAND_IN_NOTE) || n.includes(KIND_LEFT_OUT_NOTE))) ? [kindsCheck(built.planned)] : []),
         // The places shown as the story left them (information: STATE-1, KI-836): where a lasting change was heard.
         ...(this.after?.changes.length ? [stateCheck(this.after)] : []),
         // Who is left near or calm beside a danger as built (information: THREAT-1, KI-835): where one was on stage.

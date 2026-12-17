@@ -164,6 +164,8 @@ describe('a render in words', () => {
     expect(checkName({ name: 'groups' })).toBe('Groups shown by two people');
     expect(checkName({ name: 'danger' })).toBe('People kept back from danger');
     expect(checkName({ name: 'state' })).toBe('Places shown as the story left them');
+    // One particular thing's drawing never another of its kind (KIND-1, KI-838).
+    expect(checkName({ name: 'kinds' })).toBe('Right drawing for each thing');
     expect(checkName({ name: 'continuity' })).toBe('Continuity');
   });
 

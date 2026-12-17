@@ -10,6 +10,7 @@ import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
 import { cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
+import { kindDrawingsAtMost } from './kinds.ts';
 import { afterSetsHeard } from './state.ts';
 import type { CastNeed } from './types.ts';
 
@@ -145,6 +146,18 @@ export function afterSetNeeds(inputs: Pick<RenderInputs, 'shots' | 'words'> & { 
 }
 
 /**
+ * The drawings of the story's own things a render's plan may add (KIND-1, KI-838), as the estimate counts them: for
+ * each large kind of which its storyboard has several things, all but one, at most KIND_DRAWINGS_MAX, each a new prop
+ * with its asset QA. A render that adds fewer spends less; one whose storyboard has none is estimated as before.
+ */
+export function kindDrawingNeeds(inputs: Pick<RenderInputs, 'subjects'>): CastNeed[] {
+  return Array.from({ length: kindDrawingsAtMost(inputs.subjects) }, (_, i): CastNeed => {
+    const key = `own-thing-${i + 1}`;
+    return { kind: 'prop', key, spec: { key, name: `One of the story's own things ${i + 1}`, description: 'a drawing of one of the story\'s own things' } };
+  });
+}
+
+/**
  * Why the image model a guide version's cast is drawn with cannot be priced
  * by the image provider (null: it can; a MOCK provider prices everything at
  * $0). The channel's model (its profile's production.imageModel), else the
@@ -193,7 +206,7 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
   }
   // The people the choreographer may add (PILOT-FIX-6), the second members of a group (GROUP-1) and the places as the
   // story left them (STATE-1) are pictures like the others: their images and QA are counted.
-  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs), ...afterSetNeeds(inputs)];
+  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs), ...afterSetNeeds(inputs), ...kindDrawingNeeds(inputs)];
   const period = title;
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), opts.model));

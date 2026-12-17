@@ -4729,6 +4729,17 @@ or a drawing.
   of camera cuts it further (`heldWorseAt`, the narrator corner's
   clearing), and the continuity check counts one left cut (CROP, by its
   name).
+- One particular thing, one drawing (KI-838, SW-099, `stage/kinds.ts`):
+  the storyboard's own things of a large kind are picked out among their
+  kind by their words (`storyThings`), and a drawing is the one its words
+  pick out, itself where its name is a particular one, or none
+  (`drawingThing`). Where a shot's words (else its storyboard) name the
+  kind in no way that may be the staged thing (`wrongThing`), the drawing
+  of the thing meant stands in, else one that is no particular thing, else
+  the prop is left out; the plan draws the story's own things another of
+  their kind would stand in for (`kindDrawingsFor`, at most
+  `KIND_DRAWINGS_MAX`), and the 'kinds' check counts the scenes swapped
+  and left out.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands
