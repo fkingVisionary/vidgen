@@ -3491,7 +3491,7 @@ build runs, a fix it makes by itself, a count on the report.
   `as-drawn.test.ts`) and 3 changed. Of 24 deliberate breaks, 22 fail a test; the other 2 (`build.ts` passing the
   later poses without the head, or the turns' check without them) are caught by the randomized check, which finds
   people moving at cuts again (1 to 4 in 300 stories, up to 1.84% of the frame).
-- **Left.** KI-820: measured where its drawings are, story 1's SH015 ends 0.4% of the frame inside the keep-in-frame
+- **Left.** KI-820: measured where its drawings are, story 1's SH015 ends 0.4% of the set inside the keep-in-frame
   margin where two of its camera keys are eased so nothing comes back into the narrator's corner (no one is cut off).
   The 7 heads still moving at a cut in the 600 stories, none by 1.25% of the frame or more. Built as KI-819: LIVE at `a53da92` (2026-12-17 00:19 UTC).
 
@@ -3499,3 +3499,51 @@ Alternatives not taken: measuring newcomers as drawn too (the way the staging tu
 stands them, so it is not known when they are spaced); turning people before the spacing (the same reason); and
 keeping the both-ways measure with more overlap allowed for those held (people would stand further into each other
 where their drawings do reach).
+
+## SW-082: One measure of what the camera must hold, and no change of camera leaves anyone further out
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "a lot of small nuances and ensuring they don't reappear
+in similar ways on the future regardless of the topic". Built as KI-820, under SW-063's rule: a check any story's
+build runs, a fix it makes by itself, a count on the report.
+
+- **Why.** Measured where its drawings are (KI-819), story 1's SH015 ended 0.4% of the set short of the keep-in-frame
+  margin for 40 of its frames. Two causes. The framing and the checks of what a camera must hold measured a pose
+  differently: the framing took a drawing's own width plus its sideways move (KI-735), never floored at the standing
+  figure, while the camera's hold box and the spacing as drawn floored it before the move; and the hold box and the
+  top of a figure took no pose at its scale. So the framing held less than the check asked for. And a change the build
+  makes to a finished shot's camera was refused only where it cut off someone the shot's own camera held whole: one
+  the shot held a hair short of its margin excused any framing of them, and in 900 random stories a later framing at
+  a cut within one place left a clerk out of the picture for 3.6 s (up to 18.9% of them cut).
+- **The rule.** One measure of a pose's width (`poseHalf`, `stage/motion.ts`): as wide as its drawing at its scale,
+  never narrower than the standing figure, before its sideways move. The framing (`actorHalfWidth`), the spacing as
+  drawn (`drawnReach`) and the camera's hold box (`boxToHoldAt`) all reckon each pose so, and a figure is as tall as
+  the pose shown is drawn (the framing, as its tallest). A change the build makes to a finished shot's camera (the
+  joins at a cut within one place, the edge moves, someone staying through a shot rather than walking off, the later
+  moves of things: `asGood`; a presenter beat's room: `presenterRoom`) is refused where it leaves anyone, at any frame
+  it changes, further out of the picture than before, on any side, by more than 0.1% of the set (`heldWorseAt`, from
+  `heldShortSides`): each person on stage in both by themself, so someone already cut excuses no one else; someone on
+  stage only after the change (staying where the shot before walked them off, KI-811) no further out than the shot
+  fell short of holding those it had then. A side that leaves someone barely in (under a fifth of them inside, KI-748's
+  measure) counts as no further out than that, so letting a sliver go is no loss; within the framing's rounding (0.2%
+  of the set) counts as held.
+- **How it is measured.** No spend. 900 random stories (3 seeds of 300) against the code before: shots whose camera
+  does not hold everyone 13 (367 frames) to 9 (76 frames); people cut at the frame's edge in 7 shots (150 person-frames)
+  to 6 (42); the clerk left out for 3.6 s is held, and three shots held a hair short (0.21% to 0.47% of the set) hold
+  everyone; the 9 left are all people walking off just after a cut (KI-821). The 17 earlier randomized checks the same,
+  byte for byte. Story 1 as the plan stages it: SH015 holds everyone in every frame and ends on SH016's opening framing
+  by itself; SH009's edge move aims 2.1% further left, not 1.8%; continuity, stage issues, captions, things cut at the
+  frame's edge and slivers at it the same. Found and fixed while measuring it: a first version counted someone off the
+  stage as held, so staying through a shot (KI-811) was refused against walking off, and in one random story a guard
+  popped away rather than stay. Tests: 11 new (`held.test.ts`) and 2 changed. Of 14 deliberate breaks, 14 fail a test
+  (among them: the floor taken after the move, the scale left out across or up, the check whole or not, everyone taken
+  together, the sides taken together, no cap for those barely in, a looser slack, no rounding, someone coming on
+  excused or held to nothing).
+- **Left.** KI-821: someone walking off just after a cut within one place is added once the shot's camera is final,
+  and can stand inside its margin or be cut at its edge before they go. Things a shot stages in the air
+  (`flightsWholeAt`, KI-802) are still checked whole or not, in the joins and a presenter beat's room alike.
+
+Alternatives not taken: holding every change of camera to holding everyone whole (where the shot's own camera does not
+hold everyone, someone walking out of the picture, no change would pass, the narrator's corner's clearing included);
+comparing the whole shot's shortfall rather than each person's (someone already cut would excuse leaving out
+another); and comparing the worst side only (someone cut at the top would excuse leaving them out at the side).

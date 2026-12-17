@@ -92,7 +92,7 @@ import { flightsWholeAt, stagesFlight } from './flight.ts';
 import { surfacesAt } from './floors.ts';
 import { plainChange } from './framing.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
-import { actorHalfWidth, boxToHoldAt, drawnReach, holdsEveryoneAt, slideToHold, type SpriteAspect } from './motion.ts';
+import { actorHalfWidth, boxToHoldAt, drawnReach, heldWorseAt, slideToHold, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, flies, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
@@ -1210,11 +1210,12 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
   const boxes = easedAt.flatMap((ms) => boxToHoldAt(input, ms, opts.aspect) ?? []);
   const tall = boxes.length ? { top: Math.min(...boxes.map((x) => x.top)), bottom: Math.max(...boxes.map((x) => x.bottom)) } : null;
   /**
-   * Whether a camera cuts off, at a frame it is eased on, someone the shot's own holds there: each person by themself
-   * (one the shot's own camera has already left, walking off just after a cut, KI-792, excuses no one else).
+   * Whether a camera cuts off, at a frame it is eased on, anyone further than the shot's own does there: each person
+   * by themself (one the shot's own camera has already left, walking off just after a cut, KI-792, excuses no one
+   * else), by how far short of holding them it falls (heldWorseAt, KI-820: one the shot's own camera holds a hair short
+   * of its margin is no licence to leave them out).
    */
-  const holdsAt = (p: RenderStageParams, who: number, ms: number) => holdsEveryoneAt({ ...p, actors: [p.actors[who]!] }, ms, opts.aspect);
-  const cutsOff = (p: RenderStageParams) => easedAt.some((ms) => input.actors.some((_, who) => holdsAt(input, who, ms) && !holdsAt(p, who, ms)));
+  const cutsOff = (p: RenderStageParams) => easedAt.some((ms) => heldWorseAt(input, p, ms, opts.aspect));
   // Nor may it cut off anything the shot stages in the air (KI-802): the whole place is that shot's picture.
   const flying = stagesFlight(input);
   const cutsFlight = (p: RenderStageParams) => flying && easedAt.some((ms) => flightsWholeAt(input, ms, opts.aspect) && !flightsWholeAt(p, ms, opts.aspect));

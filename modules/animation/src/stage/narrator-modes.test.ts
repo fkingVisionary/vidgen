@@ -23,7 +23,7 @@ import { halfWidth } from './rules.ts';
 import { buildScenes, joinCut } from './build.ts';
 import { continuityFlags } from './continuity.ts';
 import { flightsWholeAt } from './flight.ts';
-import { cutOffAt, holdsEveryoneAt } from './motion.ts';
+import { cutOffAt, heldShortAt, holdsEveryoneAt } from './motion.ts';
 import type { PlannedScene } from './plan.ts';
 import {
   ACTION_CUT_GAP_MS,
@@ -349,6 +349,12 @@ describe("a presenter beat's room: staging first, the camera only as the fallbac
     expect(closeIn.params.camera.keys.find((k) => k.atMs === 2000)).toMatchObject({ zoom: 1.14, x: -0.061 });
     for (const who of [0, 1]) expect(heldThroughout({ ...closeIn.params, actors: [closeIn.params.actors[who]!] })).toBe(true);
     expect(room(others(0.78))).toBeNull();
+    // Someone the shot's own camera holds a hair short of its margin (0.3% of the set) is not left out by it: no
+    // further out of the picture than the shot leaves them (KI-820; before, anyone not wholly held was let go).
+    const hair = stage([actor('a', 0.41), actor('b', 0.6), actor('c', 0.793)], inClose);
+    expect(heldShortAt(hair, 3000)).toBeGreaterThan(0);
+    expect(heldShortAt(hair, 3000)).toBeLessThan(0.005);
+    expect(room(hair)).toBeNull();
   });
 
   it('never moves faster than a snap beside a cut: a beat that starts within a snap of the shot’s start opens the shot on its framing, and one that ends within a snap of its end holds it to the end (KI-800)', () => {

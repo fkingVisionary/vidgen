@@ -7,7 +7,7 @@ import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
-import { ensureMotion, finalizeStage, holdsEveryoneAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
+import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner } from './narrator.ts';
 import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, walkBackOn, walkOffSides, waysClear, type Blocking, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
@@ -1155,7 +1155,8 @@ export interface JoinOpts {
 
 /**
  * `after` (a scene's camera changed from `fromMs` to `toMs`) when it is as good as `before`: valid, nothing in the
- * narrator's corner in a frame where nothing was, no one cut off in a frame where no one was, nothing the shot stages in
+ * narrator's corner in a frame where nothing was, no one further out of the picture than they were (heldWorseAt, KI-820:
+ * a frame a hair short of holding everyone once let through a framing that left someone out), nothing the shot stages in
  * the air cut off in a frame where it was whole (KI-802), nothing under the captions that was not (KI-739: a prop, a
  * face or hands, by the cut's check), still for no longer, and holding by the caller's own test (`o.holds`) of that
  * side of the cut.
@@ -1173,7 +1174,7 @@ function asGood(before: RenderStageParams, after: RenderStageParams, sceneMs: nu
   const flying = stagesFlight(q);
   for (let frame = 0; frame < framesOf(sceneMs); frame++) {
     const ms = frameMs(frame);
-    if (ms >= fromMs && ms <= toMs && !holdsEveryoneAt(q, ms, o.aspect) && holdsEveryoneAt(before, ms, o.aspect)) return null;
+    if (ms >= fromMs && ms <= toMs && heldWorseAt(before, q, ms, o.aspect)) return null;
     if (flying && ms >= fromMs && ms <= toMs && !flightsWholeAt(q, ms, o.aspect) && flightsWholeAt(before, ms, o.aspect)) return null;
   }
   if (o.band) {

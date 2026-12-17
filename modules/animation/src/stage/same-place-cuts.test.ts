@@ -445,8 +445,11 @@ describe('a straight cut within one place is joined (KI-760)', () => {
   });
 
   it('the next shot opens on the framing the last one ends on, and its own camera moves on from there', () => {
-    const a = scene(COURT, [actor('j', 'judge', 0.5)], [key(0, 1.2, 0.05)]);
-    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.1), key(2000, 1.3, 0.05)]);
+    // The judge stands where each of these framings holds them whole (at the floor line a zoom of 1.2 cuts their feet,
+    // and a join may not cut anyone further than the shot did: KI-820).
+    const a = scene(COURT, [actor('j', 'judge', 0.5, { y: 0.8 })], [key(0, 1.2, 0.05)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5, { y: 0.8 }))], [key(0, 1.1), key(2000, 1.3, 0.05)]);
+    for (const p of [a, b, at(b, a.camera.keys)]) for (const ms of [0, 1000, 2000, 3000]) expect(holdsEveryoneAt(p, ms)).toBe(true);
     const r = joinCut(shotOf(a), shotOf(b), opts)!;
     expect(r.a).toBeUndefined();
     expect(r.b!.params.camera.keys).toEqual([key(0, 1.2, 0.05), key(2000, 1.3, 0.05)]);

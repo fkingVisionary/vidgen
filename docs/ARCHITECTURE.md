@@ -3028,7 +3028,10 @@ shared build's and applies to every channel.
   whole: its feet, its head (with the lift of a hop and the room of a name
   label), and its real width, reckoned from the widest pose it takes
   (`spriteAspect`: a dancing pose is about as wide as tall, a standing
-  figure 0.55). The zoom is held to what fits them, then the window slides
+  figure 0.55; each pose as it is drawn: as wide as its picture at its
+  scale, never narrower than the standing figure, before its sideways
+  move, and as tall as its scale draws it, KI-820, `poseHalf`). The zoom
+  is held to what fits them, then the window slides
   sideways and down inside the set; a pop or a thought bubble over the
   actors stays in it too. An actor whose widest pose would pass the set's
   edge stands further in. Before, only a standing figure's width was kept,
@@ -3983,8 +3986,9 @@ scene builder now keeps a place's picture and people as they were:
   last 800 or 400 ms; else both meet on a framing between the two (half,
   a quarter, three quarters of the way) or wider (halfway out to the whole
   set, then the whole set). Each is kept only if it is as good as before,
-  frame by frame (`asGood`: valid, nothing in his corner and no one cut
-  off where nothing was, `holdsEveryoneAt` in `motion.ts`; nothing under
+  frame by frame (`asGood`: valid, nothing in his corner where nothing
+  was, no one further out of the picture than before, `heldWorseAt` in
+  `motion.ts`, KI-820; nothing under
   the captions that was not, by the cut's own check, `captionHits`; never
   still for longer). The last shot's change is applied after the loop.
   The join is tried where the shot's opening is a small change as staged
@@ -4040,6 +4044,27 @@ scene builder now keeps a place's picture and people as they were:
   drawing where it is drawn too (`drawnReach`, `stage/motion.ts`):
   measured both ways round, they moved again people the spacing had kept
   on their spot (up to 2.5% of the frame in 600 random stories).
+- What the camera must hold (KI-820, SW-082, `stage/motion.ts`): one
+  measure of a pose's width (`poseHalf`: as wide as its drawing at its
+  scale, never narrower than the standing figure, before its sideways
+  move) serves the framing (`actorHalfWidth`), the spacing as drawn
+  (`drawnReach`) and the hold box (`boxToHoldAt`), and a figure is as
+  tall as its pose is drawn; measured two ways, the framing held less
+  than the check asked for (story 1's SH015). `heldShortSides` says how
+  far a camera falls short of holding whoever is on stage, side by side
+  (a side that leaves someone barely in, under a fifth of them inside,
+  counts as no further than that; within the framing's rounding, 0.2%
+  of the set, as held), and `heldWorseAt` refuses a change of camera
+  that leaves anyone further out than before by more than 0.1% of the
+  set: each person on stage in both by themself, someone on stage only
+  after the change no further out than the shot fell short of holding
+  those it had. Every change the build makes to a finished shot's
+  camera (`asGood`: the joins, the edge moves, staying rather than
+  walking off, the later moves of things) and a presenter beat's room
+  (`presenterRoom`) use it; before, a frame a hair short of its margin
+  excused any framing of that person, and in a random story a later
+  framing left a clerk out of the picture for 3.6 s. Things staged in
+  the air are still checked whole or not (`flightsWholeAt`).
 - The presenter beat's room (KI-760, `narrate` in `stage/narrator.ts`,
   `visitBoxes` in `build.ts`): a presenter beat sets him beside the action,
   and where its shot had to be staged to make room for him
@@ -4086,14 +4111,15 @@ scene builder now keeps a place's picture and people as they were:
   that makes room, so it ends short of the set's right edge (14% short at
   zoom 1.16) and, at the shot's own height, above the feet of people
   standing at the floor line from zoom 1.12. It is kept to the rule every
-  other camera change is kept to (`holdsEveryoneAt`, `stage/motion.ts`):
+  other camera change is kept to (`heldWorseAt`, `stage/motion.ts`):
   at each zoom it tries the shot's own height, then a height slid down or
   up to hold whoever is on stage while it is eased in (`boxToHoldAt`,
   `slideToHold`: the keep-in-frame rule's own box, each figure where it
   is drawn since KI-819, and slide, within the
-  zoom's room and the set's carried-down foot), and a framing that cuts
-  off, at any frame it is eased on, someone the shot's own camera holds
-  there is refused. Each person is tested on their own: someone the shot
+  zoom's room and the set's carried-down foot), and a framing that leaves
+  anyone, at any frame it is eased on, further out of the picture than
+  the shot's own camera does there is refused (KI-820: before, one the
+  shot held a hair short of its margin could be left out). Each person is tested on their own: someone the shot
   already leaves out of the picture keeps no beat away, and excuses
   nothing for the others. Where no zoom up to `PRESENTER_CAMERA.maxZoom`
   does, the shot has no room and the planner tries another line. The
@@ -4419,7 +4445,7 @@ in or out (`keepEdges`, `stage/edges.ts`, at the end of `buildScenes`):
   the one leaving least short of a quarter in (or out), then the smallest;
   at most 1000 are checked shot by shot.
 - Each moved shot is checked as moved (`asGood`, `stage/build.ts`): no one
-  cut off, nothing in the narrator's corner (and his presenter beat's room
+  further out of the picture (KI-820), nothing in the narrator's corner (and his presenter beat's room
   where it was kept) or under the captions band that was not, still for no
   longer, never past the set's edges, and a cut within one place that
   plainly changed the framing still does. Where no move does, the shot
