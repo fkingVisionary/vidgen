@@ -244,12 +244,13 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     expect(check.detail).toMatch(/^on screen \d+% of the story \(target 75%, floor 60%\); .*0 overlap\(s\)/);
     expect(report.checksPassed).toBe(report.checks.filter((c) => !INFORMATION_CHECKS.includes(c.name)).every((c) => c.ok));
     // The sets' lines kept off him (KI-743): the check ran in the job on his drawing and the sets' pictures, frames he is
-    // on screen in were scored, and the totals are in the job's narrator progress line.
-    const lines = (first.narratorLine?.data as { lines?: { scored: number; cameras: number; places: number; before: number; after: number } } | undefined)?.lines;
-    expect(lines).toMatchObject({ scored: expect.any(Number), cameras: expect.any(Number), places: expect.any(Number), before: expect.any(Number), after: expect.any(Number) });
+    // on screen in were scored, and the totals are in the job's narrator progress line, with the cuts he kept his place
+    // at (KI-831).
+    const lines = (first.narratorLine?.data as { lines?: { scored: number; cameras: number; places: number; held: number; before: number; after: number } } | undefined)?.lines;
+    expect(lines).toMatchObject({ scored: expect.any(Number), cameras: expect.any(Number), places: expect.any(Number), held: expect.any(Number), before: expect.any(Number), after: expect.any(Number) });
     expect(lines!.scored).toBeGreaterThan(0);
     expect(lines!.after).toBeLessThanOrEqual(lines!.before);
-    expect(first.narratorLine!.message).toMatch(/; the sets' lines kept off him: \d+ frame\(s\) scored, \d+ shot\(s\)' cameras moved \(over its limits [\d.]+ → [\d.]+\), \d+ place\(s\) in his corner$/);
+    expect(first.narratorLine!.message).toMatch(/; the sets' lines kept off him: \d+ frame\(s\) scored, \d+ shot\(s\)' cameras moved \(over its limits [\d.]+ → [\d.]+\), \d+ place\(s\) in his corner, kept at the \d+ cut\(s\) he stands still at \(KI-831\)$/);
 
     // The trader the choreographer stood at x 0.16 stands right of the corner in both shots of the quay, the opening WIDE
     // shot the narrator steps aside for (to land near the target) too: each shot is built with his corner clear, so his
