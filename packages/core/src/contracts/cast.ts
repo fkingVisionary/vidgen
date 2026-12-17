@@ -191,7 +191,11 @@ export const CastPropSpec = z.object({ key: CastKey, name: Text(120), descriptio
 export const CAST_QA_MAX_REGENERATIONS = 2;
 export type CastPropSpec = z.infer<typeof CastPropSpec>;
 
-export const CastSetSpec = z.object({ key: CastKey, name: Text(120), description: Text(800) });
+/**
+ * A set (KI-836): `after`, the place of set `of` as the story left it, painted from that set's approved picture (its
+ * reference) changed only by `change` ("its glass broken"); it cannot be had without that picture.
+ */
+export const CastSetSpec = z.object({ key: CastKey, name: Text(120), description: Text(800), after: z.object({ of: CastKey, change: Text(400) }).optional() });
 export type CastSetSpec = z.infer<typeof CastSetSpec>;
 
 /** Where the opaque part of a keyed sprite sat in the generated image (pixels). */

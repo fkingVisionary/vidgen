@@ -14,8 +14,10 @@ export const FLOOR_LABEL_MAX = 80;
 const FLOOR_MARK = '#floor:';
 
 /** The place a stage scene's set shows: its picture, with its floor where it names one; null without a picture. */
-export function placeOfSet(set: { background?: unknown; floor?: unknown } | null | undefined): string | null {
-  const background = typeof set?.background === 'string' && set.background ? set.background : null;
-  if (!background) return null;
+export function placeOfSet(set: { background?: unknown; floor?: unknown; place?: unknown } | null | undefined): string | null {
+  const shown = typeof set?.background === 'string' && set.background ? set.background : null;
+  if (!shown) return null;
+  // Another picture of the same place (KI-836: the place as the story left it) is that place.
+  const background = typeof set?.place === 'string' && set.place ? set.place : shown;
   return typeof set?.floor === 'string' && set.floor ? `${background}${FLOOR_MARK}${set.floor}` : background;
 }

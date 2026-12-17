@@ -92,6 +92,7 @@ import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
+import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
@@ -407,7 +408,13 @@ class RenderRun {
     // vehicle can be, and only where the channel's props stand on the ground: the story's own vehicle is then kept
     // standing in the place by the rules that keep an object where it was left.
     const briefed = scaled && staging?.grounded ? setsCleared(directed, inputs.cast) : null;
-    const briefPlan = briefed?.plan ?? directed;
+    // A place the story changes for good (its glass broken, its doors blown open) is staged as it is after from the
+    // change on (KI-836, state.ts): another picture of the same place, painted from its picture before the change.
+    // The choreographer is told so; its answers are taken back to the place's first picture, and the story's plan
+    // makes them again once its sets are settled (settle, below). On the cut-out cartoon without a guide.
+    const afterSkip = new Set<string>();
+    const briefAfter = scaled ? placesAfter(briefed?.plan ?? directed, inputs.shots, inputs.words, inputs.cast) : null;
+    const briefPlan = briefAfter?.plan ?? briefed?.plan ?? directed;
 
     // 2. Choreography: one call per section, with the planned cast only.
     const answers = await this.timed('choreograph', async () => {
@@ -422,7 +429,7 @@ class RenderRun {
       // section below then takes its answer as its call, and one the batch did not answer is asked as before.
       const batched = await this.stageInBatch(calls, inputs, title, briefPlan);
       for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
-      return out;
+      return briefAfter ? out.map((o) => outOfAfterSets(o, briefAfter.after)) : out;
     });
     // Such a set is the story's own vehicle's place only where a shot then stages the vehicle in it: one no shot does
     // goes back to how the art director had it, with nothing painted for it (setsStaged). This is the plan the render
@@ -433,17 +440,21 @@ class RenderRun {
     // The story as its sets are settled: the plan, its vehicles and other large objects (PILOT-FIX-5a: on the floor at
     // their real size, behind the people), its places, and the keys an answer may name.
     const settle = (now: typeof settled) => {
-      castPlan = now?.cleared.plan ?? directed;
-      outputs = now?.outputs ?? answers;
+      const base = now?.cleared.plan ?? directed;
+      this.after = scaled ? placesAfter(base, inputs.shots, inputs.words, inputs.cast, afterSkip) : null;
+      castPlan = this.after?.plan ?? base;
+      outputs = this.after ? (now?.outputs ?? answers).map((o) => inAfterSets(o, this.after!)) : (now?.outputs ?? answers);
       this.twins = now?.keys ?? new Map();
       this.largeProps = largeSprites(castPlan);
-      this.places = placesWith(castPlan, now?.cleared ?? null, scaled ? inputs.cast : null);
+      const places = placesWith(castPlan, now?.cleared ?? null, scaled ? inputs.cast : null);
+      this.places = this.after?.after.size ? { ...places, ...(places.parked ? { parked: withAfterPictures(places.parked, this.after.after, spritePath.set) } : {}) } : places;
       this.setOrigins = new Map([...(now?.cleared.origins ?? [])].map(([twin, original]) => [spritePath.set(twin), spritePath.set(original)]));
       this.castPlan = castPlan;
     };
     settle(settled);
     // Said once the story is staged: what was planned before it may not be what the story is made with.
     for (const note of settled?.cleared.notes ?? []) await ctx.progress(`Sets: ${note}`, { step: 'choreograph' });
+    for (const note of this.after?.notes ?? []) await ctx.progress(`Places: ${note}`, { step: 'choreograph' });
 
     // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
     // Every section's answer is planned at once: one person asked for by two sections is added once, and the render's
@@ -485,6 +496,23 @@ class RenderRun {
       this.extras = plan.extras ?? [];
       await this.timed('cast', () => this.ensureCast(lib, plan.scenes, cast));
       for (const note of back.cleared.notes.filter((n) => !before.has(n))) await ctx.progress(`Sets: ${note}`, { step: 'cast' });
+    }
+    // A picture of a place as the story left it that could not be had (it failed its checks after its tries, the
+    // budget, a refusal, its picture before the change missing) leaves its shots in the place as it was (KI-836): the
+    // story is planned again without it, and the cast asked for what that plan needs (a later change to the place is
+    // then painted from the picture as it was). Bounded: each round leaves out at least one more of at most
+    // AFTER_SETS_MAX pictures.
+    for (let round = 0; this.after && round <= AFTER_SETS_MAX; round++) {
+      const lost = cast.missing.filter((m) => m.kind === 'set' && this.after!.after.has(m.key) && !afterSkip.has(m.key)).map((m) => m.key);
+      if (!lost.length) break;
+      for (const key of lost) afterSkip.add(key);
+      const before = new Set(this.after.notes);
+      settle(settled);
+      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+      plan = planScenes(planCtx, outputs);
+      this.extras = plan.extras ?? [];
+      await this.timed('cast', () => this.ensureCast(lib, plan.scenes, cast));
+      for (const note of (this.after?.notes ?? []).filter((n) => !before.has(n))) await ctx.progress(`Places: ${note}`, { step: 'cast' });
     }
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
 
@@ -923,6 +951,8 @@ class RenderRun {
         ...(built.heads ? [headsCheck(built.heads)] : []),
         // What became of a person staged twice in a scene (information: GROUP-1, KI-834): where people may be added.
         ...(addsPeople(inputs.guide.content) ? [groupsCheck(built.planned)] : []),
+        // The places shown as the story left them (information: STATE-1, KI-836): where a lasting change was heard.
+        ...(this.after?.changes.length ? [stateCheck(this.after)] : []),
         // Who is left near or calm beside a danger as built (information: THREAT-1, KI-835): where one was on stage.
         ...(built.planned.some((x) => x.danger) ? [dangerCheck(dangersLeft(built.final, new Map(built.planned.flatMap((x) => (x.danger ? [[x.id, x.danger] as const] : [])))), built.planned)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
@@ -1055,6 +1085,8 @@ class RenderRun {
   private twins: ReadonlyMap<string, string> = new Map();
   /** A twin's background path → its set's (KI-803): a scene in a twin is in that place, by its name. */
   private setOrigins: ReadonlyMap<string, string> = new Map();
+  /** The places the story changes, staged as it left them (KI-836, state.ts): the after sets of the settled plan. */
+  private after: PlacesAfter | null = null;
   /**
    * Where the choreographer may add people (SW-031): the most this render may add (extraPeopleOf its choreographed
    * shots, PILOT-FIX-6) and the people it has added so far, whichever staging added them. A section's call, the
@@ -2152,7 +2184,9 @@ class RenderRun {
     // `only`: the pictures fixDrawings took out to draw again, and nothing else these scenes still lack.
     const wanted = [...sought].map((path) => ({ path, need: needOfPath(path) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path) && (!only || only.has(x.path)));
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
-    wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || a.path.localeCompare(b.path));
+    // A place as the story left it after the picture it is painted from (KI-836).
+    const depth = (x: (typeof wanted)[number]) => (x.need.kind === 'set' && this.after ? afterDepthOf(x.need.key, this.after.after) : 0);
+    wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || depth(a) - depth(b) || a.path.localeCompare(b.path));
     const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
     // FIX-AT-SOURCE (SW-049): every approved person these scenes may show is checked again under the current re-check
     // before any scene uses it; what fails is marked, and drawn again just below.
@@ -2192,7 +2226,9 @@ class RenderRun {
       if (need.kind === 'set') {
         const found = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const again = found && (await lib.owesModel(found)) ? (requested?.kind === 'set' ? requested : await this.specFromRow(lib, 'set', need.key)) : null;
-        const row = found && again?.kind === 'set' ? await redrawn('set', need.key, found, () => lib.ensureSet(again.spec), true) : found;
+        // A place as the story left it is painted again from its picture before the change (KI-836), as it was made.
+        const afterOf = this.after?.after.get(need.key);
+        const row = found && again?.kind === 'set' ? await redrawn('set', need.key, found, () => lib.ensureSet(afterOf && !again.spec.after ? { ...again.spec, after: afterOf } : again.spec), true) : found;
         // Where the anchors are style only, a set an earlier render left rejected is painted again, told why (bounded); still
         // rejected, its shot fails (never blank). On any other channel ensureSetAgain is ensureSet: the scene borrows a set.
         const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
@@ -2611,7 +2647,7 @@ class RenderRun {
     const outputs: ChoreographyOutput[] = [];
     for (const run of runs) {
       const output = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched);
-      if (output) outputs.push(inClearedSets(output, this.twins));
+      if (output) outputs.push(this.after ? inAfterSets(inClearedSets(output, this.twins), this.after) : inClearedSets(output, this.twins));
     }
     if (!outputs.length) return null;
     // The people the render added before (PILOT-FIX-6) are known by key and never counted again; whoever this round

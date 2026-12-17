@@ -9,7 +9,8 @@ import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
-import { stagingRules } from '../visual-policy.ts';
+import { cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
+import { afterSetsHeard } from './state.ts';
 import type { CastNeed } from './types.ts';
 
 /**
@@ -131,6 +132,19 @@ export function secondMemberNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects
 }
 
 /**
+ * The pictures of places as the story left them a render may paint (STATE-1, KI-836), as the estimate counts them:
+ * afterSetsHeard over its choreographed shots, each a set painted from its place's picture, with its asset QA. None
+ * where the channel's look stages no such pictures: every other channel's estimate is what it was.
+ */
+export function afterSetNeeds(inputs: Pick<RenderInputs, 'shots' | 'words'> & { guide?: Pick<RenderInputs['guide'], 'content'> }): CastNeed[] {
+  if (!inputs.guide || !cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile))) return [];
+  return Array.from({ length: afterSetsHeard(inputs.shots.filter(choreographed), inputs.words) }, (_, i): CastNeed => {
+    const key = `after-set-${i + 1}`;
+    return { kind: 'set', key, spec: { key, name: `A place as the story left it ${i + 1}`, description: 'a place as the story left it' } };
+  });
+}
+
+/**
  * Why the image model a guide version's cast is drawn with cannot be priced
  * by the image provider (null: it can; a MOCK provider prices everything at
  * $0). The channel's model (its profile's production.imageModel), else the
@@ -177,9 +191,9 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }
-  // The people the choreographer may add (PILOT-FIX-6) and the second members of a group (GROUP-1) are pictures like
-  // the others: their images and QA are counted.
-  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs)];
+  // The people the choreographer may add (PILOT-FIX-6), the second members of a group (GROUP-1) and the places as the
+  // story left them (STATE-1) are pictures like the others: their images and QA are counted.
+  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs), ...afterSetNeeds(inputs)];
   const period = title;
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), opts.model));

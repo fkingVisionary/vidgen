@@ -132,9 +132,10 @@ export interface CastPlan {
   /**
    * Each set with the shots staged in it. without (KI-803, set-vehicles.ts): the kinds of vehicle its picture is made
    * without though the place has them, because the story casts its own; own: the story's props that are those
-   * vehicles (by key): there they are the place's own, and the choreographer is told to stage them.
+   * vehicles (by key): there they are the place's own, and the choreographer is told to stage them. after (KI-836,
+   * state.ts): the set is the place of set `of` as the story left it, painted from that set's picture with `change`.
    */
-  sets: { key: string; name: string; description: string; reuse: boolean; shots: string[]; without?: string[]; own?: string[] }[];
+  sets: { key: string; name: string; description: string; reuse: boolean; shots: string[]; without?: string[]; own?: string[]; after?: { of: string; change: string } }[];
   notes: string[];
 }
 
@@ -172,7 +173,7 @@ export type CastNeed =
   | { kind: 'character'; key: string; spec: { key: string; name: string; description: string; role: string; basis: CastBasis; genericFigure?: string; costume: string; features: string } }
   | { kind: 'pose'; key: string; character: string; pose: string; description: string | null }
   | { kind: 'prop'; key: string; spec: { key: string; name: string; description: string } }
-  | { kind: 'set'; key: string; spec: { key: string; name: string; description: string } };
+  | { kind: 'set'; key: string; spec: { key: string; name: string; description: string; after?: { of: string; change: string } } };
 
 /** Public-directory paths of library sprites: the plan names them, the job downloads them there. */
 export const spritePath = {

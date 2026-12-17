@@ -4713,6 +4713,15 @@ or a drawing.
   in the scene builder after the place's spots, at the set's scale; each
   faces it (`facingDanger`). The report's 'danger' check counts who is
   left near or calm beside one.
+- A place as the story left it (KI-836, SW-097, `stage/state.ts`): a
+  lasting change the narration tells to a part its set names
+  (`changesHeard`, strictly: never a legend, a question or a change only
+  meant) stages the place's shots from the change on in another picture of
+  it (`placesAfter`, at most `AFTER_SETS_MAX`), painted from the approved
+  picture before the change and held to it (`afterSetPrompt`;
+  `samePlaceChecks` in `cast/same-place.ts`); the stage takes it as its
+  place (`placeOfAfter`). The report's 'state' check counts the changes
+  and any shot left as it was.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

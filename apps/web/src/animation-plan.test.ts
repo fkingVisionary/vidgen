@@ -163,6 +163,7 @@ describe('a render in words', () => {
     // What became of a person staged twice in a scene (GROUP-1, KI-834).
     expect(checkName({ name: 'groups' })).toBe('Groups shown by two people');
     expect(checkName({ name: 'danger' })).toBe('People kept back from danger');
+    expect(checkName({ name: 'state' })).toBe('Places shown as the story left them');
     expect(checkName({ name: 'continuity' })).toBe('Continuity');
   });
 

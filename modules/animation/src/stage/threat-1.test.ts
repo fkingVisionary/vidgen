@@ -582,7 +582,7 @@ describe('THREAT-1: in the plan and the prompt', () => {
   });
 
   it('the choreographer is told the rule, and the cast list marks a bomb by name', () => {
-    expect(STAGING_PROMPT_VERSION).toBe('staging-11');
+    expect(STAGING_PROMPT_VERSION).toBe('staging-12');
     expect(choreographySystemPrompt(sayWhat)).toContain(DANGER_RULE);
     expect(DANGER_RULE).toMatch(/NO ONE IS CALM BESIDE A DANGER/);
     expect(DANGER_RULE).toMatch(/"danger": true/);

@@ -328,6 +328,12 @@ const Z = z.number().int().min(-100).max(100);
 export const StageSet = z.object({
   /** A background image, cover-fitted to the frame. */
   background: RenderAsset.optional(),
+  /**
+   * The place the background shows, where another picture shows it too (KI-836: a place as the story left it, its
+   * glass broken, is another picture of the same place): the path of the place's first picture. Staging reads it (the
+   * same place across a cut); the renderer does not. Absent: the background is the place.
+   */
+  place: z.string().min(1).max(300).optional(),
   /** Behind the image, or the whole set without one. */
   colour: Colour,
   /** sunburst: slowly turning rays in two tones of `colour` (title beats, reveals). Drawn when there is no background. */

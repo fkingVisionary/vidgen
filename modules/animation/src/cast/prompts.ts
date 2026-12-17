@@ -447,6 +447,31 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
 }
 
 /**
+ * What a picture of a place as the story left it is told of its reference (KI-836): the reference is the place's own
+ * picture before the change, never a style swatch, and the new picture is that one painted again with the change.
+ */
+export const SAME_PLACE_AGAIN =
+  'The reference image is THIS VERY PLACE before the change: paint the same picture again, exactly as it is there (the same view, layout, architecture, furniture, objects, colours, drawing style and light; nothing added, moved or taken away)';
+
+/**
+ * A place as the story left it (KI-836, stage/state.ts), painted from its own picture before the change (the
+ * reference): the same place in the same words as setPrompt's, told to keep the reference picture and change only
+ * what `change` says ("its glass broken; its steel door blown open").
+ */
+export function afterSetPrompt(style: ChannelStylePack | PromptStyle, description: string, change: string): CastPrompt {
+  const s = 'pack' in style ? style : { pack: style, anchored: false };
+  const v = policyOf(s);
+  const dramatic = v.lighting === 'dramatic';
+  const look = dramatic ? 'an illustrated environment, wide shot, an empty stage for the characters' : 'simple flat background, wide shot, flat even lighting, empty stage for cartoon characters';
+  const place = dramatic ? clean(description) : withoutLighting(description);
+  const changed = clean(change).replace(/[.\s]+$/, '');
+  return {
+    prompt: `background scene of ONE place: ${place}. ${SAME_PLACE_AGAIN}, changed ONLY so: ${changed}. Show the change plainly, where the place's words put it. ${TO_EVERY_EDGE}. Drawn in the reference's own drawing style: ${look}, no characters, no people, no text. ${EMPTY_OF_PEOPLE_AND_WORDS}`,
+    negativePrompt: setPrompt(style, description).negativePrompt,
+  };
+}
+
+/**
  * The light of a time of day, in the order its words are looked for, with the tint the flat look lays over the stage,
  * and the grade: the same thing strong enough to be seen at a glance. The second live look test rendered "night" and
  * "dusk" as plain daylight: the dusk tint multiplied the picture by about 0.85, which nobody reads as a time of day.

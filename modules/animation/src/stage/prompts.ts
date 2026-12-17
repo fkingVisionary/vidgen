@@ -40,9 +40,11 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * the choreographer stages that character twice and code draws a second member for the repeat (ONE_DRAWING_RULE); a
  * re-staging is told the second members the render drew, whom each is a second of and whom it plays. 11 (THREAT-1,
  * KI-835): a prop that is a danger to the people of the story is marked "danger", and no one not handling it stands
- * near it or calm beside it (DANGER_RULE); the cast list marks a prop its description calls a bomb or an explosive.
+ * near it or calm beside it (DANGER_RULE); the cast list marks a prop its description calls a bomb or an explosive. 12
+ * (STATE-1, KI-836): the cast list names a set that is a place as the story left it (its glass broken, its doors blown
+ * open) as the same place as the set it was painted from, with the change (afterNote).
  */
-export const STAGING_PROMPT_VERSION = 'staging-11';
+export const STAGING_PROMPT_VERSION = 'staging-12';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -395,6 +397,15 @@ export function ownVehiclesNote(plan: Pick<CastPlan, 'props'>, set: CastPlan['se
 }
 
 /**
+ * A set that is a place as the story left it (KI-836, state.ts): its words are cut in the brief, and what changed is
+ * at their end, so the brief says it again with the place it is a later picture of.
+ */
+export function afterNote(set: CastPlan['sets'][number]): string {
+  if (!set.after) return '';
+  return ` — THE SAME PLACE AS set ${set.after.of}, AS THE STORY LEFT IT: ${set.after.change}. Its people stand where they stood there; stage it as it is now`;
+}
+
+/**
  * The art director's cast as the brief lists it (the choreographer stages with it only). A re-staging where the
  * choreographer may add people (`extras`, PILOT-FIX-6) also lists the people the render added before it, by key, and
  * how many more it may add: without them a re-staging could only ask again for a clerk it already had, under a new
@@ -413,7 +424,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
     ),
     ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
     ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? `; LARGE: it stands on the floor behind or beside the people, never held${flyingKindOf(p.name, p.description) ? '; FLIES: in the air it has placement "flies"' : ''}` : ''}${DANGER_WORDS.test(`${p.name} ${p.description}`) ? '; DANGER: "danger": true wherever the people know of it' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
-    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})${ownVehiclesNote(plan, x)}`),
+    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})${ownVehiclesNote(plan, x)}${afterNote(x)}`),
     ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
   ].join('\n');
 }

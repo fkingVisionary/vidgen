@@ -23,7 +23,8 @@ import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
-import { castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { afterSetPrompt, castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { samePlaceChecks } from './same-place.ts';
 import {
   DEFECT_PREFIX,
   OFF_BRIEF_PREFIX,
@@ -686,7 +687,9 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castSet.findUnique({ where, include: { imageAsset: { select: { storageKey: true } } } });
     const guide = await this.guide();
-    const setAsked = async () => setPrompt(promptStyleOf(guide, !!setAnchor(await this.anchors(guide))), spec.description).prompt;
+    // A place as the story left it (KI-836): painted from the approved picture of the place before the change.
+    const asked = (style: PromptStyle) => (spec.after ? afterSetPrompt(style, spec.description, spec.after.change) : setPrompt(style, spec.description));
+    const setAsked = async () => asked(promptStyleOf(guide, !!setAnchor(await this.anchors(guide)))).prompt;
     // An approved set painted on blank paper (CUT-4: approved before the paper check existed) is painted again, told so.
     // A pixel check of the picture the stage shows, made each time it is used, until a redraw for it has failed its QA.
     const onPaper = existing?.status === 'APPROVED' && !opts.force && !paperRedrawn(existing.qa) ? (await paperChecks(await this.deps.providers.storage.get(existing.imageAsset.storageKey), spec.description)).problems : [];
@@ -694,15 +697,17 @@ export class CastLibrary {
     const notes = [...(opts.notes ?? []), ...toldReasons(onPaper, 'set')];
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
-    const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), notes);
+    const before = spec.after ? await this.pictureBefore(spec.key, spec.after.of) : null;
+    const p = withNotes(asked(promptStyleOf(guide, !!anchor)), notes);
     // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
     // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
-    const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
+    // A place as the story left it is painted from its own picture before the change, which is the place to rework.
+    const reference = before ?? (anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null);
     const forModelOnly = existing?.status === 'APPROVED' && !markedDefects(existing.qa).length && !opts.force;
     const painted = await this.forModel(
       forModelOnly ? existing : null,
       (id, qa) => db.castSet.update({ where: { id }, data: { qa }, include: { imageAsset: { select: { storageKey: true } } } }),
-      () => this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) }),
+      () => this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(before ? { samePlace: before } : {}), ...(resumable ? { draftOnBudget: true } : {}) }),
       onPaper.length ? 'paperRedraw' : 'modelRedraw',
     );
     if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
@@ -710,6 +715,17 @@ export class CastLibrary {
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     return this.saveSet(spec, guide, p, done, existing);
+  }
+
+  /**
+   * The picture a place as the story left it is painted from (KI-836): the approved picture of set `of`, the place
+   * before the change, as the stage shows it. Without it the set cannot be had (CastRejectedError: its shots are
+   * staged in the place as it was).
+   */
+  private async pictureBefore(key: string, of: string): Promise<Uint8Array> {
+    const row = await this.deps.db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: of } }, include: { imageAsset: { select: { storageKey: true } } } });
+    if (!row || row.status !== 'APPROVED') throw new CastRejectedError(`set ${key}`, [`its place's picture before the change (set ${of}) has not been had`]);
+    return this.deps.providers.storage.get(row.imageAsset.storageKey);
   }
 
   /** A painted set stored (its original, and the picture cropped to the frame) and its row written: the existing row in place, else a new one. */
@@ -767,7 +783,7 @@ export class CastLibrary {
     const { db, providers } = this.deps;
     const existing = await db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } }, include: { originalAsset: { select: { storageKey: true } } } });
     const record = existing?.status === 'DRAFT' ? CastQaRecord.safeParse(existing.qa) : null;
-    if (!existing || !record?.success || !record.data.attempts.length) return this.ensureSetAs(spec, {}, true);
+    if (!existing || spec.after || !record?.success || !record.data.attempts.length) return this.ensureSetAs(spec, {}, true);
     const guide = await this.guide();
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
@@ -1164,6 +1180,8 @@ export class CastLibrary {
     furtherOnly?: boolean;
     /** One attempt and no retry (the drawing model comparison: how a model draws it the first time). */
     once?: boolean;
+    /** A set painted from its place's picture before a change (KI-836): that picture, which it must stay the place of. */
+    samePlace?: Uint8Array;
   }): Promise<Passed> {
     const attempts: CastQaAttempt[] = [...(a.earlier ?? [])];
     // Written by each attempt below (typed as declared: a closure assigns them).
@@ -1213,6 +1231,9 @@ export class CastLibrary {
       const reasons = keyout && !keyout.ok ? [...keyout.problems] : [];
       // A set on blank paper (CUT-4) is painted again, told so, without paying for its vision check.
       if (a.kind === 'set') reasons.push(...(await paperChecks(await cropToFrame(painted.result.bytes), a.description)).problems);
+      // A place as the story left it that is not the place in its picture before the change is painted again, told so
+      // (a MOCK picture is no painting of anything: not compared).
+      if (a.kind === 'set' && a.samePlace && !reasons.length && !this.deps.providers.image.info.mock) reasons.push(...(await samePlaceChecks(await cropToFrame(painted.result.bytes), a.samePlace)).problems);
       let vision: QaVerdict | null = null;
       if (!reasons.length) {
         const v = await this.vision({ ...a, ledger }, painted.result.bytes, key?.png ?? null);

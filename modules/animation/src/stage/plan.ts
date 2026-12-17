@@ -504,6 +504,22 @@ export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind
 }
 
 /**
+ * A scene's set's place where its picture is another picture of a place (KI-836, state.ts: the place as the story left
+ * it): the place's first picture, which the stage takes as the place (place.ts). Nothing for any other set.
+ */
+export function placeOfAfter(plan: CastPlan | null | undefined, key: string): { place?: string } {
+  const after = (k: string) => plan?.sets.find((s) => s.key === k)?.after;
+  if (!after(key)) return {};
+  const seen = new Set<string>();
+  let k = key;
+  for (let a = after(k); a && !seen.has(k); a = after(k)) {
+    seen.add(k);
+    k = a.of;
+  }
+  return { place: spritePath.set(k) };
+}
+
+/**
  * The set a shot's environment is staged in (the simple staging's set).
  * Under flat even light, light is the renderer's tint: the same place by day
  * and by night is one set. Under dramatic light the set is drawn in the
@@ -512,7 +528,7 @@ export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind
  */
 export function setNeedOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'lighting'> = DEFAULT_VISUAL_POLICY): Extract<CastNeed, { kind: 'set' }> {
   const planned = plan?.sets.find((x) => x.shots.includes(shot.key));
-  if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
+  if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description, ...(planned.after ? { after: planned.after } : {}) } };
   // A staged map is played in its painted map set (PILOT-FIX-5a).
   if (stagedMap(shot)) return mapSetOf(shot);
   const place = stripText(shot.spec.environment.description || shot.spec.description || 'a simple room');
@@ -643,7 +659,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   // Dramatic light is drawn into the set: no tint over the stage. The cartoon without a guide grades the scene (a tint seen at a glance).
   const tint = dramaticLight(v) ? null : shotTint(shot, cartoonWithoutGuide(v));
   const params: RenderStageParams = {
-    set: insert ? { colour: INSERT_CARD.colour, pattern: 'sunburst' } : { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
+    set: insert ? { colour: INSERT_CARD.colour, pattern: 'sunburst' } : { background: spritePath.set(set.key), ...placeOfAfter(ctx.plan, set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
     actors,
     props,
     pops,
@@ -856,7 +872,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       if (!c.reuse && !isPresenter(v, c.key, c.name)) req.characters.set(c.key, needOfPlanCharacter(c));
     }
     for (const p of ctx.plan.props) if (!p.reuse) req.props.set(p.key, { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } });
-    for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description } });
+    for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description, ...(x.after ? { after: x.after } : {}) } });
     const planned = (kind: 'characters' | 'props' | 'sets', key: string) => ctx.plan![kind].some((x) => x.key === key) || ctx.cast[kind].some((x) => x.key === key) || (kind === 'characters' && req.groups.has(key));
     // People in every shot (SW-031): a person a shot needs and the plan lacks (a teller, an onlooker, a clerk) may be
     // asked for, one generic person each, drawn as the cast library draws any character; at most the render's limit
@@ -1629,7 +1645,7 @@ export function stageFromChoreography(
   // The floor of the set its people stand on, as the staging named it (KI-781): the scene builder finds which it is.
   const floor = background ? scene.floor?.replace(/\s+/g, ' ').trim().slice(0, FLOOR_LABEL_MAX).trim() : undefined;
   const params = {
-    set: insert ? { colour: hex(scene.colour, INSERT_CARD.colour), pattern: 'sunburst' as const } : { ...(background ? { background } : {}), ...(floor ? { floor } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
+    set: insert ? { colour: hex(scene.colour, INSERT_CARD.colour), pattern: 'sunburst' as const } : { ...(background ? { background, ...placeOfAfter(ctx.plan, scene.set!) } : {}), ...(floor ? { floor } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
     actors,
     props,
     pops: pops.slice(0, RENDER_LIMITS.stage.maxPops),

@@ -4221,3 +4221,65 @@ holds it, as it holds spacing); moving every danger to the side of the frame (it
 being handled goes with its handler); a fixed distance in the frame (on a set its people are drawn small on, a third of
 the frame is far more than a few steps, and pushes them off the set's floor); keeping people back only in the plan (the
 scene builder stands people where the place had them before the danger came, which undid it in story 1).
+
+## SW-097: A place the story changes for good is shown as the story left it, painted from its own picture
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no change to the approved
+look; a place's later picture is painted only where the narration tells a lasting change to it, at most 4 a render, each
+within the render's ceiling and counted in its estimate). It serves SW-031 (a shot shows what the narration says): a
+place the story has changed is never shown as it was. From story 1 as the system stages it (SYS-7). Built as KI-836.
+
+- **Why.** Story 1's robbers smash the glass of the depot roof's pyramid, blow the counting centre's steel doors and its
+  bulletproof office window, then cut through the cash cage. A set is one picture of a place, so every later shot of the
+  roof (the lookout by the hole, the getaway helicopter landing there) and of the counting centre (18 shots of the
+  robbers at work) showed the glass whole and the doors shut: 3 changes, 27 shots that contradicted the narration.
+  KI-803 already gave a place another picture where a vehicle leaves it; nothing did so for a change the narration
+  tells.
+- **What is decided.** A lasting change is one the narration tells as done to a part of a place its set's words name:
+  broken, blown open, burnt, collapsed, forced open, torn down, flooded or in ruins. It is read strictly, for any story:
+  never one negated, tried or meant, told as hearsay or a legend, asked, a thing as it already is, one done to people,
+  another sense of the word, or a part the set does not name. From the change on, the place is staged in another picture
+  of it, painted from its approved picture with only that change and held to be the same place (its view, its layout,
+  its light); the shot of the change too where the change is heard in its first half and the place was shown before it.
+  A later change makes a picture of that picture with only what is new. At most 4 a render; one that cannot be had
+  leaves its shots in the place as it was, noted. The stage treats every picture of a place as that place: who stood
+  where, the camera, its parked vehicles.
+- **What is built.** `stage/state.ts`: `changesHeard` (the change words, gapped forms such as "set the barn on fire" and
+  "forced the door open", what it was done to after the change word or what changed before it where it has none, and the
+  readings it is never taken from), `alreadySo`, `placesAfter` (the plan with the after sets, `AFTER_SETS_MAX`,
+  `CHANGE_SHOWN_FROM`, reuse, the plan settled again as it was), `inAfterSets` and `outOfAfterSets` (a choreography
+  answer staged in the plan's picture for each shot, a re-staging included), `afterDepthOf` (an earlier picture is
+  painted first), `withAfterPictures` (KI-803's parked vehicles), `afterSetsHeard` (the estimate's count) and
+  `stateCheck` (the report's 'state' check, information only). `cast/prompts.ts`: `afterSetPrompt`;
+  `cast/same-place.ts`: `samePlaceChecks` (grey 48x27 cells, correlation at the best shift of up to 2 cells,
+  `SAME_PLACE_MIN` 0.5; never for a MOCK picture); `cast/service.ts`: an after set painted from the approved picture
+  before the change, its only reference, and checked against it. `CastSetSpec.after` and `StageSet.place`
+  (`packages/core`); `placeOfAfter` and the cast asked for (`stage/plan.ts`); `placeOfSet` (`stage/place.ts`);
+  `afterNote` (staging prompt 12); `afterSetNeeds` (`stage/estimate.ts`); the job's wiring (`stage/job.ts`).
+- **How it was measured.** No spend. Story 1 as the plan stages it (render 4's staging through the plan's rules): 3
+  changes heard (the roof's glass over SH036, 38% into the shot; the steel doors and office window over SH038, 41%; the
+  cage over SH039, 30%), 3 pictures, 27 shots staged in them; the legend over SH028 ("the story goes that they blew the
+  skylight") not taken; the plan settled again comes back the same; its estimate counts 4. A corpus of 27 sentences of a
+  change and 29 of none, of any story (temples, barns, bridges, towers), each read as meant. The likeness check, on
+  story 1's sets: a place against itself with 5% to 20% of the frame painted over, regraded, moved or scaled 0.53 to
+  0.95; any two of its other places at most 0.46 (median 0.15).
+- **Cost.** One more set painting for each picture, with its asset check: at Seedream 5.5's price for a set with one
+  reference, US$0.028, and 2 to 7 cents for the check, about US$0.05 to US$0.10 each, twice that where the likeness
+  check sends it back once. At most 4 a render, counted in the estimate before a render starts. Story 1: 3 pictures,
+  about US$0.15 to US$0.30. The staging prompt's version moves (staging 12), so a render's saved staging from before is
+  not reused.
+- **Tests.** 26 unit (`state-1.test.ts`) and 3 int (`after-set.int.test.ts`), 4 changed (the staging prompt's version in
+  `stage-1.test.ts` and `threat-1.test.ts`, the information checks pinned in `sfx.test.ts`, the web's check names); of
+  58 deliberate breaks of the change, every one failed a test (tests were added for the 9 the first run missed).
+- **Left.** Not yet seen with real pictures: whether Seedream 5.5 keeps the place when told to change only a part is the
+  next render's to show (the likeness check is its guard, and a painting that fails it twice leaves the place as it
+  was). The render's wiring is covered by its unit pieces and the render's own integration tests passing as before, not
+  by a render whose narration tells a change. A change is shown from the shot it is heard over: a story told out of
+  order (the place before the change shown after the change is told) shows it changed there.
+
+Alternatives not taken: telling the choreographer only (a prop over the set cannot break its glass, and a model's
+staging is not held to it); drawing the change as a prop over the set (a hole or soot laid over a painted pyramid does
+not read as the pyramid broken, and moves with the camera unlike the set); painting the place afresh from its words with
+the change (another view and layout of the same place at a cut reads as another place: it is painted from its own
+picture and held to it); asking a model whether a sentence tells a change (a paid call each render for what strict rules
+read the same way every time).
