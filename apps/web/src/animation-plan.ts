@@ -188,7 +188,7 @@ const CAST_KIND_WORDS: Record<string, string> = { character: 'Character', pose: 
 /** "Character pieter ($0.002)", "Pose pieter/talk". */
 export const castItemText = (c: { kind: string; key: string; costUsd?: number | null }) => `${CAST_KIND_WORDS[c.kind] ?? c.kind} ${c.key}${c.costUsd != null ? ` (${usd(c.costUsd)})` : ''}`;
 
-const CHECK_WORDS: Record<string, string> = { probe: 'Video file check', 'music-levels': 'Music level check', motion: 'Motion check', music: 'Music', 'style-anchors': 'Style anchors', 'cast-qa': 'Cast picture check', look: 'Look review', solids: 'People inside solid things', groups: 'Groups shown by two people' };
+const CHECK_WORDS: Record<string, string> = { probe: 'Video file check', 'music-levels': 'Music level check', motion: 'Motion check', music: 'Music', 'style-anchors': 'Style anchors', 'cast-qa': 'Cast picture check', look: 'Look review', solids: 'People inside solid things', groups: 'Groups shown by two people', danger: 'People kept back from danger' };
 export const checkName = (c: Pick<AnimationCheck, 'name'>) => CHECK_WORDS[c.name] ?? c.name.replace(/[-_]/g, ' ').replace(/^./, (s) => s.toUpperCase());
 
 /** The mixer's measured levels, read defensively (the report stores it as the mixer wrote it). */

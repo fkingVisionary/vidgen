@@ -60,6 +60,12 @@ export const PropOutput = z
      * set's open sky, and puts anything else, or an aircraft where there is no sky, back on the ground).
      */
     placement: z.enum(['rests', 'moves', 'flies']),
+    /**
+     * THREAT-1 (KI-835): true where the thing is a danger to the people of the story (a bomb, one they took for a bomb,
+     * an explosive, a fire, a gas leak): code keeps everyone not handling it back from it and wary (danger.ts); false
+     * where the people in that shot do not know of it. Absent or null: as the rest of the render marks it.
+     */
+    danger: z.boolean().nullable().optional(),
   })
   .strict();
 export type PropOutput = z.infer<typeof PropOutput>;

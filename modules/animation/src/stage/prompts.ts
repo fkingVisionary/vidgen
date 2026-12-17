@@ -1,5 +1,6 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelNarrator, type ChannelStyleGuideContent } from '@docengine/core';
 import { captionsRule } from './captions.ts';
+import { DANGER_WORDS } from './danger.ts';
 import { clearOfCornerX } from './narrator.ts';
 import { flyingKindOf, vehicleKindOf } from './places.ts';
 import { largeThingOf } from './scale.ts';
@@ -37,9 +38,11 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * absence, a legend, competing versions, a document, a source a shot naming no one presents); any other takes only
  * people who play no one (OWN_SHOTS_RULE). 10 (GROUP-1, KI-834): where a shot needs two of a group and the cast has one,
  * the choreographer stages that character twice and code draws a second member for the repeat (ONE_DRAWING_RULE); a
- * re-staging is told the second members the render drew, whom each is a second of and whom it plays.
+ * re-staging is told the second members the render drew, whom each is a second of and whom it plays. 11 (THREAT-1,
+ * KI-835): a prop that is a danger to the people of the story is marked "danger", and no one not handling it stands
+ * near it or calm beside it (DANGER_RULE); the cast list marks a prop its description calls a bomb or an explosive.
  */
-export const STAGING_PROMPT_VERSION = 'staging-10';
+export const STAGING_PROMPT_VERSION = 'staging-11';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -66,6 +69,17 @@ export const KNOWN_CAST_RULE =
  */
 export const ONE_DRAWING_RULE =
   '- NEVER THE SAME DRAWING TWICE IN A SCENE: two crew members are two characters of the cast (its "-1" and "-2"), never one character twice (two copies of one drawing read as clones). Where the shot needs two of a group and the cast has only one of them (two robbers, two depot staff), stage that character twice, each with its own place, poses and moves: code draws a second member of the group (another build, face and shade of the same clothes) and plays the second by it. Never ask newCast.characters for a person of the story (it is refused); where one of them is enough, stage one.';
+
+/**
+ * THREAT-1 (KI-835), a channel with staging rules: story 1 in full as the system staged it stood the two helicopter crews
+ * idle, arms folded, a few steps from the fake bombs in the hangar, while the narration said the crews judged it too
+ * dangerous to fetch the aircraft (three of four independent reviewers flagged it, two as a blocker in nine shots; the
+ * owner had rejected the first scene for a robber over two calm hangar workers). Code keeps everyone not handling a
+ * danger back from it, wary and facing it while it is on stage (danger.ts), the danger marked here or named so in its
+ * description.
+ */
+export const DANGER_RULE =
+  '- NO ONE IS CALM BESIDE A DANGER. A prop that is a danger to the people of the story (a bomb, one they took for a bomb, an explosive, a fire, a gas leak) has "danger": true; "danger": false where the people in that shot do not know of it (it sits unnoticed). In a shot with a danger on stage, everyone not handling it (the one who sets it down or carries it, a bomb technician, a firefighter) stands well back from it (a third of the frame or more) and looks at it warily: peering, pointing, stepping back, hands up (ask for such a pose in newCast.poses where the character lacks one); never idle, arms folded, waiting, chatting or with their back to it. Code moves anyone nearer and gives them a wary pose they have.';
 
 /**
  * KI-793, a channel with staging rules: story 1's fourth render stood its newspaper reader among the robbers on the roof
@@ -342,6 +356,7 @@ THE CAST
 ${KNOWN_CAST_RULE}
 ${ONE_DRAWING_RULE}
 ${OWN_SHOTS_RULE}
+${DANGER_RULE}
 - In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. ${s.pops ? 'Words on screen are pops (or the captions), added in the edit.' : 'The only words on screen are the captions.'}
 
@@ -397,7 +412,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex, extras: BriefExtras |
         : `- character ${c.key} — ${c.name} [${c.basis}]: ${c.costume}; ${c.features}; poses: neutral (added in this video for a shot that needed a person: use this key, never ask for it again; ask for other poses in newCast.poses)`,
     ),
     ...(plan.unseen ?? []).map((u) => `- NEVER SHOWN: ${u.subjectKey} ${u.name} (${u.why}). ${NEVER_SHOWN_STAGING}`),
-    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? `; LARGE: it stands on the floor behind or beside the people, never held${flyingKindOf(p.name, p.description) ? '; FLIES: in the air it has placement "flies"' : ''}` : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
+    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height${p.large ? `; LARGE: it stands on the floor behind or beside the people, never held${flyingKindOf(p.name, p.description) ? '; FLIES: in the air it has placement "flies"' : ''}` : ''}${DANGER_WORDS.test(`${p.name} ${p.description}`) ? '; DANGER: "danger": true wherever the people know of it' : ''}): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, SET_BRIEF_CHARS)} (shots ${x.shots.join(', ')})${ownVehiclesNote(plan, x)}`),
     ...(extras ? [`EXTRA PEOPLE: ${extras.left} of this video's ${extras.limit} left. ${extras.left ? 'A shot that needs a person the cast lacks may ask newCast.characters for one (subjectKey null, basis GENERIC, one person), under the key its actor uses; one person several shots need is asked for once, under one key.' : 'None is left: stage every shot with the cast above.'}`] : []),
   ].join('\n');

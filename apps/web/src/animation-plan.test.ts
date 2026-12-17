@@ -162,6 +162,7 @@ describe('a render in words', () => {
     expect(checkName({ name: 'solids' })).toBe('People inside solid things');
     // What became of a person staged twice in a scene (GROUP-1, KI-834).
     expect(checkName({ name: 'groups' })).toBe('Groups shown by two people');
+    expect(checkName({ name: 'danger' })).toBe('People kept back from danger');
     expect(checkName({ name: 'continuity' })).toBe('Continuity');
   });
 

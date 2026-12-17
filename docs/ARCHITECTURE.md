@@ -4704,6 +4704,15 @@ or a drawing.
   or reused from the library, at most 3 a render in the 8 poses its
   repeats use most; the report's 'groups' check counts the scenes it plays
   and the repeats still left out.
+- Kept back from a danger (KI-835, SW-096, `stage/danger.ts`): a prop the
+  choreographer marks "danger" (then in every scene of the render that
+  does not mark it false), or one its name or description calls a bomb, an
+  explosive, a fire or a gas leak, keeps everyone not handling it
+  `clearOf` it while it is on stage: `keptFromDanger` in the plan, on
+  their side or the other, a calm pose made a wary one; `keptBackAsBuilt`
+  in the scene builder after the place's spots, at the set's scale; each
+  faces it (`facingDanger`). The report's 'danger' check counts who is
+  left near or calm beside one.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

@@ -31,6 +31,7 @@ import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, onScreenTextOf, stagingRules, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, flies, insertProp, isGroup, isInsertCard, landingProp, overHead, panAcross, pictured, picturesIn, shotLight, shotNamedLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { DANGER_WORDS, HANDLER_WORDS, keptFromDanger, type SceneDanger } from './danger.ts';
 import type { SceneLight } from './light.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
@@ -267,6 +268,12 @@ export interface PlannedScene {
   light?: SceneLight;
   /** 'dip': a move in time within one place starts here (light.ts), and the cut into it dips through black. */
   transitionIn?: 'dip';
+  /**
+   * THREAT-1 (KI-835), a channel with staging rules: the dangers on stage (their prop keys) and the actors not handling
+   * them, kept back and wary (danger.ts). The build turns those people to face them, and the render's 'danger' check
+   * measures them again as built. Absent: no danger on stage.
+   */
+  danger?: SceneDanger;
 }
 
 /**
@@ -1209,9 +1216,9 @@ export function borrowedPose(asked: Extract<CastNeed, { kind: 'pose' }> | undefi
 export function stageFromChoreography(
   scene: SceneOutput,
   shot: ShotInput,
-  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan']; guide?: PlanGuide | null },
+  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan']; guide?: PlanGuide | null; dangers?: ReadonlySet<string> },
   requested: RequestedCast,
-): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[]; unknown: UnknownActor[] } | { ok: false; reasons: string[]; notes: string[]; unknown: UnknownActor[] } {
+): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[]; unknown: UnknownActor[]; danger?: SceneDanger } | { ok: false; reasons: string[]; notes: string[]; unknown: UnknownActor[] } {
   const notes: string[] = [];
   const needs = new Map<string, CastNeed>();
   // The actors dropped because their character is neither in the library nor a checked request (KI-649).
@@ -1555,6 +1562,49 @@ export function stageFromChoreography(
   const separated = separatePops(pops, sceneMs, notes);
   pops.length = 0;
   pops.push(...separated);
+  // No one calm beside a danger (THREAT-1, KI-835; danger.ts), where the channel has staging rules: a thing the
+  // choreographer marks as one (or anywhere else in the render, unless marked not one here), or one its name calls a
+  // bomb or an explosive, keeps everyone not handling it back from it, wary and facing it.
+  let danger: SceneDanger | undefined;
+  if (rules) {
+    const marks = new Map(scene.props.map((x, i) => [`p${i + 1}`, x.danger]));
+    const named = (key: string) => {
+      const planned = ctx.plan?.props.find((x) => x.key === key);
+      const lib = ctx.cast.props.find((x) => x.key === key);
+      const req = requested.props.get(key)?.spec;
+      return DANGER_WORDS.test([planned?.name, planned?.description, lib?.name, lib?.description, req?.name, req?.description].filter(Boolean).join(' ; '));
+    };
+    const handles = (key: string) => {
+      const c = ctx.plan?.characters.find((x) => x.key === key);
+      const lib = indexChar(key);
+      const req = requested.characters.get(key)?.spec;
+      return HANDLER_WORDS.test([c?.name, c?.role, c?.description, lib?.name, lib?.description, req?.name, req?.role, req?.description].filter(Boolean).join(' ; '));
+    };
+    const posesOf = (key: string) => {
+      const chosen = requested.memberPoses?.get(key);
+      const asked = [...requested.poses.values()].filter((x) => x.character === key && (!chosen || chosen.has(x.pose))).map((x) => x.pose);
+      return [...new Set([...(indexChar(key)?.poses ?? []), ...asked])];
+    };
+    const kept = keptFromDanger(
+      { actors, props },
+      {
+        sceneMs,
+        danger: (prop, key) => !pictured({ shapes }, prop) && marks.get(prop.id) !== false && (marks.get(prop.id) === true || !!ctx.dangers?.has(key) || named(key)),
+        handler: handles,
+        poses: posesOf,
+        drawn: (key, pose) => !!indexChar(key)?.poses.includes(pose),
+        safe: ACTOR_SAFE_X,
+      },
+    );
+    if (kept.dangers.length) danger = { keys: kept.dangers, watchers: kept.watchers, moved: kept.moved.length, wary: kept.wary.length, shifted: kept.shifted.length };
+    notes.push(...kept.notes);
+    for (const key of kept.asked) {
+      const asked = requested.poses.get(key);
+      if (asked) needs.set(`pose:${asked.key}`, asked);
+    }
+    actors.splice(0, actors.length, ...kept.params.actors);
+    props.splice(0, props.length, ...kept.params.props);
+  }
   // A document shot is a character holding the paper (a pose drawn holding it): code no longer adds a loose sheet,
   // which stood upright on the table like a floating sign in every render.
   const document = routeOfShot(shot) === 'document';
@@ -1595,7 +1645,7 @@ export function stageFromChoreography(
   // The guide code stood in does not count: a choreography that staged nothing falls back to the simple staging.
   const meaningful = parsed.data.actors.filter((x) => x.id !== 'guide').length + parsed.data.props.length + parsed.data.shapes.length;
   if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes, unknown };
-  return { ok: true, params: parsed.data, needs: [...needs.values()], notes, unknown };
+  return { ok: true, params: parsed.data, needs: [...needs.values()], notes, unknown, ...(danger ? { danger } : {}) };
 }
 
 /**
@@ -1841,6 +1891,8 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
   }
   const requested = checkNewCast(merged.newCast, ctx, notes);
   secondMembersOf(merged.scenes, ctx, requested, notes);
+  // A thing marked a danger in any scene is one in every scene of the render that stages it, unless marked not (THREAT-1).
+  const dangers = new Set(merged.scenes.flatMap((s) => s.props.filter((p) => p.danger === true).map((p) => p.prop)));
   const lively = cartoonWithoutGuide(planPolicy(ctx));
   // The actors an answer dropped for want of a character (KI-649) are kept with the scene where the channel checks its
   // staging (the cast check); every other channel's planned scenes are as they were.
@@ -1868,13 +1920,13 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
       scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: [], needs: own.needs, fallback: null, fallbackReasons: [why] });
       continue;
     }
-    const r = stageFromChoreography(choreo, shot, ctx, requested);
+    const r = stageFromChoreography(choreo, shot, { ...ctx, dangers }, requested);
     // An answer's actors dropped for want of a character are its fault whichever staging is shown (as its pops are):
     // the shot lost those people, and its scene says who and under what key.
     const unknown = checked && r.unknown.length ? { unknownCast: r.unknown } : {};
     // An insert card keeps no simple staging behind it: that one is only used for a scene that lost an actor, and the
     // card has none (its set and dropped object would be bought and never shown).
-    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [], ...unknown });
+    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [], ...unknown, ...(r.danger ? { danger: r.danger } : {}) });
     else {
       const own = alone();
       scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: r.notes, needs: own.needs, fallback: null, fallbackReasons: r.reasons, ...unknown });

@@ -1,6 +1,7 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
+import { dangerSafe, facingDanger, keptBackAsBuilt } from './danger.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
@@ -479,6 +480,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // the place (KI-760); and what it did keep clear, once staged (his corner only where the room could not be).
   const boxes = corner ? visitBoxes(dressed.scenes.map((x) => x.id), finals.map((f) => (f ? (placeOfSet(f.params.set) ?? '') : null)), corner, a.rooms) : [];
   const keptBoxes: (NarratorBox | null)[] = [];
+  // The dangers the plan found on stage and who watches them, by scene (THREAT-1).
+  const dangerOf = new Map(a.planned.flatMap((p) => (p.danger ? [[p.id, p.danger] as const] : [])));
   const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
       lastFraming = null;
@@ -709,8 +712,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (holding && held.params === holding.params) f.notes.push(...holding.notes);
     // Someone new to this place stands where a later shot of it needs them (KI-774), so that shot does not move them.
     const spotting = a.places && place && spots.get(place)?.size ? standWhereNeeded(held.params, blocking.get(place), spots.get(place)!, headAt) : null;
-    const spotted = spotting ? guarded(held.params, 'putting people where a later shot of the place needs them', spotting) : { params: held.params, notes: [] };
-    if (spotting && spotted.params === spotting.params) f.notes.push(...spotting.notes);
+    const atSpots = spotting ? guarded(held.params, 'putting people where a later shot of the place needs them', spotting) : { params: held.params, notes: [] };
+    if (spotting && atSpots.params === spotting.params) f.notes.push(...spotting.notes);
+    // Everyone not handling a danger stands clear of it where it lies (THREAT-1, KI-835): the plan kept them back from
+    // where it staged it, but here they stand where they stood in the place, and it lies where it was set down.
+    const danger = dangerOf.get(x.id);
+    const backing = a.places && danger ? keptBackAsBuilt(atSpots.params, danger, { sceneMs, safe: dangerSafe(atSpots.params, where?.stand, box) }) : null;
+    const spotted = backing && backing.params !== atSpots.params ? guarded(atSpots.params, 'keeping people back from a danger', backing) : atSpots;
+    if (backing && spotted.params === backing.params) f.notes.push(...backing.notes);
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
     // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
@@ -814,7 +823,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
-    const turning = a.places ? faceTheAction(stood.params, sceneMs, hold, a.seated) : null;
+    // ...and anyone kept back from a danger faces it (THREAT-1, KI-835).
+    const turning = a.places ? faceTheAction(stood.params, sceneMs, hold, a.seated, facingDanger(stood.params, danger)) : null;
     const turnedRaw = turning ? guarded(stood.params, 'facing the action', turning) : { params: stood.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...

@@ -1,0 +1,524 @@
+import type { AnimationCheck, RenderStageParams, StageActor, StageProp } from '@docengine/core';
+import { personOf } from './places.ts';
+import { PROP_OPENING_MS } from './prop-cuts.ts';
+import { FRAME_ASPECT, MAX_OVERLAP, halfWidth } from './rules.ts';
+import { STAGED_ADULT } from './set-scale.ts';
+import { needOfPath, spritePath } from './types.ts';
+
+/**
+ * No one stands calmly beside a danger (THREAT-1, KI-835, SW-096).
+ *
+ * The owner rejected story 1's first scene because a robber crouched over two calm hangar workers; story 1 in full as
+ * the system staged it after that (SYS-7) still stood the two helicopter crews idle, arms folded, a few steps from the
+ * fake bombs in the hangar. Three of four independent reviewers flagged it, two as a blocker in nine shots; the third
+ * heard "the crews judged it too dangerous to fetch the aircraft" while they stood by its tail. Nothing in the
+ * staging knew that a thing on the floor was something people keep back from, so nothing kept them back.
+ *
+ * A danger is a thing the people of the story fear or keep back from: a bomb, one they took for a bomb, an explosive, a
+ * gas leak, something on fire. The choreographer marks it where it stages it (PropOutput.danger: true; false where the
+ * people in that shot do not know of it, so it sits unnoticed), and a thing its name or description calls a bomb or an
+ * explosive (DANGER_WORDS) is one wherever it is not marked false. A mark in one scene makes the thing a danger in
+ * every scene of the render that stages it and does not mark it false.
+ *
+ * In a scene with a danger on stage, everyone not handling one (the one who brings one on, carries or sets one down,
+ * and anyone HANDLER_WORDS names: a bomb technician, a firefighter) stands at least clearOf(it) from it, on their side
+ * (the other where theirs has no room), side by side with room between them; where neither side has room, a danger no
+ * one handles is moved aside instead (all the scene's dangers by the same amount, kept in the frame). From when it is
+ * on stage they hold a wary pose they have (peering, pointing, stepping back) instead of a calm one (standing idle,
+ * arms folded, waiting, shrugging), and face it. What could not be done is noted on the scene's row, and the render's
+ * 'danger' check (information only) counts who was kept back or made wary and who is left near or calm beside one as
+ * built.
+ */
+
+/** How far (of the frame's width, a person's middle to the thing's) someone not handling a danger stands from it. */
+export const DANGER_CLEAR = 0.3;
+
+/** How near (of the frame's width) the nearest person to a danger's key stands to be the one moving it. */
+export const HANDLER_REACH = 0.15;
+
+/** How far apart (a share of a person's width) two people kept back stand: their boxes overlap by no more than the rule. */
+const SIDE_BY_SIDE = 1 - MAX_OVERLAP;
+
+/** Where a danger may be moved to (its middle, a share of the frame's width). */
+export const DANGER_SAFE_X = [0.08, 0.92] as const;
+
+/**
+ * A danger by its name or description: a bomb (real, suspected, or a fake taken for one), an explosive, a grenade, a
+ * mine, a gas leak, something on fire. Never what is named for one (a bomb disposal robot, a bomb shelter, an
+ * explosives detector, a fire engine, a fireplace, a campfire): those are not dangers, and fire is a danger only
+ * where something is said to be on fire or ablaze.
+ */
+export const DANGER_WORDS =
+  /\b(?:bombs?(?![- ](?:disposal|squad|technicians?|techs?|experts?|suits?|robots?|shelters?|proof|sniffing|sniffer|detectors?|units?|teams?|bays?|doors?|bayed|threats?|scare|hoax(?:es)?|warnings?|calls?|alerts?))|explosives?(?![- ](?:detectors?|experts?|technicians?|officers?|sniffing|sniffer|dogs?|units?|teams?))|explosive (?:devices?|charges?)|grenades?|dynamite|detonators?|land ?mines?|IEDs?|molotov|unexploded|gas leaks?|leaking gas|toxic (?:gas|fumes|spill)|radioactive (?:waste|material|source)s?|on fire|ablaze|in flames|burning (?:cars?|houses?|buildings?|wrecks?|vehicles?|trucks?|barrels?|oil))\b/i;
+
+/** Who handles a danger by their name or description: a bomb technician, a bomb squad, a firefighter. */
+export const HANDLER_WORDS = /\b(?:bomb[- ](?:technicians?|techs?|squads?|disposal|experts?|teams?|units?)|bomb-disposal|EOD|sappers?|deminers?|fire ?fighters?|fire ?(?:men|man)|fire brigade|hazmat|explosives? (?:experts?|technicians?|officers?))\b/i;
+
+/** A calm pose by its words: standing idle, arms folded, waiting, shrugging, chatting, smiling. */
+export const CALM_POSE = /(?:^|-)(?:base|neutral|idle|arms-folded|arms-crossed|folded|crossed|waiting|wait|relaxed|relax|smiling|smile|chatting|chat|laughing|laugh|leaning|lean|shrug|shrugging|yawn|yawning|hands-in-pockets|pockets|thumbs-up|waving|wave|nodding|nod|bored|chill|casual|sipping|sip)(?:-|$)/;
+
+/** A wary pose by its words, the most telling first: peering, peeking, pointing, stepping back, flinching. */
+export const WARY_POSES: readonly RegExp[] = [
+  /(?:^|-)peer(?:ing|s)?(?:-|$)/,
+  /(?:^|-)peek(?:ing|s)?(?:-|$)/,
+  /(?:^|-)point(?:ing|s)?(?:-|$)/,
+  /(?:^|-)step(?:s|ping)?-back(?:-|$)|(?:^|-)back(?:ing)?-away(?:-|$)|(?:^|-)walking-backward(?:-|$)/,
+  /(?:^|-)(?:flinch(?:ing|es)?|recoil(?:ing|s)?|cower(?:ing|s)?|startled|alarmed|afraid|scared|fear(?:ful)?|shock(?:ed)?|worried|nervous|tense|gasp(?:ing)?|hands-up)(?:-|$)/,
+  /(?:^|-)(?:frozen|freeze|eyebrows-up|surprised|staring|stare|warn(?:ing)?|stop)(?:-|$)/,
+];
+
+/** The rank of a pose among the wary ones (0 is the most telling), or null for one that is not. */
+export const waryRank = (pose: string): number | null => {
+  const i = WARY_POSES.findIndex((r) => r.test(pose));
+  return i < 0 ? null : i;
+};
+
+/** The pose of a sprite ("neutral" for a base drawing), or null for a sprite that is not a person's. */
+export const poseOfSprite = (sprite: string): string | null => {
+  const need = needOfPath(sprite);
+  if (!need) return null;
+  return need.kind === 'character' ? 'neutral' : need.kind === 'pose' ? need.key.split('/')[1]! : null;
+};
+
+/** A calm pose: one CALM_POSE names (the base drawing is one), never one that is wary. */
+export const calmPose = (pose: string): boolean => waryRank(pose) === null && CALM_POSE.test(pose);
+
+/**
+ * How far someone not handling a danger stands from its middle: DANGER_CLEAR, more for a big thing (a car on fire), at
+ * the staging's size; `scale` times that where the scene is drawn smaller (dangerScale).
+ */
+export const clearOf = (prop: Pick<StageProp, 'height'>, scale = 1): number => DANGER_CLEAR * scale + Math.max(0, prop.height - 0.15 * scale) / FRAME_ASPECT;
+
+/**
+ * How large a scene's people are drawn against the staging's (its standing adult, STAGED_ADULT), never more than 1: the
+ * scene builder lays a staging on its set at the set's own scale (KI-694), so story 1's hangar crews, staged 0.55 of
+ * the frame tall, are drawn 0.13 of the set's picture tall, the camera closer; a clearance of the staging's frame is
+ * that much less of the set's. The middle of the people's heights; nobody: 1.
+ */
+export function dangerScale(actors: readonly Pick<StageActor, 'height'>[]): number {
+  if (!actors.length) return 1;
+  const hs = actors.map((a) => a.height).sort((m, n) => m - n);
+  const mid = hs.length % 2 ? hs[(hs.length - 1) / 2]! : (hs[hs.length / 2 - 1]! + hs[hs.length / 2]!) / 2;
+  return Math.min(1, mid / STAGED_ADULT);
+}
+
+/** A danger staged in a scene: the prop, its key, where it comes to rest, and from when it is on stage. */
+interface Staged {
+  prop: StageProp;
+  key: string;
+  x: number;
+  fromMs: number;
+  clear: number;
+}
+
+const stagedDangers = (props: readonly StageProp[], danger: (p: StageProp, key: string) => boolean, scale = 1): Staged[] =>
+  props.flatMap((p) => {
+    const key = needOfPath(p.sprite)?.key;
+    const last = p.keys.at(-1)!;
+    // Off the frame at its rest (thrown out, carried away): it is not standing there.
+    if (!key || !danger(p, key) || last.x < 0 || last.x > 1) return [];
+    return [{ prop: p, key, x: last.x, fromMs: p.keys[0]!.atMs, clear: clearOf(p, scale) }];
+  });
+
+const onStageAt = (a: StageActor, t: number, sceneMs: number): boolean => a.enter.atMs <= t && (a.exit?.atMs ?? sceneMs) > t;
+const onStageWith = (a: StageActor, fromMs: number, sceneMs: number): boolean => a.enter.atMs < sceneMs && (a.exit?.atMs ?? sceneMs) > fromMs;
+const moves = (p: StageProp): boolean => p.keys.some((k, i) => i > 0 && (Math.abs(k.x - p.keys[i - 1]!.x) > 0.01 || Math.abs(k.y - p.keys[i - 1]!.y) > 0.01));
+
+/**
+ * The actors who handle a danger: anyone HANDLER_WORDS names (by the character they play), and the one nearest each of
+ * its keys within HANDLER_REACH where it is moved (carried, set down, thrown), or where it is brought on after the
+ * scene opens (at its first key, a beat after the first thing on stage: what is there as the scene opens was there
+ * before it).
+ */
+function handlersOf(actors: readonly StageActor[], d: Staged, sceneMs: number, opening: number, handler: (character: string) => boolean): Set<string> {
+  const out = new Set(
+    actors.filter((a) => {
+      const who = personOf(a);
+      return !!who && handler(who);
+    }).map((a) => a.id),
+  );
+  const keys = d.prop.keys;
+  const at = moves(d.prop) ? keys : keys[0]!.atMs >= opening + PROP_OPENING_MS ? [keys[0]!] : [];
+  for (const k of at) {
+    const near = actors.filter((a) => onStageAt(a, k.atMs, sceneMs) && Math.abs(a.x - k.x) <= HANDLER_REACH).sort((m, n) => Math.abs(m.x - k.x) - Math.abs(n.x - k.x))[0];
+    if (near) out.add(near.id);
+  }
+  return out;
+}
+
+export interface KeptBack {
+  params: Pick<RenderStageParams, 'actors' | 'props'>;
+  /** The scene's dangers on stage (their prop keys). */
+  dangers: string[];
+  /** Actor ids of those not handling one (each faces the nearest as built). */
+  watchers: string[];
+  /** Actor ids moved away from a danger. */
+  moved: string[];
+  /** Actor ids given a wary pose for a calm one. */
+  wary: string[];
+  /** Prop ids of dangers moved aside, where the people had no room. */
+  shifted: string[];
+  /** Actor ids left near a danger (no room) or calm beside it (no wary drawing). */
+  left: string[];
+  /** The wary poses given that are requested in this render rather than drawn already (character/pose). */
+  asked: string[];
+  notes: string[];
+}
+
+export interface DangerOpts {
+  sceneMs: number;
+  /** Whether a prop (by its key, as staged) is a danger in this scene. */
+  danger: (prop: StageProp, key: string) => boolean;
+  /** Whether a character (by its key) handles a danger (HANDLER_WORDS on its name or description). */
+  handler: (character: string) => boolean;
+  /** The poses a character has or may be drawn in in this render (by pose key, without "neutral"). */
+  poses: (character: string) => readonly string[];
+  /** Whether a pose of a character is drawn already (else it is one requested in this render). */
+  drawn: (character: string, pose: string) => boolean;
+  /** Where people may stand across the frame. */
+  safe: readonly [number, number];
+}
+
+/** The words a scene's row carries for someone left near or calm beside a danger. */
+export const DANGER_LEFT_NOTE = 'is left near or calm beside';
+
+/**
+ * Spots for people on one side of the dangers, in their order from the nearest to the farthest: each at least `edge`
+ * away (where the dangers' clearance ends), side by side with the one before, and where they stand when that is
+ * already so; those who would run past the frame's safe edge are packed back toward the dangers (never nearer than
+ * `edge`). Null where they do not fit. Someone already standing past the safe edge may stay there.
+ */
+function sideSpots(people: readonly StageActor[], edge: number, dir: 1 | -1, safe: readonly [number, number]): Map<string, number> | null {
+  const order = [...people].sort((m, n) => dir * (m.x - n.x));
+  // Distances out from the dangers' middle, along this side: u = dir × x.
+  const own = order.map((a) => dir * a.x);
+  const gap = order.map((a, i) => (i ? (halfWidth(order[i - 1]!) + halfWidth(a)) * SIDE_BY_SIDE : 0));
+  const far = dir > 0 ? safe[1] : -safe[0];
+  const u: number[] = [];
+  for (let i = 0; i < order.length; i++) u.push(Math.max(own[i]!, i ? u[i - 1]! + gap[i]! : dir * edge));
+  for (let i = order.length - 1; i >= 0; i--) {
+    const cap = i === order.length - 1 ? Math.max(far, own[i]!) : u[i + 1]! - gap[i + 1]!;
+    u[i] = Math.min(u[i]!, cap);
+  }
+  if (order.some((_, i) => u[i]! < (i ? u[i - 1]! + gap[i]! : dir * edge) - 1e-9 || (u[i]! > far + 1e-9 && u[i] !== own[i]))) return null;
+  return new Map(order.map((a, i) => [a.id, Math.round(dir * u[i]! * 1000) / 1000]));
+}
+
+/** Where the dangers keep people from: each one's clearance on both sides, those that touch merged into one block. */
+function blocksOf(dangers: readonly Staged[]): { lo: number; hi: number; mid: number }[] {
+  const spans = dangers.map((d) => ({ lo: d.x - d.clear, hi: d.x + d.clear, xs: [d.x] })).sort((m, n) => m.lo - n.lo);
+  const out: { lo: number; hi: number; xs: number[] }[] = [];
+  for (const s of spans) {
+    const last = out.at(-1);
+    if (last && s.lo < last.hi) {
+      last.hi = Math.max(last.hi, s.hi);
+      last.xs.push(...s.xs);
+    } else out.push({ ...s, xs: [...s.xs] });
+  }
+  return out.map((b) => ({ lo: b.lo, hi: b.hi, mid: (Math.min(...b.xs) + Math.max(...b.xs)) / 2 }));
+}
+
+/**
+ * Stands the watchers clear of the dangers: each with the block of clearance nearest them, those on each side of it (by
+ * where they stand against its dangers' middle) at that side's edge, side by side, and those that do not fit on theirs
+ * on the other, never past the next block or the frame's safe edge. Returns the spots and who could not be placed.
+ */
+function standClear(watchers: readonly StageActor[], dangers: readonly Staged[], safe: readonly [number, number]): { spots: Map<string, number>; unplaced: string[] } {
+  const blocks = blocksOf(dangers);
+  const spots = new Map<string, number>();
+  const unplaced: string[] = [];
+  const nearest = (a: StageActor) => blocks.reduce((m, b, j) => (Math.max(0, b.lo - a.x, a.x - b.hi) < Math.max(0, blocks[m]!.lo - a.x, a.x - blocks[m]!.hi) ? j : m), 0);
+  blocks.forEach((b, j) => {
+    const mine = watchers.filter((a) => nearest(a) === j);
+    if (!mine.length) return;
+    const leftSafe = [Math.max(safe[0], blocks[j - 1]?.hi ?? -Infinity), safe[1]] as const;
+    const rightSafe = [safe[0], Math.min(safe[1], blocks[j + 1]?.lo ?? Infinity)] as const;
+    const left = mine.filter((a) => a.x < b.mid);
+    const right = mine.filter((a) => a.x >= b.mid);
+    // As many as fit stay on their side, the nearest the dangers first; as many of the rest as fit go to the other
+    // side, the nearest the dangers first, beside those there (so a side without room sends its farthest over); the
+    // rest are left where they are (with the narrator's corner on screen, story 1's hangar had room for one crew
+    // beyond the boxes and none before them).
+    const sides = { [-1]: { edge: b.lo, bounds: leftSafe, people: [] as StageActor[] }, [1]: { edge: b.hi, bounds: rightSafe, people: [] as StageActor[] } };
+    const rest: StageActor[] = [];
+    for (const [side, dir] of [
+      [left, -1],
+      [right, 1],
+    ] as const) {
+      const order = [...side].sort((m, n) => dir * (m.x - n.x));
+      // The nearest first; else the farthest (someone already out past the frame's safe edge may stay there while the
+      // one nearer has no room).
+      let stay: StageActor[] = [];
+      for (let k = order.length; k > 0 && !stay.length; k--) {
+        for (const group of [order.slice(0, k), order.slice(order.length - k)]) {
+          const fit = sideSpots(group, sides[dir].edge, dir, sides[dir].bounds);
+          if (!fit) continue;
+          for (const [id, x] of fit) spots.set(id, x);
+          stay = group;
+          break;
+        }
+      }
+      sides[dir].people.push(...stay);
+      rest.push(...order.filter((a) => !stay.includes(a)));
+    }
+    // Each side's rest, the nearest first (those of one side only ever go to the other).
+    for (const a of rest) {
+      const other = sides[a.x < b.mid ? 1 : -1];
+      const fit = sideSpots([...other.people, a], other.edge, a.x < b.mid ? 1 : -1, other.bounds);
+      if (!fit) {
+        unplaced.push(a.id);
+        continue;
+      }
+      other.people.push(a);
+      for (const [id, x] of fit) spots.set(id, x);
+    }
+  });
+  return { spots, unplaced };
+}
+
+/**
+ * Keeps everyone not handling a danger back from it and wary while it is on stage (see above). The actors and any
+ * danger moved aside are new objects; everything else is as it was.
+ */
+export function keptFromDanger(p: Pick<RenderStageParams, 'actors' | 'props'>, o: DangerOpts): KeptBack {
+  let dangers = stagedDangers(p.props, o.danger);
+  const out: KeptBack = { params: p, dangers: [...new Set(dangers.map((d) => d.key))], watchers: [], moved: [], wary: [], shifted: [], left: [], asked: [], notes: [] };
+  if (!dangers.length) return out;
+  // The scene opens with the first thing on stage (the first word heard over it).
+  const opening = Math.min(...p.actors.map((a) => a.enter.atMs), ...p.props.map((x) => x.keys[0]!.atMs));
+  // Whoever handles one of the scene's dangers handles them all (the one who sets down a pair of bombs is not kept
+  // back from the second).
+  const handlers = new Set(dangers.flatMap((d) => [...handlersOf(p.actors, d, o.sceneMs, opening, o.handler)]));
+  const watching = (a: StageActor, ds: readonly Staged[]) => (handlers.has(a.id) ? [] : ds.filter((d) => onStageWith(a, d.fromMs, o.sceneMs)));
+  const watchers = p.actors.filter((a) => watching(a, dangers).length > 0);
+  out.watchers = watchers.map((a) => a.id);
+  if (!watchers.length) return out;
+  const tooNear = (x: number, ds: readonly Staged[]) => ds.some((d) => Math.abs(x - d.x) < d.clear - 1e-9);
+  let { spots, unplaced } = standClear(watchers, dangers, o.safe);
+  let props = p.props;
+  // No room for everyone: dangers no one handles and that stay put are moved aside (all by the same amount, the least
+  // that gives everyone room, kept in the frame), away from the side the people stand on.
+  if (unplaced.length && blocksOf(dangers).length === 1 && handlers.size === 0 && dangers.every((d) => !moves(d.prop))) {
+    const mid = (Math.min(...dangers.map((d) => d.x)) + Math.max(...dangers.map((d) => d.x))) / 2;
+    const rightward = watchers.filter((a) => a.x >= mid).length;
+    const dir = rightward >= watchers.length - rightward ? -1 : 1;
+    const room = dir < 0 ? Math.min(...dangers.map((d) => d.x)) - DANGER_SAFE_X[0] : DANGER_SAFE_X[1] - Math.max(...dangers.map((d) => d.x));
+    for (let step = 0.01; step <= room + 1e-9; step += 0.01) {
+      const by = Math.round(dir * step * 1000) / 1000;
+      const moved = dangers.map((d) => ({ ...d, x: Math.round((d.x + by) * 1000) / 1000 }));
+      const tried = standClear(watchers, moved, o.safe);
+      if (tried.unplaced.length) continue;
+      dangers = moved;
+      ({ spots, unplaced } = tried);
+      const ids = new Set(moved.map((d) => d.prop.id));
+      props = p.props.map((x) => (ids.has(x.id) ? { ...x, keys: x.keys.map((k) => ({ ...k, x: Math.round((k.x + by) * 1000) / 1000 })) } : x));
+      out.shifted = [...ids];
+      out.notes.push(`${out.dangers.join(', ')} moved aside ${Math.abs(by)} of the frame (a danger, and no room for the people not handling it to stand back from it otherwise)`);
+      break;
+    }
+  }
+  const actors = p.actors.map((a) => {
+    const near = watching(a, dangers);
+    if (!near.length) return a;
+    const who = personOf(a) ?? a.id;
+    const names = [...new Set(near.map((d) => d.key))].join(', ');
+    const x = spots.get(a.id) ?? a.x;
+    const left = tooNear(x, near);
+    if (x !== a.x) {
+      out.moved.push(a.id);
+      out.notes.push(`actor "${a.id}" (${who}) kept back from ${names} (a danger they do not handle): x ${a.x} → ${x}`);
+    }
+    // Wary while it is there: each calm pose from when the first danger is on stage becomes the most telling wary pose
+    // the person has (one they take in this scene first), the same one throughout.
+    const from = Math.min(...near.map((d) => d.fromMs));
+    const character = personOf(a);
+    const own = a.poses.map((q) => poseOfSprite(q.sprite)).filter((q): q is string => !!q && waryRank(q) !== null);
+    const all = character ? o.poses(character).filter((q) => waryRank(q) !== null) : [];
+    const best = (xs: readonly string[]) => [...xs].sort((m, n) => waryRank(m)! - waryRank(n)! || Number(!o.drawn(character!, m)) - Number(!o.drawn(character!, n)))[0];
+    const pick = character ? (best(own) ?? best(all)) : undefined;
+    let calm = false;
+    const poses = a.poses.map((q, i) => {
+      const end = a.poses[i + 1]?.atMs ?? o.sceneMs;
+      const pose = poseOfSprite(q.sprite);
+      if (end <= from || !pose || !calmPose(pose)) return q;
+      if (!pick || !character) {
+        calm = true;
+        return q;
+      }
+      return { ...q, sprite: spritePath.pose(character, pick) };
+    });
+    const changed = poses.some((q, i) => q !== a.poses[i]);
+    if (changed) {
+      out.wary.push(a.id);
+      if (character && pick && !o.drawn(character, pick)) out.asked.push(`${character}/${pick}`);
+      out.notes.push(`actor "${a.id}" (${who}) wary while ${names} is on stage: calm pose(s) → "${pick}"`);
+    }
+    if (left || calm) {
+      out.left.push(a.id);
+      out.notes.push(`actor "${a.id}" (${who}) ${DANGER_LEFT_NOTE} ${names}: ${[left ? 'no room to stand back' : '', calm ? 'no wary drawing' : ''].filter(Boolean).join(', ')}`);
+    }
+    // Facing it: the nearest danger, where it rests.
+    const toward = near.reduce((m, d) => (Math.abs(d.x - x) < Math.abs(m.x - x) ? d : m)).x;
+    const flip = Math.abs(toward - x) > 0.02 ? x > toward : !!a.flip;
+    if (x === a.x && !changed && flip === !!a.flip) return a;
+    const { flip: _was, ...rest } = a;
+    return { ...rest, x, poses, ...(flip ? { flip: true } : {}) };
+  });
+  out.asked = [...new Set(out.asked)];
+  return { ...out, params: { ...p, actors, props } };
+}
+
+/** A scene's dangers and who watches them, as the plan staged it (PlannedScene.danger). */
+export interface SceneDanger {
+  /** The dangers' prop keys. */
+  keys: string[];
+  /** The actor ids of those not handling one. */
+  watchers: string[];
+  /** How many of them the plan moved back, how many it made wary, and how many dangers it moved aside. */
+  moved: number;
+  wary: number;
+  shifted: number;
+}
+
+/** The x each watcher faces in a scene as built: the nearest danger's middle where it rests (absent: none on stage). */
+export function facingDanger(p: Pick<RenderStageParams, 'actors' | 'props'>, d: SceneDanger | undefined): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!d?.keys.length) return out;
+  const at = p.props.flatMap((x) => {
+    const key = needOfPath(x.sprite)?.key;
+    const last = x.keys.at(-1)!;
+    return key && d.keys.includes(key) && last.x >= 0 && last.x <= 1 && x.attachTo === undefined ? [last.x] : [];
+  });
+  if (!at.length) return out;
+  for (const a of p.actors) {
+    if (!d.watchers.includes(a.id)) continue;
+    const x = at.reduce((m, n) => (Math.abs(n - a.x) < Math.abs(m - a.x) ? n : m));
+    if (Math.abs(x - a.x) > 0.02) out.set(a.id, x);
+  }
+  return out;
+}
+
+/**
+ * Where people kept back may stand as built (their middles): inside the frame by the widest of them, on the set's
+ * stretch of floor, and clear of the narrator's corner (on whichever side it is) where he is on screen.
+ */
+export function dangerSafe(p: Pick<RenderStageParams, 'actors'>, floor?: { x0: number; x1: number } | null, corner?: { x0: number; x1: number } | null): readonly [number, number] {
+  const half = Math.max(0, ...p.actors.map(halfWidth));
+  let lo = Math.max(SAFE_EDGE + half, (floor?.x0 ?? 0) + half);
+  let hi = Math.min(1 - SAFE_EDGE - half, (floor?.x1 ?? 1) - half);
+  if (corner && corner.x0 + corner.x1 < 1) lo = Math.max(lo, corner.x1 + half);
+  else if (corner) hi = Math.min(hi, corner.x0 - half);
+  return [lo, hi];
+}
+
+/** How far in from the frame's edge (of its width) a kept-back person's drawing ends, as the spacing keeps it. */
+const SAFE_EDGE = 0.04;
+
+/**
+ * The plan's keep-back again on a scene as the builder has it (THREAT-1, KI-835): the builder stands people where they
+ * stood in the place before (CUT-2), and each danger lies where it was set down (KI-766), so the plan's spots alone
+ * left story 1's crews where they stood by the hangar's helicopter from the first shot, a quarter of the frame from
+ * the boxes the masked man set down at his feet. The watchers the plan found (`d.watchers`: never whoever handles a
+ * danger) are stood clear of the dangers where they now rest, at the scene's size (dangerScale), within `safe`
+ * (dangerSafe), as standClear stands them;
+ * nothing else changes (the plan made them wary; a danger stays where the place left it). The spacing that follows keeps
+ * them apart, the place's next shots keep them where they stand, and the story's next build stands them there from
+ * their first shot of the place (KI-774), so no cut moves them.
+ */
+export function keptBackAsBuilt(p: RenderStageParams, d: SceneDanger | undefined, o: { sceneMs: number; safe: readonly [number, number] }): { params: RenderStageParams; notes: string[] } {
+  const same = { params: p, notes: [] as string[] };
+  if (!d?.keys.length || !d.watchers.length) return same;
+  const dangers = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined),
+    (_q, k) => d.keys.includes(k),
+    dangerScale(p.actors),
+  );
+  const near = (a: StageActor) => dangers.filter((x) => onStageWith(a, x.fromMs, o.sceneMs));
+  const watchers = p.actors.filter((a) => d.watchers.includes(a.id) && near(a).length > 0);
+  if (!watchers.some((a) => near(a).some((x) => Math.abs(a.x - x.x) < x.clear - 1e-9))) return same;
+  const { spots } = standClear(watchers, dangers, o.safe);
+  const notes: string[] = [];
+  const actors = p.actors.map((a) => {
+    const x = spots.get(a.id);
+    if (x === undefined || Math.abs(x - a.x) < 1e-6) return a;
+    notes.push(`actor "${a.id}" (${personOf(a) ?? a.id}) kept back from ${[...new Set(near(a).map((n) => n.key))].join(', ')} where it lies as built (a danger they do not handle): x ${Math.round(a.x * 1000) / 1000} → ${x}`);
+    return { ...a, x };
+  });
+  return notes.length ? { params: { ...p, actors }, notes } : same;
+}
+
+/** Someone left near or calm beside a danger in a scene as built. */
+export interface NearDanger {
+  /** The scene (its id). */
+  scene: string;
+  /** The person (the character they play, else the actor's id). */
+  who: string;
+  /** The danger (its prop key). */
+  danger: string;
+  near: boolean;
+  calm: boolean;
+  detail: string;
+}
+
+/**
+ * How much nearer than its clearance someone may stand once the scene builder has spaced them, before it counts (at the
+ * staging's size).
+ */
+const NEAR_SLACK = 0.03;
+
+/**
+ * Who is left near or calm beside a danger in the scenes as built (see above): the scene builder keeps people where
+ * they stood in a place and spaces them by their drawings, so what the plan did is measured again on what is drawn, at
+ * the scene's size (dangerScale). `dangers` is each scene's dangers and watchers, as the plan staged them. One entry per
+ * person: near where they stand within any danger's clearance, calm where a calm pose of theirs shows while one is on
+ * stage, named by the nearest; how far from it at the staging's size.
+ */
+export function dangersLeft(scenes: readonly { id: string; template: string; params: unknown; startMs: number; endMs: number }[], dangers: ReadonlyMap<string, SceneDanger>): NearDanger[] {
+  const out: NearDanger[] = [];
+  for (const s of scenes) {
+    const d = dangers.get(s.id);
+    if (s.template !== 'stage' || !d?.keys.length || !d.watchers.length) continue;
+    const p = s.params as RenderStageParams;
+    const sceneMs = s.endMs - s.startMs;
+    const scale = dangerScale(p.actors);
+    const staged = stagedDangers(
+      p.props.filter((q) => q.attachTo === undefined),
+      (_q, k) => d.keys.includes(k),
+      scale,
+    );
+    for (const a of p.actors) {
+      const onWith = d.watchers.includes(a.id) ? staged.filter((x) => onStageWith(a, x.fromMs, sceneMs)) : [];
+      if (!onWith.length) continue;
+      const nearest = onWith.reduce((m, x) => (Math.abs(a.x - x.x) < Math.abs(a.x - m.x) ? x : m));
+      const near = onWith.some((x) => Math.abs(a.x - x.x) < x.clear - NEAR_SLACK * scale);
+      const from = Math.min(...onWith.map((x) => x.fromMs));
+      // A calm pose seen while it is on stage (not one held before they come on: render 4's crew drawn in their base
+      // pose until they pop up at 320 ms).
+      const gone = a.exit?.atMs ?? sceneMs;
+      const calm = a.poses.some((q, i) => Math.min(a.poses[i + 1]?.atMs ?? sceneMs, gone) > Math.max(q.atMs, a.enter.atMs, from) && calmPose(poseOfSprite(q.sprite) ?? ''));
+      if (!near && !calm) continue;
+      const who = personOf(a) ?? a.id;
+      const far = Math.round((Math.abs(a.x - nearest.x) / scale) * 100);
+      out.push({ scene: s.id, who, danger: nearest.key, near, calm, detail: `${s.id}: ${who} ${[near ? `stands ${far}% of the frame from` : '', calm ? 'is calm beside' : ''].filter(Boolean).join(' and ')} ${nearest.key}` });
+    }
+  }
+  return out;
+}
+
+/** How many are named in the check's detail. */
+const NAMED = 5;
+
+/**
+ * The render's 'danger' check (information only, INFORMATION_CHECKS): the scenes with a danger on stage, who the plan
+ * kept back or made wary, and who is left near or calm beside one as built.
+ */
+export function dangerCheck(found: readonly NearDanger[], planned: readonly { danger?: SceneDanger }[]): AnimationCheck {
+  const staged = planned.flatMap((x) => (x.danger?.keys.length ? [x.danger] : []));
+  const o = { scenes: staged.length, moved: staged.reduce((n, d) => n + d.moved, 0), wary: staged.reduce((n, d) => n + d.wary, 0), shifted: staged.reduce((n, d) => n + d.shifted, 0) };
+  const named = found.slice(0, NAMED).map((f) => f.detail).join('; ');
+  return {
+    name: 'danger',
+    ok: found.length === 0,
+    detail: `${o.scenes} scene(s) with a danger on stage; ${o.moved} person(s) kept back from one, ${o.wary} made wary and ${o.shifted} danger(s) moved aside at staging; ${found.length} left near or calm beside one${found.length ? `: ${named}${found.length > NAMED ? `; … (${found.length - NAMED} more)` : ''}` : ''}`,
+  };
+}

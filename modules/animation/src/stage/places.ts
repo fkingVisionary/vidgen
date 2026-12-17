@@ -1975,9 +1975,10 @@ const groupFacing = (a: StageActor, group: readonly StageActor[]): boolean => {
  * it, when and to which way (true: mirrored), none after `until`. Someone already here at the cut (`held`) starts the
  * way the shot faces them then (keepFacing's: the way they faced when the story last left the place).
  */
-function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seated: ((sprite: string) => boolean) | undefined, until: number): { start: boolean; turns: { atMs: number; to: boolean }[]; walksOn: boolean; turn: number | null; out: boolean | null } {
-  const alone = all.length === 1;
-  const target = groupFacing(a, all);
+function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seated: ((sprite: string) => boolean) | undefined, until: number, toward?: number): { start: boolean; turns: { atMs: number; to: boolean }[]; walksOn: boolean; turn: number | null; out: boolean | null } {
+  // Someone kept back from a danger faces it (THREAT-1), alone or not; everyone else faces the group.
+  const alone = all.length === 1 && toward === undefined;
+  const target = toward !== undefined ? a.x > toward : groupFacing(a, all);
   const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
   let start = target;
   let turn: number | null = null;
@@ -2035,13 +2036,13 @@ function turnTime(a: StageActor, from: number, until: number): number | null {
  * Each turn starts a pose (the one showing, again, where none starts there), so withHeadsKept keeps the head in its
  * place across it.
  */
-export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>, seated?: (sprite: string) => boolean): { params: RenderStageParams; notes: string[] } {
+export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>, seated?: (sprite: string) => boolean, toward?: ReadonlyMap<string, number>): { params: RenderStageParams; notes: string[] } {
   const all = p.actors;
   const until = sceneMs - TURN_GAP;
   const said = { held: 0, walkOn: 0, arrive: 0, walkOff: 0, faced: 0 };
   let changed = false;
   const actors = all.map((a) => {
-    const { start, turns: ways, walksOn, turn, out } = facedBy(a, all, held.has(a.id), seated, until);
+    const { start, turns: ways, walksOn, turn, out } = facedBy(a, all, held.has(a.id), seated, until, toward?.get(a.id));
     if (walksOn) {
       if (start !== facingAt(a, 0)) said.walkOn += 1;
     } else if (!held.has(a.id) && start !== facingAt(a, 0)) said.faced += 1;

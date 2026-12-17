@@ -4159,3 +4159,65 @@ Alternatives not taken: letting the choreographer ask newCast for a person of th
 the cast, and a request is checked against no description of the group); asking the art director for two people for
 every group (more pictures in every render, for shots that may stage one); showing the same drawing twice (SW-051); a
 member drawn for every repeat (a third, a fourth: a picture each, for repeats a crowd card could show).
+
+## SW-096: No one stands calm beside a danger: code keeps everyone not handling it back, wary and facing it
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no change to the approved
+look; a wary pose is drawn only where the choreographer asked for it, as any new pose is, held to the render's ceiling).
+It serves SW-031 (a shot shows the people of the story doing what the narration says) and the owner's rejection of story
+1's first scene (a robber over two calm hangar workers): no one stands calm beside a danger. From story 1 in full as the
+system staged it (SYS-7). Built as KI-835.
+
+- **Why.** Story 1 in full as the system staged it stood the two helicopter crews idle, arms folded, a few steps from
+  the fake bombs in the hangar, while the narration said the crews judged it too dangerous to fetch the aircraft. Three
+  of four independent reviewers flagged it, two as a blocker in nine shots. Nothing in the staging knew that a thing on
+  the floor was one people keep back from: people were spaced from each other, never from a bomb, and the scene builder
+  stood the crews where they stood in the hangar before the boxes came (CUT-2). As built, 6 people were left calm beside
+  the boxes.
+- **What is decided.** A danger is a thing the people of the story fear or keep back from: a bomb, one they took for a
+  bomb, an explosive, a fire, a gas leak. The choreographer marks it ("danger": true; false where the people in that
+  shot do not know of it), and one its name or description calls so is one wherever it is not marked false; a mark in
+  one scene makes it one in every scene of the render that does not mark it false. One pictured in a thought bubble, or
+  off the frame where it rests, is not. While it is on stage, everyone not handling it stands well back from it (a third
+  of the frame from its middle, more for a big thing), side by side on their side, those with no room there on the
+  other, never packed past the frame's safe edge; holds a wary pose instead of a calm one; and faces it. Those handling
+  it are left alone: anyone named for it (a bomb technician, a firefighter), the one who carries or moves it, the one
+  who brings it on; whoever handles one handles all the scene's dangers. With no room either side and no one handling
+  them, the dangers are moved aside together, the least that gives room; with someone handling them they stay, and
+  whoever has no room is left and counted. The rule holds as the scene is built, at the set's own scale, as well as in
+  the plan.
+- **What is built.** `stage/danger.ts`: `DANGER_WORDS`, `HANDLER_WORDS`, the calm and wary poses (`calmPose`,
+  `WARY_POSES`), `clearOf` (`DANGER_CLEAR`, 0.3, plus a big thing's height), `keptFromDanger` (the plan: `standClear`
+  and `sideSpots` place the people, the dangers moved aside where they must be and may be, calm poses swapped for the
+  person's wary ones, a wary pose asked for in newCast drawn, notes for whoever is left), `keptBackAsBuilt` (the scene
+  builder, after `standWhereNeeded`: the plan's watchers on stage with a danger stood clear of where it lies as built,
+  at `dangerScale`, within `dangerSafe`: the frame's safe edge, the set's floor and clear of the narrator's corner; x
+  only, so the place keeps them there from their first shot of it), `facingDanger` (each watcher faces the nearest
+  danger, through `faceTheAction`'s `toward`), and `dangersLeft` with `dangerCheck` (the report's 'danger' check,
+  information only). `PropOutput.danger` (`stage/schemas.ts`); the plan reads the marks across the render and its own
+  names (`stage/plan.ts`); the choreographer is told the rule (`DANGER_RULE`, staging prompt 11), and the cast list
+  marks a prop its description calls a bomb.
+- **How it was measured.** No spend. Story 1 (render 4's staging through the plan's rules with the danger marks the rule
+  asks for, then the scene builder): the plan marks a danger in 8 hangar scenes, keeps 14 people back, makes 9 wary and
+  moves no danger; as built, people left calm beside the boxes 6 to 0, none near. The crews stand about 0.21 of the set
+  from the boxes, drawn 0.13 of it tall (clear at the set's scale), and turn to face the boxes; the two already standing
+  there at the cut turn a moment in. A two-shot story through the full scene builder stands the crews clear from their
+  first shot of the place, so the cut does not move them; with the narrator's corner taking the room before the box, the
+  one with no room there stands beyond it.
+- **Cost.** No new kind of spend. A wary pose is used only where the person has one or the choreographer asked for one
+  in newCast (a checked request, drawn as any new pose is, about 3 US cents with Seedream 5.5 and 2 to 7 cents for its
+  drawing check, within the render's ceiling and the caps on new poses). Story 1's crews already have wary drawings, so
+  it adds no picture. The staging prompt's version moves (staging 11), so a render's saved staging from before is not
+  reused.
+- **Tests.** 36 new (`threat-1.test.ts`) and 3 changed (the staging prompt's version in `stage-1.test.ts`, the web's
+  check names, the information checks pinned in `sfx.test.ts`); of 81 deliberate breaks of the change, every one failed
+  a test. Three pieces of code the breaks showed did nothing the rest did not were taken out.
+- **Left.** Someone already standing when a danger arrives mid-shot is stood back from the shot's start, not seen to
+  step back. The scene builder never moves a danger. With no room either side someone is left where they stand, and
+  counted.
+
+Alternatives not taken: telling the choreographer only (a model's staging is not held to a distance or a pose; code
+holds it, as it holds spacing); moving every danger to the side of the frame (it is where the story puts it, and one
+being handled goes with its handler); a fixed distance in the frame (on a set its people are drawn small on, a third of
+the frame is far more than a few steps, and pushes them off the set's floor); keeping people back only in the plan (the
+scene builder stands people where the place had them before the danger came, which undid it in story 1).

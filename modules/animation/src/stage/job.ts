@@ -91,6 +91,7 @@ import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type HeadShape,
 import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
+import { dangerCheck, dangersLeft } from './danger.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
@@ -922,6 +923,8 @@ class RenderRun {
         ...(built.heads ? [headsCheck(built.heads)] : []),
         // What became of a person staged twice in a scene (information: GROUP-1, KI-834): where people may be added.
         ...(addsPeople(inputs.guide.content) ? [groupsCheck(built.planned)] : []),
+        // Who is left near or calm beside a danger as built (information: THREAT-1, KI-835): where one was on stage.
+        ...(built.planned.some((x) => x.danger) ? [dangerCheck(dangersLeft(built.final, new Map(built.planned.flatMap((x) => (x.danger ? [[x.id, x.danger] as const] : [])))), built.planned)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
