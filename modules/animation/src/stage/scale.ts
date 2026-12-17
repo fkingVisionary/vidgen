@@ -17,6 +17,11 @@ import { spritePath, type CastPlan } from './types.ts';
  * front of their faces. The one thing a large object does off the ground is fly, where it is an aircraft and its set
  * shows open sky (KI-802, flight.ts): everything here leaves a prop placed in the air alone.
  *
+ * A tall thing that stands on the ground is one too (ACT-1, KI-843): a ladder 1.5, a stepladder 0.9, a lamp post or a
+ * flagpole 1.6, an easel or a coat stand 1. Story 1's "long ladder", a hand-held object to the art director, was cut
+ * to the hand-held cap, half the robber's height beside it, and read as a toy; code now sizes it by its kind, whatever
+ * size the art director gave it (direction.ts), so it stands taller than the man who climbs down it.
+ *
  * The cast library keeps no size for a prop (CastProp has no column for one, and its JSON columns hold the sprite's
  * box and its QA), so a size cannot travel with a reused prop without a migration. Its kind does: a library prop is
  * sized by what its own name and description call it, the same in every render that reuses it.
@@ -125,6 +130,13 @@ const KINDS: readonly (LargeKind & { words: string; models?: string; general?: s
   { kind: 'piano', size: 0.7, words: 'pianos?' },
   { kind: 'chair', size: 0.5, words: 'chairs?|armchairs?|wheelchairs?|sofas?|couch(?:es)?|settees?' },
   { kind: 'table', size: 0.45, words: 'tables?|desks?|workbench(?:es)?' },
+  // Tall things that stand on the ground (ACT-1, KI-843): a stepladder before a ladder; a rope ladder hangs, and is
+  // left as the art director sizes it.
+  { kind: 'stepladder', size: 0.9, words: 'step ?ladders?' },
+  { kind: 'ladder', size: 1.5, words: '(?<!rope )ladders?' },
+  { kind: 'lamp post', size: 1.6, words: 'lamp ?posts?|street ?lamps?' },
+  { kind: 'flagpole', size: 1.6, words: 'flag ?poles?|flagstaffs?' },
+  { kind: 'easel', size: 1, words: 'easels?|coat ?stands?|hat ?stands?' },
 ];
 
 /** Each large kind's words as the last words of a phrase (`re`); its makes and models, and "vehicle", apart; the things it covers, each by its own words. */

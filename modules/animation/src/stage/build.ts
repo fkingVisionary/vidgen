@@ -24,7 +24,7 @@ import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
 import { seatedThrough } from './seated.ts';
-import { SAME_SPOT, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
+import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
@@ -323,6 +323,16 @@ function withPictures<T extends { params: RenderStageParams; notes: string[] }>(
   return { ...f, params: ok.data, notes: [...f.notes, ...laid.notes] };
 }
 
+/** What a scene says of its drawings of someone holding a large thing it shows standing (KI-843): those not shown, and those shown for want of a stand-in. */
+const heldTwiceNotes = (swapped: readonly string[], kept: readonly string[]): string[] => {
+  const named = (xs: readonly string[]) => [...new Set(xs)].map((x) => /([^/]+\/[^/]+)\.png$/.exec(x)?.[1] ?? x);
+  const [gone, stay] = [named(swapped), named(kept)];
+  return [
+    ...(gone.length ? [`${gone.length} drawing(s) of someone with a large thing in their hands that the shot shows standing not shown (${gone.join(', ')}): the person holds another drawing of theirs in the shot (KI-843)`] : []),
+    ...(stay.length ? [`${stay.length} drawing(s) of someone with a large thing in their hands that the shot shows standing shown as drawn, no other drawing of the person in the shot to stand in (${stay.join(', ')}): the thing is on screen twice (KI-843)`] : []),
+  ];
+};
+
 /** What a scene says of its drawings off their person's model (KI-796): those not shown, and those shown for want of a stand-in. */
 const offModelNotes = (swapped: readonly string[], kept: readonly string[]): string[] => {
   const named = (xs: readonly string[]) => [...new Set(xs)].map((x) => /([^/]+\/[^/]+)\.png$/.exec(x)?.[1] ?? x);
@@ -466,7 +476,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
           fits: (p) => vehiclesThatFit(p, { room: a.places!.rooms.get(p.set.background ?? ''), painted: a.surfaces.get(p.set.background ?? '')?.keepClear?.map((k) => k.label), vehicles: a.places!.vehicles, things: a.places!.things, described: a.places!.described?.get(p.set.background ?? '') }).params.props,
         })
       : null;
-  const finals = parked?.size
+  const stood = parked?.size
     ? sat.map((f, i) => {
         const more = parked.get(i);
         if (!f || !more) return f;
@@ -475,6 +485,19 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         return { ...f, params: ok.data, notes: [...f.notes, `${more.added.length} large object(s) a later shot of this visit to the place opens on, standing here from the start: ${namesOf(more.added)} (KI-803)`] };
       })
     : sat;
+  // A drawing of someone with a large thing in their hands where the shot shows it standing (KI-843) has the thing twice,
+  // once at a hand's size: the person holds another drawing of theirs in the shot in its place, as for one off their
+  // model (KI-796); with none to stand in, it is shown as drawn and the scene's notes say so.
+  const finals = a.large
+    ? stood.map((f, i) => {
+        if (!f) return f;
+        const r = withoutOffModel(f.params, holdsStanding(f.params, (sprite) => a.large!.sprites.has(sprite)), { low: lowDrawn, reference: referenceDrawn });
+        if (!r.swapped.length && !r.kept.length) return f;
+        const ok = r.swapped.length ? RenderStageParams.safeParse(r.params) : null;
+        const swapped = !!ok?.success && !stageIssues(ok.data, lengths[i]!).length;
+        return { ...f, params: swapped ? ok!.data! : f.params, notes: [...f.notes, ...heldTwiceNotes(swapped ? r.swapped : [], swapped ? r.kept : [...r.kept, ...r.swapped])] };
+      })
+    : stood;
   // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
   // spaced with room for the poses they take in its later shots (KI-764).
   const prepared = (p: RenderStageParams): RenderStageParams => {

@@ -4767,6 +4767,13 @@ or a drawing.
   render from the plan's words (`planSpec`), once, and kept as it was
   where no redraw passes (`keeps`). A woman whose face the words hide is
   not asked.
+- Tall things at their height, and once (KI-843, SW-104, `KINDS` in
+  `stage/scale.ts`, `holdsStanding` in `stage/prop-cuts.ts`): a ladder, a
+  stepladder, a lamp post, a flagpole, an easel or a coat stand is a large
+  kind, sized by its kind against a person; a drawing of someone with a
+  large thing in their hands is not shown while the shot shows it standing
+  (`withoutOffModel` in `stage/build.ts`, once KI-803 has stood the large
+  things), another drawing of theirs held in its place.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

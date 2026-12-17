@@ -4527,3 +4527,38 @@ it raised four false alarms: a word in the narration often means someone not on 
 a new drawing shows the person's sex (a change of its prompt checks and paints approved drawings again, and it is
 golden-tested); always drawing a reused person again from the plan's words (a painting every render, and a different
 face each time).
+
+## SW-104: A tall thing that stands on the ground is drawn its height, and once
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no new kind of paid call,
+no change to the approved look or to any prompt). It keeps SW-031 (every story shot shows a person of the story doing
+what the narration says), on reviewer B's blocker on story 1 as the system stages it (SYS-7): the robbers' long ladder
+at half the robber's height. Built as KI-843; KI-844 recorded.
+
+- **Why.** A ladder, a lamp post or a flagpole is taller than a person and stands on the ground; to the art director it
+  may be a hand-held thing with no size, and code then cut it to the hand-held cap, half a person. Story 1's ladder,
+  which the robbers climb down into the depot, read as a toy. Drawn at its height, it showed a second fault: a drawing
+  made with the ladder in the robber's hands, at a hand's size, beside it.
+- **What is decided.** Tall things that stand on the ground are large kinds, sized by their kind whatever the art
+  director gave: a ladder 1.5 times a person (not a rope ladder, which hangs), a stepladder 0.9, a lamp post or a
+  flagpole 1.6, an easel, a coat stand or a hat stand 1. Like a vehicle or a wardrobe, a large thing stands on the floor
+  behind people, in no one's hands. A drawing of someone with a large thing in their hands is not shown while the shot
+  shows that thing standing: the person holds another drawing of theirs in the shot instead, as for one off its person's
+  model (KI-796); with none, it is shown and the scene's notes say so.
+- **What is built.** `stage/scale.ts`: five kinds in `KINDS` (`stepladder` before `ladder`; a ladder after "rope" is not
+  one). `stage/prop-cuts.ts`: `holdsStanding` (a pose's name has in hand, by `heldWords`, a large thing resting in the
+  shot: not one riding a shape, a piece of the set or one flying). `stage/build.ts`: once large things stand where a
+  later shot of the visit opens on them (KI-803), each shot's drawings holding one give way to another of the person's
+  (`withoutOffModel`), the shot kept as staged where that would make it invalid; `heldTwiceNotes`.
+- **Cost.** None: the art director's answer is checked again on each load, so story 1's next render gets it with no paid
+  call.
+- **Tests.** 7 unit (`tall.test.ts`); of 18 deliberate breaks, every one failed a test. Story 1 (no spend): the ladder
+  0.285 of the frame tall beside the robber's 0.19, one ladder on screen; continuity flags and empty shots unchanged.
+- **Left.** Someone already in a place cannot walk across it within a shot to the thing they act on (KI-844): the robber
+  breaks the pyramid's glass from a step away, and the ladder stands free on the roof rather than down the hole. A walk
+  within a shot is a larger piece of the stage, planned after the next render.
+
+Alternatives not taken: changing the art director's rule so it sizes a ladder itself (a change of its prompt plans story
+1 again, a paid call, and an answer that leaves the size out still falls to the hand-held cap); hiding the standing
+ladder while the robber's drawing holds one (it would blink on and off: a large thing does not come or go from one frame
+to the next, KI-810); drawing the robber's pose again without the ladder (a painting, the owner's to start).

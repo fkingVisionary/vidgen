@@ -121,6 +121,19 @@ const sameThing = (a: string, b: string) => {
 /** Whether a pose's drawing is named for the thing in their hands (`thing`: a prop's thing words; heldWords, KI-810). */
 const holding = (pose: string, thing: readonly string[]) => heldWords(nameOf(pose)).some((w) => thing.some((t) => sameThing(w, t)));
 
+/**
+ * Whether a pose's drawing has in hand a large thing the shot shows standing (KI-843): the thing drawn twice, once at
+ * a hand's size in the drawing beside itself at its own (story 1's robber `feeding-ladder` beside the long ladder on
+ * the roof). A large thing riding something, a piece of the set or one flying is not standing (as `largeApart` has it).
+ */
+export function holdsStanding(p: Pick<RenderStageParams, 'props'>, large: (sprite: string) => boolean): (pose: string) => boolean {
+  const things = p.props
+    .filter((x) => large(x.sprite) && !x.piece && x.attachTo === undefined && !flies(x))
+    .map((x) => thingWords(nameOf(x.sprite)))
+    .filter((t) => t.length);
+  return (pose) => things.some((t) => holding(pose, t));
+}
+
 /** The drawing a person is drawn from: their poses' folder. */
 const drawingOf = (a: RenderStageParams['actors'][number]) => a.poses[0]!.sprite.split('/').slice(-2, -1)[0] ?? '';
 
