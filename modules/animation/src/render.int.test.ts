@@ -689,6 +689,20 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     await s.runner.drain();
     expect((await db.job.findUniqueOrThrow({ where: { id: a.job.id } })).status).toBe('SUCCEEDED');
 
+    // KI-22: the job of a render already recorded as finished runs again (its own success was lost: a lock lost, or a
+    // stop between the two writes). It renders nothing and pays for nothing: it returns what the render recorded.
+    const finished = await db.animationRender.findUniqueOrThrow({ where: { id: a.render.id } });
+    const calls = JSON.stringify(s.ai.animationCalls);
+    const clips = await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } });
+    await db.job.update({ where: { id: a.job.id }, data: { status: 'QUEUED', lockedAt: null, lockedBy: null, completedAt: null } });
+    expect(await s.runner.drain()).toBe(1);
+    const again = await db.job.findUniqueOrThrow({ where: { id: a.job.id } });
+    expect(again.status).toBe('SUCCEEDED');
+    expect(again.result).toMatchObject({ renderId: a.render.id, assetId: finished.assetId, alreadyFinished: true, checksPassed: finished.checksPassed });
+    expect(JSON.stringify(s.ai.animationCalls)).toBe(calls);
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(clips);
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: a.render.id } })).toEqual(finished);
+
     // B: the same video in 4-second chunks; a restart while the third is drawn.
     const b = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
     let stopping: Promise<void> | null = null;

@@ -26,7 +26,7 @@ import {
   type RenderNarrator,
   type RenderSpec,
 } from '@docengine/core';
-import type { Prisma } from '@docengine/database';
+import type { AnimationRender, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
 import { releaseVision, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
@@ -268,6 +268,10 @@ class RenderRun {
     if (isSample(this.input)) return this.work();
     const row = await ctx.db.animationRender.findUnique({ where: { id: this.input.renderId } });
     if (!row || row.projectId !== ctx.project.id) throw new NonRetryableError(`Render ${this.input.renderId} is not this project's`);
+    // A render already recorded as finished is never rendered, or paid for, again (KI-22): its job ran again because the
+    // job's own success was not written after the render's was (its lock lost, or the server stopped between the two).
+    // The job returns what the render recorded, and the render, its video and its spend are left as they are.
+    if (row.status === 'SUCCEEDED' && row.assetId) return this.alreadyFinished(row);
     await ctx.db.animationRender.update({ where: { id: row.id }, data: { status: 'RUNNING', jobId: ctx.job.id, startedAt: new Date(), error: null } });
     try {
       return await this.work();
@@ -282,6 +286,21 @@ class RenderRun {
       if (final) await deleteChunks(ctx.providers.storage, row.id).catch(() => 0);
       throw err;
     }
+  }
+
+  /** The result of a render that is already recorded as finished (KI-22): its summary, from its stored report. */
+  private async alreadyFinished(row: AnimationRender): Promise<Record<string, unknown>> {
+    const { ctx } = this;
+    let summary: { line: string; data: Record<string, unknown> } | null = null;
+    try {
+      summary = summaryOf(row.report as unknown as AnimationRenderReport, { renderId: row.id, version: row.storyboardVersion });
+    } catch {
+      summary = null;
+    }
+    const line = `Render ${row.id} is already finished (its video is stored); it is not rendered or paid for again`;
+    ctx.logger.warn({ renderId: row.id, assetId: row.assetId }, line);
+    await ctx.progress(line);
+    return { ...(summary?.data ?? { renderId: row.id, checksPassed: row.checksPassed }), renderId: row.id, assetId: row.assetId, alreadyFinished: true };
   }
 
   private async timed<T>(step: string, fn: () => Promise<T>): Promise<T> {
