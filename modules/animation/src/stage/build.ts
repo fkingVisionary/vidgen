@@ -701,11 +701,13 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
     // With room for the poses they take in the place's later shots, so that none of those shots moves them (KI-764).
-    const later = a.places ? posesAhead(spotted.params, ahead.slice(i + 1)) : undefined;
+    // Each later pose about the person's head (KI-819): a cut within the place keeps the head where it is; each the way
+    // the staging will face them in its shot, turning to its group.
+    const later = a.places ? posesAhead(spotted.params, ahead.slice(i + 1), headAt, { held: hold, seated: a.seated, sceneMs, lengths: lengths.slice(i + 1) }) : undefined;
     // On the stretch of floor the set's people can stand on, where it says (KI-694), clear of the solid things standing at
     // their feet (KI-709).
     const floor = where?.stand ? ([where.stand.x0, where.stand.x1] as const) : undefined;
-    const spaceFrom = (edge: number | undefined, solids: readonly Solid[], withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids) : null);
+    const spaceFrom = (edge: number | undefined, solids: readonly Solid[], withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids, headAt) : null);
     // The spacing found no room for them all: it says so and moves no one.
     const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === spotted.params;
     // The ways of spacing them, from the one that keeps the most (`level`): with room for the poses they take in the
@@ -805,7 +807,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
     // ...as far as the people beside them allow (KI-768): a turn swings the drawing under the head, which the spacing did
     // not measure, so it pivots between the head and the drawing's middle where it stays within the overlap rule.
-    const turnRoom = a.places && a.poseHead && a.spriteAspect ? turnsKeptClear(headsKept, a.spriteAspect) : null;
+    const turnRoom = a.places && a.poseHead && a.spriteAspect ? turnsKeptClear(headsKept, a.spriteAspect, later, headAt) : null;
     const roomTurned = turnRoom ? guarded(headsKept, 'keeping the turns clear of the people beside them', turnRoom) : { params: headsKept, notes: [] };
     if (turnRoom && roomTurned.params === turnRoom.params) f.notes.push(...turnRoom.notes);
     const turned = roomTurned.params;

@@ -272,14 +272,15 @@ describe('a turn never widens a drawing into the person beside them (KI-768)', (
   const person = (id: string, who: string, x: number, poses: [number, string][]) => here(actor(id, poses.map(([at, name]) => ({ atMs: at, sprite: CHAR(who, name) })), x));
   const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
   const planned = (id: string, i: number, actors: StageActor[]): PlannedScene => ({ id, shotKey: id, startMs: i * 4000, endMs: (i + 1) * 4000, template: 'stage', params: scene(actors, DEPOT), source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
-  const build = (readerAt: number) =>
+  const build = (readerAt: number, o: { later?: [number, string][]; seated?: (sprite: string) => boolean } = {}) =>
     buildScenes({
       planned: [
         // He faces the group (the crew on his right) in the first shot; the crew walks off before the cut.
         planned('SH001', 0, [person('r', 'reader', readerAt, [[0, 'base']]), person('o', 'officer', 0.537, [[0, 'shrug']]), person('c', 'crew', 0.8, [[0, 'base']])]),
         // In the next, he still faces right across the cut, and turns to the reader a moment in.
-        planned('SH002', 1, [person('r', 'reader', readerAt, [[0, 'base']]), person('o', 'officer', 0.537, [[0, 'shrug'], [2000, 'base']])]),
+        planned('SH002', 1, [person('r', 'reader', readerAt, [[0, 'base']]), person('o', 'officer', 0.537, o.later ?? [[0, 'shrug'], [2000, 'base']])]),
       ],
+      ...(o.seated ? { seated: o.seated } : {}),
       has: () => true,
       anchorPath: null,
       ambient: new Map(),
@@ -301,11 +302,36 @@ describe('a turn never widens a drawing into the person beside them (KI-768)', (
   // The overlap rule: neither covers more than MAX_OVERLAP of the narrower (the reader).
   const allowed = 2 * MAX_OVERLAP * ((0.5 * 0.412) / FRAME_ASPECT / 2);
 
-  it('turning to the reader, he gives up as little of his head’s place as it takes to stay within the rule, and keeps his head there after', () => {
+  it('the place’s first shot makes room for the turn a later shot of it has him make (KI-819): the turn keeps his head where it was, never into the reader', () => {
     const built = build(0.37);
     const o = officer(built);
     const r = reader(built);
+    const first = (id: string) => (built.final[0]!.params as RenderStageParams).actors.find((a) => a.id === id)!;
     expect(o.turns).toEqual([300]);
+    // Spread in the first shot of the place, with his later drawings measured about his head either way round...
+    expect(o.x).toBeGreaterThan(0.537);
+    expect(r.x).toBeLessThan(0.37);
+    // ...and held there at the cut.
+    expect([o.x, r.x]).toEqual([first('o').x, first('r').x]);
+    // The turn keeps his head, as does his next pose; never further into the reader than the rule allows.
+    expect(head(o, 300)).toBeCloseTo(head(o, 299), 6);
+    expect(head(o, 2000)).toBeCloseTo(head(o, 299), 3);
+    for (let ms = 0; ms < 4000; ms += 50) expect(overlap(o, r, ms)).toBeLessThanOrEqual(allowed + 0.001);
+    expect(built.reports[1]!.notes.join(' ')).not.toMatch(/KI-768/);
+  });
+
+  it('seated all through the next shot, he is not turned round in it (SYS-1g): the first shot keeps no room for a turn', () => {
+    const built = build(0.37, { later: [[0, 'shrug']], seated: (sprite) => sprite === CHAR('officer', 'shrug') });
+    const o = officer(built);
+    const r = reader(built);
+    expect(o.turns).toBeUndefined();
+    expect([o.x, r.x]).toEqual([0.537, 0.37]);
+    for (let ms = 0; ms < 4000; ms += 50) expect(overlap(o, r, ms)).toBeLessThanOrEqual(allowed + 0.001);
+  });
+
+  it('turning to the reader with no room made for it, he gives up as little of his head’s place as it takes to stay within the rule, and keeps his head there after', () => {
+    const { params, notes } = turnsKeptClear(turning(null, [300], [0, 300, 2000]), shapeOf);
+    const [r, o] = params.actors as [StageActor, StageActor];
     expect(o.x).toBe(0.537);
     expect(r.x).toBe(0.37);
     // Before the turn he is within the rule; from it on, never further into the reader than the rule allows...
@@ -318,7 +344,7 @@ describe('a turn never widens a drawing into the person beside them (KI-768)', (
     expect(moved).toBeLessThan(0.03);
     // His next pose keeps the head where the turn left it.
     expect(head(o, 2000)).toBeCloseTo(head(o, 300), 3);
-    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) turning round moved their head a little, not to reach into the person beside them (KI-768)']));
+    expect(notes).toEqual(['1 person(s) turning round moved their head a little, not to reach into the person beside them (KI-768)']);
   });
 
   it('with room beside him, the turn keeps his head where it was, as before', () => {

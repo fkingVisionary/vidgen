@@ -287,8 +287,9 @@ describe('a place is spaced once, with room for the poses its people take in its
     expect(Object.fromEntries(posesAhead(p, later))).toEqual({
       // The office in between is a cutaway: the judge's pose there is not the court's.
       j: [pose(0, 'judge', 'seated'), pose(0, 'judge', 'arms-out'), pose(0, 'judge', 'gavel')],
-      // Not in the third shot of the court: followed no further.
-      c: [pose(0, 'clerk', 'writing')],
+      // Not in the third shot of the court, back in the fourth: followed one shot of it further (KI-819), the place
+      // keeping their spot (one staying through the shot without them is back in the one after: KI-811).
+      c: [pose(0, 'clerk', 'writing'), pose(0, 'clerk', 'point')],
       // Drawn twice in the third: the guard nearer where he stands (0.6, the first where both are as near) is him.
       g: [pose(0, 'guard'), pose(0, 'guard'), pose(0, 'guard', 'salute')],
       // Two ushers here, one in the next shot: the one by where he stands (0.9); the other is followed no further.

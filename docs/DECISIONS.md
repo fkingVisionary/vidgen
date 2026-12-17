@@ -3445,3 +3445,57 @@ Alternatives not taken: keeping the drawing's base pose (the plan's placeholder)
 `keepPosing` to replace with the pose they were last seen in (that pose is drawn at another size and may be off-model,
 and a seated person would read as standing up at the cut); and timing the walk off before the cut after the beat (2 of
 the 14 left would gain, the walk off's rule would change for everyone).
+
+## SW-081: Everyone standing somewhere is measured as their drawings are drawn
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art,
+no change to the render contract), on the owner's direction: "a lot of small nuances and ensuring they don't reappear
+in similar ways on the future regardless of the topic". Built as KI-819, under SW-063's rule: a check any story's
+build runs, a fix it makes by itself, a count on the report.
+
+- **Why.** KI-817's randomized check of heads at cuts found 29 people in 600 random stories still moving sideways at a
+  cut within one place, up to 4% of the frame (none in story 1). A pose is drawn moved sideways to keep the head in
+  place (KI-735), one way; the spacing, the narrator's corner, the keep-in-frame rule and the camera's hold box all
+  reckoned that move both ways round. Two people who stood clear of each other at the cut were found overlapping and
+  pushed apart; someone the spacing kept on their spot was moved again by the corner's clearing (up to 2.5% of the
+  frame); the room kept for the poses a person takes in the place's later shots was reckoned from where they stand,
+  not from their head, which a cut within the place keeps (KI-817); and a turn the staging adds after the spacing
+  (`faceTheAction`) could swing a drawing into the room kept for a neighbour's later poses, so the next shot of the
+  place moved both at its cut (1.8% of the frame, after a cutaway).
+- **The rule.** Everyone standing somewhere is measured as their drawings are drawn. The spacing measures how far each
+  person's drawings reach to each side of where they stand (`reachesOf`): someone already standing at the cut keeps
+  the way they face, so each of their poses reaches as it is drawn; a newcomer, who may yet be turned round, as far
+  both ways, as before. The overlap rule allows each pair by the further reach of the narrower, as before, so someone
+  kept on is allowed the same overlap as in the shot before. The poses taken in the place's later shots (`posesAhead`)
+  are reckoned about the head, toward the way the person faces at the end of the shot, each faced as the staging will
+  face them in its shot (`facedBy`, the rule `faceTheAction` turns people by: someone held opens the way the shot
+  before left them and turns to the group's centre; no one turns alone or seated through the shot; a walk-on faces the
+  way they walk); a pose shown across a turn counts both ways about its head, and someone away for one shot of the
+  place is followed into the next, where the place keeps their spot (KI-811). Someone a shot has there from its first
+  frame after staying through the cut is drawn, pose by pose, where that shot drew them (`drawnAsWas`); one who would
+  be moved further than a pose ever is (`MAX_POSE_SHIFT`) walks off, as before. The narrator's corner (`clearActors`),
+  the keep-in-frame rule and the camera's hold box (`boxToHoldAt`) measure each drawing where it is drawn
+  (`drawnReach`), and `turnsKeptClear` keeps a turn clear of the room kept for the others' later poses as well as of
+  their drawings.
+- **How it is measured.** No spend. KI-817's randomized check of heads at cuts, 600 random stories against the code
+  before: people moving sideways at a cut within one place 29 to 0; heads moving at such a cut by 0.2% of the frame or
+  more 46 to 7, by 1.25% or more 23 to 0, the largest 4.00% to 0.90%; people popping up again after walking off 15 to
+  13 (one new, of KI-812's kind); poses (8), vanishing (6) and KI-818's beats the same; the 13 earlier randomized
+  checks the same, byte for byte. Story 1 as the plan stages it: continuity (0), empty shots (8), stage issues (0),
+  captions and people in solid things (2, in SH018) the same; things cut at the frame's edge 5 in 4 shots to 3 in 3,
+  slivers at it (KI-748's measure) 12 (24.1 s) to 10 (20.4 s); the newsroom as before, overlapping by nothing; the
+  hangar's first crewman, who stood partly in front of the helicopter where a later shot of the hangar needed them,
+  stands beside it in every shot of the hangar. Found and fixed while measuring it: a later pose reckoned both ways
+  from the head, with the head both ways from the person's spot, was given room twice over (story 1's seated colleague
+  in the newsroom was given 3% of the frame more each side and stood in a desk). Tests: 20 new (17 in a new file,
+  `as-drawn.test.ts`) and 3 changed. Of 24 deliberate breaks, 22 fail a test; the other 2 (`build.ts` passing the
+  later poses without the head, or the turns' check without them) are caught by the randomized check, which finds
+  people moving at cuts again (1 to 4 in 300 stories, up to 1.84% of the frame).
+- **Left.** KI-820: measured where its drawings are, story 1's SH015 ends 0.4% of the frame inside the keep-in-frame
+  margin where two of its camera keys are eased so nothing comes back into the narrator's corner (no one is cut off).
+  The 7 heads still moving at a cut in the 600 stories, none by 1.25% of the frame or more.
+
+Alternatives not taken: measuring newcomers as drawn too (the way the staging turns them depends on where the spacing
+stands them, so it is not known when they are spaced); turning people before the spacing (the same reason); and
+keeping the both-ways measure with more overlap allowed for those held (people would stand further into each other
+where their drawings do reach).

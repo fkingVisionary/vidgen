@@ -3349,7 +3349,9 @@ are now code:
   stand, where every step before stood them (KI-817, SW-079). The
   renderer draws the pose that far to the side (`poseShiftOf`) and keeps
   the name label over the head; staging's boxes (`figureAt`,
-  `actorHalfWidth`, the spacing) count the move, and a place remembers each
+  `actorHalfWidth`, the spacing) count the move (where it is drawn, since
+  KI-819: `drawnReach`, and the spacing's `reachesOf` for those already
+  standing at a cut), and a place remembers each
   person by where their head was (`headPlaceOf`, `blockingAfter` and
   `keepBlocking`), so the next shot of the place puts its first pose's
   head there. The job's poses progress line counts the moved changes of
@@ -3956,11 +3958,12 @@ scene builder now keeps a place's picture and people as they were:
   from the cleared one; `BuiltScenes.corners` holds each shot's final
   params as they are. `spaceActors` takes the corner's right edge and
   keeps each person's whole reach out of it, by the corner's own measure
-  (`actorHalfWidth`: the picture unscaled, never narrower than a standing
-  figure), so the clearing seldom moves anyone. Whoever it does move
+  (`drawnReach`: each drawing at its own size, never narrower than a
+  standing figure, where it is drawn, KI-819), so the clearing seldom
+  moves anyone. Whoever it does move
   pushes the people to their right on, each no closer than they stood
   (less `PUSH_SLACK`, 0.002) nor than the overlap rule by the drawings'
-  widths where they stood further apart, and no one else moves (KI-769: it
+  reaches where they stood further apart, and no one else moves (KI-769: it
   spread everyone by a standing figure's width, undoing the spacing, and
   moved people in five of render 4's shots who were not in the corner).
   Every check of the corner holds each person where the stage draws them
@@ -4014,6 +4017,29 @@ scene builder now keeps a place's picture and people as they were:
   air is for those being placed. Where there is no room for everyone with
   the poses to come, the shot is spaced by its own poses (`build.ts`, with
   a note): a later shot may move them, but no one stands on anyone.
+- As drawn (KI-819, SW-081, `reachesOf` in `stage/spacing.ts`): the
+  spacing measures how far each person's drawings reach to each side of
+  where they stand. Someone already standing here at the cut keeps the
+  way they face, so each of their drawings reaches as it is drawn (a pose
+  moved sideways to keep the head in place, that way only); a newcomer,
+  who may yet be turned round, as far both ways. The overlap rule allows
+  each pair by the further reach of the narrower, as before. `posesAhead`
+  reckons each later pose about the head, which a cut within the place
+  keeps (KI-817), toward the way the person faces at the end of the shot,
+  each faced as the staging will face them in its shot (`facedBy`, the
+  rule `faceTheAction` turns people by after the spacing: someone held
+  opens the way the shot before left them and turns to the group, no one
+  alone or seated through it); a pose shown across a turn counts both
+  ways about its head, and someone away for one shot of the place is
+  followed into the next. Reckoned both ways from the head, with the head
+  both ways from their spot, a later pose had room twice over (story 1's
+  seated colleague in the newsroom was stood in a desk). Someone a shot
+  has there from its first frame after staying through the cut is drawn,
+  pose by pose, where that shot drew them (`drawnAsWas`). The narrator's
+  corner, the keep-in-frame rule and the camera's hold box measure each
+  drawing where it is drawn too (`drawnReach`, `stage/motion.ts`):
+  measured both ways round, they moved again people the spacing had kept
+  on their spot (up to 2.5% of the frame in 600 random stories).
 - The presenter beat's room (KI-760, `narrate` in `stage/narrator.ts`,
   `visitBoxes` in `build.ts`): a presenter beat sets him beside the action,
   and where its shot had to be staged to make room for him
@@ -4063,7 +4089,8 @@ scene builder now keeps a place's picture and people as they were:
   other camera change is kept to (`holdsEveryoneAt`, `stage/motion.ts`):
   at each zoom it tries the shot's own height, then a height slid down or
   up to hold whoever is on stage while it is eased in (`boxToHoldAt`,
-  `slideToHold`: the keep-in-frame rule's own box and slide, within the
+  `slideToHold`: the keep-in-frame rule's own box, each figure where it
+  is drawn since KI-819, and slide, within the
   zoom's room and the set's carried-down foot), and a framing that cuts
   off, at any frame it is eased on, someone the shot's own camera holds
   there is refused. Each person is tested on their own: someone the shot
@@ -4120,7 +4147,11 @@ turn, measured with each drawing's real width at every change of pose,
 turn and entrance in that time; where no point does, the one that leaves
 its excess even on both sides, so a turn is never further into anyone
 than either end would be. It goes twice over the shot's people, so two
-who turn see where the other ended.
+who turn see where the other ended. Since KI-819 (SW-081) it keeps clear,
+too, of the room the spacing keeps beside each of the others for the
+poses they take in the place's later shots: a turn swung into it left two
+closer than the next shot of the place allows, whose spacing moved both at
+its cut.
 
 Only people on stage together are kept apart (KI-771, `onTogether` and
 `nearestApart` in `stage/spacing.ts`): the spacing used to space

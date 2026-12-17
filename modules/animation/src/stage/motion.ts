@@ -242,6 +242,31 @@ export function actorHalfWidth(a: Pick<StageActor, 'height' | 'poses'>, aspect?:
   return Math.max(halfWidth(a), ...a.poses.map((p) => poseHalfWidth(a, p, aspect)));
 }
 
+/**
+ * How far an actor's drawings reach to their left (`l`) and right (`r`) of where they stand, as they are drawn (KI-819):
+ * each pose as wide as its drawing at its own size or at its scale, never narrower than the standing figure, moved the
+ * way the actor faces then (a pose they turn round in counts both ways round). actorHalfWidth reckons each pose's move
+ * both ways: someone the spacing kept on their spot at a cut, measured as drawn, was moved again by that wider measure
+ * (the narrator's corner moved them up to 2.5% of the frame's width in the stress tests' same-place cuts).
+ */
+export function drawnReach(a: Pick<StageActor, 'height' | 'poses' | 'flip' | 'turns'>, aspect?: SpriteAspect): { l: number; r: number } {
+  if (!a.poses.length) return { l: halfWidth(a), r: halfWidth(a) };
+  let l = 0;
+  let r = 0;
+  for (const [i, p] of a.poses.entries()) {
+    const shape = aspect?.(p.sprite);
+    const half = Math.max(halfWidth(a), shape ? (a.height * shape * Math.max(1, p.scale ?? 1)) / FRAME_ASPECT / 2 : 0);
+    const until = a.poses[i + 1]?.atMs ?? Number.POSITIVE_INFINITY;
+    const ways = new Set([facingAt(a, p.atMs), ...(a.turns ?? []).filter((t) => t > p.atMs && t < until).map((t) => facingAt(a, t))]);
+    for (const flip of ways) {
+      const c = poseShiftOf(p, a.height, flip) / FRAME_ASPECT;
+      l = Math.max(l, half - c);
+      r = Math.max(r, half + c);
+    }
+  }
+  return { l, r };
+}
+
 /** Half of the width one pose of an actor takes across the frame (see actorHalfWidth). */
 function poseHalfWidth(a: Pick<StageActor, 'height'>, p: Pick<StagePose, 'sprite' | 'dx'>, aspect?: SpriteAspect): number {
   const shape = aspect?.(p.sprite);
@@ -269,17 +294,24 @@ export interface HeldBox {
 
 /**
  * What a camera must show at a moment to hold whoever is on stage then the way keepActorsInFrame holds everyone at its
- * keys (KI-760): each figure on (the pose it shows then, from its head, hops and label down to its feet), and the pops
- * and thought bubbles shown over them, with the same margins (up to the set's edge where the set ends sooner). Someone
- * coming on or going off counts from where they stand. Null: nobody is on.
+ * keys (KI-760): each figure on (the pose it shows then, from its head, hops and label down to its feet, drawn where it
+ * is: moved sideways the way they face then, KI-819), and the pops and thought bubbles shown over them, with the same
+ * margins (up to the set's edge where the set ends sooner). Someone coming on or going off counts from where they
+ * stand. Null: nobody is on. (A pose's move reckoned both ways held room on the side it is not drawn: someone kept
+ * through a shot and redrawn where the next shot draws them lying was turned down as cut off, and popped up instead.)
  */
 export function boxToHoldAt(p: RenderStageParams, ms: number, aspect?: SpriteAspect): HeldBox | null {
   const on = p.actors.filter((a) => ms >= a.enter.atMs && !(a.exit && ms >= a.exit.atMs));
   if (!on.length) return null;
   const shown = (x: { atMs: number; untilMs?: number | undefined }) => ms >= x.atMs && ms <= (x.untilMs ?? Infinity);
-  const hw = (a: StageActor) => Math.max(halfWidth(a), poseHalfWidth(a, a.poses[poseIndexAt(a.poses, ms)]!, aspect));
-  const lo = Math.max(0, Math.min(...on.map((a) => a.x - hw(a))) - FRAME_MARGIN);
-  const hi = Math.min(1, Math.max(...on.map((a) => a.x + hw(a))) + FRAME_MARGIN);
+  const drawn = (a: StageActor): [number, number] => {
+    const pose = a.poses[poseIndexAt(a.poses, ms)]!;
+    const half = Math.max(halfWidth(a), poseHalfWidth(a, { sprite: pose.sprite }, aspect));
+    const c = a.x + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
+    return [c - half, c + half];
+  };
+  const lo = Math.max(0, Math.min(...on.map((a) => drawn(a)[0])) - FRAME_MARGIN);
+  const hi = Math.min(1, Math.max(...on.map((a) => drawn(a)[1])) + FRAME_MARGIN);
   const overhead = [...p.pops.filter(shown).map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble' && shown(sh)).map((sh) => sh.y - sh.h / 2)];
   const top = Math.max(0, Math.min(...on.map(topOf), ...overhead) - FRAME_MARGIN_Y);
   const bottom = Math.min(1 + (p.set.foot ?? 0), Math.max(...on.map((a) => a.y)) + FRAME_MARGIN_Y);
@@ -343,7 +375,7 @@ export function slideToHold(offset: number, from: number, to: number, half: numb
  * dancer's flung arm at the left edge and a seamstress's legs under the bottom one).
  *
  * - An actor whose widest pose would reach past the set's edge stands further in (only when the pictures' shapes are
- *   known: `aspect`).
+ *   known: `aspect`), each pose as drawn (drawnReach, KI-819).
  * - At each camera key the visible window (centre 0.5 + x, 0.5 + y; 1/zoom wide and tall) holds every actor's
  *   figure with a margin, across and from head to feet. Where it cannot, the zoom is lowered until it does (never
  *   below 1), then the window is slid to cover the actors and kept inside the set. The feet stand near the bottom of
@@ -356,10 +388,11 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
   let moved = 0;
   const actors = aspect
     ? p.actors.map((a) => {
-        const hw = actorHalfWidth(a, aspect);
-        const room = hw + FRAME_MARGIN;
+        // As drawn (KI-819): a pose moved sideways to keep the head in place reaches that way only.
+        const q = drawnReach(a, aspect);
+        const [lo, hi] = [q.l + FRAME_MARGIN, 1 - q.r - FRAME_MARGIN];
         // A figure wider than the set has nowhere to stand whole: it is left where it is.
-        const x = room <= 1 - room ? Math.round(Math.max(room, Math.min(1 - room, a.x)) * 1000) / 1000 : a.x;
+        const x = lo <= hi ? Math.round(Math.max(lo, Math.min(hi, a.x)) * 1000) / 1000 : a.x;
         if (x === a.x) return a;
         moved++;
         return { ...a, x };

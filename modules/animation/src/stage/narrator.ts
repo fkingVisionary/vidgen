@@ -92,7 +92,7 @@ import { flightsWholeAt, stagesFlight } from './flight.ts';
 import { surfacesAt } from './floors.ts';
 import { plainChange } from './framing.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
-import { actorHalfWidth, boxToHoldAt, holdsEveryoneAt, slideToHold, type SpriteAspect } from './motion.ts';
+import { actorHalfWidth, boxToHoldAt, drawnReach, holdsEveryoneAt, slideToHold, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, flies, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
@@ -212,10 +212,13 @@ export function popBox(p: Pick<StagePop, 'x' | 'y' | 'text' | 'size'>): Box {
   return { x0: p.x - w / 2, x1: p.x + w / 2, y0: p.y - h / 2, y1: p.y + h / 2 };
 }
 
-/** An actor's whole figure on the set (by the width of its widest pose, when the pictures' shapes are known). */
+/**
+ * An actor's whole figure on the set: as far each way as any of its poses is drawn (drawnReach: by the width of its
+ * widest pose when the pictures' shapes are known, a pose moved sideways to keep the head in place that way, KI-819).
+ */
 const actorBox = (a: StageActor, aspect?: SpriteAspect): Box => {
-  const hw = actorHalfWidth(a, aspect);
-  return { x0: a.x - hw, x1: a.x + hw, y0: a.y - a.height, y1: a.y };
+  const q = drawnReach(a, aspect);
+  return { x0: a.x - q.l, x1: a.x + q.r, y0: a.y - a.height, y1: a.y };
 };
 
 /** An actor's face: the top NARRATOR_LAYOUT.faceShare of its figure. */
@@ -349,7 +352,7 @@ export function walksPastCorner(p: RenderStageParams, a: StageActor, way: 'on' |
   const moving = way === 'on' ? a.enter.from !== 'none' && a.enter.from !== 'here' : !!a.exit && a.exit.to !== 'none';
   if (!moving) return false;
   // Where the clearing stands them (clearActors: rounded up, so their edge is clear of it).
-  const cleared = { ...a, x: Math.max(a.x, Math.ceil((corner.x1 + actorHalfWidth(a, aspect)) * 1000) / 1000) };
+  const cleared = { ...a, x: Math.max(a.x, Math.ceil((corner.x1 + drawnReach(a, aspect).l) * 1000) / 1000) };
   const exitFrame = a.exit ? msToFrame(a.exit.atMs, fps) : Infinity;
   return [p.camera.keys, SET_AS_IS].some((keys) => walkCornerFrames({ ...p, camera: { keys: [...keys] } }, cleared, sceneMs, corner, fps, motion, aspect).some((f) => (f >= exitFrame) === (way === 'off')));
 }
@@ -371,33 +374,36 @@ export interface ClearedCorner {
 const PUSH_SLACK = 0.002;
 
 /**
- * Actors clear of the corner on the set: a centre at x ≥ the corner's edge plus its half width. Whoever that moves pushes
- * the people to their right on, each kept from the one before no closer than they stood (within PUSH_SLACK, so a sliver
- * of a move pushes no one), nor closer than the overlap rule allows by the two drawings' widths where they stood further
- * apart; no one else moves (KI-769: everyone was spread by a standing figure's width, undoing the spacing, which had
- * measured each drawing as drawn: render 4's SH068 moved a seated member of the depot's staff 0.7% of the frame into
- * the next with no one in the corner).
+ * Actors clear of the corner on the set: a centre at x ≥ the corner's edge plus how far their drawings reach to their
+ * left (drawnReach, as drawn: KI-819). Whoever that moves pushes the people to their right on, each kept from the one
+ * before no closer than they stood (within PUSH_SLACK, so a sliver of a move pushes no one), nor closer than the overlap
+ * rule allows by the two drawings' reaches (as the spacing has it) where they stood further apart; no one else moves
+ * (KI-769: everyone was spread by a standing figure's width, undoing the spacing, which had measured each drawing as
+ * drawn: render 4's SH068 moved a seated member of the depot's staff 0.7% of the frame into the next with no one in the
+ * corner).
  */
 function clearActors(actors: readonly StageActor[], corner: NarratorBox, aspect?: SpriteAspect): { actors: StageActor[]; moved: number; fits: boolean } {
   if (!actors.length) return { actors: [], moved: 0, fits: true };
   const order = actors.map((a, i) => ({ a, i })).sort((p, q) => p.a.x - q.a.x || p.i - q.i);
-  const hw = order.map(({ a }) => actorHalfWidth(a, aspect));
-  const xs = order.map(({ a }, k) => Math.max(a.x, corner.x1 + hw[k]!));
+  const reach = order.map(({ a }) => drawnReach(a, aspect));
+  // The overlap rule's allowance, as the spacing reckons it: by the further reach of the narrower drawing.
+  const half = reach.map((q) => Math.max(q.l, q.r));
+  const xs = order.map(({ a }, k) => Math.max(a.x, corner.x1 + reach[k]!.l));
   for (let k = 1; k < xs.length; k++) {
     if (xs[k - 1]! - order[k - 1]!.a.x < 1e-9) continue;
     const stood = order[k]!.a.x - order[k - 1]!.a.x;
-    const rule = hw[k - 1]! + hw[k]! - MAX_OVERLAP * 2 * Math.min(hw[k - 1]!, hw[k]!);
+    const rule = reach[k - 1]!.r + reach[k]!.l - MAX_OVERLAP * 2 * Math.min(half[k - 1]!, half[k]!);
     xs[k] = Math.max(xs[k]!, xs[k - 1]! + Math.min(stood, rule) - PUSH_SLACK);
   }
   // Too far right now: the group slides back left as far as the push took the last one, never into the corner.
   const last = order.length - 1;
-  const over = Math.min(xs[last]! - order[last]!.a.x, xs[last]! + hw[last]! + FRAME_MARGIN - 1);
+  const over = Math.min(xs[last]! - order[last]!.a.x, xs[last]! + reach[last]!.r + FRAME_MARGIN - 1);
   if (over > 0) {
-    const room = Math.min(...xs.map((x, k) => x - (corner.x1 + hw[k]!)));
+    const room = Math.min(...xs.map((x, k) => x - (corner.x1 + reach[k]!.l)));
     const back = Math.min(over, Math.max(0, room));
     for (let k = 0; k < xs.length; k++) xs[k] = xs[k]! - back;
   }
-  const fits = xs.every((x, k) => x + hw[k]! <= 1 + 1e-9);
+  const fits = xs.every((x, k) => x + reach[k]!.r <= 1 + 1e-9);
   const out = [...actors];
   let moved = 0;
   order.forEach(({ a, i }, k) => {

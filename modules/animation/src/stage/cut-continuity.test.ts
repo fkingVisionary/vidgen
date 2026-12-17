@@ -517,6 +517,16 @@ describe('nor out and back: someone the next shot of the place has back where th
     // A hair off where they stand (the same place), it has them where they stand, not where it had them pop up.
     const near = leaveAfterCut(empty, MS, last([shrug]), { ...calm, next: ahead(scene(HANGAR, [back({ x: 0.6205 })])) });
     expect([near.notes, near.next!.actors[0]!.x]).toEqual([[stay], 0.62]);
+    // Its later poses are drawn where it drew them (KI-819): the shots of the place after it were built from there. A
+    // hair off, each is moved sideways by as much, the way they face.
+    const pointing = (dx?: number) => back({ x: 0.6205, poses: [{ atMs: 0, sprite: sprite('reader', 'shrug') }, { atMs: 1500, sprite: sprite('reader', 'point'), ...(dx === undefined ? {} : { dx }) }] });
+    const drawn = leaveAfterCut(empty, MS, last([shrug]), { ...calm, next: ahead(scene(HANGAR, [pointing()])) });
+    const t = drawn.next!.actors[0]!;
+    expect([drawn.notes, t.x, t.poses]).toEqual([[stay], 0.62, [{ atMs: 0, sprite: sprite('reader', 'shrug') }, { atMs: 1500, sprite: sprite('reader', 'point'), dx: -0.002 }]]);
+    // (A pose's move is kept to a thousandth of their height.)
+    expect(Math.abs(t.x + (0.002 * 0.5) / (16 / 9) - 0.6205)).toBeLessThan((0.0005 * 0.5) / (16 / 9));
+    // One it drew further from where they stand than a pose is ever moved (MAX_POSE_SHIFT): they walk off as before.
+    expect(leaveAfterCut(empty, MS, last([shrug]), { ...calm, next: ahead(scene(HANGAR, [pointing(0.3)])) }).notes).toEqual([walk]);
   });
 
   it('there from its first frame as they stood, they take the next shot’s own pose and facing a snap after the cut, or as it had them pop up', () => {
@@ -557,14 +567,15 @@ describe('nor out and back: someone the next shot of the place has back where th
     const b = back({ flip: false, poses: [{ atMs: 0, sprite: point }, { atMs: 1500, sprite: sprite('reader') }], turns: [2000] });
     const t = leaveAfterCut(empty, MS, last([shrug]), { ...calm, next: ahead(scene(HANGAR, [b])) }).next!.actors[0]!;
     for (const ms of [400, 1000, 1500, 1999, 2000, 3999]) expect([t.poses[poseIndexAt(t.poses, ms)]!.sprite, facingAt(t, ms)]).toEqual([b.poses[poseIndexAt(b.poses, ms)]!.sprite, facingAt(b, ms)]);
-    // The plan's sideways move and size for its pose are for where it had them: each pose is drawn at its size where
-    // they stand (`dress`, the build's, the head kept), in this shot and the next.
+    // The plan's size for its pose is for where it had them: each pose is drawn at its size where they stand (`dress`,
+    // the build's, the head kept), in this shot and the next. Each later pose is drawn where the next shot drew it (the
+    // shots after it were built from there, KI-819): its sideways move from where they stand.
     const sized = back({ poses: [{ atMs: 0, sprite: point, dx: 0.002, scale: 0.9 }] });
     const plain = leaveAfterCut(empty, MS, last([shrug]), { ...calm, next: ahead(scene(HANGAR, [sized])) });
-    expect([plain.notes, plain.next!.actors[0]!.poses]).toEqual([[stay], [{ atMs: 0, sprite: sprite('reader', 'shrug') }, { atMs: 400, sprite: point }]]);
+    expect([plain.notes, plain.next!.actors[0]!.poses]).toEqual([[stay], [{ atMs: 0, sprite: sprite('reader', 'shrug') }, { atMs: 400, sprite: point, dx: 0.002 }]]);
     const dress = (xs: StageActor[]) => xs.map((x) => ({ ...x, poses: x.poses.map((q) => ({ ...q, scale: 0.8 })) }));
     const drawn = leaveAfterCut(empty, MS, last([shrug]), { ...calm, dress, next: ahead(scene(HANGAR, [sized])) });
-    expect([drawn.notes, drawn.params.actors[0]!.poses, drawn.next!.actors[0]!.poses]).toEqual([[stay], [{ atMs: 0, sprite: sprite('reader', 'shrug'), scale: 0.8 }], [{ atMs: 0, sprite: sprite('reader', 'shrug'), scale: 0.8 }, { atMs: 400, sprite: point, scale: 0.8 }]]);
+    expect([drawn.notes, drawn.params.actors[0]!.poses, drawn.next!.actors[0]!.poses]).toEqual([[stay], [{ atMs: 0, sprite: sprite('reader', 'shrug'), scale: 0.8 }], [{ atMs: 0, sprite: sprite('reader', 'shrug'), scale: 0.8 }, { atMs: 400, sprite: point, scale: 0.8, dx: 0.002 }]]);
   });
 
   it('they walk off as before where the next shot has them elsewhere, on another floor line or size, walking on, too late, twice, with no room for its pose, from a seat, or is of another place', () => {

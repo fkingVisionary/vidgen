@@ -3,6 +3,7 @@ import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, cameraAt, facingAt, poseIn
 import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
 import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
+import { MAX_POSE_SHIFT } from './pose-scale.ts';
 import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth, pictured } from './rules.ts';
 import { anyThing, largeKindOf, largeThingOf } from './scale.ts';
@@ -820,7 +821,8 @@ export function leaveAfterCut(
     const was = next.params.actors[back]!;
     const plainThere = thereFrom(was, c, next.sceneMs, o.seated);
     if (!plainThere) return null;
-    const there = o.dress?.([plainThere])[0] ?? plainThere;
+    const there = drawnAsWas(o.dress?.([plainThere])[0] ?? plainThere, was);
+    if (!there) return null;
     // In the next shot as good as popping up in all else: no one there walks on or off past them, or stands closer to
     // them than the overlap rule allows, nor its camera cuts them off, where none of that was so of them popping up.
     const others = next.params.actors.filter((_, k) => k !== back);
@@ -1050,6 +1052,30 @@ function thereFrom(was: StageActor, stayer: StageActor, sceneMs: number, seated?
   if ((moved || turned) && [later[0]?.atMs, turns[0], was.exit?.atMs, sceneMs].some((t) => t !== undefined && t - at < MOVED_POSE_MS)) return null;
   if (poses.length > RENDER_LIMITS.stage.maxPoses || turns.length + (turned ? 1 : 0) > RENDER_LIMITS.stage.maxKeys) return null;
   return facingFrom({ ...was, x: stayer.x, enter: { atMs: 0, from: 'here' }, poses }, flip, turned ? [at, ...turns] : turns);
+}
+
+/**
+ * Someone the next shot of a place has there from its first frame (KI-811: thereFrom, dressed), each pose after their
+ * first drawn where that shot drew it (`was`, KI-819): they stand where the one who stayed stood, for the pose shown at
+ * the cut, and the shots of the place built after it put them where it left them (keepBlocking), by where it drew
+ * them. A pose with no head to keep (lying down) was drawn where they stand: a clerk who stayed through a shot pointing
+ * lay down in the next 0.8% of the frame from where that shot had them lie, and the shot after it, built with them
+ * where they had lain, moved them at its cut. Null: a pose would be moved further than a pose is (MAX_POSE_SHIFT).
+ */
+function drawnAsWas(there: StageActor, was: StageActor): StageActor | null {
+  let far = false;
+  const poses = there.poses.map((q, i) => {
+    if (i === 0) return q;
+    const w = was.poses[poseIndexAt(was.poses, q.atMs)]!;
+    const middle = was.x + poseShiftOf(w, was.height, facingAt(was, q.atMs)) / FRAME_ASPECT;
+    const dx = Math.round((((facingAt(there, q.atMs) ? -1 : 1) * (middle - there.x) * FRAME_ASPECT) / there.height) * 1000) / 1000;
+    if (Math.abs(dx) > MAX_POSE_SHIFT) far = true;
+    if (dx === (q.dx ?? 0)) return q;
+    if (dx) return { ...q, dx };
+    const { dx: _gone, ...kept } = q;
+    return kept;
+  });
+  return far ? null : poses.every((q, i) => q === there.poses[i]) ? there : { ...there, poses };
 }
 
 // ── No one out and back at a cut (KI-812) ─────────────────────────────────────────────────────────────────────────
@@ -1473,33 +1499,123 @@ export function keepSizes(p: RenderStageParams, before: Sizing | undefined): { p
  * with room for every pose they take there. Laid out shot by shot, a wider pose a few shots on (a judge nodding, an
  * officer sliding a paper across a desk) spread people who stood still across the cut: they jumped. `after` is the
  * scenes after this one, in order (null: not a stage scene); the shots of other places between are cutaways, which
- * forget no one. A person not in a later shot of the place is followed no further; each copy of a person drawn more
- * than once is followed by where it stands, as the place keeps it (copiesMatched, KI-767).
+ * forget no one. A person not in a later shot of the place is followed one shot of it further, no more (KI-819): the
+ * place keeps their spot, and someone the shot without them leaves standing there stays through it where the shot
+ * after has them back where they stand (build.ts, KI-811), so that shot must not move them; one longer away walks off
+ * and may come back anywhere. Each copy of a person drawn more than once is followed by where it stands, as the place
+ * keeps it (copiesMatched, KI-767).
+ *
+ * With `headAt` (KI-819), each pose's sideways move is from the person's head in its shot, not from where they stand
+ * there: a cut within the place keeps their head where it was (keepBlocking), and where they stand under it follows
+ * the pose they come on in, so a later pose is drawn about the head they have here. Measured about where they stood
+ * in its own shot, a later pose moved to keep a head off its picture's middle was given no room here, and the later
+ * shot moved them: story 1's stress runs moved a clerk 4% of the frame at a cut, into the narrator's corner's room.
+ * The head they leave a later shot with is the one the shot after keeps: where a shot changes it (one that opens on
+ * someone lying, whose head is not measured, has it move as they get up), the poses after are drawn about the moved
+ * head. With `headAt`, each later pose's `dx` is where its middle is drawn from the head here, as a pose's own move
+ * is: a share of the height, toward the way they face at the end of this shot (someone already here: as the shot
+ * faces them now, as the spacing measures them; someone new: as the staging will face them, so that turned round here
+ * they have all of it mirrored). Reckoned as far from the head either way, and the head as far from where they stand
+ * either way, a pose drawn later where it is drawn here was given room twice over: story 1's seated colleague in the
+ * newsroom, seated in the same drawing in the shots after, was given 3% of the frame more each side, and was stood in
+ * a desk.
+ *
+ * Each later pose is faced the way the staging will face them in its shot (`rule`: faceTheAction, which turns people
+ * after the spacing, so the plan's facing is not it): someone still standing there at its cut opens it facing the way
+ * they faced as the shot before ended, and turns to its group a moment in, keeping the head (KI-735). A pose shown
+ * across such a turn is drawn both ways round about its head, and one after it the way they face from it: render 4's
+ * officer, facing the group in the place's first shot and turning to the reader in the next, needed room here on his
+ * other side.
  */
-export function posesAhead(p: RenderStageParams, after: readonly (RenderStageParams | null)[]): Map<string, StagePose[]> {
+export function posesAhead(p: RenderStageParams, after: readonly (RenderStageParams | null)[], headAt?: HeadPlace, rule: FacingRule = {}): Map<string, StagePose[]> {
   const out = new Map<string, StagePose[]>();
   const place = placeOfSet(p.set);
   if (!place) return out;
   // Each person's copies followed (left to right): the spot each keeps, and the actor of this scene it is.
-  let follow = new Map<string, { x: number; id: string }[]>();
-  for (const [who, as] of copiesOf(p)) follow.set(who, as.map((a) => ({ x: a.x, id: a.id })));
-  for (const q of after) {
-    if (!follow.size) break;
+  // With `headAt`, how far the head has moved from the one they have here (`drift`, a share of the frame's width, to
+  // the right); the way the staging will have them face as the shot followed ends (`face`, true: mirrored), and
+  // whether they are still standing there at its end (`stays`); and the way each later pose's `dx` is reckoned toward
+  // (`ref`: mirrored).
+  type Followed = { x: number; id: string; drift: number; face: boolean; stays: boolean; ref: boolean };
+  const until = (ms: number | undefined) => (ms ?? Number.POSITIVE_INFINITY) - TURN_GAP;
+  const endOf = (f: { start: boolean; turns: readonly { to: boolean }[] }) => (f.turns.length ? f.turns[f.turns.length - 1]!.to : f.start);
+  let follow = new Map<string, Followed[]>();
+  for (const [who, as] of copiesOf(p)) {
+    follow.set(
+      who,
+      as.map((a) => {
+        const held = !!rule.held?.has(a.id);
+        const face = endOf(facedBy(a, p.actors, held, rule.seated, until(rule.sceneMs)));
+        // Someone already standing here keeps their head where it is, the spacing measuring them as they face now;
+        // someone new, as the staging will face them here (the spacing measures them both ways round).
+        return { x: a.x, id: a.id, drift: 0, face, stays: !a.exit, ref: held ? facingAt(a, Number.POSITIVE_INFINITY) : face };
+      }),
+    );
+  }
+  // Those the last shot of the place followed did not have, followed one shot further (KI-819).
+  let away = new Map<string, Followed[]>();
+  for (const [k, q] of after.entries()) {
+    if (!follow.size && !away.size) break;
     if (!q || placeOfSet(q.set) !== place) continue;
-    const match = copiesMatched(q, follow);
-    const next = new Map<string, { x: number; id: string }[]>();
+    const both = new Map([...away, ...follow]);
+    const match = copiesMatched(q, both);
+    const next = new Map<string, Followed[]>();
     for (const a of [...q.actors].sort((s, t) => s.x - t.x)) {
       const who = personOf(a);
       const j = match.get(a.id);
       if (who === null || j === undefined) continue;
-      const copy = follow.get(who)![j]!;
-      out.set(copy.id, [...(out.get(copy.id) ?? []), ...a.poses]);
-      next.set(who, [...(next.get(who) ?? []), copy]);
+      const copy = both.get(who)![j]!;
+      if (!headAt) {
+        out.set(copy.id, [...(out.get(copy.id) ?? []), ...a.poses]);
+        next.set(who, [...(next.get(who) ?? []), copy]);
+        continue;
+      }
+      // The way the staging will face them in that shot (faceTheAction): someone still standing here at its cut opens
+      // it the way they faced as the shot before ended, and turns to its group (keeping the head, KI-735).
+      const held = follow.has(who) && copy.stays;
+      const opened = held ? facingFrom(a, copy.face, []) : a;
+      const faced = facedBy(opened, q.actors.map((o) => (o === a ? opened : o)), held, rule.seated, until(rule.lengths?.[k]));
+      const staged = facingFrom(a, faced.start, faced.turns.map((t) => t.atMs));
+      // The head in that shot (each of its poses keeps it where its first pose has it), from where they stand there;
+      // where each pose's middle is drawn from it, and so from the head here (moved by the shots between: `drift`),
+      // the way they face in it, toward `ref`: a pose shown both sides of a turn, both ways round about its head.
+      const facing = (ms: number) => ({ height: a.height, flip: facingAt(a, ms) });
+      const first = a.poses[0];
+      const last = a.poses[a.poses.length - 1];
+      const head = first ? headAt(facing(first.atMs), first) : 0;
+      const toward = (copy.ref ? -1 : 1) * (FRAME_ASPECT / a.height);
+      const poses = a.poses.flatMap((q, i) => {
+        const drawn = facing(q.atMs);
+        // As the plan faces them: the pose's head from the shot's first, and its middle from its head.
+        const moved = headAt(drawn, q) - head;
+        const own = poseShift(drawn, q) - headAt(drawn, q);
+        const end = a.poses[i + 1]?.atMs ?? Number.POSITIVE_INFINITY;
+        const at = facingAt(staged, q.atMs);
+        const ways = [...new Set([at, ...faced.turns.filter((t) => t.atMs > q.atMs && t.atMs < end).map((t) => t.to)])];
+        const sign = (way: boolean) => (way === drawn.flip ? 1 : -1);
+        return ways.map((way) => ({ ...q, dx: toward * (sign(at) * moved + sign(way) * own + copy.drift) }));
+      });
+      out.set(copy.id, [...(out.get(copy.id) ?? []), ...poses]);
+      const face = facingAt(staged, Number.POSITIVE_INFINITY);
+      const left = last ? (face === facing(Number.POSITIVE_INFINITY).flip ? 1 : -1) * (headAt(facing(Number.POSITIVE_INFINITY), last) - head) : 0;
+      next.set(who, [...(next.get(who) ?? []), { ...copy, drift: copy.drift + left, face, stays: !a.exit }]);
     }
+    away = new Map([...follow].filter(([who]) => !q.actors.some((a) => personOf(a) === who)));
     follow = next;
   }
   return out;
 }
+
+/** What posesAhead needs to face people in the place's later shots as faceTheAction will (KI-819). */
+export type FacingRule = {
+  /** Who is already standing here at this shot's cut (heldAtCut). */
+  held?: ReadonlySet<string>;
+  /** Whether a drawing shows its person seated (someone seated all through a shot is not turned round in it). */
+  seated?: (sprite: string) => boolean;
+  /** This shot's length, and each later scene's (with `after`), in ms. */
+  sceneMs?: number;
+  lengths?: readonly number[];
+};
 
 // ── The pose kept at a cut (KI-762) ────────────────────────────────────────────────────────────────────────────────
 
@@ -1609,6 +1725,40 @@ const groupFacing = (a: StageActor, group: readonly StageActor[]): boolean => {
   return a.x > centre + 0.01;
 };
 
+/**
+ * The way faceTheAction faces someone among `all` (see it): from their first frame (`start`), and each turn round after
+ * it, when and to which way (true: mirrored), none after `until`. Someone already here at the cut (`held`) starts the
+ * way the shot faces them then (keepFacing's: the way they faced when the story last left the place).
+ */
+function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seated: ((sprite: string) => boolean) | undefined, until: number): { start: boolean; turns: { atMs: number; to: boolean }[]; walksOn: boolean; turn: number | null; out: boolean | null } {
+  const alone = all.length === 1;
+  const target = groupFacing(a, all);
+  const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
+  let start = target;
+  let turn: number | null = null;
+  if (walksOn) {
+    // Sprites face right: walking on from the right faces left (mirrored).
+    start = a.enter.from === 'right';
+    if (!alone && target !== start) turn = turnTime(a, a.enter.atMs + ARRIVE_MS, until);
+  } else if (held) {
+    start = facingAt(a, 0);
+    // Someone sitting on a seat all through the shot turns round no more (SYS-1g): the chair drawn with them would turn too.
+    if (!alone && target !== start && !sitsThrough(a, seated)) turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
+  }
+  // Walking off: facing the way they go, turning as they set off (a turn to the group just before it is left out).
+  const out = a.exit?.to === 'left' ? true : a.exit?.to === 'right' ? false : null;
+  if (turn !== null && a.exit && a.exit.atMs - turn < TURN_GAP) turn = null;
+  const wants: { atMs: number; to: boolean }[] = [...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
+  const turns: { atMs: number; to: boolean }[] = [];
+  let now = start;
+  for (const w of wants) {
+    if (w.to === now) continue;
+    turns.push(w);
+    now = w.to;
+  }
+  return { start, turns, walksOn, turn, out };
+}
+
 /** When the people on stage first face someone the way the whole group does: the cut, or as a newcomer sets off on. */
 function turnCue(a: StageActor, all: readonly StageActor[], want: boolean): number {
   const times = [...new Set(all.filter((o) => o !== a && o.enter.atMs > 0).map((o) => o.enter.atMs))].sort((x, y) => x - y);
@@ -1645,33 +1795,12 @@ export function faceTheAction(p: RenderStageParams, sceneMs: number, held: Reado
   const until = sceneMs - TURN_GAP;
   const said = { held: 0, walkOn: 0, arrive: 0, walkOff: 0, faced: 0 };
   let changed = false;
-  const alone = all.length === 1;
   const actors = all.map((a) => {
-    const target = groupFacing(a, all);
-    const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
-    let start = target;
-    let turn: number | null = null;
+    const { start, turns: ways, walksOn, turn, out } = facedBy(a, all, held.has(a.id), seated, until);
     if (walksOn) {
-      // Sprites face right: walking on from the right faces left (mirrored).
-      start = a.enter.from === 'right';
-      if (!alone && target !== start) turn = turnTime(a, a.enter.atMs + ARRIVE_MS, until);
       if (start !== facingAt(a, 0)) said.walkOn += 1;
-    } else if (held.has(a.id)) {
-      start = facingAt(a, 0);
-      // Someone sitting on a seat all through the shot turns round no more (SYS-1g): the chair drawn with them would turn too.
-      if (!alone && target !== start && !sitsThrough(a, seated)) turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
-    } else if (target !== facingAt(a, 0)) said.faced += 1;
-    // Walking off: facing the way they go, turning as they set off (a turn to the group just before it is left out).
-    const out = a.exit?.to === 'left' ? true : a.exit?.to === 'right' ? false : null;
-    if (turn !== null && a.exit && a.exit.atMs - turn < TURN_GAP) turn = null;
-    const wants: { atMs: number; to: boolean }[] = [...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
-    const turns: number[] = [];
-    let now = start;
-    for (const w of wants) {
-      if (w.to === now) continue;
-      turns.push(w.atMs);
-      now = w.to;
-    }
+    } else if (!held.has(a.id) && start !== facingAt(a, 0)) said.faced += 1;
+    const turns = ways.map((w) => w.atMs);
     if (out !== null && a.exit && turns.includes(a.exit.atMs)) said.walkOff += 1;
     if (turn !== null && turns.includes(turn)) said[walksOn ? 'arrive' : 'held'] += 1;
     const same = start === facingAt(a, 0) && turns.length === (a.turns ?? []).length && turns.every((t, k) => t === a.turns![k]);

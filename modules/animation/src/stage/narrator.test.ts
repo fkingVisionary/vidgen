@@ -484,6 +484,25 @@ describe('the corner cleared with a zooming camera', () => {
     expect(c.notes.join('; ')).not.toMatch(/actor\(s\) moved/);
   });
 
+  it('someone whose pose is drawn away from the corner is clear of it as drawn: the clearing leaves them where they stand (KI-819)', () => {
+    // A cry in the corner has it cleared. The man right of it is in a pose moved sideways away from it (the head kept in
+    // place): reckoned both ways, his drawing reached into the corner, and the clearing moved him 2.5% of the frame.
+    const hw = halfWidth({ height: 0.58 });
+    const s = (0.2 * 0.58) / (16 / 9);
+    const x = Math.round((corner.x1 + hw - s / 2) * 1000) / 1000;
+    const man = actor('a', x, 0.58, { poses: [{ atMs: 0, sprite: 'cast/characters/a/point.png', dx: 0.2 }] });
+    expect(x - hw - s).toBeLessThan(corner.x1);
+    expect(x - hw + s).toBeGreaterThan(corner.x1);
+    const cry = { atMs: 1000, untilMs: 4000, x: 0.12, y: 0.8, text: 'HELP!', size: 90, colour: '#ffffff', rotation: 0 };
+    const c = clearNarratorZone(scene({ actors: [man], pops: [cry] }), 5000, corner, { fps: FPS });
+    expect(c.cleared).toBe(true);
+    expect(c.params.pops[0]!.x).toBeGreaterThan(corner.x1);
+    expect(c.params.actors[0]!.x).toBe(x);
+    // Facing the other way, his pose is drawn into it: he is moved right of it.
+    const facing = clearNarratorZone(scene({ actors: [{ ...man, flip: true }], pops: [cry] }), 5000, corner, { fps: FPS });
+    expect(facing.params.actors[0]!.x - hw - s).toBeGreaterThanOrEqual(corner.x1 - 1e-9);
+  });
+
   it('whoever it moves out of the corner pushes the next one on to the overlap rule, no further, and no one beyond (KI-769)', () => {
     const p = scene({ actors: [actor('a', 0.15), actor('b', 0.42), actor('c', 0.7)] });
     const c = clearNarratorZone(p, 5000, corner, { fps: FPS });
