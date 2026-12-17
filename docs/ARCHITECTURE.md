@@ -4746,6 +4746,12 @@ or a drawing.
   `checkCastPlan` drops a second party from a character's `alsoPlays` with
   a note, and the subject gets drawings of its own. One person and a group
   may be one drawing.
+- People on a map (KI-840, SW-101, `withMaps` and `MAP_STAND` in
+  `stage/set-scale.ts`): a set painted as a map or named one
+  (`isMapPicture`; `placesWith`'s `maps`) is read by every step of the
+  scene builder as one floor: its people small figures, the staging's
+  adult 0.18 of the frame tall, feet at 0.66 above the captions, the
+  camera at the staging's own zooms. A map with nobody on it is as staged.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

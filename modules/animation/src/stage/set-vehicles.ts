@@ -1,6 +1,6 @@
 import { withArticle } from '../visual-policy.ts';
 import { VEHICLE_KINDS, isRoom, paintedVehicles, placesOf, vehicleKindOf, type PlacesOf } from './places.ts';
-import { castKeyOf } from './plan.ts';
+import { castKeyOf, isMapPicture } from './plan.ts';
 import { largeKindsMentioned, largeKindsNamed, withoutLargeKinds } from './place-words.ts';
 import { anyThing, largeThingOf } from './scale.ts';
 import type { ChoreographyOutput } from './schemas.ts';
@@ -405,12 +405,14 @@ export function setsDescribed(plan: Pick<CastPlan, 'sets'>, cast: Pick<CastIndex
 /**
  * The plan's places as the builder knows them (places.ts), with what the sets cleared add (KI-803): the story's props
  * that are each such place's own, and (`library`: where vehicles are placed by rule) the one thing of each kind of
- * vehicle each set's words have in its picture.
+ * vehicle each set's words have in its picture; and its maps (KI-840), whose people are drawn on them as small figures.
  */
 export function placesWith(plan: CastPlan, cleared: SetsCleared | null, library: Pick<CastIndex, 'sets'> | null): PlacesOf {
   const described = library ? setsDescribed(plan, library) : null;
+  const maps = new Set(plan.sets.filter(isMapPicture).map((x) => spritePath.set(x.key)));
   return {
     ...placesOf(plan),
+    ...(maps.size ? { maps } : {}),
     ...(cleared?.own.size ? { parked: new Map([...cleared.own].map(([key, props]) => [spritePath.set(key), new Set(props.map((prop) => spritePath.prop(prop)))])) } : {}),
     ...(described?.size ? { described: new Map([...described].map(([key, things]) => [spritePath.set(key), things])) } : {}),
   };

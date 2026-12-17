@@ -1,6 +1,6 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageCameraKey, type StageProp } from '@docengine/core';
 import { ACTOR_HEIGHT, FLOOR_Y, flies, halfWidth, isInsertCard, pictured } from './rules.ts';
-import type { Stand } from './surfaces.ts';
+import type { SetSurfaces, Stand } from './surfaces.ts';
 
 /**
  * People at the set's own scale (KI-694).
@@ -50,6 +50,34 @@ export const STAGED_ADULT = (ACTOR_HEIGHT.min + ACTOR_HEIGHT.max) / 2;
  */
 export const propScaleOf = (stand: Pick<Stand, 'person'>): number => Math.min(1, stand.person / STAGED_ADULT);
 
+/**
+ * People on a map (KI-840, MAP-1). A map set (the land seen from high above, PILOT-FIX-5a) has no floor: its reading says
+ * nobody could stand in it, so the staging's people stood there at the staging's size, about half the frame tall, on
+ * its fields and roofs: giants over the town (story 1's SH083, a man 0.55 of the frame tall over houses about 0.05).
+ * On a map they are drawn as an illustrated map draws its people: small figures standing on it, about a fifth of the
+ * frame tall (the hand-made cut's people on its wide sets were 0.17 to 0.3 of the frame as seen), their feet on one
+ * line above the captions, and the camera as the staging composed it: never taken in to them, which would draw them
+ * as large against the map as before.
+ */
+export const MAP_STAND: Stand = { y: 0.66, x0: 0.06, x1: 0.94, person: 0.18, map: true };
+
+/**
+ * The sets' readings with each map's people on it as small figures (KI-840): `maps`, the background paths of the plan's
+ * map sets (set-vehicles.ts placesWith). One whose picture was read with a floor and a person at least a map figure's
+ * height (a map room, its people drawn in it) keeps its reading; any other is read as a map: MAP_STAND its one floor,
+ * nothing to rest a thing on but that line, nothing painted to keep clear, nothing cut from it.
+ */
+export function withMaps(surfaces: ReadonlyMap<string, SetSurfaces | null>, maps: ReadonlySet<string> | undefined): ReadonlyMap<string, SetSurfaces | null> {
+  if (!maps?.size) return surfaces;
+  const out = new Map(surfaces);
+  for (const background of maps) {
+    const read = surfaces.get(background) ?? null;
+    if (read?.stand && read.stand.person >= MAP_STAND.person) continue;
+    out.set(background, { floorY: MAP_STAND.y, surfaces: [], keepClear: [], stand: MAP_STAND, floors: [], solids: [], ...(read?.from ? { from: read.from } : {}) });
+  }
+  return out;
+}
+
 /** Less than this is no change: a scale this near 1 with the feet line and the people's middle this near (shares of the frame). */
 export const SET_SCALE_STILL = { scale: 0.98, move: 0.005 } as const;
 
@@ -91,14 +119,15 @@ export function setScaleOf(p: Pick<RenderStageParams, 'actors' | 'camera'>, stan
   const x = stand.x1 - stand.x0 >= 2 * reach ? clamp(from.x, stand.x0 + reach, stand.x1 - reach) : (stand.x0 + stand.x1) / 2;
   const to = { x, y: stand.y };
   if (scale >= SET_SCALE_STILL.scale && Math.abs(to.y - from.y) < SET_SCALE_STILL.move && Math.abs(to.x - from.x) < SET_SCALE_STILL.move) return null;
-  // As much closer as the staging shrank, as far as the zoom allows, every key in proportion; nobody in it: no closer.
-  const zoom = p.actors.length ? Math.max(1, Math.min(1 / scale, RENDER_LIMITS.maxZoom / Math.max(...p.camera.keys.map((k) => k.zoom)))) : 1;
+  // As much closer as the staging shrank, as far as the zoom allows, every key in proportion; nobody in it, or on a map
+  // (KI-840): no closer.
+  const zoom = p.actors.length && !stand.map ? Math.max(1, Math.min(1 / scale, RENDER_LIMITS.maxZoom / Math.max(...p.camera.keys.map((k) => k.zoom)))) : 1;
   return { scale, zoom, from, to };
 }
 
 /**
  * The scene's staging laid on its set's floor at the set's own scale (see above), with a note saying so; as it was
- * where it stands there already, on an insert card and where nothing is staged.
+ * where it stands there already, on an insert card, where nothing is staged and on a map with nobody on it (KI-840).
  *
  * The camera looks down as far as the set's carried-down foot allows (StageSet.foot, KI-783). `past`: how far below
  * its picture's foot the camera would have looked to show the staging as composed (0: never), whatever the set
@@ -106,7 +135,8 @@ export function setScaleOf(p: Pick<RenderStageParams, 'actors' | 'camera'>, stan
  * framed low, under the captions.
  */
 export function toSetScale(p: RenderStageParams, stand: Stand): { params: RenderStageParams; notes: string[]; past: number } {
-  if (isInsertCard(p)) return { params: p, notes: [], past: 0 };
+  // A map with nobody on it (KI-840) is as staged: what it shows is where the staging put it on the map.
+  if (isInsertCard(p) || (stand.map && !p.actors.length)) return { params: p, notes: [], past: 0 };
   const staged = p.actors.length || p.props.some((x) => !x.piece) || p.pops.length || p.shapes.length;
   const s = staged ? setScaleOf(p, stand) : null;
   // One rule for every shot of the place (KI-804): a set that draws its people within a whisker of the staging's size
@@ -180,8 +210,12 @@ export function toSetScale(p: RenderStageParams, stand: Stand): { params: Render
     return { ...c, zoom, x, y: clamp(y, -room, down) };
   });
   const people = p.actors.length ? `a standing adult is drawn ${round2(stand.person)} of the frame tall here, the staging drew ${round2(stagedAdult(p.actors))}: ` : '';
-  const how = shrunk ? `the staging shrunk to ${Math.round(k * 100)}% and stood on the set's floor (feet at ${round2(stand.y)})` : `the people stood on the set's floor (feet at ${round2(stand.y)})`;
-  const camera = flying ? ', the camera on the whole place (something flies in the shot)' : s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
-  const notes = [`at the set's own scale (KI-694): ${people}${how}${camera}`, ...(things && Math.abs(kp - k) >= 0.005 ? [thingsNote(k)] : [])];
+  const how = stand.map
+    ? `the staging shrunk to ${Math.round(k * 100)}%, its people small figures on the map (feet at ${round2(stand.y)}, above the captions)`
+    : shrunk
+      ? `the staging shrunk to ${Math.round(k * 100)}% and stood on the set's floor (feet at ${round2(stand.y)})`
+      : `the people stood on the set's floor (feet at ${round2(stand.y)})`;
+  const camera = flying ? ', the camera on the whole place (something flies in the shot)' : stand.map ? ', the camera as composed, never taken in to them' : s.zoom > 1.001 ? `, the camera ${round2(s.zoom)} times closer` : '';
+  const notes = [`${stand.map ? 'on the map (KI-840)' : "at the set's own scale (KI-694)"}: ${people}${how}${camera}`, ...(things && Math.abs(kp - k) >= 0.005 ? [thingsNote(k)] : [])];
   return { params: { ...p, actors, props, pops, shapes, camera: { keys } }, notes, past: round3(Math.max(0, past)) };
 }

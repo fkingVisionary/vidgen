@@ -16,7 +16,7 @@ import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, faci
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
-import { toSetScale } from './set-scale.ts';
+import { toSetScale, withMaps } from './set-scale.ts';
 import { EDGE as STAND_EDGE, solidsAtFeet, spaceActors, spacingFaults, turnsKeptClear } from './spacing.ts';
 import { headsClear, keptForHeads, movesKept } from './heads.ts';
 import type { EdgeField } from './tangents.ts';
@@ -200,7 +200,9 @@ export function buildScenes(a: {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
   // less at those cuts, up to SPOT_PASSES builds. A spot found once is kept (the first shot to need it decides).
-  let run = buildPass(a, new Map());
+  // A map's people are drawn on it as small figures (KI-840): every step reads a map set as a map.
+  const m = a.places?.maps?.size ? { ...a, surfaces: withMaps(a.surfaces, a.places.maps) } : a;
+  let run = buildPass(m, new Map());
   let spots: Spots = new Map();
   for (let pass = 1; pass < SPOT_PASSES && run.needs.size; pass++) {
     const more = new Map<string, Map<string, number>>([...spots].map(([place, need]) => [place, new Map(need)]));
@@ -215,7 +217,7 @@ export function buildScenes(a: {
       more.set(place, into);
     }
     if (!added) break;
-    const next = buildPass(a, more);
+    const next = buildPass(m, more);
     if (next.jumps >= run.jumps - 1e-9) break;
     spots = more;
     run = next;

@@ -96,6 +96,11 @@ export interface PlacesOf {
    * set-vehicles.ts's setsDescribed): a vehicle of that kind that is another thing may stand there too.
    */
   described?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /**
+   * The background paths of the plan's sets whose pictures are maps (KI-840, plan.ts isMapPicture): their people are
+   * drawn on them as small figures (set-scale.ts withMaps). Absent: none.
+   */
+  maps?: ReadonlySet<string>;
 }
 
 /** The plan's rooms and vehicles (the set's key, name and description; a prop's name and description). */

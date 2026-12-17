@@ -162,6 +162,13 @@ export const placesOf = (shot: Pick<ShotInput, 'spec'>): string[] => [...new Set
 export const isMapSet = (x: { key: string; name: string; description: string }): boolean => x.description === MAP_SET_DESCRIPTION || /\bmaps?\b/i.test(`${x.key.replace(/-/g, ' ')} ${x.name} ${x.description}`);
 
 /**
+ * Whether a set's picture is a map (KI-840): painted from MAP_SET_DESCRIPTION, or named one (its key or its name begins
+ * with "map": a map set's name says "Map of …"). Not a set that only has a map in it (a room with a map on its wall,
+ * which isMapSet also takes). Its people are drawn on it as small figures (set-scale.ts withMaps).
+ */
+export const isMapPicture = (x: { key: string; name: string; description: string }): boolean => x.description === MAP_SET_DESCRIPTION || /^maps?\b/i.test(x.key.replace(/-/g, ' ')) || /^\s*maps?\b/i.test(x.name);
+
+/**
  * What a map set is painted from (PILOT-FIX-5a): the area seen from high above as a flat-colour picture-book
  * landscape, the land the people point at. Its words name no place and never say "map", "label", a pin or a route: an
  * image model letters the names it is given and draws a map's lettering when asked for a map, and a set with letters

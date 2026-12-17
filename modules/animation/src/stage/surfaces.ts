@@ -107,6 +107,11 @@ export interface Stand {
   person: number;
   /** What the floor is, by what is drawn on it (KI-781: "the counting room with the tables"); absent: not said. */
   label?: string;
+  /**
+   * A map's (KI-840, set-scale.ts MAP_STAND): nobody stands in the picture, its people are drawn on it as small
+   * figures and the camera is never taken in to them. Never read from a picture; absent: a floor people stand on.
+   */
+  map?: boolean;
 }
 /**
  * Another floor of a set its people can stand on (KI-781): an upper floor or a basement of a building drawn cut open, a

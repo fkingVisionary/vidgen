@@ -4414,3 +4414,38 @@ Alternatives not taken: any two people in one place are two parties (story 1's m
 and the couriers, and its courts each share a set, so it would split one person from a group they belong to); a paid
 call to ask who is whom (the research's own cast already says who is a member of what, the same way every time, for
 nothing); telling the art director only (a model's plan is not held to it, and it was told the opposite).
+
+## SW-101: People on a map are small figures on it
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new drawing,
+no change to the approved look). It keeps SW-048 (a map shot is a scene, its people pointing out the places the
+narration names) and SW-031 (every story shot shows a person of the story), on the fourth reviewer's note on story 1 as
+the system stages it (SYS-7): "The green-cardigan man and the woman in yellow stand on the aerial map like giants over
+the houses." Built as KI-840.
+
+- **Why.** A map set is the land seen from high above, so it has no floor: its reading says nobody could stand in it,
+  and the scale step (KI-694) left its people at the staging's size. SH083 drew a man 0.55 of the frame tall and a woman
+  0.45 over houses about 0.05 tall: a landscape with giants in it, not a map.
+- **What is decided.** On a map picture (a set painted from the map's words, or named a map) the people are drawn as an
+  illustrated map draws its people: small figures standing on it, the staging's adult 0.18 of the frame tall, their feet
+  on one line at 0.66 above the captions, the things with them their size against them, and the camera at the staging's
+  own zooms, never taken in to them. A map with nobody on it is as staged. A map whose picture was read with people in
+  it at a person's size keeps its reading, and a room with a map on its wall is not a map picture.
+- **What is built.** `stage/set-scale.ts`: `MAP_STAND`, `withMaps` (a map's reading), `setScaleOf` and `toSetScale` (no
+  zoom in on a map; a map with nobody on it as staged; the note). `stage/plan.ts`: `isMapPicture`.
+  `stage/set-vehicles.ts`: `placesWith` gives the builder the plan's maps (`PlacesOf.maps`, `stage/places.ts`).
+  `stage/build.ts`: every step reads a map set as a map. `stage/surfaces.ts`: `Stand.map`.
+- **How it was measured.** No spend. Story 1 through the system with and without it: only SH083 changes. Its reader is
+  drawn 0.198 and their colleague 0.162 of the frame tall, feet at 0.66, the pin by them 0.036, the camera at 1.2 to
+  1.3. SH087 (the same map, nobody on it) is as before.
+- **Cost.** None: no new drawing and no new call. The choreographer's words are unchanged, so no saved answer is staged
+  again.
+- **Tests.** 12 unit (`map-1.test.ts`); of 10 deliberate breaks, every one failed a test.
+- **Left.** Where the places are on the map is not known (it is painted without names), so the figures stand where the
+  staging put them, not by the place the narration names. The choreographer is still told to stage the people in front
+  of the map.
+
+Alternatives not taken: the map alone, its people left out (the hand-made cut showed SH083 that way, but SW-031 has
+every story shot show a person of the story); the people at the staging's size beside the map drawn as a board (the
+renderer would have to draw a set inset, and the look changes); telling the choreographer to draw them small (a change
+of its words stages every saved answer again, and a model's staging is not held to it).
