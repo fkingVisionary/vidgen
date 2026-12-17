@@ -3493,7 +3493,7 @@ build runs, a fix it makes by itself, a count on the report.
   people moving at cuts again (1 to 4 in 300 stories, up to 1.84% of the frame).
 - **Left.** KI-820: measured where its drawings are, story 1's SH015 ends 0.4% of the frame inside the keep-in-frame
   margin where two of its camera keys are eased so nothing comes back into the narrator's corner (no one is cut off).
-  The 7 heads still moving at a cut in the 600 stories, none by 1.25% of the frame or more.
+  The 7 heads still moving at a cut in the 600 stories, none by 1.25% of the frame or more. Built as KI-819: LIVE at `a53da92` (2026-12-17 00:19 UTC).
 
 Alternatives not taken: measuring newcomers as drawn too (the way the staging turns them depends on where the spacing
 stands them, so it is not known when they are spaced); turning people before the spacing (the same reason); and
