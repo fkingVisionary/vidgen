@@ -3883,13 +3883,13 @@ off his head) brought to everyone else, by moving the person rather than the cam
   Nothing counted it, and the narrator's rule (KI-743) moves the camera, which would move every head in the shot.
 - **Counted** (`headContact`, `personContact`, `headsOnLines` in `stage/heads.ts`). Each drawing's head outline is read
   once from its picture (`headShapeOf` in `stage/pose-scale.ts`: the head's disc as the pose sizing finds it, and its
-  edge along 41 rays across 240° from straight up, with where each ray meets the figure again, an arm raised beside
-  it). The set's edges are KI-743's (`stage/tangents.ts`: the 960x540 working screen, the camera at rest). The band
-  round a head, from 1.5 px outside its outline and 0.45 of its radius deep (at least 3 px), stopping where the figure
-  is met again: round the crown (within 70° of straight up) any edge counts; down the sides only one running along the
-  outline (one crossing it is a thing behind them, not on them). A head is on the lines where at least 12% of its band
-  is; a person's share is weighed by how long each pose is held (poses under 300 ms, and heads under 2 px of radius,
-  not counted), mirrored with them. Story 1 as the plan stages it had 53 heads on the lines in 44 shots.
+  edge along 41 rays across 240° from straight up, with where each ray meets the figure again, an arm raised beside it).
+  The set's edges are KI-743's (`stage/tangents.ts`: the 960x540 working screen, the camera at rest). The band round a
+  head, from 1.5 px outside its outline and 0.45 of its radius deep (at least 3 px), stopping where the figure is met
+  again: round the crown (within 70° of straight up) any edge counts; down the sides only one running along the outline
+  (one crossing it is a thing behind them, not on them). A head is on the lines where at least 12% of its band is; a
+  person's share is weighed by how long each pose is held (poses under 300 ms, and heads under 2 px of radius, not
+  counted), mirrored with them. Story 1 as the plan stages it had 37 heads on the lines in 32 shots.
 - **The rule** (`headsClear` and `movesKept` in `stage/heads.ts`, from `buildScenes` once everyone stands and faces
   where they will). Someone new to the place whose head is on the lines stands a little aside, the worst first: the
   least move, 1% to 6% of the frame either way, that takes at least half of it off, alone or with up to three people
@@ -3900,27 +3900,28 @@ off his head) brought to everyone else, by moving the person rather than the cam
   overlapping, in front of a large object, in the narrator's corner or in a solid thing; and it never brings anyone
   nearer someone on stage with them, nor whoever stood here at the end of the place's shot just before (they may stay
   on to walk off after the cut, KI-792), where that leaves less than `AIR` between their drawings.
-- **Not moved.** Anyone already standing here at the cut (a cut back to a place never moves its people), anyone a
-  later shot of the place needs where they stand (KI-774), anyone seated; and no one where the spacing had to squeeze
-  them or found no room for them all, since the place's next shot may space them again and undo the move at its cut
-  (story 1's bank, SH038: two masked men left overlapping, one moved 2% off the cash cage's bars and squeezed back at
+- **Not moved.** Anyone already standing here at the cut (a cut back to a place never moves its people), anyone a later
+  shot of the place needs where they stand (KI-774), anyone seated; and no one where the spacing had to squeeze them or
+  found no room for them all, since the place's next shot may space them again and undo the move at its cut (in a trial
+  on story 1's bank, SH038: two masked men left overlapping, one moved 2% off the cash cage's bars and squeezed back at
   the next cut, his head jumping 3.5% of the frame).
 - **On the report.** Each move is a note on its shot's row; what is left is a note per head on its scene's row and the
   render's 'heads' check, information only (`INFORMATION_CHECKS`), none where no shot's set was read.
-- **How it is measured.** No spend. Story 1 rebuilt as the plan stages it (render 4's drawings): heads on the lines 53
-  in 44 shots to 41 in 39 (6 people moved, 1% to 6% of the frame, one with another making room; each kept there in the
-  place's later shots); the continuity check's 54 faults the same as before, flag for flag. 775 random stories (seeds
-  of 300, 175 and 300, the last with denser painted lines): 206 moves, 57 with others making room; as played, no new
-  fault of any kind; as built, one more POP in one story (a move put the place's next newcomer on the other side of
+- **How it is measured.** No spend. Story 1 rebuilt as the plan stages it (render 4's drawings): heads on the lines 37
+  in 32 shots to 28 in 27 (4 people moved, 2% to 5% of the frame, none with others making room; each kept there in the
+  place's later shots); the continuity check's 14 faults the same as before, flag for flag. First measured by mistake on
+  render 4's own staging of story 1, not the plan's (53 heads in 44 shots to 41 in 39); restated. 775 random stories
+  (seeds of 300, 175 and 300, the last with denser painted lines): 206 moves, 57 with others making room; as played, no
+  new fault of any kind; as built, one more POP in one story (a move put the place's next newcomer on the other side of
   someone) and one fewer REFRAME, VANISH and WHIP; every story built and valid; each build the same twice. Before the
   `AIR` rule the same stories had 5 more people popping up, shrinking away or out and back at a cut: a move had brought
   them too near someone for the place's later shots to walk them on or off. Tests: 23 (`heads.test.ts`); of 48
   deliberate breaks of the change, every one failed a test.
-- **Left.** Story 1's hangar crew (18 of the 41 heads left) are counted, not cleared: the tail rotor is over
-  the floor's right end, the clear stretch beside the hangar door's frame is narrower than the two of them, and the
-  floor ends at the wall just past it. Heads on the lines of people already here at the cut, needed where they stand
-  by a later shot, seated, or in a squeezed or overfull shot, or whom no move of up to 6% clears at a price below what
-  it takes off while keeping what the spacing keeps; and a move's knock-on to where a later newcomer stands.
+- **Left.** Story 1's hangar crew (18 of the 28 heads left) are counted, not cleared: the tail rotor is over the floor's
+  right end, the clear stretch beside the hangar door's frame is narrower than the two of them, and the floor ends at
+  the wall just past it. Heads on the lines of people already here at the cut, needed where they stand by a later shot,
+  seated, or in a squeezed or overfull shot, or whom no move of up to 6% clears at a price below what it takes off while
+  keeping what the spacing keeps; and a move's knock-on to where a later newcomer stands.
 
 Alternatives not taken: moving the camera, as KI-743 does for the narrator (it moves every head in the shot, and the
 lines with them); keeping every copy of one person where they stand (it stopped story 1's bank flag but lost 6 of 9
@@ -3978,10 +3979,10 @@ change to the approved look; his corner's places as KI-743 and SW-013 set them).
 - **Why.** KI-743 lets him stand a little right or lower in his corner (`narrator.places`, up to 1.2% of the width right
   and from 1% up to 4% down) where the set's lines touch him least, run of shots by run of shots, at a small price for
   moving at all and a price for a change of place at a cut. That price was charged only where the runs either side both
-  had a scored frame in one window, and it was small beside the lines: on story 1 (sim 190) he changed place at 33 cuts
-  he was on screen in his corner at, 28 of them by more than 1% of the frame's height or 0.4% of its width, up to 5% of
-  its height. At a plain cut a viewer sees him hop with nothing in the story for it; a short shot with no scored frame
-  (one frame in ten is scored) hid the change from the price altogether.
+  had a scored frame in one window, and it was small beside the lines: on story 1 as the plan stages it he changed place
+  at 33 cuts he was on screen in his corner at, 23 of them by more than 1% of the frame's height or 0.4% of its width,
+  up to 5% of its height. At a plain cut a viewer sees him hop with nothing in the story for it; a short shot with no
+  scored frame (one frame in ten is scored) hid the change from the price altogether.
 - **What is built.** He keeps his place at a cut where he stands still in his corner either side (`held`, `keepLinesOff`
   in `stage/lines.ts`): on screen at the frame either side of the cut and at the frame before each, in his corner at
   both, and moving less than 4 px of the 960x540 working screen between them (`LINE_MOVES.place.still`; a lean, a look
@@ -3991,17 +3992,20 @@ change to the approved look; his corner's places as KI-743 and SW-013 set them).
   where the step is not seen; the old price for a change at a cut is gone. A run with nothing scored stands as the solve
   has him wherever he is seen at a cut either side of it, and keeps the place before it otherwise. The notes and the
   narrator's progress line count the cuts he kept his place at (`lines.held`).
-- **How it was measured.** No spend. Story 1 (sim 190), his places solved again from scratch and scored by the same
-  lines score as KI-743: before, 40 places and 33 changes at cuts he is on screen in his corner at (28 over 1% of the
-  height or 0.4% of the width); with the rule, he keeps his place at 41 cuts: 6 places and 1 change at such a cut (1% of
-  the height, while he moves), none over. Variants tried: capping each change at 0.4% of the width and 0.5% or 1% of the
-  height (still 3 or 4 changes over, through short runs); the same rule with a looser test of standing still (a
-  lean-in's sink counted as a move and let 5% through).
+- **How it was measured.** No spend. Story 1 as the plan stages it (render 4's drawings), his places solved again from
+  scratch and scored by the same lines score as KI-743: before, 41 places and 33 changes at cuts he is on screen in his
+  corner at (23 over 1% of the height or 0.4% of the width); with the rule, he keeps his place at 45 cuts: 8 places and
+  no change at such a cut. One change is left at a cut just after a pop-up starts (5% of the height), while he rises
+  from below the frame into the pop-up's own place and his corner's is not drawn. First measured by mistake on render
+  4's own staging of story 1, not the plan's (41 cuts kept, 6 places, the score +9.8%); restated. Variants tried on that
+  staging: capping each change at 0.4% of the width and 0.5% or 1% of the height (still 3 or 4 changes over, through
+  short runs); the same rule with a looser test of standing still (a lean-in's sink counted as a move and let 5%
+  through).
 - **Cost.** None in money or time. The lines touch him more where he keeps a place that was best for the shot before:
-  the score over its limits 5,661 → 6,213 (+9.8%), frames over a limit 76.9% → 78.3% (KI-759 counts them).
+  the score over its limits 5,655 → 6,151 (+8.8%), frames over a limit 74.0% → 75.7% (KI-759 counts them).
 - **Tests.** 6 new (`lines.test.ts`); of 10 deliberate breaks of the change, every one failed a test.
-- **Left.** The lines on him that keeping his place leaves (KI-759). A place still changes at a cut while he moves
-  (story 1: once, by 1% of the height).
+- **Left.** The lines on him that keeping his place leaves (KI-759). A place may still change at a cut where he moves or
+  a pop-up starts, where the step is not seen (story 1: once, as a pop-up starts).
 
 Alternatives not taken: a cap on each change at a cut (short runs with nothing scored still stepped through, and any
 step left is a hop on a figure standing still); a larger price for a change (it trades a seen hop against the lines shot

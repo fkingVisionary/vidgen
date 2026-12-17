@@ -4580,9 +4580,10 @@ everyone else the build counts such heads and moves whom it may
   shot's row, each head left a note on its scene's row, and the render's
   'heads' check, information only (`INFORMATION_CHECKS`).
 
-Story 1 rebuilt (no spend): heads on the lines 53 in 44 shots to 41 in
-39, the continuity check unchanged; the hangar crew are counted, not
-moved (no stretch of floor clear of the rotor wide enough for them).
+Story 1 as the plan stages it (no spend): heads on the lines 37 in 32
+shots to 28 in 27, the continuity check unchanged; the hangar crew are
+counted, not moved (no stretch of floor clear of the rotor wide enough
+for them).
 
 ### Nothing barely in the frame (KI-748, KI-750)
 
