@@ -3620,7 +3620,8 @@ exists without breaking another rule, a count on the report. Built as KI-822.
   played, and nothing offered into a fade). 12 deliberate breaks of the change each failed a test.
 - **Left.** 6 of those 18 still vanish: 5 where walking off would make an out and back at the next cut, and 1 where
   someone the shot brings on stands in every way off, his corner aside. Where his run away would pass 15 s (a long visit
-  of one place) he stays on and they vanish as before, counted in the scene's notes.
+  of one place) he stays on and they vanish as before, counted in the scene's notes. Built as KI-822: LIVE at `62d8222`
+  (2026-12-17 02:38 UTC).
 
 Alternatives not taken: walking or popping them away through his corner with him on screen (a person over the mascot,
 the fault KI-814 fixed); easing the shot's camera back until where they stand is clear of his corner (it flattens the
