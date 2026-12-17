@@ -3,7 +3,8 @@ import type { DepthReader, GapQuestion, GapReader, GapVerdict } from '@docengine
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { paperGapsNote } from './job.ts';
-import { drawingGapsOf, gapsNoteKey, type DrawingReader } from './paper-gaps.ts';
+import { READER_LEAD_FLOOR } from '@docengine/providers/vision';
+import { drawingGapsOf, gapsNoteKey, readCastGaps, readerOrder, type DrawingGaps, type DrawingReader, type GapsDrawing, type GapsRead } from './paper-gaps.ts';
 
 /**
  * KI-725: a drawing's paper gaps cleared once and kept in the library. The depth model is faked (a map drawn to match
@@ -57,6 +58,9 @@ function depth(loop: number, calls = { n: 0 }): DepthReader {
   };
 }
 
+/** How near the paper the loop's paper reads where the fake depth model reads it at 190 (between the person, 200, and the paper, 30). */
+const LOOP_LEAD = Math.round(((200 - 190) / (200 - 30)) * 1000) / 1000;
+
 const never = async (): Promise<Uint8Array> => {
   throw new Error('the drawing was fetched');
 };
@@ -85,7 +89,8 @@ describe('a drawing with its paper gaps cleared, kept in the library (KI-725)', 
     expect(note).toMatchObject({ from: DRAWING, key: first.key, cleared: [{ x0: 150, y0: 104, x1: 175, y1: 225, area: 26 * 122 }], regions: 1 });
 
     const again = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(30, calls) });
-    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null });
+    // Nothing left white for a reader to ask about (SW-091): the note says so.
+    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null, readBy: null, lead: null });
     expect(calls.n).toBe(1);
     // No reader was asked: the note names none.
     expect(first.reader).toBeNull();
@@ -101,7 +106,9 @@ describe('a drawing with its paper gaps cleared, kept in the library (KI-725)', 
     expect(first.bytes).toBe(bytes);
     expect(await storage.list(`library/channels/${CHANNEL}/gaps/`)).toHaveLength(1);
     const again = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190) });
-    expect(again).toEqual({ key: DRAWING, bytes: null, cleared: 0, stored: true, read: false, reader: null });
+    // The loop is left white for a reader: how near the paper it reads is noted, and no reader read it (SW-091).
+    expect(first).toMatchObject({ readBy: null, lead: LOOP_LEAD });
+    expect(again).toEqual({ key: DRAWING, bytes: null, cleared: 0, stored: true, read: false, reader: null, readBy: null, lead: LOOP_LEAD });
   });
 
   it('reads a drawing again where its cleared copy is gone or its note cannot be read', async () => {
@@ -180,11 +187,11 @@ describe("a drawing's white read by a gap reader too, once (KI-725, SW-065)", ()
 
     // The next render, reader and all: the note, and nothing asked.
     const again = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190), reader: reader(['THING'], asked) });
-    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null });
+    expect(again).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null, readBy: 1, lead: LOOP_LEAD });
     expect(asked).toHaveLength(1);
     // With no reader, the note is used as it is, whatever cleared its paper.
     const off = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190) });
-    expect(off).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null });
+    expect(off).toEqual({ key: first.key, bytes: null, cleared: 1, stored: true, read: false, reader: null, readBy: 1, lead: LOOP_LEAD });
   });
 
   it('reads a drawing again, once, whose note no reader read through; a drawing with nothing to ask about is noted as read through too', async () => {
@@ -228,5 +235,137 @@ describe("a drawing's white read by a gap reader too, once (KI-725, SW-065)", ()
     const changed = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190), reader: reader(['UNSURE'], again, 2) });
     expect(changed).toMatchObject({ key: DRAWING, cleared: 0, stored: false, reader: { asked: 1, gaps: 0, unanswered: 0, verdicts: [{ ...LOOP_BOX, verdict: 'UNSURE' }] } });
     expect((await noteOf(storage)).reader).toEqual({ v: 2, asked: 1, gaps: 0 });
+  });
+});
+
+describe('the drawings a render asks its gap reader about, the likeliest paper first (SW-091)', () => {
+  it('takes those left white and not read through under this version, highest lead first, ties in the order given', () => {
+    const drawings: [string, { readBy: number | null; lead: number | null }][] = [
+      ['a', { readBy: null, lead: 0.2 }],
+      ['b', { readBy: null, lead: null }], // nothing left white to ask about
+      ['c', { readBy: 1, lead: 0.9 }], // read through by this version
+      ['d', { readBy: null, lead: 0.7 }],
+      ['e', { readBy: 0, lead: 0.2 }], // read through by another version: asked again
+      ['f', { readBy: null, lead: READER_LEAD_FLOOR }], // left white, unread by the depth model: asked about last
+      ['g', { readBy: null, lead: -0.4 }],
+    ];
+    expect(readerOrder(drawings, 1)).toEqual(['d', 'a', 'e', 'g', 'f']);
+    expect(readerOrder(drawings, 2)).toEqual(['c', 'd', 'a', 'e', 'g', 'f']);
+    expect(readerOrder(new Map(drawings), 1)).toEqual(['d', 'a', 'e', 'g', 'f']);
+    expect(readerOrder([], 1)).toEqual([]);
+  });
+
+  it('notes how near the paper the likeliest white left reads; an older note, which does not say, is asked about last', async () => {
+    const storage = new MockStorageProvider();
+    const bytes = await person();
+    await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: async () => bytes, storage, depth: depth(190) });
+    const noteKey = gapsNoteKey(CHANNEL, DRAWING);
+    const note = JSON.parse(Buffer.from(await storage.get(noteKey)).toString('utf8'));
+    expect(note.lead).toBe(LOOP_LEAD);
+    // A note from before leads were noted: still used as it is, its lead the floor.
+    const { lead: _lead, ...older } = note;
+    await storage.put(noteKey, JSON.stringify(older), { contentType: 'application/json' });
+    const old = await drawingGapsOf({ channelId: CHANNEL, drawingKey: DRAWING, drawing: never, storage, depth: depth(190) });
+    expect(old).toMatchObject({ stored: true, readBy: null, lead: READER_LEAD_FLOOR });
+    expect(readerOrder([['old', old], ['new', { readBy: null, lead: LOOP_LEAD }]], 1)).toEqual(['new', 'old']);
+  });
+});
+
+describe("a render's cast files drawn with their drawings' paper gaps cleared, the reader asked last (SW-091)", () => {
+  type Call = { path: string; key: string; asks: boolean };
+  /**
+   * A fake reading per drawing key: the lead and readBy its first reading gives, and what its reader's reading gives
+   * (null: it failed). The depth function given is called once per reading, as the depth model would be.
+   */
+  function fake(drawings: Record<string, { lead: number | null; readBy?: number | null; asked?: DrawingGaps['cleared'] | null; fails?: boolean }>, calls: Call[], depthCalls: string[]) {
+    const gapsOf = (key: string, o: { cleared: number; readBy: number | null; lead: number | null }): DrawingGaps => ({ key: `cleared/${key}`, bytes: null, cleared: o.cleared, stored: false, read: true, reader: null, readBy: o.readBy, lead: o.lead });
+    return async (path: string, key: string, o: { asks: boolean; depth: (p: Uint8Array) => Promise<Uint8Array> }): Promise<GapsRead> => {
+      calls.push({ path, key, asks: o.asks });
+      const d = drawings[key]!;
+      if (d.fails && !o.asks) throw new Error('the file cannot be fetched');
+      await o.depth(new Uint8Array([key.length]));
+      if (!o.asks) return { key: `cleared/${key}`, bytes: null, gaps: gapsOf(key, { cleared: 0, readBy: d.readBy ?? null, lead: d.lead }), failed: false, ran: true };
+      if (d.asked === null) return { key, bytes: null, gaps: null, failed: true, ran: true };
+      return { key: `read/${key}`, bytes: null, gaps: gapsOf(key, { cleared: d.asked ?? 1, readBy: 1, lead: d.lead }), failed: false, ran: true };
+    };
+  }
+  const counting = (depthCalls: string[]) => async (p: Uint8Array) => {
+    depthCalls.push(String(p[0]));
+    return p;
+  };
+
+  it('reads each drawing once for all its files, then asks the reader about those left, the likeliest paper first, keeping each map for the second reading', async () => {
+    const calls: Call[] = [];
+    const depthCalls: string[] = [];
+    const placed: [string, string][] = [];
+    const drawings = new Map<string, GapsDrawing>();
+    const files = [
+      ['a/1.png', 'low'],
+      ['b/1.png', 'high'],
+      ['a/2.png', 'low'],
+      ['c/1.png', 'none'],
+      ['d/1.png', 'done'],
+      ['e/1.png', 'mid'],
+      ['b/1.png', 'high'],
+    ] as const;
+    const read = fake({ low: { lead: 0.1 }, high: { lead: 0.8 }, none: { lead: null }, done: { lead: 0.9, readBy: 1 }, mid: { lead: 0.4 } }, calls, depthCalls);
+    await readCastGaps({ files, read, place: async (path, _key, got) => void placed.push([path, got.key]), reader: { version: 1, pool: 1 }, drawings, depth: counting(depthCalls) });
+    // Every drawing read once as the local tests leave it, in the files' order; then the reader asked, highest lead first.
+    expect(calls).toEqual([
+      { path: 'a/1.png', key: 'low', asks: false },
+      { path: 'b/1.png', key: 'high', asks: false },
+      { path: 'c/1.png', key: 'none', asks: false },
+      { path: 'd/1.png', key: 'done', asks: false },
+      { path: 'e/1.png', key: 'mid', asks: false },
+      { path: 'b/1.png', key: 'high', asks: true },
+      { path: 'e/1.png', key: 'mid', asks: true },
+      { path: 'a/1.png', key: 'low', asks: true },
+    ]);
+    // The depth model ran once per drawing: the reader's reading used the first reading's map.
+    expect(depthCalls).toHaveLength(5);
+    // Every file placed as first read, and placed again as the reader read it, each file of a drawing alike.
+    expect(placed).toEqual([
+      ['a/1.png', 'cleared/low'],
+      ['b/1.png', 'cleared/high'],
+      ['a/2.png', 'cleared/low'],
+      ['c/1.png', 'cleared/none'],
+      ['d/1.png', 'cleared/done'],
+      ['e/1.png', 'cleared/mid'],
+      ['b/1.png', 'read/high'],
+      ['e/1.png', 'read/mid'],
+      ['a/1.png', 'read/low'],
+      ['a/2.png', 'read/low'],
+    ]);
+    expect(drawings.get('low')).toMatchObject({ paths: ['a/1.png', 'a/2.png'], got: { key: 'read/low', gaps: { readBy: 1 } }, ran: true });
+    expect(drawings.get('none')!.got.key).toBe('cleared/none');
+  });
+
+  it('with no reader, reads each drawing once and asks nothing', async () => {
+    const calls: Call[] = [];
+    const depthCalls: string[] = [];
+    const drawings = new Map<string, GapsDrawing>();
+    const read = fake({ low: { lead: 0.1 }, high: { lead: 0.8 } }, calls, depthCalls);
+    await readCastGaps({ files: [['a', 'low'], ['b', 'high']], read, place: async () => {}, reader: null, drawings, depth: counting(depthCalls) });
+    expect(calls.map((c) => [c.key, c.asks])).toEqual([['low', false], ['high', false]]);
+    expect([...drawings.keys()]).toEqual(['low', 'high']);
+  });
+
+  it("leaves a drawing as the local tests left it where the reader's reading fails, and a failed first reading stops the rest", async () => {
+    const calls: Call[] = [];
+    const depthCalls: string[] = [];
+    const placed: [string, string][] = [];
+    const drawings = new Map<string, GapsDrawing>();
+    const read = fake({ flaky: { lead: 0.5, asked: null }, fine: { lead: 0.2 } }, calls, depthCalls);
+    await readCastGaps({ files: [['a', 'flaky'], ['b', 'fine']], read, place: async (path, _key, got) => void placed.push([path, got.key]), reader: { version: 1, pool: 4 }, drawings, depth: counting(depthCalls) });
+    expect(placed).toEqual([['a', 'cleared/flaky'], ['b', 'cleared/fine'], ['b', 'read/fine']]);
+    expect(drawings.get('flaky')!.got).toMatchObject({ key: 'cleared/flaky', failed: false, gaps: { readBy: null } });
+
+    // The first reading's error is the call's; what was read before it is in the map, the reader asked nothing.
+    const after: Call[] = [];
+    const seen = new Map<string, GapsDrawing>();
+    const broken = fake({ ok: { lead: 0.5 }, bad: { lead: 0.5, fails: true }, never: { lead: 0.5 } }, after, []);
+    await expect(readCastGaps({ files: [['a', 'ok'], ['b', 'bad'], ['c', 'never']], read: broken, place: async () => {}, reader: { version: 1, pool: 4 }, drawings: seen, depth: counting([]) })).rejects.toThrow('cannot be fetched');
+    expect(after.map((c) => [c.key, c.asks])).toEqual([['ok', false], ['bad', false]]);
+    expect([...seen.keys()]).toEqual(['ok']);
   });
 });

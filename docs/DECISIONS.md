@@ -2502,8 +2502,9 @@ itself, a count on the report.
   episode QA's model must differ from it (`QA_MODEL`'s startup check).
 - **Cost.** A question is about US$0.02 to 0.04 on the stronger model (US$0.038 as the check before each call prices
   it), half that on the cheaper. Story 1's library needs 163 once: about US$3 to 5 (about US$2 on the cheaper), of
-  which one render's share (15% of a US$25 ceiling: US$3.75) may leave some for the next render. After that a render
-  pays for its new drawings only, a few cents.
+  which one render's share (15% of a US$25 ceiling: US$3.75) may leave some for the next render (since SW-091 the
+  drawings likeliest to hold paper are asked about first). After that a render pays for its new drawings only, a few
+  cents.
 - **Left.** Regions under 600 px (a gap between fingers) are not asked about. A drawing whose question fails every
   time is asked about again by each render (a few cents each). The AI's batch service would halve the
   price and needs the reading split from the asking. New drawings painted on a key colour instead of white would leave
@@ -3925,3 +3926,45 @@ Alternatives not taken: moving the camera, as KI-743 does for the narrator (it m
 lines with them); keeping every copy of one person where they stand (it stopped story 1's bank flag but lost 6 of 9
 moves); nudging people forward or back (the set has one feet line); widening the stretch they may stand on (the floor
 forbids it); and painting the sets again (new art needs the owner's approval).
+
+## SW-091: The gap reader is asked about the drawings likeliest to hold paper first
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to what is asked or cleared, the reader's money and its limits as SW-065 set them). On the owner's note: "There
+is still some whites in the middle of props like the guy going up the ladder etc keep pushing the whole system to its
+limits". Built as KI-830.
+
+- **Why.** The owner's previews run without the reader; a real render asks it about what the local tests leave white
+  (SW-065), within its share of the render's ceiling (15%: US$3.75 of US$25, about 100 questions at the US$0.038 the
+  check before each call prices one). On story 1's library under today's tests (SW-062's labels, KI-826's row test)
+  the reader would be asked 164 questions about 369 regions in 159 drawings, and only 30 of those questions, about 39
+  regions in 29 drawings, hold paper: the rest are white things it is right to keep. A render asked about each drawing
+  as it met it, so in name order only 10 of the 29 were reached within the first 100 questions; the rest waited for
+  later renders.
+- **What is built.** The local tests now say, for each drawing, how near the paper the likeliest region a reader would
+  be asked about reads (`lead`, `PaperGaps` in `vision/gaps.ts`: the highest depth reading among those regions; one the
+  depth model did not read counts as the floor, −1; none where nothing is left to ask about), with or without a reader,
+  and the drawing's note keeps it (an older note, which does not say, counts as the floor). A render reads every
+  drawing once as the local tests leave it, or as a reader read it through, and places every file (`readCastGaps` in
+  `stage/paper-gaps.ts`); then it asks its reader about the drawings it has not read through, highest lead first
+  (`readerOrder`; ties in the order met), four at once, as before. The depth model's map of each drawing to be asked
+  about is kept from its first reading for its second, so the model runs once a drawing; a reading by the reader that
+  fails leaves the drawing as the local tests left it.
+- **How it was measured.** No spend. Story 1's 159 drawings, the regions as the production tests leave them and as the
+  labels call them: in order of `lead`, 24 of the 29 drawings with paper within the first 60 questions, 28 within 100
+  and all 29 within 118; in name order 7, 10 and 16; in a random order (2,000 shuffles) 10.5, 17.6 and 20.8 on
+  average. The paper drawings read further from the drawing than the white things do: the depth model is what the
+  local tests already trust, short of the bar that clears.
+- **Cost.** None more. The same questions are asked, each drawing once; a render whose share runs out asks the rest at
+  the next render, as before. The local work for a drawing to be asked about is done twice (the depth model's map
+  reused); its note and cleared copy are written twice.
+- **Tests.** 6 new and 3 changed (`gaps.test.ts`, `paper-gaps.test.ts`); of 13 deliberate breaks of the change, every
+  one failed a test.
+- **Left.** If the questions cost the check's figure, one drawing with paper may wait for the next render. Regions
+  under 600 px are still not asked about (SW-065: in story 1, 18 gaps there beside 106 white things).
+
+Alternatives not taken: asking about the small regions too (more white things at risk of a hole than gaps to clear);
+a larger share of the ceiling (more of the owner's money per render, theirs to decide); ordering regions across
+drawings rather than drawings (a drawing's questions show it whole with up to six regions coloured: splitting them would
+ask more questions for the same answers); and ordering by the regions' size (the largest white regions in story 1 are
+white things: shirts, sheets, signs).

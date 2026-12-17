@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { findPaperGaps, type DepthReader, type GapColour, type GapQuestion, type GapReader, type GapVerdict } from './gaps.ts';
+import { READER_LEAD_FLOOR, findPaperGaps, type DepthReader, type GapColour, type GapQuestion, type GapReader, type GapVerdict } from './gaps.ts';
 
 /**
  * KI-725: paper a drawing encloses, told from white things drawn in it, by the far-as-the-paper, paper-white,
@@ -414,6 +414,30 @@ describe('a reader for what the tests leave white (KI-725)', () => {
     expect(cleared.regions.map((g) => g.clearedBy)).toEqual(['reader', null]);
     expect((await pixel(cleared.png!, 100, 120))[3]).toBe(0);
     expect(await pixel(cleared.png!, 100, 160)).toEqual([...PAPER]);
+  });
+
+  it('says, before any is asked and with no reader at all, how near the paper the likeliest region it would be asked about reads (SW-091)', async () => {
+    // The gap read half way to the paper, the shirt about as near as the body: the gap leads, reader or none.
+    const half = depth([[GAP, 115], [SHIRT, 190]]);
+    const alone = await findPaperGaps(await person().png(), { depth: half });
+    expect([alone.reader, alone.lead]).toEqual([null, 0.5]);
+    const asked: GapQuestion[] = [];
+    const read = await findPaperGaps(await person().png(), { depth: half, reader: reader([{ RED: 'GAP', BLUE: 'THING' }], asked) });
+    expect([read.lead, asked.length, read.reader!.gaps]).toEqual([0.5, 1, 1]);
+    // What a test cleared does not count: the gap read as far as the paper is cleared, the shirt is left.
+    const far = await findPaperGaps(await person().png(), { depth: depth([[GAP, 30], [SHIRT, 190]]) });
+    expect(far.lead).toBeCloseTo((200 - 190) / (200 - 30), 3);
+    // Nor what is under the least size, past the most asked about, or against the outside (the sheet).
+    expect((await findPaperGaps(await person().png(), { depth: half, readerMinArea: 40_000 })).lead).toBeNull();
+    expect((await findPaperGaps(await person().png(), { depth: half, readerMax: 0 })).lead).toBeNull();
+    expect((await findPaperGaps(await person().png(), { depth: half, readerMax: 1 })).lead).toBe(0.5);
+    // Nothing near-white enclosed: nothing to ask about.
+    expect((await findPaperGaps(await new Drawing().box([60, 60, 154, 280], BLUE).png(), { depth: half })).lead).toBeNull();
+    // A region the depth model did not read (a stair's steps) counts as the floor: asked about, last.
+    const calls = { n: 0 };
+    const steps = new Drawing().box([60, 60, 154, 280], BLUE).box([80, 100, 130, 180], PAPER).fill([84, 139, 126, 141], INK);
+    const unread = await findPaperGaps(await steps.png(), { depth: depth([], calls) });
+    expect([calls.n, unread.lead]).toEqual([0, READER_LEAD_FLOOR]);
   });
 });
 

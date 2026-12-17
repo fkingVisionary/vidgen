@@ -145,6 +145,17 @@ export interface PaperGaps {
    * null where no reader was given.
    */
   reader: { asked: number; gaps: number; unanswered: number } | null;
+  /**
+   * How near the paper the likeliest of the regions a reader would be asked about reads, before any is asked (with or
+   * without a reader): the highest `depth` among them, at least READER_LEAD_FLOOR, a region the depth model did not
+   * read counting as that floor; null where there is none a reader would be asked about. Of story 1's library, the 29
+   * drawings with paper the local tests left white held 39 of the 369 regions a reader would be asked about, in 30 of
+   * its 164 questions: asked in order of this, 28 of the 29 drawings were asked about within the first 100 questions
+   * and all 29 within 118; in the library's alphabetical order, 10 within 100 (in a random order, 18 on average). So a
+   * render whose reader may not be paid for every question asks about the likeliest first (modules/animation's
+   * paper-gaps.ts, readCastGaps).
+   */
+  lead: number | null;
 }
 
 export interface PaperGapsOptions {
@@ -257,6 +268,8 @@ const QUESTION_SIDE = 1568;
 const QUESTION_QUALITY = 90;
 const DEFAULT_READER_MIN_AREA = 600;
 const DEFAULT_READER_MAX = 12;
+/** The least a lead counts (see PaperGaps.lead): a region read nearer than this, or not read, counts as this. */
+export const READER_LEAD_FLOOR = -1;
 
 export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions): Promise<PaperGaps> {
   const { data, info } = await sharp(drawing).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -313,7 +326,7 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     }
     if (tail >= minArea) found.push({ id, pixels: queue.slice(0, tail), x0, y0, x1, y1 });
   }
-  if (!found.length) return { png: null, regions: [], read: false, reader: opts.reader ? { asked: 0, gaps: 0, unanswered: 0 } : null };
+  if (!found.length) return { png: null, regions: [], read: false, reader: opts.reader ? { asked: 0, gaps: 0, unanswered: 0 } : null, lead: null };
 
   // Visits stamped per search, so no array is cleared between them.
   const stamp = new Int32Array(n);
@@ -446,11 +459,13 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
     if (r.tests.length) toRead.push(r);
   }
   let asked: PaperGaps['reader'] = null;
+  let lead: number | null = null;
   const result = (png: Uint8Array | null, read: boolean): PaperGaps => ({
     png,
     regions: regions.map(({ pixels: _p, id: _i, ring: _r, tests: _t, ...r }) => r),
     read,
     reader: asked,
+    lead,
   });
 
   if (toRead.length) {
@@ -505,13 +520,14 @@ export async function findPaperGaps(drawing: Uint8Array, opts: PaperGapsOptions)
         }
   }
 
-  // What the tests left white, the reader is asked about: the largest first, six to a picture.
+  // What the tests left white, a reader is asked about: the largest first, six to a picture.
+  const least = Math.round((opts.readerMinArea ?? DEFAULT_READER_MIN_AREA) * (Math.max(W, H) / REFERENCE_SIDE) ** 2);
+  const ask = regions
+    .filter((r) => !r.cleared && r.outside <= EDGE_OUTSIDE_MAX && r.area >= least)
+    .sort((a, b) => b.area - a.area)
+    .slice(0, Math.max(0, opts.readerMax ?? DEFAULT_READER_MAX));
+  if (ask.length) lead = Math.max(...ask.map((r) => Math.max(READER_LEAD_FLOOR, r.depth ?? READER_LEAD_FLOOR)));
   if (opts.reader) {
-    const least = Math.round((opts.readerMinArea ?? DEFAULT_READER_MIN_AREA) * (Math.max(W, H) / REFERENCE_SIDE) ** 2);
-    const ask = regions
-      .filter((r) => !r.cleared && r.outside <= EDGE_OUTSIDE_MAX && r.area >= least)
-      .sort((a, b) => b.area - a.area)
-      .slice(0, Math.max(0, opts.readerMax ?? DEFAULT_READER_MAX));
     const tally = { asked: ask.length, gaps: 0, unanswered: 0 };
     asked = tally;
     for (let at = 0; at < ask.length; at += GAP_COLOURS.length) {

@@ -3601,9 +3601,23 @@ on the same room. `drawingGapsOf` records in the drawing's note that a
 reader read it through (`reader: { v, asked, gaps }`, the reader's
 version): with a reader on, a note without that mark is read again once;
 a drawing with a question unanswered is left unmarked and asked about by
-a later render. The render fetches its files `GAP_READER_POOL` (4) at a
-time while a reader is asked (`eachInPool`, `stage/pool.ts`; one at a
-time otherwise), logs each drawing's verdicts by region, and adds to its
+a later render. With or without a reader, `findPaperGaps` gives the
+drawing's `lead`: the highest `depth` of the regions a reader would be
+asked about (`READER_LEAD_FLOOR`, -1, for one the depth model did not
+read; null where there are none), kept in the note (`DrawingGaps.lead`,
+an older note giving the floor), with `readBy`, the version of the
+reader that read the drawing through. A render's files go through
+`readCastGaps` (`stage/paper-gaps.ts`, SW-091) in two passes: every
+drawing read once without the reader, one at a time, and every file that
+draws it placed; then, where a reader is on, the drawings it has not
+read through, highest lead first (`readerOrder`), `GAP_READER_POOL` (4)
+at a time (`eachInPool`, `stage/pool.ts`), each file placed again as the
+reader read it. The depth model's map of each drawing to be asked about
+is kept from the first pass for the second (one run a drawing); a
+reading that fails in the second pass leaves the first's. So a reader's
+share of the ceiling goes first to the drawings likeliest to hold paper.
+The render logs each drawing's verdicts by region, counts each drawing
+once as it was last read (`gapsTally`, `job.ts`), and adds to its
 progress line what the reader was asked, what it called paper, and any
 questions not put for want of room.
 
