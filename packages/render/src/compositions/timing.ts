@@ -47,6 +47,23 @@ export const sceneOpacity = (timing: Pick<SceneTiming, 'durationInFrames' | 'fad
 };
 
 /**
+ * How much of the frame the scenes cover at a frame of the video (1: all of it; 0: the background alone), as the
+ * scenes' opacities stack (1 - Π(1 - opacity) over the scenes on at the frame): 1 at a cut and through a
+ * cross-fade (the scene beneath stays fully on), less through a dip or a fade that meets no overlap, which go
+ * through the background, and 0 at a dip's bottom. The scenes cover the whole video (RenderSpec's timing rules).
+ */
+export const pictureCover = (timings: readonly SceneTiming[], frame: number): number => {
+  let bare = 1;
+  for (const t of timings) {
+    if (t.from > frame) break;
+    if (frame >= t.from + t.durationInFrames) continue;
+    bare *= 1 - sceneOpacity(t, frame - t.from);
+    if (bare === 0) return 1;
+  }
+  return 1 - bare;
+};
+
+/**
  * How much black lies over the whole picture at a frame of the video
  * (0 none .. 1 black) for the spec's boundary: a fade in from black over its
  * first frames and a dip to black over its last, as a scene's own fades run

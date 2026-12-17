@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FIGURE_BOX, presenterFrame } from './compositions/mascot-rig.ts';
 import { headReach } from './compositions/narrator-motion.ts';
 import { narratorBox, narratorTimeline, narratorWindowFrames } from './compositions/narrator-overlay.tsx';
+import { pictureCover, sceneTimings } from './compositions/timing.ts';
 import { mouthLevels } from './mouth.ts';
 import { renderStills } from './render.ts';
 
@@ -372,6 +373,52 @@ describe('the narrator on screen (1080p stills)', () => {
       expect(n, `frame ${f}: white screen drawn whole`).toBeGreaterThan(100);
       expect(sum / n, `frame ${f}: part faded`).toBeGreaterThan(set / n + 10);
       expect(sum / n, `frame ${f}: part faded`).toBeLessThan(745);
+    }
+  });
+
+  it.skipIf(!browserExecutable)('through a dip he goes to the background as the scenes do, and is not drawn at its bottom (DIP-1)', { timeout: 300_000 }, async () => {
+    // Two scenes joined by a dip (2 s each, 400 ms each way) on a style whose background is not black, against the
+    // same two joined by a cut: through the dip the picture with him is the cut's picture with him taken that share
+    // of the way to the background, pixel by pixel, in his corner as everywhere; at the bottom it is the background.
+    // As the stories draw him (his modes) and without them.
+    const style: RenderStylePack = { ...CARTOON_RENDER_STYLE, palette: { ...CARTOON_RENDER_STYLE.palette, background: '#2a4060' } };
+    const bg = [0x2a, 0x40, 0x60];
+    const steady: RenderNarrator = { ...narrator(), windows: [{ fromMs: 0, toMs: 4000, halo: false, enter: 'cut', exit: 'cut' }] };
+    const joined = (join: 'dip' | 'cut', him?: RenderNarrator): RenderSpec => {
+      const one = spec({ style, ...(him ? { narrator: him } : {}) });
+      const a = one.scenes[0]!;
+      const b = { ...a, id: 'b', shotKey: 'SH002', startMs: 2000, transitionIn: join, params: { ...a.params, set: { colour: '#d8a87f', pattern: 'none' } } } as RenderSpec['scenes'][number];
+      return { ...one, transitionMs: 400, scenes: [{ ...a, id: 'a', endMs: 2000, transitionOut: join }, b] };
+    };
+    const cover = (f: number) => pictureCover(sceneTimings(joined('dip')), f);
+    const [before, bottom, mid] = [40, 59, 66];
+    expect(cover(before)).toBe(1);
+    expect(cover(bottom)).toBe(0);
+    expect(cover(mid)).toBeGreaterThan(0.3);
+    expect(cover(mid)).toBeLessThan(0.7);
+    const frames = [before, bottom, mid];
+    const dipOff = (f: number) => still('dip-off', joined('dip'), frames, f);
+
+    const variants: [string, RenderNarrator][] = [['corner', steady], ['modes', { ...steady, modes: { moments: [] } }]];
+    for (const [name, him] of variants) {
+      const dipOn = (f: number) => still(`dip-${name}`, joined('dip', him), frames, f);
+      const cutOn = (f: number) => still(`cut-${name}`, joined('cut', him), frames, f);
+      // Before the dip he is drawn as at a cut, to the pixel.
+      expect(differing(await dipOn(before), await cutOn(before)), `${name}: before the dip`).toBeNull();
+      // At its bottom nothing of him is drawn: the frame is the background, with him or without.
+      const low = await dipOn(bottom);
+      expect(differing(low, await dipOff(bottom)), `${name}: at the bottom`).toBeNull();
+      let off = 0;
+      for (let k = 0; k < low.data.length; k++) off = Math.max(off, Math.abs(low.data[k]! - bg[k % 3]!));
+      expect(off, `${name}: the background`).toBeLessThanOrEqual(1);
+      // Half way up he is the cut's picture of him that share of the way to the background, as the set behind him is
+      // (drawn at full light over the dipped set, as before DIP-1, his yellow is about 100 off it).
+      const [up, full] = [await dipOn(mid), await cutOn(mid)];
+      expect(differing(await dipOff(mid), up), `${name}: drawn half way up`).not.toBeNull();
+      const c = cover(mid);
+      let worst = 0;
+      for (let k = 0; k < up.data.length; k++) worst = Math.max(worst, Math.abs(up.data[k]! - (c * full.data[k]! + (1 - c) * bg[k % 3]!)));
+      expect(worst, `${name}: half way up`).toBeLessThanOrEqual(3);
     }
   });
 });

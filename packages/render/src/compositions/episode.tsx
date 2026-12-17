@@ -121,7 +121,7 @@ export const Episode: FC<RenderSpec> = (spec) => {
             ) : null;
           })}
         <Grade />
-        <NarratorOverlay narrator={spec.narrator} modes={modes} />
+        <NarratorOverlay narrator={spec.narrator} modes={modes} timings={timings} />
         {spec.captions && <CaptionLayer captions={spec.captions} narrator={spec.narrator} cuts={cuts} />}
         <Grain />
         <Boundary spec={spec} />

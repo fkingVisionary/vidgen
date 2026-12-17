@@ -15,6 +15,9 @@ import * as renderIndex from '../index.ts';
 import { changeSpan, FIGURE_BOX, HALO, MASCOT_CANVAS, needsHalo, NO_SQUASH, presenterFrame, presenterTimeline } from './mascot-rig.ts';
 import {
   CHANGE_FRAMES,
+  colourChannels,
+  dipStyle,
+  dipTransfer,
   narratorBox,
   narratorOffstage,
   NarratorOverlay,
@@ -267,5 +270,31 @@ describe('without a narrator', () => {
     const ws = narratorWindowFrames(narrator().windows, 30);
     const box = narratorBox(0.42, 1920, 1080);
     expect([60, 75, 89].map((f) => narratorShown(ws, box, f))).toEqual([null, null, null]);
+  });
+});
+
+describe('the narrator through a dip (DIP-1)', () => {
+  it("reads a spec colour's channels, and anything else as black", () => {
+    expect(colourChannels('#0B0B0E')).toEqual([11 / 255, 11 / 255, 14 / 255]);
+    expect(colourChannels('#ffffff80')).toEqual([1, 1, 1]);
+    expect(colourChannels('red')).toEqual([0, 0, 0]);
+  });
+
+  it("takes each of his channels to the background's by the share the scenes leave uncovered", () => {
+    const [r, g, b] = dipTransfer(0.25, '#336699');
+    expect(r!.slope).toBe(0.25);
+    expect(r!.intercept).toBeCloseTo(0.75 * (0x33 / 255), 12);
+    expect(g!.intercept).toBeCloseTo(0.75 * (0x66 / 255), 12);
+    expect(b!.intercept).toBeCloseTo(0.75 * (0x99 / 255), 12);
+    // His pixel x becomes what the scenes' pixel would: cover·x + (1 − cover)·background.
+    const x = 0.8;
+    expect(r!.slope * x + r!.intercept).toBeCloseTo(0.25 * x + 0.75 * (0x33 / 255), 12);
+    expect(dipTransfer(1, '#336699').map((t) => t.intercept)).toEqual([0, 0, 0]);
+  });
+
+  it('draws him as before at a full picture, through the filter on a dip, and not at its bottom', () => {
+    expect(dipStyle(1, 'n1-dip')).toEqual({});
+    expect(dipStyle(0.5, 'n1-dip')).toEqual({ filter: 'url(#n1-dip)' });
+    expect(dipStyle(0, 'n1-dip')).toEqual({ opacity: 0 });
   });
 });

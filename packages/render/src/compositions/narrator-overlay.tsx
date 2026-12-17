@@ -1,6 +1,7 @@
 import { NARRATOR_LIMITS, narratorBleeds, type NarratorSize, type RenderNarrator } from '@docengine/core';
 import { type FC, useId, useLayoutEffect, useMemo } from 'react';
 import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
+import { pictureCover, type SceneTiming } from './timing.ts';
 import { fadeWeight, FIGURE_BOX, HALO, NO_SQUASH, presenterFrame, type PresenterTimeline } from './mascot-rig.ts';
 import { type ModeBand, type ModeFrame, modeFrames, modeLimits, moveStyle, type NarratorCanvas, narratorBox, type NarratorWindowFrames, narratorWindowFrames, placedCorners, posesOver, punchStyle } from './narrator-modes.ts';
 import { blinkAt, type BodyLimits, bodyLimits, bodyOrigin, bodyStyle, type LivingTimeline, narratorBody } from './narrator-motion.ts';
@@ -15,7 +16,8 @@ export { CHANGE_FRAMES, narratorLife, narratorTimeline, settleAtEntries } from '
  * corner over a story's scenes, drawn from spec.narrator in screen space,
  * outside every scene's camera and tint. episode.tsx lays him over the grade
  * (his brand colours stay exact) and under the captions, the grain and the
- * boundary's black, so he fades with the boundary's fades.
+ * boundary's black, so he fades with the boundary's fades; and with a dip's
+ * (DIP-1): where the scenes go through the background he goes to it as they do.
  *
  * - His box is core's narratorZone, the corner the planner keeps clear: the
  *   rig's FIGURE_BOX scaled into the zone's figure, soles on its floor. He is
@@ -122,10 +124,10 @@ const useLimitsAt = (life: LivingTimeline | null, size: NarratorSize, width: num
     };
   }, [life, size, width, height]);
 
-const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
+const NarratorFigure: FC<{ narrator: RenderNarrator; timings?: readonly SceneTiming[] | undefined }> = ({ narrator, timings }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
-  const { width, height } = useTheme();
+  const { width, height, style } = useTheme();
   const { rig, release } = useMascotRig(narrator.files);
   const ns = useNamespace();
   const windows = useMemo(() => narratorWindowFrames(narrator.windows, fps), [narrator.windows, fps]);
@@ -144,20 +146,30 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   }, [rig, release]);
   const shown = narratorShown(windows, here, frame, narratorBleeds(size));
   if (!rig || !shown) return null;
-  const faded = shown.opacity === undefined ? {} : { opacity: shown.opacity };
+  // A dip takes him with the picture (DIP-1): he goes to the background as the scenes do, over his slide's own fade.
+  const cover = timings ? pictureCover(timings, frame) : 1;
+  const faded = { ...(shown.opacity === undefined ? {} : { opacity: shown.opacity }), ...dipStyle(cover, `${ns}dip`) };
+  const plain = Object.keys(faded).length === 0;
+  const dip = <DipFilter id={`${ns}dip`} cover={cover} background={style.palette.background} />;
   if (life && limitsAt) {
     // A pose change's squash (drawn by the rig about his soles) bounds his lean and lift at its frames too.
     const body = narratorBody(life, tl, frame, limitsAt(here), presenterFrame(tl, frame).squash);
     return (
-      <AbsoluteFill style={{ ...bodyStyle(shown.box, body, shown.dx), ...faded }}>
-        <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} blink={blinkAt(life, frame)} />
-      </AbsoluteFill>
+      <>
+        {dip}
+        <AbsoluteFill style={{ ...bodyStyle(shown.box, body, shown.dx), ...faded }}>
+          <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} blink={blinkAt(life, frame)} />
+        </AbsoluteFill>
+      </>
     );
   }
   return (
-    <AbsoluteFill style={shown.dx ? { transform: `translateX(${shown.dx.toFixed(2)}px)` } : shown.opacity === undefined ? undefined : faded}>
-      <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} />
-    </AbsoluteFill>
+    <>
+      {dip}
+      <AbsoluteFill style={shown.dx ? { transform: `translateX(${shown.dx.toFixed(2)}px)`, ...faded } : plain ? undefined : faded}>
+        <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} />
+      </AbsoluteFill>
+    </>
   );
 };
 
@@ -194,9 +206,9 @@ export const useNarratorModes = (narrator: RenderNarrator | undefined, width: nu
  * corner. A window's own edges are cuts here: he comes and goes by the modes' moves (a rise, a drop, a slide, a
  * spring), never by a fade.
  */
-const NarratorModesFigure: FC<{ narrator: RenderNarrator; modes: NarratorModesPlan }> = ({ narrator, modes }) => {
+const NarratorModesFigure: FC<{ narrator: RenderNarrator; modes: NarratorModesPlan; timings?: readonly SceneTiming[] | undefined }> = ({ narrator, modes, timings }) => {
   const frame = useCurrentFrame();
-  const { width, height } = useTheme();
+  const { width, height, style } = useTheme();
   const { rig, release } = useMascotRig(narrator.files);
   const ns = useNamespace();
   const { windows, tl, corner, frames } = modes;
@@ -217,17 +229,67 @@ const NarratorModesFigure: FC<{ narrator: RenderNarrator; modes: NarratorModesPl
   const sq = rigSquash.x === 1 && rigSquash.y === 1 ? m.squash : NO_SQUASH;
   const o = bodyOrigin(m.box);
   const blink = Math.max(life ? blinkAt(life, frame) : 0, m.eyes);
+  // A dip takes him with the picture (DIP-1): through its dark frames he goes to the background as the scenes do.
+  const cover = timings ? pictureCover(timings, frame) : 1;
   return (
-    <AbsoluteFill style={punchStyle(m)}>
-      <AbsoluteFill style={moveStyle(m)}>
-        <AbsoluteFill style={{ transform: `translate(0px, ${body.y.toFixed(2)}px) rotate(${body.deg.toFixed(3)}deg) scale(${sq.x.toFixed(4)}, ${sq.y.toFixed(4)})`, transformOrigin: `${o.x.toFixed(2)}px ${o.y.toFixed(2)}px` }}>
-          <Mascot rig={rig} tl={tl} frame={frame} box={m.box} ns={ns} halo={shown.halo} {...(blink > 0 ? { blink } : {})} />
+    <>
+      <DipFilter id={`${ns}dip`} cover={cover} background={style.palette.background} />
+      <AbsoluteFill style={cover < 1 ? { ...punchStyle(m), ...dipStyle(cover, `${ns}dip`) } : punchStyle(m)}>
+        <AbsoluteFill style={moveStyle(m)}>
+          <AbsoluteFill style={{ transform: `translate(0px, ${body.y.toFixed(2)}px) rotate(${body.deg.toFixed(3)}deg) scale(${sq.x.toFixed(4)}, ${sq.y.toFixed(4)})`, transformOrigin: `${o.x.toFixed(2)}px ${o.y.toFixed(2)}px` }}>
+            <Mascot rig={rig} tl={tl} frame={frame} box={m.box} ns={ns} halo={shown.halo} {...(blink > 0 ? { blink } : {})} />
+          </AbsoluteFill>
         </AbsoluteFill>
       </AbsoluteFill>
-    </AbsoluteFill>
+    </>
   );
 };
 
-/** The narrator over the scenes (see the file's comment): nothing without spec.narrator or without a window; with `modes`, in his modes. */
-export const NarratorOverlay: FC<{ narrator: RenderNarrator | undefined; modes?: NarratorModesPlan | null }> = ({ narrator, modes }) =>
-  narrator && narrator.windows.length > 0 ? modes ? <NarratorModesFigure narrator={narrator} modes={modes} /> : <NarratorFigure narrator={narrator} /> : null;
+// ── A dip (DIP-1) ────────────────────────────────────────────────────────────
+
+/** A spec colour's red, green and blue, 0..1 (#rrggbb or #rrggbbaa, as RenderSpec's colours are; anything else: black). */
+export const colourChannels = (hex: string): [number, number, number] => {
+  const m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(hex);
+  if (!m) return [0, 0, 0];
+  const n = Number.parseInt(m[1]!, 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+};
+
+/**
+ * Where the scenes cover `cover` of the frame (pictureCover), each of his colour channels x becomes
+ * cover·x + (1 − cover)·the background's, his alpha untouched: what the picture would be had he been part of the
+ * scenes as they go through the background. So he dims with the picture (towards the channel's background, whatever
+ * its colour) and never shows the scene through him as a ghost, as an opacity fade would.
+ */
+export const dipTransfer = (cover: number, background: string): { slope: number; intercept: number }[] =>
+  colourChannels(background).map((b) => ({ slope: cover, intercept: (1 - cover) * b }));
+
+/** His style where the scenes cover `cover` of the frame: as before at 1; the dip's filter (DipFilter, by its id) under 1; not drawn at 0, the dip's bottom. */
+export const dipStyle = (cover: number, filterId: string): { filter: string } | { opacity: number } | Record<string, never> =>
+  cover >= 1 ? {} : cover <= 0 ? { opacity: 0 } : { filter: `url(#${filterId})` };
+
+/** The filter dipStyle names, defined only on a dip's frames (nothing at a cut, so every other frame is drawn as before). */
+const DipFilter: FC<{ id: string; cover: number; background: string }> = ({ id, cover, background }) => {
+  if (cover <= 0 || cover >= 1) return null;
+  const [r, g, b] = dipTransfer(cover, background) as [{ slope: number; intercept: number }, { slope: number; intercept: number }, { slope: number; intercept: number }];
+  return (
+    <svg width={0} height={0} style={{ position: 'absolute' }} aria-hidden="true">
+      <filter id={id} colorInterpolationFilters="sRGB">
+        <feComponentTransfer>
+          <feFuncR type="linear" slope={r.slope} intercept={r.intercept} />
+          <feFuncG type="linear" slope={g.slope} intercept={g.intercept} />
+          <feFuncB type="linear" slope={b.slope} intercept={b.intercept} />
+        </feComponentTransfer>
+      </filter>
+    </svg>
+  );
+};
+
+/**
+ * The narrator over the scenes (see the file's comment): nothing without spec.narrator or without a window; with
+ * `modes`, in his modes. With the scenes' `timings` (DIP-1) a dip takes him with the picture: where the scenes go
+ * through the background he goes to it as they do (pictureCover, dipTransfer), so he never stands alone on it; at a
+ * cut or through a cross-fade he is as before. Without them, every frame as before.
+ */
+export const NarratorOverlay: FC<{ narrator: RenderNarrator | undefined; modes?: NarratorModesPlan | null; timings?: readonly SceneTiming[] | undefined }> = ({ narrator, modes, timings }) =>
+  narrator && narrator.windows.length > 0 ? modes ? <NarratorModesFigure narrator={narrator} modes={modes} timings={timings} /> : <NarratorFigure narrator={narrator} timings={timings} /> : null;

@@ -4496,6 +4496,27 @@ robbery's roof "dawn", its hangar "pre-dawn": KI-778), and a move in
 time named only by the narration ("That July") is a straight cut, the
 storyboard's own transitions being unused (KI-779).
 
+### The narrator through a dip (KI-832, SW-093)
+
+A dip fades the shot out to the style's background and the next in, over
+`transitionMs` each way; the narrator is drawn over the scenes
+(`NarratorOverlay`, laid over them by `episode.tsx` under the captions,
+the grain and the boundary). `episode.tsx` hands him the scenes'
+timings, and at each frame the renderer works out how much of the frame
+the scenes cover (`pictureCover`, `compositions/timing.ts`: 1 − Π(1 −
+opacity) over the scenes on at the frame). At a cut and through a
+cross-fade, where the scene beneath stays fully on, that is 1 and he is
+drawn as before, with nothing added to the page. Through a dip, or a
+fade that meets no overlap, it falls to 0 at the bottom and rises again:
+he is drawn through a colour filter that takes each of his colours that
+share of the way to the background (`dipTransfer`: an SVG
+`feComponentTransfer` in sRGB, cover·x + (1 − cover)·background on each
+channel, his alpha kept), so his pixels are what the scenes' are with
+him in them, and at 0 he is not drawn (`dipStyle`). His corner alone and
+his modes (SW-042) take it alike; his halo, where his window has one,
+goes with him. A connective segment's scenes all join by cuts, so it is
+drawn as before.
+
 ### The sets' lines kept off the narrator (KI-743)
 
 Story 1's cut showed that a set's lines (a table edge, a parapet, a door

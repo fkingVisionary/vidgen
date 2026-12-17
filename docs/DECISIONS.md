@@ -4011,3 +4011,41 @@ Alternatives not taken: a cap on each change at a cut (short runs with nothing s
 step left is a hop on a figure standing still); a larger price for a change (it trades a seen hop against the lines shot
 by shot, where the hop is always the worse fault); and shifting the set's picture alone at such a cut instead (KI-759,
 still open).
+
+## SW-093: The narrator goes through a dip with the picture
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the approved look: his drawing, his corner and his halo as SW-013 and SW-042 set them). From story 1 in full
+on the system (SYS-7): the narrator stood fully lit on the black while the picture dipped through it. Built as KI-832.
+
+- **Why.** A dip (KI-765: a move in time within a place) fades the shot out to the style's background and the next in,
+  over `transitionMs` each way, but the narrator is drawn over the scenes and faded only at his window's own ends.
+  Through a dip inside a window he stood alone and fully lit on the dark, without a halo (his window's own, off there),
+  and at the bottom on nothing at all. In story 1: 4 dips, 84 frames.
+- **What is built.** The renderer works out how much of the frame the scenes cover at each frame (`pictureCover` in
+  `compositions/timing.ts`: 1 − Π(1 − opacity) over the scenes on at the frame; 1 at a cut and through a cross-fade,
+  where the scene beneath stays fully on; less through a dip, or a fade that meets no overlap; 0 at a dip's bottom).
+  Where it is less than 1 he is drawn through a colour filter that takes each of his colours that share of the way to
+  the background (`dipTransfer`: an SVG `feComponentTransfer` in sRGB, cover·x + (1 − cover)·background on each channel,
+  his alpha kept), so his pixels are what the scenes' would be with him in them; where it is 0 he is not drawn
+  (`dipStyle`). `episode.tsx` hands the overlay the scenes' timings; his corner alone and his modes take the filter
+  alike. At a cut or through a cross-fade nothing is added to the page.
+- **How it was measured.** No spend. Story 1 as the plan stages it (the system's own staging, rendered locally): over
+  its 14,234 frames the scenes cover less than the whole frame at 120 (the opening fade, the closing fade and 4 dips),
+  84 of them in his windows (3 dips inside a window, one at a window's start), 7 of those at a bottom; he was drawn at
+  full light at all 84. The SH100 → SH101 dip ("Around one in the afternoon") rendered both ways: now he darkens with
+  the set and is gone at the bottom. An int test renders two scenes joined by a dip against the same two joined by a
+  cut, on a style whose background is not black, with him in his corner and in his modes: at the bottom the frame is the
+  background, with him or without; half way up every pixel is the cut's, him included, that share of the way to the
+  background, within 3 of 255.
+- **Cost.** None in money; a filter on his layer for the frames of a dip. A connective segment's scenes all join by
+  cuts, so each of its frames is drawn as before (frame-look: a new digest, the same version).
+- **Tests.** 6 unit (`timing.test.ts`, `narrator-overlay.test.ts`), 1 int (`narrator.int.test.ts`); of 8 deliberate
+  breaks of the change, every one failed a test.
+- **Left.** His halo where a set is near-black (SW-013): through a dip he goes with the picture, so he no longer stands
+  alone on the dark there; whether he shows his white sticker border on every set is the owner's question (KI-759).
+
+Alternatives not taken: fading him by opacity as the scenes fade (tried first: half way down the set behind him showed
+through his body, a ghost); ending his window at each dip (he would leave and come back at a move in time he talks
+through, and his windows are the narration's); laying a black veil over him (right only where the background is black:
+Say What?'s is #0B0B0E, and other channels' differ).
