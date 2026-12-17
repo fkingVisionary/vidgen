@@ -297,7 +297,9 @@ export const AnimationRenderReport = z.object({
   /**
    * FIX-AT-SOURCE (SW-049): the approved people this render checked again under the current re-check before any scene
    * used them. `failed`: what each was found with (drawn again in this render; one no redraw passed was left out, see
-   * missingCast); `unchecked`: pictures the check could not be made for (used as approved). Absent where the channel's
+   * missingCast); `unchecked`: pictures the check could not be made for (used as approved). `sex` (SEX-1, KI-842): the
+   * reused people whose base drawing was asked whether it shows the man or the woman the plan makes them, and those
+   * it did not (`wrong`: drawn again from the plan's words); absent where none was asked. Absent where the channel's
    * figures get no figure checks, and on every report made before it.
    */
   castRecheck: z
@@ -307,6 +309,7 @@ export const AnimationRenderReport = z.object({
       failed: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), reasons: z.array(z.string()) })),
       unchecked: z.number().int().min(0),
       costUsd: z.number().min(0),
+      sex: z.object({ asked: z.number().int().min(0), wrong: z.array(z.string()) }).optional(),
     })
     .optional(),
   castReview: CastReviewReport.optional(),

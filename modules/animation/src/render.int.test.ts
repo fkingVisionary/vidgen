@@ -23,6 +23,7 @@ import { setProjectChannel } from './channel/service.ts';
 import { importTrack } from './music/library.ts';
 import { CHUNK_PREFIX } from './stage/chunk-store.ts';
 import { INTERRUPTED_NOTE, createAnimationRenderStage } from './stage/job.ts';
+import { SEX_CLAIMS } from './stage/sex.ts';
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
 
@@ -72,6 +73,14 @@ class FakeRenderAI extends FakeStoryboardAI {
   roof = false;
   /** KI-803: the choreographer stages no helicopter on the roof, though the brief says it is its prop there. */
   roofBare = false;
+  /** SEX-1 (KI-842): the art director reuses the library's trader, and words them so (null: drawn new, as a man). */
+  reusedTrader: { description: string; features: string } | null = null;
+  /** SEX-1: whether a claim that the drawing shows the wrong sex holds (every other claim does). */
+  sexHolds = true;
+  /** SEX-1: the asset QA fails every painting whose words have this (a redraw that never passes); null: none. */
+  rejectDrawn: string | null = null;
+  /** The re-check's user messages (each drawing's claims are in them). */
+  rechecks: string[] = [];
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -84,7 +93,11 @@ class FakeRenderAI extends FakeStoryboardAI {
       const first = /^- (SH\d+):/m.exec(user)![1]!;
       return answer({
         period: 'Haarlem, 1637',
-        characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null }],
+        characters: [
+          this.reusedTrader
+            ? { key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: true, description: this.reusedTrader.description, costume: 'a brown coat, a white falling collar and a brown skirt', features: this.reusedTrader.features, role: 'an anonymous trader', genericFigure: null }
+            : { key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null },
+        ],
         props: [
           { key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 },
           ...(this.roof ? [{ key: 'getaway-helicopter', name: 'Getaway helicopter', description: 'a small white helicopter with a red stripe', reuse: user.includes('- prop getaway-helicopter'), sizeVsPerson: 1.5 }] : []),
@@ -97,14 +110,18 @@ class FakeRenderAI extends FakeStoryboardAI {
     // Every picture passes, but (when told to) the quay: the QA sees people in it, every time; and the map set: it sees
     // lettering in it, every time.
     if (req.task === 'animation.cast-qa') {
-      const reject = this.rejectQuay && user.includes('canal quay');
+      const reject = (this.rejectQuay && user.includes('canal quay')) || (!!this.rejectDrawn && user.includes(this.rejectDrawn));
       const lettered = this.rejectMap && user.includes('seen from high above');
       return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: !lettered, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: reject ? ['two porters stand on the quay'] : lettered ? ['the river is lettered "AMSTEL"'] : [] });
     }
-    // The re-check of approved people (FIX-AT-SOURCE): every drawing clean, and a claim made of one plainly in it.
+    // The re-check of approved people (FIX-AT-SOURCE): every drawing clean, and a claim made of one plainly in it (one
+    // that it shows the wrong sex, as told: sexHolds).
     if (req.task === 'animation.cast-recheck') {
+      this.rechecks.push(user);
       const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
-      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], carries: [], seen: user.includes(`CLAIM for DRAWING ${drawing}:`) ? true : null })) });
+      const claim = (drawing: string) => new RegExp(`^CLAIM for DRAWING ${drawing}: (.*)$`, 'm').exec(user)?.[1];
+      const seen = (c: string | undefined) => (c === undefined ? null : c.includes('the person is a') ? this.sexHolds : true);
+      return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], carries: [], seen: seen(claim(drawing)) })) });
     }
     if (req.task === 'animation.cast-review') {
       const bulb = this.reviewFlags ? Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0) : 0;
@@ -630,6 +647,92 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     await run('as the library has it');
     expect(roofs()).toHaveLength(3);
     expect((await db.castSet.findFirstOrThrow({ where: { channelId: channelId!, key: TWIN } })).imageAssetId).toBe(twin.imageAssetId);
+  });
+
+  it("Say What? (SEX-1, KI-842): a reused drawing that does not show the woman the plan makes the person is drawn again from the plan's words, once; one that does is kept, and neither is asked about again", { timeout: 900_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.reviewFlags = false;
+    // The look judge passes every scene at its first look (the re-staging round is the first test's).
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const { channelId } = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { channelId: true } });
+    // An earlier story left the trader in the library, drawn from words that never said who they are (as story 1's
+    // depot worker was), and approved as it came out.
+    const OLD = 'a plump middle-aged bulb trader with red cheeks';
+    const lib = await CastLibrary.forChannel({ db, providers: s.providers }, channelId!);
+    const first = await lib.ensureCharacter({ key: 'bulb-trader', name: 'A bulb trader', description: OLD, role: 'an anonymous trader', basis: 'GENERIC', costume: 'a brown coat and a white falling collar', features: 'red cheeks' });
+    expect(first.item.status).toBe('APPROVED');
+    // This story reuses them, and its art director says she is a woman.
+    const SHE = { description: `A woman, ${OLD}`, features: 'Woman in her fifties, red cheeks, grey hair in a bun' };
+    s.ai.reusedTrader = SHE;
+    const painted = priced.prompts.length;
+    const trader = () => db.castCharacter.findFirstOrThrow({ where: { channelId: channelId!, key: 'bulb-trader' } });
+    const render = async () => {
+      const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await s.runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(done.error).toBeNull();
+      expect(done.status).toBe('SUCCEEDED');
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      expect(report.missingCast).toEqual([]);
+      return report;
+    };
+    const asked = (from: number) => s.ai.rechecks.slice(from).filter((u) => u.includes(SEX_CLAIMS.woman));
+
+    // 1. Before any scene shows her, the re-check is asked whether her drawing shows a woman; it does not: she is drawn
+    // again in this render, from the plan's words and told why, and the library keeps those words.
+    const r1 = await render();
+    expect(asked(0)).toHaveLength(1);
+    expect(r1.castRecheck?.sex).toEqual({ asked: 1, wrong: ['bulb-trader'] });
+    expect(r1.castRecheck?.failed.map((f) => f.key)).toEqual(['bulb-trader']);
+    const redrawn = priced.prompts.slice(painted).filter((p) => p.includes(SHE.features));
+    expect(redrawn.length).toBeGreaterThan(0);
+    expect(redrawn[0]).toContain(SHE.description);
+    expect(redrawn[0]).toContain(SEX_CLAIMS.woman);
+    const after = await trader();
+    expect(after).toMatchObject({ status: 'APPROVED', description: SHE.description, features: SHE.features });
+    expect(after.baseAssetId).not.toBe(first.item.baseAssetId);
+    expect(after.qa).toMatchObject({ sexChecked: { sex: 'woman', by: 'redrawn' } });
+    expect(after.qa).not.toHaveProperty('lookDefects');
+
+    // 2. Drawn again once, never render after render: the next render asks nothing of her sex and draws nothing of her.
+    const before = { rechecks: s.ai.rechecks.length, prompts: priced.prompts.length };
+    const r2 = await render();
+    expect(asked(before.rechecks)).toEqual([]);
+    expect(r2.castRecheck?.sex).toBeUndefined();
+    expect(priced.prompts.slice(before.prompts).filter((p) => p.includes(OLD))).toEqual([]);
+    expect((await trader()).baseAssetId).toBe(after.baseAssetId);
+
+    // 3. A drawing the claim does not hold for (it shows a woman) is kept as it is, and kept as checked.
+    const { sexChecked: _was, ...unchecked } = after.qa as Record<string, unknown>;
+    await db.castCharacter.update({ where: { id: after.id }, data: { qa: unchecked as Prisma.InputJsonValue } });
+    s.ai.sexHolds = false;
+    const third = { rechecks: s.ai.rechecks.length, prompts: priced.prompts.length };
+    const r3 = await render();
+    expect(asked(third.rechecks)).toHaveLength(1);
+    expect(r3.castRecheck?.sex).toEqual({ asked: 1, wrong: [] });
+    expect(r3.castRecheck?.failed).toEqual([]);
+    expect(priced.prompts.slice(third.prompts).filter((p) => p.includes(OLD))).toEqual([]);
+    const kept = await trader();
+    expect(kept.baseAssetId).toBe(after.baseAssetId);
+    expect(kept.qa).toMatchObject({ sexChecked: { sex: 'woman', by: 'seen' } });
+
+    // 4. Where no redraw passes its QA, the picture she had is kept (the person as they were is better than nobody):
+    // still approved, in every shot (render checks missingCast), and kept as checked, so never drawn again for it.
+    const { sexChecked: _seen, ...again } = kept.qa as Record<string, unknown>;
+    await db.castCharacter.update({ where: { id: kept.id }, data: { qa: again as Prisma.InputJsonValue } });
+    s.ai.sexHolds = true;
+    s.ai.rejectDrawn = 'grey hair in a bun';
+    const fourth = { rechecks: s.ai.rechecks.length, prompts: priced.prompts.length };
+    const r4 = await render();
+    expect(asked(fourth.rechecks)).toHaveLength(1);
+    expect(r4.castRecheck?.sex).toEqual({ asked: 1, wrong: ['bulb-trader'] });
+    expect(priced.prompts.slice(fourth.prompts).filter((p) => p.includes(SHE.features)).length).toBeGreaterThan(0);
+    const held = await trader();
+    expect(held).toMatchObject({ status: 'APPROVED', baseAssetId: after.baseAssetId });
+    expect(held.qa).toMatchObject({ sexChecked: { sex: 'woman', by: 'kept' }, carryRedraw: { passed: false, marks: [SEX_CLAIMS.woman] } });
+    expect(held.qa).not.toHaveProperty('lookDefects');
   });
 
   it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {

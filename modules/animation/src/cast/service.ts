@@ -195,6 +195,11 @@ export interface EnsureOptions {
    * carries all of them). Where the anchors are style only, one in MANY_SHOTS or more gets an attempt more (furtherAttempt).
    */
   shots?: number;
+  /**
+   * A character: marks for which, like what it holds or carries (KI-701), a redraw that fails keeps the approved picture
+   * (the caller's, e.g. the plan's man or woman, SEX-1, KI-842: the person as they were is better than nobody).
+   */
+  keeps?: readonly string[];
 }
 
 /** A character in this many shots or more gets one attempt more where the anchors are style only: losing it empties every one of them. */
@@ -516,10 +521,10 @@ export class CastLibrary {
     // came out, REJECTED: a picture that failed a check is never used again, so the person is left out of the render.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
     // Marked only for what it holds or carries (KI-701: the re-check's question of a base drawing, or the look judge's
-    // "holds a phone"), a failed redraw keeps the approved picture: a thing in the hands, which every render before had,
-    // is better than the person missing from every shot. Its marks are cleared and the failure kept (carryRedraw), so
-    // it is not drawn again for them under this re-check; its poses stay.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && marks.every(carryReason)) {
+    // "holds a phone"), or for what the caller keeps (opts.keeps), a failed redraw keeps the approved picture: a thing in
+    // the hands, which every render before had, is better than the person missing from every shot. Its marks are cleared
+    // and the failure kept (carryRedraw), so it is not drawn again for them under this re-check; its poses stay.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && marks.every((m) => carryReason(m) || !!opts.keeps?.includes(m))) {
       const base = (unmarked(existing.qa) ?? {}) as Record<string, unknown>;
       const item = await db.castCharacter.update({ where: { id: existing.id }, data: { qa: json({ ...base, carryRedraw: { version: RECHECK_VERSION, at: new Date().toISOString(), passed: false, marks } }) } });
       return { item, created: false, qa: done.qa };

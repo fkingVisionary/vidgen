@@ -4759,6 +4759,14 @@ or a drawing.
   `stage/pieces.ts`, drawn over them), at its scale, their head and
   shoulders over it in every drawing, one height for the whole set; the
   camera eased to keep everyone in, alike across a continuous cut.
+- The man or the woman the story says (KI-842, SW-103, `stage/sex.ts`):
+  where the plan's words make a reused person a man or a woman
+  (`personSexOf`), the render's re-check is told a claim about their base
+  drawing (`sexClaims`, `SEX_CLAIMS`), once per drawing (`sexChecked` on
+  its QA record); where it holds, the drawing is drawn again in the same
+  render from the plan's words (`planSpec`), once, and kept as it was
+  where no redraw passes (`keeps`). A woman whose face the words hide is
+  not asked.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

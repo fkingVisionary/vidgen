@@ -4487,3 +4487,43 @@ Alternatives not taken: telling the choreographer to stage the judge on the benc
 saved answer again, and a model's staging is not held to it); standing the judge on the bench at the bench's feet line
 (a cartoon's bench is drawn taller than a person's waist, and it hid all but the head); a fixed height above the bench
 (a judge raising a gavel or a stamp is drawn with the head lower, and the bench hid their face).
+
+## SW-103: A reused drawing shows the man or the woman the story's person is
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no new kind of paid call,
+no change to the approved look or to any prompt). It keeps SW-031 (every story shot shows a person of the story doing
+what the narration says) and SW-049 (approved drawings are checked again before a render shows them), on the third
+reviewer's note on story 1 as the system stages it (SYS-7): SH068's "pregnant employee" is "a young male staff member".
+Built as KI-842.
+
+- **Why.** The art director reuses approved drawings and says in its own words who the person is ("A woman, …", "Woman
+  in her forties"). The drawing was made for an earlier use from the library's words, which may not have said, and
+  nothing looked at it again for that: story 1's pregnant employee was played by a drawing of a young man.
+- **What is decided.** When the plan's words make a reused person a man or a woman, the drawing is asked once, in the
+  re-check every render already makes of approved people, whether it shows one: for a woman, whether it does not plainly
+  show a woman (a plain figure reads as a man); for a man, whether it plainly shows a woman. Where it does not, it is
+  drawn again from the plan's words in the same render, its poses with it; where no redraw passes its QA, the drawing it
+  had is kept, as a drawing marked only for what it holds is (KI-701): the person as they were is better than an empty
+  shot (SW-031). The answer is kept on the drawing, so it is asked once and drawn again at most once. A woman whose face
+  the words hide is not asked. A person drawn new is drawn from the story's own words and not asked.
+- **What is built.** `stage/sex.ts` (new): `personSexOf` (the words of one person: "man", "woman", "lady", an age "in
+  her forties", facial hair not denied, "pregnant"; never a pronoun, a relation or a plural), `faceHidden`, `sexClaims`
+  (the reused people to ask, skipping those already checked for that sex), `SEX_CLAIMS`, `planSpec` (the redraw's words:
+  the plan's where it gives them, else the library's, with no words for text on things). `stage/job.ts`: `recheckPeople`
+  passes the claims to `CastLibrary.recheck` and stamps a drawing that passed (`sexChecked`, seen); `ensureCast` draws a
+  marked one again from `planSpec`, the claim kept (`keeps`), and stamps it (redrawn, or kept); `tallyRecheck` counts
+  the report's `castRecheck.sex`. `cast/service.ts`: `EnsureOptions.keeps`, the marks for which a failed redraw keeps
+  the approved picture.
+- **Cost.** One more drawing on a re-check call (four drawings a call), once per reused drawing; a painting and its
+  checks only where the drawing is wrong.
+- **Tests.** 16 unit (`sex.test.ts`), one in `recheck.test.ts`, and an end-to-end render test (a wrong drawing drawn
+  again once from the plan's words; a second render asks nothing; a right one kept; one whose redraw never passes kept,
+  in every shot); of 21 deliberate breaks, every one failed a test.
+- **Left.** A person painted new is checked on their first reuse, not in the render that paints them; a masked woman is
+  never asked.
+
+Alternatives not taken: reading each shot's narration for "she" or "woman" and matching the person on screen (in story 1
+it raised four false alarms: a word in the narration often means someone not on screen); asking the painting QA whether
+a new drawing shows the person's sex (a change of its prompt checks and paints approved drawings again, and it is
+golden-tested); always drawing a reused person again from the plan's words (a painting every render, and a different
+face each time).

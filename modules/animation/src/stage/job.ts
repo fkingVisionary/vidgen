@@ -82,6 +82,7 @@ import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, 
 import { drawingGapsOf, readCastGaps, type DrawingReader, type GapsDrawing, type GapsRead } from './paper-gaps.ts';
 import { GAP_READER_POOL, GAP_READER_SHARE, GAP_READER_TASK, GAP_READER_VERSION, GapReaderBudget, askGapReader, renderSpendOnTask, restOwedUsd } from './gap-reader.ts';
 import { ownersAtTheirFloors } from './owners.ts';
+import { personSexOf, planSpec, sexClaimOf, sexClaims, withSexChecked } from './sex.ts';
 import { pieceSolids, piecesDrawn } from './pieces.ts';
 import { eachInPool } from './pool.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
@@ -2255,8 +2256,19 @@ class RenderRun {
         const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const marked = !!found && markedDefects(found.qa).length > 0;
         const owed = !!found && !marked && (await lib.owesModel(found));
-        const again = marked || owed ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
-        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0 }), owed) : found;
+        // A reused person whose drawing the re-check saw as the wrong sex (SEX-1, KI-842) is drawn again from the plan's
+        // words, which say who they are; any other marked or owed picture from the words it was drawn from.
+        const planned = this.castPlan?.characters.find((c) => c.key === need.key);
+        const want = planned ? personSexOf(planned) : null;
+        const forSex = !!found && !!want && markedDefects(found.qa).includes(sexClaimOf(want)) && requested?.kind !== 'character';
+        const fromRow = marked || owed ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
+        const again = fromRow?.kind === 'character' && forSex && planned ? { ...fromRow, spec: planSpec(planned, fromRow.spec) } : fromRow;
+        // A redraw for the sex alone that fails keeps the picture it had (keeps): the person is never lost to this check.
+        const keeps = forSex && want ? { keeps: [sexClaimOf(want)] } : {};
+        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0, ...keeps }), owed) : found;
+        // Drawn again for its sex (or, where no redraw passed, kept as it was): checked for it, never asked again (one
+        // redraw, not one a render).
+        if (forSex && want && found && row && row !== found && row.status === 'APPROVED') await this.sexChecked(lib, need.key, want, row.baseAssetId === found.baseAssetId ? 'kept' : 'redrawn');
         // A person whose picture failed a check and whose redraw did not pass is left out (redrawn said why): never painted twice.
         const item = row ?? (!marked && requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
         if (!row && !marked && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
@@ -2460,6 +2472,13 @@ class RenderRun {
     return null;
   }
 
+  /** A person's drawing kept as checked for a sex (SEX-1, KI-842): `seen` by the re-check, `redrawn` for it, or `kept` (no redraw passed). */
+  private async sexChecked(lib: CastLibrary, key: string, sex: 'man' | 'woman', by: 'seen' | 'redrawn' | 'kept'): Promise<void> {
+    const db = this.ctx.db;
+    const row = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key } }, select: { id: true, qa: true } });
+    if (row) await db.castCharacter.update({ where: { id: row.id }, data: { qa: withSexChecked(row.qa, sex, by, new Date().toISOString()) as Prisma.InputJsonValue } });
+  }
+
   /**
    * FIX-AT-SOURCE (SW-049): the approved people of `wanted` checked again under the current re-check (CastLibrary.recheck)
    * before any scene uses them: the base drawings first, then the poses of every base that passed (a base that failed
@@ -2472,8 +2491,19 @@ class RenderRun {
     const bases = fresh('character');
     const poses = fresh('pose');
     if (!bases.length && !poses.length) return;
-    const first = await lib.recheck(bases.map((key) => ({ kind: 'character' as const, key })));
-    tallyRecheck(state, first);
+    // Each reused person's base drawing is also asked whether it shows the man or the woman the plan's words make them
+    // (SEX-1, KI-842), once for each drawing: what was never checked for it.
+    const plan = this.castPlan?.characters ?? [];
+    const rows = bases.length && plan.length ? await this.ctx.db.castCharacter.findMany({ where: { channelId: lib.channelId, key: { in: bases }, status: 'APPROVED' }, select: { key: true, name: true, description: true, costume: true, features: true, genericFigure: true, qa: true } }) : [];
+    const wants = sexClaims(plan, rows);
+    const claims = new Map([...wants].map(([key, sex]) => [key, [sexClaimOf(sex)]] as const));
+    const first = await lib.recheck(bases.map((key) => ({ kind: 'character' as const, key })), claims.size ? { claims } : {});
+    tallyRecheck(state, first, wants);
+    // The claim did not hold: the drawing is kept as checked for that sex. One it held for is marked, drawn again below.
+    for (const o of first.outcomes) {
+      const sex = wants.get(o.key);
+      if (sex && o.status === 'passed') await this.sexChecked(lib, o.key, sex, 'seen');
+    }
     const redrawnBases = new Set(first.outcomes.filter((o) => o.status === 'failed').map((o) => o.key));
     tallyRecheck(state, await lib.recheck(poses.filter((k) => !redrawnBases.has(k.split('/')[0]!)).map((key) => ({ kind: 'pose' as const, key }))));
   }
@@ -2805,8 +2835,11 @@ interface CastState {
   rechecked: Set<string>;
 }
 
-/** A re-check's outcomes added to the render's tally (castRecheck), each item remembered as checked. */
-function tallyRecheck(state: CastState, r: RecheckResult): void {
+/**
+ * A re-check's outcomes added to the render's tally (castRecheck), each item remembered as checked. `sexes`: the people
+ * asked whether their drawing shows the plan's man or woman (SEX-1, KI-842), counted (sex: asked, and those it did not).
+ */
+function tallyRecheck(state: CastState, r: RecheckResult, sexes?: ReadonlyMap<string, 'man' | 'woman'>): void {
   if (!r.outcomes.length) return;
   const report = (state.recheck ??= { version: RECHECK_VERSION, checked: 0, failed: [], unchecked: 0, costUsd: 0 });
   report.costUsd = Math.round((report.costUsd + r.costUsd) * 1e6) / 1e6;
@@ -2816,6 +2849,12 @@ function tallyRecheck(state: CastState, r: RecheckResult): void {
     if (o.status === 'passed' || o.status === 'failed') report.checked++;
     if (o.status === 'unchecked') report.unchecked++;
     if (o.status === 'failed') report.failed.push({ kind: o.kind, key: o.key, reasons: o.reasons.slice(0, 6) });
+    const sex = o.kind === 'character' ? sexes?.get(o.key) : undefined;
+    if (sex && (o.status === 'passed' || o.status === 'failed')) {
+      const tally = (report.sex ??= { asked: 0, wrong: [] });
+      tally.asked++;
+      if (o.status === 'failed' && o.reasons.some((x) => x.endsWith(sexClaimOf(sex)))) tally.wrong.push(o.key);
+    }
   }
 }
 

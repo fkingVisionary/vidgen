@@ -331,6 +331,37 @@ describe('the re-check of an approved person (FIX-AT-SOURCE, SW-049)', () => {
     expect((await t.lib.recheck([{ kind: 'character', key: 'crew-1' }])).outcomes[0]!.status).toBe('skipped');
   });
 
+  it('a base drawing marked only for a claim its caller keeps (the plan\'s man or woman, SEX-1, KI-842) keeps its picture when no redraw passes; with a defect too it is left out', async () => {
+    const SHE = 'the person is a woman, but the drawing does not plainly show one';
+    const t = await library({ verdicts: [{}] });
+    const made = await t.lib.ensureCharacter(crew(1));
+    await t.lib.ensurePose(made.item.id, 'eyebrows-up', { description: SURPRISED });
+    t.ai.rechecks = [{ drawings: [{ ...clean('A'), seen: true }] }];
+    expect((await t.lib.recheck([{ kind: 'character', key: 'crew-1' }], { claims: new Map([['crew-1', [SHE]]]) })).outcomes[0]!.status).toBe('failed');
+    expect(qaOf(t.memory.characters, 'crew-1').lookDefects).toEqual([SHE]);
+    // Every redraw fails its QA: the picture it had is kept, approved, its marks cleared, its pose kept.
+    t.ai.verdicts = [{ drawingDefects: [THIRD_HAND] }];
+    const painted = t.requests.length;
+    const kept = await t.lib.ensureCharacter(crew(1), { keeps: [SHE] });
+    expect(t.requests.length).toBeGreaterThan(painted);
+    expect(kept).toMatchObject({ created: false, item: { id: made.item.id, status: 'APPROVED', baseAssetId: made.item.baseAssetId } });
+    expect(rowOf(t.memory.characters, 'crew-1')).toMatchObject({ status: 'APPROVED', baseAssetId: made.item.baseAssetId });
+    expect(qaOf(t.memory.characters, 'crew-1').lookDefects).toBeUndefined();
+    expect(qaOf(t.memory.characters, 'crew-1').carryRedraw).toMatchObject({ passed: false, marks: [SHE] });
+    expect([...t.memory.poses.values()].map((p) => p.status)).toEqual(['APPROVED']);
+
+    // Not kept without the caller's word, nor with a drawing defect besides.
+    const u = await library({ verdicts: [{}] });
+    await u.lib.ensureCharacter(crew(1));
+    await u.lib.ensureCharacter(crew(2));
+    u.ai.rechecks = [{ drawings: [{ ...clean('A'), seen: true }, { ...clean('B'), seen: true, parts: { ...TWO, hands: 3 } }] }];
+    const r = await u.lib.recheck([{ kind: 'character', key: 'crew-1' }, { kind: 'character', key: 'crew-2' }], { claims: new Map([['crew-1', [SHE]], ['crew-2', [SHE]]]) });
+    expect(r.outcomes.map((o) => o.status)).toEqual(['failed', 'failed']);
+    u.ai.verdicts = [{ drawingDefects: [THIRD_HAND] }];
+    expect((await u.lib.ensureCharacter(crew(1))).item.status).toBe('REJECTED');
+    expect((await u.lib.ensureCharacter(crew(2), { keeps: [SHE] })).item.status).toBe('REJECTED');
+  });
+
   it('a base drawing marked for what it carries and for a drawing defect is left out when no redraw passes, as any defect (SW-049)', async () => {
     const t = await library({ verdicts: [{}] });
     await t.lib.ensureCharacter(crew(1));
