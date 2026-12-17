@@ -4,7 +4,7 @@ import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { stagingRules, visualPolicy } from '../visual-policy.ts';
 import { ALSO_PLAYS_RULE, ArtDirectionOutput, MAX_PLAN_CHARACTERS, artDirectionSystemPrompt, checkCastPlan } from './direction.ts';
-import { castKeysFor, checkNewCast, playersOf, shotPeopleOf, simpleStaging, stageFromChoreography, strangerTo, subjectsPlayed } from './plan.ts';
+import { castKeysFor, checkNewCast, citesSource, playersOf, shotPeopleOf, simpleStaging, stageFromChoreography, storyPeople, strangerTo, subjectsPlayed, toldThroughAnyone } from './plan.ts';
 import { OWN_SHOTS_RULE, choreographySystemPrompt, planBrief } from './prompts.ts';
 import type { SceneOutput } from './schemas.ts';
 import { castReason, stagingChecks, type StagingProblem } from './staging.ts';
@@ -216,8 +216,13 @@ describe("KI-793: code keeps each character of the cast to its own shots", () =>
     expect(staged(BOMB, ['reader']).unknown).toEqual([{ actor: 'a1', character: 'reader', plays: ['S-REPORTERS'] }]);
   });
 
-  it('any person of the story may stand in an ABSENCE shot, a shot about someone never shown, or one with no person of its own', () => {
-    for (const s of [EMPTY_VAULT, COCKPIT, SKY]) {
+  it('any person of the story may stand in a shot told through anyone: an absence, a legend, competing versions, a document', () => {
+    const LEGEND = shot('SH009', ['S-PILOT'], { spec: spec({ uncertaintyDevice: 'LABELLED_LEGEND' }) });
+    const TOLD = shot('SH010', [], { spec: spec({ description: 'As the legend has it, the money was never found (test).' }) });
+    const VERSIONS = shot('SH011', ['S-HELI'], { spec: spec({ uncertaintyDevice: 'COMPETING_VERSIONS' }) });
+    const LEDGER = shot('SH012', ['S-PILOT'], { treatment: 'DOCUMENT_ANIMATION' });
+    for (const s of [EMPTY_VAULT, LEGEND, TOLD, VERSIONS, LEDGER]) {
+      expect(toldThroughAnyone(s)).toBe(true);
       expect(shotPeopleOf(s, byKey, plan)).toBeNull();
       expect(staged(s, ['reader']).on).toEqual(['reader']);
     }
@@ -225,11 +230,89 @@ describe("KI-793: code keeps each character of the cast to its own shots", () =>
     expect(strangerTo(shotPeopleOf(ROOF, byKey, plan), plan, 'reader')).toEqual(['S-REPORTERS']);
     expect(strangerTo(shotPeopleOf(ROOF, byKey, plan), plan, 'onlooker')).toBeNull();
     expect(strangerTo(null, plan, 'reader')).toBeNull();
-    // The channel's presenter is no person of a story scene: a shot of it alone is one any person may stand in.
+    // An ABSENCE shot with a person of its own is still one anyone may stand in (the people around what is missing).
+    expect(shotPeopleOf(shot('SH013', ['S-STAFF', 'S-REPORTERS'], { spec: spec({ uncertaintyDevice: 'ABSENCE' }) }), byKey, plan)).toBeNull();
+  });
+
+  it('SRC-1 (KI-833): a shot about someone never shown, or one naming no person, takes only people who play no one', () => {
+    // Story 1's render at 51b55f8 stood its newspaper reader (who plays the reporters and a radio listener) at the
+    // coffee counter and by the abandoned helicopter, shots about the pilot it never shows: it read as the pilot.
+    const NOBODY = shot('SH014', []);
+    for (const s of [COCKPIT, SKY, NOBODY]) {
+      expect(toldThroughAnyone(s)).toBe(false);
+      expect([...shotPeopleOf(s, byKey, plan)!]).toEqual([]);
+      const r = staged(s, ['reader', 'onlooker', 'police-officer']);
+      expect(r.on).toEqual(['onlooker', 'police-officer']);
+      expect(r.unknown).toEqual([{ actor: 'a1', character: 'reader', plays: ['S-REPORTERS'] }]);
+      expect(r.notes).toContain(`actor "a1": "reader" plays S-REPORTERS, and ${s.key} shows no one of the story (only people who play no one stand in it); dropped`);
+    }
+    // Whoever plays the story's people is dropped, the robbers' masked man as much as the reader.
+    expect(staged(COCKPIT, ['masked-man']).unknown).toEqual([{ actor: 'a1', character: 'masked-man', plays: ['S-MASKED', 'S-ROBBERS'] }]);
+    expect(strangerTo(shotPeopleOf(COCKPIT, byKey, plan), plan, 'onlooker')).toBeNull();
+    // The cast check's keys for such a shot are the extras only.
+    expect(castKeysFor(COCKPIT, plan, [], new Set(), v)).toEqual(['onlooker']);
+    // The channel's presenter is no person of a story scene: a shot of it alone shows no one of the story.
     const NARRATOR = subject('S-NARRATOR', { name: v.presenter!.name, kind: 'CHARACTER', castKind: null, basis: 'FICTION' });
     const withNarrator = new Map([...byKey, [NARRATOR.key, NARRATOR]]);
-    expect(shotPeopleOf(shot('SH008', ['S-NARRATOR']), withNarrator, plan, v)).toBeNull();
+    expect([...shotPeopleOf(shot('SH008', ['S-NARRATOR']), withNarrator, plan, v)!]).toEqual([]);
     expect([...shotPeopleOf(shot('SH008', ['S-NARRATOR', 'S-ROBBERS']), withNarrator, plan, v)!]).toEqual(['S-ROBBERS']);
+  });
+
+  it('SRC-1 (KI-833): the staging code falls back on no person of the story where the shot is no telling', () => {
+    const sprites = (s: ShotInput, c: typeof sctx) => simpleStaging(s, c).params.actors.map((a) => a.poses[0]!.sprite);
+    // With an extra in the plan, every shot naming no one of its own takes the extra.
+    expect(sprites(COCKPIT, sctx)).toEqual([spritePath.base('onlooker')]);
+    // Without one: the story's people tell a legend or stand around an absence, and no one stands in the cockpit.
+    const noExtras = checkCastPlan(answer({ characters: answer().characters.filter((c) => c.key !== 'onlooker') }), ctx);
+    const bare = { ...sctx, plan: noExtras };
+    expect(storyPeople(bare, v, true)).toEqual([]);
+    expect(sprites(COCKPIT, bare)).toEqual([]);
+    expect(sprites(SKY, bare)).toEqual([]);
+    const legend = sprites(shot('SH009', ['S-PILOT'], { spec: spec({ uncertaintyDevice: 'LABELLED_LEGEND' }) }), bare);
+    expect(legend.length).toBeGreaterThan(0);
+    expect(legend).toEqual(storyPeople(bare, v).map((p) => spritePath.base(p.c.key)));
+    // A character for no subject that also plays someone of the story is no extra.
+    const playing = checkCastPlan(answer({ characters: [...answer().characters.filter((c) => c.key !== 'onlooker'), character('onlooker', null, ['S-REPORTERS'])] }), ctx);
+    expect(playing.characters.find((c) => c.key === 'onlooker')?.alsoPlays).toEqual(['S-REPORTERS']);
+    expect(storyPeople({ ...bare, plan: playing }, v, true)).toEqual([]);
+    expect(storyPeople(sctx, v, true).map((p) => p.c.key)).toEqual(['onlooker']);
+  });
+
+  it('SRC-1 (KI-833): a shot naming no one that presents a source is a telling; one about someone never shown is not', () => {
+    // Story 1's split stage: two readers hold up what each paper reported, with no subject of their own (SH121, SH122).
+    const SPLIT = shot('SH015', [], { spec: spec({ uncertaintyDevice: 'STYLISED_UNREAL', notes: ['Narration attributes this version to Expressen and TT.'] }) });
+    const QUOTED = shot('SH016', [], { spec: spec({ description: "On 'According to Ratliff' the right reader opens his drawn magazine (test)." }) });
+    const SHOWN = shot('SH017', [], { spec: spec({ uncertaintyDevice: 'SOURCE_SHOWN' }) });
+    for (const s of [SPLIT, QUOTED, SHOWN]) {
+      expect(citesSource(s)).toBe(true);
+      expect(toldThroughAnyone(s)).toBe(true);
+      expect(shotPeopleOf(s, byKey, plan)).toBeNull();
+      expect(staged(s, ['reader']).on).toEqual(['reader']);
+    }
+    // Story 1's coffee counter (SH080): the pilot it never shows, his source held up by a reader in the corner. The
+    // reader was taken for the pilot: a source cited is no telling in a shot that names someone never shown.
+    const COUNTER = shot('SH018', ['S-PILOT'], { spec: spec({ purpose: "The pilot buys a coffee, attributed to TT's timeline (test)." }) });
+    expect(citesSource(COUNTER)).toBe(true);
+    expect(toldThroughAnyone(COUNTER, true)).toBe(false);
+    expect([...shotPeopleOf(COUNTER, byKey, plan)!]).toEqual([]);
+    expect(staged(COUNTER, ['reader', 'onlooker']).on).toEqual(['onlooker']);
+    // A word of the record is no source shown (the helicopter reported stolen, found at a forest edge).
+    const FOUND = shot('SH019', [], { spec: spec({ description: 'The helicopter, reported stolen, stands at a forest edge (test).' }) });
+    expect(citesSource(FOUND)).toBe(false);
+    expect([...shotPeopleOf(FOUND, byKey, plan)!]).toEqual([]);
+    // The staging code's fallback: the story's people for the source, no one at the counter (no extra in the plan).
+    const noExtras = checkCastPlan(answer({ characters: answer().characters.filter((c) => c.key !== 'onlooker') }), ctx);
+    const bare = { ...sctx, plan: noExtras };
+    const sprites = (s: ShotInput) => simpleStaging(s, bare).params.actors.map((a) => a.poses[0]!.sprite);
+    expect(sprites(SPLIT)).toEqual(storyPeople(bare, v).map((p) => spritePath.base(p.c.key)));
+    expect(sprites(SPLIT).length).toBeGreaterThan(0);
+    expect(sprites(COUNTER)).toEqual([]);
+  });
+
+  it('SRC-1 (KI-833): the choreographer is told where anyone of the story may stand, and where only people who play no one', () => {
+    expect(OWN_SHOTS_RULE).toContain('only where it is a telling (an ABSENCE shot, a legend, competing versions, a document, or a source the shot presents where it names no one');
+    expect(OWN_SHOTS_RULE).toContain('a shot about someone never shown, even one whose source a reader holds up) takes only people who play no one');
+    expect(choreographySystemPrompt(sayWhat)).toContain(OWN_SHOTS_RULE);
   });
 
   it('a channel without staging rules keeps its scenes as they were', () => {

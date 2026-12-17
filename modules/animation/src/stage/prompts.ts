@@ -32,9 +32,12 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * names the floor of a set with several that each scene's people stand on (FLOOR_STAGING_RULE). 7 (KI-793): a character
  * is staged only in the shots of the subjects it plays (OWN_SHOTS_RULE), and the cast list says whom each also plays. 8
  * (SYS-1g, KI-714): a person sits in one seated pose all through their time in a place, or stands there throughout
- * (SEATS: each seated pose is drawn with its own chair, and code keeps the one shown longest, seated.ts).
+ * (SEATS: each seated pose is drawn with its own chair, and code keeps the one shown longest, seated.ts). 9 (SRC-1,
+ * KI-833): a shot with no person of its own the video shows takes anyone of the story only where it is a telling (an
+ * absence, a legend, competing versions, a document, a source a shot naming no one presents); any other takes only
+ * people who play no one (OWN_SHOTS_RULE).
  */
-export const STAGING_PROMPT_VERSION = 'staging-8';
+export const STAGING_PROMPT_VERSION = 'staging-9';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -66,7 +69,7 @@ export const ONE_DRAWING_RULE =
  * people it does not play (stageFromChoreography), and the cast check sends the shot back.
  */
 export const OWN_SHOTS_RULE =
-  "- EACH CHARACTER ONLY IN ITS OWN SHOTS: a character plays the subjects the cast list says (\"plays\"), and stands only in shots of those subjects; a shot's people are the characters of its subjects, and generic people it needs (a character that plays no subject, or one asked for in newCast). Never a character of another subject standing in (a reader among the robbers, a crew member as a bomb technician): code drops them and the shot loses that person. An ABSENCE shot, and one with no person of its own, may take anyone of the story who would be there.";
+  "- EACH CHARACTER ONLY IN ITS OWN SHOTS: a character plays the subjects the cast list says (\"plays\"), and stands only in shots of those subjects; a shot's people are the characters of its subjects, and generic people it needs (a character that plays no subject, or one asked for in newCast). Never a character of another subject standing in (a reader among the robbers, a crew member as a bomb technician): code drops them and the shot loses that person. A shot with no person of its own the video shows may take anyone of the story who would be there only where it is a telling (an ABSENCE shot, a legend, competing versions, a document, or a source the shot presents where it names no one: a reader holding up what a paper reported); any other (an event or a place that names no one, a shot about someone never shown, even one whose source a reader holds up) takes only people who play no one (an extra, or one generic person asked for in newCast): a character who plays someone of the story would be taken for whoever the shot is about, and code drops them.";
 
 /**
  * KI-728 (SW-058): how a shot about a person the video never shows is staged, as the plan brief and the shot briefs say

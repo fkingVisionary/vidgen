@@ -166,12 +166,14 @@ describe('KI-728: no later step puts them back on screen', () => {
     );
   });
 
-  it('an actor playing them, or wearing the drawing kept off screen, is dropped from the scene; the others stay', () => {
+  it('an actor playing them, or wearing the drawing kept off screen, is dropped from the scene, and so is one who plays the story\'s other people', () => {
     const requested = checkNewCast({ characters: [], poses: [], props: [], sets: [] }, { ...sctx, shots }, []);
     const r = stageFromChoreography(scene([actor('a', 'robber-1', { subjectKey: 'S-PILOT' }), actor('b', 'the-pilot', { x: 0.45 }), actor('c', 'robber-2', { subjectKey: 'S-ROBBERS', x: 0.6 }), actor('d', 'police-officer', { x: 0.8 })]), SH1, sctx, requested);
     if (!r.ok) throw new Error(r.reasons.join('; '));
-    expect(r.params.actors.map((a) => a.poses[0]!.sprite).sort()).toEqual([spritePath.base('police-officer'), spritePath.base('robber-2')]);
+    expect(r.params.actors.map((a) => a.poses[0]!.sprite).sort()).toEqual([spritePath.base('police-officer')]);
     expect(r.notes).toEqual(expect.arrayContaining(['actor "a": the pilot (S-PILOT) is never shown in this video; dropped', 'actor "b": the pilot (S-PILOT) is never shown in this video; dropped']));
+    // The shot shows no one of the story (SRC-1, KI-833): a robber standing in it would be taken for the pilot.
+    expect(r.unknown).toEqual([{ actor: 'c', character: 'robber-2', plays: ['S-ROBBERS'] }]);
     expect(r.needs.some((n) => n.key.startsWith('the-pilot'))).toBe(false);
     // The same scene under a plan without unseen stages the pilot (the fourth render's behaviour); its robbers play
     // the robbers, not this shot's pilot, so they are left out of it (KI-793), and the library's officer stays.
@@ -190,9 +192,9 @@ describe('KI-728: no later step puts them back on screen', () => {
     expect(storyPeople({ subjects, plan: { ...plan, unseen: [] } }, v).map((p) => p.subject?.key)).toContain('S-PILOT');
     const sprites = (r: ReturnType<typeof simpleStaging>) => r.params.actors.flatMap((a) => a.poses.map((p) => p.sprite));
     const staged = simpleStaging(SH1, sctx);
-    // The shot about the pilot alone is told through the story's other people.
-    expect(sprites(staged).length).toBeGreaterThan(0);
-    expect(sprites(staged).some((s) => s.includes('the-pilot'))).toBe(false);
+    // The shot about the pilot alone takes no person of the story (SRC-1, KI-833): the robbers would be taken for him.
+    // The plan holds no extra, so the shot is left to the narrator (SW-064).
+    expect(sprites(staged)).toEqual([]);
     expect(staged.needs.some((n) => n.key.startsWith('the-pilot'))).toBe(false);
     expect(sprites(simpleStaging(SH1, { ...sctx, plan: checkCastPlan(answer({ unseen: [] }), ctx) })).some((s) => s.includes('the-pilot'))).toBe(true);
     expect(unseenOf(plan)).toEqual({ subjects: new Set(['S-PILOT']), characters: new Set(['the-pilot']) });

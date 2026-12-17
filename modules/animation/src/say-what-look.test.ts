@@ -380,13 +380,15 @@ describe('a shot the choreographer did not stage still acts (the cut-out cartoon
     expect(simpleStaging(clog, old).params.set.background).toBe('cast/sets/set-a-narrow-street-between-half-timbered-houses.png');
     expect(simpleStaging(clog, old).params.pops.map((p) => p.text)).toContain(LEGEND_POP);
 
-    // Since its scenes (SW-031) there is no card and no pop: the story's people stand in the street, the teller telling.
+    // Since its scenes (SW-031) there is no card and no pop: the legend's people stand in the street, the teller telling.
+    // The plain shot of the clog names no one and tells nothing (SW-094): only people who play no one stand in it, and
+    // this plan has none, so no one does (the narrator presents it, SW-064; a render's choreographer asks for one).
     const now = { ...ctx, plan: derivedCastPlan({ shots: [clog], subjects: f.subjects, cast: empty, period: f.period, visual: v, people: true }) };
     for (const shot of [product, clog]) {
       const staged = simpleStaging(shot, now);
       expect(isInsertCard(staged.params), String(shot.treatment)).toBe(false);
       expect(staged.params.set.background).toBe('cast/sets/set-a-narrow-street-between-half-timbered-houses.png');
-      expect(staged.params.actors.length).toBeGreaterThan(0);
+      expect(staged.params.actors.length, String(shot.treatment)).toBe(shot === clog ? 2 : 0);
       expect(staged.params.pops).toEqual([]);
     }
     // A shot that names nobody takes the story's people (here the dancers' group, the first of the record), acting it out.

@@ -131,7 +131,7 @@ const LEGEND = /\b(legend|legendary|myth|mythical|folklore|anecdote|apocryphal|t
 export type ShotDevice = 'legend' | 'absence' | 'competing' | 'plain';
 
 /** What a shot without actors stands on: a legend, an absence, competing versions, or nothing in particular. */
-export function deviceOf(shot: ShotInput): ShotDevice {
+export function deviceOf(shot: Pick<ShotInput, 'spec'>): ShotDevice {
   const spec = shot.spec;
   const text = [spec.description, spec.purpose, ...spec.overlays.map((o) => o.text), ...spec.notes].join(' ');
   if (spec.uncertaintyDevice === 'LABELLED_LEGEND' || LEGEND.test(text)) return 'legend';

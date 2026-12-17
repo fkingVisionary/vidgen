@@ -4049,3 +4049,57 @@ Alternatives not taken: fading him by opacity as the scenes fade (tried first: h
 through his body, a ghost); ending his window at each dip (he would leave and come back at a move in time he talks
 through, and his windows are the narration's); laying a black veil over him (right only where the background is black:
 Say What?'s is #0B0B0E, and other channels' differ).
+
+## SW-094: Anyone of the story stands in a shot with no person of its own only where it is a telling
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the approved look). It narrows SW-060's exemption, which let anyone of the story stand in any shot with no
+person of its own, and holds to what SW-058 (KI-728) promised: no one stands where viewers would take them for someone
+the video never shows. SW-031's people in every shot stand: an absence, a legend or a record is still told through
+people. From story 1 in full on the system (SYS-7). Built as KI-833.
+
+- **Why.** SW-060 kept a character of the cast to the shots of the people it plays, but never checked a shot with no
+  person of its own the video shows: an ABSENCE shot, a legend, a record, a shot about someone never shown, a shot
+  naming no one. Story 1's newspaper reader, who plays the first-day reporters and a radio listener, stood at the coffee
+  counter while the narration said "the pilot ordered a coffee", and alone by the abandoned getaway helicopter. Two of
+  four independent reviewers, as blockers: "he reads as the pilot receiving his coffee"; "he runs across the
+  helicopter's nose, which reads as the pilot fleeing". The pilot is never shown (SW-058), and the reader stood in for
+  him.
+- **What is decided.** A shot with no person of its own the video shows takes anyone of the story only where it is a
+  telling: an absence (the people around what is missing), a legend or competing versions (a teller and listeners), a
+  document (a clerk at the page), and, where the shot names no person of the story, a source it presents (a reader
+  holding up what a paper reported). Any other such shot, about someone never shown or an event or a place that names no
+  one, takes only people who play no one of the story: an extra, a character of the library outside the plan, or one
+  generic person asked for. A character who plays someone of the story would be taken for whoever the shot is about; in
+  a shot about someone never shown, so would the one who holds up its source (story 1's reader with the TT sheet at the
+  counter). A shot left with no one is the narrator's to present (SW-064).
+- **What is built.** `toldThroughAnyone` (`stage/plan.ts`) says whether a shot is a telling (`deviceOf` not plain, the
+  document route, or, where the shot names no person of the story, `citesSource`: the storyboard's SOURCE_SHOWN, or the
+  shot's own description, purpose or notes saying "according to" or "attributed"). `shotPeopleOf` gives such a shot no
+  people (null: anyone may stand) and any other shot with no person of its own an empty set: the cast check drops each
+  character of the plan who plays someone and sends the shot back once with the extras' keys, as SW-060's does. The
+  staging code's own fallback casts the extras there, else no one (`storyPeople` with `extrasOnly`; an extra is a
+  character for no subject that also plays no one). The choreographer's rule says it (`OWN_SHOTS_RULE`, staging prompt
+  9).
+- **How it was measured.** No spend. Render 4's staging of story 1 through the plan's rules: the reader is dropped from
+  7 shots, 7 placements (SH080 to SH085, SH088), every one a shot that names no one of the story or only the pilot it
+  never shows; no other shot changes. 3 of them are left with no one until they are staged again; told the rule, the
+  choreographer should not stand him there at all. At the split stage of two news sources (SH121, SH122: "Narration
+  attributes this version to Expressen and TT") he stays; a first cut of the rule, without the source, dropped him there
+  and left both shots empty.
+- **Cost.** None in money beyond one more staging call for a shot the choreographer staged against the rule, as any shot
+  the cast check sends back costs (7 in render 4's staging of story 1); a few words more in the staging prompt. The
+  staging prompt's version moves (staging 9), so a render's saved staging from before is not reused.
+- **Tests.** 4 new and 5 changed (`own-shots.test.ts`, `unseen.test.ts`, the dancers' lone clog in `say-what-
+  look.test.ts`, the prompt version in `stage-1.test.ts`); of 20 deliberate breaks of the change, every one failed a
+  test.
+- **Left.** A person asked for in newCast for a subject of the story is not checked against the shot's people (SW-060,
+  as before). Where the storyboard itself names a person of the story with the one never shown, they stand (story 1's
+  court, SH095: the radio listener, where the reader reads as the defendant). A source is read from the storyboard's
+  words for the shot, not from the narration. One reader presents every news source of story 1, so viewers cannot tell
+  them apart (a third reviewer, minor).
+
+Alternatives not taken: a rule by the shot's treatment alone (a plain reconstruction of an event and a told legend share
+one); dropping anyone of the story from every shot with no person of its own (it would empty SW-031's tellings: the
+townsfolk at the shrine, the clerk at the ledger, the reader with the paper); asking the art director who may stand in
+such shots (one more answer to check, for what code can tell from the storyboard).

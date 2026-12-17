@@ -567,7 +567,9 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
       return (planned.length ? planned : planCharactersOf(p.subject, v)).map((c): { c: CastPlanCharacter; subject: SubjectInput | undefined } => ({ c, subject: p.subject }));
     })
     .filter(({ c }) => !isPresenter(v, c.key, c.name));
-  const cast = (own.length || !withPeople ? own : storyPeople(ctx, v)).slice(0, 3);
+  // Where the shot is no telling (SRC-1), only people who play no one of the story: the extras, else no one.
+  const named = shot.subjects.some((x) => { const s = subjects.get(x.subjectKey); return s?.spec.kind === 'CHARACTER' && !presenterSubject(v, s); });
+  const cast = (own.length || !withPeople ? own : storyPeople(ctx, v, !toldThroughAnyone(shot, named))).slice(0, 3);
   const words = wordsOver(ctx.words, shot);
   const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
   const anyReal = cast.some((p) => standingOf(p.subject?.spec, p.c.basis).startsWith('real'));
@@ -672,15 +674,45 @@ export function playersOf(plan: Pick<CastPlan, 'characters'> | null | undefined,
 
 /**
  * The people a shot is about, for the cast check (KI-793): its character subjects the video shows (the channel's
- * presenter is no person of a story scene). Null where any person of the story may stand in it: an ABSENCE shot (told
- * through the people around it), or one with no shown person of its own (a legend, a record, a shot about someone
- * never shown: told through whoever is there).
+ * presenter is no person of a story scene). Null where any person of the story may stand in it: a shot with no shown
+ * person of its own that is a telling (toldThroughAnyone: an absence, a legend, competing versions, a document, a
+ * source a shot naming no one presents). Empty where only people who play no one of the story may (SRC-1, KI-833):
+ * any other shot with no shown person of its own, one about someone never shown (the pilot at the counter, even where
+ * a reader in the corner holds up the source) or one that names no one (the helicopter found at a forest edge). Story 1's fourth render stood its newspaper reader at the counter where the pilot ordered his coffee and by
+ * the abandoned helicopter, where viewers took him for the pilot: its people there are an extra of the place (the
+ * cashier), one asked for (a jogger), or no one (the narrator presents the shot, SW-064).
  */
-export function shotPeopleOf(shot: Pick<ShotInput, 'subjects' | 'spec'>, subjects: ReadonlyMap<string, SubjectInput>, plan: Pick<CastPlan, 'unseen'> | null | undefined, v?: Pick<VisualPolicy, 'presenter'>): ReadonlySet<string> | null {
-  if (shot.spec.uncertaintyDevice === 'ABSENCE') return null;
+export function shotPeopleOf(shot: Pick<ShotInput, 'subjects' | 'spec' | 'treatment' | 'opener' | 'cards' | 'maps' | 'charts'>, subjects: ReadonlyMap<string, SubjectInput>, plan: Pick<CastPlan, 'unseen'> | null | undefined, v?: Pick<VisualPolicy, 'presenter'>): ReadonlySet<string> | null {
   const hidden = unseenOf(plan).subjects;
-  const own = shot.subjects.map((x) => x.subjectKey).filter((k) => subjects.get(k)?.spec.kind === 'CHARACTER' && !hidden.has(k) && !(v && presenterSubject(v, subjects.get(k))));
-  return own.length ? new Set(own) : null;
+  const named = shot.subjects.map((x) => x.subjectKey).filter((k) => subjects.get(k)?.spec.kind === 'CHARACTER' && !(v && presenterSubject(v, subjects.get(k))));
+  const own = named.filter((k) => !hidden.has(k));
+  if (shot.spec.uncertaintyDevice === 'ABSENCE') return null;
+  if (own.length) return new Set(own);
+  return toldThroughAnyone(shot, named.length > 0) ? null : new Set();
+}
+
+/**
+ * A shot with no shown person of its own that anyone of the story may tell (SRC-1, KI-833): an absence (the people
+ * around what is missing), a legend or competing versions (a teller and listeners), a document (a clerk at the page),
+ * and where it names no person of the story (`namesSomeone` false), a source it presents (citesSource: story 1's
+ * readers holding up what each paper reported). Any other such shot shows an event, a place or a thing, where a person
+ * of the story who plays someone else would be taken for whoever the shot is about: one that names someone never
+ * shown is no telling for a source cited (story 1's reader with the TT sheet, taken for the pilot at the counter).
+ */
+export function toldThroughAnyone(shot: Pick<ShotInput, 'spec' | 'treatment' | 'opener' | 'cards' | 'maps' | 'charts'>, namesSomeone = false): boolean {
+  return deviceOf(shot) !== 'plain' || routeOfShot(shot) === 'document' || (!namesSomeone && citesSource(shot));
+}
+
+const SOURCE_WORDS = /\b(according to|attribut(?:es|ed|ing|ion))\b/i;
+
+/**
+ * Whether a shot presents a source (SRC-1, KI-833): the storyboard's device says so (SOURCE_SHOWN), or its own words
+ * say what it is according to or attributed to (story 1's split stage: "Narration attributes this version to Expressen
+ * and TT"). The narration itself is not read: a storyboard that cites a source says so in the shot.
+ */
+export function citesSource(shot: Pick<ShotInput, 'spec'>): boolean {
+  const spec = shot.spec;
+  return spec.uncertaintyDevice === 'SOURCE_SHOWN' || SOURCE_WORDS.test([spec.description, spec.purpose, ...spec.notes].join(' '));
 }
 
 /**
@@ -700,13 +732,14 @@ export function strangerTo(people: ReadonlySet<string> | null, plan: Pick<CastPl
  * The story's people for a shot that names nobody, where every shot shows people (SW-031): the art director's extras
  * (characters for no subject: a teller, an onlooker, a clerk), else the members of a group or a role of the story (the
  * townsfolk), else any person of it; never the channel's presenter, never a real person's labelled figure standing in
- * for someone else. Up to two: a teller and a listener, two onlookers.
+ * for someone else. Up to two: a teller and a listener, two onlookers. With `extrasOnly` (a shot that is no telling,
+ * SRC-1): the extras alone, never a person of the story who plays someone else.
  */
-export function storyPeople(ctx: Pick<PlanContext, 'subjects' | 'plan'>, v: VisualPolicy): { c: CastPlanCharacter; subject: SubjectInput | undefined }[] {
+export function storyPeople(ctx: Pick<PlanContext, 'subjects' | 'plan'>, v: VisualPolicy, extrasOnly = false): { c: CastPlanCharacter; subject: SubjectInput | undefined }[] {
   const ok = (c: CastPlanCharacter) => c.basis !== 'REAL_LABELLED' && !isPresenter(v, c.key, c.name);
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
-  const extras = (ctx.plan?.characters ?? []).filter((c) => c.subjectKey === null && ok(c)).map((c) => ({ c, subject: undefined }));
-  if (extras.length) return extras.slice(0, 2);
+  const extras = (ctx.plan?.characters ?? []).filter((c) => c.subjectKey === null && !c.alsoPlays?.length && ok(c)).map((c) => ({ c, subject: undefined }));
+  if (extras.length || extrasOnly) return extras.slice(0, 2);
   const hidden = unseenOf(ctx.plan).subjects;
   const characters = ctx.subjects.filter((s) => s.spec.kind === 'CHARACTER' && !presenterSubject(v, s) && !hidden.has(s.key));
   const ranked = [...characters.filter((s) => s.spec.castKind === 'REAL_GROUP' || s.spec.castKind === 'REAL_ROLE'), ...characters.filter((s) => s.spec.castKind !== 'REAL_GROUP' && s.spec.castKind !== 'REAL_ROLE')];
@@ -1079,7 +1112,7 @@ export function stageFromChoreography(
     }
     const stranger = strangerTo(people, ctx.plan, staged.character);
     if (stranger) {
-      notes.push(`actor "${staged.id}": "${staged.character}" plays ${stranger.join(', ')}, none of ${shot.key}'s people (${[...people!].join(', ')}); dropped`);
+      notes.push(`actor "${staged.id}": "${staged.character}" plays ${stranger.join(', ')}, ${people!.size ? `none of ${shot.key}'s people (${[...people!].join(', ')})` : `and ${shot.key} shows no one of the story (only people who play no one stand in it)`}; dropped`);
       unknown.push({ actor: staged.id, character: staged.character, plays: stranger });
       continue;
     }

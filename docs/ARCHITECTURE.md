@@ -4689,7 +4689,14 @@ or a drawing.
 - Who a drawing plays (KI-793, SW-060, `subjectsPlayed` in `stage/plan.ts`):
   the art director lists whom each character also plays, the choreographer
   is told, and a cast person standing among people it plays none of is
-  dropped and the shot staged again.
+  dropped and the shot staged again. A shot with no person of its own the
+  video shows takes anyone of the story only where it is a telling
+  (`toldThroughAnyone`: an absence, a legend, competing versions, a
+  document, and in a shot naming no person of the story a source it
+  presents, `citesSource`: SOURCE_SHOWN, "according to", "attributed");
+  any other, about someone never shown (even with its source held up)
+  or naming no one, takes only people who play no one (`shotPeopleOf`
+  gives it an empty set: KI-833, SW-094).
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands
