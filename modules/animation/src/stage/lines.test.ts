@@ -37,8 +37,8 @@ const NARRATOR: RenderNarrator = {
   track: [{ fromMs: 0, expression: 'default', pose: 'front' }],
   mouth: { levels: '' },
 };
-const specOf = (scenes: ReturnType<typeof scene>[]): RenderSpec =>
-  ({ version: 2, fps: 30, width: 1920, height: 1080, durationMs: scenes[scenes.length - 1]!.endMs, transitionMs: 0, scenes, narrator: NARRATOR }) as unknown as RenderSpec;
+const specOf = (scenes: ReturnType<typeof scene>[], narrator: RenderNarrator = NARRATOR): RenderSpec =>
+  ({ version: 2, fps: 30, width: 1920, height: 1080, durationMs: scenes[scenes.length - 1]!.endMs, transitionMs: 0, scenes, narrator }) as unknown as RenderSpec;
 
 /** A crate standing with its box's centre at (x, y) of the set. */
 const crate = (id: string, x: number, y: number): StageProp => ({ id, sprite: CRATE, height: 0.1, keys: [{ atMs: 0, x, y, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests' });
@@ -148,6 +148,107 @@ describe("the set's lines kept off him (KI-743)", () => {
     expect(LINE_MOVES.place.xs).toContain(p.x);
     expect(LINE_MOVES.place.ys).toContain(p.y);
     expect(out.notes.get('s1')!.join(' ')).toMatch(/the narrator stands .* in his corner, where the set's lines touch him least/);
+  });
+
+  describe('his place at a cut (KI-831)', () => {
+    // A first shot where he stands a little elsewhere (the lines, and things at every edge, as above), then other places
+    // with nothing to keep off him, where on their own he would stand where narratorZone puts him.
+    const OTHER = 'cast/sets/office.png';
+    const THIRD = 'cast/sets/street.png';
+    const edges = [crate('left', 0.118, 0.3), crate('right', 0.882, 0.3), crate('top', 0.6, 0.14), crate('bottom', 0.85, 0.85)];
+    const first = (endMs: number) => scene('s1', 0, endMs, stage({ props: edges }));
+    const at = (id: string, set: string, startMs: number, endMs: number) => scene(id, startMs, endMs, stage({ set: { background: set, colour: '#ffffff' } }));
+    const sets = () => new Map([[SET, lined], [OTHER, plain], [THIRD, plain]]);
+    const seen = (windows: RenderNarrator['windows']): RenderNarrator => ({ ...NARRATOR, windows });
+    const placeAt = (out: ReturnType<typeof keepLinesOff>, ms: number) => [...out.places].reverse().find((p) => p.fromMs <= ms) ?? { x: 0, y: 0 };
+
+    it('a cut he stands still at either side: he keeps his place, where he would have stepped back without the rule', () => {
+      expect(LINE_MOVES.place.still).toBeGreaterThan(0);
+      expect(LINE_MOVES.place).not.toHaveProperty('jump');
+      const spec = specOf([first(6000), at('s2', OTHER, 6000, 12000)], seen([{ fromMs: 0, toMs: 12000, enter: 'cut', exit: 'cut', halo: false }]));
+      const out = keepLinesOff(spec, { figure: fig, sets: sets() }, { band: BAND, aspect });
+      const a = placeAt(out, 3000);
+      // He stands elsewhere in the first shot, so the rule is what is tested.
+      expect(a.x !== 0 || a.y !== 0).toBe(true);
+      expect(placeAt(out, 9000)).toEqual(a);
+      expect(out.places).toHaveLength(1);
+      expect(out.held).toBe(1);
+      expect(out.notes.get('s2')!.join(' ')).toMatch(/as in the shots either side, so he does not jump at the cut \(KI-743, KI-831\)/);
+    });
+
+    it('a cut he is away at: he may take another place there, unseen', () => {
+      const windows = [
+        { fromMs: 0, toMs: 5600, enter: 'cut' as const, exit: 'cut' as const, halo: false },
+        { fromMs: 6400, toMs: 12000, enter: 'cut' as const, exit: 'cut' as const, halo: false },
+      ];
+      const out = keepLinesOff(specOf([first(6000), at('s2', OTHER, 6000, 12000)], seen(windows)), { figure: fig, sets: sets() }, { band: BAND, aspect });
+      const a = placeAt(out, 3000);
+      expect(a.x !== 0 || a.y !== 0).toBe(true);
+      expect(out.held).toBe(0);
+      expect(placeAt(out, 9000)).toMatchObject({ x: 0, y: 0 });
+    });
+
+    it('a cut he comes on at, or stands in a presenter beat at: he may take another place there', () => {
+      const s = [first(6000), at('s2', OTHER, 6000, 12000)];
+      const on = keepLinesOff(
+        specOf(s, seen([{ fromMs: 0, toMs: 5000, enter: 'cut', exit: 'cut', halo: false }, { fromMs: 6000, toMs: 12000, enter: 'cut', exit: 'cut', halo: false }])),
+        { figure: fig, sets: sets() },
+        { band: BAND, aspect },
+      );
+      expect(placeAt(on, 3000)).not.toMatchObject({ x: 0, y: 0 });
+      expect(on.held).toBe(0);
+      expect(placeAt(on, 9000)).toMatchObject({ x: 0, y: 0 });
+      const beat: RenderNarrator = { ...seen([{ fromMs: 0, toMs: 12000, enter: 'cut', exit: 'cut', halo: false }]), modes: { moments: [{ fromMs: 5000, toMs: 7000, kind: 'presenter' }], band: BAND } };
+      const out = keepLinesOff(specOf(s, beat), { figure: fig, sets: sets() }, { band: BAND, aspect });
+      expect(placeAt(out, 3000)).not.toMatchObject({ x: 0, y: 0 });
+      expect(out.held).toBe(0);
+      expect(placeAt(out, 9000)).toMatchObject({ x: 0, y: 0 });
+      // His modes on and sliding into his corner over the cut (a corner moment's slide-in from 5850 ms, ten frames): in
+      // his corner, but moving.
+      const slide: RenderNarrator = {
+        ...seen([{ fromMs: 0, toMs: 5000, enter: 'cut', exit: 'cut', halo: false }, { fromMs: 5850, toMs: 12000, enter: 'cut', exit: 'cut', halo: false }]),
+        modes: { moments: [{ fromMs: 5850, toMs: 12000, kind: 'corner', enter: 'slide-in' }], band: BAND },
+      };
+      const slid = keepLinesOff(specOf(s, slide), { figure: fig, sets: sets() }, { band: BAND, aspect });
+      expect(placeAt(slid, 3000)).not.toMatchObject({ x: 0, y: 0 });
+      expect(slid.held).toBe(0);
+      expect(placeAt(slid, 9000)).toMatchObject({ x: 0, y: 0 });
+    });
+
+    it('with his modes on, standing in his corner through a cut is standing still: he keeps his place', () => {
+      const modes: RenderNarrator = { ...seen([{ fromMs: 0, toMs: 12000, enter: 'cut', exit: 'cut', halo: false }]), modes: { moments: [], band: BAND } };
+      const out = keepLinesOff(specOf([first(6000), at('s2', OTHER, 6000, 12000)], modes), { figure: fig, sets: sets() }, { band: BAND, aspect });
+      const a = placeAt(out, 3000);
+      expect(a).not.toMatchObject({ x: 0, y: 0 });
+      expect(out.held).toBe(1);
+      expect(placeAt(out, 9000)).toEqual(a);
+    });
+
+    it('a shot too short for a scored frame between two he stands still in: no step at either cut', () => {
+      // 6050-6250 ms: frames 182-187, none of them a tenth frame, so nothing in it is scored.
+      const spec = specOf([first(6050), at('s2', OTHER, 6050, 6250), at('s3', THIRD, 6250, 8250)], seen([{ fromMs: 0, toMs: 8250, enter: 'cut', exit: 'cut', halo: false }]));
+      const out = keepLinesOff(spec, { figure: fig, sets: sets() }, { band: BAND, aspect });
+      const a = placeAt(out, 3000);
+      expect(a.x !== 0 || a.y !== 0).toBe(true);
+      expect(out.held).toBe(2);
+      expect(placeAt(out, 6150)).toEqual(a);
+      expect(placeAt(out, 7500)).toEqual(a);
+      expect(out.places).toHaveLength(1);
+    });
+
+    it('a shot too short for a scored frame that he comes on in: he takes the place of the shot after it there, not at the cut he is seen at', () => {
+      // Away at the cut into the short shot, on from 6100 ms, still in his corner at the cut out of it.
+      const windows = [
+        { fromMs: 0, toMs: 6000, enter: 'cut' as const, exit: 'cut' as const, halo: false },
+        { fromMs: 6100, toMs: 8250, enter: 'cut' as const, exit: 'cut' as const, halo: false },
+      ];
+      const spec = specOf([first(6050), at('s2', OTHER, 6050, 6250), at('s3', THIRD, 6250, 8250)], seen(windows));
+      const out = keepLinesOff(spec, { figure: fig, sets: sets() }, { band: BAND, aspect });
+      expect(placeAt(out, 3000)).not.toMatchObject({ x: 0, y: 0 });
+      expect(out.held).toBe(1);
+      expect(placeAt(out, 6150)).toEqual(placeAt(out, 7500));
+      expect(placeAt(out, 7500)).toMatchObject({ x: 0, y: 0 });
+    });
   });
 
   it('shots of one place joined by a cut that keeps the framing move as one, so the cut stays as it was', () => {

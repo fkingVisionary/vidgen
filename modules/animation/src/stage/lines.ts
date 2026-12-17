@@ -24,7 +24,9 @@ export { shiftKeys, type CameraNudge };
  *   captions' band, bringing anyone nearer him or further behind him, or making a cut to the same place a jump (the
  *   moves of two runs that would are undone, the later one's);
  * - his corner: each run of shots (a dissolve joins one too) has him stand where the score is lowest, a little right
- *   or lower (narrator.places), at a small price for moving at all and for a jump at a cut while he is on screen.
+ *   or lower (narrator.places), at a small price for moving at all. He never changes his place at a cut where he
+ *   stands still in his corner either side (KI-831): only while he is away, out of his corner (a presenter beat, a
+ *   peek, a pop) or on his way into or out of it (a slide, a rise, a drop, a spring), where the step is not seen.
  * Only the frames he is on screen count, each tenth one; his corner's place only those he stands in his corner. Each
  * frame is drawn once: a run's frames score its camera's moves, then every place for him there, with the camera as it
  * was and as moved (a move undone at a jump leaves the first). A render builds its scenes several times: what a run
@@ -57,8 +59,8 @@ export const LINE_MOVES = {
     ys: [-0.01, -0.005, 0, 0.005, 0.01, 0.015, 0.02, 0.025, 0.03, 0.035, 0.04],
     /** A place's price per scored frame: once per 0.012 of the width and per 0.04 of the height he moves. */
     move: 0.15,
-    /** A jump at a cut while he is on screen either side: this, and as much again per 0.012 / 0.04 between the places. */
-    jump: 0.8,
+    /** Still at a frame: he moves less than this (px of the working screen) from the frame before, his corner's place aside. */
+    still: 4,
     /** A frame's score over its limits counts this many times again. */
     over: 3,
     /** Newly standing over people or things: a point per this many px of the working screen. */
@@ -114,6 +116,8 @@ export interface LinesMoved {
   scored: number;
   before: number;
   after: number;
+  /** The cuts he is seen at, still in his corner either side, where he keeps his place (KI-831). */
+  held: number;
 }
 
 // ── The camera's moves (edges.ts: shiftKeys, nudged) ──────────────────────────────────────────────────────────────
@@ -569,7 +573,8 @@ interface PlaceRun {
   /** Each place's cost (PLACES' order), and the frames counted. */
   cost: number[];
   n: number;
-  win: number | null;
+  /** He is seen at the cut into it, still in his corner either side: he keeps his place there (KI-831). */
+  held: boolean;
 }
 
 /** A place tried: shares of the frame (right, down) and px of the working screen. */
@@ -620,7 +625,7 @@ const nudgeWords = (n: CameraNudge): string => {
  * hands may newly enter.
  */
 export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: ModeBand; aspect?: SpriteAspect; things?: (p: RenderStageParams) => readonly EdgeThing[] }): LinesMoved {
-  const out: LinesMoved = { cameras: new Map(), places: [], notes: new Map(), scored: 0, before: 0, after: 0 };
+  const out: LinesMoved = { cameras: new Map(), places: [], notes: new Map(), scored: 0, before: 0, after: 0, held: 0 };
   const clock = figureClock(spec);
   if (!clock || !spec.narrator) return out;
   const timings = sceneTimings(spec);
@@ -708,10 +713,17 @@ export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: Mod
   out.after = out.before - [...solved.values()].reduce((a, n) => a + n.before - n.after, 0);
 
   // His corner: each run's cost per place over the frames he stands in his corner, then the places over the video.
-  const windows = spec.narrator.windows;
-  const windowOf = (ms: number) => {
-    const w = windows.findIndex((x) => ms >= x.fromMs && ms < x.toMs);
-    return w < 0 ? null : w;
+  // Standing still in his corner at a frame: on screen there and at the frame before, in his corner at both (a presenter
+  // beat, a peek or a pop, and a spring back from one, are other modes), and not on his way in or out (a slide, a rise
+  // or a drop moves him further a frame); a lean, a look or a hop is still. His corner's own box is where narratorZone
+  // puts him here (the places are this pass's to give).
+  const still = (f: number): boolean => {
+    if (f < 1 || f >= clock.frames || !figureState(clock, f) || !figureState(clock, f - 1)) return false;
+    const m = clock.modes?.[f];
+    const b = clock.modes?.[f - 1];
+    if (!m || !b) return true;
+    if (m.kind !== 'corner' || b.kind !== 'corner') return false;
+    return Math.abs(m.dx - b.dx) + Math.abs(m.dy - b.dy) < P.still;
   };
   const infos: PlaceRun[] = placeRuns(spec, keysOfFinal(out, spec)).map((run) => {
     const cost = new Array<number>(PLACES.length).fill(0);
@@ -728,19 +740,22 @@ export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: Mod
     const first = spec.scenes[run[0]!]!;
     const prev = spec.scenes[run[0]! - 1];
     const fromMs = prev ? Math.round((prev.endMs + first.startMs) / 2) : 0;
-    return { scenes: run, fromMs, cost, n, win: windowOf(Math.max(fromMs, first.startMs) + 1) };
+    // Seen at the cut into the run: still in his corner just before it and just after it (KI-831).
+    const cut = timings[run[0]!]!.from;
+    return { scenes: run, fromMs, cost, n, held: run[0]! > 0 && still(cut - 1) && still(cut + 1) };
   });
   if (!infos.length) return out;
-  const dist = (a: number, b: number) => (a === b ? 0 : P.jump * (1 + Math.abs(PLACES[a]!.x - PLACES[b]!.x) / 0.012 + Math.abs(PLACES[a]!.y - PLACES[b]!.y) / 0.04));
+  out.held = infos.filter((i) => i.held).length;
   const best: { c: number; from: number }[][] = [infos[0]!.cost.map((v) => ({ c: v, from: -1 }))];
   for (let j = 1; j < infos.length; j++) {
-    const on = infos[j]!.win !== null && infos[j]!.win === infos[j - 1]!.win && infos[j]!.n > 0 && infos[j - 1]!.n > 0;
+    // A cut he is seen at keeps his place; anywhere else he may take another.
+    const held = infos[j]!.held;
     best.push(
       PLACES.map((_, k) => {
         let m = { c: Infinity, from: -1 };
         best[j - 1]!.forEach((b, q) => {
-          const v = b.c + (on ? dist(q, k) : 0);
-          if (v < m.c) m = { c: v, from: q };
+          if (held && q !== k) return;
+          if (b.c < m.c) m = { c: b.c, from: q };
         });
         return { c: m.c + infos[j]!.cost[k]!, from: m.from };
       }),
@@ -756,8 +771,9 @@ export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: Mod
   const places: RenderNarratorPlace[] = [];
   let moved = 0;
   infos.forEach((inf, j) => {
-    // Nothing scored (he is away or out of his corner): he stays where he was.
-    const p = inf.n === 0 ? last : choice[j]!;
+    // Nothing scored (he is away or out of his corner, or the run is too short for a scored frame): he stays where he
+    // was, unless he is seen at a cut either side of it, where he stands as the solve has him (KI-831).
+    const p = inf.n === 0 && !inf.held && !infos[j + 1]?.held ? last : choice[j]!;
     if (p !== home && inf.n > 0) {
       moved++;
       const where = [PLACES[p]!.x ? `${pct(PLACES[p]!.x)} further right` : '', PLACES[p]!.y ? `${pct(PLACES[p]!.y)} ${PLACES[p]!.y > 0 ? 'lower' : 'higher'}` : ''].filter(Boolean).join(' and ');
@@ -765,7 +781,7 @@ export function keepLinesOff(spec: RenderSpec, input: LinesInput, o: { band: Mod
         inf.scenes[0]!,
         inf.cost[p]! < inf.cost[home]!
           ? `the narrator stands ${where} in his corner, where the set's lines touch him least: their cost ${r2(inf.cost[home]!)} → ${r2(inf.cost[p]!)} (KI-743)`
-          : `the narrator stands ${where} in his corner, as in the shots either side, so he does not jump at the cut (KI-743)`,
+          : `the narrator stands ${where} in his corner, as in the shots either side, so he does not jump at the cut (KI-743, KI-831)`,
       );
     }
     if (p !== last || !places.length) places.push({ fromMs: inf.fromMs, x: PLACES[p]!.x, y: PLACES[p]!.y });

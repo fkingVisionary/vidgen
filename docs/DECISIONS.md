@@ -3968,3 +3968,42 @@ a larger share of the ceiling (more of the owner's money per render, theirs to d
 drawings rather than drawings (a drawing's questions show it whole with up to six regions coloured: splitting them would
 ask more questions for the same answers); and ordering by the regions' size (the largest white regions in story 1 are
 white things: shirts, sheets, signs).
+
+## SW-092: The narrator keeps his place at a cut where he stands still either side
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the approved look; his corner's places as KI-743 and SW-013 set them). From story 1's reviewers (SYS-6):
+"corner narrator height steps at cuts: TV-head top 61%/54.5%/60.5%/55%". Built as KI-831.
+
+- **Why.** KI-743 lets him stand a little right or lower in his corner (`narrator.places`, up to 1.2% of the width right
+  and from 1% up to 4% down) where the set's lines touch him least, run of shots by run of shots, at a small price for
+  moving at all and a price for a change of place at a cut. That price was charged only where the runs either side both
+  had a scored frame in one window, and it was small beside the lines: on story 1 (sim 190) he changed place at 33 cuts
+  he was on screen in his corner at, 28 of them by more than 1% of the frame's height or 0.4% of its width, up to 5% of
+  its height. At a plain cut a viewer sees him hop with nothing in the story for it; a short shot with no scored frame
+  (one frame in ten is scored) hid the change from the price altogether.
+- **What is built.** He keeps his place at a cut where he stands still in his corner either side (`held`, `keepLinesOff`
+  in `stage/lines.ts`): on screen at the frame either side of the cut and at the frame before each, in his corner at
+  both, and moving less than 4 px of the 960x540 working screen between them (`LINE_MOVES.place.still`; a lean, a look
+  or a hop is still, a slide, a rise or a drop is not; a presenter beat, a peek or a pop, and the spring back from one,
+  are other modes). The solve of his places over the video (a dynamic programme over the runs) allows another place only
+  at a cut he is away at, out of his corner at (a presenter beat, a peek, a pop) or on his way into or out of it at,
+  where the step is not seen; the old price for a change at a cut is gone. A run with nothing scored stands as the solve
+  has him wherever he is seen at a cut either side of it, and keeps the place before it otherwise. The notes and the
+  narrator's progress line count the cuts he kept his place at (`lines.held`).
+- **How it was measured.** No spend. Story 1 (sim 190), his places solved again from scratch and scored by the same
+  lines score as KI-743: before, 40 places and 33 changes at cuts he is on screen in his corner at (28 over 1% of the
+  height or 0.4% of the width); with the rule, he keeps his place at 41 cuts: 6 places and 1 change at such a cut (1% of
+  the height, while he moves), none over. Variants tried: capping each change at 0.4% of the width and 0.5% or 1% of the
+  height (still 3 or 4 changes over, through short runs); the same rule with a looser test of standing still (a
+  lean-in's sink counted as a move and let 5% through).
+- **Cost.** None in money or time. The lines touch him more where he keeps a place that was best for the shot before:
+  the score over its limits 5,661 → 6,213 (+9.8%), frames over a limit 76.9% → 78.3% (KI-759 counts them).
+- **Tests.** 6 new (`lines.test.ts`); of 10 deliberate breaks of the change, every one failed a test.
+- **Left.** The lines on him that keeping his place leaves (KI-759). A place still changes at a cut while he moves
+  (story 1: once, by 1% of the height).
+
+Alternatives not taken: a cap on each change at a cut (short runs with nothing scored still stepped through, and any
+step left is a hop on a figure standing still); a larger price for a change (it trades a seen hop against the lines shot
+by shot, where the hop is always the worse fault); and shifting the set's picture alone at such a cut instead (KI-759,
+still open).

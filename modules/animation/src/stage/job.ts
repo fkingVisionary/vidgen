@@ -699,7 +699,7 @@ class RenderRun {
       if (built.narrated) {
         const { report: p, plan: np, lines, rooms } = built.narrated;
         // The sets' lines kept off him (KI-743), where the check ran.
-        const kept = lines ? `; the sets' lines kept off him: ${lines.scored} frame(s) scored, ${lines.cameras} shot(s)' cameras moved (over its limits ${lines.before} → ${lines.after}), ${lines.places} place(s) in his corner` : '';
+        const kept = lines ? `; the sets' lines kept off him: ${lines.scored} frame(s) scored, ${lines.cameras} shot(s)' cameras moved (over its limits ${lines.before} → ${lines.after}), ${lines.places} place(s) in his corner, kept at the ${lines.held} cut(s) he stands still at (KI-831)` : '';
         // His presenter beats' rooms kept clear through their places (KI-760).
         const roomed = rooms?.length ? `; the room for ${rooms.length} presenter beat(s) kept clear through the shots of its place` : '';
         await ctx.progress(

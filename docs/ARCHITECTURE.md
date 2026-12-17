@@ -4522,17 +4522,23 @@ hand, once his windows and corner actions are planned (`narrate`,
   place a jump (the later of two runs that would is left as it was).
 - His corner: each run of shots (a dissolve joins one too) has him stand
   where the score is lowest, up to 1.2% of the width right and from 1% up
-  to 4% down (`narrator.places`), at a price for moving at all and for a
-  jump at a cut while he is on screen.
+  to 4% down (`narrator.places`), at a price for moving at all. He never
+  changes his place at a cut where he stands still in his corner either
+  side (KI-831, SW-092: on screen, in his corner and moving less than 4 px
+  of the working screen a frame); only at a cut he is away at, out of his
+  corner at or on his way into or out of it at, where the step is not
+  seen. A short run with nothing scored stands as the solve has him
+  wherever he is seen at a cut either side of it.
 - A render builds its scenes several times: what each run came to is kept
   for the render (`LinesMemo`) and used again while its shots, their
   timing, the framing either side and his drawing at every frame scored
   are unchanged.
 - Each moved shot's notes say what moved and why; the job's narrator
   progress line gives the totals (frames scored, shots' cameras moved,
-  the score before and after, his places). Without his drawing the check
-  is off, and without a set's picture its shots are not scored; either is
-  a warning in the log, never a failed render.
+  the score before and after, his places, the cuts he kept his place
+  at). Without his drawing the check is off, and without a set's picture
+  its shots are not scored; either is a warning in the log, never a
+  failed render.
 
 ### People's heads kept off the sets' lines (KI-829, SW-090)
 

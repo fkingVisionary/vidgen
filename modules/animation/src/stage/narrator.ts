@@ -2165,7 +2165,7 @@ export interface Narrated {
   /** His modes as planned (SW-042), when the profile has them. */
   modes?: ModePlan;
   /** The sets' lines kept off him (KI-743), where the check ran: the frames scored, the shots whose camera moved, his places, the score over its limits before and after the cameras. */
-  lines?: { scored: number; cameras: number; places: number; before: number; after: number };
+  lines?: { scored: number; cameras: number; places: number; before: number; after: number; held: number };
   /** The scenes of his presenter beats whose room was kept clear through the beat's visit to its place (KI-760, with `rebuild`). */
   rooms?: string[];
 }
@@ -2388,8 +2388,8 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
       if (moved.places.length) narrator.places = moved.places;
       assembled = a.assemble(final, narrator);
     }
-    lines = { scored: moved.scored, cameras: moved.cameras.size, places: moved.places.length, before: Math.round(moved.before * 10) / 10, after: Math.round(moved.after * 10) / 10 };
-    if (moved.scored) notes.push(`the sets' lines kept off the narrator (KI-743): ${moved.scored} frames scored; ${moved.cameras.size} shots' cameras moved (the score over its limits ${Math.round(moved.before)} → ${Math.round(moved.after)}); ${moved.places.length ? `he stands in ${moved.places.length} places in his corner` : 'his corner unmoved'}`);
+    lines = { scored: moved.scored, cameras: moved.cameras.size, places: moved.places.length, before: Math.round(moved.before * 10) / 10, after: Math.round(moved.after * 10) / 10, held: moved.held };
+    if (moved.scored) notes.push(`the sets' lines kept off the narrator (KI-743): ${moved.scored} frames scored; ${moved.cameras.size} shots' cameras moved (the score over its limits ${Math.round(moved.before)} → ${Math.round(moved.after)}); ${moved.places.length ? `he stands in ${moved.places.length} places in his corner` : 'his corner unmoved'}, and keeps his place at the ${moved.held} cut(s) he stands still at either side (KI-831)`);
   }
   const corner = narratorZone(a.narrator, assembled.spec.width / assembled.spec.height).reserved;
   // His corner's frames, and each mode's own (KI-534).
