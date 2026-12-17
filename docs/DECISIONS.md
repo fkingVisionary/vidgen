@@ -3666,7 +3666,7 @@ exists without breaking another rule, a count on the report. Built as KI-823.
   his corner being all the offer takes away.
 - **Left.** 5 of those 11 still pop up: 4 with people in every way back on and 1 with no room (KI-812's left). Where his
   run away would pass 15 s (a long visit of one place) he stays on and they pop up as before, counted in the scene's
-  notes. Built as KI-823.
+  notes. Built as KI-823: LIVE at `20e631f` (2026-12-17 04:33 UTC).
 
 Alternatives not taken: walking them on through his corner with him on screen (a person over the mascot, the fault
 KI-814 fixed); easing the shot's camera back until their way is clear of his corner (SW-084's objection: it flattens the
