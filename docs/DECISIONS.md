@@ -4283,3 +4283,48 @@ not read as the pyramid broken, and moves with the camera unlike the set); paint
 the change (another view and layout of the same place at a cut reads as another place: it is painted from its own
 picture and held to it); asking a model whether a sentence tells a change (a paid call each render for what strict rules
 read the same way every time).
+
+## SW-098: The large thing a shot is about is held whole by the camera
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no spend, no change to
+the approved look; the camera's framing only). It serves SW-031 (a shot shows what the narration says): the thing the
+narration names is seen whole, not a piece of it. From story 1 as the system stages it (SYS-7). Built as KI-837.
+
+- **Why.** Over "Around eight the helicopter turns up. Abandoned at a forest edge" (story 1's SH082) the camera pushed
+  in on the two officers beside the helicopter and left 17.0% of the frame's width of it past the right edge; over
+  "police even moved their helicopters to safety" (SH018), 9.0%. The camera was made to hold the people whole (KI-801,
+  KI-820); a large thing on stage was framed by chance, and no check counted it cut.
+- **What is decided.** A large thing standing still on stage that the words over the shot name by its kind (a
+  helicopter, a car, a lorry: the kinds the scale rules know) is held whole by the camera as the people are, at its
+  largest size, by its picture's shape, inside the set; nothing that changes the camera later (the joins, the steady
+  camera, the edges, the presenter's rooms, the narrator corner's clearing) may cut it further. One that flies, drives,
+  rides on a shape or is a piece of the set keeps its own path and is not held. Where the people and the thing cannot
+  both be held at a push-in, the camera goes as wide as it must, to the whole set. A thing the words do not name is
+  framed as before. The check reads the words itself, apart from the fix, and counts a thing left cut.
+- **What is built.** `stage/framed.ts`: `thingsAbout` (the words whose middle lies in a shot, `largeKindsMentioned`,
+  every drawing of a named kind), `markHeld` (marks `held` on a prop the camera can hold, and clears a mark carried in
+  from another shot) and `thingName`. `stage/motion.ts`: `heldBox`, `heldThings`, `thingCutAt` (one measure with
+  `cutOffAt` of how far past the frame's edge, `pastFrameEdge`), `keepActorsInFrame` holding the held things,
+  `heldWorseAt` refusing a change that cuts one further. `stage/narrator.ts`: the corner's clearing reaches the held
+  things' right edge. `stage/build.ts`: the scene builder marks a shot's things before framing it, and its row says so.
+  `stage/continuity.ts`: CROP by the thing's name (`about`). `stage/job.ts`: the kinds of the cast's large props and the
+  words, to the builder and the check. `StageProp.held` (`packages/core`).
+- **How it was measured.** No spend. Story 1 as the plan stages it (render 4's staging through the plan's rules), the
+  check reading the words: SH082 17.0% and SH018 9.0% cut before, both 0 after. Held by the builder alone, the narrator
+  corner's clearing eased both cameras back onto the people and cut the helicopter again (14.5% and 6.4%), so the
+  clearing holds it too. 3 cameras changed (SH018 now still at the whole set where it had pushed in to 1.12, the
+  helicopter filling the frame; SH019 1.667 to 1.6; SH082 1.733 to 1.34), no person or prop moved, every other flag as
+  before (5 GONE, 9 POP, 11 slivers).
+- **Cost.** None: framing only, no paid call. The staging prompt is unchanged, so a render's saved staging is reused.
+- **Tests.** 16 unit (`frame-1.test.ts`); of 25 deliberate breaks, every one failed a test (tests were added for the 4
+  the first run missed).
+- **Left.** A thing that moves keeps its own path and is not held (a flight is framed by KI-802's rules). A vehicle
+  painted into a set's picture is not held: where it stands in the picture is not known (KI-803 paints the place without
+  it and stages it as a prop where the story moves it; where that picture cannot be had, as in the sim of story 1's
+  roof, the push-ins of SH040, SH104 and SH109 cut the painted helicopter). Where the people and the thing cannot both
+  be held at a push-in, the shot loses its push-in (SH018, 3.8 s, now still; its people still move). The wrong drawing
+  for a thing the words name (SH018's police helicopters drawn as the abandoned Bell 206) is its own fault (SYS-7).
+
+Alternatives not taken: telling the choreographer to frame the thing (a model's camera is not held to it, and the
+build's own passes move the camera after); holding every large prop in a shot (one in the background the words do not
+name would widen every push-in for nothing); counting it at the check only (the check counts, the build fixes).

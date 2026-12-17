@@ -4722,6 +4722,13 @@ or a drawing.
   `samePlaceChecks` in `cast/same-place.ts`); the stage takes it as its
   place (`placeOfAfter`). The report's 'state' check counts the changes
   and any shot left as it was.
+- The thing the shot is about (KI-837, SW-098, `stage/framed.ts`): a large
+  thing standing still on stage that the words over the shot name by kind
+  (`thingsAbout`) is marked `held` (`markHeld`); the camera holds it whole
+  as it holds the people (`keepActorsInFrame`, `heldBox`), no later change
+  of camera cuts it further (`heldWorseAt`, the narrator corner's
+  clearing), and the continuity check counts one left cut (CROP, by its
+  name).
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

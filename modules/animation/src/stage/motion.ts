@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose, type StageProp } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, facingAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { aloftSpans } from './flight.ts';
 import type { PlannedScene } from './plan.ts';
@@ -388,6 +388,14 @@ const onStageAt = (a: StageActor, ms: number): boolean => ms >= a.enter.atMs && 
  * by leaving them out.
  */
 export function heldWorseAt(before: RenderStageParams, after: RenderStageParams, ms: number, aspect?: SpriteAspect): boolean {
+  // Nor what the shot is about (FRAME-1, KI-837): a thing it holds whole cut off further than before, as it stood there.
+  for (const { prop, box } of heldThings(after, aspect)) {
+    const now = thingCutAt(after, box, ms)?.by ?? 0;
+    if (now <= HELD_SLACK) continue;
+    const was = before.props.find((q) => q.id === prop.id);
+    const wasBox = was ? heldBox(was, aspect) : null;
+    if (now > (wasBox ? (thingCutAt(before, wasBox, ms)?.by ?? 0) : 0) + HELD_SLACK) return true;
+  }
   let shot: readonly number[] | undefined;
   for (const a of after.actors) {
     const now = heldShortSides({ ...after, actors: [a] }, ms, aspect);
@@ -424,13 +432,17 @@ export function cutOffAt(p: RenderStageParams, a: StageActor, ms: number, aspect
   const shape = aspect?.(pose.sprite);
   const hw = shape ? (a.height * scale * shape) / FRAME_ASPECT / 2 : halfWidth(a);
   const x = a.x + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
-  const c = cameraAt(p.camera.keys, ms);
+  return pastFrameEdge(cameraAt(p.camera.keys, ms), { l: x - hw, r: x + hw, t: a.y - a.height * scale, b: a.y });
+}
+
+/** How far a box (set units) is drawn past the edge of a camera's picture, a share of the frame as seen; null: inside. */
+function pastFrameEdge(c: { zoom: number; x: number; y: number }, box: FrameBox): { by: number; side: 'left' | 'right' | 'top' | 'bottom' } | null {
   const half = 0.5 / c.zoom;
   const past = [
-    { side: 'left' as const, by: 0.5 + c.x - half - (x - hw) },
-    { side: 'right' as const, by: x + hw - (0.5 + c.x + half) },
-    { side: 'top' as const, by: 0.5 + c.y - half - (a.y - a.height * scale) },
-    { side: 'bottom' as const, by: a.y - (0.5 + c.y + half) },
+    { side: 'left' as const, by: 0.5 + c.x - half - box.l },
+    { side: 'right' as const, by: box.r - (0.5 + c.x + half) },
+    { side: 'top' as const, by: 0.5 + c.y - half - box.t },
+    { side: 'bottom' as const, by: box.b - (0.5 + c.y + half) },
   ].reduce((m, v) => (v.by > m.by ? v : m));
   return past.by > 1e-9 ? { side: past.side, by: past.by * c.zoom } : null;
 }
@@ -451,6 +463,49 @@ export function slideToHold(offset: number, from: number, to: number, half: numb
   return Math.max(-room, Math.min(room + beyond, Math.trunc(v + Math.sign(v) * 1e-6) / 1000));
 }
 
+/** A box in the frame: its left, right, top and bottom edges (shares of the frame). */
+export interface FrameBox {
+  l: number;
+  r: number;
+  t: number;
+  b: number;
+}
+
+/**
+ * The box a large thing is drawn in (FRAME-1, KI-837), where the camera can hold it whole: one standing still all
+ * through the shot (every key at one spot; what flies or drives keeps its own path and leaves the frame on it), not
+ * riding on a shape and not a piece cut from the set, at the largest size a key gives it, by its picture's shape where
+ * known (else as wide as tall). Only what lies inside the set: a part past its edge is never on screen. Null for
+ * anything else.
+ */
+export function heldBox(prop: StageProp, aspect?: SpriteAspect): FrameBox | null {
+  const k0 = prop.keys[0]!;
+  if (prop.placement === 'flies' || prop.attachTo !== undefined || prop.piece) return null;
+  if (!prop.keys.every((k) => Math.abs(k.x - k0.x) < 1e-6 && Math.abs(k.y - k0.y) < 1e-6)) return null;
+  const scale = Math.max(...prop.keys.map((k) => k.scale ?? 1));
+  if (!(scale > 0)) return null;
+  const h = prop.height * scale;
+  const w = (h * (aspect?.(prop.sprite) ?? 1)) / FRAME_ASPECT;
+  const box = { l: Math.max(0, k0.x - w / 2), r: Math.min(1, k0.x + w / 2), t: Math.max(0, k0.y - h / 2), b: k0.y + h / 2 };
+  return box.r > box.l && box.b > box.t ? box : null;
+}
+
+/** The props the shot is about (marked `held`, FRAME-1) that the camera can hold whole, each with its box (heldBox). */
+export function heldThings(p: RenderStageParams, aspect?: SpriteAspect): { prop: StageProp; box: FrameBox }[] {
+  return p.props.flatMap((prop) => {
+    const box = prop.held ? heldBox(prop, aspect) : null;
+    return box ? [{ prop, box }] : [];
+  });
+}
+
+/**
+ * How far past the picture's edge a large thing the shot is about (heldBox) is drawn at a moment, a share of the frame
+ * as seen, and at which edge; null where it is drawn whole inside the picture (FRAME-1, KI-837).
+ */
+export function thingCutAt(p: RenderStageParams, box: FrameBox, ms: number): { by: number; side: 'left' | 'right' | 'top' | 'bottom' } | null {
+  return pastFrameEdge(cameraAt(p.camera.keys, ms), box);
+}
+
 /**
  * Nobody is cut off (figures clipped at the frame edge in every render so far; in the second live look test a
  * dancer's flung arm at the left edge and a seamstress's legs under the bottom one).
@@ -463,9 +518,13 @@ export function slideToHold(offset: number, from: number, to: number, half: numb
  *   the set, so a camera that pushes in also looks down: before, only the width was kept and any zoom cut the feet.
  * - Looking down must not push what is drawn over the actors out at the top: the window's height also holds the
  *   scene's pops and thought bubbles.
+ * - The large things the shot is about (a prop marked `held`, FRAME-1, KI-837) are held whole too (heldBox), so a
+ *   push-in on the people never cuts off the helicopter the narration names.
  */
 export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): { params: RenderStageParams; changed: number; moved: number } {
-  if (!p.actors.length) return { params: p, changed: 0, moved: 0 };
+  // The large things the shot is about, held whole as its people are (FRAME-1, KI-837).
+  const things = heldThings(p, aspect).map((x) => x.box);
+  if (!p.actors.length && !things.length) return { params: p, changed: 0, moved: 0 };
   let moved = 0;
   const actors = aspect
     ? p.actors.map((a) => {
@@ -479,14 +538,14 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
         return { ...a, x };
       })
     : p.actors;
-  const lo = Math.max(0, Math.min(...actors.map((a) => a.x - actorHalfWidth(a, aspect))) - FRAME_MARGIN);
-  const hi = Math.min(1, Math.max(...actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN);
+  const lo = Math.max(0, Math.min(...actors.map((a) => a.x - actorHalfWidth(a, aspect)), ...things.map((b) => b.l)) - FRAME_MARGIN);
+  const hi = Math.min(1, Math.max(...actors.map((a) => a.x + actorHalfWidth(a, aspect)), ...things.map((b) => b.r)) + FRAME_MARGIN);
   const overhead = [...p.pops.map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble').map((sh) => sh.y - sh.h / 2)];
   // The set's foot carried down under its picture: the window may look that far below it (KI-783).
   const foot = p.set.foot ?? 0;
   // Each actor as tall as its tallest pose is drawn (KI-820).
-  const top = Math.max(0, Math.min(...actors.map((a) => topOf(a)), ...overhead) - FRAME_MARGIN_Y);
-  const bottom = Math.min(1 + foot, Math.max(...actors.map((a) => a.y)) + FRAME_MARGIN_Y);
+  const top = Math.max(0, Math.min(...actors.map((a) => topOf(a)), ...things.map((b) => b.t), ...overhead) - FRAME_MARGIN_Y);
+  const bottom = Math.min(1 + foot, Math.max(...actors.map((a) => a.y), ...things.map((b) => b.b)) + FRAME_MARGIN_Y);
   let changed = 0;
   const keys = p.camera.keys.map((k) => {
     const zoom = Math.max(1, Math.min(k.zoom, 1 / Math.max(hi - lo, 1e-6), 1 / Math.max(bottom - top, 1e-6)));

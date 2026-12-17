@@ -10,6 +10,7 @@ import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landing
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
 import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
+import { markHeld, thingName } from './framed.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
 import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
@@ -190,6 +191,11 @@ export function buildScenes(a: {
    * is on its set's lines stands a little aside, off them. Absent: no one is moved for them.
    */
   heads?: { field: (background: string) => EdgeField | undefined; shape: (sprite: string) => HeadShape | undefined };
+  /**
+   * The large things each scene is about, by its id (FRAME-1, KI-837, framed.ts thingsAbout): the drawings of what its
+   * shot's words name. The camera holds each standing on stage whole, as it holds its people. Absent: none is held.
+   */
+  about?: ReadonlyMap<string, ReadonlySet<string>>;
 }): BuiltScenes {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
@@ -882,9 +888,22 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const pulling = wide[i] && carrying && carried.params === carrying.params && carried.params !== turned ? pulledBack(carried.params, sceneMs) : null;
     const pulled = pulling && pulling.params !== carried.params ? guarded(carried.params, 'pulling the camera back for what flies', pulling) : { params: carried.params, notes: [] };
     if (pulling && pulling.params !== carried.params && pulled.params === pulling.params) f.notes.push(...pulling.notes);
-    const pre = guarded(pulled.params, 'framing the actors', keepActorsInFrame(pulled.params, a.spriteAspect));
+    // The large things the shot is about (its words name what they are) marked held: the camera holds them whole with its
+    // people, here and in every later change of camera (FRAME-1, KI-837). Absent: the scene as it was.
+    const marked = a.about ? markHeld(pulled.params, a.about.get(x.id), a.spriteAspect) : pulled.params;
+    const pre = guarded(pulled.params, 'framing the actors', keepActorsInFrame(marked, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion, a.spriteAspect);
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
+    const heldThere = post.params.props.filter((q) => q.held);
+    if (heldThere.length) {
+      // Said where holding them changed the framing the people alone would have had.
+      const keysOf = (q: RenderStageParams) => JSON.stringify(q.camera.keys);
+      const alone = keepActorsInFrame(markHeld(moved.params, undefined), a.spriteAspect).params;
+      if (keysOf(pre.params) !== keysOf(keepActorsInFrame(markHeld(pulled.params, undefined), a.spriteAspect).params) || keysOf(post.params) !== keysOf(alone)) {
+        const held = [...new Set(heldThere.map((q) => thingName(q.sprite)))];
+        f.notes.push(`the camera holds ${held.join(' and ')} whole: the shot is about ${held.length > 1 ? 'them' : 'it'} (FRAME-1, KI-837)`);
+      }
+    }
     // Nothing that must be seen under the burned captions (KI-739): once the camera is final, a prop under the band is set
     // down clear of it all through the shot (and clear of the narrator's corner, which would only move it back).
     const banding = a.captions ? clearCaptionBand(post.params, sceneMs, a.captions, { surfaces: where, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}), avoid: box }) : null;

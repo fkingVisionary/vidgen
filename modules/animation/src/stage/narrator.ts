@@ -92,7 +92,7 @@ import { flightsWholeAt, stagesFlight } from './flight.ts';
 import { surfacesAt } from './floors.ts';
 import { plainChange } from './framing.ts';
 import { keepLinesOff, type LinesInput } from './lines.ts';
-import { actorHalfWidth, boxToHoldAt, drawnReach, heldWorseAt, slideToHold, type SpriteAspect } from './motion.ts';
+import { actorHalfWidth, boxToHoldAt, drawnReach, heldThings, heldWorseAt, slideToHold, type SpriteAspect } from './motion.ts';
 import { placeOfSet } from './place.ts';
 import { FRAME_ASPECT, FLOOR_Y, flies, halfWidth, MAX_OVERLAP } from './rules.ts';
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
@@ -567,9 +567,11 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
       })
     : null;
   if (apart?.notes.length) params = { ...params, props: apart.params.props };
-  // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors.
+  // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors and
+  // the large things the shot is about (FRAME-1, KI-837: keys eased off the corner cut off the helicopter it names).
   const boxes: Box[] = [...params.actors.map((a) => actorBox(a, aspect)), ...params.pops.map(popBox), ...params.props.filter((p) => p.attachTo === undefined).flatMap((p) => p.keys.filter((k, i) => !propMoving(p, k.atMs) || i === p.keys.length - 1).map((k) => propBox(p, k, aspect)))];
-  const right = params.actors.length ? Math.min(1, Math.max(...params.actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN) : 0;
+  const reach = [...params.actors.map((a) => a.x + actorHalfWidth(a, aspect)), ...heldThings(params, aspect).map((t) => t.box.r)];
+  const right = reach.length ? Math.min(1, Math.max(...reach) + FRAME_MARGIN) : 0;
   const foot = params.set.foot ?? 0;
   const keys = params.camera.keys.map((k) => clearKey(k, boxes, right, corner, Infinity, foot));
   // Between two keys of different zooms the camera can still pass the corner (zoom and look move together): the

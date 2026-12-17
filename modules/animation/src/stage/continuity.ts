@@ -1,7 +1,8 @@
 import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageActor } from '@docengine/core';
 import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
-import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
+import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './motion.ts';
+import { thingName } from './framed.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
 import { CAMERA_PACE, breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
@@ -120,6 +121,11 @@ export interface ContinuityOptions {
   large?: ((sprite: string) => boolean) | undefined;
   /** Each picture's shape, its width against its height (CROP measures a pose as drawn); absent: a standing figure's. */
   aspect?: SpriteAspect | undefined;
+  /**
+   * The large things each scene is about, by its id (FRAME-1, KI-837, framed.ts thingsAbout): CROP also flags one
+   * standing still on stage that is cut off at the frame's edge. Absent: things are not checked.
+   */
+  about?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
 }
 
 export interface ContinuityFlag {
@@ -288,11 +294,34 @@ function stackFlags(s: ContinuityScene, aspect?: SpriteAspect, large?: (sprite: 
   return out;
 }
 
-function cropFlags(s: ContinuityScene, aspect?: SpriteAspect): ContinuityFlag[] {
+function cropFlags(s: ContinuityScene, aspect?: SpriteAspect, about?: ReadonlySet<string>): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
   const fps = RENDER_LIMITS.fps;
   const frames = Math.max(1, Math.round(((s.endMs - s.startMs) * fps) / 1000));
-  return p.actors.flatMap((a): ContinuityFlag[] => {
+  // A large thing the shot's words name, standing still on stage, cut off at the frame's edge (FRAME-1, KI-837): once,
+  // at its worst, by its drawing's name.
+  const things = about?.size
+    ? p.props.flatMap((prop): ContinuityFlag[] => {
+        if (!about.has(prop.sprite)) return [];
+        const box = heldBox(prop, aspect);
+        if (!box) return [];
+        let worst: NonNullable<ReturnType<typeof thingCutAt>> | null = null;
+        let count = 0;
+        let first = 0;
+        for (let f = 0; f < frames; f++) {
+          const ms = (f * 1000) / fps;
+          const cut = thingCutAt(p, box, ms);
+          if (!cut || cut.by < CROP_MIN) continue;
+          if (!count) first = ms;
+          count++;
+          if (!worst || cut.by > worst.by) worst = cut;
+        }
+        if (!worst) return [];
+        const name = thingName(prop.sprite);
+        return [{ kind: 'CROP', scene: s.id, from: s.id, cutaways: 0, object: name, size: worst.by, detail: `CROP ${s.id} ${name}: the thing the shot is about cut off at the ${worst.side} of the frame, by ${pct(worst.by)} of it at most, for ${Math.round((count * 1000) / fps)} ms from ${Math.round(first)} ms` }];
+      })
+    : [];
+  return [...p.actors.flatMap((a): ContinuityFlag[] => {
     // Still here at the cut and walking off just after it (KI-792): the shot is framed without them.
     if (a.enter.from === 'here' && a.enter.atMs === 0 && a.exit && a.exit.atMs <= LEAVE_AFTER_MS) return [];
     let worst: NonNullable<ReturnType<typeof cutOffAt>> | null = null;
@@ -309,7 +338,7 @@ function cropFlags(s: ContinuityScene, aspect?: SpriteAspect): ContinuityFlag[] 
     if (!worst) return [];
     const who = personOf(a) ?? a.id;
     return [{ kind: 'CROP', scene: s.id, from: s.id, cutaways: 0, who, size: worst.by, detail: `CROP ${s.id} ${who}: cut off at the ${worst.side} of the frame, by ${pct(worst.by)} of it at most, for ${Math.round((count * 1000) / fps)} ms from ${Math.round(first)} ms` }];
-  });
+  }), ...things];
 }
 
 /** A thought bubble up this long trailing to no one is flagged (a frame as its thinker sets off is not seen). */
@@ -700,7 +729,7 @@ function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | un
 export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean, o: ContinuityOptions = {}): ContinuityFlag[] {
   const out: ContinuityFlag[] = [];
   if (o.headSize) for (const s of scenes) if (s.template === 'stage') out.push(...growFlags(s, o.headSize));
-  for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect));
+  for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect, o.about?.get(s.id)));
   for (const s of scenes) if (s.template === 'stage') out.push(...thoughtFlags(s));
   for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s, o.large));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));

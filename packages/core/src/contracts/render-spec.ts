@@ -488,6 +488,11 @@ export const StageProp = z.object({
   flight: z.object({ bob: z.number().min(0).max(0.2), groundY: OffFrame.optional(), phase: z.number().min(0).max(600_000).optional() }).optional(),
   /** A part of the set itself, cut from it (a counter's front, a dock's rail), drawn over the people behind it: it casts no shadow of its own, so its edges do not show on the set. */
   piece: z.boolean().optional(),
+  /**
+   * The shot is about it (FRAME-1, KI-837: its words name what it is): the camera holds it whole, as it holds the
+   * people. Set by code on a large thing standing still on stage; drawn as any prop.
+   */
+  held: z.boolean().optional(),
 });
 export type StageProp = z.infer<typeof StageProp>;
 

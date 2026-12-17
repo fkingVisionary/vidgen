@@ -95,7 +95,8 @@ import { dangerCheck, dangersLeft } from './danger.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
-import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largePropNote, largeSprites } from './scale.ts';
+import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
+import { thingsAbout } from './framed.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -446,6 +447,8 @@ class RenderRun {
       outputs = this.after ? (now?.outputs ?? answers).map((o) => inAfterSets(o, this.after!)) : (now?.outputs ?? answers);
       this.twins = now?.keys ?? new Map();
       this.largeProps = largeSprites(castPlan);
+      // Each large prop's drawing and the kind its words make it: what a shot's words name is held whole (FRAME-1, KI-837).
+      this.largeKinds = new Map(castPlan.props.flatMap((p) => { const kind = p.large ? largeKindOf(p.name, p.description)?.kind : undefined; return kind ? [[spritePath.prop(p.key), kind] as const] : []; }));
       const places = placesWith(castPlan, now?.cleared ?? null, scaled ? inputs.cast : null);
       this.places = this.after?.after.size ? { ...places, ...(places.parked ? { parked: withAfterPictures(places.parked, this.after.after, spritePath.set) } : {}) } : places;
       this.setOrigins = new Map([...(now?.cleared.origins ?? [])].map(([twin, original]) => [spritePath.set(twin), spritePath.set(original)]));
@@ -1074,6 +1077,8 @@ class RenderRun {
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
   /** The cast plan's vehicles and other large objects, by sprite (PILOT-FIX-5a: the cut-out cartoon without a guide; empty elsewhere). */
   private largeProps: ReadonlySet<string> = new Set();
+  /** Each large prop's drawing and its kind (largeKindOf): the camera holds whole the ones a shot's words name (FRAME-1, KI-837). */
+  private largeKinds: ReadonlyMap<string, string> = new Map();
   /** The plan's rooms and vehicles (CUT-2). */
   private places: PlacesOf = { rooms: new Map(), vehicles: new Map() };
   /** The art director's cast plan (the cast check names the keys a shot may use from it), its sets as this story stages them (KI-803). */
@@ -1612,7 +1617,9 @@ class RenderRun {
     // The same look keeps people's heads off the set's painted lines (KI-829): each set's edges, each drawing's head.
     const shapes = this.poseShapes;
     const heads = sized.places && shapes.size ? { field: (background: string) => this.headFieldOf(background), shape: (sprite: string) => shapes.get(sprite) } : undefined;
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}) };
+    // The same look holds whole each large thing a shot's words name (FRAME-1, KI-837): the scenes' things, by their words.
+    const about = sized.places ? thingsAbout(planned, inputs.words, this.largeKinds) : null;
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     // What a build lost of the flights it was asked for (KI-802), by the presenter rooms it was built with: the scenes
@@ -1694,7 +1701,7 @@ class RenderRun {
     // What is left of continuity at the cuts within one place, on the scenes as rendered (KI-740): each fault on its
     // scene's row and in the 'continuity' check, which is information only.
     const continuity = sized.places
-      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect })
+      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect, ...(about?.size ? { about } : {}) })
       : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
     // The story's flights as rendered (KI-802): what is in the air, and what was asked to fly where it cannot, in the
