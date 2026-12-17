@@ -236,6 +236,18 @@ describe('nor for want of time: someone with no time to walk off before the cut 
     expect(none(scene(HANGAR, [], camera(2, -0.25)), last([shrug]))).toEqual(["1 person(s) still here at the cut not drawn: this shot opens framed away from where they stand"]);
   });
 
+  it("counts those the shot, framed without them, leaves at the frame's edge until they go (KI-821)", () => {
+    // Pushed in so the frame's right edge passes through them: their head is in the picture, so they are there at the
+    // cut, cut at its edge until they turn and walk off (TURN_FROM after it). Counted; the wide shot holds them whole.
+    const edge = "1 person(s) still here at the cut stand at the frame's edge until they go, cut or inside its margin: the shot is framed without them (KI-821)";
+    const pushed = leaveAfterCut(scene(HANGAR, [], camera(2, -0.12)), MS, last([shrug]), calm);
+    expect(pushed.params.actors.map((a) => [a.id, a.exit])).toEqual([['a2-out', { atMs: TURN_FROM, to: 'right' }]]);
+    expect(pushed.notes).toEqual([note(), edge]);
+    // Only while they are still here: the wide shot holds them whole until they set off, and walking out of the
+    // picture after that is no fault of the framing.
+    expect(leaveAfterCut(scene(HANGAR, []), MS, last([shrug]), calm).notes).toEqual([note()]);
+  });
+
   it("take the first of their ways that is clear of the shot's people, who are staged as if they were not there", () => {
     // Render 4's SH015: the reader, still at the desk at the cut, faces left; an officer pops up to their left and another
     // walks on from the right as the shot's first word lands, 225 ms in. Off by the right, the nearer side, from TURN_FROM

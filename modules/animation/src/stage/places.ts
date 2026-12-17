@@ -2,7 +2,7 @@ import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageMotio
 import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
-import { cutOffAt, poseShift, type SpriteAspect } from './motion.ts';
+import { cutOffAt, heldShortAt, poseShift, type SpriteAspect } from './motion.ts';
 import { MAX_POSE_SHIFT } from './pose-scale.ts';
 import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth, pictured } from './rules.ts';
@@ -1003,10 +1003,18 @@ export function leaveAfterCut(
   const going = best.all.length - p.actors.length - stayed.size;
   if (!going && !stayed.size) return { params: p, notes };
   const walking = going - popped;
+  // Counted (KI-821): those of them the shot's camera, framed without them, does not hold inside its margin while they
+  // are still here (cut at the frame's edge, or nearer it than the margin), for a moment before they go.
+  const atEdge = best.all.slice(p.actors.length).filter((a) => {
+    if (!a.exit) return false;
+    for (let f = 0; (f * 1000) / RENDER_LIMITS.fps < a.exit.atMs; f++) if (heldShortAt({ ...p, actors: [a] }, (f * 1000) / RENDER_LIMITS.fps, o.aspect) > 0) return true;
+    return false;
+  }).length;
   return {
     params: { ...p, actors: best.all },
     notes: [
       ...(walking ? [`${walking} person(s) still here at the cut walk off just after it: the shot before had no time for them to walk off before it, and this shot does not stage them (KI-792)`] : []),
+      ...(atEdge ? [`${atEdge} person(s) still here at the cut stand at the frame's edge until they go, cut or inside its margin: the shot is framed without them (KI-821)`] : []),
       ...(popped ? [`${popped} person(s) still here at the cut pop away where they stand just after it: no way off is clear of the people here${o.clear ? " and of the narrator's corner" : ''} (KI-814)`] : []),
       ...(waited.size ? [`${waited.size} person(s) this shot brings on where someone still here at the cut stands, or past them, come on a moment later, once they have gone (KI-815)`] : []),
       ...(stayed.size ? [`${stayed.size} person(s) still here at the cut stay through this shot: the next shot of this place has them where they stand as it opens (KI-811)`] : []),
