@@ -602,7 +602,13 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     expect(room.get('SH008')).toMatchObject({ how: 'staging', notes: expect.arrayContaining(["1 actor(s) moved right of the narrator's presenter beat"]) });
     expect(priest(alone.n, 'SH005').x).toBe(0.36);
     expect(priest(alone.n, 'SH007').x).toBeGreaterThan(0.36);
-    expect(continuityFlags(alone.n.assembled.spec.scenes).map((f) => [f.kind, f.from, f.scene, f.who])).toEqual([['MOVE', 'SH005', 'SH007', 'priest']]);
+    // The priest and the physician, new to the place, pop up where they stand at their shots' first frame: walking on
+    // would cross the narrator's corner, and being there from the first frame would have them appear at the cut (KI-827).
+    expect(continuityFlags(alone.n.assembled.spec.scenes).map((f) => [f.kind, f.from, f.scene, f.who])).toEqual([
+      ['POP', 'SH005', 'SH005', 'priest'],
+      ['POP', 'SH007', 'SH007', 'physician'],
+      ['MOVE', 'SH005', 'SH007', 'priest'],
+    ]);
   });
 
   it("built again with the beats' room kept through the visit, the beats move no one: the priest stands right of it from the shot before on", () => {
@@ -616,7 +622,8 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     const xs = ['SH005', 'SH007', 'SH008'].map((id) => priest(kept.n, id).x);
     expect(new Set(xs).size).toBe(1);
     expect(xs[0]! - halfWidth({ height: 0.58 })).toBeGreaterThanOrEqual(PRESENTER_ROOM.x1 - 1e-9);
-    expect(continuityFlags(kept.n.assembled.spec.scenes)).toEqual([]);
+    // No jump: only the two who pop up as before (KI-827).
+    expect(continuityFlags(kept.n.assembled.spec.scenes).map((f) => [f.kind, f.who])).toEqual([['POP', 'priest'], ['POP', 'physician']]);
     // His corner is as clear as before, and the check as good.
     expect(kept.n.report.overlaps).toBe(0);
     expect(kept.n.check.ok).toBe(true);
@@ -624,13 +631,16 @@ describe("a presenter beat's room kept clear through the shots of its place befo
   });
 
   it("the render's rows and stills are the scenes built again: the shot before the beats says why its people stand where they do", () => {
-    expect(kept.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual(["4 actor(s) moved right of the narrator's corner and the room for his presenter beat"]);
+    expect(kept.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual([
+      "4 actor(s) moved right of the narrator's corner and the room for his presenter beat",
+      "1 person(s) still pop up from nothing where they stand: no way on clear of the narrator's corner (KI-827)",
+    ]);
     // Nothing in the beats' own shots was moved for them.
     for (const id of ['SH007', 'SH008']) expect(kept.built.reports.find((r) => r.id === id)!.notes.join('; ')).not.toContain('presenter beat');
     // The caller's arrays, holding the rows and stills built again.
     kept.built.reports.forEach((r, i) => expect(r).toBe(rebuilt[0]!.reports[i]));
     kept.built.stills.forEach((x, i) => expect(x).toBe(rebuilt[0]!.stills[i]));
-    expect(alone.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual([]);
+    expect(alone.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual(["1 person(s) still pop up from nothing where they stand: no way on clear of the narrator's corner (KI-827)"]);
   });
 
   it("scenes built again that lose his corner in a shot he is on screen in are not taken: he is planned over the scenes as they were", () => {

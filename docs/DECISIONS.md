@@ -2386,6 +2386,8 @@ ancient science". Built as KI-795, KI-796 and KI-797, with KI-726 narrowed and K
 - **No one goes off only to be back at the cut (KI-795).** Someone the choreographer sends off whom the next shot of
   the same place opens on stays to the cut. The continuity check counts someone gone and back within 0.6 s of a
   straight cut as a fault; someone new to the place is an entrance.
+  (Superseded in part by SW-088, 2026-12-17: someone new who pops up from nothing where they stand is counted, POP, and
+  brought on another way where one holds.)
 - **A drawing off its person's model is not shown where another can stand in (KI-796).** A head 1.25 times too large
   for its body or more, against the person's reference drawing, or that much too small where the head's own disc says
   so too. The reference is the base drawing unless most of the person's drawings are built unlike it. The stand-in is
@@ -3760,3 +3762,59 @@ change to the render contract), under SW-063's rule. Built as KI-826.
 Alternatives not taken: lowering the paper-white test's bar (the cards and steps would go with the rungs); a test for
 two in a row (a shirt front's two sides are two); and leaving rows to the gap reader (it is paid, it is not asked about
 regions under 600 px, and a local render has none).
+
+## SW-088: No one pops up from nothing: someone a shot brings on where they stand is there from the cut or walks on
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. It supersedes SW-063's "someone new to the place is an
+entrance" (KI-795) for one who grows in where they stand. Built as KI-827.
+
+- **Why.** Story 1 in full on the system (SYS-6, a local render, no spend): its reviewers saw people appear from
+  nowhere, and the owner asked for the whole system pushed to its limits. Someone the choreographer has come on 'none'
+  grows in where they stand, and no check counted it: KI-795 had taken someone new to the place for an entrance.
+  Counted, story 1 had 57, 18 of them 300 ms or more into their shot (an entrance timed to a word, or a walk on the
+  builder had turned into a pop for passing someone, KI-814); 475 random stories (seeds of 300 and 175) had 2,041 as
+  played, 95 of them 600 ms or more into their shot. A cartoon brings people on at a cut or from the side, not out of
+  the air.
+- **Counted** (`popsIn` in `stage/continuity.ts`). POP: someone coming on where they stand, their head in the camera's
+  picture as they do. Not one out and back at a cut within one place (the APPEAR, KI-812's), nor one who stood here in
+  camera as the place's last shot ended and is back where they stand (`returning`: the VANISH). The check also says
+  whether they come on within `AT_THE_CUT_MS` (600 ms) of the shot's start (`early`) and whether the place's last shot
+  showed their spot without them (`newAtCut`).
+- **The rule** (`noPopIns` in `stage/places.ts`, from `buildScenes` once every shot is final and the out and back is
+  done). Each such person comes on another way where one holds, by the measures KI-812's walks back on use (`comingOn`):
+  clear of everyone (passing no one, newly passed by no one, no closer to anyone than the overlap rule allows), clear of
+  what the shot keeps clear for the narrator, cut off by the frame nowhere they were not, and the shot as good in all
+  else (`asGood`). Early, or returning: there from the shot's first frame, as they come on (the cut is their entrance),
+  else a walk on by the nearer side, else the other. Later: a walk on first, then there from the first frame. Never
+  there from the first frame where they are `newAtCut` (they would appear at the cut, the same fault a cut earlier) or
+  where a copy of them goes off before they come on (they would be drawn twice).
+- **Low people** (`upright`). No one walks on seated, kneeling, crouching or lying. One kneeling, crouching or lying
+  walks on standing, in their base drawing where the run has it and it stands (`stand`: `standingPose`, not seated), and
+  takes the low pose as they arrive (`ARRIVE_MS`), held at least `MOVED_POSE_MS` before their next change. One on a seat
+  (the seated reading, or a pose named for sitting, being slumped, driving or at the controls) does not walk on: the
+  seat would come with them.
+- **The step aside.** Where someone still pops up for want of a way clear of the narrator's corner, or of one as good in
+  all else with the corner kept, `buildScenes` offers the shot staged again without it (`noPopIns` without `clear`,
+  `asGood` with no corner: a `CornerAside`, as KI-822's and KI-823's, its notes replacing the pop-up notes), not where
+  the shot already has one or is carried to by one. `planNarrator` steps him aside for it (`leave`) under KI-822's
+  limits; `narrateOnce` plays it only where he is away.
+- **How it is measured.** No spend. Story 1 rebuilt as the plan stages it (render 4's drawings): 57 to 9 as built; 6 of
+  the 9 are in shots offered his step aside, which the story 1 sim does not play (with all 6 taken, 3 are left). The
+  same 475 random stories: 2,041 to 68 as played (176 as built; 107 shots offered the step aside, 106 taken), those 600
+  ms or more into their shot 95 to 3; no new fault of any other kind (APPEAR, REFRAME, VANISH and WHIP as before); every
+  story built and valid; each build the same twice. Tests: 16 new (`pop-ins.test.ts`: the check's reading, each way in
+  its order, the stuck cases and their notes, walking on standing, the builder's pass), KI-823's widened
+  (`cut-continuity.test.ts`), and four files updated for people now there from the cut or walking on. Of 30 deliberate
+  breaks of the change, 29 failed a test; the 30th changes nothing (a pop blocked by people stays blocked with the
+  corner dropped, so no step aside comes of it).
+- **Left.** In story 1, 2 people on a seat and 1 blocked by the people there; in the random stories, 64 with no way on
+  clear of the people here (as KI-812's left, KI-824). Someone leaving where they stand mid-shot still shrinks away, in
+  a step aside as elsewhere: not counted by POP yet. Built as KI-827.
+
+Alternatives not taken: a fade in for each newcomer (a ghost of them over the set, and the look fades no one); always
+there from the first frame (one the last shot showed the spot without appears at the cut, and an entrance timed to a
+word comes early); always a walk on (at a cut the cut is the entrance, and a walk there holds back the shot's first
+moment); and new standing drawings for low people (new art needs the owner's approval; their base drawing is used, where
+it stands).

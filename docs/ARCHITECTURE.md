@@ -3865,6 +3865,26 @@ now looks at the next scene's staging as it stages each one
   KI-822 shot has stay. `planNarrator` steps him aside for it (`leave`);
   `narrateOnce` plays it only where he is away, his reason for stepping
   aside taken from the aside (`why`).
+- `noPopIns` (`stage/places.ts`, KI-827, SW-088; once every shot is final
+  and the out and back above is done): each person the continuity check
+  finds popping up from nothing (`popsIn`) comes on another way where one
+  holds, by `comingOn`'s measures, as `walkBackOn`'s do. Within
+  `AT_THE_CUT_MS` of the shot's start, or back where they stood as the
+  place's last shot ended (`returning`), they are there from its first
+  frame (`fromTheCut`: as they come on, their head where the shot had it),
+  else they walk on by the nearer side, else the other; later in the shot,
+  a walk on first, then there from the first frame. Never there from the
+  first frame where the place's last shot showed their spot without them
+  (`newAtCut`) or a copy of them goes off before they come on. One
+  kneeling, crouching or lying walks on standing (`upright`: their base
+  drawing, where the run has it and it stands, the low pose taken as they
+  arrive, `ARRIVE_MS`, and held `MOVED_POSE_MS`); one on a seat does not
+  walk on. What is left pops up as before, with a note saying why. Where
+  that is for want of a way clear of the narrator's corner, or of one as
+  good in all else with it kept, `buildScenes` offers the shot staged
+  again without the corner (a `CornerAside`, as KI-822's and KI-823's, not
+  where the shot already has one or is carried to by one), and
+  `planNarrator` steps him aside for it where it may.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
@@ -3987,6 +4007,11 @@ straight back out (or out and back in), each 5% or more, with less than
 straight cut within one place that is no plain change: the shot's first
 move, starting within 600 ms of the cut, faster than `paceMs` of its size
 (`openingKeepsPace`).
+Since KI-827 it also names POP, within a shot: someone coming on where
+they stand ('none'), their head in the camera's picture as they do
+(`popsIn`); not one out and back at a cut within one place (APPEAR) nor
+one who stood here as the place's last shot ended and is back where they
+stand (VANISH).
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4681,6 +4706,14 @@ or a drawing.
   such a shot is offered with them walking back on, his corner no longer
   kept clear, and played so only where the plan steps him aside for it.
   What is left is APPEAR, with the reason in the notes.
+- No one popping up from nothing (KI-827, SW-088, `noPopIns` in
+  `stage/places.ts`, POP in `stage/continuity.ts`): someone a shot brings
+  on where they stand is there from the cut where that is their entrance,
+  else walks on by a way clear of the people here and of the narrator's
+  corner (standing, where they kneel, crouch or lie, taking that pose as
+  they arrive); where only his corner is in the way, the shot is offered
+  with him stepped aside. What is left is POP, with the reason in the
+  notes.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of

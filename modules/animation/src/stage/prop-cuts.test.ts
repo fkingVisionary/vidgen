@@ -691,8 +691,10 @@ describe('the continuity check sees the objects (KI-766)', () => {
 
   it('after a short cutaway, one nothing says went is still a fault; one someone may have taken is the new shot’s to stage (KI-797)', () => {
     const office = (actors: StageActor[] = [], props: StageProp[] = []) => scene(actors, props, { set: { background: OFFICE, colour: '#ffffff' } });
+    // The first shot's people there from its first frame (one popping up is a POP of its own, KI-827).
+    const opening = (x: StageActor): StageActor => (x.enter.from === 'none' && x.enter.atMs === 0 ? { ...x, enter: { atMs: 0, from: 'here' } } : x);
     const back = (a: RenderStageParams, b: RenderStageParams, between = office(), large?: (sprite: string) => boolean) =>
-      continuityFlags([shot('SH001', 0, a), shot('SH002', 1, between), shot('SH003', 2, b)], undefined, undefined, large ? { large } : {}).map((f) => f.detail);
+      continuityFlags([shot('SH001', 0, { ...a, actors: a.actors.map(opening) }), shot('SH002', 1, between), shot('SH003', 2, b)], undefined, undefined, large ? { large } : {}).map((f) => f.detail);
     // Story 1 rebuilt: the boxes alone at the hangar door, the newsroom, and the door again without them.
     expect(back(left, scene([], []))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
     expect(back(left, scene([], [prop('p1', BOXES, 0.71, 2000)]))).toEqual([
@@ -701,7 +703,7 @@ describe('the continuity check sees the objects (KI-766)', () => {
     ]);
     // The story showed it elsewhere meanwhile, in the picture or in someone's hands: it was taken.
     expect(back(left, scene([], []), office([], [prop('p1', BOXES, 0.3)]))).toEqual([]);
-    expect(back(left, scene([], []), office([actor('t1', 'bomb-technician', 0.3, { poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }] })]))).toEqual([]);
+    expect(back(left, scene([], []), office([actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }] })]))).toEqual([]);
     // Someone stood by it when the story left and is not there now: they may have walked off with it.
     const watched = scene([actor('a1', 'crew-1', 0.3)], [prop('p1', BOXES, 0.7)]);
     expect(back(watched, scene([], []))).toEqual([]);
@@ -750,8 +752,11 @@ describe('the continuity check sees the objects (KI-766)', () => {
     expect(second.props.map((x) => [x.id, x.sprite, x.keys[0]!.atMs, x.keys[0]!.x])).toEqual([['kept1', BOXES, 0, 0.7]]);
     expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 object(s) left here by the shot before carried on where they were: decoy-plastic-box (KI-766)']));
     expect(continuityFlags(checked(built))).toEqual([]);
-    // Without places, the builder knows no room: the box (and the crewman, there again 300 ms in) blink out at the cut.
-    expect(continuityFlags(checked(build(false))).map((f) => f.detail)).toEqual(['VANISH SH001→SH002 crew-1 (base): gone at the cut, back at 300 ms (none)', 'VANISH SH001→SH002 object decoy-plastic-box: not in the new shot']);
+    // Without places, the builder knows no room: the box blinks out at the cut. The crewman, staged there again 300 ms
+    // in, is there from the cut (KI-827), as without places too.
+    const bare = build(false);
+    expect(continuityFlags(checked(bare)).map((f) => f.detail)).toEqual(['VANISH SH001→SH002 object decoy-plastic-box: not in the new shot']);
+    expect((bare.final[1]!.params as RenderStageParams).actors[0]!.enter).toEqual({ atMs: 0, from: 'here' });
   });
 
   it('in the scene builder: one someone takes up in the next shot is there until they do; boxes someone brings on are theirs, beside those left (KI-809)', () => {

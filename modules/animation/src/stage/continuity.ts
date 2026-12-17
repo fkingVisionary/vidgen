@@ -35,7 +35,7 @@ import { SAME_LINE } from './scale.ts';
  * - APPEAR: someone there from the second shot's first frame was not standing there when the first ended, though
  *   where they stand was in its frame; at a straight cut, so is someone who went off during the first shot and pops
  *   up where they stand within AT_THE_CUT_MS of the second's start (KI-795: story 1 rebuilt walked its crews off and
- *   popped them back 40 ms into the next shot; someone new to the place popping up is an entrance, not a fault);
+ *   popped them back 40 ms into the next shot; someone new to the place popping up is a POP, below);
  * - REFRAME (a straight cut only): the camera changed a little, neither the same framing nor a plain change (KI-734).
  * And the objects in the place (KI-766), each drawing's copies matched nearest first:
  * - VANISH: an object there when the first shot ends is not there when the second opens, though where it was is in its
@@ -56,6 +56,12 @@ import { SAME_LINE } from './scale.ts';
  * A dissolve between the two is time passing: it is not checked.
  *
  * And within each shot (KI-726), whatever its place:
+ * - POP (KI-827): someone pops up from nothing in the shot, growing in where they stand, their head in the camera's
+ *   picture as they do (popsIn; not one out and back at a cut within one place, whose is an APPEAR above, nor one
+ *   standing here when the place's last shot ended and back where they stand, whose is a VANISH). Story 1 as
+ *   the system stages it had 57 people pop up so, 18 of them 300 ms or more into their shot; its reviewers saw them
+ *   appear from nowhere. The scene builder has them there from the cut, or walk on by a side, where it can (places.ts
+ *   noPopIns): this says where one still pops up.
  * - GROW: someone's head is drawn larger or smaller from one pose to the next, by at least GROW_MIN (`headSize`: each
  *   drawing's head against its height, pose-scale.ts; each pose at its own scale). Poses are sized so that it is not:
  *   this says where the measures of a drawing disagree, or a pose was sized by hand.
@@ -99,7 +105,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -197,7 +203,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -483,6 +489,82 @@ export function backAtCuts(scenes: readonly ContinuityScene[], headAt: HeadPlace
   return out;
 }
 
+/** Someone popping up from nothing in a shot (KI-827), as the check finds them (popsIn). */
+export interface PopIn {
+  /** Their place in the shot's actors. */
+  index: number;
+  /** Within AT_THE_CUT_MS of the shot's start: an entrance timed by its first word, which being there from its first frame plays as the cut. */
+  early: boolean;
+  /**
+   * There from the shot's first frame, they would appear at the cut (APPEAR): a cut within one place whose last shot
+   * showed where they stand, they not standing there when it ended (nor seen elsewhere meanwhile).
+   */
+  newAtCut: boolean;
+  /**
+   * Someone of theirs stood here in the new shot's picture when the place's last shot ended, and is not there from its
+   * first frame: the VANISH above, gone at the cut and back where they stand. Not a POP of its own; the builder has
+   * them there from the cut first.
+   */
+  returning: boolean;
+}
+
+/**
+ * Scene j's people who pop up from nothing (POP, KI-827): a person coming on where they stand ('none'), their head in
+ * the camera's picture as they do; not one out and back at a cut within one place (poppingBack: an APPEAR), by their
+ * place in its actors. One back where they stand after standing here at the cut (returning) is the VANISH's.
+ */
+function poppingIn(scenes: readonly ContinuityScene[], j: number, headAt: HeadPlace): (PopIn & { seen: Seen })[] {
+  const s = scenes[j]!;
+  if (s.template !== 'stage') return [];
+  const p = s.params as RenderStageParams;
+  if (isInsertCard(p)) return [];
+  const sceneMs = s.endMs - s.startMs;
+  const cut = placeCut(scenes, j);
+  const elsewhere = cut ? new Set(scenes.slice(cut.k + 1, j).flatMap((x) => (x.template === 'stage' ? (x.params as RenderStageParams).actors.map(personOf) : []))) : new Set<string | null>();
+  const before = cut ? standingAtEnd(cut, headAt, elsewhere) : [];
+  const back = new Set(cut ? poppingBack(cut, before, headAt).map((b) => b.index) : []);
+  return p.actors.flatMap((x, index) => {
+    const at = x.enter.atMs;
+    if (x.enter.from !== 'none' || back.has(index) || at >= sceneMs || (x.exit && x.exit.atMs <= at)) return [];
+    const seen = seenAt(x, at, headAt);
+    if (!seen || !inFrame(cameraAt(p.camera.keys, at), seen)) return [];
+    // There from the first frame, matched at the cut as the check matches people (each copy of a person once).
+    const ending = before.filter((b) => b.who === seen.who).length;
+    const opening = p.actors.filter((y) => y.enter.atMs === 0 && y.enter.from === 'here' && personOf(y) === seen.who).length;
+    const newAtCut = !!cut && !elsewhere.has(seen.who) && ending <= opening && inFrame(cut.camA, seen);
+    const returning = !!cut && ending > opening && before.some((b) => b.who === seen.who && inFrame(cut.camB, b));
+    return [{ index, early: at < AT_THE_CUT_MS, newAtCut, returning, seen }];
+  });
+}
+
+/**
+ * The people the check finds popping up from nothing (POP, KI-827): by scene (its place in `scenes`), each such person
+ * of its actors (poppingIn). The scene builder has them there from the cut, or walk on by a side, where it can
+ * (places.ts noPopIns).
+ */
+export function popsIn(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift): Map<number, PopIn[]> {
+  const out = new Map<number, PopIn[]>();
+  scenes.forEach((_, j) => {
+    const pops = poppingIn(scenes, j, headAt).map(({ index, early, newAtCut, returning }) => ({ index, early, newAtCut, returning }));
+    if (pops.length) out.set(j, pops);
+  });
+  return out;
+}
+
+/** POP (KI-827): the people of scene j who pop up from nothing, each once (one returning is the VANISH's). */
+function popFlags(scenes: readonly ContinuityScene[], j: number, headAt: HeadPlace): ContinuityFlag[] {
+  const s = scenes[j]!;
+  const p = s.params as RenderStageParams;
+  return poppingIn(scenes, j, headAt).filter((x) => !x.returning).map(({ index, seen }) => ({
+    kind: 'POP' as const,
+    scene: s.id,
+    from: s.id,
+    cutaways: 0,
+    who: seen.who,
+    detail: `POP ${s.id} ${seen.who} (${seen.pose}): pops up from nothing ${p.actors[index]!.enter.atMs} ms into the shot`,
+  }));
+}
+
 /** The changes of pose within a shot at which someone's head is drawn larger or smaller (GROW, KI-726). */
 function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | undefined): ContinuityFlag[] {
   const p = s.params as RenderStageParams;
@@ -514,6 +596,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
+  scenes.forEach((_, j) => out.push(...popFlags(scenes, j, headAt)));
   scenes.forEach((b, j) => {
     const cut = placeCut(scenes, j);
     if (!cut) return;
@@ -628,7 +711,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no object blinks into the picture, and no thought bubble trails to no one' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing, no object blinks into the picture, and no thought bubble trails to no one' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)

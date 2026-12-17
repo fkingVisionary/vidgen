@@ -1116,96 +1116,35 @@ function drawnAsWas(there: StageActor, was: StageActor): StageActor | null {
  *   narrator's corner, everyone held).
  * Where none of that holds, they pop up as before, and a note says why.
  */
-export function walkBackOn(
-  p: RenderStageParams,
-  sceneMs: number,
-  last: RenderStageParams,
-  back: readonly number[],
-  o: {
-    motion: StageMotion;
-    aspect?: SpriteAspect;
-    poseScale?: ((sprite: string) => number | undefined) | undefined;
-    seated?: (sprite: string) => boolean;
-    dress?: (actors: StageActor[]) => StageActor[];
-    headAt?: HeadPlace;
-    clear?: (now: StageActor, was: StageActor) => boolean;
-    ok?: (q: RenderStageParams) => boolean;
-  },
-): { params: RenderStageParams; notes: string[] } {
-  const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
-  const headAt = o.headAt ?? poseShift;
-  const headOf = (x: StageActor, ms: number) => x.x + headAt({ height: x.height, flip: facingAt(x, ms) }, x.poses[poseIndexAt(x.poses, ms)]!);
-  const walksOn = (b: StageActor) => b.enter.from === 'left' || b.enter.from === 'right';
+export function walkBackOn(p: RenderStageParams, sceneMs: number, last: RenderStageParams, back: readonly number[], o: ComeOnOpts): { params: RenderStageParams; notes: string[] } {
+  const way = comingOn(p, sceneMs, o);
   const walksOff = (b: StageActor) => b.exit?.to === 'left' || b.exit?.to === 'right';
-  const crosses = (x: StageActor, b: StageActor) => (walksOn(x) && passes(x, b, 'on', look)) || (walksOff(x) && passes(x, b, 'off', look));
-  const close = (b: StageActor, x: StageActor) => !!o.aspect && spacingFaults({ actors: [b, x], props: [] }, o.aspect).overlaps > 0;
-  const frames = Math.max(1, Math.round((sceneMs * RENDER_LIMITS.fps) / 1000));
   const actors = [...p.actors];
   const said = { on: 0, low: 0, room: 0, blocked: 0, corner: 0, worse: 0 };
   for (const i of back) {
     const was = actors[i];
     const who = was ? personOf(was) : null;
     if (!was || who === null || was.enter.from !== 'none') continue;
-    const at = was.enter.atMs;
-    const arrive = at + ARRIVE_MS;
-    const showing = was.poses[poseIndexAt(was.poses, at)]!;
-    if (o.seated?.(showing.sprite) || (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite))) {
+    if (way.low(was)) {
       said.low++;
       continue;
     }
-    // The turn to the way the shot had them face: as they arrive, or with a change of pose soon after (null: too late).
-    const turnAt = turnTime(was, arrive, sceneMs - TURN_GAP);
-    const turn = turnAt ?? arrive;
-    const gone = Math.min(was.exit?.atMs ?? sceneMs, sceneMs);
-    const still =
-      !was.poses.some((x) => x.atMs > at && x.atMs < arrive) &&
-      !(o.motion !== 'calm' && was.hops.some((t) => t >= at && t < arrive)) &&
-      gone - arrive >= MOVED_POSE_MS;
-    // Walking on by a side: null where there is no room for it.
-    const walkOn = (side: Side): StageActor | null => {
-      const flip = side === 'right';
-      const turning = flip !== facingAt(was, turn);
-      if (!still) return null;
-      if (turning) {
-        const next = [was.poses.find((x) => x.atMs > turn)?.atMs, (was.turns ?? []).find((t) => t > turn)].filter((t): t is number => t !== undefined);
-        if (turnAt === null || next.some((t) => t - turn < MOVED_POSE_MS) || gone - turn < TURN_GAP) return null;
-      }
-      const turns = [...(turning ? [turn] : []), ...(was.turns ?? []).filter((t) => t > turn)];
-      const poses = turning ? poseStartAt(was.poses, turn) : [...was.poses];
-      if (!poses || turns.length > RENDER_LIMITS.stage.maxKeys) return null;
-      const plain = facingFrom({ ...was, enter: { atMs: at, from: side }, poses }, flip, turns);
-      const dressed = o.dress?.([plain])[0] ?? plain;
-      // Their head where the shot had it: they stand that much further over, and from the turn on as the shot had them.
-      const shift = headOf(was, turn) - headOf(dressed, turn);
-      const c = Math.abs(shift) < 1e-9 ? dressed : { ...dressed, x: dressed.x + shift };
-      const times = [turn, ...c.poses.map((x) => x.atMs).filter((t) => t > turn && t < gone), gone - 1];
-      return times.some((t) => Math.abs(headOf(c, t) - headOf(was, t)) > SAME_PLACE) ? null : c;
-    };
     // By the side they went off by in the shot before (their last walk off by a side), else the nearer; then the other.
     const off = last.actors
       .filter((b) => personOf(b) === who && walksOff(b))
       .sort((u, v) => u.exit!.atMs - v.exit!.atMs)
       .pop()?.exit!.to;
     const first: Side = off === 'left' || off === 'right' ? off : was.x < 0.5 ? 'left' : 'right';
-    const others = actors.filter((_, k) => k !== i);
     // How far the best way got: 0 no room, 1 not clear of the people here, 2 not clear of what the shot keeps clear for
     // the narrator, 3 not as good in all else.
     let reached = 0;
     let done = false;
     for (const side of [first, otherSide(first)]) {
-      const c = walkOn(side);
+      const c = way.walkOn(was, side);
       if (!c) continue;
-      reached = Math.max(reached, 1);
-      if (passedBy(c, others, 'on', look).length || others.some((b) => (crosses(b, c) && !crosses(b, was)) || (close(c, b) && !close(was, b)))) continue;
-      reached = Math.max(reached, 2);
-      if (o.clear && !o.clear(c, was)) continue;
-      reached = 3;
-      let cut = false;
-      for (let f = 0; f < frames && !cut; f++) {
-        const ms = (f * 1000) / RENDER_LIMITS.fps;
-        cut = !!cutOffAt(p, c, ms, o.aspect) && !cutOffAt(p, was, ms, o.aspect);
-      }
-      if (cut || (o.ok && !o.ok({ ...p, actors: actors.map((b, k) => (k === i ? c : b)) }))) continue;
+      const got = way.fits(actors, i, c, was);
+      reached = Math.max(reached, Math.min(got, 3));
+      if (got < 4) continue;
       actors[i] = c;
       done = true;
       break;
@@ -1223,6 +1162,183 @@ export function walkBackOn(
     ...gave(said.worse, 'walking on would not have been as good in all else'),
   ];
   return said.on ? { params: { ...p, actors }, notes } : { params: p, notes };
+}
+
+/** What walkBackOn and noPopIns are told of the shot and the build (see walkBackOn). */
+export interface ComeOnOpts {
+  motion: StageMotion;
+  aspect?: SpriteAspect;
+  poseScale?: ((sprite: string) => number | undefined) | undefined;
+  seated?: (sprite: string) => boolean;
+  dress?: (actors: StageActor[]) => StageActor[];
+  headAt?: HeadPlace;
+  clear?: (now: StageActor, was: StageActor) => boolean;
+  ok?: (q: RenderStageParams) => boolean;
+  /** A standing drawing of the person a pose sprite is of, the run has (KI-827: one low as they come on walks on in it); null: none. */
+  stand?: (sprite: string) => string | null;
+}
+
+/** A pose's words that sit its person on something (a seat, a car's): one so walks on with it, never into it. */
+const ON_A_SEAT = /(?:^|[-_])(?:seated|sitting|sits?|slumped|at-(?:the-)?controls|driving)(?:$|[-_])/;
+
+/**
+ * The ways someone a shot has pop up where they stand (`was`: coming on 'none') may come on instead, as walkBackOn and
+ * noPopIns take them, by the shot's own measures:
+ * - low: seated, kneeling, crouching or lying as they come on (no one walks on so, a chair would come with them);
+ * - walkOn: walking on by a side, with room for it, their head where the shot had it from their turn on (null: no
+ *   room);
+ * - upright: one low as they come on, kneeling, crouching or lying (not on a seat: its seat would come with them),
+ *   walking on standing in a drawing of theirs (`stand`) and taking the low pose as they arrive, held at least
+ *   MOVED_POSE_MS (KI-827; null: no drawing to stand in, or no room for it), to walk on as walkOn's `was`;
+ * - fromTheCut: there from the shot's first frame (KI-827), as they come on (onFromTheCut: the pose, the way they face),
+ *   their head where the shot had it all through (null: it would not be);
+ * - fits: how far one of those gets in their place: 1 not clear of the people here (passing someone, newly passed by
+ *   someone's walk, closer to someone than the overlap rule allows where they were not), 2 not clear of what the shot
+ *   keeps clear for the narrator (`clear`), 3 cut off by the frame where they were not, or the shot not as good in all
+ *   else (`ok`); 4 it holds.
+ */
+function comingOn(p: RenderStageParams, sceneMs: number, o: ComeOnOpts) {
+  const look = { motion: o.motion, ...(o.aspect ? { aspect: o.aspect } : {}) };
+  const headAt = o.headAt ?? poseShift;
+  const headOf = (x: StageActor, ms: number) => x.x + headAt({ height: x.height, flip: facingAt(x, ms) }, x.poses[poseIndexAt(x.poses, ms)]!);
+  const walksOn = (b: StageActor) => b.enter.from === 'left' || b.enter.from === 'right';
+  const walksOff = (b: StageActor) => b.exit?.to === 'left' || b.exit?.to === 'right';
+  const crosses = (x: StageActor, b: StageActor) => (walksOn(x) && passes(x, b, 'on', look)) || (walksOff(x) && passes(x, b, 'off', look));
+  const close = (b: StageActor, x: StageActor) => !!o.aspect && spacingFaults({ actors: [b, x], props: [] }, o.aspect).overlaps > 0;
+  const frames = Math.max(1, Math.round((sceneMs * RENDER_LIMITS.fps) / 1000));
+  const gone = (was: StageActor) => Math.min(was.exit?.atMs ?? sceneMs, sceneMs);
+  // Their head where the shot had it from `from` on, each change of pose and their last frame: c moved that much over.
+  const headKept = (c: StageActor, was: StageActor, from: number): StageActor | null => {
+    const shift = headOf(was, from) - headOf(c, from);
+    const kept = Math.abs(shift) < 1e-9 ? c : { ...c, x: c.x + shift };
+    const times = [from, ...kept.poses.map((x) => x.atMs).filter((t) => t > from && t < gone(was)), gone(was) - 1];
+    return times.some((t) => Math.abs(headOf(kept, t) - headOf(was, t)) > SAME_PLACE) ? null : kept;
+  };
+  const low = (was: StageActor): boolean => {
+    const showing = was.poses[poseIndexAt(was.poses, was.enter.atMs)]!;
+    return !!o.seated?.(showing.sprite) || (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite));
+  };
+  const walkOn = (was: StageActor, side: Side): StageActor | null => {
+    const at = was.enter.atMs;
+    const arrive = at + ARRIVE_MS;
+    // The turn to the way the shot had them face: as they arrive, or with a change of pose soon after (null: too late).
+    const turnAt = turnTime(was, arrive, sceneMs - TURN_GAP);
+    const turn = turnAt ?? arrive;
+    const still = !was.poses.some((x) => x.atMs > at && x.atMs < arrive) && !(o.motion !== 'calm' && was.hops.some((t) => t >= at && t < arrive)) && gone(was) - arrive >= MOVED_POSE_MS;
+    if (!still) return null;
+    const flip = side === 'right';
+    const turning = flip !== facingAt(was, turn);
+    if (turning) {
+      const next = [was.poses.find((x) => x.atMs > turn)?.atMs, (was.turns ?? []).find((t) => t > turn)].filter((t): t is number => t !== undefined);
+      if (turnAt === null || next.some((t) => t - turn < MOVED_POSE_MS) || gone(was) - turn < TURN_GAP) return null;
+    }
+    const turns = [...(turning ? [turn] : []), ...(was.turns ?? []).filter((t) => t > turn)];
+    const poses = turning ? poseStartAt(was.poses, turn) : [...was.poses];
+    if (!poses || turns.length > RENDER_LIMITS.stage.maxKeys) return null;
+    const plain = facingFrom({ ...was, enter: { atMs: at, from: side }, poses }, flip, turns);
+    // Their head where the shot had it: they stand that much further over, and from the turn on as the shot had them.
+    return headKept(o.dress?.([plain])[0] ?? plain, was, turn);
+  };
+  const upright = (was: StageActor): StageActor | null => {
+    const at = was.enter.atMs;
+    const arrive = at + ARRIVE_MS;
+    const i = poseIndexAt(was.poses, at);
+    const showing = was.poses[i]!;
+    if (o.seated?.(showing.sprite) || ON_A_SEAT.test(poseKey(showing.sprite))) return null;
+    const standing = o.stand?.(showing.sprite) ?? null;
+    const later = was.poses.slice(i + 1);
+    if (!standing || standing === showing.sprite || later.some((x) => x.atMs < arrive + MOVED_POSE_MS)) return null;
+    const poses = [{ atMs: 0, sprite: standing }, { ...showing, atMs: arrive }, ...later];
+    return poses.length > RENDER_LIMITS.stage.maxPoses ? null : { ...was, poses };
+  };
+  const fromTheCut = (was: StageActor): StageActor | null => {
+    const plain = onFromTheCut(was);
+    return headKept(o.dress?.([plain])[0] ?? plain, was, was.enter.atMs);
+  };
+  const fits = (actors: readonly StageActor[], i: number, c: StageActor, was: StageActor): 1 | 2 | 3 | 4 => {
+    const others = actors.filter((_, k) => k !== i);
+    if ((walksOn(c) && passedBy(c, others, 'on', look).length) || others.some((b) => (crosses(b, c) && !crosses(b, was)) || (close(c, b) && !close(was, b)))) return 1;
+    if (o.clear && !o.clear(c, was)) return 2;
+    for (let f = 0; f < frames; f++) {
+      const ms = (f * 1000) / RENDER_LIMITS.fps;
+      if (cutOffAt(p, c, ms, o.aspect) && !cutOffAt(p, was, ms, o.aspect)) return 3;
+    }
+    return o.ok && !o.ok({ ...p, actors: actors.map((b, k) => (k === i ? c : b)) }) ? 3 : 4;
+  };
+  return { low, walkOn, upright, fromTheCut, fits };
+}
+
+// ── No one pops up from nothing (KI-827) ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * No one pops up from nothing in a shot (KI-827): someone the continuity check finds growing in where they stand
+ * (`pops`: continuity.ts popsIn, by their place in this shot's actors; not one out and back at a cut, walkBackOn's) comes
+ * on another way where one holds, as walkBackOn's do: by a way clear of everyone and of what the shot keeps clear for
+ * the narrator, cut off by the frame nowhere they were not, the shot as good in all else (comingOn's `fits`). Story 1 as
+ * the system staged it had 57 people pop up so, 18 of them 300 ms or more into their shot (an entrance the
+ * choreographer gave a word, or a walk on the builder took for passing someone), and its reviewers saw them appear from
+ * nowhere.
+ * - Within AT_THE_CUT_MS of the shot's start (`early`: timed by its first word), they are there from its first frame, as
+ *   they come on (the cut is their entrance); else they walk on by the nearer side, else the other.
+ * - Later, they walk on by the nearer side, else the other; else they are there from the first frame. One of them
+ *   stood here when the place's last shot ended (`returning`: the check's VANISH, gone at the cut and back): there from
+ *   its first frame first, as early.
+ * - Never there from the first frame where they would appear at the cut (`newAtCut`: the last shot of the place showed
+ *   where they stand, without them), nor where a copy of them goes off before they come on (they would be drawn twice);
+ *   never walking on seated, kneeling, crouching or lying (`low`): one kneeling, crouching or lying walks on standing
+ *   and takes that pose as they arrive (comingOn's `upright`), one on a seat does not walk on.
+ * Where none holds, they pop up as before, and a note says why.
+ */
+export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly { index: number; early: boolean; newAtCut: boolean; returning?: boolean }[], o: ComeOnOpts): { params: RenderStageParams; notes: string[] } {
+  const way = comingOn(p, sceneMs, o);
+  const actors = [...p.actors];
+  const said = { there: 0, on: 0, up: 0, stuck: 0, room: 0, blocked: 0, corner: 0, worse: 0 };
+  for (const pop of pops) {
+    const was = actors[pop.index];
+    const who = was ? personOf(was) : null;
+    if (!was || who === null || was.enter.from !== 'none') continue;
+    const at = was.enter.atMs;
+    const low = way.low(was);
+    const twin = actors.some((b, k) => k !== pop.index && personOf(b) === who && !!b.exit && b.exit.atMs <= at);
+    const first: Side = was.x < 0.5 ? 'left' : 'right';
+    // One low walks on standing and takes their pose as they arrive, where they have a drawing to stand in.
+    const walker = low ? way.upright(was) : was;
+    const walks = walker ? [first, otherSide(first)].map((side) => ({ how: low ? ('up' as const) : ('on' as const), make: () => way.walkOn(walker, side) })) : [];
+    const there = pop.newAtCut || twin ? [] : [{ how: 'there' as const, make: () => way.fromTheCut(was) }];
+    // Timed by the shot's first word, or there when the place's last shot ended: there from the cut first.
+    const tries = pop.early || pop.returning ? [...there, ...walks] : [...walks, ...there];
+    if (!tries.length) {
+      said.stuck++;
+      continue;
+    }
+    // How far the best way got: 0 no room, 1 not clear of the people here, 2 not clear of the narrator's corner, 3 not as good in all else.
+    let reached = 0;
+    let took: 'on' | 'up' | 'there' | null = null;
+    for (const t of tries) {
+      const c = t.make();
+      if (!c) continue;
+      const got = way.fits(actors, pop.index, c, was);
+      reached = Math.max(reached, Math.min(got, 3));
+      if (got < 4) continue;
+      actors[pop.index] = c;
+      took = t.how;
+      break;
+    }
+    if (took) said[took]++;
+    else said[(['room', 'blocked', 'corner', 'worse'] as const)[reached]!]++;
+  }
+  const gave = (n: number, why: string) => (n ? [`${n} person(s) still pop up from nothing where they stand: ${why} (KI-827)`] : []);
+  const notes = [
+    ...(said.there ? [`${said.there} person(s) there from the first frame rather than pop up from nothing where they stand (KI-827)`] : []),
+    ...(said.on ? [`${said.on} person(s) walk on rather than pop up from nothing where they stand (KI-827)`] : []),
+    ...(said.up ? [`${said.up} person(s) walk on standing and kneel, crouch or lie as they arrive rather than pop up from nothing where they stand (KI-827)`] : []),
+    ...gave(said.stuck, 'seated, or low with no standing drawing to walk on in or no room to take the pose after, and being there from the first frame would have them appear at the cut or drawn twice'),
+    ...gave(said.room, "no room to walk on before their next change of pose, turn or walk off, or the shot's end, nor to be there from the first frame"),
+    ...gave(said.blocked, 'no way on clear of the people here'),
+    ...gave(said.corner, "no way on clear of the narrator's corner"),
+    ...gave(said.worse, 'coming on another way would not have been as good in all else'),
+  ];
+  return said.there || said.on || said.up ? { params: { ...p, actors }, notes } : { params: p, notes };
 }
 
 /**

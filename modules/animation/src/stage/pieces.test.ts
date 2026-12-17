@@ -309,7 +309,7 @@ describe('a piece is drawn over the people and things behind it (KI-787)', () =>
     const shot = (id: string, i: number, params: RenderStageParams): ContinuityScene => ({ id, template: 'stage', startMs: i * 4000, endMs: (i + 1) * 4000, params });
     const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
     // The shot before had nobody behind the dock (no piece); this one has.
-    expect(continuityFlags([shot('SH001', 0, stage([actor('a1', 0.15)])), shot('SH002', 1, { ...p, actors: p.actors.map(here) })])).toEqual([]);
+    expect(continuityFlags([shot('SH001', 0, stage([actor('a1', 0.15)].map(here))), shot('SH002', 1, { ...p, actors: p.actors.map(here) })])).toEqual([]);
   });
 
   it('each scene by the pieces of the floor its people stand on; a Short’s band, a set without pieces and another template as they were', () => {

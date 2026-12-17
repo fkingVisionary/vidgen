@@ -38,6 +38,8 @@ const actor = (id: string, who: string, x: number, o: Partial<StageActor> = {}):
   ...o,
 });
 const here = (a: StageActor): StageActor => ({ ...a, enter: { atMs: 0, from: 'here' } });
+/** Someone a test stages popping up as their shot opens, there from its first frame instead (KI-827). */
+const opening = (a: StageActor): StageActor => (a.enter.from === 'none' && a.enter.atMs === 0 ? here(a) : a);
 const key = (atMs: number, zoom = 1, x = 0, y = 0): StageCameraKey => ({ atMs, zoom, x, y, ease: 'smooth' });
 const scene = (background: string, actors: StageActor[], keys: StageCameraKey[] = [key(0)], pops: StagePop[] = []) =>
   RenderStageParams.parse({ set: { background, colour: '#ffffff' }, actors, props: [], pops, shapes: [], camera: { keys }, effects: [] });
@@ -248,7 +250,8 @@ describe('a person is drawn at their size in a place (KI-763)', () => {
 
 describe('the continuity check names a change of size or pose at a cut within one place (KI-762, KI-763)', () => {
   const shot = (id: string, i: number, p: RenderStageParams): ContinuityScene => ({ id, template: 'stage', startMs: i * MS, endMs: (i + 1) * MS, params: p });
-  const pair = (a: StageActor[], b: StageActor[]) => continuityFlags([shot('SH001', 0, scene(COURT, a)), shot('SH002', 1, scene(COURT, b))]);
+  // The first shot's people there from its first frame (one popping up is a POP of its own, KI-827).
+  const pair = (a: StageActor[], b: StageActor[]) => continuityFlags([shot('SH001', 0, scene(COURT, a.map(opening))), shot('SH002', 1, scene(COURT, b))]);
 
   it(`SIZE: drawn ${SIZE_MIN * 100}% taller or shorter or more; POSE: another pose at the cut`, () => {
     const flags = pair(
@@ -688,7 +691,7 @@ describe('the scene builder: a place keeps its people as they were through its c
     expect(of(first!, 'c').x - of(first!, 'j').x).toBeGreaterThan(0.15);
     for (const id of ['j', 'c']) expect(new Set(court.map((p) => of(p, id).x)).size).toBe(1);
     expect(of(third!, 'p').x).toBe(of(second!, 'p').x);
-    expect(built.reports[0]!.notes).toEqual(['people spread by their drawings’ real widths']);
+    expect(built.reports[0]!.notes).toEqual(['people spread by their drawings’ real widths', '2 person(s) there from the first frame rather than pop up from nothing where they stand (KI-827)']);
   });
 
   it('each person is drawn at their size in the court; the prosecutor, new to it, scaled with the others (the median of 1.2 and 1)', () => {
@@ -850,7 +853,7 @@ describe("the cuts beside a presenter beat's camera room are joined, never by a 
     expect(joinRoomCut(side(court(), MS, [[3000, MS]]), side(room.params, LONG, [[0, 3000]]), join, fps)).toBeNull();
     expect(joinRoomCut(side(court(), MS, [[500, 2500]]), side(room.params, LONG, [[0, 3000]]), join, fps)!.prev!.params.camera.keys.map((k) => k.atMs)).toEqual([0, end - 1120, end]);
     // He stands large on both sides of the cut, on two framings: neither may move, and the continuity check names it.
-    const [a, b] = [court([key(0, 1.16, -0.068)]), scene(COURT, people().map(here), [key(0, 1.1, -0.045)])];
+    const [a, b] = [scene(COURT, people().map(here), [key(0, 1.16, -0.068)]), scene(COURT, people().map(here), [key(0, 1.1, -0.045)])];
     expect(joinRoomCut(side(a, MS, [[0, MS]]), side(b, MS, [[0, MS]]), join, fps)).toBeNull();
     expect(continuityFlags([
       { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: a },
@@ -912,7 +915,10 @@ describe('someone stands from their first shot of a place where a later shot of 
     expect(office.map((p) => at(p, 'a'))).toEqual([at(office[0]!, 'a'), at(office[0]!, 'a'), at(office[0]!, 'a')]);
     expect(spacingFaults(office[2]!, shapes).overlaps).toBe(0);
     expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['1 person(s) stand where a later shot of this place needs them, so it does not move them at its cut (KI-774)']));
-    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+    // The second robber, spread between the first and the analyst, has no way on clear of them (the first is on by the
+    // left before), nor could be there from the cut (the shot before showed the office without the robbers): they still
+    // pop up (KI-827), and the check says so.
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }))).map((f) => f.detail)).toEqual(['POP SH003 robber-2 (base): pops up from nothing 1800 ms into the shot']);
   });
 
   it('someone who walked off and comes back later may come back anywhere: their first shot keeps the spot staged for them', () => {
