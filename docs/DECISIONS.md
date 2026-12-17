@@ -3574,7 +3574,7 @@ exists without breaking another rule, a count on the report. Built as KI-821.
   Tests: 1 new (`cut-continuity.test.ts`: pushed in, the frame's right edge through them, they are counted; the wide
   shot holds them whole and they are not).
 - **Left.** They are still seen at the frame's edge for that moment (0.1 to 0.7 s), counted in the scene's notes. Built
-  as KI-821: on staging, for the next deploy.
+  as KI-821: LIVE at `5df6e30` (2026-12-17 01:39 UTC).
 
 Alternatives not taken: framing them with the shot's own people (KI-792's first try, which flattened story 1's push-ins
 on the masked man in the hangar, SH002, and on the officers in the police office, SH015, and changed 16 more shots);
