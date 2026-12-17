@@ -3868,3 +3868,60 @@ Alternatives not taken: a fade out (the look fades no one); always kept to the e
 one the next cut has elsewhere would jump at it); always a walk off (one going in a shot's last moments would set off
 too late to leave the picture, and a leave just before a cut is better kept to it); and new standing drawings for low
 people (new art needs the owner's approval; their base drawing is used, where it stands).
+
+## SW-090: Heads kept off the set's painted lines: someone new to a place stands a little aside, the rest counted
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new art, no
+change to the render contract), under SW-063's rule: a check any story's build runs, a fix it makes by itself where one
+exists without breaking another rule, a count on the report. It is KI-743's rule for the narrator (a set's lines kept
+off his head) brought to everyone else, by moving the person rather than the camera. Built as KI-829.
+
+- **Why.** Story 1's reviewers (SYS-6) saw the hangar crew in a "propeller hat" (the painted helicopter's tail rotor
+  on the bald worker's crown), a register on a cashier's cap and a corkboard framing an officer's head: the outline of
+  a thing painted in the set running along the top of a head or ending at it, which reads as the person wearing it.
+  Nothing counted it, and the narrator's rule (KI-743) moves the camera, which would move every head in the shot.
+- **Counted** (`headContact`, `personContact`, `headsOnLines` in `stage/heads.ts`). Each drawing's head outline is read
+  once from its picture (`headShapeOf` in `stage/pose-scale.ts`: the head's disc as the pose sizing finds it, and its
+  edge along 41 rays across 240° from straight up, with where each ray meets the figure again, an arm raised beside
+  it). The set's edges are KI-743's (`stage/tangents.ts`: the 960x540 working screen, the camera at rest). The band
+  round a head, from 1.5 px outside its outline and 0.45 of its radius deep (at least 3 px), stopping where the figure
+  is met again: round the crown (within 70° of straight up) any edge counts; down the sides only one running along the
+  outline (one crossing it is a thing behind them, not on them). A head is on the lines where at least 12% of its band
+  is; a person's share is weighed by how long each pose is held (poses under 300 ms, and heads under 2 px of radius,
+  not counted), mirrored with them. Story 1 as the plan stages it had 53 heads on the lines in 44 shots.
+- **The rule** (`headsClear` and `movesKept` in `stage/heads.ts`, from `buildScenes` once everyone stands and faces
+  where they will). Someone new to the place whose head is on the lines stands a little aside, the worst first: the
+  least move, 1% to 6% of the frame either way, that takes at least half of it off, alone or with up to three people
+  beside them on that side making room (each in steps of 0.5%, no more than the move nor the one nearer). A move is
+  made only where it costs less than it takes off: what is left on them and what is put on those making room, with a
+  price for how far everyone moves (1 per frame width, half for those making room). No one making room has their head
+  put on the lines. Each move keeps what the spacing keeps: the left to right order, the floor's stretch, no one more
+  overlapping, in front of a large object, in the narrator's corner or in a solid thing; and it never brings anyone
+  nearer someone on stage with them, nor whoever stood here at the end of the place's shot just before (they may stay
+  on to walk off after the cut, KI-792), where that leaves less than `AIR` between their drawings.
+- **Not moved.** Anyone already standing here at the cut (a cut back to a place never moves its people), anyone a
+  later shot of the place needs where they stand (KI-774), anyone seated; and no one where the spacing had to squeeze
+  them or found no room for them all, since the place's next shot may space them again and undo the move at its cut
+  (story 1's bank, SH038: two masked men left overlapping, one moved 2% off the cash cage's bars and squeezed back at
+  the next cut, his head jumping 3.5% of the frame).
+- **On the report.** Each move is a note on its shot's row; what is left is a note per head on its scene's row and the
+  render's 'heads' check, information only (`INFORMATION_CHECKS`), none where no shot's set was read.
+- **How it is measured.** No spend. Story 1 rebuilt as the plan stages it (render 4's drawings): heads on the lines 53
+  in 44 shots to 41 in 39 (6 people moved, 1% to 6% of the frame, one with another making room; each kept there in the
+  place's later shots); the continuity check's 54 faults the same as before, flag for flag. 775 random stories (seeds
+  of 300, 175 and 300, the last with denser painted lines): 206 moves, 57 with others making room; as played, no new
+  fault of any kind; as built, one more POP in one story (a move put the place's next newcomer on the other side of
+  someone) and one fewer REFRAME, VANISH and WHIP; every story built and valid; each build the same twice. Before the
+  `AIR` rule the same stories had 5 more people popping up, shrinking away or out and back at a cut: a move had brought
+  them too near someone for the place's later shots to walk them on or off. Tests: 23 (`heads.test.ts`); of 48
+  deliberate breaks of the change, every one failed a test.
+- **Left.** Story 1's hangar crew (18 of the 41 heads left) are counted, not cleared: the tail rotor is over
+  the floor's right end, the clear stretch beside the hangar door's frame is narrower than the two of them, and the
+  floor ends at the wall just past it. Heads on the lines of people already here at the cut, needed where they stand
+  by a later shot, seated, or in a squeezed or overfull shot, or whom no move of up to 6% clears at a price below what
+  it takes off while keeping what the spacing keeps; and a move's knock-on to where a later newcomer stands.
+
+Alternatives not taken: moving the camera, as KI-743 does for the narrator (it moves every head in the shot, and the
+lines with them); keeping every copy of one person where they stand (it stopped story 1's bank flag but lost 6 of 9
+moves); nudging people forward or back (the set has one feet line); widening the stretch they may stand on (the floor
+forbids it); and painting the sets again (new art needs the owner's approval).

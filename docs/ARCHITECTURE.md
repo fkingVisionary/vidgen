@@ -4520,6 +4520,50 @@ hand, once his windows and corner actions are planned (`narrate`,
   is off, and without a set's picture its shots are not scored; either is
   a warning in the log, never a failed render.
 
+### People's heads kept off the sets' lines (KI-829, SW-090)
+
+Story 1's reviewers saw the hangar crew in a "propeller hat" (the painted
+helicopter's tail rotor on a worker's crown), a register on a cashier's
+cap and a corkboard framing an officer's head: a line of the set running
+along the top of a head or ending at it reads as the person wearing it.
+KI-743 keeps the lines off the narrator by moving the camera; for
+everyone else the build counts such heads and moves whom it may
+(`stage/heads.ts`):
+- Each drawing's head outline (`headShapeOf`, `stage/pose-scale.ts`,
+  measured with the pose sizes, `poseShapes` in `stage/job.ts`): the
+  head's disc as the pose sizing finds it and the figure's edge round it
+  on 41 rays from straight up to 120° either side, with where each ray
+  meets the figure again (an arm raised beside the head).
+- The contact (`headContact`, `personContact`): each set's edges as the
+  stage draws the whole set on KI-743's working screen, the camera at
+  rest (`headFieldOf` in the job, read with the narrator's set pictures).
+  A band just outside the outline, from 1.5 px out, 0.45 of the head's
+  radius deep, and stopping where the figure comes back: round the crown
+  (within 70° of straight up) any edge in it counts, down the sides only
+  one running along the outline. A person's share is weighed by how long
+  each pose is held (300 ms or more), mirrored with them; 12% or more is
+  on the lines.
+- The move (`headsClear`, from `buildScenes` once everyone stands and
+  faces where they will): someone new to the place with their head on the
+  lines stands 1% to 6% of the frame aside where that takes at least
+  half of it off and costs less than it takes off (what is left, what is
+  put on those making room, and how far all move), alone or with up to
+  three beside them making room, none of whom has their head put on the
+  lines. Each move must keep what the spacing keeps (`movesKept`: the
+  order, the floor's stretch, nothing the spacing counts made worse, no
+  one brought nearer anyone on with them, or anyone here at the end of
+  the place's shot before, than `AIR`). Not those here at the cut, those
+  a later shot needs where they stand, or anyone seated; and nowhere the
+  spacing squeezed them or found no room for them all. The place keeps
+  them where they now stand.
+- The report (`headsOnLines`, `headsCheck`): each move a note on its
+  shot's row, each head left a note on its scene's row, and the render's
+  'heads' check, information only (`INFORMATION_CHECKS`).
+
+Story 1 rebuilt (no spend): heads on the lines 53 in 44 shots to 41 in
+39, the continuity check unchanged; the hangar crew are counted, not
+moved (no stretch of floor clear of the rotor wide enough for them).
+
 ### Nothing barely in the frame (KI-748, KI-750)
 
 Story 1's reviewers marked things the frame's edge cut to a sliver: a
