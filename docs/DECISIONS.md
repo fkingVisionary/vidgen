@@ -4449,3 +4449,41 @@ Alternatives not taken: the map alone, its people left out (the hand-made cut sh
 every story shot show a person of the story); the people at the staging's size beside the map drawn as a board (the
 renderer would have to draw a set inset, and the look changes); telling the choreographer to draw them small (a change
 of its words stages every saved answer again, and a model's staging is not held to it).
+
+## SW-102: A judge stands behind their own bench
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no spend, no new service, no new drawing,
+no change to the approved look). It keeps KI-781 (a set's raised floors are read and their people stand at their scale)
+and the hand-made cut's court (CUT-4: the judge behind the bench, its front drawn over them), on the fourth reviewer's
+note on story 1 as the system stages it (SYS-7): "judge stands on floor in front of his own bench shoulder to shoulder
+with defendant; bench empty behind". Built as KI-841.
+
+- **Why.** The staging stands a scene's people on the scene's floor. A court's bench is a raised floor of the set, read
+  as "the judge's raised bench", but a court scene is staged on the courtroom floor, and the judge with it: story 1's
+  judge stood in the well, 0.4 of the frame tall, by the dock, the bench empty behind them in all eight court shots.
+- **What is decided.** A raised floor named as someone's is theirs, and a person whose character's name has that word
+  stands on it, behind its front, at its scale, in every scene on the set's main floor. The front is cut from the set's
+  picture and drawn over them, as other furniture at people's feet is (KI-787). At least half of them shows over it, and
+  their whole head with the top of the shoulders in every drawing they are in at that place; one height for the whole
+  set, so they do not bob at a cut. Across, the staging's spacing is kept, drawn smaller about the floor's middle. The
+  camera eases in or out where someone would now be cut off, and alike on both sides of a cut whose cameras met. Someone
+  walking on or off, owners with no room, and a set whose front cannot be cut are left as staged, each with a note.
+- **What is built.** `stage/owners.ts` (new): `ownersAtTheirFloors` (run on the finished scenes before the pieces are
+  drawn, `stage/job.ts`), `ownersAt`, `feetBehind`. `stage/floors.ts`: `ownedFloors`, `namedAs`, and "the judges'" read
+  as an owner too. `stage/pieces.ts`: `cutFront` (the floor's band along its stretch, the chair behind it left out by
+  depth; a band with nothing along its edge, or taller than 0.65 or lower than 0.2 of a person on it, is not cut),
+  `isFront`, and the fronts drawn on the main floor.
+- **How it was measured.** No spend. Story 1 through the system with and without it: only SH090 to SH097 change. The
+  judge stands behind the bench at 0.49 to 0.51 across, 0.285 of the frame tall, head and shoulders over it in every
+  drawing, the gavel and the stamp included, close to the hand-made cut's 0.5 across and 0.3 tall. The continuity checks
+  count 16 flags as before, and the edge check one fewer.
+- **Cost.** None: no new drawing and no new call; the fronts are cut from the set's picture by the local models already
+  in the image.
+- **Tests.** 17 unit (`owners.test.ts`) and `pieces.test.ts` updated; of 19 deliberate breaks, every one failed a test.
+- **Left.** Someone who walks on or off stays on the main floor; a scene staged on the owned floor itself only lifts its
+  owners.
+
+Alternatives not taken: telling the choreographer to stage the judge on the bench (a change of its words stages every
+saved answer again, and a model's staging is not held to it); standing the judge on the bench at the bench's feet line
+(a cartoon's bench is drawn taller than a person's waist, and it hid all but the head); a fixed height above the bench
+(a judge raising a gavel or a stamp is drawn with the head lower, and the bench hid their face).

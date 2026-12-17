@@ -81,6 +81,7 @@ import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { drawingGapsOf, readCastGaps, type DrawingReader, type GapsDrawing, type GapsRead } from './paper-gaps.ts';
 import { GAP_READER_POOL, GAP_READER_SHARE, GAP_READER_TASK, GAP_READER_VERSION, GapReaderBudget, askGapReader, renderSpendOnTask, restOwedUsd } from './gap-reader.ts';
+import { ownersAtTheirFloors } from './owners.ts';
 import { pieceSolids, piecesDrawn } from './pieces.ts';
 import { eachInPool } from './pool.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
@@ -1691,10 +1692,15 @@ class RenderRun {
     const staged = narrated ? narrated.final : built.final;
     const kept = flight ? flightsKept(staged, { aspect: spriteAspect }) : null;
     for (const [id, ns] of kept?.notes ?? []) reports.find((r) => r.id === id)?.notes.push(...ns);
-    const pieced = piecesDrawn(kept ? kept.scenes : staged, surfaces, spriteAspect);
+    // A set's raised floor that is someone's (the judge's bench, KI-841): its owners stand on it behind its front, every
+    // shot of the place alike (where the places keep their people; owners.ts).
+    const names = new Map((this.castPlan?.characters ?? []).map((c) => [c.key, c.name] as const));
+    const owned = sized.places ? ownersAtTheirFloors(kept ? kept.scenes : staged, surfaces, names, { ...(spriteAspect ? { aspect: spriteAspect } : {}), ...(shapes.size ? { shape: (sprite: string) => shapes.get(sprite) } : {}) }) : null;
+    for (const [id, ns] of owned?.notes ?? []) reports.find((r) => r.id === id)?.notes.push(...ns);
+    const pieced = piecesDrawn(owned ? owned.scenes : kept ? kept.scenes : staged, surfaces, spriteAspect);
     for (const [id, ns] of pieced.notes) reports.find((r) => r.id === id)?.notes.push(...ns);
     const final = pieced.scenes;
-    const assembled = !pieced.changed && !kept?.changed ? (narrated ? narrated.assembled : assemble(final)) : assemble(final, narrated?.assembled.spec.narrator);
+    const assembled = !pieced.changed && !kept?.changed && !owned?.changed ? (narrated ? narrated.assembled : assemble(final)) : assemble(final, narrated?.assembled.spec.narrator);
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
       r.startMs = sc.startMs;

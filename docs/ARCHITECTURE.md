@@ -4752,6 +4752,13 @@ or a drawing.
   scene builder as one floor: its people small figures, the staging's
   adult 0.18 of the frame tall, feet at 0.66 above the captions, the
   camera at the staging's own zooms. A map with nobody on it is as staged.
+- At their own floor (KI-841, SW-102, `ownersAtTheirFloors` in
+  `stage/owners.ts`): a raised floor named as someone's ("the judge's
+  raised bench", `ownedFloors`) is its owners'; in a scene on the main
+  floor they stand on it behind its front (`cutFront` in
+  `stage/pieces.ts`, drawn over them), at its scale, their head and
+  shoulders over it in every drawing, one height for the whole set; the
+  camera eased to keep everyone in, alike across a continuous cut.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

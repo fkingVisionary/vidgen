@@ -28,15 +28,21 @@ describe('the solid things worth a piece (KI-787)', () => {
     expect(pieceSolids(court).map((k) => [k.solid.label, k.floor])).toEqual([
       ['the dock', null],
       ['the table', null],
+      // The judge's bench is someone's raised floor: its front is a piece of it (KI-841, owners.test.ts).
+      [BENCH.label, BENCH.label],
     ]);
     expect(PIECE_BEHIND * COURT.person).toBeCloseTo(0.032, 9);
     // A floor of its own: a thing standing in front of the bench's feet line is the bench's.
     const lectern: Solid = { label: 'the lectern', y: 0.6, x0: 0.45, x1: 0.55 };
-    expect(pieceSolids({ ...court, solids: [lectern] }).map((k) => [k.solid.label, k.floor, k.stand.y])).toEqual([['the lectern', "the judge's raised bench", 0.56]]);
+    expect(pieceSolids({ ...court, solids: [lectern] }).map((k) => [k.solid.label, k.floor, k.stand.y])).toEqual([
+      ['the lectern', "the judge's raised bench", 0.56],
+      [BENCH.label, BENCH.label, 0.56],
+    ]);
     // None without a stand or solid things; those already cut are still worth one (the reading is what is cut from).
     expect(pieceSolids({ ...court, stand: null })).toEqual([]);
-    expect(pieceSolids({ ...court, solids: [] })).toEqual([]);
-    expect(pieceSolids({ ...court, pieces: [piece(DOCK)] }).map((k) => k.solid.label)).toEqual(['the dock', 'the table']);
+    expect(pieceSolids({ ...court, solids: [] }).map((k) => k.solid.label)).toEqual([BENCH.label]);
+    expect(pieceSolids({ ...court, solids: [], floors: [] })).toEqual([]);
+    expect(pieceSolids({ ...court, pieces: [piece(DOCK)] }).map((k) => k.solid.label)).toEqual(['the dock', 'the table', BENCH.label]);
   });
 
   it('a thing with a piece is no longer kept clear: people may stand behind it (spacing.ts), on its own floor only', () => {
@@ -168,9 +174,9 @@ describe('a piece is cut from the picture (KI-787)', () => {
     paint(r, { x0: 0, y0: 0.47, x1: 0.3, y1: 0.85 }, 255, 220);
     const got = cutPieces(r, court);
     expect(got.cuts.map((c) => c.solid.label)).toEqual(['the dock']);
-    expect(got.notes).toEqual(['the table: no piece, not seen at its foot (0% of the band there is a thing)']);
+    expect(got.notes).toEqual(['the table: no piece, not seen at its foot (0% of the band there is a thing)', `${BENCH.label}: no piece, nothing stands along its edge (0% of the band there is a thing)`]);
     // Nothing worth a piece: no reading of the picture needed.
-    expect(cutPieces(busy, { ...court, solids: [DESK] })).toEqual({ cuts: [], notes: [] });
+    expect(cutPieces(busy, { ...court, solids: [DESK], floors: [] })).toEqual({ cuts: [], notes: [] });
   });
 
   it('lands where the picture is drawn: covering the frame, centred (a picture of another shape is cropped)', () => {

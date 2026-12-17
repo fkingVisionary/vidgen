@@ -1,9 +1,9 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageProp } from '@docengine/core';
-import { onFloor } from './floors.ts';
+import { onFloor, ownedFloors } from './floors.ts';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
 import { solidsAtFeet } from './spacing.ts';
-import type { SetPiece, SetSurfaces, Solid, Stand } from './surfaces.ts';
+import type { Floor, SetPiece, SetSurfaces, Solid, Stand } from './surfaces.ts';
 
 /**
  * Pieces of a set (KI-787, KI-708): the furniture standing in front of its people's feet, cut from the set's picture
@@ -103,18 +103,30 @@ export interface PieceSolid {
   solid: Solid;
   floor: string | null;
   stand: Stand;
+  /** The front of a raised floor that is someone's (BENCH-1, KI-841: frontOf), cut by cutFront. */
+  front?: true;
 }
 
 /**
+ * The front of a raised floor that is someone's (BENCH-1, KI-841, floors.ts ownedFloors: the judge's bench), as a solid
+ * thing standing on it: what its owner stands behind. Its label is the floor's, its front PIECE_BEHIND of a standing
+ * adult there in front of its feet line, across its stretch.
+ */
+export const frontOf = (f: Floor): Solid => ({ label: f.label, y: f.y + PIECE_BEHIND * f.person, x0: f.x0, x1: f.x1 });
+
+/** Whether a piece is the front of a raised floor that is someone's (frontOf): its floor's own label. */
+export const isFront = (k: Pick<SetPiece, 'solid' | 'floor'>): boolean => k.floor !== null && k.solid.label === k.floor;
+
+/**
  * The solid things of a set worth a piece (see above): of each of its floors, those at its people's feet (solidsAtFeet)
- * whose front meets the floor at least PIECE_BEHIND of a standing adult in front of the feet line. None where the
- * reading says nothing of where people stand.
+ * whose front meets the floor at least PIECE_BEHIND of a standing adult in front of the feet line; and the front of each
+ * raised floor that is someone's (frontOf, KI-841). None where the reading says nothing of where people stand.
  */
 export function pieceSolids(s: SetSurfaces | null | undefined): PieceSolid[] {
-  if (!s?.stand || !s.solids?.length) return [];
+  if (!s?.stand) return [];
   const bare: SetSurfaces = { ...s, pieces: [] };
   const floors: (string | null)[] = [null, ...(s.floors ?? []).map((f) => f.label)];
-  return floors.flatMap((floor) => {
+  const at = floors.flatMap((floor) => {
     const view = onFloor(bare, floor);
     const stand = view?.stand;
     if (!view || !stand) return [];
@@ -122,6 +134,9 @@ export function pieceSolids(s: SetSurfaces | null | undefined): PieceSolid[] {
       .filter((k) => k.y >= stand.y + PIECE_BEHIND * stand.person - 1e-9)
       .map((solid) => ({ solid, floor, stand }));
   });
+  // The front of each raised floor that is someone's (BENCH-1, KI-841).
+  const fronts = ownedFloors(s).map(({ floor }): PieceSolid => ({ solid: frontOf(floor), floor: floor.label, stand: floor, front: true }));
+  return [...at, ...fronts];
 }
 
 /** The share of a picture the mask reads as things. */
@@ -349,6 +364,94 @@ export function cutPiece(r: SetRaster, k: PieceSolid, aspect: number = FRAME_ASP
   return { ok: false, why };
 }
 
+/** The share of a raised floor's stretch its front covers along the floor's edge, at least (cutFront). */
+const FRONT_SHARE = 0.5;
+/** How low a front may be, at least, for anyone to stand behind it: a share of a standing adult's height there. */
+const FRONT_LEAST = 0.2;
+/** How much nearer than the front's foot a pixel of it may be, at most, on the depth map's 0–255 scale (the chair behind a bench is further). */
+const FRONT_SLACK = 12;
+
+/**
+ * The front of a raised floor that is someone's (BENCH-1, KI-841): what its owner stands behind, cut from the set's
+ * picture, or why it has none. The general cut (cutPiece) finds no front of story 1's raised bench: the bench meets the
+ * dock and the table at every depth along its foot. This one is cut within the floor's own stretch: from its feet line up
+ * to PIECE_HIDES of a standing adult there, the things the mask sees no further back than the front's foot (the band
+ * just above the feet line) less FRONT_SLACK, so the judge's chair behind the bench is left out.
+ * Not cut: a floor whose edge is mostly not a thing (a bare stage: nothing to stand behind), a front lower than
+ * FRONT_LEAST of a standing adult (it hides nothing), and one whose top row is still mostly the front (a wall or a tall
+ * cabinet: it would hide most of whoever stands there).
+ */
+export function cutFront(r: SetRaster, k: PieceSolid, aspect: number = FRAME_ASPECT): PieceResult {
+  const { width: W, height: H, object, depth } = r;
+  const { stand } = k;
+  const col = (x: number) => Math.max(0, Math.min(W - 1, Math.round(x * W)));
+  const row = (y: number) => Math.max(0, Math.min(H - 1, Math.round(y * H)));
+  const c0 = col(stand.x0);
+  const c1 = col(stand.x1);
+  const r1 = row(stand.y);
+  const r0 = row(stand.y - PIECE_HIDES * stand.person);
+  const w = c1 - c0 + 1;
+  // Its foot: the band just above the feet line.
+  const seed = new Uint32Array(256);
+  let seeds = 0;
+  const b0 = row(stand.y - SEED_UP);
+  for (let y = b0; y <= r1; y++)
+    for (let x = c0; x <= c1; x++) {
+      const i = y * W + x;
+      if (object[i]! >= OBJECT) {
+        seed[depth[i]!]!++;
+        seeds++;
+      }
+    }
+  const share = seeds / ((r1 - b0 + 1) * w);
+  if (share < FRONT_SHARE || seeds < SEED_PIXELS) return { ok: false, why: `nothing stands along its edge (${Math.round(share * 100)}% of the band there is a thing)` };
+  const dMin = quantile(seed, seeds, 0.5) - FRONT_SLACK;
+  const isFrontPx = (i: number) => object[i]! >= OBJECT && depth[i]! >= dMin;
+  // Its rows, each the share of the stretch that is the front, and its top: the highest row with any of it.
+  const least = Math.max(2, Math.round(0.02 * w));
+  let top = -1;
+  let x0 = c1;
+  let x1 = c0;
+  for (let y = r0; y <= r1; y++) {
+    let n = 0;
+    for (let x = c0; x <= c1; x++)
+      if (isFrontPx(y * W + x)) {
+        n++;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+      }
+    if (top < 0 && n >= least) top = y;
+    if (y === r0 && n / w >= FRONT_SHARE) return { ok: false, why: `taller than ${Math.round(PIECE_HIDES * 100)}% of a person standing on it` };
+  }
+  if (top < 0 || (r1 - top) / H < FRONT_LEAST * stand.person) return { ok: false, why: `lower than ${Math.round(FRONT_LEAST * 100)}% of a person standing on it` };
+  const pw = x1 - x0 + 1;
+  const ph = r1 - top + 1;
+  const out = new Uint8Array(pw * ph * 4);
+  for (let y = 0; y < ph; y++)
+    for (let x = 0; x < pw; x++) {
+      const g = (y + top) * W + (x + x0);
+      let a = 0;
+      if (isFrontPx(g)) a = 255;
+      else if (object[g]! > 0 && depth[g]! >= dMin) {
+        // Its soft edge where the mask is unsure, beside the front.
+        for (let dy = -1; dy <= 1 && !a; dy++)
+          for (let dx = -1; dx <= 1 && !a; dx++) {
+            const ny = y + top + dy;
+            const nx = x + x0 + dx;
+            if (ny < top || ny > r1 || nx < x0 || nx > x1) continue;
+            if (isFrontPx(ny * W + nx)) a = object[g]!;
+          }
+      }
+      const o = (y * pw + x) * 4;
+      out[o] = r.rgba[g * 4]!;
+      out[o + 1] = r.rgba[g * 4 + 1]!;
+      out[o + 2] = r.rgba[g * 4 + 2]!;
+      out[o + 3] = a;
+    }
+  const px = { x0, y0: top, w: pw, h: ph };
+  return { ok: true, cut: { solid: k.solid, floor: k.floor, box: pictureToFrame(px, W, H, aspect), px, rgba: out, step: 0 } };
+}
+
 /**
  * A set's pieces (see above), each solid thing worth one cut from its picture, with a note for each that has none (and
  * none where the mask reads most of the picture as things).
@@ -361,7 +464,7 @@ export function cutPieces(r: SetRaster, s: SetSurfaces | null | undefined, aspec
   const cuts: PieceCut[] = [];
   const notes: string[] = [];
   for (const k of solids) {
-    const got = cutPiece(r, k, aspect);
+    const got = k.front ? cutFront(r, k, aspect) : cutPiece(r, k, aspect);
     if (got.ok) cuts.push(got.cut);
     else notes.push(`${k.solid.label}: no piece, ${got.why}`);
   }
@@ -533,9 +636,10 @@ export function withPieces(p: RenderStageParams, pieces: readonly SetPiece[], st
 
 /**
  * Each stage scene's set pieces (KI-787) drawn over whoever stands behind them (withPieces): the pieces of the floor its
- * people stand on (KI-781), from its set's reading (`surfaces`, by background path, each with the pieces cut from its
- * picture). A scene of a set without pieces, an insert card and a Short's band (its painting drawn elsewhere in the
- * frame) are as they were; `notes` by scene.
+ * people stand on (KI-781) and, on the main floor, the fronts of its raised floors that are someone's (KI-841), from its
+ * set's reading (`surfaces`, by background path, each with the pieces cut from its picture). A scene of a set without
+ * pieces, an insert card and a Short's band (its painting drawn elsewhere in the frame) are as they were; `notes` by
+ * scene.
  */
 export function piecesDrawn<S extends { id: string; template: string; params: unknown }>(
   scenes: readonly S[],
@@ -548,9 +652,14 @@ export function piecesDrawn<S extends { id: string; template: string; params: un
     if (sc.template !== 'stage') return sc;
     const p = sc.params as RenderStageParams;
     if (!p.set.background || p.set.band) return sc;
-    const view = onFloor(surfaces.get(p.set.background) ?? null, p.set.floor);
-    if (!view?.stand || !view.pieces?.length) return sc;
-    const r = withPieces(p, view.pieces, view.stand, aspect);
+    const full = surfaces.get(p.set.background) ?? null;
+    const view = onFloor(full, p.set.floor);
+    // On the main floor, the fronts of its raised floors that are someone's too (BENCH-1, KI-841: owners.ts stands them
+    // behind it); nobody on the main floor stands behind one.
+    const onMain = !full?.floors?.some((f) => f.label === p.set.floor);
+    const pieces = [...(view?.pieces ?? []), ...(onMain ? (full?.pieces ?? []).filter(isFront) : [])];
+    if (!view?.stand || !pieces.length) return sc;
+    const r = withPieces(p, pieces, view.stand, aspect);
     if (r.notes.length) notes.set(sc.id, r.notes);
     if (r.params === p) return sc;
     changed = true;

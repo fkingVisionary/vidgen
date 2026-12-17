@@ -56,6 +56,37 @@ export function floorWords(name: string): Set<string> {
 const floorsOf = (s: SetSurfaces): Stand[] => (s.stand ? [s.stand, ...(s.floors ?? [])] : []);
 
 /**
+ * Whose a floor is, by its label (BENCH-1, KI-841): the word before "'s", or a plural's "s'" ("the judge's raised
+ * bench" and "the judges' bench": judge, "the captain's bridge": captain), singular; null where the label names no one
+ * ("the upper floor with the cash cages").
+ */
+export function floorOwner(label: string | null | undefined): string | null {
+  const m = /(?:^|[^a-z])([a-z]{3,})(?:[’']s|(?<=s)[’'])(?![a-z])/i.exec(label ?? '');
+  const word = m ? singular(m[1]!.toLowerCase()) : null;
+  return word && !NOT_SAID.has(word) ? word : null;
+}
+
+/**
+ * A set's floors raised above its main one that are someone's (BENCH-1, KI-841: floorOwner), each with whose: a
+ * judge's bench, a captain's bridge, a speaker's platform. None where the set has one floor.
+ */
+export function ownedFloors(s: SetSurfaces | null | undefined): { floor: Floor; owner: string }[] {
+  const main = s?.stand;
+  if (!main || !s.floors?.length) return [];
+  return s.floors.flatMap((floor) => {
+    const owner = floorOwner(floor.label);
+    return owner && floor.y < main.y - OTHER_LEVEL ? [{ floor, owner }] : [];
+  });
+}
+
+/** Whether a name says it is the one a floor is (floorOwner): one of its words is the owner's ("Judge", "Appeal court judges": judge). */
+export const namedAs = (name: string, owner: string): boolean =>
+  name
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some((w) => w.length > 2 && singular(w) === owner);
+
+/**
  * The floor of a set a scene's staging names (KI-781): the one whose label is the name; else, where the name says above
  * or below (upstairs, the basement, underground: not both), the floors drawn above or below the main one, where there
  * are any; among those (or all of them), the one whose label shares the most of the name's words (a word few of the
