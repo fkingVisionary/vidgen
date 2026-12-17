@@ -4740,6 +4740,12 @@ or a drawing.
   their kind would stand in for (`kindDrawingsFor`, at most
   `KIND_DRAWINGS_MAX`), and the 'kinds' check counts the scenes swapped
   and left out.
+- One drawing, one party (KI-839, SW-100, `twoParties` in
+  `stage/direction.ts`): two people of the story the research cast as
+  different members, both groups or both single people, are two parties;
+  `checkCastPlan` drops a second party from a character's `alsoPlays` with
+  a note, and the subject gets drawings of its own. One person and a group
+  may be one drawing.
 - Seated in one drawing (KI-794, SW-061, `seatedThrough` in
   `stage/seated.ts`): a person who sits in a place sits in one seated
   drawing there, on one chair, all through their time in it, or stands

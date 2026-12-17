@@ -31,7 +31,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.7-2026-12-11';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.8-2026-12-17';
 
 /**
  * Where a shot happens (CUT-2, SW-052). "Few sets, reused" made story 1's render 4 cut back to one office with two
@@ -119,7 +119,20 @@ export const MAX_PLAN_CHARACTERS = 12;
  * staged only in the shots of the subjects it plays (code drops it from any other), and the cast plan holds at most
  * MAX_PLAN_CHARACTERS people (a group's members each count).
  */
-export const ALSO_PLAYS_RULE = `WHO PLAYS WHOM: a character is staged ONLY in the shots of the subjects it plays: its subjectKey and its alsoPlays (the keys of other subjects this one person also plays, where the same drawing passes for them: the masked man as the robbers, a judge as the appeal judges, a clerk as the couriers; never a person of another kind, place or station: a reader is never a robber, a radar operator or a bomb technician). Every person a staged shot shows (not BACKGROUND) is played by some character, within ${MAX_PLAN_CHARACTERS} characters in all (each member of a group counts); a subject left to no one is staged with a generic person the shot needs, or without people.`;
+/**
+ * Two people of the story one drawing never plays (PARTY-1, KI-839): story 1's plan had its district-court judge also
+ * play the appeal judges and the Supreme Court justice, and all three courts read as one court and one judge. Two
+ * subjects are two parties where the research cast each (a cast id), not as the same member, and both are groups or
+ * both one person: the judges of a court and of the court above it, two papers' reporters, the pilot and a gang
+ * member. One person and a group may be one of them (the masked man as the robbers); a stand-in the research never
+ * cast (no cast id) is the art director's call, told the rule (ALSO_PLAYS_RULE).
+ */
+export function twoParties(a: Pick<SubjectInput['spec'], 'castId' | 'castKind'>, b: Pick<SubjectInput['spec'], 'castId' | 'castKind'>): boolean {
+  if (!a.castId || !b.castId || a.castId === b.castId || !a.castKind || !b.castKind) return false;
+  return (a.castKind === 'REAL_GROUP') === (b.castKind === 'REAL_GROUP');
+}
+
+export const ALSO_PLAYS_RULE = `WHO PLAYS WHOM: a character is staged ONLY in the shots of the subjects it plays: its subjectKey and its alsoPlays (the keys of other subjects this one person also plays, where the same drawing passes for them: the masked man as the robbers, a clerk as the couriers; never a person of another kind, place or station: a reader is never a robber, a radar operator or a bomb technician; and never two parties the story tells apart, even of one kind, since one face makes them one person: the judges of a court are never the judges of the court above it, nor one paper's reporters another's, nor one city's police another's). Every person a staged shot shows (not BACKGROUND) is played by some character, within ${MAX_PLAN_CHARACTERS} characters in all (each member of a group counts); a subject left to no one is staged with a generic person the shot needs, or without people.`;
 
 const Ref = z.string().trim().min(1).max(64);
 const Text = (max: number) => z.string().trim().min(1).max(max);
@@ -350,15 +363,22 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   }
   const unseenSubject = (subjectKey: string | null) => (subjectKey ? unseen.find((x) => x.subjectKey === subjectKey) : undefined);
   // Who else a character plays (KI-793): only the storyboard's people the video shows, never its own subject again,
-  // never the presenter. An answer from before the field (a test's literal) has none.
+  // never the presenter, and never another party than one it plays already (PARTY-1, KI-839). An answer from before
+  // the field (a test's literal) has none.
   const playedToo = (c: ArtDirectionOutput['characters'][number], own: string | null): string[] => {
     const out: string[] = [];
+    const played = own && subjects.get(own) ? [subjects.get(own)!] : [];
     for (const k of c.alsoPlays ?? []) {
       const s = subjects.get(k);
       if (k === own || out.includes(k)) continue;
+      const apart = s ? played.find((p) => twoParties(p.spec, s.spec)) : undefined;
       if (!s || s.spec.kind !== 'CHARACTER') notes.push(`character "${c.key}" also plays "${k}": ignored, no person of the storyboard`);
       else if (unseenSubject(k) || presenterSubject(v, s)) notes.push(`character "${c.key}" also plays ${k} (${s.spec.name}): ignored, never shown`);
-      else out.push(k);
+      else if (apart) notes.push(`character "${c.key}" also plays ${k} (${s.spec.name}): ignored, another party than ${apart.key} (${apart.spec.name}), and one face would make them one person`);
+      else {
+        out.push(k);
+        played.push(s);
+      }
     }
     return out;
   };

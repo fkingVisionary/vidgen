@@ -4375,3 +4375,42 @@ drawing to stage); a paid call to ask which thing each drawing is (strict rules 
 way every time, for nothing); drawing every one of the story's own things whatever is staged (a picture for each, where
 most stories show one of a kind); swapping by the drawing's name alone ("the abandoned …" is the robbers' helicopter
 only by the storyboard's words for it).
+
+## SW-100: One drawing never plays two parties the story tells apart
+
+Date: 2026-12-17. Status: decided by the technical lead (engineering autonomy: no new service, no change to the approved
+look, no new drawing for story 1). It serves SW-031 (a shot shows what the narration says): the court the narration
+names is that court, not another one's judge. From story 1 as the system stages it (SYS-7). Built as KI-839. It narrows
+KI-793's rule (one drawing may play several people of the story), whose example of a judge as the appeal judges is
+withdrawn.
+
+- **Why.** Story 1 has three courts: the Stockholm district court, Svea hovrätt (the appeal court) and a Supreme Court
+  justice. Render 4's art director had the district court's judge also play the other two, and code kept every person of
+  the storyboard a character also played. The viewer saw one judge rule at the trial and again at the appeal, so the
+  appeal court that added a year seemed to be the same court changing its mind.
+- **What is decided.** Two people of the story the research cast as different members of its cast, both groups or both
+  single people, are two parties, and one drawing never plays two parties: code drops the second from the character's
+  `alsoPlays` with a note, and that subject is given drawings of its own. One person and a group may still be one
+  drawing (the masked man as the robbers). A stand-in the research never cast is the art director's call, and its rule
+  now says it: never two parties the story tells apart, even of one kind (the judges of a court and of the court above
+  it, two papers' reporters, two cities' police).
+- **What is built.** `stage/direction.ts`: `twoParties`; `checkCastPlan`'s `playedToo` keeps what a character plays and
+  drops another party, with a note; `ALSO_PLAYS_RULE` reworded; `ART_DIRECTION_PROMPT_VERSION` 1.8. `stage/types.ts`:
+  the note on `alsoPlays`.
+- **How it was measured.** No spend. Story 1's plan (render 4's, with its notes of who also plays whom): Svea hovrätt is
+  dropped from the district judge; the Supreme Court justice (no cast member) is kept with that judge; no other pair is
+  two parties. The cast was already at its 12, so Svea hovrätt is left to staging, where SH096 is played by the
+  library's three appeal-court drawings from render 4, never the district judge.
+- **Cost.** No new drawing for story 1. A pose the staging asks of the appeal judges is drawn as any person's is (a few
+  US cents each). The art direction runs once a render whatever its version.
+- **Tests.** 10 unit (`party-1.test.ts`); of 7 deliberate breaks, every one failed a test (tests were added for the 2
+  the first run missed).
+- **Left.** A stand-in the research never cast is held only by the art director's rule. Two sides the research cast as
+  one member are not told apart. A single person and a group of another side (a robber and the police) are not two
+  parties by this rule; the art director's rule of kind, place and station holds them (KI-793). The cast's 12 may leave
+  a subject to staging's own drawings, as before.
+
+Alternatives not taken: any two people in one place are two parties (story 1's masked man and robbers, the depot staff
+and the couriers, and its courts each share a set, so it would split one person from a group they belong to); a paid
+call to ask who is whom (the research's own cast already says who is a member of what, the same way every time, for
+nothing); telling the art director only (a model's plan is not held to it, and it was told the opposite).

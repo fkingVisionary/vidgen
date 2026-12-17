@@ -83,8 +83,8 @@ export interface CastPlanCharacter {
   subjectKey: string | null;
   /**
    * The other storyboard subjects this one person plays (KI-793, the art director's call as code checked it): the masked
-   * man as the robbers, the judge as the appeal judges. A character is staged only in the shots of the subjects it
-   * plays. Absent on a plan made before it (then the character's own subject alone counts).
+   * man as the robbers, a clerk as the couriers; never another party (twoParties, KI-839). A character is staged only in
+   * the shots of the subjects it plays. Absent on a plan made before it (then the character's own subject alone counts).
    */
   alsoPlays?: string[];
   basis: CastBasis;
