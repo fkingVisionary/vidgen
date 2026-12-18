@@ -24,6 +24,7 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { afterSetPrompt, castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { objectOnly, placesIt } from './object-only.ts';
 import { samePlaceChecks } from './same-place.ts';
 import {
   DEFECT_PREFIX,
@@ -439,6 +440,14 @@ export class CastLibrary {
    * model, and no redraw for this one has failed its QA (that one kept the approved picture, and is not tried again).
    * MOCK pictures are placeholders, whatever model is named: never drawn again for one.
    */
+  /**
+   * Whether an approved prop is drawn again as the object alone (KI-848): it was drawn from a description that put it
+   * somewhere (placesIt), and no redraw for that has failed its QA (placeRedrawn).
+   */
+  owesAlone(row: { status: string; qa?: unknown; description: string }): boolean {
+    return row.status === 'APPROVED' && !placeRedrawn(row.qa) && placesIt(row.description);
+  }
+
   async owesModel(row: { status: string; qa?: unknown; styleGuideId?: string }): Promise<boolean> {
     if (row.status !== 'APPROVED' || this.deps.providers.image.info.mock) return false;
     const now = imageModelOf(await this.guide()) ?? this.deps.providers.image.defaults.model;
@@ -451,9 +460,10 @@ export class CastLibrary {
    * the budget, the price or the provider refuses keeps the approved picture as it is (null: tried again next time);
    * one that fails its QA keeps it too, marked so that it is not tried again for this model ('kept'). `existing` null:
    * not a redraw for the model (painted as it always was). An approved set's redraw for blank paper (CUT-4) is made the
-   * same way, its failure marked as `paperRedraw` (paperRedrawn: not tried again).
+   * same way, its failure marked as `paperRedraw` (paperRedrawn: not tried again), and an approved prop's redraw as the
+   * object alone (KI-848) as `placeRedraw` (placeRedrawn).
    */
-  private async forModel<T extends { id: string; qa: unknown }>(existing: T | null, keep: (id: string, qa: Prisma.InputJsonValue) => Promise<T>, paint: () => Promise<Passed>, mark: 'modelRedraw' | 'paperRedraw' = 'modelRedraw'): Promise<{ done: Passed } | { kept: T; qa?: CastQaRecord }> {
+  private async forModel<T extends { id: string; qa: unknown }>(existing: T | null, keep: (id: string, qa: Prisma.InputJsonValue) => Promise<T>, paint: () => Promise<Passed>, mark: 'modelRedraw' | 'paperRedraw' | 'placeRedraw' = 'modelRedraw'): Promise<{ done: Passed } | { kept: T; qa?: CastQaRecord }> {
     if (!existing) return { done: await paint() };
     let done: Passed;
     try {
@@ -652,25 +662,38 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castProp.findUnique({ where });
     const guide = await this.guide();
-    const propAsked = async () => propPrompt(promptStyleOf(guide, !!(await this.anchors(guide)).set), spec.description).prompt;
-    if (existing && !(await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`, undefined, propAsked))) return { item: existing, created: false };
+    // The object alone, never the place its description puts it in (KI-848): the stage puts it there.
+    const described = objectOnly(spec.description);
+    const propAsked = async () => propPrompt(promptStyleOf(guide, !!(await this.anchors(guide)).set), described).prompt;
+    // An approved prop drawn from a description that put it somewhere (story 1's GPS on a park bench) is drawn again
+    // once as the object alone; one that fails its QA keeps the approved drawing, marked so (placeRedrawn).
+    const placed = !!existing && !opts.force && this.owesAlone(existing);
+    if (existing && !placed && !(await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`, undefined, propAsked))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
     const marks = marksOf(existing);
-    const notes = notesWith(opts.notes, marks, 'prop');
-    const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), spec.description), notes);
+    const notes = placed ? [...(notesWith(opts.notes, marks, 'prop') ?? []), ALONE_RETRY] : notesWith(opts.notes, marks, 'prop');
+    const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), described), notes);
     const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
-    const painted = await this.forModel(forModelOnly ? existing : null, (id, qa) => db.castProp.update({ where: { id }, data: { qa } }), () =>
-      this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide) }),
+    const painted = await this.forModel(
+      forModelOnly ? existing : null,
+      (id, qa) => db.castProp.update({ where: { id }, data: { qa } }),
+      () => this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: described, notes, model: imageModelOf(guide) }),
+      placed ? 'placeRedraw' : 'modelRedraw',
     );
     if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
     const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
-    // of a marked defect, and its mark is cleared (one bounded round a mark).
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castProp.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
+    // of a marked defect, and its mark is cleared (one bounded round a mark), and the redraw as the object alone made
+    // with it is marked as tried (KI-848).
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') {
+      const tried = placed ? { placeRedraw: { at: new Date().toISOString(), passed: false } } : {};
+      const qa = marks.length || placed ? await db.castProp.update({ where: { id: existing.id }, data: { qa: json({ ...(unmarked(existing.qa) as Record<string, unknown>), ...tried }) } }) : existing;
+      return { item: qa, created: false, qa: done.qa };
+    }
     const stored = await this.keyed(done, `prop:${spec.key}`);
-    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, spriteAssetId: stored.sprite.id, originalAssetId: stored.original.id, bbox: json(stored.bbox), costUsd: done.painted.costUsd, providerCallId: done.painted.callId, qa: json(done.qa), status: done.status };
+    const data = { name: spec.name, description: described, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, spriteAssetId: stored.sprite.id, originalAssetId: stored.original.id, bbox: json(stored.bbox), costUsd: done.painted.costUsd, providerCallId: done.painted.callId, qa: json(done.qa), status: done.status };
     try {
       const item = existing ? await db.castProp.update({ where: { id: existing.id }, data }) : await db.castProp.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
       return { item, created: true, qa: done.qa };
@@ -1420,6 +1443,10 @@ export function retryPrompt(p: CastPrompt, reasons: readonly string[], kind: QaK
 
 /** Whether an approved set was already painted again for blank paper and the redraw failed its QA (kept as it was, CUT-4). */
 export const paperRedrawn = (qa: unknown): boolean => !!qa && typeof qa === 'object' && 'paperRedraw' in qa;
+/** Whether an approved prop's redraw as the object alone (KI-848) was tried and failed its QA: not tried again. */
+export const placeRedrawn = (qa: unknown): boolean => !!qa && typeof qa === 'object' && 'placeRedraw' in qa;
+/** What a prop drawn with the place its description put it in is told when drawn again as the object alone (KI-848). */
+const ALONE_RETRY = 'draw the object alone, with nothing under, behind or around it: no seat, bench, table, shelf, floor, ground or vehicle';
 
 function withNotes(p: CastPrompt, notes?: string[]): CastPrompt {
   const n = (notes ?? []).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean);

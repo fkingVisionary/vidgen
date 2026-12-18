@@ -5,7 +5,8 @@ import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './m
 import { thingName } from './framed.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
 import { CAMERA_PACE, breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
-import { hasCloseUp, smallNamed, type HeardWord } from './closeups.ts';
+import { aboardIn } from './aboard.ts';
+import { hasCloseUp, namedIn, smallNamed, type HeardWord } from './closeups.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
@@ -112,7 +113,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL' | 'ABOARD';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -132,6 +133,11 @@ export interface ContinuityOptions {
    * names that is too small to read with no close-up of it. Absent: not checked.
    */
   heard?: ReadonlyMap<string, readonly HeardWord[]> | undefined;
+  /**
+   * The sentences heard over each scene, by its id, and each vehicle's drawing → its kind (INSIDE-1, KI-848, aboard.ts):
+   * ABOARD flags a thing the words put inside a vehicle the shot stages that is drawn beside it. Absent: not checked.
+   */
+  aboard?: { sentences: ReadonlyMap<string, readonly string[]>; vehicles: ReadonlyMap<string, string> } | undefined;
   /** How the stage moves its things (a thing's size as it comes on); default the cartoon's. */
   motion?: StageMotion | undefined;
 }
@@ -222,7 +228,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: actorXAt(a, ms) + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -746,6 +752,41 @@ function smallFlags(s: ContinuityScene, heard: readonly HeardWord[], motion: Sta
   });
 }
 
+/**
+ * ABOARD (INSIDE-1, KI-848): each thing the words put inside a vehicle a shot stages (aboard.ts aboardIn) that is still
+ * drawn on the stage beside it, once a shot; and, after it, in the later shots of the place (what was inside stays
+ * inside). A thing shown inside it by a close-up alone (the ring on the vehicle, closeups.ts) is remembered as inside.
+ */
+function aboardFlags(scenes: readonly ContinuityScene[], aboard: NonNullable<ContinuityOptions['aboard']>, large?: (sprite: string) => boolean): ContinuityFlag[] {
+  const out: ContinuityFlag[] = [];
+  const inside = new Map<string, Map<string, string>>();
+  for (const s of scenes) {
+    if (s.template !== 'stage') continue;
+    const p = s.params as RenderStageParams;
+    if (isInsertCard(p)) continue;
+    const place = p.set.background ?? '';
+    const kept = inside.get(place) ?? new Map<string, string>();
+    inside.set(place, kept);
+    const big = large ? new Set(p.props.map((x) => x.sprite).filter(large)) : undefined;
+    const left = aboardIn(p, { vehicles: aboard.vehicles, large: big, sentences: aboard.sentences.get(s.id), named: namedIn, before: kept });
+    const seen = new Set<string>();
+    for (const x of left) {
+      const thing = p.props[x.n]!.sprite;
+      const vehicle = p.props[x.vehicle]!.sprite;
+      kept.set(thing, vehicle);
+      if (seen.has(thing)) continue;
+      seen.add(thing);
+      const object = thingName(thing);
+      const why = x.by === 'name' ? `its name says "${x.words}"` : x.by === 'words' ? `the words "${x.words}"` : 'it was inside in an earlier shot of the place';
+      out.push({ kind: 'ABOARD', scene: s.id, from: s.id, cutaways: 0, object, detail: `ABOARD ${s.id} ${object}: inside ${thingName(vehicle)} (${why}), drawn beside it` });
+    }
+    // A thing shown only in a close-up, with a vehicle on the stage and no copy of it standing there: inside it.
+    const first = p.props.find((q) => aboard.vehicles.has(q.sprite) && q.attachTo === undefined && !q.piece);
+    if (first) for (const q of p.props) if (q.attachTo !== undefined && /^close\d+$/.test(q.attachTo) && !p.props.some((r) => r.sprite === q.sprite && r.attachTo === undefined)) kept.set(q.sprite, first.sprite);
+  }
+  return out;
+}
+
 /** What is left of continuity at the cuts within one place and of each shot's own faults (a head's size at a change of pose, someone cut off by the frame), the most visible first (see above). */
 export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean, o: ContinuityOptions = {}): ContinuityFlag[] {
   const out: ContinuityFlag[] = [];
@@ -757,6 +798,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
   if (o.heard) for (const s of scenes) if (s.template === 'stage' && o.heard.has(s.id)) out.push(...smallFlags(s, o.heard.get(s.id)!, o.motion ?? 'cartoon', o.large));
+  if (o.aboard) out.push(...aboardFlags(scenes, o.aboard, o.large));
   scenes.forEach((_, j) => out.push(...popFlags(scenes, j, headAt)));
   scenes.forEach((_, j) => out.push(...goneFlags(scenes, j, headAt)));
   scenes.forEach((b, j) => {

@@ -149,10 +149,10 @@ describe('a close-up (KI-846)', () => {
     expect(at(3800)).toBe(MS - CIRCLE_AFTER_MS - 1000);
   });
 
-  it('on a graded set the shapes go under the cast layer and the drawing inside over the whole cast', () => {
+  it('on a graded set the circle goes under the cast layer, the ring and line over it, the drawing inside over the whole cast', () => {
     const night = scene([actor('a', 0.75)], [prop('p1', BOMB, 0.3)], { set: { background: HANGAR, colour: '#ffffff', tint: { colour: '#203060', opacity: 0.5, keepPops: true } } });
     const p = closeUps([shot('SH001', night)], options({ SH001: said(['box', 500]) })).moved.get(0)!;
-    expect(new Set(p.shapes.map((s) => s.zIndex))).toEqual(new Set([10]));
+    expect(p.shapes.map((s) => [s.kind, s.zIndex])).toEqual(p.shapes.length === 3 ? [['ellipse', 11], ['line', 11], ['ellipse', 10]] : [['ellipse', 11], ['ellipse', 10]]);
     expect(p.props.at(-1)!.zIndex).toBe(31);
   });
 

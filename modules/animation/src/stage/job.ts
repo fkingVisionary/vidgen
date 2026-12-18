@@ -98,6 +98,7 @@ import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter,
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
+import { sentencesOver } from './aboard.ts';
 import { heardOver, type DrawnFill } from './closeups.ts';
 import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
@@ -1662,7 +1663,9 @@ class RenderRun {
     // A prop is in a close-up's way by what its picture draws (CLOSE-2, KI-847).
     const fills = this.propFills;
     const fill = [...fills.values()].some((f) => f.fill) ? (sprite: string) => fills.get(sprite)?.fill ?? undefined : undefined;
-    const closeUps = heard?.size ? { heard, look: { ring: look.style.palette.accent, fill: look.style.palette.paper }, ...(fill ? { fill } : {}) } : null;
+    // A thing the words put inside a vehicle is shown there, not set down beside it (INSIDE-1, KI-848): the sentences.
+    const sentences = sized.places ? sentencesOver(planned, inputs.words) : null;
+    const closeUps = heard?.size ? { heard, look: { ring: look.style.palette.accent, fill: look.style.palette.paper }, ...(fill ? { fill } : {}), ...(sentences?.size ? { sentences } : {}) } : null;
     const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}), ...(closeUps ? { closeUps } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
@@ -1750,7 +1753,7 @@ class RenderRun {
     // What is left of continuity at the cuts within one place, on the scenes as rendered (KI-740): each fault on its
     // scene's row and in the 'continuity' check, which is information only.
     const continuity = sized.places
-      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect, ...(about?.size ? { about } : {}), ...(heard?.size ? { heard, motion } : {}) })
+      ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect, ...(about?.size ? { about } : {}), ...(heard?.size ? { heard, motion } : {}), ...(sentences?.size && sized.places ? { aboard: { sentences, vehicles: sized.places.vehicles } } : {}) })
       : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
     // The story's flights as rendered (KI-802): what is in the air, and what was asked to fly where it cannot, in the

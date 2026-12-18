@@ -1,6 +1,7 @@
 import { RENDER_LIMITS, type NarratorBox, type RenderStageParams, type StageMotion, type StageProp, type StagePropKey, type StageShape } from '@docengine/core';
 import { cameraAt, propAt, propMirroredAt, rotationAt, type CameraPose, type PropState } from '@docengine/render';
 import { ARRIVE_POP, GROW_MS, inView } from './arrivals.ts';
+import { aboardIn, cabinOf, stowedAt } from './aboard.ts';
 import { propBox } from './captions.ts';
 import { thingName, type AboutScene } from './framed.ts';
 import type { SpriteAspect } from './motion.ts';
@@ -83,6 +84,8 @@ const LINE_PIECE = 0.03;
 const EDGE = 0.02;
 /** Outlines as seen (design px): the hand-made cut's at its zoom. */
 const SEEN_STROKE = { ring: 12, circle: 14, line: 11 } as const;
+/** Where the set is graded, the zIndex of the one layer the whole cast is drawn in (stage.tsx). */
+const CAST_LAYER_Z = 10;
 /**
  * Where the circle is tried round the thing (degrees, y down), every 15: up and to the right first, as the hand-made
  * cut's, or up and to the left, then on round from there; below it last.
@@ -168,6 +171,12 @@ export function thingWords(sprite: string): Set<string> {
   const end = NAME_ENDS.exec(name);
   const what = end && end.index > 0 ? name.slice(0, end.index) : name;
   return new Set(wordsOf(what).filter((w) => !NOT_THE_THING.has(w)));
+}
+
+/** Whether a text names a thing: a word of it is one of the thing's name's words (thingWords). */
+export function namedIn(sprite: string, text: string): boolean {
+  const name = thingWords(sprite);
+  return wordsOf(text).some((w) => name.has(w));
 }
 
 /** A word heard over a scene, as compared, and when it starts (ms into the scene); `said`, as said (absent: the word). */
@@ -336,9 +345,10 @@ function freeIds(p: RenderStageParams): { circle: string; ring: string; line: st
 
 /**
  * A close-up of the shot's `n`th prop, its ring coming on at `ringAt` (see the file's comment): the shot with its ring,
- * line and circle added and the thing's drawing inside, or why it cannot have one.
+ * line and circle added and the thing's drawing inside, or why it cannot have one. `within`: the prop the thing is
+ * inside (INSIDE-1, KI-848: a vehicle), which the line from it may cross; the circle stays clear of it as of any other.
  */
-export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ringAt: number, o: CloseUpPlace): RenderStageParams | string {
+export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ringAt: number, o: CloseUpPlace, within?: number): RenderStageParams | string {
   const thing = p.props[n]!;
   const circleAt = ringAt + CIRCLE_AFTER_MS;
   const st = propAt(thing, circleAt, o.motion);
@@ -393,6 +403,10 @@ export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ring
   const fillOf = o.fill;
   const filled = fillOf ? p.props.filter((q) => q !== thing && q.attachTo === undefined && fillOf(q.sprite)) : [];
   const unfilled: RenderStageParams = { ...p, props: p.props.filter((q) => !filled.includes(q)) };
+  // The line from a thing inside another starts on it, so crosses it.
+  const holder = within !== undefined ? p.props[within] : undefined;
+  const without = (s: RenderStageParams): RenderStageParams => (holder ? { ...s, props: s.props.filter((q) => q !== holder) } : s);
+  const stages = { strict: p, loose: unfilled, strictLine: without(p), looseLine: without(unfilled) };
   /** Whether a box of the frame covers more than COVER_MOST of a prop's drawing at a time (a turned one: whether it meets its rectangle). */
   const covers = (q: StageProp, t: number, s: NarratorBox, cm: CameraPose) => {
     const at = propAt(q, t, o.motion);
@@ -403,11 +417,12 @@ export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ring
     if (Math.abs(at.rotation) > 0.5) return true;
     return coveredShare(fillOf!(q.sprite)!, box, s, propMirroredAt(q, t)) > COVER_MOST;
   };
-  const clearAt = (b: NarratorBox, t: number, edge: number, loose: boolean) => {
+  const clearAt = (b: NarratorBox, t: number, edge: number, loose: boolean, line = false) => {
     const cm = cameraAt(p.camera.keys, t);
     const s = onScreen(b, cm);
-    if (!inFrame(s, edge) || !clearOfOverlays(s) || stageMeets(loose ? unfilled : p, t, s, sceneMs, drawn, o.aspect)) return false;
-    if (loose && filled.some((q) => covers(q, t, s, cm))) return false;
+    const stage = line ? (loose ? stages.looseLine : stages.strictLine) : loose ? stages.loose : stages.strict;
+    if (!inFrame(s, edge) || !clearOfOverlays(s) || stageMeets(stage, t, s, sceneMs, drawn, o.aspect)) return false;
+    if (loose && filled.some((q) => !(line && q === holder) && covers(q, t, s, cm))) return false;
     return !others.some((x) => {
       const box = shapeBoxAt(x, t);
       return !!box && meets(onScreen(box, cm), s);
@@ -438,7 +453,7 @@ export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ring
             const e = 0.004 / z;
             return { x0: Math.min(a.x, b.x) - e / FRAME_ASPECT, x1: Math.max(a.x, b.x) + e / FRAME_ASPECT, y0: Math.min(a.y, b.y) - e, y1: Math.max(a.y, b.y) + e };
           });
-          const until = Math.min(ring.until, clearUntil(moments, (t) => clearAt(circleBox, t, EDGE, loose) && line.every((d) => clearAt(d, t, 0, loose))));
+          const until = Math.min(ring.until, clearUntil(moments, (t) => clearAt(circleBox, t, EDGE, loose) && line.every((d) => clearAt(d, t, 0, loose, true))));
           if (until < enough || until <= (best?.until ?? -1)) continue;
           const mid = toSet(T.x + u.x * (r + gap / 2), T.y + u.y * (r + gap / 2));
           const make = () => withCloseUp(p, { thing, st, ringAt, circleAt, z, D, W, H, insideTall: insideOf(D), angle, gap, at: c, mid, stroke, ...(until === END ? {} : { untilMs: until }) }, o);
@@ -459,16 +474,18 @@ function withCloseUp(
   o: CloseUpPlace,
 ): RenderStageParams {
   const ids = freeIds(p);
-  // Drawn over everything on stage; where the set is graded the cast is drawn in one layer above the shapes (stage.tsx),
-  // so the shapes go just under it, clear of everyone, and the drawing inside goes over the whole cast.
+  // Drawn over everything on stage; where the set is graded the cast is drawn in one layer (zIndex 10, stage.tsx), so
+  // the circle goes just under that layer, clear of everyone, the drawing inside it over the whole cast, and the ring
+  // and line over the layer: a ring on a thing inside a vehicle (KI-848) is on the vehicle's own drawing.
   const graded = !!p.set.ambient || !!p.set.tint?.keepPops;
   const top = Math.max(0, ...p.actors.map((a) => a.zIndex), ...p.props.map((x) => x.zIndex));
-  const shapesZ = graded ? 10 : Math.min(99, top + 1);
+  const shapesZ = graded ? CAST_LAYER_Z : Math.min(99, top + 1);
+  const overZ = graded ? CAST_LAYER_Z + 1 : shapesZ;
   const insideZ = Math.min(100, (graded ? top : shapesZ) + 1);
   const D = c.D / c.z;
   const until = c.untilMs !== undefined ? { untilMs: c.untilMs } : {};
-  const ring: StageShape = { id: ids.ring, kind: 'ellipse', x: round4(c.st.x), y: round4(c.st.y), w: round4(c.W / c.z / FRAME_ASPECT), h: round4(c.H / c.z), stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.ring), atMs: c.ringAt, ...until, rotationKeys: [], zIndex: shapesZ };
-  const line: StageShape = { id: ids.line, kind: 'line', x: round4(c.mid.x), y: round4(c.mid.y), w: round4(c.gap / c.z / FRAME_ASPECT), h: 0, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.line), atMs: c.circleAt, ...until, rotationKeys: [{ atMs: 0, rotation: c.angle, ease: 'snap' }], zIndex: shapesZ };
+  const ring: StageShape = { id: ids.ring, kind: 'ellipse', x: round4(c.st.x), y: round4(c.st.y), w: round4(c.W / c.z / FRAME_ASPECT), h: round4(c.H / c.z), stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.ring), atMs: c.ringAt, ...until, rotationKeys: [], zIndex: overZ };
+  const line: StageShape = { id: ids.line, kind: 'line', x: round4(c.mid.x), y: round4(c.mid.y), w: round4(c.gap / c.z / FRAME_ASPECT), h: 0, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.line), atMs: c.circleAt, ...until, rotationKeys: [{ atMs: 0, rotation: c.angle, ease: 'snap' }], zIndex: overZ };
   const circle: StageShape = { id: ids.circle, kind: 'ellipse', x: round4(c.at.x), y: round4(c.at.y), w: round4(D / FRAME_ASPECT), h: round4(D), fill: o.look.fill, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.circle), atMs: c.circleAt, ...until, rotationKeys: [], zIndex: shapesZ };
   // The thing's own drawing, riding the circle (shown while it is), growing in as the circle springs open.
   const at = { x: round4(c.at.x), y: round4(c.at.y), ...(c.st.rotation ? { rotation: c.st.rotation } : {}) };
@@ -516,6 +533,11 @@ export interface CloseUpOptions {
   band?: NarratorBox | null | undefined;
   /** What each prop's picture draws (CLOSE-2, KI-847). */
   fill?: FillOf | undefined;
+  /**
+   * The things the words put inside a vehicle (INSIDE-1, KI-848, aboard.ts): the sentences heard over each scene, by its
+   * id (sentencesOver), and each vehicle's drawing → its kind. Absent: none is looked for.
+   */
+  aboard?: { sentences: ReadonlyMap<string, readonly string[]>; vehicles: ReadonlyMap<string, string> } | undefined;
   /** The scene as changed, where it is as good as before in all else the scene builder keeps; null where not (build.ts asGood). */
   ok: (i: number, before: RenderStageParams, after: RenderStageParams) => RenderStageParams | null;
 }
@@ -527,17 +549,85 @@ export interface CloseUpOptions {
 export function closeUps(scenes: readonly CloseUpScene[], o: CloseUpOptions): { moved: Map<number, RenderStageParams>; notes: Map<number, string[]> } {
   const moved = new Map<number, RenderStageParams>();
   const notes = new Map<number, string[]>();
+  // What was inside which vehicle in each place so far (INSIDE-1, KI-848): its picture → a thing's drawing → the vehicle's.
+  const inside = new Map<string, Map<string, string>>();
   scenes.forEach((s, i) => {
     if (s.template !== 'stage') return;
-    const p = s.params as RenderStageParams;
-    const heard = o.heard.get(s.id);
-    if (!heard?.length || isInsertCard(p)) return;
+    const staged = s.params as RenderStageParams;
+    if (isInsertCard(staged)) return;
+    let p = staged;
+    const heard = o.heard.get(s.id) ?? [];
     const sceneMs = s.endMs - s.startMs;
-    const small = smallNamed(p, heard, sceneMs, { motion: o.motion, large: o.large });
-    if (!small.length) return;
     const said: string[] = [];
-    const sprites = [...new Set(small.map((x) => x.sprite))];
     let done: string | null = null;
+    const placing: CloseUpPlace = { look: o.look, motion: o.motion, aspect: o.aspect, corner: o.corner(i), band: o.band ?? null, fill: o.fill };
+    const latest = sceneMs - CIRCLE_AFTER_MS - CLOSE_SEEN_MS;
+
+    // What the words put inside a vehicle the shot stages (INSIDE-1, KI-848) is not drawn beside it; the first of them
+    // the shot names is ringed where it is, on the vehicle's body, and shown in a close-up.
+    const place = staged.set.background ?? '';
+    const aboard = o.aboard ? aboardIn(staged, { vehicles: o.aboard.vehicles, large: o.large, sentences: o.aboard.sentences.get(s.id), named: namedIn, before: inside.get(place) }) : [];
+    if (aboard.length) {
+      const what = (x: (typeof aboard)[number]) =>
+        `${thingName(staged.props[x.n]!.sprite)} is inside ${thingName(staged.props[x.vehicle]!.sprite)} (${x.by === 'name' ? `its name says "${x.words}"` : x.by === 'words' ? `the words "${x.words}"` : 'it was in an earlier shot of the place'})`;
+      const gone = new Set(aboard.map((x) => x.n));
+      const hidden = o.ok(i, staged, { ...staged, props: staged.props.filter((_, k) => !gone.has(k)) });
+      if (!hidden) {
+        for (const x of aboard) said.push(`${what(x)}: left where it was staged, the shot would be worse in other ways without it (KI-848)`);
+      } else {
+        const kept = inside.get(place) ?? new Map<string, string>();
+        inside.set(place, kept);
+        for (const x of aboard) kept.set(staged.props[x.n]!.sprite, staged.props[x.vehicle]!.sprite);
+        p = hidden;
+        moved.set(i, p);
+        const shown = new Map<number, string>();
+        const named = aboard
+          .map((x) => ({ x, first: firstNamed(staged.props[x.n]!.sprite, heard) }))
+          .filter((y): y is { x: (typeof aboard)[number]; first: HeardWord } => !!y.first)
+          .sort((a, b) => a.first.ms - b.first.ms || a.x.n - b.x.n);
+        for (const { x, first } of named) {
+          if (done) {
+            shown.set(x.n, `no close-up, the shot has one already (of ${thingName(done)})`);
+            continue;
+          }
+          const thing = staged.props[x.n]!;
+          const vehicle = staged.props[x.vehicle]!;
+          const at = stowedAt(thing, vehicle, cabinOf(o.fill?.(vehicle.sprite)), o.aspect);
+          if (!at) {
+            shown.set(x.n, 'no close-up, the vehicle flies, turns round or is tilted');
+            continue;
+          }
+          const rest = restsFrom(at, sceneMs, o.motion);
+          const ringAt = rest ? Math.min(Math.max(first.ms, RING_FROM_MS, rest.from), latest) : -1;
+          if (!rest || ringAt < Math.max(RING_FROM_MS, rest.from)) {
+            shown.set(x.n, `no close-up, the vehicle is not standing still ${CIRCLE_AFTER_MS + CLOSE_SEEN_MS} ms before the shot ends`);
+            continue;
+          }
+          // Staged where it is for the ring's sake, then taken off the stage again: only its close-up shows it.
+          const n = p.props.length;
+          const holder = p.props.findIndex((q) => q.id === vehicle.id);
+          const next = closeUpOf({ ...p, props: [...p.props, at] }, sceneMs, n, ringAt, placing, holder >= 0 ? holder : undefined);
+          if (typeof next === 'string') {
+            shown.set(x.n, `no close-up, ${next}`);
+            continue;
+          }
+          const good = o.ok(i, p, { ...next, props: next.props.filter((_, k) => k !== n) });
+          if (!good) {
+            shown.set(x.n, "no close-up, the shot would be worse in other ways (the narrator's corner, the captions, someone out of the picture, or too long a still)");
+            continue;
+          }
+          p = good;
+          moved.set(i, p);
+          done = thing.sprite;
+          const ends = next.shapes[staged.shapes.length]?.untilMs;
+          shown.set(x.n, `named ("${first.said ?? first.word}" at ${first.ms} ms), ringed on it from ${ringAt} ms and shown in a close-up circle from ${ringAt + CIRCLE_AFTER_MS} ms${ends !== undefined ? ` to ${ends} ms (no room after)` : ''}`);
+        }
+        for (const x of aboard) said.push(`${what(x)}: not drawn beside it${shown.has(x.n) ? `; ${shown.get(x.n)}` : ''} (KI-848)`);
+      }
+    }
+
+    const small = heard.length ? smallNamed(p, heard, sceneMs, { motion: o.motion, large: o.large }) : [];
+    const sprites = [...new Set(small.map((x) => x.sprite))];
     for (const sprite of sprites) {
       const copies = small.filter((x) => x.sprite === sprite).sort((a, b) => a.seen - b.seen || a.n - b.n);
       const first = copies.reduce((a, b) => (b.ms < a.ms ? b : a));
@@ -554,13 +644,12 @@ export function closeUps(scenes: readonly CloseUpScene[], o: CloseUpOptions): { 
           why ||= 'it moves to the end of the shot (a ring would be left behind)';
           continue;
         }
-        const latest = sceneMs - CIRCLE_AFTER_MS - CLOSE_SEEN_MS;
         const ringAt = Math.min(Math.max(first.ms, RING_FROM_MS, rest.from), latest);
         if (ringAt < Math.max(RING_FROM_MS, rest.from)) {
           why ||= `it is not standing still ${CIRCLE_AFTER_MS + CLOSE_SEEN_MS} ms before the shot ends`;
           continue;
         }
-        const next = closeUpOf(p, sceneMs, copy.n, ringAt, { look: o.look, motion: o.motion, aspect: o.aspect, corner: o.corner(i), band: o.band ?? null, fill: o.fill });
+        const next = closeUpOf(p, sceneMs, copy.n, ringAt, placing);
         if (typeof next === 'string') {
           why ||= next;
           continue;
@@ -581,6 +670,12 @@ export function closeUps(scenes: readonly CloseUpScene[], o: CloseUpOptions): { 
     if (said.length) notes.set(i, said);
   });
   return { moved, notes };
+}
+
+/** When a thing is first named in the words heard over a shot (a word of its name), or null. */
+function firstNamed(sprite: string, heard: readonly HeardWord[]): HeardWord | null {
+  const name = thingWords(sprite);
+  return heard.filter((h) => name.has(h.word)).reduce<HeardWord | null>((a, b) => (!a || b.ms < a.ms ? b : a), null);
 }
 
 /** Whether a shot shows a close-up of a drawing: its drawing riding a shape. */

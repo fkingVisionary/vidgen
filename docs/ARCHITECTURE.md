@@ -4948,6 +4948,21 @@ or a drawing.
   thing's box, a thing whose picture was read is in the way by what it
   draws: the circle and its line may cover at most 8% of it (KI-847,
   SW-108, `drawnFill` in `stage/drawn-fill.ts`, read by `job.ts`).
+- A thing inside a vehicle (KI-848, SW-109, `stage/aboard.ts`, a step in
+  `closeUps`): a thing at rest is inside a vehicle the shot stages when
+  its own name says so, when a sentence heard over the shot names it and
+  says so in the clause that names it (unless the sentence names the
+  vehicle), or when it was inside in an earlier shot of the place. It is
+  not drawn beside the vehicle; the first one named is ringed on the
+  vehicle's cabin (`cabinOf`: the densest 7 by 7 window of its drawing)
+  and shown in a close-up circle whose line may cross the vehicle. Where
+  the vehicle flies, turns or is tilted it has no close-up; where the shot
+  would be worse without it, it stays where it was staged (ABOARD). On a
+  graded set the ring and line are drawn over the cast's one layer, the
+  circle under it. A prop is asked for and checked as the object alone
+  (`objectOnly` in `cast/object-only.ts` strips the places a description
+  puts it in); an approved prop drawn with a place is drawn again once
+  (`owesAlone` in `cast/service.ts`, counted by `stage/owed.ts`).
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of

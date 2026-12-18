@@ -4706,3 +4706,54 @@ Alternatives not taken: judging every thing by its drawing from the first (it wo
 clear of every box onto things' empty corners); a finer grid (a cell is already about 3% of a thing's width and height,
 finer than the 8% it may cover); outlines traced from the picture (slower, and no truer against a box this coarse);
 shrinking the circle below 24% (the drawing inside would hardly be larger than it is seen).
+
+
+## SW-109: A thing the words put inside a vehicle is ringed on it, and a prop is drawn as the object alone
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: no new service, no change to any prompt
+the owner approved; the hand-made cut the owner called the perfect video ringed the helicopter's cabin for the GPS and
+never showed the GPS on the ground; a redraw of a defective approved drawing inside a render the owner starts is how
+the library already mends drawings, CUT-4 and SW-050). KI-848.
+
+- **Why.** Story 1's SH084 says a GPS and zip ties were left inside the abandoned helicopter; the system stood them on
+  the grass beside it, in SH084, SH085 and SH088. Its close-up circle then showed the GPS sitting on a park bench: the
+  plan asked for "a single GPS unit on the seat", and the image model drew the seat. The calendar sheet "on the table"
+  was drawn on a table the same way. And on a set whose cast is graded (night, dusk, the forest's light), the cast is
+  drawn in one layer over every shape, so a ring on a vehicle was hidden behind it.
+- **What is decided.** A thing at rest is inside a vehicle the shot stages when its own name says so, when a sentence
+  heard over the shot names it and says so ("on the seat", "aboard", "in the van", a bare "inside") in the clause that
+  names it, unless the sentence names the vehicle ("Left inside were a GPS and zip ties"; not "The guards went inside,
+  leaving the GPS by the door"), or when it was inside in an earlier shot of the place. Such a thing is not drawn
+  beside the vehicle. The first one the shot names is ringed where it is, on the vehicle's densest part (its cabin:
+  the densest 7 by 7 window of the vehicle's drawing grid), and shown large in a close-up circle, its line free to
+  cross the vehicle; where the vehicle flies, turns or is tilted it has no close-up. Where the shot would be worse
+  without the thing, it is left where it was staged and counted (ABOARD). On a graded set, a close-up's ring and line
+  are drawn over the cast's layer (its circle stays under it, the drawing inside over the whole cast), as they are on
+  every other set. A prop is asked for, and checked, as the object alone: its description without the places it puts
+  it in (a seat, a cabin or a vehicle, a table, a bench, a shelf, a floor, the ground, a road, the water or the sky);
+  what holds it as part of it stays ("a cake on a plate", "a ship in a bottle"). An approved prop drawn from a
+  description that put it somewhere is drawn again once as the object alone, told so, and counted in the render's
+  estimate; one whose redraw fails its QA keeps its drawing, marked so, and is not tried again.
+- **What is built.** `stage/aboard.ts` (`saysAboard`, `aboardIn`, `sentencesOver`, `cabinOf`, `stowedAt`); in
+  `stage/closeups.ts`, the step in `closeUps` and `closeUpOf`'s `within`, the ring and line at `CAST_LAYER_Z` + 1 on a
+  graded set; `ABOARD` in `stage/continuity.ts`; the sentences heard over each shot from `job.ts` through
+  `build.ts`; `cast/object-only.ts` (`objectOnly`, `placesIt`); in `cast/service.ts`, `ensureProp` asks for the object
+  alone and stores that description, `owesAlone` and `placeRedrawn`; `stage/owed.ts` counts the redraws.
+- **Cost.** Each approved prop drawn with a place is drawn again once, in the next render that uses it: about US$0.04
+  to US$0.05 each (the image and its check). Story 1: 3 of its 14 props (the GPS, the zip ties, the calendar sheet).
+- **Tests.** 20 unit (`aboard.test.ts`), 27 (`object-only.test.ts`), 32 (`closeups.test.ts`, the graded-set test
+  changed) and 1 integration (`alone.int.test.ts`). Of 29 deliberate breaks, 29 failed a test. Story 1 (no spend, the
+  plan's staging, its own pictures): the GPS and zip ties are no longer on the grass in SH084, SH085 or SH088; SH084's
+  GPS is ringed on the helicopter's cabin from 1.3 s and shown in the circle above it from 1.6 s, the ring and line seen
+  over the helicopter (checked on a still); the 5 other close-ups on graded sets draw their ring and line over the cast
+  (SH066's checked on a still); the other 99 shots are built exactly as before; continuity flags 16, none ABOARD; empty
+  shots unchanged (8 of 107).
+- **Left.** Until the next render redraws it, the circle shows the old GPS-on-a-bench drawing. A thing inside a vehicle
+  that flies, turns or is tilted is hidden with no close-up. A place word the list does not name ("a GPS on the
+  windowsill" is named; "on the mantelshelf" is not) is still drawn.
+
+Alternatives not taken: drawing the thing small behind the vehicle's window (a cut-out drawing has no window to look
+through, and the thing would be too small to read); keeping the thing on the stage and ringing it there (the words
+and the picture disagree, the fault the owner named); a new check of every drawing for furniture under it (a paid
+look at every prop, where the words that asked for the furniture are known); changing the prop prompt's own words (an
+approved prompt; the description it is given is what put the place in).

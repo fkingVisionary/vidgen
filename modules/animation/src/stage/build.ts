@@ -201,9 +201,10 @@ export function buildScenes(a: {
    * The words heard over each scene, by its id (CLOSE-1, KI-846, closeups.ts heardOver), and the channel's colours a
    * close-up is drawn in: the first small thing a shot names that is too small to read gets a ring and a close-up
    * circle showing it large; `fill`, what each prop's picture draws, so a prop is in its way by that, not its rectangle
-   * (CLOSE-2, KI-847). Absent: none.
+   * (CLOSE-2, KI-847); `sentences`, those heard over each scene (aboard.ts sentencesOver), so a thing they put inside a
+   * vehicle the shot stages is shown there, not beside it (INSIDE-1, KI-848). Absent: none.
    */
-  closeUps?: { heard: ReadonlyMap<string, readonly HeardWord[]>; look: CloseUpLook; fill?: FillOf | undefined };
+  closeUps?: { heard: ReadonlyMap<string, readonly HeardWord[]>; look: CloseUpLook; fill?: FillOf | undefined; sentences?: ReadonlyMap<string, readonly string[]> | undefined };
 }): BuiltScenes {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
@@ -1390,6 +1391,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       heard: a.closeUps.heard,
       look: a.closeUps.look,
       ...(a.closeUps.fill ? { fill: a.closeUps.fill } : {}),
+      // What the words put inside a vehicle is shown there, not beside it (INSIDE-1, KI-848).
+      ...(a.closeUps.sentences && a.places ? { aboard: { sentences: a.closeUps.sentences, vehicles: a.places.vehicles } } : {}),
       motion,
       ...look,
       corner: (i) => keptBoxes[i] ?? null,
