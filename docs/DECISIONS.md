@@ -4757,3 +4757,35 @@ through, and the thing would be too small to read); keeping the thing on the sta
 and the picture disagree, the fault the owner named); a new check of every drawing for furniture under it (a paid
 look at every prop, where the words that asked for the furniture are known); changing the prop prompt's own words (an
 approved prompt; the description it is given is what put the place in).
+
+## SW-110: A framing is the same at a cut only within the keys' own rounding
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a tolerance in the scene builder, no
+new service, no prompt changed, no spend; the owner asked for cuts within one place that do not jump). KI-849.
+
+- **Why.** Story 1 as the system stages it still had four straight cuts within one place whose picture shifted by
+  0.3% to 0.5% of the frame (about 4 to 10 pixels of the 1080p copy): SH009 to SH010, SH046 to SH047, SH123 to SH124
+  and SH091 to SH092. The rule that carries a framing on across such a cut (KI-734), the join (KI-760, KI-800) and the
+  continuity check (REFRAME) all read a shift under 1% of the frame, and a zoom under 1%, as already the same
+  framing, so none of them acted on it or counted it. And the judge's-bench step (KI-841), which moves the camera
+  after the cuts are matched and runs it on across a cut where it ran on before, read two keys one rounding apart
+  (0.134 and 0.135) as a move: in floating point, 0.135 less 0.134 is a little more than a thousandth.
+- **What is decided.** Two framings are the same at a cut only within the keys' own rounding (a thousandth of the
+  set) at the closest zoom, 2: 0.2% of the frame, in zoom and in aim. Any larger shift at a straight cut within one
+  place is carried on, joined and counted (REFRAME) as any other small change. The judge's-bench step compares two
+  keys within that rounding with a hair to spare.
+- **What is built.** `FRAMING_CUT.same` 0.002 (was 0.01) in `stage/framing.ts`, read by `continuousFraming`,
+  `sameFraming` in `stage/build.ts` (the join) and REFRAME in `stage/continuity.ts`; `near` in `stage/owners.ts`.
+- **Cost.** None.
+- **Tests.** 1 new and 1 changed in `same-place-cuts.test.ts`, 1 new in `framing.test.ts`, 1 extended in
+  `owners.test.ts`; with the old tolerance 2 tests fail, with the old comparison 1. Story 1 (no spend, the plan's
+  staging, its own pictures): no straight cut within one place changes framing (4 did); the 4 cuts within one place
+  that still change are time changes, which dip through black (KI-765); only the 4 shots that twitched are built
+  differently; continuity flags 14 before and after, none REFRAME; empty shots unchanged (8 of 107).
+- **Left.** A step added later that moves the camera after the cuts are matched could bring a twitch back; the
+  continuity check now counts one from 0.2% of the frame (REFRAME).
+
+Alternatives not taken: one more pass that matches every cut within one place again after every camera change (the
+bench step already runs its camera on across a cut; it was its comparison that failed); no tolerance at all (the
+keys are rounded to a thousandth of the set, so two framings meant as one could differ by a rounding and every such
+cut would read as changed).

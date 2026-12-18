@@ -43,6 +43,15 @@ describe('a cut within one place carries the camera on (KI-734)', () => {
     expect(r.params.camera.keys[0]).toMatchObject({ zoom: 1.2, x: 0, y: 0 });
   });
 
+  it('half a percent of the frame is a jump too; under the keys\' rounding at the closest zoom is the same (KI-849)', () => {
+    // Story 1: 0.3% to 0.5% of the frame at four straight cuts within one place, once read as the same framing (1%).
+    const r = continuousFraming(scene(HANGAR, [key(0, 1.68, 0.114, 0.161)]), last(HANGAR, 1.68, 0.111, 0.161));
+    expect(r.params.camera.keys[0]).toMatchObject({ zoom: 1.68, x: 0.111, y: 0.161 });
+    const rounded = scene(HANGAR, [key(0, 2, 0.1)]);
+    expect(continuousFraming(rounded, last(HANGAR, 2, 0.1009))).toEqual({ params: rounded, notes: [] });
+    expect(FRAMING_CUT.same).toBe(0.002);
+  });
+
   it('a plain change of framing is kept: 1.3 times the zoom or more, or a quarter of the frame across', () => {
     const tighter = scene(HANGAR, [key(0, 1.3)]);
     expect(continuousFraming(tighter, last(HANGAR, 1))).toEqual({ params: tighter, notes: [] });

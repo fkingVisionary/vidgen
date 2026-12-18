@@ -443,9 +443,19 @@ describe('a straight cut within one place is joined (KI-760)', () => {
   const at = (p: RenderStageParams, keys: StageCameraKey[]) => ({ ...p, camera: { keys } });
 
   it('the same framing on both sides: nothing to join', () => {
+    // Under 0.2% of the frame apart: the keys' own rounding at the closest zoom (KI-849).
     const a = scene(COURT, [actor('j', 'judge', 0.5)], [key(0, 1.2, 0.05)]);
-    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.2, 0.055)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.2, 0.0515)]);
     expect(joinCut(shotOf(a), shotOf(b), opts)).toBeNull();
+  });
+
+  it('a framing half a percent of the frame away is joined: it twitched at the cut (KI-849)', () => {
+    // Story 1's newsroom and roof: 0.3% to 0.5% of the frame at straight cuts within one place, once read as the same.
+    const a = scene(COURT, [actor('j', 'judge', 0.5)], [key(0, 1.2, 0.05)]);
+    const b = scene(COURT, [here(actor('j', 'judge', 0.5))], [key(0, 1.2, 0.0545)]);
+    const r = joinCut(shotOf(a), shotOf(b), opts)!;
+    expect(r.a).toBeUndefined();
+    expect(r.b!.params.camera.keys).toEqual([key(0, 1.2, 0.05)]);
   });
 
   it('the next shot opens on the framing the last one ends on, and its own camera moves on from there', () => {

@@ -228,6 +228,17 @@ describe('a floor’s owners stand behind its front (KI-841)', () => {
     expect(end.y).toBeLessThan(0.2);
     expect([end.atMs, start.atMs]).toEqual([2000, 0]);
     expect(got.notes.get('SH01')).toContain('at their floor (KI-841): the camera across the cut SH01 to SH02 runs on, eased alike on both sides');
+    // Keys one rounding apart are shared too (KI-849): 0.135 less 0.134 is a hair over a thousandth in floating point,
+    // and story 1's court (SH091 to SH092) was left with the picture moving 0.5% of the frame at its cut.
+    const at134 = { ...shared, x: 0.134 };
+    const rounded = [
+      stage([actor('a1', 'judge', 0.5)], { camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 2000, ...at134 }] } }),
+      stage([tall], { camera: { keys: [{ atMs: 0, ...at134, x: 0.135 }, { atMs: 2500, zoom: 1, x: 0, y: 0, ease: 'smooth' }] } }),
+    ].map((params, i) => ({ id: `SH0${i + 1}`, template: 'stage', params, startMs: i * MS, endMs: (i + 1) * MS }));
+    const ran = ownersAtTheirFloors(rounded, new Map([['cast/sets/court.png', read]]), NAMES, { aspect });
+    const [ra, rb] = ran.scenes.map((sc) => (sc.params as RenderStageParams).camera.keys);
+    expect([ra!.at(-1)!.zoom, ra!.at(-1)!.x, ra!.at(-1)!.y]).toEqual([rb![0]!.zoom, rb![0]!.x, rb![0]!.y]);
+    expect(ran.notes.get('SH01')).toContain('at their floor (KI-841): the camera across the cut SH01 to SH02 runs on, eased alike on both sides');
     // A cut where the camera changed framing (no shared key): each side as its own move left it.
     const apart = [a, { ...b, camera: { keys: [{ atMs: 0, zoom: 1.5, x: 0, y: 0.1, ease: 'smooth' as const }] } }].map((params, i) => ({ id: `SH0${i + 1}`, template: 'stage', params, startMs: i * MS, endMs: (i + 1) * MS }));
     const own = ownersAtTheirFloors(apart, new Map([['cast/sets/court.png', read]]), NAMES, { aspect });

@@ -4143,6 +4143,13 @@ scene builder now keeps a place's picture and people as they were:
   or cut it short, no join is made where the shot cut in, and only where
   nothing else holds does the last shot still hurry its close or meet, as
   before.
+- The same framing (KI-849, SW-110, `FRAMING_CUT.same` in
+  `stage/framing.ts`): two framings are the same at a cut only within the
+  keys' own rounding at the closest zoom, 0.2% of the frame in zoom and
+  in aim (it was 1%). A smaller shift is carried on, joined and counted
+  (REFRAME) like any other; the judge's-bench step (`near` in
+  `stage/owners.ts`) compares two keys within that rounding with a hair
+  to spare, so a camera one rounding apart runs on across the cut.
 - The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
   a place remembers the pose each person ends a shot in; whoever is
   already there at the cut comes on in it, in place of the drawing's base

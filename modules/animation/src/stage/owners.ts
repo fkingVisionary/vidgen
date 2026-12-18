@@ -53,8 +53,15 @@ const SIDE_GAP = 0.01;
 const ROUNDED = 0.001;
 
 const L = RENDER_LIMITS.stage;
-/** Two camera keys the same but for the framing's rounding. */
-const near = (a: { zoom: number; x: number; y: number }, b: { zoom: number; x: number; y: number }) => Math.abs(a.zoom - b.zoom) <= ROUNDED && Math.abs(a.x - b.x) <= ROUNDED && Math.abs(a.y - b.y) <= ROUNDED;
+/**
+ * Two camera keys the same but for the framing's rounding. Measured with a hair to spare (KI-849): 0.135 less 0.134 is
+ * a little more than a thousandth in floating point, so two keys one rounding apart read as a move, and story 1's court
+ * (SH091 to SH092) was not run on across its cut.
+ */
+const near = (a: { zoom: number; x: number; y: number }, b: { zoom: number; x: number; y: number }) => {
+  const within = (u: number, v: number) => Math.abs(u - v) <= ROUNDED + 1e-9;
+  return within(a.zoom, b.zoom) && within(a.x, b.x) && within(a.y, b.y);
+};
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const SIDES = new Set(['left', 'right', 'top', 'bottom']);
 

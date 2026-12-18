@@ -18,8 +18,13 @@ export const FRAMING_CUT = {
   minRatio: 1.3,
   /** Or that moves the picture by at least this share of the frame (either way). */
   minShift: 0.25,
-  /** Under this (zoom factor less 1, and share of the frame) the framing is already the same. */
-  same: 0.01,
+  /**
+   * Under this (zoom factor less 1, and share of the frame) the framing is already the same: the keys' own rounding (a
+   * thousandth of the set) at the closest zoom, 2 (KI-849). It was 1%: a fifth of a person's width at a cut, twenty
+   * pixels of the 1080p copy and forty of the 4K one, read as the same framing, and story 1 still had four such twitches
+   * at straight cuts within one place (0.3% to 0.5% of the frame, left by later steps after the framing was carried on).
+   */
+  same: 0.002,
 } as const;
 
 /** A cut between two framings of one place that changes them plainly: at least `minRatio` wider or tighter, or aimed `minShift` of the frame elsewhere. */
