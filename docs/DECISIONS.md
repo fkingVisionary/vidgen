@@ -5042,3 +5042,34 @@ a floor of their own, no new service, no prompt changed, no spend). KI-856.
 Alternatives not taken: walk them on along their floor's line (they would float across the wall and the dock in front of
 it); put the judge into the empty court's shot (it changes the plan's establishing shot, which the narrator presents);
 accept the APPEAR at a straight cut (the check would count a person appearing from nowhere).
+
+## SW-118: A head is measured without the paper round it
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the step that measures each
+drawing, no new service, no prompt changed, no spend). KI-857.
+
+-  **Why.** Story 1's district court judge raises a stamp over their head in one drawing. The picture model left paper
+  white between their arms and their head, which the gap clearing keeps (the arms close it in), and the head's measure,
+  the largest disc inside it, took that paper in: a head of 0.209 of the picture's height for one of 0.143. The drawing
+  was shown at 1.07 rather than 1.2 and passed as on the judge's model, its head two thirds the size of their other
+  drawings'. A reviewer saw the head drop at the change of pose and jump back at the next cut.
+-  **What is decided.** A head's disc more than 5% paper white (the paper-gap finder's near-white) is found again over
+  the drawing with its paper clear, and that disc is the head: it sizes the drawing, checks it against its person's
+  model, gives its outline and places it across the picture. A disc found again under half the first's size, or with
+  its middle out of the first's rows, is not a head (a face left unpainted: its hair, or the body below, would be read
+  as it); the first stands.
+-  **What is built.** `headDiscOfPicture` and `HEAD_PAPER` in `stage/pose-scale.ts`; `figureOf` reads the picture's
+  colours with its alpha.
+-  **Cost.** None.
+-  **Tests.** 5 new in the pose model's tests. Of 9 deliberate breaks, all 9 failed a test. Story 1's 319 drawings: 2
+  measured differently (the stamp drawing, now off the judge's model at 0.68; a clerk carrying a card stack, whose head
+  was placed on the stack); the people's references unchanged. Story 1 (no spend, the plan's staging): SH094's judge
+  keeps their gavel drawing and SH095 opens on it; continuity flags 6, stage issues 0, heads on set lines 30, things
+  barely in the frame as before.
+-  **Left.** The stamp drawing is left out where another drawing of the judge stands in, not drawn again (KI-798). A
+  face left unpainted is still measured with its white, and is not caught as off the model.
+
+Alternatives not taken: tell a head by skin colour (back views, helmets and hats show little skin, and their measure is
+right); clear only the patch of paper inside the disc (in the stamp drawing no head was then told apart); drop the
+head's disc where it takes in paper (the drawing would be sized by its width and area alone, which the stack and the
+raised arms widen).

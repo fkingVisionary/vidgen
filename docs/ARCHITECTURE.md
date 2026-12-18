@@ -4911,6 +4911,13 @@ or a drawing.
   shown where another drawing of the same person in the shot holds them
   the same way; else it is shown and the report says it wants drawing
   again.
+- The head over paper (KI-857, SW-118, `headDiscOfPicture` in
+  `stage/pose-scale.ts`): a head's disc more than `HEAD_PAPER` (5%)
+  paper white (the paper-gap finder's near-white) is found again with
+  the paper clear, and that disc sizes the pose, is its head's outline
+  and places it across the picture. One found again under half the
+  first's size, or with its middle out of the first's rows, is not the
+  head (a face left unpainted); the first stands.
 - Objects after a cutaway (KI-797, `objectsKept` and `stillThere` in
   `stage/prop-cuts.ts`): after at most `MAX_CUTAWAYS` scenes elsewhere, an
   object left in a place is still there unless the story showed it

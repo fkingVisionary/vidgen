@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import type { PlannedScene } from './plan.ts';
-import { OFF_MODEL, POSE_SCALE, figureSizeOf, headDiscOfAlpha, headForBodyOf, headShareOfAlpha, measurePoses, offModel, poseScaleOf, poseScales, referenceOf, withoutOffModel, type FigureSize } from './pose-scale.ts';
+import { HEAD_PAPER, OFF_MODEL, POSE_SCALE, figureSizeOf, headDiscAtOfAlpha, headDiscOfAlpha, headDiscOfPicture, headForBodyOf, headShareOfAlpha, measurePoses, offModel, poseScaleOf, poseScales, referenceOf, withoutOffModel, type FigureSize } from './pose-scale.ts';
 
 /**
  * KI-726 and KI-796: one head size per person through every change of pose, and no drawing off its person's model.
@@ -301,6 +301,144 @@ describe('what a render measures of its drawings (KI-796)', () => {
     expect([...measured.offModel.keys()]).toEqual([JUDGE('stamp')]);
   });
 });
+
+/**
+ * figure() with paper drawn in (opaque white, as the picture model leaves it): `round` past the head on every side,
+ * held up between raised arms with a stamp's bar over it, or `beside` the head to its right (a stack carried at the
+ * head); `face`: the head's fill, outlined and with hair when not black; `sheet`: the paper's colour.
+ */
+async function papered(head: number, body: number, { round = 0, beside = 0, face = '#000', sheet = '#fff' }: { round?: number; beside?: number; face?: string; sheet?: string }, w = 100): Promise<Uint8Array> {
+  const h = 200;
+  const r = Math.round((head * h) / 2);
+  const p = Math.round(round * h);
+  const b = Math.round(beside * h);
+  const top = p + 8;
+  const bw = Math.round(body * w);
+  const x0 = w / 2 - r - p;
+  const parts = [
+    ...(p ? [`<rect x="${x0}" y="${top - p}" width="${2 * (r + p)}" height="${2 * (r + p)}" fill="${sheet}"/>`, `<rect x="${x0 - 6}" y="${top - p - 4}" width="${2 * (r + p) + 12}" height="4" fill="#000"/>`, `<rect x="${x0 - 6}" y="${top - p}" width="6" height="${2 * (r + p)}" fill="#000"/>`, `<rect x="${w / 2 + r + p}" y="${top - p}" width="6" height="${2 * (r + p)}" fill="#000"/>`] : []),
+    ...(b ? [`<rect x="${w / 2}" y="${top}" width="${r + b}" height="${2 * r + b}" fill="#fff"/>`] : []),
+    `<circle cx="${w / 2}" cy="${top + r}" r="${r}" fill="${face}"${face === '#000' ? '' : ' stroke="#000" stroke-width="3"'}/>`,
+    ...(face === '#000' ? [] : [`<rect x="${w / 2 - r}" y="${top - 2}" width="${2 * r}" height="${Math.round(r / 3)}" fill="#000"/>`]),
+    `<rect x="${(w - bw) / 2}" y="${top + 2 * r}" width="${bw}" height="${h - top - 2 * r}" fill="#000"/>`,
+  ];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${parts.join('')}</svg>`;
+  return new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
+}
+
+/** A picture's pixels, four channels to a pixel, and its alpha channel. */
+async function pixelsOf(bytes: Uint8Array): Promise<{ rgba: Uint8Array; alpha: Uint8Array; width: number; height: number }> {
+  const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const alpha = new Uint8Array(info.width * info.height);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * info.channels + info.channels - 1]!;
+  return { rgba: new Uint8Array(data), alpha, width: info.width, height: info.height };
+}
+
+describe('a head measured over paper is measured again with the paper clear (KI-857)', () => {
+  it('paper held up round the head between raised arms is not the head: the head is measured without it', async () => {
+    // Story 1's district court judge raising a stamp: the paper between their arms and head read as a head a third larger.
+    const plain = (await figureSizeOf(await papered(0.3, 0.5, {})))!;
+    const bytes = await papered(0.3, 0.5, { round: 0.06 });
+    const { rgba, alpha, width, height } = await pixelsOf(bytes);
+    const first = headDiscAtOfAlpha(alpha, width, height)!;
+    expect(first.disc).toBeGreaterThan(1.3 * plain.disc!);
+    const found = headDiscOfPicture(rgba, 4, alpha, width, height)!;
+    expect(found.offPaper).toBe(true);
+    expect(found.at.disc).toBeCloseTo(plain.disc!, 1);
+    expect(Math.abs(found.at.disc - plain.disc!)).toBeLessThan(0.015);
+    // The head's outline is read with the paper clear: no paper is left where the head was found.
+    expect(found.alpha.filter((v) => v > 0).length).toBeLessThan(alpha.filter((v) => v > 0).length);
+    const size = (await figureSizeOf(bytes))!;
+    expect(size.disc).toBe(found.at.disc);
+    // Paper a touch off white is paper; a pale tint the cartoon paints is not.
+    const offWhite = await pixelsOf(await papered(0.3, 0.5, { round: 0.06, sheet: '#fafaf3' }));
+    expect(headDiscOfPicture(offWhite.rgba, 4, offWhite.alpha, offWhite.width, offWhite.height)!.offPaper).toBe(true);
+    for (const sheet of ['#f2c9a0', '#e6e6e6', '#fff0d8']) {
+      const tinted = await pixelsOf(await papered(0.3, 0.5, { round: 0.06, sheet }));
+      const kept = headDiscOfPicture(tinted.rgba, 4, tinted.alpha, tinted.width, tinted.height)!;
+      expect(kept.offPaper).toBe(false);
+      expect(kept.at.disc).toBeCloseTo(first.disc, 3);
+    }
+  });
+
+  it('a stack of paper carried beside the head: the head is measured, and placed across the picture, by its own disc', async () => {
+    const bytes = await papered(0.3, 0.5, { beside: 0.08 });
+    const { rgba, alpha, width, height } = await pixelsOf(bytes);
+    // Found over the alpha alone, the disc sits on the stack, right of the head.
+    expect(headDiscAtOfAlpha(alpha, width, height)!.x / width).toBeGreaterThan(0.6);
+    const size = (await figureSizeOf(bytes))!;
+    expect(size.headX).toBeCloseTo(0.5, 1);
+    expect(Math.abs(size.headX! - 0.5)).toBeLessThan(0.02);
+    expect(headDiscOfPicture(rgba, 4, alpha, width, height)!.offPaper).toBe(true);
+    const measured = await measurePoses([CLERK_STACK], async (p) => (p === CLERK_STACK ? bytes : null));
+    expect(measured.heads.get(CLERK_STACK)!.x).toBe(size.headX);
+  });
+
+  it('a disc as found stands: white under HEAD_PAPER of it (eyes), a tinted face, and a face left unpainted', async () => {
+    const plain = await figureSizeOf(await papered(0.3, 0.5, {}));
+    const eyes = await pixelsOf(await papered(0.3, 0.5, {}));
+    // Two white eyes in a black head: under HEAD_PAPER of the disc.
+    for (const [x, y] of [[40, 38], [60, 38]] as const)
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) eyes.rgba.fill(255, ((y + dy) * eyes.width + x + dx) * 4, ((y + dy) * eyes.width + x + dx) * 4 + 3);
+    const withEyes = headDiscOfPicture(eyes.rgba, 4, eyes.alpha, eyes.width, eyes.height)!;
+    expect(withEyes.offPaper).toBe(false);
+    expect(withEyes.at.disc).toBe(plain!.disc);
+    // A face the cartoon tints is never paper.
+    const skin = await papered(0.3, 0.5, { face: '#f2c9a0' });
+    const tinted = await pixelsOf(skin);
+    expect(headDiscOfPicture(tinted.rgba, 4, tinted.alpha, tinted.width, tinted.height)!.offPaper).toBe(false);
+    // A face left white: with the paper clear only its outline and hair are left, far smaller: the paper was the head.
+    const white = await papered(0.3, 0.5, { face: '#fff' });
+    const unpainted = await pixelsOf(white);
+    const found = headDiscOfPicture(unpainted.rgba, 4, unpainted.alpha, unpainted.width, unpainted.height)!;
+    expect(found.offPaper).toBe(false);
+    expect(found.at).toEqual(headDiscAtOfAlpha(unpainted.alpha, unpainted.width, unpainted.height));
+    expect((await figureSizeOf(white))!.disc).toBe((await figureSizeOf(skin))!.disc);
+    // A face left white under a cap of hair, on a slight body: with the paper clear the hair is read as the head, a
+    // third of its size in the face's own rows (story 1's staff member counting notes).
+    const alpha = alphaOf(120, 240, [{ disc: [60, 44, 40] }, { disc: [60, 14, 14] }, { bar: [52, 84, 68, 240] }]);
+    const face = alphaOf(120, 240, [{ disc: [60, 44, 40] }]);
+    const dark = alphaOf(120, 240, [{ disc: [60, 14, 14] }, { bar: [52, 84, 68, 240] }]);
+    const rgba = new Uint8Array(120 * 240 * 4);
+    for (let i = 0; i < alpha.length; i++) {
+      rgba[i * 4 + 3] = alpha[i]!;
+      if (face[i] && !dark[i]) rgba.fill(255, i * 4, i * 4 + 3);
+    }
+    const capped = headDiscOfPicture(rgba, 4, alpha, 120, 240)!;
+    expect(capped.offPaper).toBe(false);
+    expect(capped.at).toEqual(headDiscAtOfAlpha(alpha, 120, 240));
+    expect(HEAD_PAPER).toBeLessThan(0.1);
+  });
+
+  it('a grey picture is read by its one grey channel', async () => {
+    const { rgba, alpha, width, height } = await pixelsOf(await papered(0.3, 0.5, { round: 0.06 }));
+    const grey = new Uint8Array(width * height * 2);
+    for (let i = 0; i < width * height; i++) {
+      grey[i * 2] = rgba[i * 4]!;
+      grey[i * 2 + 1] = rgba[i * 4 + 3]!;
+    }
+    expect(headDiscOfPicture(grey, 2, alpha, width, height)).toEqual(headDiscOfPicture(rgba, 4, alpha, width, height));
+    expect(headDiscOfPicture(new Uint8Array(0), 4, new Uint8Array(0), 0, 0)).toBeNull();
+  });
+
+  it('a drawing whose head the paper made read as large as their reference’s is found off the model', async () => {
+    // The judge's base and the stamp drawing have small heads, most of their drawings the cartoon's big round head.
+    const files = new Map([
+      [JUDGE('base'), await figure(0.2, 0.4)],
+      [JUDGE('crumpling-card'), await figure(0.29, 0.4)],
+      [JUDGE('gavel-down'), await figure(0.33, 0.4)],
+      [JUDGE('nodding'), await figure(0.36, 0.4)],
+      [JUDGE('stamp-raised'), await papered(0.2, 0.4, { round: 0.06 })],
+    ]);
+    const measured = await measurePoses(['crumpling-card', 'gavel-down', 'nodding', 'stamp-raised'].map(JUDGE), async (p) => files.get(p) ?? null);
+    expect([...measured.references]).toEqual([[JUDGE('base'), JUDGE('gavel-down')]]);
+    expect([...measured.offModel.keys()].sort()).toEqual([JUDGE('base'), JUDGE('stamp-raised')]);
+    expect(measured.offModel.get(JUDGE('stamp-raised'))).toBeLessThan(1 / OFF_MODEL);
+    expect(measured.sizes.get(JUDGE('stamp-raised'))!.disc).toBeCloseTo(measured.sizes.get(JUDGE('base'))!.disc!, 1);
+  });
+});
+
+const CLERK_STACK = 'cast/characters/clerk/carrying-card-stack.png';
 
 const pose = (atMs: number, name: string, extra: Partial<StagePose> = {}): StagePose => ({ atMs, sprite: JUDGE(name), ...extra });
 const actor = (id: string, poses: StagePose[], extra: Partial<StageActor> = {}): StageActor => ({ id, poses, x: 0.5, y: 0.95, height: 0.5, enter: { atMs: 0, from: 'none' }, hops: [], talk: [], zIndex: 10, ...extra });

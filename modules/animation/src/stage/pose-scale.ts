@@ -82,6 +82,18 @@ export const OFF_MODEL = 1.25;
 const HEAD_ROW = 0.85;
 /** The widest a pose picture may be against its height for its head to be placed by: a lying or flying figure's head is not at its top. */
 const UPRIGHT = 1.2;
+/**
+ * Paper (KI-857): the paper-gap finder's near-white (providers' vision/gaps.ts): opaque past `alpha`, every channel at
+ * least `min`, the channels within `spread` of each other. The cartoon's faces are tinted: paper is never a head.
+ */
+const PAPER = { alpha: 200, min: 240, spread: 12 } as const;
+/** A head's disc more than this share paper is a held thing's, or takes in the paper round the head: it is found again with the paper clear (KI-857). */
+export const HEAD_PAPER = 0.05;
+/**
+ * A disc found again with the paper clear and smaller than this share of the first, or out of the first's rows (a
+ * body's), is not the head: the paper was the head's own (a face left unpainted); the first stands (KI-857).
+ */
+const PAPER_HEAD_LEAST = 0.5;
 /** A pose moved by less than this share of the actor's height stays where it is (a pixel or two). */
 const SHIFT_NOISE = 0.005;
 /**
@@ -112,18 +124,22 @@ export async function figureSizeOf(bytes: Uint8Array): Promise<FigureSize | null
 /** A picture's measures (figureSizeOf), its head's outline (headShapeOfAlpha) and its figure's (outlineOfAlpha), from one reading of it. */
 export async function figureOf(bytes: Uint8Array): Promise<{ size: FigureSize | null; shape: HeadShape | null; outline?: Uint8Array | null }> {
   try {
-    const { data, info } = await sharp(bytes).ensureAlpha().extractChannel('alpha').raw().toBuffer({ resolveWithObject: true });
-    const { width, height } = info;
+    const { data: rgba, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const { width, height, channels } = info;
     if (!width || !height) return { size: null, shape: null };
+    const data = new Uint8Array(width * height);
+    for (let i = 0; i < data.length; i++) data[i] = rgba[i * channels + channels - 1]!;
     const head = headShareOfAlpha(data, width, height);
     let solid = 0;
     for (let i = 0; i < width * height; i++) if (data[i]! > SOLID) solid++;
     if (!head || !solid) return { size: null, shape: null };
-    const headX = headXOfAlpha(data, width, height);
-    const at = headDiscAtOfAlpha(data, width, height);
+    const found = headDiscOfPicture(rgba, channels, data, width, height);
+    const at = found?.at ?? null;
+    // A head found again off the paper is placed by its disc: the head band's widest runs are the paper's (KI-857).
+    const headX = found?.offPaper ? at!.x / width : headXOfAlpha(data, width, height);
     const disc = at?.disc ?? null;
     const size = { head, area: solid / (height * height), ...(headX === null ? {} : { headX, aspect: width / height }), ...(disc === null ? {} : { disc }) };
-    return { size, shape: at ? headShapeOf(data, width, height, at) : null, outline: outlineOfAlpha(data, width, height) };
+    return { size, shape: found ? headShapeOf(found.alpha, width, height, found.at) : null, outline: outlineOfAlpha(data, width, height) };
   } catch {
     return { size: null, shape: null };
   }
@@ -317,6 +333,56 @@ function distancePass(f: Float64Array, n: number, d: Float64Array, v: Int32Array
  */
 export function headDiscOfAlpha(alpha: Uint8Array, width: number, height: number): number | null {
   return headDiscAtOfAlpha(alpha, width, height)?.disc ?? null;
+}
+
+/**
+ * The head's disc in a picture, its paper told from it (KI-857): the disc over its alpha channel (headDiscAtOfAlpha),
+ * unless more than HEAD_PAPER of it is paper. That disc may not be the head's: story 1's district court judge raising a
+ * stamp over their head had the paper the picture model left between their arms and their head read as head (the head
+ * a third larger than it is: the drawing passed as on the judge's model and their head dropped at the change of pose),
+ * and a clerk carrying a stack of paper had the stack read as their head. Then it is found again over the figure with
+ * its paper clear. One smaller than PAPER_HEAD_LEAST of the first, or none, or one with its middle out of the first's
+ * rows (a white face cleared leaves the body below to be read as a head), means the paper was the head's own (a face
+ * left unpainted): the first stands. `rgba`: the picture's pixels, `channels` to a pixel, the last its alpha; `alpha`:
+ * that channel. With the disc, the alpha it was found over (the head's outline is read over it) and whether it was
+ * found again off the paper. null: no head told apart.
+ */
+export function headDiscOfPicture(
+  rgba: Uint8Array,
+  channels: number,
+  alpha: Uint8Array,
+  width: number,
+  height: number,
+): { at: { disc: number; x: number; y: number; r: number }; alpha: Uint8Array; offPaper: boolean } | null {
+  const at = headDiscAtOfAlpha(alpha, width, height);
+  if (!at) return null;
+  // Its colour channels: three, or one grey (a grey picture's alpha is its second).
+  const colours = channels >= 4 ? 3 : 1;
+  const paper = (i: number): boolean => {
+    if (alpha[i]! <= PAPER.alpha) return false;
+    let lo = 255;
+    let hi = 0;
+    for (let c = 0; c < colours; c++) {
+      const v = rgba[i * channels + c]!;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return lo >= PAPER.min && hi - lo <= PAPER.spread;
+  };
+  let inside = 0;
+  let white = 0;
+  for (let y = Math.max(0, Math.floor(at.y - at.r)); y <= Math.min(height - 1, Math.ceil(at.y + at.r)); y++)
+    for (let x = Math.max(0, Math.floor(at.x - at.r)); x <= Math.min(width - 1, Math.ceil(at.x + at.r)); x++) {
+      if ((x + 0.5 - at.x) ** 2 + (y + 0.5 - at.y) ** 2 > at.r * at.r || alpha[y * width + x]! <= SOLID) continue;
+      inside++;
+      if (paper(y * width + x)) white++;
+    }
+  if (!inside || white / inside <= HEAD_PAPER) return { at, alpha, offPaper: false };
+  const clear = new Uint8Array(alpha.length);
+  for (let i = 0; i < alpha.length; i++) clear[i] = paper(i) ? 0 : alpha[i]!;
+  const again = headDiscAtOfAlpha(clear, width, height);
+  const head = again && again.disc >= PAPER_HEAD_LEAST * at.disc && Math.abs(again.y - at.y) <= at.r;
+  return head ? { at: again, alpha: clear, offPaper: true } : { at, alpha, offPaper: false };
 }
 
 /** The head's disc (headDiscOfAlpha) and where its middle is in the picture (px: across, down). */
