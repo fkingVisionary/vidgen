@@ -313,7 +313,11 @@ describe('in the scene builder (KI-828)', () => {
     expect({ ...aside.params, actors: p.actors }).toEqual(p);
     expect(RenderStageParams.safeParse(aside.params).success).toBe(true);
     expect(aside.replaces).toEqual([cornered]);
-    expect(aside.notes).toEqual(["1 person(s) with no way off clear of the narrator's corner walk off, or stay to the end of the shot, rather than shrink away to nothing where they stand, he stepping aside for this shot (KI-828)"]);
+    expect(aside.notes).toEqual([
+      "1 person(s) with no way off clear of the narrator's corner walk off, or stay to the end of the shot, rather than shrink away to nothing where they stand, he stepping aside for this shot (KI-828)",
+      // No walking drawing of theirs to walk off in (KI-859).
+      'a2 still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)',
+    ]);
     expect(aside.why).toBe('someone has no way off clear of his corner and would shrink away to nothing (KI-828)');
     const played = checked(b).map((x) => (x.id === 'SH001' ? { ...x, params: aside.params } : x));
     expect(continuityFlags(played)).toEqual([]);

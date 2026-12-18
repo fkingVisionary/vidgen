@@ -4926,6 +4926,14 @@ or a drawing.
   mirrored (`headedRight`), so it heads right as the stage takes every
   drawing to, and is sized, placed and rendered mirrored. Both feet down,
   the foot under the head, or a walk backwards: left as drawn.
+- Walking on and off in stride (KI-859, SW-120, `walksInStride` and
+  `walkFor` in `stage/walking.ts`): someone walking on or off by a side in
+  a standing drawing takes a walking drawing of theirs the story uses
+  while they move (arriving: `ARRIVE_MS`; going: to the shot's end), one
+  naming no way of its own and holding what the standing drawing holds.
+  The scene builder walks people so in each shot's staging and again once
+  every way on and off is final; anyone left gliding is noted and counted
+  by the continuity check (`GLIDE`, asked for with `glides`).
 - Objects after a cutaway (KI-797, `objectsKept` and `stillThere` in
   `stage/prop-cuts.ts`): after at most `MAX_CUTAWAYS` scenes elsewhere, an
   object left in a place is still there unless the story showed it

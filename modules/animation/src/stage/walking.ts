@@ -354,3 +354,121 @@ export function stillWhenStanding(
   ].filter((n): n is string => n !== null);
   return changed ? { params: { ...p, actors }, notes } : { params: p, notes };
 }
+
+// ── Walking on and off in a walking drawing (KI-859) ─────────────────────────────────────────────────────────────
+//
+// Someone who walks on or off by a side does so in the drawing they stand in. Story 1 rebuilt slid 31 people on or off
+// in a standing drawing (13 on, 18 off), an officer standing guard or a man holding two boxes gliding across the floor
+// like a piece on a board. Where the person has a drawing of theirs on the move holding what the standing one holds
+// (nothing, where it holds nothing), they walk on and off in it: from setting off until they arrive (ARRIVE_MS), and
+// from setting off to the shot's end, standing in their own drawing in between. A walk drawn going a way of its own
+// (away, back, to one side, looking round, towards us) is drawn for its own beat and is not taken; nor is one holding
+// anything the standing drawing does not, or nothing where it holds something: they would be seen to pick it up or
+// drop it.
+
+/** Words of a walking drawing's key naming a way of its own (away, back, to one side, looking round, towards us): drawn for a beat. */
+const OWN_WAY = /^(?:away|back|backward|backwards|reverse|reversing|left|right|look|looking|glance|glancing|around|round|toward|towards|camera|viewer)$/;
+
+/** The things a person is drawn holding in a pose: the things its key holds, or, where it names no holding, any of its words that is a thing held in another of their drawings (`papers` in `unfolding-papers`). */
+function heldThings(sprite: string, heldWords: ReadonlySet<string>): { things: Set<string>; ways: Set<string>; holds: boolean } {
+  const h = heldIn(sprite);
+  const things = h.holds ? h.things : new Set([...h.things].filter((w) => heldWords.has(w)));
+  return { things, ways: h.ways, holds: h.holds || things.size > 0 };
+}
+
+/**
+ * The drawing on the move a person walks on or off in for a drawing they stand in (KI-859): one of their drawings on
+ * the move (`drawings`, movingAs 'walk', no way of its own, `has` it) that names no thing the standing drawing does not
+ * hold; holding something where it holds something (a thing of it, or held the same way where the walk names no
+ * thing), nothing where it holds nothing. The one holding most alike first, then a walk or a run over a step or coming
+ * in, then the one the story uses most. Null: none.
+ */
+export function walkFor(sprite: string, drawings: ReadonlyMap<string, number>, has: (path: string) => boolean): string | null {
+  const heldWords = new Set([...drawings.keys()].flatMap((d) => (heldIn(d).holds ? [...heldIn(d).things] : [])));
+  const want = heldThings(sprite, heldWords);
+  const scored = [...drawings.keys()]
+    .filter((d) => movingAs(d) === 'walk' && has(d) && !wordsOf(d).some((w) => OWN_WAY.test(w)))
+    .map((d) => {
+      const got = heldIn(d);
+      const things = [...got.things].filter((w) => want.things.has(w)).length;
+      const ways = [...got.ways].filter((w) => want.ways.has(w)).length;
+      const names = [...got.things].every((w) => want.things.has(w));
+      const fits = names && (want.holds ? got.holds && (things > 0 || (!got.things.size && ways > 0)) : !got.holds);
+      return { d, fits, score: things * 2 + ways, walks: wordsOf(d).some((w) => MOVING_WORD.test(w)) ? 1 : 0, uses: drawings.get(d) ?? 0 };
+    })
+    .filter((c) => c.fits)
+    .sort((x, y) => y.score - x.score || y.walks - x.walks || y.uses - x.uses || x.d.localeCompare(y.d));
+  return scored[0]?.d ?? null;
+}
+
+/** The end of the note naming who still glides on or off (KI-859), after their ids. */
+export const GLIDE_NOTE = ' still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)';
+
+/**
+ * People walk on and off in a walking drawing of theirs (KI-859): someone who walks on or off by a side standing in a
+ * drawing not on the move (a standing one: not seated, crouching or kneeling) takes the drawing on the move walkFor
+ * gives for it from setting off until they arrive (ARRIVE_MS), and from setting off to the shot's end; a stand of
+ * STEP_MS or less between the two is walked through. Anyone whose poses would then be more than the render takes, or
+ * with no such drawing, glides on or off as before; the notes say who walks and who still glides.
+ */
+export function walksInStride(
+  p: RenderStageParams,
+  sceneMs: number,
+  o: { drawn: DrawnPoses; has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined },
+): { params: RenderStageParams; notes: string[]; glides: string[] } {
+  const walked: string[] = [];
+  const glides: string[] = [];
+  let changed = false;
+  const side = (w: string | undefined) => w === 'left' || w === 'right';
+  const actors = p.actors.map((a) => {
+    const spans: [number, number][] = [];
+    if (side(a.enter.from)) spans.push([a.enter.atMs, a.enter.atMs + ARRIVE_MS]);
+    if (a.exit && side(a.exit.to)) spans.push([a.exit.atMs, sceneMs]);
+    if (!spans.length) return a;
+    // A stand of STEP_MS or less between arriving and setting off again is walked through.
+    const ways = spans.reduce<[number, number][]>((m, s) => {
+      const last = m[m.length - 1];
+      if (last && s[0] - last[1] <= STEP_MS) last[1] = Math.max(last[1], s[1]);
+      else m.push([s[0], s[1]]);
+      return m;
+    }, []);
+    let poses = [...a.poses].sort((x, y) => x.atMs - y.atMs);
+    let mine = false;
+    for (const [s, e] of ways) {
+      const showing = poseShowing({ poses }, s).sprite;
+      const who = whoOf(showing);
+      // A standing drawing (not on the move, frozen mid-step, seated, crouching or kneeling).
+      if (!who || !standingPose(showing, o.poseScale)) continue;
+      const walk = walkFor(showing, o.drawn.get(who) ?? new Map<string, number>(), o.has);
+      if (!walk) {
+        glides.push(a.id);
+        continue;
+      }
+      const out: StagePose[] = [];
+      poses.forEach((pose, i) => {
+        const from = i === 0 ? 0 : pose.atMs;
+        const to = poses[i + 1]?.atMs ?? Number.POSITIVE_INFINITY;
+        if (pose.sprite !== showing || to <= s || from >= e) return void out.push(pose);
+        if (from < s) out.push(pose);
+        out.push({ atMs: from < s ? s : pose.atMs, sprite: walk });
+        if (to > e && e < sceneMs) out.push({ ...pose, atMs: e });
+      });
+      // Every pose that started in the way keeps its start (a turn starts one, KI-740: its head is kept from there).
+      poses = out;
+      mine = true;
+    }
+    if (!mine) return a;
+    if (poses.length > RENDER_LIMITS.stage.maxPoses) {
+      glides.push(a.id);
+      return a;
+    }
+    walked.push(a.id);
+    changed = true;
+    return { ...a, poses };
+  });
+  const notes = [
+    walked.length ? `${walked.join(', ')} walk on or off in a walking drawing of theirs rather than glide in a standing one (KI-859)` : null,
+    glides.length ? `${[...new Set(glides)].join(', ')}${GLIDE_NOTE}` : null,
+  ].filter((n): n is string => n !== null);
+  return { params: changed ? { ...p, actors } : p, notes, glides: [...new Set(glides)] };
+}

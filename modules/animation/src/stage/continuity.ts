@@ -11,6 +11,7 @@ import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
+import { standingPose } from './walking.ts';
 import { SAME_SPOT, SEEN_SCALE, TAKE_SEEN_MS, brought, inSet, stillThere, takersOf, thingItself } from './prop-cuts.ts';
 import { FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
 import { thoughtFaultAt } from './thoughts.ts';
@@ -70,6 +71,9 @@ import { SAME_LINE } from './scale.ts';
  *   with a second or more of their shot left, most for want of a way off clear of the narrator's corner (KI-814). The
  *   scene builder has them walk off by a side, or stay to the shot's end, where it can (places.ts noPopAways): this
  *   says where one still goes so.
+ * - GLIDE (KI-859): someone walks on or off by a side in a drawing not on the move, a standing figure slid across the
+ *   floor (glideFlags). Story 1 as the system stages it had 31 so (13 on, 18 off). The scene builder walks them in a
+ *   walking drawing of theirs holding what they hold (walking.ts walksInStride): this says where one still glides.
  * - GROW: someone's head is drawn larger or smaller from one pose to the next, by at least GROW_MIN (`headSize`: each
  *   drawing's head against its height, pose-scale.ts; each pose at its own scale). Poses are sized so that it is not:
  *   this says where the measures of a drawing disagree, or a pose was sized by hand.
@@ -113,7 +117,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL' | 'ABOARD';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'GLIDE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL' | 'ABOARD';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -140,6 +144,8 @@ export interface ContinuityOptions {
   aboard?: { sentences: ReadonlyMap<string, readonly string[]>; vehicles: ReadonlyMap<string, string> } | undefined;
   /** How the stage moves its things (a thing's size as it comes on); default the cartoon's. */
   motion?: StageMotion | undefined;
+  /** Whether GLIDE flags someone walking on or off by a side in a drawing not on the move (KI-859). Absent: not checked. */
+  glides?: boolean | undefined;
 }
 
 export interface ContinuityFlag {
@@ -228,7 +234,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: actorXAt(a, ms) + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'GLIDE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -704,6 +710,28 @@ function goneFlags(scenes: readonly ContinuityScene[], j: number, headAt: HeadPl
   }));
 }
 
+/**
+ * GLIDE (KI-859): the people of a shot who walk on or off by a side in a drawing not on the move, each way once: a
+ * standing figure slid across the floor. Not someone seated, crouching or kneeling (`seated`: in a chair, at the
+ * controls), nor a drawing that is no person's.
+ */
+function glideFlags(s: ContinuityScene, seated?: (sprite: string) => boolean): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  return p.actors.flatMap((a) => {
+    const who = personOf(a);
+    if (who === null) return [];
+    const ways = [
+      ...(a.enter.from === 'left' || a.enter.from === 'right' ? [{ ms: a.enter.atMs, how: `walks on from the ${a.enter.from}` }] : []),
+      ...(a.exit && (a.exit.to === 'left' || a.exit.to === 'right') ? [{ ms: a.exit.atMs, how: `walks off to the ${a.exit.to}` }] : []),
+    ];
+    return ways.flatMap(({ ms, how }) => {
+      const sprite = a.poses[poseIndexAt(a.poses, ms)]!.sprite;
+      if (!standingPose(sprite) || seated?.(sprite)) return [];
+      return [{ kind: 'GLIDE' as const, scene: s.id, from: s.id, cutaways: 0, who, detail: `GLIDE ${s.id} ${who} (${poseName(sprite)}): ${how} at ${ms} ms in a drawing not on the move` }];
+    });
+  });
+}
+
 /** POP (KI-827): the people of scene j who pop up from nothing, each once (one returning is the VANISH's). */
 function popFlags(scenes: readonly ContinuityScene[], j: number, headAt: HeadPlace): ContinuityFlag[] {
   const s = scenes[j]!;
@@ -801,6 +829,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   if (o.aboard) out.push(...aboardFlags(scenes, o.aboard, o.large));
   scenes.forEach((_, j) => out.push(...popFlags(scenes, j, headAt)));
   scenes.forEach((_, j) => out.push(...goneFlags(scenes, j, headAt)));
+  if (o.glides) for (const s of scenes) if (s.template === 'stage') out.push(...glideFlags(s, seated));
   scenes.forEach((b, j) => {
     const cut = placeCut(scenes, j);
     if (!cut) return;
@@ -913,7 +942,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no object blinks into the picture, and no thought bubble trails to no one' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no one glides on or off in a standing drawing, no object blinks into the picture, and no thought bubble trails to no one' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)

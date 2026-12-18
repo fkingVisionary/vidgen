@@ -1446,7 +1446,7 @@ describe('the continuity check at the cuts within one place (KI-740)', () => {
 
   it('finds nothing at a clean cut', () => {
     expect(pair([actor('a1', 'crew-1', 0.3), actor('a2', 'crew-2', 0.7, { flip: true })], [here(actor('b1', 'crew-1', 0.3)), here(actor('b2', 'crew-2', 0.7, { flip: true }))])).toEqual([]);
-    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no object blinks into the picture, and no thought bubble trails to no one' });
+    expect(continuityCheck([])).toEqual({ name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no one glides on or off in a standing drawing, no object blinks into the picture, and no thought bubble trails to no one' });
   });
 
   it('VANISH: gone at the cut (back later in the shot, or not in it); APPEAR: there from the first frame, not there before', () => {
@@ -1658,7 +1658,11 @@ describe("someone with no way off clear of the narrator's corner: offered going 
     expect({ ...aside.params, actors: p.actors }).toEqual(p);
     expect(RenderStageParams.safeParse(aside.params).success).toBe(true);
     expect(aside.replaces).toEqual([vanish]);
-    expect(aside.notes).toEqual(["1 person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (1 walking off) (KI-822)"]);
+    expect(aside.notes).toEqual([
+      "1 person(s) still here at the cut, with no way off clear of the narrator's corner, no longer vanish at it, he stepping aside for this shot (1 walking off) (KI-822)",
+      // No walking drawing of theirs to walk off in (KI-859).
+      'a2-out still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)',
+    ]);
     expect(aside.why).toBe('someone still here at the cut has no way off clear of his corner (KI-822)');
     expect(aside.next).toBeUndefined();
     expect(flags(played(b))).toEqual([]);
@@ -1737,6 +1741,7 @@ describe("someone with no way back on clear of the narrator's corner: offered wa
     expect(crew.notes).toEqual([
       "1 person(s) with no way on clear of the narrator's corner come on rather than pop up from nothing where they stand, he stepping aside for this shot (KI-827)",
       "2 person(s) with no way off clear of the narrator's corner walk off, or stay to the end of the shot, rather than shrink away to nothing where they stand, he stepping aside for this shot (KI-828)",
+      'c2, a2-out still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)',
     ]);
     expect(crew.why).toBe('someone has no way on clear of his corner and would pop up from nothing (KI-827); someone has no way off clear of his corner and would shrink away to nothing (KI-828)');
     const aside = b.asides!.get('SH003')!;
@@ -1748,6 +1753,7 @@ describe("someone with no way back on clear of the narrator's corner: offered wa
     expect(aside.replaces).toEqual([pops]);
     expect(aside.notes).toEqual([
       "1 person(s) who went off in the shot before, with no way back on clear of the narrator's corner, walk back on rather than pop up again where they stand, he stepping aside for this shot (KI-823)",
+      'r3 still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)',
     ]);
     expect(aside.why).toBe('someone who went off in the shot before has no way back on clear of his corner (KI-823)');
     expect(aside.next).toBeUndefined();
@@ -1780,6 +1786,7 @@ describe("someone with no way back on clear of the narrator's corner: offered wa
     expect(aside.notes).toEqual([
       "1 person(s) who went off in the shot before, with no way back on clear of the narrator's corner, walk back on rather than pop up again where they stand, he stepping aside for this shot (KI-823)",
       room,
+      'r3 still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)',
     ]);
     // The second crewman and the crew member beside the reader, every way off passing someone, still shrink away as
     // played (KI-828).

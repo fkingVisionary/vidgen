@@ -29,7 +29,7 @@ import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, stil
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
-import { posesDrawn, standingPose, stillWhenStanding, walksAcross, walksOnAndOff } from './walking.ts';
+import { GLIDE_NOTE, posesDrawn, standingPose, stillWhenStanding, walksAcross, walksInStride, walksOnAndOff } from './walking.ts';
 import { needOfPath } from './types.ts';
 import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
@@ -952,11 +952,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const stillParams = stilling && stilling.params !== across.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
     const stood = stilling && stillParams ? guarded(across.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: across.params, notes: [] };
     if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
+    // ...and someone walking on or off by a side in a standing drawing walks in a drawing of theirs on the move holding
+    // what it holds, while they move (KI-859), drawn at its size; one with none such still glides, and a note says so.
+    const striding = drawn ? walksInStride(stood.params, sceneMs, { drawn, has: (sprite) => has(sprite) && !a.offModel?.(sprite), poseScale: a.poseScale }) : null;
+    const strideParams = striding && striding.params !== stood.params ? (a.poseScale ? withPoseScales(striding.params, a.poseScale) : striding.params) : null;
+    const strode = striding && strideParams ? guarded(stood.params, 'walking people on and off in a walking drawing', { ...striding, params: strideParams }) : { params: stood.params, notes: [] };
+    if (striding && (strideParams ? strode.params === strideParams : true)) f.notes.push(...striding.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
     // ...and anyone kept back from a danger faces it (THREAT-1, KI-835).
-    const turning = a.places ? faceTheAction(stood.params, sceneMs, hold, a.seated, facingDanger(stood.params, danger)) : null;
-    const turnedRaw = turning ? guarded(stood.params, 'facing the action', turning) : { params: stood.params, notes: [] };
+    const turning = a.places ? faceTheAction(strode.params, sceneMs, hold, a.seated, facingDanger(strode.params, danger)) : null;
+    const turnedRaw = turning ? guarded(strode.params, 'facing the action', turning) : { params: strode.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
@@ -1641,6 +1647,60 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
           ...(came ? ['someone has no way on clear of his corner and would pop up from nothing (KI-827)'] : []),
           ...(went ? ['someone has no way off clear of his corner and would shrink away to nothing (KI-828)'] : []),
         ].join('; '),
+      });
+    }
+  }
+  // Walking on and off in a walking drawing (KI-859), once every way on and off is final: the passes above (a way on for
+  // someone who would pop up from nothing, a way off for someone who would vanish at the cut or shrink away, a way back
+  // on, and the plays of his steps aside) send people on and off by a side after each shot's own staging walked its
+  // people in stride, so whoever they send in a standing drawing walks in one of theirs on the move as above, each pose
+  // so changed drawn at its size with the head kept in place, where the shot is as good as before in all else (a play of
+  // his step aside as he is away for it: his corner not kept). Nothing else changes; a note names anyone left gliding.
+  if (drawn) {
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const strideOn = (p: RenderStageParams, sceneMs: number, box: NarratorBox | null, noted: readonly string[]): { params: RenderStageParams; notes: string[] } => {
+      const r = walksInStride(p, sceneMs, { drawn, has: (sprite) => has(sprite) && !a.offModel?.(sprite), poseScale: a.poseScale });
+      // Whom a note already names as gliding (the shot's own staging): named once.
+      const named = new Set(noted.filter((n) => n.endsWith(GLIDE_NOTE)).flatMap((n) => n.slice(0, -GLIDE_NOTE.length).split(', ')));
+      const gliding = r.glides.filter((id) => !named.has(id));
+      const glideNotes = gliding.length ? [`${gliding.join(', ')}${GLIDE_NOTE}`] : [];
+      if (r.params === p) return { params: p, notes: glideNotes };
+      const sized = prepared(r.params);
+      const q = { ...r.params, actors: r.params.actors.map((b, k) => (b === p.actors[k] ? b : sized.actors[k]!)) };
+      const ok = asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look });
+      if (!ok) return { params: p, notes: ['walking people on and off in a walking drawing skipped: the shot would not be as good in all else (KI-859)', ...glideNotes] };
+      return { params: ok, notes: [...r.notes.filter((n) => !n.endsWith(GLIDE_NOTE)), ...glideNotes] };
+    };
+    final.forEach((x, i) => {
+      if (x.template !== 'stage') return;
+      const report = reports.find((r) => r.id === x.id);
+      const sceneMs = x.endMs - x.startMs;
+      const on = strideOn(x.params as RenderStageParams, sceneMs, keptBoxes[i] ?? null, report?.notes ?? []);
+      report?.notes.push(...on.notes);
+      if (on.params === x.params) return;
+      final[i] = { ...x, params: on.params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(on.params, sceneMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params: on.params });
+    });
+    const at = new Map(final.map((x, i) => [x.id, i] as const));
+    for (const [id, y] of asides) {
+      const i = at.get(id);
+      const x = i === undefined ? undefined : final[i];
+      if (!x) continue;
+      const on = strideOn(y.params, x.endMs - x.startMs, null, [...(reports.find((r) => r.id === id)?.notes ?? []), ...y.notes]);
+      const following = y.next ? final[at.get(y.next.id) ?? -1] : undefined;
+      const next = y.next && following ? strideOn(y.next.params, following.endMs - following.startMs, keptBoxes[at.get(y.next.id)!] ?? null, []) : null;
+      if (on.params === y.params && on.notes.length === 0 && (!next || next.params === y.next!.params)) continue;
+      asides.set(id, {
+        ...y,
+        params: on.params,
+        notes: [...y.notes, ...on.notes],
+        ...(y.next && next ? { next: { ...y.next, params: next.params } } : {}),
       });
     }
   }

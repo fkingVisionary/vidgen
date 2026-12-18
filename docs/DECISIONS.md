@@ -5111,3 +5111,39 @@ backwards, and each new one would still need checking); turn the person round on
 (every rule that places, spaces and turns people reads which way they face from the flip, and would each need the
 drawing's own way); tell the way from the face (a face in profile is a few pixels; helmets, hats and back views hide
 it).
+
+## SW-120: People walk on and off in a walking drawing of theirs
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the scene builder and a count
+in the continuity check, no new service, no prompt changed, no spend). KI-859.
+
+-  **Why.** Someone who walks on or off by a side keeps the drawing they stand in, so a person standing guard or holding
+  a paper slid across the floor without a step. Story 1 had 30 such walk-ons and walk-offs; five of those people have a
+  drawing of theirs on the move in the story holding what they hold.
+-  **What is decided.** A person walking on or off by a side in a standing drawing takes a walking drawing of theirs
+  while they move: from setting off until they arrive (0.5 s), and from setting off to the shot's end, back in their
+  own drawing as they arrive. The walk is one of the drawings the story already uses for them, drawn on the move and
+  on their model, as for standing someone drawn on the move (SYS-1). It names no way of its own (away, back, left,
+  right, looking, towards the camera) and nothing the standing drawing does not hold, and holds what the standing
+  drawing holds (nothing where it holds nothing). With none, they glide as before; a note says so and the continuity
+  check counts it (GLIDE).
+-  **What is built.** `stage/walking.ts` (`walkFor`, `walksInStride`, `GLIDE_NOTE`). `stage/build.ts` walks people in
+  stride in each shot's own staging and again once every way on and off is final (the later passes and the plays of
+  the narrator's steps aside), there each pose so changed drawn at its size with the head kept in place, where the
+  shot is as good as before in all else. `stage/continuity.ts` counts each glide (`GLIDE`, asked for with `glides`);
+  `stage/job.ts` asks for it, so the render report shows the count.
+-  **Cost.** None.
+-  **Tests.** 16 new in `stage/walk-stride.test.ts`; 5 expectations updated (the notes of the narrator's steps aside
+  now name who still glides; the continuity check's all-clear names glides). Of 22 deliberate breaks, 21 failed a
+  test; turning off the walk in each shot's own staging failed none, as the final pass stands in for it in every test
+  (in story 1 it alone walks SH022's officer: as staged by the final pass, the walking drawing would reach into the
+  narrator's corner).
+  Story 1 (no spend, the plan's staging): 5 now walk (SH002's masked man in his walk carrying, SH015's, SH022's and
+  SH073's officer 3 stepping in, SH120's RKP officer walking holding a paper); GLIDE 30 → 25; continuity flags 6, stage
+  issues 0, heads on set lines 30, drawings off their model 11, as before.
+-  **Left.** The 25 who still glide have no drawing of theirs on the move in the story that holds what they hold. The
+  drawing step could draw a plain walk for each person the plan walks on or off (open: it adds pictures to a render).
+
+Alternatives not taken: any walking drawing of theirs (a walk carrying a bag for someone empty-handed changes what they
+hold mid-shot); a drawing of theirs the story does not use (only the drawings the story already uses are in a render);
+a bob on the standing drawing (still no step; it reads as floating).
