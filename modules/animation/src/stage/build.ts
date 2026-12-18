@@ -205,6 +205,11 @@ export function buildScenes(a: {
    * vehicle the shot stages is shown there, not beside it (INSIDE-1, KI-848). Absent: none.
    */
   closeUps?: { heard: ReadonlyMap<string, readonly HeardWord[]>; look: CloseUpLook; fill?: FillOf | undefined; sentences?: ReadonlyMap<string, readonly string[]> | undefined };
+  /**
+   * The sentences heard over each scene, by its id (aboard.ts sentencesOver): the clock times they name light one
+   * moment of the story alike across places (KI-778, light.ts). Absent: none is read.
+   */
+  sentences?: ReadonlyMap<string, readonly string[]>;
 }): BuiltScenes {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
@@ -396,7 +401,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // Each visit to a place lit with one light, a move in time within one place marked with a dip (KI-765), by the sets
   // the scenes stand in once dressed.
   const sets = withSets(a.planned, has, a.anchorPath);
-  const lit = lightsKept(sets.scenes);
+  const lit = lightsKept(sets.scenes, a.sentences);
   const dressed = { scenes: lit.scenes, notes: [...sets.notes, ...lit.notes] };
   const corner = a.narrator ? narratorZone(a.narrator, a.narrator.aspect).reserved : null;
   const corners = corner ? new Map<string, ClearedCorner>() : undefined;

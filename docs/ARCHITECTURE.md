@@ -4531,6 +4531,26 @@ robbery's roof "dawn", its hangar "pre-dawn": KI-778), and a move in
 time named only by the narration ("That July") is a straight cut, the
 storyboard's own transitions being unused (KI-779).
 
+One moment of the story is lit alike across places (KI-778, SW-111). The
+builder reads the clock times the narration names in the sentences heard
+over each scene (`clocksIn`, the sentences from `sentencesOver` in
+`stage/aboard.ts`): "five twenty-one in the morning", "eight minutes past
+five", "at ten to six", "at five thirty-eight", "half past four", "one in
+the afternoon", "six o'clock", "05:50", "5.50 a.m.", "at noon". A bare
+hour needs a word that makes it a time ("at", "around") or the half of the
+day after it; a count, a year, a span or a thing is not one ("twenty-one
+staff", "in 2009", "around five to ten people", "ten minutes to three
+hours", "a quick one in the evening"). A visit whose first clock time is
+within `MOMENT_MIN` (10 minutes; on a twelve-hour clock unless both name
+the half of the day) of the last one the story named before it takes that
+scene's light, where the lights its words name up to then are all of that
+light's time of day (`SAME_TIME`) and of each other's; a shot that names
+another time of day keeps its own, and a place back after a short cutaway
+is lit as it was left. Story 1's roof at ten to six (SH109, SH110, named
+"dawn") is lit pre-dawn as the hangar at eleven minutes to six (SH045), as
+its hand-made cut lit it. One moment the words do not clock ("meanwhile")
+is not known, so KI-778 is narrowed, not fixed.
+
 ### The narrator through a dip (KI-832, SW-093)
 
 A dip fades the shot out to the style's background and the next in, over

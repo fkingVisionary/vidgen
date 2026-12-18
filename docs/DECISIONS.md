@@ -4789,3 +4789,44 @@ Alternatives not taken: one more pass that matches every cut within one place ag
 bench step already runs its camera on across a cut; it was its comparison that failed); no tolerance at all (the
 keys are rounded to a thousandth of the set, so two framings meant as one could differ by a rounding and every such
 cut would read as changed).
+
+## SW-111: One moment of the story is lit alike across places by the clock times its words name
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the scene builder, no
+new service, no prompt changed, no spend; the owner asked for general rules any story keeps). KI-778 (narrowed).
+
+- **Why.** Story 1 as the system stages it graded the depot roof at ten to six (SH109, SH110) a warm dawn, a minute
+  after the hangar under its pre-dawn blue ("eleven minutes to six", SH045, and SH111 straight after): each place's
+  light comes from its own shots' words (KI-765), and the roof's say "dawn colour wash" where the hangar's say
+  "pre-dawn". Its hand-made cut graded both pre-dawn. A rule lighting a short cutaway as the place it cuts away from
+  was tried and dropped (KI-845): it lit a one-shot flashback wrongly, and the roof is five shots from the hangar.
+- **What is decided.** The narration names when things happen, and one moment is under one light wherever the story
+  shows it. A visit to a place whose words name a clock time within 10 minutes of the last clock time the story named
+  before it is lit as the scene that named it was, where the lights its own words name up to then are all of that
+  light's time of day (night and pre-dawn, pre-dawn and dawn, dawn and daylight, night and candlelight) and of each
+  other's. A shot that names another time of day keeps its own light; a place back after a short cutaway is lit as it
+  was left there (KI-765, as before); a later move in time within a place still dips. Clock times are read in words
+  and figures ("eleven minutes to six", "at ten to six", "five twenty-one in the morning", "at five thirty-eight",
+  "half past four", "one in the afternoon", "six o'clock", "05:50", "5.50 a.m.", "at noon"); a bare hour needs a word
+  that makes it a time ("at", "around") or the half of the day after it; a count, a year, a span or a thing is not
+  one ("twenty-one staff", "in 2009", "around five to ten people", "ten minutes to three hours", "a quick one in the
+  evening"). Two times are one moment within 10 minutes, on a twelve-hour clock unless both name the half of the day.
+- **What is built.** `clocksIn`, `sameMoment`, `MOMENT_MIN` and the moment in `lightsKept` (`stage/light.ts`); the
+  scene builder takes the sentences heard over each scene (`sentences`, `stage/build.ts`), which the render job
+  already reads for things inside vehicles (`sentencesOver`, `stage/job.ts`). A scene lit as a moment says so in its
+  notes and the build's ("SH109: lit pre-dawn as SH045, one moment of the story (5:50 and 5:49)").
+- **Cost.** None.
+- **Tests.** 10 new in `light.test.ts` (story 1's clock times and the shots it changes, other wordings, what is not a
+  clock time, the moment's guards, the scene builder with and without the sentences). Of 14 deliberate breaks, every
+  one failed a test; a first run missed 2, so a test was added for one (a visit that moves to another time of day
+  before its clock time) and the other guard, which another already covered, was removed. Story 1 (no spend, the
+  plan's staging): only SH109 and SH110 change (dawn to pre-dawn), as its hand-made cut graded them; continuity flags
+  14 before and after; empty shots unchanged (8 of 107).
+- **Left.** One moment the words do not clock ("meanwhile", "at that moment") is not known; a set is still painted
+  from its own shot's words (the roof's dawn sky, under the pre-dawn grade, as in the hand-made cut); a time the words
+  name for something other than the scene shown (a log entry read out) counts as the scene's.
+
+Alternatives not taken: a short cutaway lit as the place it cuts away from (KI-845: it lit SH104, a flashback to the
+roof at dawn amid the hangar at midday, as daylight); a story clock asked of the script writer for every beat (a new
+field in the script and the storyboard, for a gap the narration's own words close wherever it names the time); a
+window wider than 10 minutes (story 1's blast at 5:38 and lift-off at 5:50 are two moments of its action).
