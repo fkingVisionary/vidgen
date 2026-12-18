@@ -355,6 +355,27 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
     const silent = Object.assign(new MockVoiceProvider(), { soundEffect: undefined });
     const none = await ensureSounds(deps(fakes(), own(), silent as unknown as SoundLibraryDeps['voice']), sounds);
     expect(none.missing.map((m) => m.why)).toEqual(Array(3).fill('the voice provider makes no sound effects'));
+    // A plan whose sounds may not go in a public video (KI-867): asked once, nothing bought; a paid plan, or one that
+    // could not be told, goes on; a mock voice is never asked.
+    const onPlan = (commercial: boolean | null) => {
+      const asked = { licence: 0, sounds: 0 };
+      const real = Object.assign(new MockVoiceProvider(), {
+        info: { kind: 'VOICE' as const, name: 'real', mock: false, rates: [] },
+        licence: async () => (asked.licence++, { commercial, plan: commercial === false ? 'free' : 'creator', detail: commercial === false ? "the free plan: non-commercial only" : 'paid' }),
+      });
+      const make = real.soundEffect.bind(real);
+      real.soundEffect = (req: SoundEffectRequest) => (asked.sounds++, make(req));
+      return { real, asked };
+    };
+    const free = onPlan(false);
+    const freeRun = await ensureSounds(deps(fakes(), own(), free.real), sounds);
+    expect([freeRun.generated, free.asked]).toEqual([0, { licence: 1, sounds: 0 }]);
+    expect(freeRun.missing.map((m) => m.why)).toEqual(Array(3).fill("the voice account's plan does not allow its sounds in a public video (the free plan: non-commercial only); nothing was spent"));
+    expect(freeRun.notes).toEqual([`no more sounds were asked for: ${freeRun.missing[0]!.why}`]);
+    for (const commercial of [true, null]) {
+      const paid = onPlan(commercial);
+      expect([(await ensureSounds(deps(fakes(), own(), paid.real), sounds)).generated, paid.asked]).toEqual([3, { licence: 1, sounds: 3 }]);
+    }
     // A cancelled render stops.
     const ctl = new AbortController();
     ctl.abort();

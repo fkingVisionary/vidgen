@@ -107,10 +107,21 @@ async function storeRenderSound(db: Database, storage: StorageProvider, scope: S
   });
 }
 
+/**
+ * true when the voice account's plan lets its sounds go in a public video, or the plan could not be told (the request
+ * itself then says what is wrong); else why none are made. A mock voice is never asked (KI-867).
+ */
+async function commercialPlan(voice: VoiceProvider): Promise<true | string> {
+  if (voice.info.mock || !voice.licence) return true;
+  const licence = await voice.licence();
+  return licence.commercial === false ? `the voice account's plan does not allow its sounds in a public video (${licence.detail}); nothing was spent` : true;
+}
+
 export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly PlannedSound[]): Promise<EnsuredSounds> {
   const out: EnsuredSounds = { files: new Map(), generated: 0, reused: 0, missing: [], notes: [] };
   const unique = [...new Map(sounds.map((s) => [s.key, s])).values()];
   let stopped: string | null = null;
+  let licensed: true | string | undefined;
   for (const s of unique) {
     deps.signal.throwIfAborted();
     const found = await findSound(deps.db, s, { allowMock: deps.voice.info.mock, scope: deps.scope });
@@ -126,6 +137,13 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
     }
     if (!deps.voice.soundEffect) {
       stopped = 'the voice provider makes no sound effects';
+      why(stopped);
+      continue;
+    }
+    // Asked once, before the first sound is bought: a plan whose sounds may not go in a public video makes none (KI-867).
+    if (licensed === undefined) licensed = await commercialPlan(deps.voice);
+    if (licensed !== true) {
+      stopped = licensed;
       why(stopped);
       continue;
     }

@@ -143,6 +143,19 @@ export interface VoiceCheck {
   modelListed?: boolean | null;
 }
 
+/**
+ * Whether the account's plan lets what it makes be used in a public video (KI-867). Looked up without generating
+ * anything. Never contains a secret.
+ */
+export interface VoiceLicence {
+  /** true: a plan whose audio may be used commercially; false: one whose may not (a free plan); null: could not tell. */
+  commercial: boolean | null;
+  /** The plan as the provider names it (null: unknown). */
+  plan: string | null;
+  /** Short and readable: the plan and what it allows, or why it could not be told. */
+  detail: string;
+}
+
 /** The lengths a sound effect may be asked for (seconds). */
 export const SOUND_EFFECT_SECONDS = { min: 0.5, max: 30 } as const;
 
@@ -200,6 +213,11 @@ export interface VoiceProvider {
   getAudioMetadata(audio: Uint8Array, mimeType: string): Promise<AudioMetadata>;
   /** Reach the provider without generating anything (no characters spent): the configured voice and model. */
   check?(): Promise<VoiceCheck>;
+  /**
+   * The account's plan and whether its audio may go in a public video (absent: the provider does not say). Generates
+   * nothing; never throws (a failed lookup reads as `commercial: null`).
+   */
+  licence?(): Promise<VoiceLicence>;
   /**
    * Generates a sound effect with the narration's account (absent: the provider makes none). Billed per
    * generation, so it is never sent twice here; a failure says whether the job may try again.

@@ -20,6 +20,7 @@ import type {
   SoundEffectResult,
   Voice,
   VoiceCheck,
+  VoiceLicence,
   VoiceModelCapabilities,
   VoiceProvider,
   WordTiming,
@@ -131,6 +132,9 @@ interface PhonemeRuleBody {
 
 /** A connectivity check answers quickly or not at all: one attempt each. */
 const CHECK_TIMEOUT_MS = 10_000;
+/** Plans whose audio may not be used commercially: the Free plan (named `free`, or `trial` on older accounts). */
+const FREE_TIERS = new Set(['free', 'trial']);
+const FREE_STATUSES = new Set(['free', 'free_disabled']);
 /** Paging guards (100 per page). */
 const MAX_VOICE_PAGES = 50;
 const MAX_DICTIONARY_PAGES = 20;
@@ -251,6 +255,27 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
       modelPart = `model ${model} ${modelListed ? 'listed' : 'NOT listed for this key'}`;
     }
     return { ok: voiceName !== null && modelListed !== false, detail: this.redact(`${voicePart}; ${modelPart}`), voiceName, modelListed };
+  }
+
+  /**
+   * The account's plan (GET /v1/user/subscription: `tier`, `status`), looked up without generating anything. The Free
+   * plan's audio may be used "non-commercially with attribution" only (elevenlabs.io/pricing; KI-633): a free tier or
+   * status reads as not commercial, every other plan as commercial. Never throws, never contains the key.
+   */
+  async licence(): Promise<VoiceLicence> {
+    try {
+      const sub = await this.request<{ tier?: unknown; status?: unknown }>('GET', '/v1/user/subscription', undefined, { timeoutMs: CHECK_TIMEOUT_MS, retries: 1 });
+      const tier = typeof sub?.tier === 'string' && sub.tier ? sub.tier : null;
+      const status = typeof sub?.status === 'string' && sub.status ? sub.status : null;
+      if (tier === null && status === null) return { commercial: null, plan: null, detail: 'the plan could not be told: the subscription named no tier or status' };
+      const free = (tier !== null && FREE_TIERS.has(tier.toLowerCase())) || (status !== null && FREE_STATUSES.has(status.toLowerCase()));
+      const plan = tier ?? status;
+      return free
+        ? { commercial: false, plan, detail: `ElevenLabs' ${plan} plan (status ${status ?? 'unknown'}): its audio may be used non-commercially only` }
+        : { commercial: true, plan, detail: `ElevenLabs' ${plan} plan (status ${status ?? 'unknown'}): commercial use included` };
+    } catch (err) {
+      return { commercial: null, plan: null, detail: this.redact(`the plan could not be looked up: ${(err instanceof Error ? err.message : String(err)).replace(/^\[elevenlabs\] /, '')}`) };
+    }
   }
 
   async generateNarration(req: NarrationRequest): Promise<NarrationResult> {

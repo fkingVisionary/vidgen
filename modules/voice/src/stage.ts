@@ -88,6 +88,8 @@ export function createVoiceStage(config: Partial<VoiceStageConfig> = {}): StageH
       if (!voice.info.mock && storage.info.mock) {
         throw new NonRetryableError('Real narration needs durable storage: the configured storage is in memory (STORAGE_PROVIDER=mock) and would lose paid audio on restart. Set STORAGE_PROVIDER=s3 with a bucket.');
       }
+      // Narration made on a plan whose audio may not go in a public video would have to be made again, paid twice (KI-867).
+      await requireCommercialLicence(ctx);
       const runs = await ctx.db.voiceRun.findMany({ where: { id: { in: input.data.runIds }, projectId: ctx.project.id }, include: { profile: { include: { family: true } } }, orderBy: { number: 'asc' } });
       if (runs.length !== input.data.runIds.length) throw new NonRetryableError('A voice run of this job no longer exists');
       // Narration is made from the approved script only: a job queued or retried after another version was approved stops here.
@@ -136,6 +138,21 @@ export function createVoiceStage(config: Partial<VoiceStageConfig> = {}): StageH
 }
 
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/**
+ * Stops the job before anything is sent when the voice account's plan does not allow its audio in a public video
+ * (ElevenLabs' Free plan: KI-633, KI-867): narration made on it would be made again on a paid plan. A plan that could
+ * not be told goes on (the request itself then says what is wrong); a mock voice is never checked.
+ */
+async function requireCommercialLicence(ctx: StageContext): Promise<void> {
+  const { voice } = ctx.providers;
+  if (voice.info.mock || !voice.licence) return;
+  const licence = await voice.licence();
+  if (licence.commercial === false) {
+    throw new NonRetryableError(`No narration was made: the voice account is on a plan whose audio may not be used in a public video (${licence.detail}). Move the account to a paid plan, then start the narration again; nothing was spent (KI-867).`);
+  }
+  if (licence.commercial === null) ctx.logger.warn({ detail: licence.detail }, 'voice plan not confirmed; narration goes on');
+}
 
 /** The run's lines (each chunk, the run, and what a regeneration changed) on the job's logger. */
 async function logRun(ctx: StageContext, runId: string, before: RunSnapshot | null, stopped: unknown): Promise<RunLine> {

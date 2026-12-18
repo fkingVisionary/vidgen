@@ -531,6 +531,31 @@ describe('ElevenLabs voices and connectivity', () => {
   });
 });
 
+describe("ElevenLabs plan and licence (KI-867)", () => {
+  const plan = (body: unknown) => providerOn({ 'GET /v1/user/subscription': () => ok(body) });
+
+  it('reads the Free plan as not commercial, by its tier or its status, with one free lookup', async () => {
+    const { p, calls } = plan({ tier: 'free', status: 'free', character_count: 0, character_limit: 10000 });
+    expect(await p.licence()).toEqual({ commercial: false, plan: 'free', detail: "ElevenLabs' free plan (status free): its audio may be used non-commercially only" });
+    expect(calls.map((c) => `${c.method} ${c.url.replace('https://api.elevenlabs.io', '')}`)).toEqual(['GET /v1/user/subscription']);
+    expect((await plan({ tier: 'trial', status: 'free' }).p.licence()).commercial).toBe(false);
+    expect((await plan({ tier: 'starter', status: 'free_disabled' }).p.licence()).commercial).toBe(false);
+  });
+
+  it('reads a paid plan as commercial', async () => {
+    expect(await plan({ tier: 'creator', status: 'active' }).p.licence()).toEqual({ commercial: true, plan: 'creator', detail: "ElevenLabs' creator plan (status active): commercial use included" });
+    expect((await plan({ tier: 'pro', status: 'trialing' }).p.licence()).commercial).toBe(true);
+  });
+
+  it('cannot tell when the lookup fails or names no plan, and never reports the key', async () => {
+    const { p, calls } = providerOn({ 'GET /v1/user/subscription': () => fail(401, { detail: 'invalid key test-key-secret' }) });
+    const refused = await p.licence();
+    expect(refused).toEqual({ commercial: null, plan: null, detail: 'the plan could not be looked up: /v1/user/subscription: HTTP 401: invalid key [redacted]' });
+    expect(calls).toHaveLength(1);
+    expect(await plan({}).p.licence()).toEqual({ commercial: null, plan: null, detail: 'the plan could not be told: the subscription named no tier or status' });
+  });
+});
+
 describe('ElevenLabs pronunciation dictionaries across processes', () => {
   const rules = [{ term: 'Haarlem', method: 'IPA' as const, pronunciation: 'ˈɦaːrlɛm' }];
   const take = () => ok({ audio_base64: Buffer.from(fakeMp3(5)).toString('base64'), alignment: null });
