@@ -388,6 +388,11 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect((await jobOf(projectId, 'ANIMATION_RENDER')).id).toBe(job.id);
     const summary = await db.projectEvent.findFirst({ where: { jobId: job.id, message: { startsWith: 'animation render summary' } } });
     expect(summary).not.toBeNull();
+    // The cast step says how far it is through its pictures (KI-684): its first and its last, at the least.
+    const drawing = (await db.projectEvent.findMany({ where: { jobId: job.id, message: { startsWith: 'Drawing the cast: picture ' } }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+    expect(drawing[0]).toMatch(/^Drawing the cast: picture 1 of (\d+) \(/);
+    const of = Number(/ of (\d+) /.exec(drawing[0]!)![1]);
+    expect(drawing.some((m) => new RegExp(`^Drawing the cast: picture ${of} of ${of} \\(.*\\); \\d+ drawn new so far`).test(m))).toBe(true);
   });
   it('History & Economics: a set that fails its QA does not fail the render or get painted again; its scene stands in a nearby set, as it always did', { timeout: 300_000 }, async () => {
     const priced = pricedImages(0.001);

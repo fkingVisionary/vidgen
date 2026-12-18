@@ -1,7 +1,7 @@
 import type { AnimationRenderReport } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { PROPORTIONS_REASON, faultClass, keyoutChecks, paperChecks, visionReasons } from '../cast/qa.ts';
-import { summaryOf, wholeRenderProgress } from './job.ts';
+import { CAST_PROGRESS_EVERY, castProgressDue, castProgressLine, summaryOf, wholeRenderProgress } from './job.ts';
 import sharp from 'sharp';
 
 /** A render's report, cut down to what the summary line reads. */
@@ -86,6 +86,20 @@ describe("a render's drawings: attempts and what they were redrawn for (COST-3)"
     const first = report([{ name: 'duration', ok: true }], false);
     first.castQa = [{ kind: 'set', key: 'yard', status: 'APPROVED', attempts: 1, reasons: [] }];
     expect(summaryOf(first, { renderId: 'r1', version: 3 }).line).toContain('; 1 drawing attempt(s) for 1 checked picture(s); music');
+  });
+});
+
+describe("the cast step's progress (KI-684)", () => {
+  it('reports the first picture, every tenth and the last: a line every few minutes, never one an item', () => {
+    const due = Array.from({ length: 206 }, (_, i) => i + 1).filter((n) => castProgressDue(n, 206));
+    expect(due).toEqual([1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 206]);
+    expect(CAST_PROGRESS_EVERY).toBe(10);
+    // A redraw of two pictures: both reported.
+    expect([1, 2].filter((n) => castProgressDue(n, 2))).toEqual([1, 2]);
+  });
+
+  it('says how far it is, what it is on and how many it has drawn new', () => {
+    expect(castProgressLine(57, 206, 31, 'pose guard/run')).toBe('Drawing the cast: picture 57 of 206 (pose guard/run); 31 drawn new so far, the rest already in the library');
   });
 });
 

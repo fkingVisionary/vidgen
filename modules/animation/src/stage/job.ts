@@ -2301,7 +2301,10 @@ class RenderRun {
         throw err;
       }
     };
+    let done = 0;
     for (const { path, need } of wanted) {
+      done += 1;
+      if (castProgressDue(done, wanted.length)) await ctx.progress(castProgressLine(done, wanted.length, state.created.length, `${need.kind} ${need.key}`), { step: 'cast', done, of: wanted.length, created: state.created.length });
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
         const found = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
@@ -2978,6 +2981,18 @@ function countBy(items: readonly string[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const i of items) out[i] = (out[i] ?? 0) + 1;
   return out;
+}
+
+/**
+ * Whether the cast step reports the picture it is on (KI-684): story 1's render 4 drew for 2 h 42 min under its last
+ * choreography line and was taken for stuck. The first picture, every CAST_PROGRESS_EVERY-th and the last are reported:
+ * a line every few minutes while it draws (a new picture with its checks takes about 30 s), never one an item.
+ */
+export const CAST_PROGRESS_EVERY = 10;
+export const castProgressDue = (done: number, of: number): boolean => done === 1 || done === of || done % CAST_PROGRESS_EVERY === 0;
+/** The cast step's progress line: how far through the pictures these scenes need, and how many it has drawn new. */
+export function castProgressLine(done: number, of: number, created: number, item: string): string {
+  return `Drawing the cast: picture ${done} of ${of} (${item}); ${created} drawn new so far, the rest already in the library`;
 }
 
 /** The one-line "animation render summary" (logged and recorded as progress). */
