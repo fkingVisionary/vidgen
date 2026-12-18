@@ -4059,6 +4059,11 @@ in and a snap back out: `breaths` in `camera-pace.ts`); and WHIP at a
 straight cut within one place that is no plain change: the shot's first
 move, starting within 600 ms of the cut, faster than `paceMs` of its size
 (`openingKeepsPace`).
+Since KI-865 it also names WOBBLE, within a shot: the camera panning one
+way and straight back, each 3% of the frame or more across or up and down
+(`minAim`), with less than `holdMs` between; not two pans of snaps only (a
+shake), nor a pan back while the zoom goes on the same way (`wobbles` in
+`camera-pace.ts`).
 Since KI-827 it also names POP, within a shot: someone coming on where
 they stand ('none'), their head in the camera's picture as they do
 (`popsIn`); not one out and back at a cut within one place (APPEAR) nor
@@ -4154,6 +4159,9 @@ scene builder now keeps a place's picture and people as they were:
   or cut it short, no join is made where the shot cut in, and only where
   nothing else holds does the last shot still hurry its close or meet, as
   before.
+  Since KI-865 a closing that adds a wobble to the last shot's camera (a
+  pan there and straight back, `wobbles`) is tried after every closing
+  that does not: its last move goes there instead where that holds.
 - The same framing (KI-849, SW-110, `FRAMING_CUT.same` in
   `stage/framing.ts`): two framings are the same at a cut only within the
   keys' own rounding at the closest zoom, 0.2% of the frame in zoom and

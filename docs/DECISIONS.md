@@ -5331,3 +5331,29 @@ service, no prompt changed, no spend). KI-864; it takes the place of SW-101's sm
 Alternatives not taken: smaller figures still (a person a viewer can make out on land seen from high above reads as a
 giant at any such size; smaller, a speck); a figure only where the narration names the person (still a giant where
 shown).
+
+## SW-126: No camera pan there and straight back
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: the scene builder's camera, no new
+service, no prompt changed, no spend). KI-865; it widens SW-086's pace (KI-825) and SW-115's breaths (KI-853) from zoom
+to aim.
+
+-  **Why.** SYS-11's and SYS-12's independent reviews of story 1 both named SH094: its camera panned 7% of the frame
+  right and, 0.8 s later, 7% straight back left before the cut, which read as the camera wobbling. The pan back was the
+  join's (KI-760): it ended the shot on the next shot's opening framing by one more move after the shot's own, where
+  that last move could have gone there instead. The breaths the pace counts and mends are zoom only.
+-  **What is decided.** A pan and the next pan straight back on the same axis, each 3% of the frame or more (`minAim`),
+  with less than 3 s (`holdMs`) between, is a wobble, as a zoom in and straight back out is a breath; two pans of snaps
+  only (a shake, or punches that read as cuts) and a pan back while the zoom goes on the same way (one move curving) are
+  not. A join never adds one where another way holds: the ways that would are tried last, kept rather than a jump at the
+  cut. The continuity check counts each (WOBBLE), whatever made it.
+-  **What is built.** `stage/camera-pace.ts`: `wobbles`, `AimLeg`, `Wobble`, `CAMERA_PACE.sameAim` and `minAim`.
+  `stage/build.ts`: `closingsOn` orders the ways that add a wobble last. `stage/continuity.ts`: WOBBLE.
+-  **Cost.** None.
+-  **Tests.** 6 in the new `stage/wobble-1.test.ts`. Of 12 deliberate breaks, every one failed a test. Story 1 (no
+  spend, the plan's staging): SH094's pan back gone, its camera one move; SH028's keys rewritten, its picture the same;
+  no other shot changed; 2 shots counted (SH023, SH034: a snap in and straight back out, no hold), left as they are.
+
+Alternatives not taken: mending every wobble as a breath is mended (the 2 left are a punch in and back, which the pace's
+punch rule keeps for zoom; to be judged on a real render first); a smaller `minAim` (2% counts 9 story 1 shots, most a
+push in curving on its way, one gesture).

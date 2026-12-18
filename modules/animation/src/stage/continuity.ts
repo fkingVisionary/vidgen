@@ -5,7 +5,7 @@ import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './m
 import { thingName } from './framed.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
 import { handsOn } from './reach.ts';
-import { breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
+import { breaths, moveSize, moveSpan, openingKeepsPace, paceMs, wobbles } from './camera-pace.ts';
 import { aboardIn } from './aboard.ts';
 import { hasCloseUp, namedIn, smallNamed, type HeardWord } from './closeups.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
@@ -118,7 +118,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'GLIDE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL' | 'ABOARD' | 'REACH';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'GLIDE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WOBBLE' | 'WHIP' | 'SMALL' | 'ABOARD' | 'REACH';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -235,7 +235,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: actorXAt(a, ms) + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'GLIDE', 'BLINK', 'REACH', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'GLIDE', 'BLINK', 'REACH', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'WOBBLE', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -399,6 +399,20 @@ function breathFlags(s: ContinuityScene): ContinuityFlag[] {
     cutaways: 0,
     size: Math.min(Math.abs(b.a.change), Math.abs(b.b.change)),
     detail: `BREATH ${s.id}: the camera zooms ${b.a.change > 0 ? 'in' : 'out'} ${pct(Math.abs(b.a.change))} by ${Math.round(b.a.toMs)} ms and straight back ${b.a.change > 0 ? 'out' : 'in'} ${pct(Math.abs(b.b.change))} from ${Math.round(b.b.fromMs)} ms, ${Math.max(0, Math.round(b.holdMs))} ms between (at least ${b.leastMs})`,
+  }));
+}
+
+/** WOBBLE (KI-865, camera-pace.ts): the camera panning one way and straight back in a shot, each once. */
+function wobbleFlags(s: ContinuityScene): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  const ways = (by: number, axis: 'x' | 'y') => (axis === 'x' ? (by > 0 ? 'right' : 'left') : by > 0 ? 'down' : 'up');
+  return wobbles(p.camera.keys).map((w) => ({
+    kind: 'WOBBLE' as const,
+    scene: s.id,
+    from: s.id,
+    cutaways: 0,
+    size: Math.min(Math.abs(w.a.by), Math.abs(w.b.by)),
+    detail: `WOBBLE ${s.id}: the camera pans ${ways(w.a.by, w.axis)} ${pct(Math.abs(w.a.by))} of the frame by ${Math.round(w.a.toMs)} ms and straight back ${ways(w.b.by, w.axis)} ${pct(Math.abs(w.b.by))} from ${Math.round(w.b.fromMs)} ms, ${Math.max(0, Math.round(w.holdMs))} ms between`,
   }));
 }
 
@@ -852,6 +866,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
+  for (const s of scenes) if (s.template === 'stage') out.push(...wobbleFlags(s));
   if (o.heard) for (const s of scenes) if (s.template === 'stage' && o.heard.has(s.id)) out.push(...smallFlags(s, o.heard.get(s.id)!, o.motion ?? 'cartoon', o.large));
   if (o.aboard) out.push(...aboardFlags(scenes, o.aboard, o.large));
   scenes.forEach((_, j) => out.push(...popFlags(scenes, j, headAt)));

@@ -43,6 +43,10 @@ export const CAMERA_PACE = {
   punchHoldMs: 1000,
   /** Under this (zoom factor less 1) a key changes no zoom. */
   sameZoom: 0.005,
+  /** Under this (a share of the frame) a key changes no aim (KI-865). */
+  sameAim: 0.005,
+  /** A change of aim this large (a share of the frame, across or up and down) or larger is a pan the camera is seen to make (KI-865). */
+  minAim: 0.03,
   /** A shot's first move that starts within this of a cut within one place is seen as part of the cut. */
   afterCutMs: 600,
 } as const;
@@ -116,7 +120,7 @@ export interface Breath {
 }
 
 /** Whether every key of a leg is a snap: a punch, on screen for at most `snapMs`. */
-const punch = (keys: readonly StageCameraKey[], leg: ZoomLeg) => keys.slice(leg.first, leg.last + 1).every((k) => k.ease === 'snap');
+const punch = (keys: readonly StageCameraKey[], leg: { first: number; last: number }) => keys.slice(leg.first, leg.last + 1).every((k) => k.ease === 'snap');
 
 /** The camera's breaths: each zoom leg reversed by the next one with less than `holdMs` (two punches: `punchHoldMs`) held between them. */
 export function breaths(keys: readonly StageCameraKey[]): Breath[] {
@@ -131,6 +135,69 @@ export function breaths(keys: readonly StageCameraKey[]): Breath[] {
     if (hold < leastMs) out.push({ a, b, holdMs: hold, leastMs });
   }
   return out;
+}
+
+/**
+ * A run of moves panning one way on one axis (`x` across, `y` up and down; a move that pans neither way on it is not
+ * one): the keys they move into (`first` to `last`), when, how far (a share of the frame, signed: right or down is more)
+ * and the change of zoom over them (factor less 1, signed).
+ */
+export interface AimLeg {
+  first: number;
+  last: number;
+  fromMs: number;
+  toMs: number;
+  by: number;
+  zoom: number;
+}
+
+function aimLegs(keys: readonly StageCameraKey[], axis: 'x' | 'y'): AimLeg[] {
+  const legs: AimLeg[] = [];
+  for (let i = 1; i < keys.length; i++) {
+    const p = keys[i - 1]!;
+    const q = keys[i]!;
+    const by = (q[axis] - p[axis]) * Math.max(p.zoom, q.zoom);
+    if (Math.abs(by) < CAMERA_PACE.sameAim) continue;
+    const zoom = q.zoom / p.zoom - 1;
+    const [fromMs, toMs] = moveSpan(keys, i);
+    const prev = legs[legs.length - 1];
+    if (prev && prev.by > 0 === by > 0) Object.assign(prev, { last: i, toMs, by: prev.by + by, zoom: (1 + prev.zoom) * (1 + zoom) - 1 });
+    else legs.push({ first: i, last: i, fromMs, toMs, by, zoom });
+  }
+  return legs;
+}
+
+/** A pan and the one after it that pans straight back on the same axis, both seen (`minAim`), with less than `holdMs` between them. */
+export interface Wobble {
+  axis: 'x' | 'y';
+  a: AimLeg;
+  b: AimLeg;
+  holdMs: number;
+}
+
+/**
+ * The camera's wobbles (KI-865): each pan reversed by the next on the same axis, both seen (`minAim` of the frame), with
+ * less than `holdMs` held between them. A pan there and straight back reads as the camera wobbling, as a zoom in and
+ * straight back out reads as it breathing (breaths, which count zoom only): SYS-11 and SYS-12's reviewers both named
+ * the shot whose camera panned 7% across and, 0.8 s later, 7% straight back. Not one: two pans of snaps only (a shake,
+ * or two punches that read as cuts), nor a pan back while the zoom goes on the same way through both (the camera
+ * curving on its way in or out, one gesture).
+ */
+export function wobbles(keys: readonly StageCameraKey[]): Wobble[] {
+  const out: Wobble[] = [];
+  for (const axis of ['x', 'y'] as const) {
+    const legs = aimLegs(keys, axis);
+    for (let i = 1; i < legs.length; i++) {
+      const a = legs[i - 1]!;
+      const b = legs[i]!;
+      if (Math.abs(a.by) < CAMERA_PACE.minAim || Math.abs(b.by) < CAMERA_PACE.minAim) continue;
+      const holdMs = b.fromMs - a.toMs;
+      if (holdMs >= CAMERA_PACE.holdMs || (punch(keys, a) && punch(keys, b))) continue;
+      if (Math.abs(a.zoom) >= CAMERA_PACE.minZoom && Math.abs(b.zoom) >= CAMERA_PACE.minZoom && a.zoom > 0 === b.zoom > 0) continue;
+      out.push({ axis, a, b, holdMs });
+    }
+  }
+  return out.sort((p, q) => p.a.fromMs - q.a.fromMs);
 }
 
 const round = (ms: number) => Math.round(ms);

@@ -3,7 +3,7 @@ import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } fr
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
 import { clearedOut, dangerAsBuilt, dangerSafe, walksPastDanger, dangerZones, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryPick, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
-import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
+import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, wobbles, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
@@ -1897,7 +1897,10 @@ function openingsOn(keys: readonly StageCameraKey[], from: CameraPose): { keys: 
  * holds the framing the camera already has is no move (KI-800: three such keys once left the newsroom's camera the
  * 400 ms move alone, with seconds of rest before it for the calmer one); those after the move's start go. `hurried`:
  * the last resort before a jump at the cut (KI-825), its last move eased on to its end however far, then the join's
- * own eases however fast.
+ * own eases however fast. A way that pans the camera straight back on its own last move, where the shot did not, is
+ * tried last (KI-865: render 4's SH094 panned 7% across and, 0.8 s later, 7% straight back to the next shot's framing,
+ * which two reviews read as the camera wobbling, when its last move could go there instead): better than a jump at
+ * the cut, not than a way without it.
  */
 function closingsOn(keys: readonly StageCameraKey[], to: CameraPose, sceneMs: number, hurried = false): { keys: StageCameraKey[]; fromMs: number; how: string }[] {
   const last = keys[keys.length - 1]!;
@@ -1927,7 +1930,9 @@ function closingsOn(keys: readonly StageCameraKey[], to: CameraPose, sceneMs: nu
     if (paced(toMs - fromMs)) out.push({ keys: [...keys.slice(0, rest), ...keys.slice(rest).map((k) => ({ ...k, zoom: to.zoom, x: to.x, y: to.y }))], fromMs, how: 'its last move goes there instead' });
     if (end - prev.atMs > toMs - fromMs && paced(end - prev.atMs)) out.push(easedOn(prev));
   }
-  return out;
+  const had = wobbles(keys).length;
+  const wobbly = (c: { keys: StageCameraKey[] }) => wobbles(c.keys).length > had;
+  return [...out.filter((c) => !wobbly(c)), ...out.filter(wobbly)];
 }
 
 /**
