@@ -4899,6 +4899,12 @@ or a drawing.
   scene builder as one floor: its people small figures, the staging's
   adult 0.18 of the frame tall, feet at 0.66 above the captions, the
   camera at the staging's own zooms. A map with nobody on it is as staged.
+- Nobody on a map (KI-864, SW-125, `offTheMap` in `stage/off-map.ts`), in
+  place of the small figures: on a set read as a map the builder leaves
+  its people off before the scene is laid at its set's scale, with their
+  tailed thought bubbles and what those hold, and what they carry (a thing
+  moving with someone within `HANDLER_REACH`); what marks the place stays
+  as staged. A map room read with a floor keeps its people.
 - At their own floor (KI-841, SW-102, `ownersAtTheirFloors` in
   `stage/owners.ts`): a raised floor named as someone's ("the judge's
   raised bench", `ownedFloors`) is its owners'; in a scene on the main

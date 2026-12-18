@@ -172,17 +172,13 @@ describe('in the scene builder (KI-840)', () => {
     });
   const people = (b: ReturnType<typeof build>) => (b.final[0]!.params as RenderStageParams).actors;
 
-  it("the map shot's people are small figures, feet above the captions, the whole of them on screen", () => {
+  it("the map shot's people are left off it (MAP-2, KI-864, after the small figures still read as giants), its pin kept", () => {
     const built = build(new Set([MAP]));
-    const actors = people(built);
-    expect(actors).toHaveLength(2);
-    for (const a of actors) {
-      expect(a.height).toBeLessThanOrEqual(MAP_STAND.person * 1.15);
-      expect(a.y).toBeLessThan(CAPTIONS.y0);
-    }
+    expect(people(built)).toHaveLength(0);
     const p = built.final[0]!.params as RenderStageParams;
+    expect(p.props.map((x) => x.id)).toEqual(['pin']);
     for (const c of p.camera.keys) expect(c.zoom).toBeLessThanOrEqual(1.43 + 1e-9);
-    expect(built.reports[0]!.notes.some((n) => n.startsWith('on the map (KI-840)'))).toBe(true);
+    expect(built.reports[0]!.notes.some((n) => n.includes('left off the map (MAP-2)'))).toBe(true);
   });
 
   it('without the plan saying it is a map, as before: giants over the town', () => {

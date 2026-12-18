@@ -5305,3 +5305,29 @@ staging, no new service, no prompt changed, no spend). KI-863.
 Alternatives not taken: keeping them further back (KI-860 already had them two heights off, and the reviewers still
 saw them standing about); leaving out everyone not handling it whatever the narration says (SH046 names the crews: a
 hangar without them would contradict it).
+
+## SW-125: Nobody on a map
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: the scene builder's staging, no new
+service, no prompt changed, no spend). KI-864; it takes the place of SW-101's small figures for a map's people.
+
+-  **Why.** SYS-12's independent review of story 1: the jogger waving on SH083's countryside map read "as big as a whole
+  district", about 0.2 of the frame tall over houses about 0.02, though since KI-840 (SW-101) a map's people were small
+  figures, 0.18 of the frame tall. SYS-7's reviewer had read the people there as giants before. The reviewer asked for
+  the place marked with a pin or a ring only.
+-  **What is decided.** On a map (a set read as one: no floor anyone stands on) the scene builder leaves its people off,
+  with the thought bubbles trailing to them and what those hold, and what they carry across it; what marks the place (a
+  pin, a ring, a route, an aircraft flying over) stays where the staging put it, at its staged size. A map room, read
+  with a floor its people stand on, keeps them. A shot it would make invalid keeps its people, with a note. A map shot
+  left with nothing of the story on it is presented by the narrator, as any empty shot (SW-064).
+-  **What is built.** `stage/off-map.ts`: `offTheMap`, `OFF_MAP_NOTE`. `stage/build.ts`: applied to each scene on a map
+  before it is laid at its set's scale.
+-  **Cost.** None.
+-  **Tests.** 10 in the new `stage/map-2.test.ts`; an expectation updated in `stage/map-1.test.ts`. Of 11 deliberate
+  breaks, every one failed a test (10 at first; a test was tightened for the other). Story 1 (no spend, the plan's
+  staging): SH083's jogger left off the map, its pin drawn at its staged size (0.11 of the frame; 0.036 beside her
+  before); no other shot changed; the continuity flags as before.
+
+Alternatives not taken: smaller figures still (a person a viewer can make out on land seen from high above reads as a
+giant at any such size; smaller, a speck); a figure only where the narration names the person (still a giant where
+shown).

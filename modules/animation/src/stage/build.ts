@@ -17,6 +17,7 @@ import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, faci
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
+import { offTheMap } from './off-map.ts';
 import { toSetScale, withMaps } from './set-scale.ts';
 import { EDGE as STAND_EDGE, solidsAtFeet, spaceActors, spacingFaults, turnsKeptClear } from './spacing.ts';
 import { HEAD_LINES, headsClear, keptForHeads, movesKept, personContact } from './heads.ts';
@@ -484,7 +485,15 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // camera on the whole place; anything else is back under gravity, or left out where it cannot be.
     const opened = folded.params.props.some(flies) ? flightsOf(folded, x.id, x.endMs - x.startMs, read) : folded;
     const on = onItsFloor(opened, read);
-    return { f: on, stand: onFloor(read, on.params.set.floor)?.stand, sceneMs: x.endMs - x.startMs };
+    const stand = onFloor(read, on.params.set.floor)?.stand;
+    // Nobody on a map (MAP-2, KI-864): its people, and what is theirs, are left off it; what marks the place stays.
+    const off = stand?.map ? offTheMap(on.params, x.endMs - x.startMs) : null;
+    const bare = off?.out.length ? RenderStageParams.safeParse(off.params) : null;
+    const offOk = !!bare?.success && !stageIssues(bare.data, x.endMs - x.startMs).length;
+    const shown = !off?.out.length
+      ? on
+      : { ...on, params: offOk ? bare!.data! : on.params, notes: [...on.notes, ...(offOk ? off.notes : ['leaving people off the map skipped: it would have made the scene invalid'])] };
+    return { f: shown, stand, sceneMs: x.endMs - x.startMs };
   });
   // A flight shot's camera is on the whole place from here on (a framing carried into it at a cut pulls back to it).
   const wide = floored.map((g) => !!g && g.f.params.props.some(flies));
