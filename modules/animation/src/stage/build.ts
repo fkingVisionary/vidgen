@@ -2,7 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
-import { dangerAsBuilt, dangerSafe, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
+import { dangerAsBuilt, dangerSafe, dangerZones, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryPick, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
@@ -833,12 +833,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // On the stretch of floor the set's people can stand on, where it says (KI-694), clear of the solid things standing at
     // their feet (KI-709).
     const floor = where?.stand ? ([where.stand.x0, where.stand.x1] as const) : undefined;
-    const spaceFrom = (edge: number | undefined, solids: readonly Solid[], withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids, headAt) : null);
+    const spaceFrom = (edge: number | undefined, solids: readonly (Solid & { except?: ReadonlySet<string> })[], withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids, headAt) : null);
     // The spacing found no room for them all: it says so and moves no one.
     const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === spotted.params;
     // The ways of spacing them, from the one that keeps the most (`level`): with room for the poses they take in the
     // place's later shots (0), by this shot's own poses (1), squeezed (2).
-    const spaceAll = (solids: readonly Solid[], level: 0 | 1 | 2) => {
+    const spaceAll = (solids: readonly (Solid & { except?: ReadonlySet<string> })[], level: 0 | 1 | 2) => {
       const roomSpacing = spaceFrom(box?.x1, solids);
       // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its
       // people are spaced beside that.
@@ -867,27 +867,39 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       const [xs, was] = [xsOf(s), xsOf(base)];
       return [...hold].every((id) => Math.abs((xs.get(id) ?? 0) - (was.get(id) ?? 0)) < HELD_STILL);
     };
+    // Clear of each danger a watcher is on stage with, too (KI-860): its watchers kept out of its clearance as out of a
+    // solid thing at their feet, whoever handles it standing where they do. The dangers give way last: only where there
+    // is no room for them all clear of them at all, squeezed or not; then half as far back, before not at all (a crowd
+    // spread evenly across the frame would stand someone on it).
+    const zones = a.places && danger ? dangerZones(spotted.params, danger, sceneMs) : [];
+    const tiers = zones.length && danger ? [zones, dangerZones(spotted.params, danger, sceneMs, 0.5), []] : [[]];
     let run: ReturnType<typeof spaceAll> | null = null;
     let keptClear = atFeet.length;
+    let zonesKept: (typeof zones)[number][] = [];
     // Whether a solid thing gave way so as not to move someone already standing here at the cut (not only for want of room).
     let forHeld = false;
-    search: for (const level of later?.size ? ([0, 1, 2] as const) : ([0, 2] as const)) {
-      const base = spaceAll([], level);
-      for (let k = atFeet.length; k >= 0; k--) {
-        const r = k ? spaceAll(atFeet.slice(0, k), level) : base;
-        if (noRoom(r.spacing)) continue;
-        if (k && hold.size && !heldStill(r.spacing, base.spacing)) {
-          forHeld = true;
-          continue;
+    search: for (const z of tiers) {
+      for (const level of later?.size ? ([0, 1, 2] as const) : ([0, 2] as const)) {
+        const base = spaceAll(z, level);
+        for (let k = atFeet.length; k >= 0; k--) {
+          const r = k ? spaceAll([...z, ...atFeet.slice(0, k)], level) : base;
+          if (noRoom(r.spacing)) continue;
+          if (k && hold.size && !heldStill(r.spacing, base.spacing)) {
+            forHeld = true;
+            continue;
+          }
+          run = r;
+          keptClear = k;
+          zonesKept = z;
+          break search;
         }
-        run = r;
-        keptClear = k;
-        break search;
       }
     }
     // No room for them all at all: left as they stand, the note saying what is wrong where.
     run ??= spaceAll(atFeet, 2);
     const gaveWay = atFeet.slice(keptClear).map((k) => k.label);
+    // The solid things (and dangers) the spacing kept people out of.
+    const keptSolids = [...zonesKept, ...atFeet.slice(0, keptClear)];
     const { spacing, roomSpacing, crowded, ownPoses, squeezing } = run;
     const spaced = spacing ? guarded(spotted.params, 'spacing the people', spacing) : { params: spotted.params, notes: [] };
     if (spacing && spaced.params === spacing.params) {
@@ -895,6 +907,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       f.notes.push(...(crowded ? spacing.notes : ofBox(spacing.notes)));
     }
     if (gaveWay.length && !noRoom(spacing)) f.notes.push(`no room for them all clear of ${gaveWay.join(', ')}${forHeld ? ' without moving whoever is already standing here at the cut' : ''}: not kept clear in this shot (KI-709)`);
+    if (zones.length && zonesKept !== zones && !noRoom(spacing)) f.notes.push(`no room for them all clear of ${[...new Set(zones.map((z) => z.label))].join(', ')}: ${zonesKept.length ? 'kept half as far back' : 'not kept clear'} in this shot (KI-860)`);
     // People drawn on the move walk on and off (SYS-1): someone popping up or shrinking away mid-stride walks on or off by
     // the nearer side (the other where the narrator's corner is), where the way is clear (below).
     const strolling = a.places ? walksOnAndOff(spaced.params, { hold, narrator: corner ? (corner.x0 + corner.x1 < 1 ? 'left' : 'right') : null }) : null;
@@ -926,7 +939,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // nothing moves them off, story 1's robber at the glass roof 13-17% on them in eight shots); else the nearest spot to
     // the plan's where it is. Not where the spacing had to squeeze them or found no room for them all, nor beside a danger
     // (where everyone stands was kept back from it).
-    const walkFaults = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, crowded ? corner!.x1 : box?.x1, spacing === ownPoses ? undefined : later, atFeet.slice(0, keptClear), hold, headAt);
+    const walkFaults = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, crowded ? corner!.x1 : box?.x1, spacing === ownPoses ? undefined : later, keptSolids, hold, headAt);
     const onFloor = (q: StageActor) => q.x >= Math.max(STAND_EDGE, floor?.[0] ?? 0) && q.x <= Math.min(1 - STAND_EDGE, floor?.[1] ?? 1);
     const walkField = a.heads && a.spriteAspect && sided.params.set.background ? a.heads.field(sided.params.set.background) : undefined;
     const headOf = (q: StageActor) => (walkField ? personContact(q, sceneMs, { field: walkField, shape: a.heads!.shape, aspect: a.spriteAspect! }) : null);
@@ -947,8 +960,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const across = crossing && crossing.params !== sided.params ? guarded(sided.params, 'walking people across the place', crossing) : { params: sided.params, notes: [] };
     if (crossing && crossing.params !== sided.params && across.params === crossing.params) f.notes.push(...crossing.notes);
     // No one walks on the spot (SYS-1): a pose drawn on the move shows while its person moves, walking on, across or off;
-    // held while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size.
-    const stilling = drawn ? stillWhenStanding(across.params, sceneMs, { drawn, has, poseScale: a.poseScale }) : null;
+    // held while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size;
+    // beside a danger, with none to stand in in the shot, the wary drawing they hold there (KI-860).
+    const watching = danger?.watchers.length ? new Set(danger.watchers) : null;
+    const standIn = watching ? (y: StageActor) => (watching.has(y.id) ? waryPick(y, waryOpts) : undefined) : undefined;
+    const stilling = drawn ? stillWhenStanding(across.params, sceneMs, { drawn, has, poseScale: a.poseScale, standIn }) : null;
     const stillParams = stilling && stilling.params !== across.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
     const stood = stilling && stillParams ? guarded(across.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: across.params, notes: [] };
     if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
@@ -990,7 +1006,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       ? (() => {
           const usedLater = spacing === ownPoses ? undefined : later;
           const usedEdge = crowded ? corner!.x1 : box?.x1;
-          const usedSolids = atFeet.slice(0, keptClear);
+          const usedSolids = keptSolids;
           const faultsOf = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, usedEdge, usedLater, usedSolids, hold, headAt);
           const lo = Math.max(STAND_EDGE, floor?.[0] ?? 0);
           const hi = Math.min(1 - STAND_EDGE, floor?.[1] ?? 1);

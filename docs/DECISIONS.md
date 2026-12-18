@@ -5147,3 +5147,43 @@ in the continuity check, no new service, no prompt changed, no spend). KI-859.
 Alternatives not taken: any walking drawing of theirs (a walk carrying a bag for someone empty-handed changes what they
 hold mid-shot); a drawing of theirs the story does not use (only the drawings the story already uses are in a render);
 a bob on the standing drawing (still no step; it reads as floating).
+
+## SW-121: People stand well back from a danger, in a drawing they stand in
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: rules in the scene builder and the
+spacing, no new service, no prompt changed, no spend). KI-860.
+
+-  **Why.** SYS-10's review of story 1 found the hangar crews calm beside the fake bombs, or walking on the spot, in
+  three of four reviewers' shots, though the danger check counted none left near or calm. The nearest crew member stood
+  half of their height from the boxes: 0.3 of the frame at the staging's size is about one height, and where two crews
+  had no room side by side clear of the boxes, the spacing after the keep-back, which knew nothing of dangers, moved one
+  back beside them. The wary drawings picked for them were steps on the spot (stepping back, frozen mid-step), drawn
+  mid-stride and held 1.7 to 5.6 s.
+-  **What is decided.** Someone not handling a danger stands about two and a half of their heights from it (0.75 of the
+  frame, at the set's size) as the scene builder draws it; the plan keeps them a few steps back (0.3), as people drawn
+  at the staging's size have no more room. The spacing keeps them out of that room as it keeps people out of a solid
+  thing at their feet, giving way only where someone handling the danger stands; with no room for them all, half as
+  far, then not at all, and the shot's row says so. A step on the spot is a beat, held 1 s at most (a freeze mid-step:
+  1 s, was 2 s); then they stand in the wary drawing they hold beside the danger, not their base drawing.
+-  **What is built.** `stage/danger.ts`: `DANGER_CLEAR` 0.75, `STAGING_CLEAR` 0.3 for `keptFromDanger` (which picks a
+  wary drawing they stand in before a step), `dangerZones` (each danger's clearance where it lies as built, giving way
+  for whoever is not among its watchers), `waryAsBuilt` makes a step drawn calm wary too. `stage/spacing.ts`: a thing
+  kept clear gives way for whom it names (`except`), where they stand and as far as their drawings reach.
+  `stage/build.ts`: the spacing search tries the full clearance, then half, then none, the note says which; the heads
+  pass keeps people out of the clearance kept; `stillWhenStanding` stands a watcher in their wary drawing (`standIn`).
+  `stage/walking.ts`: a step on the spot is a freeze (`movingAs`), `FREEZE_MS` 1000.
+-  **Cost.** None.
+-  **Tests.** 12 new (11 in `stage/danger-3.test.ts`, 1 in `stage/heads.test.ts`); expectations updated in
+  `stage/walking.test.ts`, `stage/threat-1.test.ts` and `stage/danger-2.test.ts` (people drawn smaller, or the danger
+  moved, where 0.75 of the frame left no room in it). Of 21 deliberate breaks, 21 failed a test.
+  Story 1 (no spend, the plan's staging): the nearest crew member 0.5 to 0.6 → 1.6 of their heights from the boxes
+  (the other 1.9 to 2.0, as before); steps on the spot held over 1 s 12 → 0 (35.7 s → 7 s in all); danger check 16
+  kept back, 30 made wary, 0 left near or calm; no shot needed the half clearance; continuity flags 6 → 5 (SH102's crew
+  member walks off rather than shrinking away; GLIDE 25 → 26); heads on set lines 30 → 29.
+-  **Left.** The masked man's base drawing is drawn mid-stride carrying two boxes, so his poses drawn as it still read
+  as walking: a redraw at the owner's next paid render (it adds a picture to a render).
+
+Alternatives not taken: 0.75 of the frame in the plan too (a bomb anywhere in a frame of people drawn at the staging's
+size left no room either side); keeping the clearance only in the keep-back (the spacing after it moved people back
+beside the danger); dropping the clearance where there is no room (story 1's crowd tests stood people on the bomb, so
+half first); dropping step drawings from the wary picks (a step back in surprise is the right beat, held briefly).

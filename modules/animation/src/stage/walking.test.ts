@@ -37,7 +37,10 @@ describe('a pose drawn on the move', () => {
   it('so is one drawn coming in, or mid-step across the floor (KI-791); a step on the spot is a beat of its own', () => {
     // Story 1 rebuilt held an officer `stepping-in` for 3.6 s where they stood, and a task force officer `entering-weapon-low`.
     for (const key of ['stepping-in', 'entering-weapon-low', 'enters-with-folder', 'bag-over-shoulder-step', 'steps-forward', 'step-through-door']) expect(movingAs(pose(MAN, key))).toBe('walk');
-    for (const key of ['step-back', 'stepping-down', 'steps-up-onto-crate', 'step-aside', 'stepping-backward', 'stepladder', 'center', 'doorstep']) expect(movingAs(pose(MAN, key))).toBeNull();
+    for (const key of ['stepladder', 'center', 'doorstep']) expect(movingAs(pose(MAN, key))).toBeNull();
+    // A step on the spot (back in surprise, down from a cabin, up onto a crate, aside) is drawn mid-stride: a beat, held
+    // as a freeze is (KI-860: story 1's crews held stepping back for whole shots, walking on the spot).
+    for (const key of ['step-back', 'stepping-down', 'steps-up-onto-crate', 'step-aside', 'stepping-backward']) expect(movingAs(pose(MAN, key))).toBe('freeze');
     // Frozen mid-step it is still the gag held, not a walk.
     expect(movingAs(pose(MAN, 'frozen-stepping-in'))).toBe('freeze');
     expect(movingAs('cast/props/a-step-ladder.png')).toBeNull();
@@ -57,9 +60,12 @@ describe('a pose drawn on the move', () => {
     // With no other drawing of theirs in the story, in their base drawing.
     const alone = scene([actor('a1', 0.3, [[0, pose(OFFICER, 'stepping-in')]])]);
     expect(posesOf(stillWhenStanding(alone, 5000, { drawn: posesDrawn([alone]), has: all }).params, 'a1')).toEqual([[0, 'base']]);
-    // A step back in surprise is left as it is.
+    // A step back in surprise is a beat (KI-860): held FREEZE_MS, then they stand as they stood before it; held no
+    // longer than that and the end of a step, it is left as it is.
     const back = scene([actor('a1', 0.3, [[0, pose(OFFICER, 'base')], [1200, pose(OFFICER, 'step-back')]])]);
-    expect(stillWhenStanding(back, 5000, { drawn: posesDrawn([back]), has: all }).params).toBe(back);
+    expect(posesOf(stillWhenStanding(back, 5000, { drawn: posesDrawn([back]), has: all }).params, 'a1')).toEqual([[0, 'base'], [1200, 'step-back'], [1200 + FREEZE_MS, 'base']]);
+    const beat = scene([actor('a1', 0.3, [[0, pose(OFFICER, 'base')], [1200, pose(OFFICER, 'step-back')], [1200 + FREEZE_MS + STEP_MS, pose(OFFICER, 'pointing')]])]);
+    expect(stillWhenStanding(beat, 5000, { drawn: posesDrawn([beat]), has: all }).params).toBe(beat);
   });
 });
 
@@ -95,9 +101,13 @@ describe('no one walks on the spot (SYS-1)', () => {
 
   it("a freeze mid-step is a beat: held FREEZE_MS at most, then they stand in what they do next (render 4's SH045)", () => {
     const CREW = 'the-police-helicopter-crews-at-myttinge-1';
-    // SH009's second crew member: frozen 2.1 s, the end of it no longer than a step: left as it is.
-    const beat = scene([actor('a2', 0.5, [[0, pose(CREW, 'eyebrows-up')], [400, pose(CREW, 'frozen-mid-step')], [2502, pose(CREW, 'think')]])]);
+    // Frozen FREEZE_MS, the end of it no longer than a step: left as it is.
+    const beat = scene([actor('a2', 0.5, [[0, pose(CREW, 'eyebrows-up')], [400, pose(CREW, 'frozen-mid-step')], [400 + FREEZE_MS + STEP_MS, pose(CREW, 'think')]])]);
     expect(stillWhenStanding(beat, 4000, { drawn: posesDrawn([beat]), has: all }).params).toBe(beat);
+    // SH009's second crew member, frozen 2.1 s (KI-860: held so, it read as walking on the spot): frozen FREEZE_MS, then
+    // thinking.
+    const sh009 = scene([actor('a2', 0.5, [[0, pose(CREW, 'eyebrows-up')], [400, pose(CREW, 'frozen-mid-step')], [2502, pose(CREW, 'think')]])]);
+    expect(posesOf(stillWhenStanding(sh009, 4000, { drawn: posesDrawn([sh009]), has: all }).params, 'a2')).toEqual([[0, 'eyebrows-up'], [400, 'frozen-mid-step'], [400 + FREEZE_MS, 'think']]);
     // SH045: frozen 6.7 s, then staring down. Frozen FREEZE_MS, they stare down from then on.
     const held = scene([actor('a2', 0.5, [[0, pose(CREW, 'step-back')], [1265, pose(CREW, 'frozen-mid-step')], [7985, pose(CREW, 'staring-down')]])]);
     expect(posesOf(stillWhenStanding(held, 9000, { drawn: posesDrawn([held]), has: all }).params, 'a2')).toEqual([

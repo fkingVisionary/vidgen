@@ -4,6 +4,7 @@ import { PROP_OPENING_MS } from './prop-cuts.ts';
 import { FRAME_ASPECT, MAX_OVERLAP, halfWidth } from './rules.ts';
 import { STAGED_ADULT } from './set-scale.ts';
 import { needOfPath, spritePath } from './types.ts';
+import { movingAs } from './walking.ts';
 
 /**
  * No one stands calmly beside a danger (THREAT-1, KI-835, SW-096).
@@ -55,8 +56,20 @@ export const LIKE_BASE = 0.15;
  */
 export const WARY_ROOM = 1.15;
 
-/** How far (of the frame's width, a person's middle to the thing's) someone not handling a danger stands from it. */
-export const DANGER_CLEAR = 0.3;
+/**
+ * How far (of the frame's width, a person's middle to the thing's, at the staging's size) someone not handling a danger
+ * stands from it as the scene builder draws it, at the set's own size (dangerScale): about two and a half of their own
+ * heights (KI-860). At 0.3, about one of their heights, story 1's hangar crews stood a few steps from the fake bombs, and
+ * three of four reviewers saw them calm beside them.
+ */
+export const DANGER_CLEAR = 0.75;
+
+/**
+ * How far the plan stands them (keptFromDanger), at the staging's size, a few steps (KI-860): a frame of people drawn
+ * that large holds no more (at DANGER_CLEAR, a fake bomb anywhere in it left no room either side), and the scene builder
+ * lays the staging on its set at the set's own size, where it stands them DANGER_CLEAR back (keptBackAsBuilt).
+ */
+export const STAGING_CLEAR = 0.3;
 
 /** How near (of the frame's width) the nearest person to a danger's key stands to be the one moving it. */
 export const HANDLER_REACH = 0.15;
@@ -109,10 +122,10 @@ export const poseOfSprite = (sprite: string): string | null => {
 export const calmPose = (pose: string): boolean => waryRank(pose) === null && CALM_POSE.test(pose);
 
 /**
- * How far someone not handling a danger stands from its middle: DANGER_CLEAR, more for a big thing (a car on fire), at
- * the staging's size; `scale` times that where the scene is drawn smaller (dangerScale).
+ * How far someone not handling a danger stands from its middle: DANGER_CLEAR (the plan's: STAGING_CLEAR), more for a big
+ * thing (a car on fire), at the staging's size; `scale` times that where the scene is drawn smaller (dangerScale).
  */
-export const clearOf = (prop: Pick<StageProp, 'height'>, scale = 1): number => DANGER_CLEAR * scale + Math.max(0, prop.height - 0.15 * scale) / FRAME_ASPECT;
+export const clearOf = (prop: Pick<StageProp, 'height'>, scale = 1, clear = DANGER_CLEAR): number => clear * scale + Math.max(0, prop.height - 0.15 * scale) / FRAME_ASPECT;
 
 /**
  * How large a scene's people are drawn against the staging's (its standing adult, STAGED_ADULT), never more than 1: the
@@ -136,13 +149,13 @@ interface Staged {
   clear: number;
 }
 
-const stagedDangers = (props: readonly StageProp[], danger: (p: StageProp, key: string) => boolean, scale = 1): Staged[] =>
+const stagedDangers = (props: readonly StageProp[], danger: (p: StageProp, key: string) => boolean, scale = 1, clear = DANGER_CLEAR): Staged[] =>
   props.flatMap((p) => {
     const key = needOfPath(p.sprite)?.key;
     const last = p.keys.at(-1)!;
     // Off the frame at its rest (thrown out, carried away): it is not standing there.
     if (!key || !danger(p, key) || last.x < 0 || last.x > 1) return [];
-    return [{ prop: p, key, x: last.x, fromMs: p.keys[0]!.atMs, clear: clearOf(p, scale) }];
+    return [{ prop: p, key, x: last.x, fromMs: p.keys[0]!.atMs, clear: clearOf(p, scale, clear) }];
   });
 
 const onStageAt = (a: StageActor, t: number, sceneMs: number): boolean => a.enter.atMs <= t && (a.exit?.atMs ?? sceneMs) > t;
@@ -306,7 +319,7 @@ function standClear(watchers: readonly StageActor[], dangers: readonly Staged[],
  * danger moved aside are new objects; everything else is as it was.
  */
 export function keptFromDanger(p: Pick<RenderStageParams, 'actors' | 'props'>, o: DangerOpts): KeptBack {
-  let dangers = stagedDangers(p.props, o.danger);
+  let dangers = stagedDangers(p.props, o.danger, 1, STAGING_CLEAR);
   const out: KeptBack = { params: p, dangers: [...new Set(dangers.map((d) => d.key))], watchers: [], moved: [], wary: [], shifted: [], left: [], asked: [], notes: [] };
   if (!dangers.length) return out;
   // The scene opens with the first thing on stage (the first word heard over it).
@@ -359,7 +372,10 @@ export function keptFromDanger(p: Pick<RenderStageParams, 'actors' | 'props'>, o
     const character = personOf(a);
     const own = a.poses.map((q) => poseOfSprite(q.sprite)).filter((q): q is string => !!q && waryRank(q) !== null);
     const all = character ? o.poses(character).filter((q) => waryRank(q) !== null) : [];
-    const best = (xs: readonly string[]) => [...xs].sort((m, n) => waryRank(m)! - waryRank(n)! || Number(!o.drawn(character!, m)) - Number(!o.drawn(character!, n)))[0];
+    // A step on the spot (stepping back, frozen mid-step) is drawn mid-stride and held only as a beat (KI-860): a pose
+    // they stand in first.
+    const step = (q: string) => Number(movingAs(spritePath.pose(character!, q)) !== null);
+    const best = (xs: readonly string[]) => [...xs].sort((m, n) => step(m) - step(n) || waryRank(m)! - waryRank(n)! || Number(!o.drawn(character!, m)) - Number(!o.drawn(character!, n)))[0];
     const pick = character ? (best(own) ?? best(all)) : undefined;
     let calm = false;
     const poses = a.poses.map((q, i) => {
@@ -470,6 +486,29 @@ export function keptBackAsBuilt(p: RenderStageParams, d: SceneDanger | undefined
     return { ...a, x };
   });
   return notes.length ? { params: { ...p, actors }, notes } : same;
+}
+
+/**
+ * Each danger's clearance where it lies as built, for the spacing after the keep-back (KI-860): the spacing moves people
+ * by their drawings' real widths, with room for the poses they take in the place's later shots, and knew nothing of the
+ * dangers, so where story 1's two hangar crews had no room beside each other clear of the fake bombs, it moved one back
+ * beside them (1.1 of their heights away). A stretch either side of each danger a watcher is on stage with, as far as its
+ * clearance (clearOf, at the scene's size: dangerScale), named for it, for the spacing to keep people out of as it keeps
+ * them out of a solid thing at their feet (KI-709; `y`: where it rests). It gives way where anyone not among its watchers
+ * stands (`except`: whoever handles it), as far as their drawings reach there (spacing.ts), and only there. `share`: that
+ * share of the clearance (the spacing's fallback where there is no room for them all clear of it).
+ */
+export function dangerZones(p: Pick<RenderStageParams, 'actors' | 'props'>, d: SceneDanger | undefined, sceneMs: number, share = 1): { x0: number; x1: number; y: number; label: string; except: ReadonlySet<string> }[] {
+  if (!d?.keys.length || !d.watchers.length) return [];
+  const dangers = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined),
+    (_q, k) => d.keys.includes(k),
+    dangerScale(p.actors),
+  );
+  const except = new Set(p.actors.filter((a) => !d.watchers.includes(a.id)).map((a) => a.id));
+  return dangers
+    .filter((x) => p.actors.some((a) => d.watchers.includes(a.id) && onStageWith(a, x.fromMs, sceneMs)))
+    .map((x) => ({ x0: x.x - x.clear * share, x1: x.x + x.clear * share, y: x.prop.keys.at(-1)!.y, label: `the room kept clear around ${x.key}, a danger`, except }));
 }
 
 /**
@@ -601,7 +640,9 @@ export function waryAsBuilt(
     let left = false;
     const poses = a.poses.map((q, i) => {
       const end = a.poses[i + 1]?.atMs ?? o.sceneMs;
-      if (end <= from || !o.standing(q.sprite) || !calmAsDrawn(q.sprite, o.apart)) return q;
+      // A standing pose, or a step on the spot held as a beat (KI-860: story 1's crew stepping back in a drawing drawn
+      // as their base drawing, calm beside the fake bombs).
+      if (end <= from || !(o.standing(q.sprite) || movingAs(q.sprite) === 'freeze') || !calmAsDrawn(q.sprite, o.apart)) return q;
       if (!pick) {
         left = true;
         return q;

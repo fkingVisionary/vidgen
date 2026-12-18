@@ -4834,6 +4834,14 @@ or a drawing.
   drawing they hold beside a danger (`waryStandIns`, picked as `waryPick`
   picks), not their base drawing; the builder asks it of each shot with a
   danger (`standFor`).
+- Well back from it (KI-860, SW-121): the builder keeps watchers
+  `DANGER_CLEAR` (0.75 of the frame, at `dangerScale`) from a danger, the
+  plan `STAGING_CLEAR` (0.3); the spacing after the keep-back keeps them
+  out of each danger's clearance (`dangerZones`), as out of a solid thing
+  at their feet, giving way where a handler stands (`except`), half as
+  far then not at all where there is no room (noted), and the heads pass
+  keeps them out of it. A step on the spot is a beat (`FREEZE_MS`, 1 s),
+  then they stand in their wary drawing (`standIn`).
 - A place as the story left it (KI-836, SW-097, `stage/state.ts`): a
   lasting change the narration tells to a part its set names
   (`changesHeard`, strictly: never a legend, a question or a change only

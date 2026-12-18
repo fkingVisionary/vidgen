@@ -3,7 +3,7 @@ import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, ty
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { DANGER_CLEAR, DANGER_LEFT_NOTE, LIKE_BASE, WARY_ROOM, calmAsDrawn, dangerAsBuilt, dangersLeft, handlerByName, handlersPlanned, waryAsBuilt, type SceneDanger } from './danger.ts';
+import { DANGER_LEFT_NOTE, LIKE_BASE, STAGING_CLEAR, WARY_ROOM, calmAsDrawn, dangerAsBuilt, dangersLeft, handlerByName, handlersPlanned, waryAsBuilt, type SceneDanger } from './danger.ts';
 import { checkNewCast, stageFromChoreography, type PlannedScene } from './plan.ts';
 import { OUTLINE_SIZE, outlineOfAlpha, outlinesApart } from './pose-scale.ts';
 import type { SceneOutput } from './schemas.ts';
@@ -255,7 +255,9 @@ describe('DANGER-2: wary as drawn, beside a danger as built', () => {
   });
 
   it('the count sees a pose drawn as the base drawing as calm; unmeasured, by its name only', () => {
-    const built = (pose: string) => [{ id: 'SH005', template: 'stage', startMs: 0, endMs: MS, params: crew([{ atMs: 0, sprite: sprite('crew-1', pose) }]) }];
+    // Drawn 0.2 tall, 0.35 of the frame from the boxes: clear of them (0.3 here), so only calm counts.
+    const far = (poses: StageActor['poses']) => scene([actor('a1', 'crew-1', 0.8, { poses, height: 0.2 }), actor('a2', 'officer', 0.6, { height: 0.2 })], [prop('p1', BOMB, 0.45, 1000)]);
+    const built = (pose: string) => [{ id: 'SH005', template: 'stage', startMs: 0, endMs: MS, params: far([{ atMs: 0, sprite: sprite('crew-1', pose) }]) }];
     const d = new Map([['SH005', { ...D, watchers: ['a1'] }]]);
     expect(dangersLeft(built('peering'), d, apart).map((f) => f.detail)).toEqual(['SH005: crew-1 is calm beside decoy-plastic-box']);
     expect(dangersLeft(built('peering'), d)).toEqual([]);
@@ -265,7 +267,8 @@ describe('DANGER-2: wary as drawn, beside a danger as built', () => {
 
 describe('DANGER-2: the scene builder', () => {
   const planned = (id: string, i: number, p: RenderStageParams, o: Partial<PlannedScene> = {}): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [], ...o });
-  const people = () => [actor('a1', 'crew-1', 0.75, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'peering') }] }), actor('a2', 'officer', 0.3)];
+  // Drawn 0.2 tall: the crew 0.3 of the frame from the boxes is clear of them (KI-860: DANGER_CLEAR at the set's size).
+  const people = () => [actor('a1', 'crew-1', 0.75, { height: 0.2, poses: [{ atMs: 0, sprite: sprite('crew-1', 'peering') }] }), actor('a2', 'officer', 0.3, { height: 0.2 })];
   /** The boxes set down in SH001; SH002 is staged without them, the officer handling them by the subject they play. */
   const story = (handlers?: string[], watchers = ['a1']) => [planned('SH001', 0, scene(people(), [prop('p1', BOMB, 0.45)]), { danger: { ...D, watchers } }), planned('SH002', 1, scene(people(), []), handlers ? { handlers } : {})];
   const build = (shots: PlannedScene[], o: Partial<Parameters<typeof buildScenes>[0]> = {}) =>
@@ -366,8 +369,9 @@ describe('DANGER-2: who plays the bomb technicians handles the bombs, whatever d
     const r = stage([box(true)]);
     expect(r.handlers).toEqual(['task-force-officer']);
     expect(r.danger).toMatchObject({ watchers: ['a2'], moved: 1 });
-    expect(r.params.actors.find((a) => a.id === 'a1')!.x).toBeLessThan(0.3 + DANGER_CLEAR);
-    expect(r.params.actors.find((a) => a.id === 'a2')!.x).toBeGreaterThanOrEqual(0.3 + DANGER_CLEAR - 1e-9);
+    // The plan keeps them back at the staging's size (STAGING_CLEAR); the scene builder, further at the set's (KI-860).
+    expect(r.params.actors.find((a) => a.id === 'a1')!.x).toBeLessThan(0.3 + STAGING_CLEAR);
+    expect(r.params.actors.find((a) => a.id === 'a2')!.x).toBeGreaterThanOrEqual(0.3 + STAGING_CLEAR - 1e-9);
     expect(r.notes.some((n) => n.startsWith('actor "a1" (task-force-officer)'))).toBe(false);
   });
 

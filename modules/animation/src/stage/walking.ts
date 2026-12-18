@@ -13,7 +13,8 @@ import { spritePath } from './types.ts';
 // spot (SH017, SH045) and a jogger running on the spot through three shots (SH082 to SH088). People drawn walking walk
 // on and off instead, and stand in a standing pose of theirs. So do people drawn coming in or mid-step across the floor
 // (KI-791): story 1 rebuilt held an officer `stepping-in` and a task force officer `entering-weapon-low` where they
-// stood. A step on the spot (back in surprise, down from a cabin) is a beat of its own and stays.
+// stood. A step on the spot (back in surprise, down from a cabin) is a beat of its own, held FREEZE_MS at most
+// (KI-860).
 
 /** A word of a pose's key that names moving across the floor: a walk, a jog, a run, a stride, a hurry... */
 const MOVING_WORD = /^(?:walk(?:s|ing)?|jog(?:s|ging)?|run(?:s|ning)?|strid(?:e|es|ing)|hurr(?:y|ies|ying)|march(?:es|ing)?|sprint(?:s|ing)?|dash(?:es|ing)?|rush(?:es|ing)?|pacing|stroll(?:s|ing)?|trot(?:s|ting)?)$/;
@@ -33,8 +34,13 @@ const PLAIN = new Set(['and', 'the', 'a', 'an', 'to', 'from', 'at', 'on', 'in', 
 export const STEP_MS = 400;
 /** A word of a pose's key that names a step: frozen mid-step, a pose is a beat (a transition's gag), not a walk. */
 const STEP_WORD = /^(?:step|steps|stepping|strid(?:e|es|ing)|walk(?:s|ing)?)$/;
-/** A freeze mid-step is held this long at most: held for longer it reads as a drawing stuck mid-stride (render 4's SH045 held one 6.7 s). */
-export const FREEZE_MS = 2000;
+/**
+ * A freeze mid-step, or a step on the spot, is held this long at most: held for longer it reads as a drawing stuck
+ * mid-stride (render 4's SH045 held one 6.7 s), or someone walking on the spot (KI-860: story 1 held its hangar crews
+ * frozen mid-step for 2 s and stepping back for whole shots of 2.9 to 4.7 s, and three of four reviewers saw them
+ * walking on the spot, or walking calmly past the fake bombs).
+ */
+export const FREEZE_MS = 1000;
 
 /** A pose sprite's key (its file's name, `cast/characters/<who>/<key>.png`). */
 const keyOf = (sprite: string): string => /\/([^/]+)\.png$/.exec(sprite)?.[1] ?? '';
@@ -44,24 +50,25 @@ const wordsOf = (sprite: string): string[] => keyOf(sprite).split('-').filter(Bo
 
 /**
  * How a person's pose is drawn on the move: 'walk' where its key names a walk, a jog, a run, a stride or a hurry,
- * coming in, or a step across the floor (not one on the spot: back, down, up, aside); 'freeze' where it is frozen
- * mid-step (a beat held, FREEZE_MS at most); null for any other pose.
+ * coming in, or a step across the floor; 'freeze' where it is frozen mid-step, or a step on the spot (back, down, up,
+ * aside: drawn mid-stride, KI-860), a beat held FREEZE_MS at most; null for any other pose.
  */
 export function movingAs(sprite: string): 'walk' | 'freeze' | null {
   if (!whoOf(sprite)) return null;
   const words = wordsOf(sprite);
   if (words.some((w) => FROZEN_WORD.test(w))) return words.some((w) => STEP_WORD.test(w)) ? 'freeze' : null;
   if (words.some((w) => MOVING_WORD.test(w) || ENTERING_WORD.test(w))) return 'walk';
-  return words.some((w) => STEPPING_WORD.test(w)) && !words.some((w) => ON_THE_SPOT.test(w)) ? 'walk' : null;
+  if (!words.some((w) => STEPPING_WORD.test(w))) return null;
+  return words.some((w) => ON_THE_SPOT.test(w)) ? 'freeze' : 'walk';
 }
 
 /** Whether a person's pose is drawn walking (a walk, a jog, a run, a stride or a hurry; not a freeze mid-step). */
 export const onTheMove = (sprite: string): boolean => movingAs(sprite) === 'walk';
 
-/** Whether a pose is one a person stands in: not on the move, nor frozen mid-step, seated, crouching or kneeling. */
+/** Whether a pose is one a person stands in: not on the move, frozen mid-step or a step on the spot, seated, crouching or kneeling. */
 export function standingPose(sprite: string, poseScale?: (sprite: string) => number | undefined): boolean {
   const words = wordsOf(sprite);
-  if (!words.length || onTheMove(sprite) || words.some((w) => FROZEN_WORD.test(w)) || SEATED_POSE.test(keyOf(sprite))) return false;
+  if (!words.length || movingAs(sprite) || words.some((w) => FROZEN_WORD.test(w)) || SEATED_POSE.test(keyOf(sprite))) return false;
   return (poseScale?.(sprite) ?? 1) >= SEATED;
 }
 
@@ -243,17 +250,26 @@ function stretchesOf(from: number, to: number, spans: readonly [number, number][
   return out;
 }
 
+/** What stillWhenStanding stands people in: the story's drawings of theirs, which ones the run has, their sizes. */
+export interface StillOpts {
+  drawn: DrawnPoses;
+  has: (path: string) => boolean;
+  poseScale?: ((sprite: string) => number | undefined) | undefined;
+  /** A standing drawing for someone with none in the shot to stand in, before their base drawing (KI-860). */
+  standIn?: ((a: StageActor) => string | null | undefined) | undefined;
+}
+
 /**
  * The standing pose a person takes for a pose drawn on the move: one of their drawings holding what the walk's key
  * says they hold (`walking-with-paper` → `holding-paper`, `walk-carrying` → `carrying-two-boxes`, the one they hold in
  * this shot first, else the one the story uses most); else the standing pose they last stood in before it in this
- * shot, else the next (after a freeze, the next first: what they do once it is over); else their base drawing. Null:
- * none they have.
+ * shot, else the next (after a freeze, the next first: what they do once it is over); else the one `standIn` gives
+ * them (beside a danger, the wary drawing they hold there: KI-860); else their base drawing. Null: none they have.
  */
 function standingFor(
   a: StageActor,
   index: number,
-  o: { drawn: DrawnPoses; has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined },
+  o: StillOpts,
   after = false,
 ): string | null {
   const sprite = a.poses[index]!.sprite;
@@ -280,6 +296,8 @@ function standingFor(
   const later = () => a.poses.slice(index + 1).find((x) => stands(x.sprite))?.sprite;
   const near = after ? (later() ?? before()) : (before() ?? later());
   if (near) return near;
+  const given = o.standIn?.(a);
+  if (given && stands(given) && o.has(given)) return given;
   const base = who ? spritePath.base(who) : null;
   return base && o.has(base) ? base : null;
 }
@@ -292,11 +310,7 @@ function standingFor(
  * scale and sideways move (the build draws each pose at its size and keeps the head in place again after this).
  * Someone with none of their drawings to stand in keeps the walk, and a note says so.
  */
-export function stillWhenStanding(
-  p: RenderStageParams,
-  sceneMs: number,
-  o: { drawn: DrawnPoses; has: (path: string) => boolean; poseScale?: ((sprite: string) => number | undefined) | undefined },
-): { params: RenderStageParams; notes: string[] } {
+export function stillWhenStanding(p: RenderStageParams, sceneMs: number, o: StillOpts): { params: RenderStageParams; notes: string[] } {
   const stood: string[] = [];
   const kept: string[] = [];
   let changed = false;

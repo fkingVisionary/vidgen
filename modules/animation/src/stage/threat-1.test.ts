@@ -12,6 +12,7 @@ import {
   DANGER_WORDS,
   HANDLER_REACH,
   HANDLER_WORDS,
+  STAGING_CLEAR,
   calmPose,
   clearOf,
   dangerCheck,
@@ -110,11 +111,15 @@ describe('THREAT-1: what is a danger, who handles it, which poses are calm or wa
     expect(poseOfSprite('elsewhere/a.png')).toBe(null);
   });
 
-  it('people stand DANGER_CLEAR from a danger, more from a big one', () => {
-    expect(DANGER_CLEAR).toBe(0.3);
-    expect(clearOf({ height: 0.1 })).toBe(0.3);
-    expect(clearOf({ height: 0.15 })).toBe(0.3);
-    expect(clearOf({ height: 0.4 })).toBeCloseTo(0.3 + 0.25 / FRAME_ASPECT, 9);
+  it('people stand DANGER_CLEAR from a danger as built, more from a big one; the plan, STAGING_CLEAR', () => {
+    // About two and a half of their heights as built (KI-860); a few steps in the plan's frame of people drawn large.
+    expect(DANGER_CLEAR).toBe(0.75);
+    expect(STAGING_CLEAR).toBe(0.3);
+    expect(clearOf({ height: 0.1 })).toBe(0.75);
+    expect(clearOf({ height: 0.15 })).toBe(0.75);
+    expect(clearOf({ height: 0.4 })).toBeCloseTo(0.75 + 0.25 / FRAME_ASPECT, 9);
+    expect(clearOf({ height: 0.1 }, 1, STAGING_CLEAR)).toBe(0.3);
+    expect(clearOf({ height: 0.4 }, 0.5, STAGING_CLEAR)).toBeCloseTo(0.15 + 0.325 / FRAME_ASPECT, 9);
   });
 });
 
@@ -170,12 +175,12 @@ describe('THREAT-1: everyone not handling a danger is kept back from it, wary an
     expect(b1).toBeGreaterThanOrEqual(DANGER_SAFE_X[0]);
     const xs = r.params.actors.map((a) => a.x);
     // Everyone clear of both boxes, side by side, inside the frame's safe edge.
-    for (const x of xs) for (const b of [b1!, b2!]) expect(Math.abs(x - b)).toBeGreaterThanOrEqual(DANGER_CLEAR - 1e-9);
+    for (const x of xs) for (const b of [b1!, b2!]) expect(Math.abs(x - b)).toBeGreaterThanOrEqual(STAGING_CLEAR - 1e-9);
     expect(Math.max(...xs)).toBeLessThanOrEqual(ACTOR_SAFE_X[1] + 1e-9);
     expect(xs[1]! - xs[0]!).toBeGreaterThanOrEqual(sideBySide(p.actors[0]!, p.actors[1]!) - 1e-3);
     // The least: one step less would not have given the second room.
-    expect(b2! + DANGER_CLEAR + sideBySide(p.actors[0]!, p.actors[1]!)).toBeLessThanOrEqual(ACTOR_SAFE_X[1] + 1e-9);
-    expect(b2! + 0.01 + DANGER_CLEAR + sideBySide(p.actors[0]!, p.actors[1]!)).toBeGreaterThan(ACTOR_SAFE_X[1]);
+    expect(b2! + STAGING_CLEAR + sideBySide(p.actors[0]!, p.actors[1]!)).toBeLessThanOrEqual(ACTOR_SAFE_X[1] + 1e-9);
+    expect(b2! + 0.01 + STAGING_CLEAR + sideBySide(p.actors[0]!, p.actors[1]!)).toBeGreaterThan(ACTOR_SAFE_X[1]);
     expect(r.notes.some((n) => n.startsWith('decoy-plastic-box moved aside '))).toBe(true);
     expect(r.left).toEqual([]);
   });
@@ -325,8 +330,8 @@ describe('THREAT-1: facing it as built, and what the render counts', () => {
 
   it('who is left near or calm beside one as built, with the slack the builder’s spacing needs', () => {
     const built = [
-      { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: scene([actor('a1', 'crew-1', 0.65, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'peer') }] }), actor('a2', 'crew-2', 0.5, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }] })], [prop('p1', BOMB, 0.3)]) },
-      { id: 'SH002', template: 'stage', startMs: MS, endMs: 2 * MS, params: scene([actor('a1', 'crew-1', 0.9), actor('a2', 'crew-2', 0.8, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }, { atMs: 3000, sprite: sprite('crew-2', 'arms-folded') }] })], [prop('p1', BOMB, 0.3, 3500)]) },
+      { id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: scene([actor('a1', 'crew-1', 0.85, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'peer') }] }), actor('a2', 'crew-2', 0.3, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }] })], [prop('p1', BOMB, 0.1)]) },
+      { id: 'SH002', template: 'stage', startMs: MS, endMs: 2 * MS, params: scene([actor('a1', 'crew-1', 0.9), actor('a2', 'crew-2', 0.8, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }, { atMs: 3000, sprite: sprite('crew-2', 'arms-folded') }] })], [prop('p1', BOMB, 0.1, 3500)]) },
       { id: 'SH003', template: 'stage', startMs: 2 * MS, endMs: 3 * MS, params: scene([actor('a1', 'crew-1', 0.35)], [prop('p1', BOMB, 0.3)]) },
     ];
     const found = dangersLeft(built, new Map([
@@ -339,9 +344,12 @@ describe('THREAT-1: facing it as built, and what the render counts', () => {
       { scene: 'SH002', who: 'crew-1', danger: 'decoy-plastic-box', near: false, calm: true, detail: 'SH002: crew-1 is calm beside decoy-plastic-box' },
       { scene: 'SH002', who: 'crew-2', danger: 'decoy-plastic-box', near: false, calm: true, detail: 'SH002: crew-2 is calm beside decoy-plastic-box' },
     ]);
-    // 0.65 is 0.35 from it: clear. 0.28 off (inside the slack) is not counted near.
-    const slack = dangersLeft([{ ...built[0]!, params: scene([actor('a1', 'crew-1', 0.58, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'peer') }] })], [prop('p1', BOMB, 0.3)]) }], new Map([['SH001', D]]));
-    expect(slack).toEqual([]);
+    // 0.85 is 0.75 from it: clear. 0.67 off (inside the slack: DANGER_CLEAR at the set's size is 0.68 here) is not
+    // counted near; 0.64 is.
+    const at = (x: number) => dangersLeft([{ ...built[0]!, params: scene([actor('a1', 'crew-1', x, { poses: [{ atMs: 0, sprite: sprite('crew-1', 'peer') }] })], [prop('p1', BOMB, 0.1)]) }], new Map([['SH001', D]]));
+    expect(clearOf({ height: 0.1 }, dangerScale([{ height: 0.5 }]))).toBeCloseTo(0.68, 2);
+    expect(at(0.77)).toEqual([]);
+    expect(at(0.74).map((f) => f.near)).toEqual([true]);
   });
 
   it("the report's information check: scenes, kept back, made wary, moved aside, and who is left", () => {
@@ -379,7 +387,7 @@ describe('THREAT-1: as the scene builder draws it, at the set’s scale', () => 
   });
 
   it('a calm pose counts only while they are on stage with it: not one held before they come on, nor after they go', () => {
-    const built = (o: Partial<StageActor>) => [{ id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: scene([actor('a1', 'crew-1', 0.9, o)], [prop('p1', BOMB, 0.3)]) }];
+    const built = (o: Partial<StageActor>) => [{ id: 'SH001', template: 'stage', startMs: 0, endMs: MS, params: scene([actor('a1', 'crew-1', 0.9, o)], [prop('p1', BOMB, 0.1)]) }];
     const poses = [
       { atMs: 0, sprite: sprite('crew-1') },
       { atMs: 320, sprite: sprite('crew-1', 'peer') },
@@ -403,7 +411,9 @@ describe('THREAT-1: as the scene builder draws it, at the set’s scale', () => 
   });
 
   it('the plan’s watchers stood clear of the dangers where they lie as built; whoever handles one, or is not on with it, left be', () => {
-    const p = scene([actor('a1', 'crew-1', 0.55), actor('a2', 'crew-2', 0.3), actor('a3', 'masked-man', 0.47), actor('a4', 'officer', 0.52, { exit: { atMs: 900, to: 'none' } })], [prop('p1', BOMB, 0.45, 1000)]);
+    // Drawn 0.2 tall, so the clearance (0.3 of the frame here) fits either side.
+    const h = { height: 0.2 };
+    const p = scene([actor('a1', 'crew-1', 0.55, h), actor('a2', 'crew-2', 0.3, h), actor('a3', 'masked-man', 0.47, h), actor('a4', 'officer', 0.52, { ...h, exit: { atMs: 900, to: 'none' } })], [prop('p1', BOMB, 0.45, 1000)]);
     const d = { ...D, watchers: ['a1', 'a2', 'a4'] };
     const kept = keptBackAsBuilt(p, d, { sceneMs: MS, safe: [0.08, 0.92] });
     const xs = Object.fromEntries(kept.params.actors.map((a) => [a.id, a.x]));
@@ -429,7 +439,8 @@ describe('THREAT-1: as the scene builder draws it, at the set’s scale', () => 
   // The scene builder stands people where they stood in the place before (CUT-2): story 1's crews by the hangar's
   // helicopter from the first shot, before the boxes were set down.
   const planned = (id: string, i: number, p: RenderStageParams, danger?: SceneDanger): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [], ...(danger ? { danger } : {}) });
-  const crews = () => [actor('a1', 'crew-1', 0.6, peer('crew-1')), actor('a2', 'crew-2', 0.72, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }] })];
+  // Drawn 0.2 tall, so the clearance (0.3 of the frame here) fits beside the box.
+  const crews = () => [actor('a1', 'crew-1', 0.6, { height: 0.2, ...peer('crew-1') }), actor('a2', 'crew-2', 0.72, { height: 0.2, poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }] })];
   const story = (people = crews, at = 0.45) => [planned('SH001', 0, scene(people(), [])), planned('SH002', 1, scene(people(), [prop('p1', BOMB, at)]), D)];
   const build = (places: boolean, shots = story(), narrator?: { height: number }) =>
     buildScenes({ planned: shots, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', spriteAspect: () => 0.5, ...(places ? { places: { rooms: new Map(), vehicles: new Map() } } : {}), ...(narrator ? { narrator } : {}) });
@@ -439,7 +450,8 @@ describe('THREAT-1: as the scene builder draws it, at the set’s scale', () => 
     const built = build(true);
     expect(dangersLeft(built.final, new Map([['SH002', D]]))).toEqual([]);
     const [one, two] = [actorsOf(built, 0), actorsOf(built, 1)];
-    for (const a of two) expect(Math.abs(a.x - 0.45)).toBeGreaterThanOrEqual(clearOf({ height: 0.1 }, dangerScale(two)) - 1e-6);
+    // To the builder's thousandth.
+    for (const a of two) expect(Math.abs(a.x - 0.45)).toBeGreaterThanOrEqual(clearOf({ height: 0.1 }, dangerScale(two)) - 5e-4);
     // Standing there from the first shot of the place, the cut does not move them (KI-774).
     expect(one.map((a) => a.x)).toEqual(two.map((a) => a.x));
     // Each faces the box by the shot's end (one already standing here at the cut turns a moment in, KI-740).
@@ -450,14 +462,16 @@ describe('THREAT-1: as the scene builder draws it, at the set’s scale', () => 
     const narrator = { height: 0.4 };
     const corner = narratorZone(narrator).reserved;
     // Both crews before the box, his corner on the left: one keeps their spot by it, the other goes beyond the box.
-    const left = () => [actor('a1', 'crew-1', 0.3, peer('crew-1')), actor('a2', 'crew-2', 0.38, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }] })];
+    const left = () => [actor('a1', 'crew-1', 0.3, { height: 0.2, ...peer('crew-1') }), actor('a2', 'crew-2', 0.38, { height: 0.2, poses: [{ atMs: 0, sprite: sprite('crew-2', 'point') }] })];
     const built = build(true, story(left, 0.55), narrator);
     expect(dangersLeft(built.final, new Map([['SH002', D]]))).toEqual([]);
     const [one, two] = [actorsOf(built, 0), actorsOf(built, 1)];
     const clear = clearOf({ height: 0.1 }, dangerScale(two));
-    expect(two.find((a) => a.id === 'a2')!.x).toBeGreaterThanOrEqual(0.55 + clear - 1e-6);
-    const a1 = two.find((a) => a.id === 'a1')!;
-    expect(a1.x - halfWidth(a1)).toBeGreaterThanOrEqual(corner.x1 - 1e-6);
+    // To the builder's thousandth.
+    const [by, beyond] = [...two].sort((a, b) => a.x - b.x);
+    expect(beyond!.x).toBeGreaterThanOrEqual(0.55 + clear - 5e-4);
+    expect(by!.x).toBeLessThanOrEqual(0.55 - clear + 5e-4);
+    expect(by!.x - halfWidth(by!)).toBeGreaterThanOrEqual(corner.x1 - 1e-6);
     expect(one.map((a) => a.x)).toEqual(two.map((a) => a.x));
   });
 

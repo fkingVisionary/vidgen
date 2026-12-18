@@ -395,12 +395,20 @@ const overSpan = (x: number, q: Reach, [l, r]: readonly [number, number]) => Mat
 const standsIn = (x: number, q: Reach, k: PaintedSpan) => overSpan(x, q, [k.x0, k.x1]) > BODY_IN_FRONT * 2 * halfOf(q);
 
 /**
+ * What is left of each thing kept clear once it gives way for whom it does (`except`, KI-860: a danger's clearance gives
+ * way for whoever handles it), where they stand and as far as their drawings reach there: the parts either side.
+ */
+function givenWay<K extends PaintedSpan & { except?: ReadonlySet<string> }>(solids: readonly K[], order: readonly StageActor[], reach: readonly Reach[]): K[] {
+  return solids.flatMap((k) => (k.except?.size ? outside(k, order.flatMap((a, i) => (k.except!.has(a.id) ? [[a.x - reach[i]!.l, a.x + reach[i]!.r] as const] : []))) : [k]));
+}
+
+/**
  * What is wrong with where the people stand: overlapping pairs (of people on stage together, KI-771), people in front
  * of a large object's middle, people in the narrator's corner (left of `corner`), people in the solid things at their
  * feet (`solids`, KI-709), with the poses they take later in the place (`later`, KI-764) as well. Those among `known`
  * (already standing here at the cut) are measured as drawn, their later poses about their head (`headAt`, KI-819).
  */
-export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses, solids: readonly PaintedSpan[] = [], known: ReadonlySet<string> = new Set(), headAt?: HeadPlace): { overlaps: number; inFront: number; inCorner: number; inSolid: number } {
+export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses, solids: readonly (PaintedSpan & { except?: ReadonlySet<string> })[] = [], known: ReadonlySet<string> = new Set(), headAt?: HeadPlace): { overlaps: number; inFront: number; inCorner: number; inSolid: number } {
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const reach = reachesOf(order, spacedHalf(aspect), later, known, headAt);
   const left = cornerReaches(order, aspect, later, known, headAt);
@@ -414,7 +422,8 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
     const covered = middles.reduce((n, m) => n + overSpan(a.x, q, m), 0);
     if (covered > BODY_IN_FRONT * 2 * halfOf(q)) inFront++;
   }
-  const inSolid = order.filter((a, i) => solids.some((k) => standsIn(a.x, reach[i]!, k))).length;
+  const kept = givenWay(solids, order, reach);
+  const inSolid = order.filter((a, i) => kept.some((k) => standsIn(a.x, reach[i]!, k))).length;
   return { overlaps, inFront, inCorner, inSolid };
 }
 
@@ -422,14 +431,14 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number], solids: readonly (PaintedSpan & { label?: string })[] = [], headAt?: HeadPlace): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number], solids: readonly (PaintedSpan & { label?: string; except?: ReadonlySet<string> })[] = [], headAt?: HeadPlace): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const reach = reachesOf(order, spacedHalf(aspect), later, hold, headAt);
   // A solid thing someone already standing here at the cut reaches into gave way for them in an earlier shot of the
   // place (KI-709): it gives way where they stand, and only there (KI-815).
   const heldAt = order.flatMap((a, i) => (hold.has(a.id) ? [[a.x - reach[i]!.l, a.x + reach[i]!.r] as const] : []));
-  const clearOf = solids.flatMap((k) => outside(k, heldAt));
+  const clearOf = givenWay(solids, order, reach).flatMap((k) => outside(k, heldAt));
   const faults = spacingFaults(p, aspect, large, painted, corner, later, clearOf, hold, headAt);
   if (!faults.overlaps && !faults.inFront && !faults.inCorner && !faults.inSolid) return { params: p, notes: [] };
   // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles and the

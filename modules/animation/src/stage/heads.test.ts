@@ -2,9 +2,11 @@ import { RenderStageParams, type StageActor, type StagePose } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
+import { clearOf, dangerScale } from './danger.ts';
 import { HEAD_LINES, headContact, headsCheck, headsClear, keptForHeads, headsOnLines, movesKept, personContact, roomsOf, type MoveRules } from './heads.ts';
 import type { PlannedScene } from './plan.ts';
 import { HEAD_RAYS, headDiscAtOfAlpha, headDiscOfAlpha, headRayAngle, headShapeOf, type HeadShape } from './pose-scale.ts';
+import { BODY_IN_FRONT } from './spacing.ts';
 import type { Stand } from './surfaces.ts';
 import { EDGE_ALONG, EDGE_ANY, type EdgeField } from './tangents.ts';
 
@@ -440,6 +442,23 @@ describe('in the scene builder (KI-829)', () => {
     expect(two!.actors[0]!.x).toBeCloseTo(x, 3);
     expect(built.reports[1]!.notes.filter((n) => n.includes('KI-829'))).toEqual([]);
     expect(headsOnLines(built.final, (bg) => (bg === HANGAR ? field(ROTOR) : undefined), shapeOf, aspect)).toEqual([]);
+  });
+
+  it('nor into the room kept clear around a danger they watch (KI-860)', () => {
+    // Off the tail rotor is a step right (0.51), into the clearance of a box at 0.72 (two small figures far right set
+    // the scene's size: it reaches 0.54); they go no further right than stands clear of it.
+    const BOX = 'cast/props/decoy-plastic-box.png';
+    const box = { id: 'p1', sprite: BOX, height: 0.1, keys: [{ atMs: 0, x: 0.72, y: 0.9, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests' as const };
+    const people = () => [actor('a1', 0.45), actor('b1', 0.9, { height: 0.1 }), actor('b2', 0.95, { height: 0.1 })];
+    const shot = (props: (typeof box)[]) => {
+      const p = RenderStageParams.parse({ ...scene(people()), props });
+      return { ...planned('SH001', 0, p), ...(props.length ? { danger: { keys: ['decoy-plastic-box'], watchers: ['a1'], moved: 0, wary: 0, shifted: 0 } } : {}) };
+    };
+    const xOf = (built: ReturnType<typeof build>) => (built.final[0]!.params as RenderStageParams).actors.find((q) => q.id === 'a1')!.x;
+    expect(xOf(build([shot([])]))).toBeCloseTo(0.51, 3);
+    const x = xOf(build([shot([box])]));
+    expect(x).toBeLessThan(0.505);
+    expect(x + (0.5 * 0.5) / (16 / 9) / 2 - (0.72 - clearOf({ height: 0.1 }, dangerScale(people())))).toBeLessThanOrEqual(BODY_IN_FRONT * ((0.5 * 0.5) / (16 / 9)) + 1e-9);
   });
 
   it('no move brings them nearer than AIR to someone beside them, nor to whoever stood here at the cut and may stay on to walk off', () => {
