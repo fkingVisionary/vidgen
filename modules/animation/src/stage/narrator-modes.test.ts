@@ -21,6 +21,7 @@ import { captionBandOf, DEFAULT_CAPTION_BAND, narratorBox, STAGE_MOTION } from '
 import { describe, expect, it } from 'vitest';
 import { halfWidth } from './rules.ts';
 import { buildScenes, joinCut } from './build.ts';
+import { CAMERA_PACE, breaths } from './camera-pace.ts';
 import { continuityFlags } from './continuity.ts';
 import { flightsWholeAt } from './flight.ts';
 import { cutOffAt, heldShortAt, holdsEveryoneAt } from './motion.ts';
@@ -379,6 +380,28 @@ describe("a presenter beat's room: staging first, the camera only as the fallbac
     expect(calm.notes[0]).not.toContain('KI-800');
     // A beat over the whole shot says nothing of it either: there is no move at all.
     expect(presenterRoom(people, 8000, 0, 8000, corner, { fps: FPS, room: 'camera' })!.notes[0]).not.toContain('KI-800');
+  });
+
+  it('never eases in for a short beat only to ease straight back out: the framing is held to the shot\u2019s end (KI-853)', () => {
+    // A face left of where the beat's room needs it: the camera eases in a seen 10%.
+    const people = stage([actor('a', 0.42), actor('b', 0.7)]);
+    // A two-second beat in the middle of an eight-second shot: eased in over half a second and straight back out two
+    // seconds later, the picture would breathe (SYS-9: "the camera breathes", "zoom pumps").
+    const short = presenterRoom(people, 8000, 2000, 4000, corner, { fps: FPS, room: 'camera' })!;
+    expect(short.how).toBe('camera');
+    const keys = short.params.camera.keys;
+    expect(keys.map((k) => k.atMs)).toEqual([0, 2000 - PRESENTER_CAMERA.easeMs, 2000, 4000]);
+    expect(keys[3]!.zoom).toBe(keys[2]!.zoom);
+    expect(keys[2]!.zoom - 1).toBeGreaterThanOrEqual(CAMERA_PACE.minZoom);
+    expect(breaths(keys)).toEqual([]);
+    expect(short.notes[0]).toMatch(/; it is held to the shot's end: easing back out within 3000 ms of easing in reads as the picture breathing \(KI-853\)$/);
+    // His corner stays clear to the shot's end, his room through the beat.
+    expect(cornerFrames(short.params, 8000, corner, FPS, 'overlap')).toEqual([]);
+    expect(cornerFrames(short.params, 8000, PRESENTER_ROOM, FPS, 'overlap').filter((f) => f >= 60 && f < 120)).toEqual([]);
+    // A beat that holds the framing longer than that eases back out as before.
+    const long = presenterRoom(people, 8000, 2000, 2000 + CAMERA_PACE.holdMs, corner, { fps: FPS, room: 'camera' })!;
+    expect(long.params.camera.keys.map((k) => k.atMs)).toEqual([0, 1500, 2000, 5000, 5500]);
+    expect(long.notes[0]).not.toContain('KI-853');
   });
 
   it('made in a shot the plan has already changed, a room keeps what was made there: an earlier room of the shot, and a camera joined at its cut (KI-800)', () => {

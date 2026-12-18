@@ -86,6 +86,7 @@ import {
 import sharp from 'sharp';
 import type { JoinOpts, joinCut } from './build.ts';
 import { clearCaptionBand } from './captions.ts';
+import { CAMERA_PACE, breaths } from './camera-pace.ts';
 import { copiesApart } from './copies.ts';
 import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
 import { leftEmpty } from './empty.ts';
@@ -1267,60 +1268,77 @@ export function presenterRoom(input: RenderStageParams, sceneMs: number, fromMs:
   // to the end (render 4's newsroom eased in over the shot's first 300 ms and out over its last two frames: a jump each
   // time). The cut beside it is then joined (joinRoomCut).
   const easesIn = fromMs >= STAGE_MOTION.snapMs;
-  const easesOut = sceneMs - toMs >= STAGE_MOTION.snapMs;
+  const ownOut = sceneMs - toMs >= STAGE_MOTION.snapMs;
   const a = easesIn ? Math.max(0, fromMs - ease) : 0;
-  const b = easesOut ? Math.min(sceneMs, toMs + ease) : sceneMs;
   const keys = input.camera.keys;
   const hold = (ms: number): StageCameraKey => ({ atMs: Math.round(ms), ...cameraAt(keys, ms), ease: 'smooth' });
   const inFrames = (p: RenderStageParams, box: NarratorBox, from: number, to: number) => cornerFrames(p, sceneMs, box, fps, 'overlap', opts.aspect, opts.motion).some((f) => f >= msToFrame(from, fps) && f < msToFrame(to, fps));
-  // Whoever is on stage at a frame the camera is eased on, and what holds them all from head to feet (KI-801).
-  const easedAt = Array.from({ length: Math.max(1, msToFrame(sceneMs, fps)) }, (_, f) => (f * 1000) / fps).filter((ms) => ms >= a && ms <= b);
-  const boxes = easedAt.flatMap((ms) => boxToHoldAt(input, ms, opts.aspect) ?? []);
-  const tall = boxes.length ? { top: Math.min(...boxes.map((x) => x.top)), bottom: Math.max(...boxes.map((x) => x.bottom)) } : null;
-  /**
-   * Whether a camera cuts off, at a frame it is eased on, anyone further than the shot's own does there: each person
-   * by themself (one the shot's own camera has already left, walking off just after a cut, KI-792, excuses no one
-   * else), by how far short of holding them it falls (heldWorseAt, KI-820: one the shot's own camera holds a hair short
-   * of its margin is no licence to leave them out).
-   */
-  const cutsOff = (p: RenderStageParams) => easedAt.some((ms) => heldWorseAt(input, p, ms, opts.aspect));
-  // Nor may it cut off anything the shot stages in the air (KI-802): the whole place is that shot's picture.
   const flying = stagesFlight(input);
-  const cutsFlight = (p: RenderStageParams) => flying && easedAt.some((ms) => flightsWholeAt(input, ms, opts.aspect) && !flightsWholeAt(p, ms, opts.aspect));
   const foot = input.set.foot ?? 0;
   // Never wider than the shot is at the beat: a shot drawn at its set's own scale is already close in (KI-694), and
   // easing it out would show its people a fraction of their size while he speaks.
   const own = cameraAt(keys, fromMs).zoom;
-  for (let zoom = Math.max(1.02, Math.ceil(round3(own) * 50) / 50); zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
-    const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
-    const cam = cameraAt(keys, fromMs);
-    // At the shot's own height, looking down as far as the set's carried-down foot lets it (KI-783); where that would
-    // cut someone off, looking down (or up) as far as whoever is on stage needs, where the zoom allows (KI-801: from
-    // zoom 1.12 the shot's own height ends above the feet of people standing at the floor line).
-    const ownY = clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + foot);
-    const heldY = tall ? slideToHold(ownY, tall.top, tall.bottom, 0.5 / zoom, Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000), foot) : ownY;
-    for (const y of heldY === ownY ? [ownY] : [ownY, heldY]) {
-      const eased: StageCameraKey = { atMs: easesIn ? Math.round(fromMs) : 0, zoom, x, y, ease: 'smooth' };
-      const next: StageCameraKey[] = [
-        ...(easesIn ? [...keys.filter((k) => k.atMs < a), hold(a)] : []),
-        eased,
-        { ...eased, atMs: Math.round(toMs) },
-        ...(easesOut ? [hold(b), ...keys.filter((k) => k.atMs > b)] : []),
-      ].filter((k, i, all) => i === 0 || k.atMs > all[i - 1]!.atMs);
-      const parsed = RenderStageParams.safeParse({ ...input, camera: { keys: next } });
-      if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
-      if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
-      // His corner stays clear while the camera eases in and out.
-      if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
-      // No one the shot holds is cut off by it (KI-801): a closer look to the left ends short of the set's right edge,
-      // and of its floor.
-      if (cutsOff(parsed.data) || cutsFlight(parsed.data)) continue;
-      // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
-      if (slivers(parsed.data).length) continue;
-      const looks = y === ownY ? '' : `, looking ${y > ownY ? 'down' : 'up'} so that no one on stage is cut off (KI-801)`;
-      const held = [...(easesIn || fromMs <= 0 ? [] : ['the shot opens on it']), ...(easesOut || toMs >= sceneMs ? [] : ["it is held to the shot's end"])];
-      return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})${looks}${held.length ? `; ${held.join(' and ')}: a move faster than a snap beside a cut reads as a jump (KI-800)` : ''}`] };
+  const breathing = breaths(keys).length;
+  /**
+   * The camera eased for his beat, eased back after it (`easesOut`) or held to the shot's end; `strict`: no move in and
+   * straight back out (or out and back in) the shot did not have (KI-853).
+   */
+  const easedFor = (easesOut: boolean, strict: boolean): PresenterRoom | null => {
+    const b = easesOut ? Math.min(sceneMs, toMs + ease) : sceneMs;
+    // Whoever is on stage at a frame the camera is eased on, and what holds them all from head to feet (KI-801).
+    const easedAt = Array.from({ length: Math.max(1, msToFrame(sceneMs, fps)) }, (_, f) => (f * 1000) / fps).filter((ms) => ms >= a && ms <= b);
+    const boxes = easedAt.flatMap((ms) => boxToHoldAt(input, ms, opts.aspect) ?? []);
+    const tall = boxes.length ? { top: Math.min(...boxes.map((x) => x.top)), bottom: Math.max(...boxes.map((x) => x.bottom)) } : null;
+    /**
+     * Whether a camera cuts off, at a frame it is eased on, anyone further than the shot's own does there: each person
+     * by themself (one the shot's own camera has already left, walking off just after a cut, KI-792, excuses no one
+     * else), by how far short of holding them it falls (heldWorseAt, KI-820: one the shot's own camera holds a hair short
+     * of its margin is no licence to leave them out).
+     */
+    const cutsOff = (p: RenderStageParams) => easedAt.some((ms) => heldWorseAt(input, p, ms, opts.aspect));
+    // Nor may it cut off anything the shot stages in the air (KI-802): the whole place is that shot's picture.
+    const cutsFlight = (p: RenderStageParams) => flying && easedAt.some((ms) => flightsWholeAt(input, ms, opts.aspect) && !flightsWholeAt(p, ms, opts.aspect));
+    for (let zoom = Math.max(1.02, Math.ceil(round3(own) * 50) / 50); zoom <= PRESENTER_CAMERA.maxZoom + 1e-9; zoom = round3(zoom + 0.02)) {
+      const x = -Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000;
+      const cam = cameraAt(keys, fromMs);
+      // At the shot's own height, looking down as far as the set's carried-down foot lets it (KI-783); where that would
+      // cut someone off, looking down (or up) as far as whoever is on stage needs, where the zoom allows (KI-801: from
+      // zoom 1.12 the shot's own height ends above the feet of people standing at the floor line).
+      const ownY = clamp(cam.y, -(0.5 - 0.5 / zoom), 0.5 - 0.5 / zoom + foot);
+      const heldY = tall ? slideToHold(ownY, tall.top, tall.bottom, 0.5 / zoom, Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000), foot) : ownY;
+      for (const y of heldY === ownY ? [ownY] : [ownY, heldY]) {
+        const eased: StageCameraKey = { atMs: easesIn ? Math.round(fromMs) : 0, zoom, x, y, ease: 'smooth' };
+        const next: StageCameraKey[] = [
+          ...(easesIn ? [...keys.filter((k) => k.atMs < a), hold(a)] : []),
+          eased,
+          { ...eased, atMs: Math.round(toMs) },
+          ...(easesOut ? [hold(b), ...keys.filter((k) => k.atMs > b)] : []),
+        ].filter((k, i, all) => i === 0 || k.atMs > all[i - 1]!.atMs);
+        if (strict && breaths(next).length > breathing) continue;
+        const parsed = RenderStageParams.safeParse({ ...input, camera: { keys: next } });
+        if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
+        if (inFrames(parsed.data, zone, fromMs, toMs)) continue;
+        // His corner stays clear while the camera eases in and out.
+        if (inFrames(parsed.data, corner, a, fromMs) || inFrames(parsed.data, corner, toMs, b)) continue;
+        // No one the shot holds is cut off by it (KI-801): a closer look to the left ends short of the set's right edge,
+        // and of its floor.
+        if (cutsOff(parsed.data) || cutsFlight(parsed.data)) continue;
+        // Nothing left barely in the frame that was not (KI-750): a closer look to the left can cut a thing at the right.
+        if (slivers(parsed.data).length) continue;
+        const looks = y === ownY ? '' : `, looking ${y > ownY ? 'down' : 'up'} so that no one on stage is cut off (KI-801)`;
+        const held = [...(easesIn || fromMs <= 0 ? [] : ['the shot opens on it']), ...(ownOut || toMs >= sceneMs ? [] : ["it is held to the shot's end"])];
+        const stays = ownOut && !easesOut ? `; it is held to the shot's end: easing back out within ${CAMERA_PACE.holdMs} ms of easing in reads as the picture breathing (KI-853)` : '';
+        return { how: 'camera', params: parsed.data, notes: [`the camera eases to zoom ${zoom.toFixed(2)} for the narrator's presenter beat (${why})${looks}${held.length ? `; ${held.join(' and ')}: a move faster than a snap beside a cut reads as a jump (KI-800)` : ''}${stays}`] };
+      }
     }
+    return null;
+  };
+  // Eased back out after the beat where that is no breath, else held to the shot's end; only where neither holds,
+  // eased as before (and the breath counted: BREATH, KI-825).
+  const tries: [boolean, boolean][] = [[ownOut, true], ...(ownOut ? [[false, true] as [boolean, boolean]] : []), [ownOut, false]];
+  for (const [out, strict] of tries) {
+    const done = easedFor(out, strict);
+    if (done) return done;
   }
   return null;
 }

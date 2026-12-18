@@ -4054,7 +4054,8 @@ comes on or goes off from one frame to the next is BLINK, a pose named
 for it or not.
 Since KI-825 it also names BREATH, within a shot: the camera moving in and
 straight back out (or out and back in), each 5% or more, with less than
-`holdMs` (1 s) between (`breaths` in `camera-pace.ts`); and WHIP at a
+`holdMs` between (3 s since KI-853; `punchHoldMs`, 1 s, between a snap
+in and a snap back out: `breaths` in `camera-pace.ts`); and WHIP at a
 straight cut within one place that is no plain change: the shot's first
 move, starting within 600 ms of the cut, faster than `paceMs` of its size
 (`openingKeepsPace`).
@@ -4110,9 +4111,17 @@ scene builder now keeps a place's picture and people as they were:
   applied at the end of `buildPass` once the shot's camera is final): a
   move after a cut within one place takes at least `paceMs` of its size
   (400 ms plus 6 s a share of the frame, the larger of its change of zoom
-  and of aim), and the camera holds `holdMs` (1 s) between a move in and
-  one back out. A breath is mended by holding off the move back, staying
-  on the framing moved to or leaving out the move it would undo; a first
+  and of aim), and the camera holds `holdMs` (3 s since KI-853, SW-115)
+  between a move in and one back out, or `punchHoldMs` (1 s) between a
+  snap in and a snap back out (a lively cartoon's punch-ins, which read
+  as two cuts). A breath is mended, in this order, by one move to where
+  the camera ends (where that is a move of its own), one slow move to the
+  framing it turned at (where the camera only holds after it), staying on
+  that framing, holding off the move back, else leaving out the move it
+  would undo. Where the next shot of the place runs on from where this
+  one ends (a small change, not across a dip: `runsOn` in `buildPass`), a
+  mend that keeps that end goes first among those as good (`keepEnd`), so
+  the next shot does not move back across the cut. A first
   move too fast by easing it longer, later, straight on to the next
   framing or part of the way, else by opening the shot on the framing it
   moved to where that is a plain change (a cut in or out), else by holding
@@ -4250,7 +4259,10 @@ scene builder now keeps a place's picture and people as they were:
   set's left over the beat. That move is never faster than a snap beside a
   cut: a beat that starts within a snap of its shot's start opens the shot
   on the beat's framing, and one that ends within a snap of its end holds
-  it to the end. The eased shot then stands on another framing than the
+  it to the end. Since KI-853 one that would ease back out within
+  `holdMs` of easing in holds it to the end too where that is as good (the
+  camera breathing otherwise), else eases out as before. The eased shot
+  then stands on another framing than the
   shots of its place either side, so as soon as a room is made the two
   cuts beside it are joined with the builder's own join
   (`NarrateInput.join`, the job's `joinCut`), under one more rule

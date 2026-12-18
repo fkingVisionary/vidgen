@@ -4,7 +4,7 @@ import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './motion.ts';
 import { thingName } from './framed.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
-import { CAMERA_PACE, breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
+import { breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
 import { aboardIn } from './aboard.ts';
 import { hasCloseUp, namedIn, smallNamed, type HeardWord } from './closeups.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
@@ -391,7 +391,7 @@ function breathFlags(s: ContinuityScene): ContinuityFlag[] {
     from: s.id,
     cutaways: 0,
     size: Math.min(Math.abs(b.a.change), Math.abs(b.b.change)),
-    detail: `BREATH ${s.id}: the camera zooms ${b.a.change > 0 ? 'in' : 'out'} ${pct(Math.abs(b.a.change))} by ${Math.round(b.a.toMs)} ms and straight back ${b.a.change > 0 ? 'out' : 'in'} ${pct(Math.abs(b.b.change))} from ${Math.round(b.b.fromMs)} ms, ${Math.max(0, Math.round(b.holdMs))} ms between (at least ${CAMERA_PACE.holdMs})`,
+    detail: `BREATH ${s.id}: the camera zooms ${b.a.change > 0 ? 'in' : 'out'} ${pct(Math.abs(b.a.change))} by ${Math.round(b.a.toMs)} ms and straight back ${b.a.change > 0 ? 'out' : 'in'} ${pct(Math.abs(b.b.change))} from ${Math.round(b.b.fromMs)} ms, ${Math.max(0, Math.round(b.holdMs))} ms between (at least ${b.leastMs})`,
   }));
 }
 

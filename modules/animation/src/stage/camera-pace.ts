@@ -1,5 +1,5 @@
 import type { StageCameraKey } from '@docengine/core';
-import { STAGE_MOTION, type CameraPose } from '@docengine/render';
+import { STAGE_MOTION, cameraAt, type CameraPose } from '@docengine/render';
 import { plainChange } from './framing.ts';
 
 /**
@@ -15,7 +15,16 @@ import { plainChange } from './framing.ts';
  * - a move of the camera takes at least `paceMs` of its size (the larger of its change of zoom and of aim, as a share
  *   of the frame) where it follows a cut within one place;
  * - between a move in and a move back out (or out and back in), the camera holds at least `holdMs`.
- * A breath is mended by holding off the move back, staying on the framing moved to, or skipping the move it would undo; a
+ * The next full run (SYS-9, sim 241) still had 17 of its 107 stage shots push in and back out, nearly all held exactly
+ * the 1 s the first rule asked between: two of four independent reviewers called eight of them the camera "breathing"
+ * ("zoom pumps … one smooth move"), holds of up to 2.5 s among them. A move and the one undoing it within 3 s read as
+ * one gesture there and back, so `holdMs` is 3 s (KI-853), the still check's own limit: a camera that held that long
+ * had nothing else to do. Every one of those was a slow move (11) or a slow move and a snap (6). A punch in and a punch
+ * back out, both snaps (the still check's beats in a lively cartoon, ensureMotion), read as two cuts in and out, not
+ * one gesture: they keep the first rule's `punchHoldMs`.
+ * A breath is mended (breathFixes) by one move instead: straight to where the camera ends where that is a move of its
+ * own, else slowly to the framing it turned at over the whole of both moves; else by staying on the framing moved to,
+ * holding off the move back, or skipping the move it would undo; a
  * first move too fast by easing it longer, later, straight on to the framing after it or part of the way; else, where
  * the framing it moves to is a plain change (FRAMING_CUT), by cutting straight to it at the cut (a cut in or out, as an
  * editor would), else by holding the framing it opened on. Each change is checked by the caller (someone cut off, the
@@ -28,8 +37,10 @@ export const CAMERA_PACE = {
   msPerShare: 6000,
   /** A change of zoom this large (factor less 1) or larger is a move the camera is seen to make (and a reversal of two, a breath). */
   minZoom: 0.05,
-  /** The camera holds at least this long between a move and one that reverses it. */
-  holdMs: 1000,
+  /** The camera holds at least this long between a move and one that reverses it (KI-853: 1 s still read as a pump). */
+  holdMs: 3000,
+  /** ...or this long between a punch in and a punch back out, both snaps (KI-825's least; KI-853). */
+  punchHoldMs: 1000,
   /** Under this (zoom factor less 1) a key changes no zoom. */
   sameZoom: 0.005,
   /** A shot's first move that starts within this of a cut within one place is seen as part of the cut. */
@@ -95,14 +106,19 @@ export function zoomLegs(keys: readonly StageCameraKey[]): ZoomLeg[] {
   return legs;
 }
 
-/** A move and the one after it that reverses it, both seen (`minZoom`), with less than `holdMs` between them. */
+/** A move and the one after it that reverses it, both seen (`minZoom`), with less than `leastMs` between them. */
 export interface Breath {
   a: ZoomLeg;
   b: ZoomLeg;
   holdMs: number;
+  /** What the camera should have held between them: `holdMs`, or `punchHoldMs` between two snaps. */
+  leastMs: number;
 }
 
-/** The camera's breaths: each zoom leg reversed by the next one with less than `holdMs` held between them. */
+/** Whether every key of a leg is a snap: a punch, on screen for at most `snapMs`. */
+const punch = (keys: readonly StageCameraKey[], leg: ZoomLeg) => keys.slice(leg.first, leg.last + 1).every((k) => k.ease === 'snap');
+
+/** The camera's breaths: each zoom leg reversed by the next one with less than `holdMs` (two punches: `punchHoldMs`) held between them. */
 export function breaths(keys: readonly StageCameraKey[]): Breath[] {
   const legs = zoomLegs(keys);
   const out: Breath[] = [];
@@ -111,7 +127,8 @@ export function breaths(keys: readonly StageCameraKey[]): Breath[] {
     const b = legs[i]!;
     if (Math.abs(a.change) < CAMERA_PACE.minZoom || Math.abs(b.change) < CAMERA_PACE.minZoom) continue;
     const hold = b.fromMs - a.toMs;
-    if (hold < CAMERA_PACE.holdMs) out.push({ a, b, holdMs: hold });
+    const leastMs = punch(keys, a) && punch(keys, b) ? CAMERA_PACE.punchHoldMs : CAMERA_PACE.holdMs;
+    if (hold < leastMs) out.push({ a, b, holdMs: hold, leastMs });
   }
   return out;
 }
@@ -122,27 +139,43 @@ const way = (change: number) => (change > 0 ? 'in' : 'out');
 const back = (change: number) => (change > 0 ? 'back out' : 'back in');
 
 /**
- * The ways to take one breath out, in the order tried: the move back held off until the camera has held `holdMs`
- * (its keys later by as much, where they still come before the next key and the shot's end); the camera staying on the
- * framing it moved to (the move back and every key after it go, where they only held or aimed it); the move it would
- * undo left out (the camera goes straight from where it was to where the move back leaves it).
+ * The ways to take one breath out, in the order tried (KI-853: one move, as an editor would have the camera make, before
+ * two held apart):
+ * - where the camera ends a seen move (`minZoom`) from where it was before the first, the move it would undo left out:
+ *   it goes straight from where it was to where the move back leaves it, one move;
+ * - else one slow move to the framing it turned at, over the whole of both moves and the hold between (the move back,
+ *   and every key after it that only held or aimed it, go): the camera keeps moving where it would have, one way;
+ * - the camera staying on the framing it moved to (the move back and every key after it go, where they only held or
+ *   aimed it);
+ * - the move back held off until the camera has held `leastMs` (its keys later by as much, where they still come before
+ *   the next key and the shot's end);
+ * - the move it would undo left out, where that is no move of its own.
  */
 function breathFixes(keys: readonly StageCameraKey[], br: Breath, sceneMs: number): { keys: StageCameraKey[]; how: string }[] {
   const out: { keys: StageCameraKey[]; how: string }[] = [];
   const { a, b } = br;
-  const delta = CAMERA_PACE.holdMs - br.holdMs;
+  const delta = br.leastMs - br.holdMs;
+  const start = keys[a.first - 1]!;
   const turn = keys[b.first - 1]!;
   const next = keys[b.last + 1];
   const lastAt = keys[b.last]!.atMs + delta;
+  const onlyHeldAfter = keys.slice(b.last + 1).every((k) => Math.abs(k.zoom / keys[b.last]!.zoom - 1) < CAMERA_PACE.sameZoom);
+  const skipped = { keys: [...keys.slice(0, a.first), ...keys.slice(b.first)], how: `the move ${way(a.change)} it would undo left out` };
+  const ownMove = Math.abs(keys[b.last]!.zoom / start.zoom - 1) >= CAMERA_PACE.minZoom;
+  if (ownMove) out.push({ ...skipped, how: `${skipped.how}: one move ${way(keys[b.last]!.zoom - start.zoom)} to where the camera ends` });
+  if (onlyHeldAfter && turn.atMs > start.atMs) {
+    const end = round(Math.max(turn.atMs, b.toMs));
+    out.push({ keys: [...keys.slice(0, a.first), { ...turn, atMs: end, ease: 'smooth' }], how: `one slow move ${way(a.change)} instead, to the framing it turned at over ${end - round(start.atMs)} ms, where it stays` });
+  }
+  if (onlyHeldAfter) out.push({ keys: keys.slice(0, b.first), how: `the camera stays on the framing it moved ${way(a.change)} to` });
   if (lastAt < (next ? next.atMs : sceneMs)) {
     const hold = { ...turn, atMs: round(b.fromMs + delta), ease: 'smooth' as const };
     const moved = keys.slice(b.first, b.last + 1).map((k) => ({ ...k, atMs: round(k.atMs + delta) }));
     const before = keys.slice(0, b.first).filter((k) => k.atMs < hold.atMs);
     const held = [...before, ...(before[before.length - 1]!.atMs < hold.atMs ? [hold] : []), ...moved, ...keys.slice(b.last + 1)];
-    out.push({ keys: held, how: `the move ${back(a.change)} held off ${delta} ms, so the camera holds ${CAMERA_PACE.holdMs} ms between` });
+    out.push({ keys: held, how: `the move ${back(a.change)} held off ${delta} ms, so the camera holds ${br.leastMs} ms between` });
   }
-  if (keys.slice(b.last + 1).every((k) => Math.abs(k.zoom / keys[b.last]!.zoom - 1) < CAMERA_PACE.sameZoom)) out.push({ keys: keys.slice(0, b.first), how: `the camera stays on the framing it moved ${way(a.change)} to` });
-  if (a.first >= 1) out.push({ keys: [...keys.slice(0, a.first), ...keys.slice(b.first)], how: `the move ${way(a.change)} it would undo left out` });
+  if (!ownMove) out.push(skipped);
   return out;
 }
 
@@ -199,6 +232,9 @@ export interface PaceLeft {
   opening: boolean;
 }
 
+/** Where the camera is at a shot's last moment. */
+const endOf = (keys: readonly StageCameraKey[], sceneMs: number): CameraPose => cameraAt(keys, Math.max(0, sceneMs - 1));
+
 /** The camera steadied (steadyCamera): its keys, a note for each change, what is left, and whether it still opens on the last shot's framing (false: it now cuts in, or out, from it). */
 export interface Steadied {
   keys: StageCameraKey[];
@@ -212,9 +248,12 @@ export interface Steadied {
  * `opened`) a first move no faster than `paceMs` of its size. Each round takes the change that leaves the fewest faults
  * (paceFaults) of every way to fix any of them (openingFixes, breathFixes, in that order for a tie), among those `check`
  * (the caller's test of the shot with those keys) accepts: so a breath that the carried opening starts is skipped with
- * it, rather than held and still too fast. What no change mends is left (`left`).
+ * it, rather than held and still too fast. What no change mends is left (`left`). Where the next shot of the place runs
+ * on from the framing this one ends on (`keepEnd`), a change that keeps that framing goes before one that moves it, for
+ * as few faults (KI-853: story 1's SH093 steadied by staying on the framing it turned at left SH094, which ran on from
+ * it, a 27% move to make in its first second).
  */
-export function steadyCamera(keys: readonly StageCameraKey[], sceneMs: number, opened: boolean, check: (keys: StageCameraKey[]) => boolean): Steadied {
+export function steadyCamera(keys: readonly StageCameraKey[], sceneMs: number, opened: boolean, check: (keys: StageCameraKey[]) => boolean, keepEnd = false): Steadied {
   let now = [...keys];
   let open = opened;
   const notes: string[] = [];
@@ -231,10 +270,12 @@ export function steadyCamera(keys: readonly StageCameraKey[], sceneMs: number, o
     for (const br of breaths(now)) {
       for (const f of breathFixes(now, br, sceneMs)) tries.push({ keys: f.keys, note: `the camera moved ${way(br.a.change)} ${pct(br.a.change)} and straight ${back(br.a.change)} ${pct(br.b.change)} with ${Math.max(0, br.holdMs)} ms between, which reads as the picture breathing: ${f.how} (KI-825)`, faults: paceFaults(f.keys, open), open });
     }
+    const end = endOf(now, sceneMs);
+    const moves = (k: StageCameraKey[]) => (keepEnd && moveSize(endOf(k, sceneMs), end) >= CAMERA_PACE.sameZoom ? 1 : 0);
     const fix = tries
       .filter((t) => t.faults < faults)
-      .map((t, order) => ({ ...t, order }))
-      .sort((p, q) => p.faults - q.faults || p.order - q.order)
+      .map((t, order) => ({ ...t, order, moves: moves(t.keys) }))
+      .sort((p, q) => p.faults - q.faults || p.moves - q.moves || p.order - q.order)
       .find((t) => check(t.keys));
     if (!fix) break;
     notes.push(fix.note);

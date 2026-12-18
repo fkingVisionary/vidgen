@@ -984,3 +984,34 @@ describe('a beat timed by a word stays on its word for someone already here at t
     expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
   });
 });
+
+describe('a camera that moves in and straight back out is mended keeping the framing the next shot runs on from (KI-853)', () => {
+  const aspects = new Map<string, number>([
+    [sprite('judge'), 0.45],
+    [sprite('clerk'), 0.45],
+  ]);
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const build = (story: PlannedScene[]) => buildScenes({ planned: story, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: (path) => aspects.get(path) ?? null, places: { rooms: new Map(), vehicles: new Map() } });
+  // In 30% and held a second, then back out to 4% closer than it opened: story 1's SH093 did so in the court, and the
+  // next shot of the court opened a little closer still. Moving back out to 4% is too small a move of its own to keep.
+  const pumped = () => scene(COURT, [actor('j', 'judge', 0.5, { y: 0.8 })], [key(0), key(1200, 1.3), key(2200, 1.3), key(3400, 1.04)]);
+
+  it('the next shot of the place running on from its end: the move in left out, it ends where it did', () => {
+    const built = build([planned('SH001', 0, pumped()), planned('SH002', 1, scene(COURT, [here(actor('j', 'judge', 0.5, { y: 0.8 }))], [key(0, 1.06), key(2500, 1.1)]))]);
+    const keys = (built.final[0]!.params as RenderStageParams).camera.keys;
+    expect(keys).toEqual([key(0), key(3400, 1.04)]);
+    expect(breaths(keys)).toEqual([]);
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining([expect.stringContaining('straight back out 20% with 1000 ms between, which reads as the picture breathing: the move in it would undo left out (KI-825)')]));
+    // The next shot opens where it ends and moves on in from there: no move back in across the cut.
+    expect((built.final[1]!.params as RenderStageParams).camera.keys).toEqual([key(0, 1.04), key(2500, 1.1)]);
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+
+  it('the next shot elsewhere: one slow move in instead, to the framing it turned at, where it stays', () => {
+    const built = build([planned('SH001', 0, pumped()), planned('SH002', 1, scene(OFFICE, [actor('c', 'clerk', 0.5, { y: 0.8 })]))]);
+    const keys = (built.final[0]!.params as RenderStageParams).camera.keys;
+    expect(keys).toEqual([key(0), key(3400, 1.3)]);
+    expect(breaths(keys)).toEqual([]);
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining([expect.stringContaining('one slow move in instead, to the framing it turned at over 3400 ms, where it stays (KI-825)')]));
+  });
+});

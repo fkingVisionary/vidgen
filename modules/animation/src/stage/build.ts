@@ -1062,7 +1062,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const paceOpts: JoinOpts = { corner: clearBox, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     const openedOnLast = !!lastFraming && placeOfSet(thought.params.set) === lastFraming.place && !!thought.params.camera.keys[0] && sameFraming(thought.params.camera.keys[0], lastFraming);
     const keysHold = (keys: StageCameraKey[]) => !!asGood(thought.params, { ...thought.params, camera: { keys } }, sceneMs, 0, sceneMs, paceOpts);
-    const steadying = steadyCamera(thought.params.camera.keys, sceneMs, openedOnLast, keysHold);
+    // The next shot of this place opening on a small change from where this one ends runs on from it (KI-760, KI-841):
+    // mending a breath here keeps that framing where any way does (KI-853).
+    const next = finals[i + 1];
+    const ends = framingAfter(thought.params, sceneMs);
+    const runsOn = !!a.places && !!next && !!ends && dressed.scenes[i + 1]?.transitionIn !== 'dip' && placeOfSet(next.params.set) === ends.place && !!next.params.camera.keys[0] && !plainChange(next.params.camera.keys[0], ends);
+    const steadying = steadyCamera(thought.params.camera.keys, sceneMs, openedOnLast, keysHold, runsOn);
     // Cut straight to the framing its first move went to (a plain change at the cut): no join brings the slide back.
     const cutIn = openedOnLast && !steadying.opened;
     f.notes.push(...steadying.notes);

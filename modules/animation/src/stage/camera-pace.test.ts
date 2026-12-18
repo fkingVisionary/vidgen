@@ -47,30 +47,76 @@ describe('no breath: the camera never moves in and straight back out (KI-825)', 
 
   it('finds a move in reversed with less than holdMs between, and nothing else', () => {
     expect(breaths(sh122)).toMatchObject([{ holdMs: 0, a: { first: 1, last: 1 }, b: { first: 2, last: 2 } }]);
-    expect(breaths([key(0, 1), key(2000, 1.18), key(2000 + CAMERA_PACE.holdMs, 1.18), key(4500, 1)])).toEqual([]);
+    expect(breaths([key(0, 1), key(2000, 1.18), key(2000 + CAMERA_PACE.holdMs, 1.18), key(2000 + CAMERA_PACE.holdMs + 2500, 1)])).toEqual([]);
     // Punch-ins of 4% (the still-check's beats) are no breath, nor moves that only aim.
     expect(breaths([key(0, 1), key(800, 1.04, 0, 0, 'snap'), key(1600, 1, 0, 0, 'snap')])).toEqual([]);
     expect(breaths([key(0, 1.2), key(1000, 1.2, 0.05), key(2000, 1.2, -0.05)])).toEqual([]);
-    // A snap move back holds until its last snapMs: 2600 to 3600 is a hold.
-    expect(breaths([key(0, 1), key(2600, 1.18), key(4000, 1, 0, 0, 'snap')])).toEqual([]);
+    // A snap move back holds until its last snapMs.
+    expect(breaths([key(0, 1), key(2600, 1.18), key(2600 + CAMERA_PACE.holdMs + STAGE_MOTION.snapMs, 1, 0, 0, 'snap')])).toEqual([]);
   });
 
-  it('holds the camera holdMs before the move back, where the move back still fits in the shot', () => {
+  it('a punch in and a punch back out, both snaps, keep the 1 s least; a slow move on either side asks 3 s (KI-853)', () => {
+    // The still check's beats in a lively cartoon (ensureMotion): in 7% at 1.5 s, back out at 3 s, both snaps (1.1 s between).
+    const punches = [key(0, 1), key(1500, 1.07, 0, 0, 'snap'), key(3000, 1, 0, 0, 'snap')];
+    expect(breaths(punches)).toEqual([]);
+    // Closer than a second: a breath all the same, held to the punch's least.
+    expect(breaths([key(0, 1), key(1500, 1.07, 0, 0, 'snap'), key(2800, 1, 0, 0, 'snap')])).toMatchObject([{ holdMs: 900, leastMs: CAMERA_PACE.punchHoldMs }]);
+    // A punch in eased back out (SH030), or a slow move in punched back out (SH047): 3 s.
+    expect(breaths([key(0, 1), key(1500, 1.07, 0, 0, 'snap'), key(4000, 1)])).toMatchObject([{ holdMs: 0, leastMs: CAMERA_PACE.holdMs }]);
+    expect(breaths([key(0, 1), key(1500, 1.07), key(3000, 1, 0, 0, 'snap')])).toMatchObject([{ holdMs: 1100, leastMs: CAMERA_PACE.holdMs }]);
+  });
+
+  it('a move back held only a second after is still one (KI-853: the picture breathing, two reviewers of four)', () => {
+    // Story 1's SH057 (SYS-9): in 25% over 2.1 s, held 1 s (KI-825's old least), out 20% over 1.2 s.
+    const sh057 = [key(0, 1.6, -0.03, -0.042), key(2147, 2, -0.013, -0.023), key(3147, 2, -0.013, -0.023), key(4347, 1.6, -0.03, -0.042)];
+    expect(CAMERA_PACE.holdMs).toBe(3000);
+    expect(breaths(sh057)).toMatchObject([{ holdMs: 1000 }]);
+    // SH028's 2.5 s too.
+    expect(breaths([key(0, 1.16, -0.068), key(1911, 1), key(4406, 1), key(5766, 1.16, -0.068)])).toMatchObject([{ holdMs: 2495 }]);
+  });
+
+  it('one move instead: slowly to the framing it turned at, over both moves and the hold, where it stays', () => {
     const r = steadyCamera(sh122, 6000, false, all);
     expect(r.left).toEqual({ breaths: 0, opening: false });
-    expect(r.keys).toEqual([key(0, 1), key(2600, 1.18, 0.032, -0.009), key(3600, 1.18, 0.032, -0.009), key(5000, 1)]);
-    expect(breaths(r.keys)).toEqual([]);
-    expect(r.notes).toEqual(['the camera moved in 18% and straight back out 15% with 0 ms between, which reads as the picture breathing: the move back out held off 1000 ms, so the camera holds 1000 ms between (KI-825)']);
+    expect(r.keys).toEqual([key(0, 1), key(4000, 1.18, 0.032, -0.009)]);
+    expect(r.notes).toEqual(['the camera moved in 18% and straight back out 15% with 0 ms between, which reads as the picture breathing: one slow move in instead, to the framing it turned at over 4000 ms, where it stays (KI-825)']);
+    // A hold after the move back that only kept the framing goes with it.
+    expect(steadyCamera([...sh122, key(5000, 1, 0.01)], 6000, false, all).keys).toEqual([key(0, 1), key(4000, 1.18, 0.032, -0.009)]);
   });
 
-  it('else stays on the framing it moved to, else skips the move it would undo', () => {
-    const short = steadyCamera(sh122, 4500, false, all);
-    expect(short.keys).toEqual([key(0, 1), key(2600, 1.18, 0.032, -0.009)]);
-    expect(short.notes[0]).toContain('the camera stays on the framing it moved in to');
-    // Where staying on the closer framing does not hold (the caller's test: someone cut off), the move in goes.
+  it('straight to where the camera ends, where that is a move of its own', () => {
+    // In 30%, held a second, back out only to 15% in: one move in of 15%.
+    const r = steadyCamera([key(0, 1), key(1500, 1.3), key(2500, 1.3), key(4000, 1.15)], 5000, false, all);
+    expect(r.keys).toEqual([key(0, 1), key(4000, 1.15)]);
+    expect(r.notes[0]).toContain('the move in it would undo left out: one move in to where the camera ends');
+  });
+
+  it('else stays on the framing it moved to, else holds off the move back, else skips the move it would undo', () => {
+    // Where the slow move does not hold (the caller's test: someone cut off on the way), the camera stays.
+    const stay = steadyCamera(sh122, 4500, false, (keys) => keys.some((k) => k.atMs === 2600));
+    expect(stay.keys).toEqual([key(0, 1), key(2600, 1.18, 0.032, -0.009)]);
+    expect(stay.notes[0]).toContain('the camera stays on the framing it moved in to');
+    // Nor that, where the shot has room: the move back held off until the camera has held holdMs.
+    const held = steadyCamera(sh122, 9000, false, (keys) => keys.length === 4);
+    expect(held.keys).toEqual([key(0, 1), key(2600, 1.18, 0.032, -0.009), key(5600, 1.18, 0.032, -0.009), key(7000, 1)]);
+    expect(held.notes[0]).toContain('the move back out held off 3000 ms, so the camera holds 3000 ms between');
+    // Where only the wider framing holds, the move in goes.
     const r = steadyCamera(sh122, 4500, false, (keys) => keys.at(-1)!.zoom === 1);
     expect(r.keys).toEqual([key(0, 1), key(4000, 1)]);
     expect(r.notes[0]).toContain('the move in it would undo left out');
+  });
+
+  it('where the next shot of the place runs on from where it ends, a mend that keeps that framing goes first (KI-853)', () => {
+    // Story 1's SH093 (the court): in 24% to the bench, held a second, back out 15%, the next shot running on from there.
+    const sh093 = [key(0, 1.486), key(1360, 1.698), key(2480, 1.84, 0, 0, 'snap'), key(3480, 1.84), key(4440, 1.557)];
+    // On its own, one slow move in to the bench, where it stays: the shot ends 18% further in than the next opens.
+    expect(steadyCamera(sh093, 4800, false, all).keys).toEqual([key(0, 1.486), key(4440, 1.84, 0, 0, 'smooth')]);
+    // Run on from, the move in it would undo goes and the camera ends where it did.
+    const kept = steadyCamera(sh093, 4800, false, all, true);
+    expect(kept.keys).toEqual([key(0, 1.486), key(4440, 1.557)]);
+    expect(kept.notes[0]).toContain('the move in it would undo left out');
+    // Where no mend keeps it, one that moves it all the same.
+    expect(steadyCamera(sh093, 4800, false, (keys) => keys.at(-1)!.zoom === 1.84, true).keys.at(-1)!.zoom).toBe(1.84);
   });
 
   it('leaves a breath no way holds for, and counts it', () => {

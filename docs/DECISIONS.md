@@ -4943,3 +4943,37 @@ service, no prompt changed, no spend). KI-852.
 Alternatives not taken: moving the whole moment with its start (a beat that reached its window's end stopped short of
 it); ending a moment early enough to clear the cut (shorter moments, more of them dropped); leaving it to the renderer
 (it cannot move a moment without the planner's other rules on gaps, faces and room).
+
+## SW-115: The camera makes one move, not a move and its undoing
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the build's camera pace, no new
+service, no prompt changed, no spend). KI-853.
+
+-  **Why.** Two of four reviewers of story 1 marked the camera breathing in 8 shots: a push in, a hold of a second or
+  two, and a pull back. KI-825 asked 1 s between a move in and one back out; story 1 had 17 shots that moved in and back
+  out (or out and back in), 11 of them at exactly that second, and every one was the shot's own directed camera.
+-  **What is decided.** A move in and one back out (each 5% or more) are at least 3 s apart, or they are one move. A
+  punch in and a punch back out, both snaps, keep 1 s: a lively cartoon's punch-ins read as two cuts, not one gesture,
+  and 3 s between them left a flight's camera cutting in while it was in the air. A breath is mended in this order: one
+  move to where the camera ends, where that is a move of its own; one slow move to the framing it turned at, where the
+  camera only holds after it; staying on that framing; the move back held off; else the move it would undo left out.
+  Where the next shot of the place runs on from where this one ends, a mend that keeps that end goes first among those
+  as good, so the next shot does not move back across the cut. A presenter beat's room that the camera eases in for is
+  held to the shot's end where easing straight back out would make a breath.
+-  **What is built.** `CAMERA_PACE.holdMs` (3000) and `punchHoldMs` (1000), `Breath.leastMs`, the order of
+  `breathFixes` and `steadyCamera`'s `keepEnd` in `stage/camera-pace.ts`; `runsOn` in `buildPass` (`stage/build.ts`);
+  the tries of `presenterRoom` in `stage/narrator.ts`; BREATH's detail in `stage/continuity.ts`.
+-  **Cost.** None.
+-  **Tests.** 4 new in the pace tests (two snaps keep 1 s, a slow move on either side asks 3 s; one move to where it
+  ends; one slow move to where it turned; a mend keeping the end where the next shot runs on) and 2 rewritten; 1 new in
+  the narrator's modes (a short beat's room held to the shot's end); 2 new in the same-place cuts (the build keeping the
+  end where the next shot runs on, the slow move where it does not). Of 7 deliberate breaks, every one failed a test.
+  Story 1 (no spend, the plan's staging): shots moving in and back out 17 to 1; the 8 the reviewers marked each make
+  one move or none; continuity flags as before; things barely in the frame 8 to 5; the narrator's moments as before.
+-  **Left.** A move in and back out held 3 s or more apart stays (story 1's SH045: 6% each way, 3.1 s between). The
+  same-place jumps between shots the reviewers also marked are KI-800's area.
+
+Alternatives not taken: a longer hold only (the move back 3 s later still undoes the first); no move back ever (a shot
+that must widen for someone walking on would cut them off); 3 s for punch-ins too (the still check adds them every 1
+to 2.25 s, and the flight's camera then cut in mid-air); the slow move first wherever it fits (it moved the end that
+the next shot runs on from, and that shot then moved back 11% in 400 ms just after the cut).
