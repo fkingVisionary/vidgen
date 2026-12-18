@@ -4,6 +4,7 @@ import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './motion.ts';
 import { thingName } from './framed.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
+import { handsOn } from './reach.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
 import { aboardIn } from './aboard.ts';
 import { hasCloseUp, namedIn, smallNamed, type HeardWord } from './closeups.ts';
@@ -117,7 +118,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'GLIDE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL' | 'ABOARD';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'GLIDE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL' | 'ABOARD' | 'REACH';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -159,7 +160,7 @@ export interface ContinuityFlag {
   who?: string;
   /** The object: its drawing's name (absent for a person and for REFRAME). */
   object?: string;
-  /** How far: a MOVE's head move, a REFRAME's picture move, a CROP's reach past the edge and a THOUGHT's tail off the nearest head, shares of the frame; a SIZE's change, a share of their height; a GROW's, of their head. */
+  /** How far: a MOVE's head move, a REFRAME's picture move, a CROP's reach past the edge and a THOUGHT's tail off the nearest head, shares of the frame; a SIZE's change, a share of their height; a GROW's, of their head; a REACH's, their heights from the thing. */
   size?: number;
   detail: string;
 }
@@ -234,7 +235,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: actorXAt(a, ms) + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'GLIDE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'GLIDE', 'BLINK', 'REACH', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'ABOARD', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -413,6 +414,31 @@ function blinkFlags(s: ContinuityScene, large?: (sprite: string) => boolean): Co
       ...(off !== null ? [{ kind: 'BLINK' as const, scene: s.id, from: s.id, cutaways: 0, object: name, detail: `BLINK ${s.id} object ${name}: goes off at ${off} ms, from one frame to the next, in no one's hands` }] : []),
     ];
   });
+}
+
+/**
+ * REACH (TAKE-1, KI-861, reach.ts): someone taking up a thing, or setting one down, out of their reach: further than
+ * TAKE_REACH of their own heights from its near edge, or wholly above or below the span their arms reach. Each once.
+ */
+function reachFlags(s: ContinuityScene, large?: (sprite: string) => boolean, aspect?: SpriteAspect): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  if (isInsertCard(p)) return [];
+  // Copies taken up or set down together: once, the nearest.
+  const once = new Set<string>();
+  return handsOn(p, s.endMs - s.startMs, { large, aspect })
+    .filter((h) => {
+      const key = `${h.who}|${h.way}|${h.atMs}|${p.props[h.prop]!.sprite}`;
+      if (!h.out || once.has(key)) return false;
+      once.add(key);
+      return true;
+    })
+    .map((h) => {
+      const a = p.actors.find((x) => x.id === h.who);
+      const who = (a && personOf(a)) ?? h.who;
+      const name = poseName(p.props[h.prop]!.sprite);
+      const upDown = h.upDown > 0 ? `, ${h.upDown.toFixed(2)} beyond their arms up or down` : '';
+      return { kind: 'REACH' as const, scene: s.id, from: s.id, cutaways: 0, who, object: name, size: Math.max(h.across, h.upDown), detail: `REACH ${s.id} object ${name}: ${h.way === 'take' ? 'taken up' : 'set down'} by ${who} at ${h.atMs} ms ${h.across.toFixed(2)} of their heights from them${upDown}` };
+    });
 }
 
 /** A floor of a picture drawn with several is a place of its own (KI-781). */
@@ -822,6 +848,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   for (const s of scenes) if (s.template === 'stage') out.push(...cropFlags(s, o.aspect, o.about?.get(s.id)));
   for (const s of scenes) if (s.template === 'stage') out.push(...thoughtFlags(s));
   for (const s of scenes) if (s.template === 'stage') out.push(...blinkFlags(s, o.large));
+  for (const s of scenes) if (s.template === 'stage') out.push(...reachFlags(s, o.large, o.aspect));
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
@@ -942,7 +969,7 @@ const NAMED = 5;
 
 /** The 'continuity' check: information (INFORMATION_CHECKS), never counted in checksPassed. */
 export function continuityCheck(flags: readonly ContinuityFlag[]): AnimationCheck {
-  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no one glides on or off in a standing drawing, no object blinks into the picture, and no thought bubble trails to no one' };
+  if (!flags.length) return { name: 'continuity', ok: true, detail: 'no one moves, grows or shrinks, changes pose, turns round, vanishes or appears at a cut within one place, no object vanishes, appears or moves there, no camera jumps there, no head changes size at a change of pose, no one on stage is cut off by the frame, no one pops up from nothing or shrinks away to nothing, no one glides on or off in a standing drawing, no object blinks into the picture, no one takes up or sets down a thing out of their reach, and no thought bubble trails to no one' };
   const kinds = ORDER.map((k) => [k, flags.filter((f) => f.kind === k).length] as const)
     .filter(([, n]) => n)
     .map(([k, n]) => `${n} ${k}`)

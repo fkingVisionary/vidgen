@@ -29,7 +29,8 @@ import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, stil
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
-import { GLIDE_NOTE, posesDrawn, standingPose, stillWhenStanding, walksAcross, walksInStride, walksOnAndOff } from './walking.ts';
+import { GLIDE_NOTE, posesDrawn, standingPose, stillWhenStanding, walkFor, walksAcross, walksInStride, walksOnAndOff, whoOf } from './walking.ts';
+import { leftOutOfReach, walksToTake } from './reach.ts';
 import { needOfPath } from './types.ts';
 import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
@@ -959,14 +960,36 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const crossing = a.places && place && a.spriteAspect && hold.size && !danger && spacing !== squeezing && !noRoom(spacing) ? walksAcross(sided.params, atSize.params, sceneMs, { hold, ok: walkOk, passes: (q, all) => passedAcross(q, all, { motion, aspect: a.spriteAspect! }) }) : null;
     const across = crossing && crossing.params !== sided.params ? guarded(sided.params, 'walking people across the place', crossing) : { params: sided.params, notes: [] };
     if (crossing && crossing.params !== sided.params && across.params === crossing.params) f.notes.push(...crossing.notes);
+    // Someone taking up a thing out of reach walks over to it first, where there is time and a walking drawing of theirs
+    // holding what they hold, each walk kept as KI-844's are (KI-861): story 1's masked man took up the sack of cash from
+    // the table 2.2 of his heights away, the sack vanishing as his drawing changed. Not where the spacing had to squeeze
+    // them or found no room for them all, nor beside a danger.
+    const takeHas = (sprite: string) => has(sprite) && !a.offModel?.(sprite);
+    const taking =
+      a.places && place && a.spriteAspect && drawn && !danger && spacing !== squeezing && !noRoom(spacing)
+        ? walksToTake(across.params, sceneMs, {
+            walking: (sprite) => {
+              const who = whoOf(sprite);
+              return who ? walkFor(sprite, drawn.get(who) ?? new Map<string, number>(), takeHas) : null;
+            },
+            ok: walkOk,
+            passes: (q, all) => passedAcross(q, all, { motion, aspect: a.spriteAspect! }),
+            poseScale: a.poseScale,
+            large: isLarge,
+            aspect: a.spriteAspect,
+          })
+        : null;
+    const takeParams = taking && taking.params !== across.params ? (a.poseScale ? withPoseScales(taking.params, a.poseScale) : taking.params) : null;
+    const toTake = taking && takeParams ? guarded(across.params, 'walking people over to what they take up', { ...taking, params: takeParams }) : { params: across.params, notes: [] };
+    if (taking && takeParams && toTake.params === takeParams) f.notes.push(...taking.notes);
     // No one walks on the spot (SYS-1): a pose drawn on the move shows while its person moves, walking on, across or off;
     // held while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size;
     // beside a danger, with none to stand in in the shot, the wary drawing they hold there (KI-860).
     const watching = danger?.watchers.length ? new Set(danger.watchers) : null;
     const standIn = watching ? (y: StageActor) => (watching.has(y.id) ? waryPick(y, waryOpts) : undefined) : undefined;
-    const stilling = drawn ? stillWhenStanding(across.params, sceneMs, { drawn, has, poseScale: a.poseScale, standIn }) : null;
-    const stillParams = stilling && stilling.params !== across.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
-    const stood = stilling && stillParams ? guarded(across.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: across.params, notes: [] };
+    const stilling = drawn ? stillWhenStanding(toTake.params, sceneMs, { drawn, has, poseScale: a.poseScale, standIn }) : null;
+    const stillParams = stilling && stilling.params !== toTake.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
+    const stood = stilling && stillParams ? guarded(toTake.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: toTake.params, notes: [] };
     if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
     // ...and someone walking on or off by a side in a standing drawing walks in a drawing of theirs on the move holding
     // what it holds, while they move (KI-859), drawn at its size; one with none such still glides, and a note says so.
@@ -1072,10 +1095,15 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const cornered = clearing?.cleared && clearing.changed ? guarded(banded.params, clearBox === corner ? "keeping the narrator's corner clear" : "keeping the narrator's corner and the room for his presenter beat clear", clearing) : { params: banded.params, notes: [] };
     const clearedHere = !!clearing?.cleared && clearing.changed && cornered.params === clearing.params;
     if (clearedHere) f.notes.push(...(clearBox === corner ? clearing!.notes : ofBox(clearing!.notes)));
+    // A thing someone takes up still out of reach, now that everyone and everything stands where they will (KI-861), stays
+    // where it is: they have their own (no time, or no room, to walk over to it).
+    const reaching = a.places ? leftOutOfReach(cornered.params, sceneMs, { large: isLarge, aspect: a.spriteAspect }) : null;
+    const reached = reaching && reaching.params !== cornered.params ? guarded(cornered.params, 'leaving what is out of reach where it is', reaching) : { params: cornered.params, notes: [] };
+    if (reaching && reaching.params !== cornered.params && reached.params === reaching.params) f.notes.push(...reaching.notes);
     // Each thought bubble kept with its thinker, now that everyone has moved and the camera is final (KI-806): as far as
     // they moved, in view and clear of what the shot keeps clear on screen, up only while they are on.
-    const thinking = thinkers.size ? thoughtsFollow(cornered.params, { thinkers, sceneMs, avoid: [clearBox, a.captions] }) : null;
-    const thought = thinking?.changed ? guarded(cornered.params, 'keeping each thought bubble with its thinker', thinking) : { params: cornered.params, notes: [] };
+    const thinking = thinkers.size ? thoughtsFollow(reached.params, { thinkers, sceneMs, avoid: [clearBox, a.captions] }) : null;
+    const thought = thinking?.changed ? guarded(reached.params, 'keeping each thought bubble with its thinker', thinking) : { params: reached.params, notes: [] };
     const thoughtHere = !!thinking?.changed && thought.params === thinking.params;
     if (thoughtHere) f.notes.push(...thinking!.notes);
     // The camera at a camera's pace, now that it is final (KI-825): a shot opening on the last one's framing of its place

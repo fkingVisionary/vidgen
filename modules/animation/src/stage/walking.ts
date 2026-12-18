@@ -45,7 +45,7 @@ export const FREEZE_MS = 1000;
 /** A pose sprite's key (its file's name, `cast/characters/<who>/<key>.png`). */
 const keyOf = (sprite: string): string => /\/([^/]+)\.png$/.exec(sprite)?.[1] ?? '';
 /** Whose drawing a pose sprite is (`cast/characters/<who>/...`), or null for one that is not a cast drawing. */
-const whoOf = (sprite: string): string | null => /(?:^|\/)characters\/([a-z0-9-]+)\/[^/]+\.png$/.exec(sprite)?.[1] ?? null;
+export const whoOf = (sprite: string): string | null => /(?:^|\/)characters\/([a-z0-9-]+)\/[^/]+\.png$/.exec(sprite)?.[1] ?? null;
 const wordsOf = (sprite: string): string[] => keyOf(sprite).split('-').filter(Boolean);
 
 /**

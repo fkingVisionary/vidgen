@@ -4842,6 +4842,15 @@ or a drawing.
   far then not at all where there is no room (noted), and the heads pass
   keeps them out of it. A step on the spot is a beat (`FREEZE_MS`, 1 s),
   then they stand in their wary drawing (`standIn`).
+- Within reach (KI-861, SW-122, `stage/reach.ts`): a take (KI-809) or
+  set-down (KI-813) is measured from the person's middle to the thing's
+  near edge in their heights (`reachOf`; out beyond `TAKE_REACH` 0.6, or
+  wholly past `REACH_UP` 1.2 over or `REACH_DOWN` 0.2 under their feet);
+  copies set down side by side reach on from the nearest (`handsOn`).
+  The builder walks a taker over first where there is time and a walking
+  drawing (`walksToTake`, after the walks across), else leaves the thing
+  where it is, they having their own (`leftOutOfReach`, after the
+  narrator's corner); REACH counts the rest.
 - A place as the story left it (KI-836, SW-097, `stage/state.ts`): a
   lasting change the narration tells to a part its set names
   (`changesHeard`, strictly: never a legend, a question or a change only

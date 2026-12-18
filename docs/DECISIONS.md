@@ -5187,3 +5187,42 @@ Alternatives not taken: 0.75 of the frame in the plan too (a bomb anywhere in a 
 size left no room either side); keeping the clearance only in the keep-back (the spacing after it moved people back
 beside the danger); dropping the clearance where there is no room (story 1's crowd tests stood people on the bomb, so
 half first); dropping step drawings from the wary picks (a step back in surprise is the right beat, held briefly).
+
+## SW-122: No one takes up or sets down a thing out of their reach
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: rules in the scene builder and the
+continuity check, no new service, no prompt changed, no spend). KI-861.
+
+-  **Why.** SYS-10's triage (class 5): story 1's masked man took up the sack of cash the last shot left on the table
+  2.2 of his own heights away (SH066); the sack vanished from the table 400 ms in as his drawing changed to one shoving
+  cash into a sack. A take (KI-809) and a set-down (KI-813) were timed to the drawing that holds the thing, never
+  measured against where the person stood.
+-  **What is decided.** A take or a set-down is within reach where the thing's near edge is at most 0.6 of the
+  person's own heights from their middle (arms span about a height, so a hand reaches about half of it, and a lean or
+  a crouch a little more), and it is not wholly above 1.2 of their heights over their feet or below 0.2 under them.
+  Copies one person takes up or sets down together side by side reach on from the nearest (story 1's SH003 sets two
+  boxes down side by side, 0.53 and 0.79 of his heights off). Someone taking up a thing out of reach across walks over
+  to it first, where they stand still in a standing drawing with time and a walking drawing of theirs: to a quarter of
+  their height from it, at 1.5 heights a second (up to the walking pace, no quicker than the shortest walk), arriving
+  as they take it up. Else the thing stays where it is and they have their own: a sack, a phone, a tray, there are
+  more than one, and the one left is not theirs to take. A set-down out of reach is counted, not moved: where a thing
+  comes on is the shot's staging. The continuity check counts what is left (REACH).
+-  **What is built.** `stage/reach.ts`: `reachOf`, `handsOn` (each take and set-down, with its taker or setter and how
+  far), `walksToTake` and `leftOutOfReach`. `stage/build.ts`: the walk over after the walks across (KI-844), checked
+  as they are (the shot as good with it, no one passed, poses within the renderer's limit); the thing left where it is
+  after the narrator's corner is cleared, where positions are final. `stage/continuity.ts`: REACH, once per group.
+  `stage/walking.ts`: `whoOf` exported.
+-  **Cost.** None.
+-  **Tests.** 12 new in `stage/reach.test.ts` (two through the scene builder); expectations updated in
+  `stage/cut-continuity.test.ts` (the check's clean line) and `stage/prop-cuts.test.ts` (two takers moved within
+  reach). Of 32 deliberate breaks, 32 failed a test; four lines no break could reach were removed. Story 1 (no spend,
+  the plan's staging): SH066's sack stays on the table and the masked man has his own; SH125's tray (taken up a third
+  of the officer's height off) and SH003's boxes unchanged; REACH 0; the other continuity flags unchanged (4 POP, 1
+  GONE); no other shot changed.
+-  **Left.** No take in story 1 had time for a walk over (SH066's comes 400 ms in), so the walk is tested through the
+  scene builder only.
+
+Alternatives not taken: moving the thing into the taker's hands (a float across the room reads as magic, and the
+cut-out swap to a drawing holding it is the pick-up); a reach of half a height (SH003's second box, 0.79 off, is set
+down beside the first in one move); moving a set-down to the setter (where a thing comes on is the staging's, and the
+shot's words may name where it is put).

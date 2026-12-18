@@ -725,8 +725,9 @@ describe('the continuity check sees the objects (KI-766)', () => {
     expect(back(left, scene([], [prop('p1', BOXES, 0.2, 2000)]))).toEqual(['BLINK SH003 object decoy-plastic-box: comes on at 2000 ms at its size, from one frame to the next']);
     const bringing = actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician', 'carrying-two-boxes') }, { atMs: 2000, sprite: sprite('bomb-technician') }] });
     expect(back(left, scene([bringing], [prop('p1', BOXES, 0.2, 2000)]))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
-    // Someone who walks on and takes it up 1.5 s in: it is there until then (KI-809), and then in their hands.
-    const lifter = actor('t1', 'bomb-technician', 0.3, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] });
+    // Someone who walks on and takes it up 1.5 s in: it is there until then (KI-809), and then in their hands (standing
+    // within reach of it, KI-861).
+    const lifter = actor('t1', 'bomb-technician', 0.62, { enter: { atMs: 500, from: 'left' }, poses: [{ atMs: 0, sprite: sprite('bomb-technician') }, { atMs: 1500, sprite: sprite('bomb-technician', 'lifting-the-boxes') }] });
     expect(back(left, scene([lifter], []))).toEqual(['VANISH SH001→SH003 (after 1 cutaway) object decoy-plastic-box: not in the new shot']);
     const until = prop('kept1', BOXES, 0.7, 0, { keys: [{ atMs: 0, x: 0.7, y: 0.9, rotation: 0 }, { atMs: 1499, x: 0.7, y: 0.9, rotation: 0 }, { atMs: 1500, x: 0.7, y: 0.9, rotation: 0, scale: 0 }] });
     expect(back(left, scene([lifter], [until]))).toEqual([]);
@@ -764,8 +765,9 @@ describe('the continuity check sees the objects (KI-766)', () => {
     const build = (...shots: RenderStageParams[]) =>
       buildScenes({ planned: shots.map((p, i) => planned(`SH00${i + 1}`, i * MS, p)), has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', grounded: true, places: { rooms: new Map(), vehicles: new Map() } });
     const checked = (b: ReturnType<typeof build>): ContinuityScene[] => b.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
-    // Render 4's officer, there at the cut, offers the tray 1.6 s in (story 1's SH117 to SH125).
-    const officer = (o: Partial<StageActor> = {}) => actor('o1', 'air-force-officer', 0.4, o);
+    // Render 4's officer, there at the cut, offers the tray 1.6 s in (story 1's SH117 to SH125), standing within reach of
+    // it (KI-861).
+    const officer = (o: Partial<StageActor> = {}) => actor('o1', 'air-force-officer', 0.6, o);
     const desk = scene([officer()], [prop('p1', TRAY, 0.7)]);
     const offers = scene([officer({ enter: { atMs: 0, from: 'here' }, poses: [{ atMs: 0, sprite: sprite('air-force-officer') }, { atMs: 1560, sprite: sprite('air-force-officer', 'offering-tray') }] })], []);
     const offered = build(desk, offers);
