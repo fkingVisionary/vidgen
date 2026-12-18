@@ -1,12 +1,14 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraKey } from '@docengine/core';
 import { breaths, steadyCamera } from './camera-pace.ts';
+import { MAX_CUTAWAYS, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { namedAs, ownedFloors } from './floors.ts';
 import { actorHalfWidth, keepActorsInFrame, type SpriteAspect } from './motion.ts';
 import { isFront } from './pieces.ts';
-import { personOf } from './places.ts';
+import { AT_THE_CUT_MS, onFromTheCut, personOf } from './places.ts';
 import { isInsertCard } from './rules.ts';
 import type { HeadShape } from './pose-scale.ts';
 import type { Floor, SetPiece, SetSurfaces } from './surfaces.ts';
+import { onTheMove } from './walking.ts';
 
 /**
  * People at their own raised floor (BENCH-1, KI-841).
@@ -33,6 +35,11 @@ import type { Floor, SetPiece, SetSurfaces } from './surfaces.ts';
  *   The places keep their people's spots and sizes as staged on the main floor (places.ts), so every shot of the place
  *   moves its owners alike and a cut within it keeps them where they were. Whoever is cut off by the camera where they
  *   now stand is framed in, as the scene builder frames everyone (keepActorsInFrame).
+ * - Coming on as a shot of the main floor opens (KI-856): an owner walking on by a side or popping up within AT_THE_CUT_MS
+ *   of the cut is there from its first frame (places.ts onFromTheCut), behind their floor with the rest. Where the place's
+ *   shot just before showed where they stand without them, the cut dips through black, a move in time (as light.ts dips
+ *   one, KI-765): there from the first frame, they would appear at a straight cut (the check's APPEAR). After shots of
+ *   other places, where they would appear too, they are left as staged.
  * - Not moved, and said: an owner walking on or off (the way runs across the floor), owners who do not fit side by side
  *   on their floor's stretch, and a scene the move would make invalid. A floor with no front cut (a bare stage, a
  *   picture whose front could not be cut) moves no one.
@@ -69,6 +76,25 @@ const SIDES = new Set(['left', 'right', 'top', 'bottom']);
 /** Whether an actor walks on or off by a side of the frame. */
 const walks = (a: StageActor) => SIDES.has(a.enter.from) || (!!a.exit && SIDES.has(a.exit.to));
 
+/**
+ * An owner coming on as a shot opens, as there from its first frame (KI-856): walking on by a side or popping up within
+ * AT_THE_CUT_MS of the cut, not going off again nor walking across the floor. Story 1's judge (SH090) was to pop up at
+ * the bench 320 ms in, just after a shot of the empty court: no one pops up from nothing (KI-827), nor is there at such
+ * a cut (they would appear), so they walked on across the courtroom floor and were left there by the dock, then stood
+ * behind the bench from the next shot on (the SYS-9 cut's reviewers: "jumps across the room"). In a drawing on the move
+ * as they come on, they open in their first drawing standing; with none, null: left as staged.
+ */
+function onAtTheCut(a: StageActor): StageActor | null {
+  if (a.enter.from === 'here' || a.enter.atMs >= AT_THE_CUT_MS || a.exit || a.walk) return null;
+  const on = onFromTheCut(a);
+  const first = on.poses.findIndex((x) => !onTheMove(x.sprite));
+  if (first < 0) return null;
+  return first ? { ...on, poses: [{ ...on.poses[first]!, atMs: 0 }, ...on.poses.slice(first + 1)] } : on;
+}
+
+/** An owner as they stand at their floor (`main`: in a shot of the main floor, where one coming on at the cut is there from its first frame); null: walking on or off. */
+const standing = (a: StageActor, main: boolean): StageActor | null => (main ? onAtTheCut(a) : null) ?? (walks(a) ? null : a);
+
 /** The people of a scene whose character's name has the owner's word (`names`: each character's name by its key). */
 const ownersIn = (p: RenderStageParams, owner: string, names: ReadonlyMap<string, string>) =>
   p.actors.filter((a) => {
@@ -100,20 +126,24 @@ export interface OwnersOpts {
   from?: ReadonlyMap<string, number>;
   /** By floor label, then person: how high their feet are behind its front (by default by the scene's own drawings). */
   feet?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  /** Whether an owner coming on as a shot of the main floor opens is there from its first frame (KI-856; by default yes). */
+  atTheCut?: boolean;
 }
 
 /**
  * A scene's owners at their raised floors (see above): `names` is each character's name by its key; `o`, what is known
- * of the set's other shots (OwnersOpts). The scene as it was, with notes, where nothing moves.
+ * of the set's other shots (OwnersOpts). The scene as it was, with notes, where nothing moves; `atTheCut`, those now
+ * there from its first frame who came on as it opened (KI-856).
  */
-export function ownersAt(p: RenderStageParams, sceneMs: number, read: SetSurfaces, names: ReadonlyMap<string, string>, o: OwnersOpts = {}): { params: RenderStageParams; notes: string[] } {
+export function ownersAt(p: RenderStageParams, sceneMs: number, read: SetSurfaces, names: ReadonlyMap<string, string>, o: OwnersOpts = {}): { params: RenderStageParams; notes: string[]; atTheCut: string[] } {
   const { aspect, from } = o;
   const main = read.stand;
-  if (!main || isInsertCard(p)) return { params: p, notes: [] };
+  if (!main || isInsertCard(p)) return { params: p, notes: [], atTheCut: [] };
   const onFloor = read.floors?.find((f) => f.label === p.set.floor) ?? null;
   const notes: string[] = [];
   const moved = new Map<string, StageActor>();
   const used = new Set<string>();
+  const onAtCut = new Set<string>();
   for (const { floor, owner } of ownedFloors(read)) {
     // A floor staged on that is not this one, or this one with no front cut: its owners stay as staged.
     if (onFloor && onFloor !== floor) continue;
@@ -121,10 +151,13 @@ export function ownersAt(p: RenderStageParams, sceneMs: number, read: SetSurface
     if (!front) continue;
     const owners = ownersIn(p, owner, names);
     if (!owners.length) continue;
-    const walking = owners.filter(walks);
+    // Coming on as a shot of the main floor opens: there from its first frame, with the rest (KI-856).
+    const as = new Map(owners.map((a) => [a.id, standing(a, !onFloor && o.atTheCut !== false)] as const));
+    const walking = owners.filter((a) => !as.get(a.id));
     if (walking.length) notes.push(`at their floor (KI-841): ${walking.map((a) => a.id).join(', ')} walk on or off across the floor: left where staged, not behind ${floor.label}`);
-    const still = owners.filter((a) => !walks(a));
+    const still = owners.flatMap((a) => as.get(a.id) ?? []);
     if (!still.length) continue;
+    const cameOn = owners.filter((a) => as.get(a.id) && as.get(a.id) !== a).map((a) => a.id);
     // How high each stands behind it: as every shot of the set has them, else by this one's drawings.
     const feet = (a: StageActor, height: number) => {
       const f = feetBehind(floor, front, height, a.poses, o.shape);
@@ -170,9 +203,10 @@ export function ownersAt(p: RenderStageParams, sceneMs: number, read: SetSurface
       notes.push(`at their floor (KI-841): ${sized.map((a) => a.id).join(', ')} side by side on ${floor.label}: as they stood runs off it`);
     }
     for (const [i, a] of sized.entries()) moved.set(a.id, { ...a, x: xs[i]!, y: feet(a, a.height) });
+    for (const id of cameOn) onAtCut.add(id);
     used.add(floor.label);
   }
-  if (!moved.size) return { params: p, notes };
+  if (!moved.size) return { params: p, notes, atTheCut: [] };
   const next: RenderStageParams = { ...p, actors: p.actors.map((a) => moved.get(a.id) ?? a) };
   // Framed as the scene builder frames everyone: no one cut off by the camera where they now stand. A key the framing
   // only rounds is kept as it was, so a cut to or from a shot of the place where no one moved still matches it exactly.
@@ -183,9 +217,11 @@ export function ownersAt(p: RenderStageParams, sceneMs: number, read: SetSurface
   });
   const eased = keys.filter((k, i) => k !== next.camera.keys[i]).length;
   const ok = RenderStageParams.safeParse({ ...framed.params, camera: { ...framed.params.camera, keys } });
-  if (!ok.success || stageIssues(ok.data, sceneMs).length) return { params: p, notes: [...notes, `at their floor (KI-841): ${[...moved.keys()].join(', ')} left where staged: standing at their floor would have made the scene invalid`] };
+  if (!ok.success || stageIssues(ok.data, sceneMs).length) return { params: p, notes: [...notes, `at their floor (KI-841): ${[...moved.keys()].join(', ')} left where staged: standing at their floor would have made the scene invalid`], atTheCut: [] };
   notes.push(`at their floor (KI-841): ${[...moved.keys()].join(', ')} stand behind ${[...used].join(' and ')}${onFloor ? '' : ', at its scale'}${eased ? `; ${eased} camera key(s) eased so no one is cut off` : ''}`);
-  return { params: ok.data, notes };
+  const atTheCut = [...onAtCut];
+  if (atTheCut.length) notes.push(`at their floor (KI-841, KI-856): ${atTheCut.join(', ')} came on as the shot opens: there from its first frame, not walking on across the floor`);
+  return { params: ok.data, notes, atTheCut };
 }
 
 /**
@@ -193,14 +229,13 @@ export function ownersAt(p: RenderStageParams, sceneMs: number, read: SetSurface
  * with the pieces cut from its picture); `names` is each character's name by its key. A scene of a set with no such
  * floor, an insert card and a Short's band are as they were; `notes` by scene.
  */
-export function ownersAtTheirFloors<S extends { id: string; template: string; params: unknown; startMs: number; endMs: number }>(
+export function ownersAtTheirFloors<S extends { id: string; template: string; params: unknown; startMs: number; endMs: number; transitionIn?: string | undefined }>(
   scenes: readonly S[],
   surfaces: ReadonlyMap<string, SetSurfaces | null>,
   names: ReadonlyMap<string, string>,
   o: Pick<OwnersOpts, 'aspect' | 'shape'> = {},
 ): { scenes: S[]; changed: boolean; notes: Map<string, string[]> } {
   const notes = new Map<string, string[]>();
-  let changed = false;
   const staged = (sc: S) => {
     if (sc.template !== 'stage') return null;
     const p = sc.params as RenderStageParams;
@@ -228,7 +263,7 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
       const ratio = floor.person / s.read.stand.person;
       const byWho = feetBySet.get(floor.label) ?? new Map<string, number>();
       feetBySet.set(floor.label, byWho);
-      for (const a of ownersIn(s.p, owner, names).filter((x) => !walks(x))) {
+      for (const a of ownersIn(s.p, owner, names).flatMap((x) => standing(x, onMain) ?? [])) {
         if (onMain) {
           const [lo, hi] = bySet.get(floor.label) ?? [a.x, a.x];
           bySet.set(floor.label, [Math.min(lo, a.x), Math.max(hi, a.x)]);
@@ -239,22 +274,43 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
       }
     }
   }
-  const out = scenes.map((sc) => {
+  const atTheCut = new Map<number, string[]>();
+  const each = (sc: S, i: number, cut = true) => {
     const s = staged(sc);
     if (!s) return sc;
     const { p, read } = s;
     const from = new Map([...(spans.get(s.background) ?? [])].map(([label, [lo, hi]]) => [label, (lo + hi) / 2] as const));
-    const r = ownersAt(p, sc.endMs - sc.startMs, read, names, { ...o, from, feet: heights.get(s.background) ?? new Map() });
+    const r = ownersAt(p, sc.endMs - sc.startMs, read, names, { ...o, from, feet: heights.get(s.background) ?? new Map(), atTheCut: cut });
     if (r.notes.length) notes.set(sc.id, r.notes);
-    if (r.params === p) return sc;
-    changed = true;
-    return { ...sc, params: r.params };
-  });
+    else notes.delete(sc.id);
+    if (r.atTheCut.length) atTheCut.set(i, r.atTheCut);
+    else atTheCut.delete(i);
+    return r.params === p ? sc : { ...sc, params: r.params };
+  };
+  const out = scenes.map((sc, i) => each(sc, i));
+  // An owner there from a shot's first frame for coming on as it opened (KI-856) where the place's shot before showed
+  // where they stand without them would appear at the cut (the check's APPEAR): at a straight cut, it dips through black,
+  // a move in time (as light.ts dips one, KI-765); story 1's empty court (SH089) to the judge at the bench (SH090). After
+  // shots of other places, where a dip would not carry it, they are left as staged.
+  for (const [i, ids] of [...atTheCut].sort(([a], [b]) => a - b)) {
+    const who = new Set(ids.map((id) => personOf((out[i]!.params as RenderStageParams).actors.find((a) => a.id === id)!)));
+    const appear = continuityFlags(out.slice(Math.max(0, i - 1 - MAX_CUTAWAYS), i + 1) as readonly ContinuityScene[]).filter((f) => f.scene === out[i]!.id && f.kind === 'APPEAR' && who.has(f.who ?? null));
+    if (!appear.length) continue;
+    const said = [...new Set(appear.map((f) => f.who))].join(', ');
+    if (appear.every((f) => !f.cutaways)) {
+      out[i] = { ...out[i]!, transitionIn: 'dip' } as S;
+      notes.set(out[i]!.id, [...(notes.get(out[i]!.id) ?? []), `at their floor (KI-856): ${said} there from the first frame, where ${appear[0]!.from}'s last frame showed where they stand without them: the cut dips, a move in time`]);
+      continue;
+    }
+    out[i] = each(scenes[i]!, i, false);
+    notes.set(out[i]!.id, [...(notes.get(out[i]!.id) ?? []), `at their floor (KI-856): ${said} left as staged: there from the first frame, they would appear at the cut after shots of other places`]);
+  }
+  const dips = (sc: S | undefined) => sc?.transitionIn === 'dip';
   // A camera that ran on across a cut within one place (KI-800) runs on still: where the move eased the key on one
   // side of it and not the other's alike, both take the one that holds everyone of both shots, eased from where it was.
   for (let i = 1; i < out.length; i++) {
     const [a0, b0] = [scenes[i - 1]!, scenes[i]!];
-    if ((out[i - 1] === a0 && out[i] === b0) || a0.template !== 'stage' || b0.template !== 'stage') continue;
+    if ((out[i - 1] === a0 && out[i] === b0) || a0.template !== 'stage' || b0.template !== 'stage' || dips(out[i])) continue;
     const [pa0, pb0] = [a0.params as RenderStageParams, b0.params as RenderStageParams];
     if (pa0.set.background !== pb0.set.background || pa0.set.floor !== pb0.set.floor || pa0.set.band || pb0.set.band) continue;
     const shared = pa0.camera.keys.at(-1)!;
@@ -286,7 +342,7 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
     const sceneMs = sc.endMs - sc.startMs;
     const after = out[i + 1]?.template === 'stage' ? (out[i + 1]!.params as RenderStageParams) : null;
     const end = p.camera.keys.at(-1)!;
-    const runsOn = !!after && after.set.background === p.set.background && after.set.floor === p.set.floor && near(end, after.camera.keys[0]!);
+    const runsOn = !!after && !dips(out[i + 1]) && after.set.background === p.set.background && after.set.floor === p.set.floor && near(end, after.camera.keys[0]!);
     const holds = (keys: StageCameraKey[]) => {
       if (!near(keys[0]!, p.camera.keys[0]!) || (runsOn && !near(keys.at(-1)!, end))) return false;
       const q = RenderStageParams.safeParse({ ...p, camera: { keys } });
@@ -299,5 +355,5 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
     out[i] = { ...sc, params: { ...p, camera: { keys: steadied.keys } } };
     notes.set(sc.id, [...(notes.get(sc.id) ?? []), ...steadied.notes.map((n) => `at their floor (KI-841, KI-855): ${n}`)]);
   }
-  return { scenes: out, changed, notes };
+  return { scenes: out, changed: out.some((sc, i) => sc !== scenes[i]), notes };
 }

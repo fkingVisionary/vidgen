@@ -4185,6 +4185,17 @@ scene builder now keeps a place's picture and people as they were:
   where it keeps the shot's opening and, where the next shot of the place
   runs on from this one's end, that end; the keys valid, no stage issue,
   and keeping everyone in the frame moving no key.
+- The owner who comes on at the cut (KI-856, SW-117, `onAtTheCut` and
+  `standing` in `stage/owners.ts`): on the main floor, an owner coming on
+  within `AT_THE_CUT_MS` of the cut, by a side or popping up, who neither
+  goes off again nor walks across the floor, is there from the first frame
+  (`onFromTheCut` in `stage/places.ts`), in their first drawing that is
+  not a walk, and stands behind their floor with the set's other shots of
+  them. Where the place's shot just before showed that spot without them
+  (the check's APPEAR), `ownersAtTheirFloors` dips the cut, a move in
+  time; after shots of other places it leaves them as staged (`atTheCut:
+  false`). No camera is joined, nor its end kept, across a cut that now
+  dips.
 - The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
   a place remembers the pose each person ends a shot in; whoever is
   already there at the cut comes on in it, in place of the drawing's base

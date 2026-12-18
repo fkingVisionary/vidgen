@@ -2,6 +2,7 @@ import { RenderStageParams, type StageActor } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { floorOwner, namedAs, ownedFloors } from './floors.ts';
 import { breaths } from './camera-pace.ts';
+import { continuityFlags } from './continuity.ts';
 import { actorHalfWidth } from './motion.ts';
 import { FEET_HIDDEN, HEAD_CLEAR, OWNER_SHOWN, feetBehind, ownersAt, ownersAtTheirFloors } from './owners.ts';
 import { PIECE_BEHIND, PIECE_HIDES, cutFront, cutPiece, cutPieces, frontOf, isFront, pieceSolids, piecesDrawn, type PieceSolid, type SetRaster } from './pieces.ts';
@@ -283,11 +284,79 @@ describe('a floor’s owners stand behind its front (KI-841)', () => {
     expect(left.notes).toEqual([`at their floor (KI-841): no room for a1, a2 side by side on ${BENCH.label}: left where staged`]);
   });
 
-  it('an owner walking on or off is left where staged, and said', () => {
-    const p = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 0, from: 'left' } })]);
+  it('an owner walking on later in the shot, or off, is left where staged, and said', () => {
+    const later = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 1500, from: 'left' } })]);
+    const off = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 0, from: 'left' }, exit: { atMs: 2500, to: 'right' } })]);
+    for (const p of [later, off]) {
+      const got = ownersAt(p, MS, read, NAMES, { aspect });
+      expect(got.params).toBe(p);
+      expect(got.notes).toEqual([`at their floor (KI-841): a1 walk on or off across the floor: left where staged, not behind ${BENCH.label}`]);
+      expect(got.atTheCut).toEqual([]);
+    }
+  });
+
+  it('an owner coming on as a shot of the main floor opens is there from its first frame, behind their floor (KI-856)', () => {
+    // Story 1's SH090: the judge to come on at the bench 320 ms in, walked on across the courtroom floor instead (KI-827)
+    // and left there by the dock; the next shot had them behind the bench.
+    const still = at(ownersAt(stage([actor('a1', 'judge', 0.637)]), MS, read, NAMES, { aspect }).params, 'a1');
+    const p = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 320, from: 'left' }, hops: [100, 1120] })]);
     const got = ownersAt(p, MS, read, NAMES, { aspect });
-    expect(got.params).toBe(p);
-    expect(got.notes).toEqual([`at their floor (KI-841): a1 walk on or off across the floor: left where staged, not behind ${BENCH.label}`]);
+    const judge = at(got.params, 'a1');
+    expect(judge.enter).toEqual({ atMs: 0, from: 'here' });
+    expect([judge.x, judge.y, judge.height]).toEqual([still.x, still.y, still.height]);
+    // A hop before they came on was never seen (places.ts onFromTheCut).
+    expect(judge.hops).toEqual([1120]);
+    expect(got.atTheCut).toEqual(['a1']);
+    expect(got.notes.at(-1)).toBe('at their floor (KI-841, KI-856): a1 came on as the shot opens: there from its first frame, not walking on across the floor');
+    // Popping up as it opens, alike.
+    const pop = ownersAt(stage([actor('a1', 'judge', 0.637, { enter: { atMs: 320, from: 'none' } })]), MS, read, NAMES, { aspect });
+    expect(at(pop.params, 'a1')).toMatchObject({ enter: { atMs: 0, from: 'here' }, x: still.x, y: still.y });
+    // Walking on in a walking drawing: in their first drawing standing; in none, left where staged.
+    const gavel = { atMs: 900, sprite: 'cast/characters/judge/gavel-down.png' };
+    const walking = { atMs: 0, sprite: 'cast/characters/judge/walking.png' };
+    const walker = ownersAt(stage([actor('a1', 'judge', 0.637, { enter: { atMs: 200, from: 'left' }, poses: [walking, gavel] })]), MS, read, NAMES, { aspect });
+    expect(at(walker.params, 'a1').poses).toEqual([{ ...gavel, atMs: 0 }]);
+    const onlyWalking = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 200, from: 'left' }, poses: [walking] })]);
+    expect(ownersAt(onlyWalking, MS, read, NAMES, { aspect }).params).toBe(onlyWalking);
+    // Told not to (ownersAtTheirFloors, where they would appear at the cut): left where staged.
+    expect(ownersAt(p, MS, read, NAMES, { aspect, atTheCut: false }).params).toBe(p);
+    // Staged on the owned floor itself: a walk along it is as staged.
+    const onBench = { ...p, set: { ...p.set, floor: BENCH.label } };
+    expect(at(ownersAt(onBench, MS, read, NAMES, { aspect }).params, 'a1').enter).toEqual({ atMs: 320, from: 'left' });
+  });
+
+  it('the cut into them dips where the place’s shot before showed their floor without them; after shots elsewhere, as staged (KI-856)', () => {
+    const surfaces = new Map([['cast/sets/court.png', read]]);
+    const empty = stage([]);
+    const comesOn = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 320, from: 'left' } })]);
+    const sat = stage([actor('a1', 'judge', 0.637)]);
+    const street = stage([actor('a1', 'clerk', 0.5)], { set: { background: 'cast/sets/street.png', colour: '#ffffff' } });
+    const run = (ps: RenderStageParams[]) => {
+      const scenes = ps.map((params, i) => ({ id: `SH0${i + 1}`, template: 'stage', params, startMs: i * MS, endMs: (i + 1) * MS, transitionIn: undefined as string | undefined }));
+      return { scenes, got: ownersAtTheirFloors(scenes, surfaces, NAMES, { aspect }) };
+    };
+    // The empty court, then the judge at the bench from the first frame: a move in time, the cut dipped.
+    const { got } = run([empty, comesOn, sat]);
+    const [, b, c] = got.scenes;
+    expect(b!.transitionIn).toBe('dip');
+    expect(at(b!.params as RenderStageParams, 'a1')).toMatchObject({ enter: { atMs: 0, from: 'here' }, x: at(c!.params as RenderStageParams, 'a1').x, y: at(c!.params as RenderStageParams, 'a1').y });
+    expect(got.notes.get('SH02')).toContain("at their floor (KI-856): judge there from the first frame, where SH01's last frame showed where they stand without them: the cut dips, a move in time");
+    expect(continuityFlags(got.scenes).filter((f) => f.kind === 'APPEAR' || f.kind === 'MOVE' || f.kind === 'SIZE')).toEqual([]);
+    // The first shot of the place, or one whose shot before held the judge or did not show their floor: no dip.
+    const lowLeft = stage([], { camera: { keys: [{ atMs: 0, zoom: 2, x: -0.25, y: 0.25, ease: 'smooth' }] } });
+    for (const ps of [[street, comesOn], [sat, comesOn], [lowLeft, comesOn]]) {
+      const own = run(ps).got;
+      expect(own.scenes[1]!.transitionIn).toBeUndefined();
+      expect(at(own.scenes[1]!.params as RenderStageParams, 'a1').enter).toEqual({ atMs: 0, from: 'here' });
+    }
+    // Where they come on counts with where they stand in the set's other shots: the two about the floor's middle.
+    const apart = run([stage([actor('a1', 'judge', 0.7)]), stage([actor('a1', 'judge', 0.6, { enter: { atMs: 320, from: 'left' } })])]).got;
+    const xs = apart.scenes.map((sc) => at(sc.params as RenderStageParams, 'a1').x);
+    expect((xs[0]! + xs[1]!) / 2).toBeCloseTo((BENCH.x0 + BENCH.x1) / 2, 2);
+    // After a shot of another place a dip would not carry it (the check compares the place's shots across it): as staged.
+    const after = run([empty, street, comesOn]);
+    expect(after.got.scenes[2]).toBe(after.scenes[2]);
+    expect(after.got.notes.get('SH03')).toContain('at their floor (KI-856): judge left as staged: there from the first frame, they would appear at the cut after shots of other places');
   });
 
   it('staged on their floor already: where staged, as high as its front leaves half of them seen', () => {
@@ -324,7 +393,7 @@ describe('a floor’s owners stand behind its front (KI-841)', () => {
 
   it('nobody moves in a set with no front cut, an insert card, a Short’s band, another template', () => {
     const p = stage([actor('a1', 'judge', 0.637)]);
-    expect(ownersAt(p, MS, court, NAMES, { aspect })).toEqual({ params: p, notes: [] });
+    expect(ownersAt(p, MS, court, NAMES, { aspect })).toEqual({ params: p, notes: [], atTheCut: [] });
     // Nobody whose name has the owner's word (a character's key read as their name where it has none).
     const official = stage([actor('a1', 'court-official', 0.637)]);
     expect(ownersAt(official, MS, read, new Map(), { aspect }).params).toBe(official);

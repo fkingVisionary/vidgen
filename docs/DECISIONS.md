@@ -5009,3 +5009,36 @@ pace, no new service, no prompt changed, no spend). KI-854, KI-855.
 Alternatives not taken: keep the framing at every such cut and move on (in sims 258 and 259 the long pans swept
 things past the frame's edge); cut in or out at exactly 1.3 times (the build eased it back under the plain change, and
 the cut counted as a reframe); a dissolve at such cuts (it hides the jump rather than choosing a framing).
+
+## SW-117: An owner who comes on as a shot of their place opens is at their floor from its first frame
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the step that stands someone on
+a floor of their own, no new service, no prompt changed, no spend). KI-856.
+
+-  **Why.** Story 1's judge was to come on at the bench 320 ms into SH090, just after SH089 showed the empty court. No
+  one pops up from nothing (KI-827), and no one is simply there at a straight cut where the shot before showed the spot
+  empty, so the build walked them on across the courtroom floor; the step that stands a judge behind their bench
+  (KI-841) leaves anyone walking on where staged, so they stood by the dock for the shot and behind the bench from the
+  next. A reviewer marked it major.
+-  **What is decided.** On the main floor, an owner who comes on within the first 600 ms, by a side or popping up, and
+  neither goes off again nor walks across the floor, is there from the first frame, in their first drawing that is not a
+  walk, behind their floor as in every other shot of them. Where the place's shot just before showed that spot without
+  them, the cut dips through black: time has passed, as at a move in time within one place (KI-765). After shots of
+  other places, where the continuity check compares across the cutaway and a dip would not carry it, they are left as
+  staged.
+-  **What is built.** `onAtTheCut`, `standing`, and `ownersAt`'s `atTheCut` option and result in `stage/owners.ts`; in
+  `ownersAtTheirFloors`, the dip or the step back, decided by the check's own APPEAR (`continuityFlags` over the place's
+  last shots), and no camera joined, nor end kept, across a cut that now dips; `onFromTheCut` exported from
+  `stage/places.ts`.
+-  **Cost.** None.
+-  **Tests.** 2 new and 1 rewritten in the owners' tests. Of 12 deliberate breaks, 10 failed a test; the other 2 (a
+  camera joined, or its end kept, across a cut that now dips) change nothing in story 1. Story 1 (no spend, the plan's
+  staging): continuity flags 8 to 6 (the judge's MOVE and SIZE at SH090 to SH091 gone, nothing new); stage issues 0;
+  things barely in the frame as before.
+-  **Left.** An owner coming on just after shots of other places still walks on across the main floor (none in story 1).
+  The shot's camera was framed by the build for them where staged; the step only eases it so no one is cut off (SH090
+  opens at zoom 1.69 rather than 1.89).
+
+Alternatives not taken: walk them on along their floor's line (they would float across the wall and the dock in front of
+it); put the judge into the empty court's shot (it changes the plan's establishing shot, which the narrator presents);
+accept the APPEAR at a straight cut (the check would count a person appearing from nowhere).

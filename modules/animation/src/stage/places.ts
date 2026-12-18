@@ -411,7 +411,7 @@ const opensOn = (a: StageActor): boolean => a.enter.from === 'here' || a.enter.f
  * with). Their lines stay: they are here, talking. keepPosing and keepFacing then open them as they were last seen here,
  * keepPosing until the time the shot has them come on (alreadyHere's `cues`, KI-818).
  */
-function onFromTheCut(a: StageActor): StageActor {
+export function onFromTheCut(a: StageActor): StageActor {
   const at = a.enter.atMs;
   const out: StageActor = { ...a, enter: { atMs: 0, from: 'here' } };
   if (at <= 0) return out;
