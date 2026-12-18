@@ -1,4 +1,5 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraKey } from '@docengine/core';
+import { breaths, steadyCamera } from './camera-pace.ts';
 import { namedAs, ownedFloors } from './floors.ts';
 import { actorHalfWidth, keepActorsInFrame, type SpriteAspect } from './motion.ts';
 import { isFront } from './pieces.ts';
@@ -272,6 +273,31 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
     out[i - 1] = { ...out[i - 1]!, params: okA.data };
     out[i] = { ...out[i]!, params: okB.data };
     for (const id of [a0.id, b0.id]) notes.set(id, [...(notes.get(id) ?? []), `at their floor (KI-841): the camera across the cut ${a0.id} to ${b0.id} runs on, eased alike on both sides`]);
+  }
+  // A key eased here can leave the camera moving in and straight back out where it did not (KI-855: sims 258 and 259 of
+  // story 1 eased SH093's opening out with SH092's end to hold both shots' people, then pushed 9% in and straight back
+  // out). Mended as the scene builder mends one (steadyCamera): its opening kept (the cut may run on from it) and, where
+  // the next shot of the place runs on from its end, that end too; each change valid and cutting no one off.
+  for (let i = 0; i < out.length; i++) {
+    const sc = out[i]!;
+    if (sc === scenes[i] || sc.template !== 'stage') continue;
+    const p = sc.params as RenderStageParams;
+    if (breaths(p.camera.keys).length <= breaths((scenes[i]!.params as RenderStageParams).camera.keys).length) continue;
+    const sceneMs = sc.endMs - sc.startMs;
+    const after = out[i + 1]?.template === 'stage' ? (out[i + 1]!.params as RenderStageParams) : null;
+    const end = p.camera.keys.at(-1)!;
+    const runsOn = !!after && after.set.background === p.set.background && after.set.floor === p.set.floor && near(end, after.camera.keys[0]!);
+    const holds = (keys: StageCameraKey[]) => {
+      if (!near(keys[0]!, p.camera.keys[0]!) || (runsOn && !near(keys.at(-1)!, end))) return false;
+      const q = RenderStageParams.safeParse({ ...p, camera: { keys } });
+      if (!q.success || stageIssues(q.data, sceneMs).length) return false;
+      const framed = keepActorsInFrame(q.data, o.aspect).params.camera.keys;
+      return framed.length === keys.length && framed.every((k, j) => near(k, keys[j]!));
+    };
+    const steadied = steadyCamera(p.camera.keys, sceneMs, false, holds, runsOn);
+    if (!steadied.notes.length) continue;
+    out[i] = { ...sc, params: { ...p, camera: { keys: steadied.keys } } };
+    notes.set(sc.id, [...(notes.get(sc.id) ?? []), ...steadied.notes.map((n) => `at their floor (KI-841, KI-855): ${n}`)]);
   }
   return { scenes: out, changed, notes };
 }

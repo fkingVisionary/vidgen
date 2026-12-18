@@ -4125,7 +4125,9 @@ scene builder now keeps a place's picture and people as they were:
   move too fast by easing it longer, later, straight on to the next
   framing or part of the way, else by opening the shot on the framing it
   moved to where that is a plain change (a cut in or out), else by holding
-  the opening framing. Each change is checked as a join is (`asGood` over
+  the opening framing. A shot that cut in or out (KI-854) is paced from
+  the cut as a carried opening is, never cut straight past it (`cut`).
+  Each change is checked as a join is (`asGood` over
   the whole shot) and the one with the fewest pace faults kept; what is
   left goes in the notes.
 - The join (KI-760, `joinCut` in `build.ts`): where keeping everyone in
@@ -4159,6 +4161,30 @@ scene builder now keeps a place's picture and people as they were:
   (REFRAME) like any other; the judge's-bench step (`near` in
   `stage/owners.ts`) compares two keys within that rounding with a hair
   to spare, so a camera one rounding apart runs on across the cut.
+- The slide (KI-854, SW-116, `plainChange`, `sharedPicture` and
+  `continuousFraming` in `stage/framing.ts`): a change of framing at a
+  cut within one place is plain where the size changes 30% or more or
+  the two framings show at most half the same picture
+  (`FRAMING_CUT.maxShared`); a shift alone is not, since the same
+  picture slid sideways reads as the camera slipping. Where it is not
+  plain, the shot opens on the last shot's framing of the place and
+  moves on to its own (`how: 'carried'`), or cuts in or out from it,
+  1.4 times tighter or wider with the aim kept on the set (`plainCut`,
+  `FRAMING_CUT.cutRatio`, `how: 'cut'`), whichever is the smaller change
+  from the shot's own opening (`framingChange`). A shot that cuts in or
+  out moves on to its own framing at a camera's pace from the cut, as a
+  carried opening does (`cutOpened` in `buildPass`, `steadyCamera`'s
+  `cut`, which keeps the cut rather than cutting straight past it); only
+  a carried opening takes a flight's pull-back, and the join starts from
+  the opening as carried or cut.
+- The breath after the owners' floors (KI-855, `ownersAtTheirFloors` in
+  `stage/owners.ts`): the step that stands someone on a floor of their
+  own runs after the build and may ease a camera key; a stage shot it
+  changed that now moves in and back out more often than it did is
+  mended as the build mends one (`steadyCamera`), each try kept only
+  where it keeps the shot's opening and, where the next shot of the place
+  runs on from this one's end, that end; the keys valid, no stage issue,
+  and keeping everyone in the frame moving no key.
 - The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
   a place remembers the pose each person ends a shot in; whoever is
   already there at the cut comes on in it, in place of the drawing's base

@@ -4,7 +4,7 @@ import { presenterMascotFilesIn, RenderStageParams, type RenderNarrator, type Re
 import { cameraAt } from '@docengine/render';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { figureClock, figureMask, figureState, narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
-import { plainChange } from './framing.ts';
+import { plainChange, sharedPicture } from './framing.ts';
 import { keepLinesOff, LINE_MOVES, shiftKeys, type LinesMemo } from './lines.ts';
 import { LINES, outlineOf, type SetPicture } from './tangents.ts';
 
@@ -61,14 +61,29 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('a cut between two framings of one place', () => {
-  it('is a plain change at 1.3 times wider or tighter, or aimed a quarter of the frame elsewhere', () => {
+  it('is a plain change at 1.3 times wider or tighter, or showing at most half the same picture (KI-854)', () => {
     const at = (zoom: number, x = 0, y = 0) => ({ zoom, x, y });
     expect(plainChange(at(1), at(1.3))).toBe(true);
     expect(plainChange(at(1.3), at(1))).toBe(true);
     expect(plainChange(at(1), at(1.1))).toBe(false);
-    expect(plainChange(at(1), at(1, 0.25))).toBe(true);
-    expect(plainChange(at(1.25, 0, 0.1), at(1.25, 0, -0.1))).toBe(true);
     expect(plainChange(at(1, 0.2), at(1, 0))).toBe(false);
+    // Aimed at another part of the place: a close framing of one end of the room, then of the other.
+    expect(plainChange(at(2, -0.2), at(2, 0.2))).toBe(true);
+    expect(plainChange(at(2, -0.125), at(2, 0.125))).toBe(true);
+    // The same picture slid a quarter of the frame, across or down, is a jump, not a plain change.
+    expect(plainChange(at(1), at(1, 0.25))).toBe(false);
+    expect(plainChange(at(1.25, 0, 0.1), at(1.25, 0, -0.1))).toBe(false);
+    // Story 1: the empty court slid 30% of the frame down at 1.12 times (SH089 to SH090, 75% of the picture again).
+    expect(plainChange(at(1.35, 0.078, 0.099), at(1.513, 0.132, -0.097))).toBe(false);
+  });
+
+  it('measures the picture two framings have in common as a share of the tighter one', () => {
+    const at = (zoom: number, x = 0, y = 0) => ({ zoom, x, y });
+    expect(sharedPicture(at(1), at(2, 0.25, 0.25))).toBeCloseTo(1, 6);
+    expect(sharedPicture(at(1), at(1, 0.25))).toBeCloseTo(0.75, 6);
+    expect(sharedPicture(at(2, 0.1, 0.1), at(2, -0.1, -0.1))).toBeCloseTo(0.36, 6);
+    expect(sharedPicture(at(2, -0.25), at(2, 0.25))).toBe(0);
+    expect(sharedPicture(at(1.35, 0.078, 0.099), at(1.513, 0.132, -0.097))).toBeCloseTo(0.75, 2);
   });
 });
 

@@ -4977,3 +4977,35 @@ Alternatives not taken: a longer hold only (the move back 3 s later still undoes
 that must widen for someone walking on would cut them off); 3 s for punch-ins too (the still check adds them every 1
 to 2.25 s, and the flight's camera then cut in mid-air); the slow move first wherever it fits (it moved the end that
 the next shot runs on from, and that shot then moved back 11% in 400 ms just after the cut).
+
+## SW-116: A cut within one place cuts in or out, or keeps the framing; it never slides the picture
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the build's framing and camera
+pace, no new service, no prompt changed, no spend). KI-854, KI-855.
+
+-  **Why.** Measured on story 1 as the plan stages it, 5 cuts within one place changed size 11 to 25% and moved the aim
+  27 to 42% of the frame: the same picture jumped sideways at the cut. KI-734 counted a shift of a quarter of the frame
+  as a plain change, so those shots opened on their own framing. And the step that stands a judge behind their bench
+  (KI-841), which runs after the build, eased one shot into a move in and straight back out (KI-855).
+-  **What is decided.** A change of framing at a cut within one place is plain where the size changes 30% or more or the
+  two framings show at most half the same picture; a shift alone is not. Where it is not plain, the shot either opens on
+  the last shot's framing and moves on to its own, or cuts in or out from it, 1.4 times tighter or wider, whichever is
+  the smaller change from the shot's own opening. A shot that cuts in or out moves on at a camera's pace from the cut,
+  as a carried opening does, and the cut is kept. A step after the build that leaves a breath mends it as the build
+  does, keeping the shot's opening and the end the next shot runs on from.
+-  **What is built.** `FRAMING_CUT.maxShared` (0.5) and `cutRatio` (1.4), `sharedPicture`, `plainCut`, `framingChange`
+  and `continuousFraming`'s `how` in `stage/framing.ts`; `steadyCamera`'s `cut` in `stage/camera-pace.ts`;
+  `cutOpened`, the pull-back only when carried and the join from the opening in `stage/build.ts`; the breath mend at
+  the end of `ownersAtTheirFloors` in `stage/owners.ts`.
+-  **Cost.** None.
+-  **Tests.** 6 new (2 in the framing tests, 1 in the lines tests, 1 in the pace tests, 1 in the owners' tests, 1 in the
+  same-place cuts) and 2 rewritten. Of 10 deliberate breaks, 9 failed a test; the tenth (the owners' mend free to move a
+  shot's opening) changes nothing today, as no breath's mend moves a shot's first key. Story 1 (no spend, the plan's
+  staging): cuts that slide at nearly the same size 5 to 0, every change of framing at a cut within one place 35% or
+  more in size; continuity flags as before, no breaths; things barely in the frame 5 (5.2 s) to 4 (6.0 s).
+-  **Left.** A cut out followed by a paced push in is kept: it is standard grammar. SH004's helicopter rotor tip (3.6 s,
+  mostly behind the narrator's corner) and SH059's cash cage (0.8 s) stay counted as barely in the frame.
+
+Alternatives not taken: keep the framing at every such cut and move on (in sims 258 and 259 the long pans swept
+things past the frame's edge); cut in or out at exactly 1.3 times (the build eased it back under the plain change, and
+the cut counted as a reframe); a dissolve at such cuts (it hides the jump rather than choosing a framing).

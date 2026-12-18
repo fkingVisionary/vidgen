@@ -1,6 +1,7 @@
 import { RenderStageParams, type StageActor } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { floorOwner, namedAs, ownedFloors } from './floors.ts';
+import { breaths } from './camera-pace.ts';
 import { actorHalfWidth } from './motion.ts';
 import { FEET_HIDDEN, HEAD_CLEAR, OWNER_SHOWN, feetBehind, ownersAt, ownersAtTheirFloors } from './owners.ts';
 import { PIECE_BEHIND, PIECE_HIDES, cutFront, cutPiece, cutPieces, frontOf, isFront, pieceSolids, piecesDrawn, type PieceSolid, type SetRaster } from './pieces.ts';
@@ -243,6 +244,26 @@ describe('a floor’s owners stand behind its front (KI-841)', () => {
     const apart = [a, { ...b, camera: { keys: [{ atMs: 0, zoom: 1.5, x: 0, y: 0.1, ease: 'smooth' as const }] } }].map((params, i) => ({ id: `SH0${i + 1}`, template: 'stage', params, startMs: i * MS, endMs: (i + 1) * MS }));
     const own = ownersAtTheirFloors(apart, new Map([['cast/sets/court.png', read]]), NAMES, { aspect });
     expect([...own.notes.values()].flat().some((n) => n.includes('runs on'))).toBe(false);
+  });
+
+  it('easing that leaves the camera moving in and straight back out is mended, the key the cut runs on from kept (KI-855)', () => {
+    // Two clerks either side of the judge at the end of the first shot; the second holds the judge alone, then pulls out.
+    const shared = { zoom: 2, x: 0, y: 0, ease: 'smooth' as const };
+    const a = stage([actor('a1', 'judge', 0.5), actor('a2', 'clerk', 0.8), actor('a3', 'clerk', 0.2)], { camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 2000, ...shared }] } });
+    const b = stage([actor('a1', 'judge', 0.5)], { camera: { keys: [{ atMs: 0, ...shared }, { atMs: 1000, ...shared }, { atMs: 2500, zoom: 1, x: 0, y: 0, ease: 'smooth' }] } });
+    const scenes = [a, b].map((params, i) => ({ id: `SH0${i + 1}`, template: 'stage', params, startMs: i * MS, endMs: (i + 1) * MS }));
+    const got = ownersAtTheirFloors(scenes, new Map([['cast/sets/court.png', read]]), NAMES, { aspect });
+    const [pa, pb] = got.scenes.map((sc) => (sc.params as RenderStageParams).camera.keys);
+    // The cut runs on from a framing eased out to hold both shots' people (1.276): the second shot's own 2.0 key, kept,
+    // would push in 57% and straight back out. It eases out from the shared key to where it ends instead.
+    expect(pa!.at(-1)).toMatchObject({ zoom: 1.276, x: 0, y: 0 });
+    expect(pb).toEqual([{ atMs: 0, zoom: 1.276, x: 0, y: 0, ease: 'smooth' }, { atMs: 2500, zoom: 1, x: 0, y: 0, ease: 'smooth' }]);
+    expect(breaths(pb!)).toEqual([]);
+    expect(got.notes.get('SH02')!.at(-1)).toBe('at their floor (KI-841, KI-855): the camera moved in 57% and straight back out 50% with 0 ms between, which reads as the picture breathing: the move in it would undo left out: one move out to where the camera ends (KI-825)');
+    // A camera that breathed as staged is left to the scene builder: only a breath this step makes is mended here.
+    const staged = [a, stage([actor('a1', 'judge', 0.5)], { camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }, { atMs: 1000, ...shared }, { atMs: 2500, zoom: 1, x: 0, y: 0, ease: 'smooth' }] } })].map((params, i) => ({ id: `SH0${i + 1}`, template: 'stage', params, startMs: i * MS, endMs: (i + 1) * MS }));
+    const own = ownersAtTheirFloors(staged, new Map([['cast/sets/court.png', read]]), NAMES, { aspect });
+    expect([...own.notes.values()].flat().some((n) => n.includes('KI-855'))).toBe(false);
   });
 
   it('owners side by side about the middle where as they stood runs off the floor; left where staged with no room', () => {

@@ -252,8 +252,12 @@ export interface Steadied {
  * on from the framing this one ends on (`keepEnd`), a change that keeps that framing goes before one that moves it, for
  * as few faults (KI-853: story 1's SH093 steadied by staying on the framing it turned at left SH094, which ran on from
  * it, a 27% move to make in its first second).
+ * A shot that cuts in or out from the last one's framing of its place (`cut`, continuousFraming, KI-854) is `opened`
+ * as well: its first move set off from a framing the cut chose, and story 1's SH004, cut out 1.4 times, then pushed 28%
+ * back in within 1.5 s. Its opening stays the cut's: no fix cuts it straight to the framing it moves to, which the cut
+ * did not measure against the last shot's.
  */
-export function steadyCamera(keys: readonly StageCameraKey[], sceneMs: number, opened: boolean, check: (keys: StageCameraKey[]) => boolean, keepEnd = false): Steadied {
+export function steadyCamera(keys: readonly StageCameraKey[], sceneMs: number, opened: boolean, check: (keys: StageCameraKey[]) => boolean, keepEnd = false, cut = false): Steadied {
   let now = [...keys];
   let open = opened;
   const notes: string[] = [];
@@ -265,7 +269,11 @@ export function steadyCamera(keys: readonly StageCameraKey[], sceneMs: number, o
       const i = firstMove(now);
       const size = moveSize(now[i - 1]!, now[i]!);
       const [fromMs, toMs] = moveSpan(now, i);
-      for (const f of openingFixes(now, sceneMs)) tries.push({ keys: f.keys, note: `opens on the last shot's framing of this place, then moved ${pct(size)} of the frame in ${toMs - fromMs} ms, a jump a few frames after the cut: its first move ${f.how} (KI-825)`, faults: paceFaults(f.keys, open && !f.cut), open: open && !f.cut });
+      const opens = cut ? "cuts in or out from the last shot's framing of this place" : "opens on the last shot's framing of this place";
+      for (const f of openingFixes(now, sceneMs)) {
+        if (cut && f.cut) continue;
+        tries.push({ keys: f.keys, note: `${opens}, then moved ${pct(size)} of the frame in ${toMs - fromMs} ms, a jump a few frames after the cut: its first move ${f.how} (KI-825${cut ? ', KI-854' : ''})`, faults: paceFaults(f.keys, open && !f.cut), open: open && !f.cut });
+      }
     }
     for (const br of breaths(now)) {
       for (const f of breathFixes(now, br, sceneMs)) tries.push({ keys: f.keys, note: `the camera moved ${way(br.a.change)} ${pct(br.a.change)} and straight ${back(br.a.change)} ${pct(br.b.change)} with ${Math.max(0, br.holdMs)} ms between, which reads as the picture breathing: ${f.how} (KI-825)`, faults: paceFaults(f.keys, open), open });

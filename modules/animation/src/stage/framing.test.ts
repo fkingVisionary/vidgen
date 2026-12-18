@@ -1,7 +1,7 @@
 import { RenderStageParams, type StageActor, type StageCameraKey } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { FRAMING_CUT, continuousFraming, framingAfter, type LastFraming } from './framing.ts';
+import { FRAMING_CUT, continuousFraming, framingAfter, plainCut, type LastFraming } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
 
 /**
@@ -52,12 +52,51 @@ describe('a cut within one place carries the camera on (KI-734)', () => {
     expect(FRAMING_CUT.same).toBe(0.002);
   });
 
-  it('a plain change of framing is kept: 1.3 times the zoom or more, or a quarter of the frame across', () => {
+  it('a plain change of framing is kept: 1.3 times the zoom or more, or another part of the place', () => {
     const tighter = scene(HANGAR, [key(0, 1.3)]);
     expect(continuousFraming(tighter, last(HANGAR, 1))).toEqual({ params: tighter, notes: [] });
-    const across = scene(HANGAR, [key(0, 1.5, 0.15)]);
-    expect(continuousFraming(across, last(HANGAR, 1.4, -0.03))).toEqual({ params: across, notes: [] });
+    // One end of the hangar close, then the other: a fifth of the picture in common.
+    const across = scene(HANGAR, [key(0, 2, 0.2)]);
+    expect(continuousFraming(across, last(HANGAR, 2, -0.2))).toEqual({ params: across, notes: [] });
     expect(FRAMING_CUT.minRatio).toBe(1.3);
+    expect(FRAMING_CUT.maxShared).toBe(0.5);
+  });
+
+  it('the same picture slid across the frame at nearly the same size is a jump: it cuts in or out where that changes the shot less (KI-854)', () => {
+    // Story 1: the court slid 30% of the frame down at 1.12 times (SH089 to SH090), the judge 27% across (SH092 to
+    // SH093). A quarter of the frame once counted as another part of the place, with three quarters of it the same.
+    // Carried on, the shot would pan 30% of the frame; cut in at 1.4 times the last zoom, it opens 25% tighter.
+    const slid = continuousFraming(scene(HANGAR, [key(0, 1.513, 0.132, -0.097), key(2500, 1.6, 0.132, -0.097)]), last(HANGAR, 1.35, 0.078, 0.099));
+    expect(slid.how).toBe('cut');
+    expect(slid.params.camera.keys[0]).toMatchObject({ zoom: 1.89, x: 0.132, y: -0.097 });
+    expect(slid.params.camera.keys[1]).toMatchObject({ atMs: 2500, zoom: 1.6, x: 0.132, y: -0.097 });
+    expect(slid.notes.join(' ')).toMatch(/cuts in from the last shot's framing.*showing 75% of the same picture again, reads as a jump, and its own opening 25% tighter is a plain change of size \(KI-734, KI-854\)/);
+    // Story 1's SH001 to SH002: the hangar at 2 on its right helicopter, then at 1.6 centred (42% of the frame across).
+    // The camera closes no further than 2, so the cut is out, 12% wider than the shot's own (aimed as low as the set
+    // allows there); the keys that only held its opening framing go with it.
+    const out = continuousFraming(scene(HANGAR, [key(0, 1.6, 0, 0.153), key(500, 1.6, 0, 0.153), key(2080, 1.84, 0, 0.161)]), last(HANGAR, 2, 0.212, 0.157));
+    expect(out.params.camera.keys.map((k) => [k.atMs, k.zoom, k.x, k.y])).toEqual([[0, 1.429, 0, 0.15], [500, 1.429, 0, 0.15], [2080, 1.84, 0, 0.161]]);
+    expect(out.notes.join(' ')).toMatch(/cuts out .* its own opening 12% wider/);
+    // Where the slide is smaller than the cut's change of size, it is carried on as before.
+    const small = continuousFraming(scene(HANGAR, [key(0, 1.5, 0.08)]), last(HANGAR, 1.4, -0.03));
+    expect(small.how).toBe('carried');
+    expect(small.params.camera.keys[0]).toMatchObject({ zoom: 1.4, x: -0.03, y: 0 });
+  });
+
+  it('a change of zoom of most of the plain change cuts in or out; a small one is carried on (KI-854)', () => {
+    // 1.2 times: carried on, the shot would zoom 20%; cut in at 1.4 times, it opens 17% tighter. The two are alike at
+    // about 1.18 times (1.4 is that squared).
+    const most = continuousFraming(scene(HANGAR, [key(0, 1.2)]), last(HANGAR, 1));
+    expect(most).toMatchObject({ how: 'cut' });
+    expect(most.params.camera.keys[0]).toMatchObject({ zoom: 1.4, x: 0, y: 0 });
+    expect(continuousFraming(scene(HANGAR, [key(0, 1.17)]), last(HANGAR, 1)).params.camera.keys[0]).toMatchObject({ zoom: 1 });
+    expect(FRAMING_CUT.cutRatio).toBe(1.4);
+    // Its aim kept as far as the set allows at the new zoom (the set's foot below it counts).
+    const low = plainCut({ zoom: 1.6, x: 0, y: 0.3 }, { zoom: 2, x: 0, y: 0.3 }, 0.1)!;
+    expect(low).toMatchObject({ zoom: 1.429, y: 0.25 });
+    expect(plainCut({ zoom: 1.6, x: 0, y: 0.3 }, { zoom: 2, x: 0, y: 0.3 })).toMatchObject({ zoom: 1.429, y: 0.15 });
+    // Only the one in the camera's range (1 to 2): from 1.6, 1.4 times tighter is past its closest.
+    expect(plainCut({ zoom: 1.7, x: 0, y: 0 }, { zoom: 1.6, x: 0, y: 0 })).toMatchObject({ zoom: 1.143 });
   });
 
   it('the same framing, another place, or no shot before: unchanged', () => {

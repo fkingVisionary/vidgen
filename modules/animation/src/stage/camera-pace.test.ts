@@ -196,6 +196,21 @@ describe('after a cut within one place, the first move at a camera pace (KI-825)
     expect(steadyCamera([key(0, 1.6), key(500, 1)], 1500, true, all).notes[0]).toContain('(a cut out)');
   });
 
+  it('a shot cut in or out from the last framing of its place keeps pace from the cut too, its opening the cut\'s (KI-854)', () => {
+    // Story 1's SH004 (sim 261): cut out 1.4 times from SH003's 1.714, then pushed 28% back in within 1.5 s.
+    const sh004 = [key(0, 1.224, 0.091, 0.091), key(1465, 1.571, 0.181, 0.157), key(3905, 1.68, 0.126, 0.18)];
+    const r = steadyCamera(sh004, 5065, true, all, false, true);
+    expect(r.keys).toEqual([sh004[0], key(paceMs(moveSize(sh004[0]!, sh004[1]!)), 1.571, 0.181, 0.157), sh004[2]]);
+    expect(r.keys[1]!.atMs).toBe(2101);
+    expect(r.opened).toBe(true);
+    expect(r.notes[0]).toMatch(/^cuts in or out from the last shot's framing of this place, then moved 28% of the frame in 1465 ms.*eased over 2101 ms \(KI-825, KI-854\)$/);
+    // No fix cuts it on to the framing it moves to: the cut chose its opening against the last shot's framing.
+    const held = steadyCamera([key(0, 1.6), key(500, 1)], 1500, true, all, false, true);
+    expect(held.keys).toEqual([key(0, 1.6)]);
+    expect(held.notes[0]).toContain('left out: the camera holds the framing it opened on');
+    expect(held.opened).toBe(true);
+  });
+
   it('else the move is left out: the camera holds the framing it opened on, until its next move', () => {
     // 20% in 500 ms of a 1.5 s shot: no time to ease it, too little to cut to.
     const short = [key(0, 1), key(500, 1.2, 0, 0, 'snap')];

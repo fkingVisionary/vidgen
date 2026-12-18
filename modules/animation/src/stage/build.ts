@@ -1006,11 +1006,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const turned = headed.params;
     // A straight cut to the same place opens on the last shot's framing unless the framing changes plainly (CUT-5,
     // KI-734): story 1's hand-made cut had to fix every small change of zoom or aim at such a cut, which read as a jump.
+    // Or it cuts in or out from it, where that changes the shot's own opening less (KI-854).
     const carrying = a.places ? continuousFraming(turned, lastFraming) : null;
     const carried = carrying ? guarded(turned, 'carrying the camera on', carrying) : { params: turned, notes: [] };
     if (carrying && carried.params === carrying.params) f.notes.push(...carrying.notes);
     // A flight shot that opens on the last shot's framing pulls back from it to the whole place (KI-802).
-    const pulling = wide[i] && carrying && carried.params === carrying.params && carried.params !== turned ? pulledBack(carried.params, sceneMs) : null;
+    const pulling = wide[i] && carrying?.how === 'carried' && carried.params === carrying.params && carried.params !== turned ? pulledBack(carried.params, sceneMs) : null;
     const pulled = pulling && pulling.params !== carried.params ? guarded(carried.params, 'pulling the camera back for what flies', pulling) : { params: carried.params, notes: [] };
     if (pulling && pulling.params !== carried.params && pulled.params === pulling.params) f.notes.push(...pulling.notes);
     // The large things the shot is about (its words name what they are) marked held: the camera holds them whole with its
@@ -1061,13 +1062,15 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // the captions, no longer still.
     const paceOpts: JoinOpts = { corner: clearBox, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     const openedOnLast = !!lastFraming && placeOfSet(thought.params.set) === lastFraming.place && !!thought.params.camera.keys[0] && sameFraming(thought.params.camera.keys[0], lastFraming);
+    // Or cuts in or out from it (KI-854): its first move sets off from the framing the cut chose, at a camera's pace too.
+    const cutOpened = !openedOnLast && carrying?.how === 'cut' && carried.params === carrying.params && !!thought.params.camera.keys[0] && sameFraming(thought.params.camera.keys[0], carrying.params.camera.keys[0]!);
     const keysHold = (keys: StageCameraKey[]) => !!asGood(thought.params, { ...thought.params, camera: { keys } }, sceneMs, 0, sceneMs, paceOpts);
     // The next shot of this place opening on a small change from where this one ends runs on from it (KI-760, KI-841):
     // mending a breath here keeps that framing where any way does (KI-853).
     const next = finals[i + 1];
     const ends = framingAfter(thought.params, sceneMs);
     const runsOn = !!a.places && !!next && !!ends && dressed.scenes[i + 1]?.transitionIn !== 'dip' && placeOfSet(next.params.set) === ends.place && !!next.params.camera.keys[0] && !plainChange(next.params.camera.keys[0], ends);
-    const steadying = steadyCamera(thought.params.camera.keys, sceneMs, openedOnLast, keysHold, runsOn);
+    const steadying = steadyCamera(thought.params.camera.keys, sceneMs, openedOnLast || cutOpened, keysHold, runsOn, cutOpened);
     // Cut straight to the framing its first move went to (a plain change at the cut): no join brings the slide back.
     const cutIn = openedOnLast && !steadying.opened;
     f.notes.push(...steadying.notes);
@@ -1079,7 +1082,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
     // one's opening framing. So is a cut whose plain change of framing was eased into a small one since (KI-800: a cut-in
     // brought most of the way back by keeping everyone in frame reads as a jump as much as one staged that way).
-    const opening = turned.camera.keys[0];
+    // Its opening as carried on or cut in or out (KI-854: a cut made a plain change of size is not joined back).
+    const opening = carried.params.camera.keys[0];
     const opened = built.params.camera.keys[0];
     const small = (k: StageCameraKey | undefined) => !!k && !!lastFraming && !plainChange(k, lastFraming);
     const joining = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && !cutIn && (small(opening) || small(opened)) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;

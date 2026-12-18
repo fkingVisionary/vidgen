@@ -1015,3 +1015,25 @@ describe('a camera that moves in and straight back out is mended keeping the fra
     expect(built.reports[0]!.notes).toEqual(expect.arrayContaining([expect.stringContaining('one slow move in instead, to the framing it turned at over 3400 ms, where it stays (KI-825)')]));
   });
 });
+
+describe('a cut within one place that slides the same picture is a cut in or out, its first move at a camera pace (KI-854)', () => {
+  const aspects = new Map<string, number>([[sprite('judge'), 0.45]]);
+  const planned = (id: string, i: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
+  const build = (story: PlannedScene[]) => buildScenes({ planned: story, has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'calm', spriteAspect: (path) => aspects.get(path) ?? null, places: { rooms: new Map(), vehicles: new Map() } });
+  const judge = (o: Partial<StageActor> = {}) => actor('j', 'judge', 0.5, { y: 0.8, ...o });
+
+  it('opening 17% wider than the last shot ended, the shot cuts out 1.4 times instead; its push in then takes a camera’s time', () => {
+    // The last shot ends at 1.5; this one opens at 1.25 (a change of 20%, no plain one) and pushes in to 1.45 in 800 ms.
+    const built = build([planned('SH001', 0, scene(COURT, [judge()], [key(0, 1.5)])), planned('SH002', 1, scene(COURT, [here(judge())], [key(0, 1.25), key(800, 1.45)]))]);
+    const keys = (built.final[1]!.params as RenderStageParams).camera.keys;
+    // Cut out to 1.5 / 1.4 (7% from its own opening, where carrying 1.5 on is 20%), then the push in eased over the
+    // time a camera takes for its 35%: no jump a few frames after the cut.
+    expect(keys[0]).toMatchObject({ atMs: 0, zoom: 1.071 });
+    expect(keys[1]).toMatchObject({ zoom: 1.45, atMs: paceMs(1.45 / 1.071 - 1) });
+    expect(openingKeepsPace(keys)).toBe(true);
+    const notes = built.reports[1]!.notes;
+    expect(notes).toEqual(expect.arrayContaining([expect.stringMatching(/^cuts out from the last shot's framing of this place: .* its own opening 17% wider is a plain change of size \(KI-734, KI-854\)$/)]));
+    expect(notes).toEqual(expect.arrayContaining([expect.stringMatching(/^cuts in or out from the last shot's framing of this place, then moved 35% of the frame in 800 ms.*\(KI-825, KI-854\)$/)]));
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params })))).toEqual([]);
+  });
+});
