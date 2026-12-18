@@ -518,8 +518,12 @@ export function keepEdges(a: EdgesInput): EdgesKept {
     const last = a.scenes[run[run.length - 1]!]!;
     const prev = a.scenes[run[0]! - 1];
     const next = a.scenes[run[run.length - 1]! + 1];
-    const left = prev && cutWithin(prev, first) ? endOf(stageOf(prev)!, sceneMsOf(prev)) : null;
-    const right = next && cutWithin(last, next) ? startOf(stageOf(next)!) : null;
+    // As the shot either side now is: an earlier run moved by this pass is checked against as moved (DANGER-4, KI-863:
+    // story 1's hangar, the run before moved 16% back and this one aimed 6.5% over, each against the other's framing as
+    // it was, made a plain cut between them a slide of half the frame).
+    const now = (i: number) => out.moved.get(i) ?? stageOf(a.scenes[i]!)!;
+    const left = prev && cutWithin(prev, first) ? endOf(now(run[0]! - 1), sceneMsOf(prev)) : null;
+    const right = next && cutWithin(last, next) ? startOf(now(run[run.length - 1]! + 1)) : null;
     const lastMs = sceneMsOf(last);
     // Short of what the fix aims at, as the shots are: the things barely in, a quarter in at the least.
     const wasShort = run.map((i, k) => scanShot(trackOf(i), trackOf(i).cams, bars[k]!).short);

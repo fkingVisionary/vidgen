@@ -1,4 +1,5 @@
 import type { AnimationCheck, RenderStageParams, StageActor, StageProp } from '@docengine/core';
+import { SIDE_WALK_MS } from '@docengine/render';
 import { personOf } from './places.ts';
 import { PROP_OPENING_MS } from './prop-cuts.ts';
 import { FRAME_ASPECT, MAX_OVERLAP, halfWidth } from './rules.ts';
@@ -39,6 +40,15 @@ import { movingAs } from './walking.ts';
  * up" as their base drawing again, arms folded, so a pose drawn within LIKE_BASE of its person's base drawing
  * (pose-scale.ts outlinesApart) reads as the way they stand, calm, whatever its name; the build makes each watcher's
  * calm pose the most telling wary one they have drawn that is not (waryAsBuilt), and the check counts one left so.
+ *
+ * People leave a danger's place (DANGER-4, KI-863): kept two and a half of their heights back, wary and facing the fake
+ * bombs, story 1's hangar crews still stood in the hangar with them through 13 shots, and the independent reviewers
+ * still saw them idle beside a bomb ("the crews judged it too dangerous" while they stand there): viewers want them out.
+ * In a scene with a danger lying in its place from the opening, the scene builder leaves out each person not handling
+ * it whom the shot does not need (clearedOut): the plan says whom it needs (PlannedScene.named), those the shot's
+ * narration names by their name's words (nameWords: the crews, Johansson) and those who speak in it. Those it needs stay,
+ * kept back and wary. The builder's walks at a cut take the others off and bring back those a later shot needs; the
+ * check counts who was left out.
  */
 
 /**
@@ -419,6 +429,29 @@ export interface SceneDanger {
   moved: number;
   wary: number;
   shifted: number;
+  /** DANGER-4 (KI-863): how many of the scene's people the build left out of the danger's place; absent: none. */
+  cleared?: number;
+}
+
+/**
+ * Whether someone's walk on from a side, or off by one, goes past a danger lying in their scene (DANGER-4, KI-863): one
+ * of its watchers walking between the frame's edge and where they stand, the danger resting between, on stage by the
+ * time they are there. Those not handling a danger keep away from it (DANGER-2..4), so a way on or off that takes one
+ * past it is no way for them (comingOn's `fits`: story 1's bomb room, a crew member coming on by the far side walked past
+ * the bombs to stand beyond them).
+ */
+export function walksPastDanger(p: Pick<RenderStageParams, 'props'>, d: SceneDanger | undefined, a: StageActor): boolean {
+  if (!d?.keys.length || !d.watchers.includes(a.id)) return false;
+  const ways = [
+    ...(a.enter.from === 'left' || a.enter.from === 'right' ? [{ side: a.enter.from, until: a.enter.atMs + SIDE_WALK_MS }] : []),
+    ...(a.exit && (a.exit.to === 'left' || a.exit.to === 'right') ? [{ side: a.exit.to, until: a.exit.atMs + SIDE_WALK_MS }] : []),
+  ];
+  if (!ways.length) return false;
+  const dangers = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined),
+    (_q, k) => d.keys.includes(k),
+  );
+  return ways.some((w) => dangers.some((x) => x.fromMs < w.until && (w.side === 'left' ? x.x < a.x : x.x > a.x)));
 }
 
 /** The x each watcher faces in a scene as built: the nearest danger's middle where it rests (absent: none on stage). */
@@ -557,6 +590,99 @@ export function dangerAsBuilt(
   const ids = [...new Set([...(planned?.watchers ?? []), ...watchers.map((a) => a.id)])];
   if (planned && keys.length === planned.keys.length && ids.length === planned.watchers.length) return planned;
   return { keys, watchers: ids, moved: planned?.moved ?? 0, wary: planned?.wary ?? 0, shifted: planned?.shifted ?? 0 };
+}
+
+/** Where a person's or group's name stops saying who they are ("crews at Myttinge", "a man in a balaclava"). */
+const NAME_STOPS = /\s(?:at|of|in|on|from|for|with|by|near|inside|outside|under|behind|beside|who|whom|that|which|carrying|holding|wearing|during|after|before)\s/i;
+
+/** Plurals no ending gives back their singular. */
+const IRREGULAR: Readonly<Record<string, string>> = { men: 'man', women: 'woman', people: 'person', children: 'child', staff: 'staff', police: 'police' };
+
+/** A word's singular form, near enough to match a name ("crews" to "crew", "technicians" to "technician"). */
+function singularWord(word: string): string {
+  const w = word.toLowerCase();
+  if (IRREGULAR[w]) return IRREGULAR[w]!;
+  if (w.length <= 3 || /(?:ss|us|is)$/.test(w)) return w;
+  if (/(?:ss|ch|sh|x|z)es$/.test(w)) return w.slice(0, -2);
+  if (w.endsWith('ies')) return `${w.slice(0, -3)}y`;
+  return w.endsWith('s') ? w.slice(0, -1) : w;
+}
+
+const wordsIn = (text: string): string[] => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/**
+ * The words a person or group is called by in their name (DANGER-4): the last word before where the name stops saying
+ * who they are, singular ("the police helicopter crews at Myttinge" → crew, "Rikspolisstyrelsen's reviewers" →
+ * reviewer), and any word written with a capital there (a person's or a body's own name: Johansson, Rikspolisstyrelsen).
+ */
+export function nameWords(name: string): Set<string> {
+  const stop = NAME_STOPS.exec(` ${name} `);
+  const who = wordsIn(stop && stop.index > 0 ? ` ${name} `.slice(0, stop.index) : name).map((w) => w.replace(/['’]s$/i, ''));
+  const out = new Set(who.filter((w, i) => i > 0 && /^\p{Lu}/u.test(w)).map(singularWord));
+  if (who.length && /^\p{Lu}/u.test(who[0]!) && !/^(?:the|a|an)$/i.test(who[0]!)) out.add(singularWord(who[0]!));
+  const head = who.at(-1);
+  if (head) out.add(singularWord(head));
+  return out;
+}
+
+/** Whether words heard over a shot name a person or group by their name's words (nameWords). */
+export function namedIn(heard: readonly string[], name: string): boolean {
+  const words = nameWords(name);
+  return heard.some((w) => wordsIn(w).some((x) => words.has(singularWord(x))));
+}
+
+/** The words a scene's row carries for someone left out of a danger's place. */
+export const CLEARED_NOTE = 'left out: they keep away from';
+
+/**
+ * People leave a danger's place (DANGER-4, KI-863; see above). In a scene with a danger lying in it from its opening,
+ * each of its watchers whom the shot does not need (`kept`, by character: the shot's narration names them, or they
+ * speak in it) is left out of the scene, with any thought bubble of theirs and what it holds; the rest stay, kept back
+ * and wary as before. A danger brought on later in the scene leaves its watchers there (they see it come); the place's
+ * next shots leave them out. The scene builder's walks at a cut take them off and bring back those a later shot needs.
+ * `kept` absent: the plan did not say whom the shot needs, and no one is left out.
+ */
+export function clearedOut(
+  p: RenderStageParams,
+  d: SceneDanger | undefined,
+  o: { sceneMs: number; kept?: (who: string) => boolean },
+): { params: RenderStageParams; danger: SceneDanger | undefined; out: string[]; notes: string[] } {
+  const same = { params: p, danger: d, out: [] as string[], notes: [] as string[] };
+  if (!o.kept || !d?.keys.length || !d.watchers.length) return same;
+  const dangers = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined),
+    (_q, k) => d.keys.includes(k),
+  );
+  // The scene opens with the first thing on stage; what lies there by then was there before it.
+  const opening = Math.min(...p.actors.map((a) => a.enter.atMs), ...p.props.map((x) => x.keys[0]!.atMs));
+  const lying = dangers.filter((x) => x.fromMs < opening + PROP_OPENING_MS);
+  if (!lying.length) return same;
+  const out = p.actors.filter((a) => {
+    const who = personOf(a);
+    return !!who && d.watchers.includes(a.id) && !o.kept!(who) && lying.some((x) => onStageWith(a, x.fromMs, o.sceneMs));
+  });
+  if (!out.length) return same;
+  const ids = new Set(out.map((a) => a.id));
+  const actors = p.actors.filter((a) => !ids.has(a.id));
+  // A thought bubble trails to the person nearest its tail: one of those left out takes it with them.
+  const theirs = new Set(
+    p.shapes
+      .filter((s) => s.kind === 'bubble' && s.tail)
+      .filter((s) => {
+        const nearest = p.actors.reduce((m, a) => (Math.abs(a.x - s.tail!.x) < Math.abs(m.x - s.tail!.x) ? a : m));
+        return ids.has(nearest.id);
+      })
+      .map((s) => s.id),
+  );
+  const shapes = p.shapes.filter((s) => !theirs.has(s.id));
+  const props = p.props.filter((x) => x.attachTo === undefined || !theirs.has(x.attachTo));
+  const names = [...new Set(lying.map((x) => x.key))].join(', ');
+  const notes = out.map((a) => `actor "${a.id}" (${personOf(a)}) ${CLEARED_NOTE} ${names} (a danger they do not handle, and the shot does not name them)`);
+  if (theirs.size) notes.push(`${theirs.size} thought bubble(s) of theirs left out with them`);
+  // With none of its watchers left, none is kept back from it or made wary for it: the plan's counts go with them.
+  const watchers = d.watchers.filter((w) => !ids.has(w));
+  const danger = { ...d, watchers, cleared: (d.cleared ?? 0) + out.length, ...(watchers.length ? {} : { moved: 0, wary: 0 }) };
+  return { params: { ...p, actors, shapes, props }, danger, out: [...ids], notes };
 }
 
 /** Whether a person's drawing reads calm (DANGER-2): a calm pose by its name, or one drawn within LIKE_BASE of their base drawing (`apart`). */
@@ -752,11 +878,11 @@ const NAMED = 5;
  */
 export function dangerCheck(found: readonly NearDanger[], planned: readonly { danger?: SceneDanger }[]): AnimationCheck {
   const staged = planned.flatMap((x) => (x.danger?.keys.length ? [x.danger] : []));
-  const o = { scenes: staged.length, moved: staged.reduce((n, d) => n + d.moved, 0), wary: staged.reduce((n, d) => n + d.wary, 0), shifted: staged.reduce((n, d) => n + d.shifted, 0) };
+  const o = { scenes: staged.length, moved: staged.reduce((n, d) => n + d.moved, 0), wary: staged.reduce((n, d) => n + d.wary, 0), shifted: staged.reduce((n, d) => n + d.shifted, 0), cleared: staged.reduce((n, d) => n + (d.cleared ?? 0), 0) };
   const named = found.slice(0, NAMED).map((f) => f.detail).join('; ');
   return {
     name: 'danger',
     ok: found.length === 0,
-    detail: `${o.scenes} scene(s) with a danger on stage; ${o.moved} person(s) kept back from one, ${o.wary} made wary and ${o.shifted} danger(s) moved aside at staging; ${found.length} left near or calm beside one${found.length ? `: ${named}${found.length > NAMED ? `; … (${found.length - NAMED} more)` : ''}` : ''}`,
+    detail: `${o.scenes} scene(s) with a danger on stage; ${o.cleared} person(s) left out of its place, ${o.moved} kept back from one, ${o.wary} made wary and ${o.shifted} danger(s) moved aside at staging; ${found.length} left near or calm beside one${found.length ? `: ${named}${found.length > NAMED ? `; … (${found.length - NAMED} more)` : ''}` : ''}`,
   };
 }

@@ -2,6 +2,7 @@ import { RenderStageParams, type StageActor, type StageCameraKey, type StageProp
 import { cameraAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { EDGE, edgeRuns, edgeTrack, inside, keepEdges, newSlivers, seen, setThings, shiftKeys, sliversOf, sliverWords, type EdgeScene, type EdgeThing } from './edges.ts';
+import { plainChange } from './framing.ts';
 import type { SetSurfaces } from './surfaces.ts';
 
 /**
@@ -248,6 +249,31 @@ describe('the camera moved so nothing is barely in (KI-748)', () => {
     const mb = r.moved.get(1)!;
     expect(ma.camera.keys[0]!.x).toBeCloseTo(mb.camera.keys[0]!.x, 9);
     expect(ma.camera.keys[0]!.zoom).toBeCloseTo(mb.camera.keys[0]!.zoom, 9);
+  });
+
+  it('two runs of one place either side of a plain cut, each moved, keep that cut plain (DANGER-4, KI-863)', () => {
+    // A at zoom 2 (the helicopter 13% in) draws back 12%; B, 1.54 times wider across a plain cut, has the helicopter a
+    // sliver at its right edge and would come 8% closer to put it out. Each move alone keeps the cut plain against the
+    // other shot as it was; both together would make it a change of 1.25 times, a jump. B is held to A as moved.
+    const a = stage(ROOF, [key(0, 2, 0.033, 0.1)]);
+    const b = stage(ROOF, [key(0, 1.3, -0.105, 0.1)]);
+    const shots = [scene('A', a, 0, 3000), scene('B', b, 3000, 6000)];
+    expect(edgeRuns(shots)).toEqual([[0], [1]]);
+    // The moves let: the shot at `back` draws back, any other comes closer (neither aims aside).
+    const only = (back: number) => (i: number, before: RenderStageParams, after: RenderStageParams) => {
+      const [k0, k1] = [before.camera.keys[0]!, after.camera.keys[0]!];
+      if (k1.x !== k0.x || k1.y !== k0.y) return null;
+      return (i === back ? k1.zoom < k0.zoom : k1.zoom > k0.zoom) ? after : null;
+    };
+    // B alone comes 8% closer.
+    const alone = keepEdges({ scenes: [shots[1]!], thingsOf: () => setThings(roof), ok: only(-1) });
+    expect(alone.moved.get(0)!.camera.keys[0]!.zoom).toBeCloseTo(1.404, 9);
+    const r = keepEdges({ scenes: shots, thingsOf: () => setThings(roof), ok: only(0) });
+    const ma = r.moved.get(0)!;
+    expect(ma.camera.keys[0]!.zoom).toBeCloseTo(1.76, 9);
+    const mb = r.moved.get(1) ?? b;
+    expect(plainChange(cameraAt(ma.camera.keys, 2999), cameraAt(mb.camera.keys, 0))).toBe(true);
+    expect(r.moved.has(1)).toBe(false);
   });
 
   it('a dip between two shots of one place does not join them (KI-765)', () => {

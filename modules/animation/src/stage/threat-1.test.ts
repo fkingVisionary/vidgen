@@ -354,8 +354,9 @@ describe('THREAT-1: facing it as built, and what the render counts', () => {
 
   it("the report's information check: scenes, kept back, made wary, moved aside, and who is left", () => {
     expect(INFORMATION_CHECKS).toContain('danger');
-    const planned = [{ danger: D }, { danger: { ...D, moved: 1, wary: 2, shifted: 1 } }, {}, { danger: { ...D, keys: [] } }];
-    expect(dangerCheck([], planned)).toEqual({ name: 'danger', ok: true, detail: '2 scene(s) with a danger on stage; 3 person(s) kept back from one, 3 made wary and 1 danger(s) moved aside at staging; 0 left near or calm beside one' });
+    const planned = [{ danger: D }, { danger: { ...D, moved: 1, wary: 2, shifted: 1, cleared: 2 } }, {}, { danger: { ...D, keys: [] } }];
+    // Those left out of a danger's place count too (DANGER-4, KI-863).
+    expect(dangerCheck([], planned)).toEqual({ name: 'danger', ok: true, detail: '2 scene(s) with a danger on stage; 2 person(s) left out of its place, 3 kept back from one, 3 made wary and 1 danger(s) moved aside at staging; 0 left near or calm beside one' });
     const left = Array.from({ length: 7 }, (_, i) => ({ scene: `SH00${i}`, who: 'crew-1', danger: 'bomb', near: true, calm: false, detail: `d${i}` }));
     expect(dangerCheck(left, planned).detail).toMatch(/; 7 left near or calm beside one: d0; d1; d2; d3; d4; … \(2 more\)$/);
     expect(dangerCheck(left, planned).ok).toBe(false);

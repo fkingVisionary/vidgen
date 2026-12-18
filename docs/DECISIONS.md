@@ -5264,3 +5264,44 @@ builder's timings, no new service, no prompt changed, no spend). KI-862.
 
 Alternatives not taken: a longer spring (an even pace reads as walking, and makes the time in sight exact); trying the
 pop before any newcomer waits (55 people popped away in 300 random stories, against 37).
+
+## SW-124: People not handling a danger leave its place
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: the plan's and the scene builder's
+staging, no new service, no prompt changed, no spend). KI-863.
+
+-  **Why.** SYS-11's independent review of story 1: three of four reviewers saw the hangar crews standing idle beside
+  the fake bombs (a blocker in SH004 to SH010 and SH046), though since KI-860 they stood about two of their heights
+  back, wary. Viewers did not want them further off: they wanted them gone, the narration saying the crews judged it
+  too dangerous to fetch the aircraft.
+-  **What is decided.** In a shot with a danger lying in its place from its opening, everyone not handling it whom the
+  shot does not need is left out of it; the walks at a cut take them off, and bring back those a later shot needs. A
+  shot needs those its narration names, by the words their subject is called by ("the crews" names "the police
+  helicopter crews at Myttinge"), those who speak in it, and the channel's guide; those stay, kept back and wary as
+  before. A danger brought on later in a shot leaves its watchers there: they see it come. Without the plan saying
+  whom a shot needs, no one is left out. A way on or off by a side that passes a danger lying there is no way for those
+  keeping away from it: they take the far side, or come on or go as before with a note saying why. Someone the plan has
+  hop (a flinch) as they come on walks on hopping as they arrive where nothing else gets them on. The cut-edge framing
+  checks the cut between two runs of one place against both as moved.
+-  **What is built.** `stage/danger.ts`: `nameWords`, `namedIn`, `clearedOut` (`CLEARED_NOTE`), `walksPastDanger`,
+  `SceneDanger.cleared` and the danger check's count. `stage/plan.ts`: `PlannedScene.named`. `stage/build.ts`: the
+  clearing before the keep-back, and `past` for each way on and off it gives. `stage/places.ts`: `ComeOnOpts.past`,
+  `PAST_ON`, `walkOn`'s `hopsAside` as noPopIns's last way. `stage/edges.ts`: `keepEdges` against the run beside it as
+  moved.
+-  **Cost.** None.
+-  **Tests.** 22 in the new `stage/danger-4.test.ts` and 1 new in `stage/edges.test.ts`; an expectation updated in
+  `stage/threat-1.test.ts`. Of 29 deliberate breaks, 26 failed a test (17 at first; tests were added for the rest); the
+  other 3 leave out `past` where the builder passes it for a walk back on at a cut and for the two plays of the
+  narrator's step aside, which no unit test stages with a danger (story 1's sim shows the second play's: without it,
+  SH046's crew member walks on past the boxes, the narrator stepping aside). Story 1 (no spend, the plan's staging): 23
+  people left out of a danger's place; 2 kept back from one (16 before) and 2 made wary (30); none left near or calm
+  beside one; the crews stay in SH046, which names them, and the officer handling the boxes in SH101 to SH103; no shot
+  newly empty; the narrator on screen 91% of the story (87%); the continuity flags 5 as before (SH105's pop up gone,
+  SH046's new).
+-  **Left.** In SH046 one crew member pops up 150 ms in: the two come on from the right together and would pass each
+  other, and the left way passes the boxes. How a place emptied of its bystanders reads is for the next full review
+  of story 1.
+
+Alternatives not taken: keeping them further back (KI-860 already had them two heights off, and the reviewers still
+saw them standing about); leaving out everyone not handling it whatever the narration says (SH046 names the crews: a
+hangar without them would contradict it).

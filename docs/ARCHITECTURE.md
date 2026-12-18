@@ -4842,6 +4842,15 @@ or a drawing.
   far then not at all where there is no room (noted), and the heads pass
   keeps them out of it. A step on the spot is a beat (`FREEZE_MS`, 1 s),
   then they stand in their wary drawing (`standIn`).
+- Out of its place (KI-863, SW-124, `clearedOut`): with a danger lying
+  in a shot's place from its opening, each watcher the shot does not need
+  is left out before the keep-back, with their thought bubbles; the plan
+  says whom it needs (`PlannedScene.named`: named by its narration as
+  `namedIn` reads it, speaking in it, or the guide). With none left, none
+  is counted kept back or wary; the check counts those left out. No way
+  on or off by a side passes a danger for those keeping away from it
+  (`walksPastDanger`, `ComeOnOpts.past`); a hop during a walk on moves to
+  the arrival, as noPopIns's last way (`hopsAside`).
 - Within reach (KI-861, SW-122, `stage/reach.ts`): a take (KI-809) or
   set-down (KI-813) is measured from the person's middle to the thing's
   near edge in their heights (`reachOf`; out beyond `TAKE_REACH` 0.6, or
