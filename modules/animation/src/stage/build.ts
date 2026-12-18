@@ -2,7 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
-import { dangerSafe, facingDanger, keptBackAsBuilt } from './danger.ts';
+import { dangerAsBuilt, dangerSafe, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, type SceneDanger } from './danger.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
@@ -30,6 +30,7 @@ import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
 import { posesDrawn, standingPose, stillWhenStanding, walksAcross, walksOnAndOff } from './walking.ts';
+import { needOfPath } from './types.ts';
 import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
@@ -125,6 +126,11 @@ export interface BuiltScenes {
   asides?: Map<string, CornerAside>;
   /** What the build lost of the flights it was asked for (KI-802), by scene: those stood on the ground, and those left out. */
   flights: FlightsLost;
+  /**
+   * Each stage scene's dangers as built (THREAT-1, DANGER-2, KI-850), by its id: the plan's, with any carried into it
+   * from an earlier shot of the place, and how many people the build kept back or made wary as well. Absent: none.
+   */
+  dangers?: Map<string, SceneDanger>;
 }
 
 export function buildScenes(a: {
@@ -159,6 +165,18 @@ export function buildScenes(a: {
   poseScale?: (sprite: string) => number | undefined;
   /** Where a pose sprite's head is across its picture (KI-735, pose-scale.ts; absent or undefined: the pose is drawn where its actor stands). */
   poseHead?: (sprite: string) => PoseHead | undefined;
+  /**
+   * How far a pose sprite's drawing departs from its person's base drawing (DANGER-2, KI-850, pose-scale.ts
+   * outlinesApart; undefined: not measured). A pose drawn as the base drawing reads calm beside a danger, whatever its
+   * name. Absent: poses are read by their names.
+   */
+  poseApart?: (sprite: string) => number | undefined;
+  /**
+   * Every drawing of each person the cast has, by the person's key (walking.ts drawingsOf), shown in the story or not:
+   * one wary drawing of theirs the story does not show may stand in for a calm one beside a danger where it takes no
+   * more room than theirs (DANGER-2, KI-850; never one off their model). Absent: only those the story shows.
+   */
+  drawings?: ReadonlyMap<string, readonly string[]>;
   /**
    * Whether a pose sprite is drawn off its person's model (KI-796, pose-scale.ts: a head far too large, or too small,
    * for its body). Such a drawing is not shown where another drawing of its person in the shot, on the model and
@@ -527,6 +545,14 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const keptBoxes: (NarratorBox | null)[] = [];
   // The dangers the plan found on stage and who watches them, by scene (THREAT-1).
   const dangerOf = new Map(a.planned.flatMap((p) => (p.danger ? [[p.id, p.danger] as const] : [])));
+  // A thing that is a danger anywhere in the render is one wherever the place carries it on (DANGER-2, KI-850), kept
+  // from by everyone but those who handle dangers: who handled one in the plan's scenes, whose name says so, or who
+  // plays the shot's bomb technicians (PlannedScene.handlers).
+  const dangerKeys = new Set([...dangerOf.values()].flatMap((d) => d.keys));
+  const handlers = dangerKeys.size ? handlersPlanned(a.planned) : new Set<string>();
+  const handlersHere = new Map(a.planned.flatMap((p) => (p.handlers?.length ? [[p.id, new Set(p.handlers)] as const] : [])));
+  const handles = (id: string) => (who: string) => handlers.has(who) || handlerByName(who) || !!handlersHere.get(id)?.has(who);
+  const dangers = new Map<string, SceneDanger>();
   const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
       lastFraming = null;
@@ -761,10 +787,33 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (spotting && atSpots.params === spotting.params) f.notes.push(...spotting.notes);
     // Everyone not handling a danger stands clear of it where it lies (THREAT-1, KI-835): the plan kept them back from
     // where it staged it, but here they stand where they stood in the place, and it lies where it was set down.
-    const danger = dangerOf.get(x.id);
+    // A danger the place carried on into this shot is one here too (DANGER-2, KI-850).
+    const danger = a.places && dangerKeys.size
+      ? dangerAsBuilt(atSpots.params, dangerOf.get(x.id), {
+          keys: dangerKeys,
+          own: new Set(f.params.props.map((y) => y.id)),
+          ownKeys: new Set(f.params.props.flatMap((y) => (y.attachTo === undefined ? [needOfPath(y.sprite)?.key ?? ''] : []))),
+          sceneMs,
+          handles: handles(x.id),
+        })
+      : dangerOf.get(x.id);
     const backing = a.places && danger ? keptBackAsBuilt(atSpots.params, danger, { sceneMs, safe: dangerSafe(atSpots.params, where?.stand, box) }) : null;
-    const spotted = backing && backing.params !== atSpots.params ? guarded(atSpots.params, 'keeping people back from a danger', backing) : atSpots;
-    if (backing && spotted.params === backing.params) f.notes.push(...backing.notes);
+    const backed = backing && backing.params !== atSpots.params ? guarded(atSpots.params, 'keeping people back from a danger', backing) : atSpots;
+    if (backing && backed.params === backing.params) f.notes.push(...backing.notes);
+    // Wary while it is there, as drawn (DANGER-2): a calm pose, or one drawn as their base drawing, becomes the most
+    // telling wary drawing of theirs the story shows that is not.
+    // Each wary drawing as wide as it is drawn, and drawn at its size, its head kept, as a pose kept at a cut is.
+    const width = a.spriteAspect ? (sprite: string) => { const k = a.spriteAspect!(sprite); return k ? k * Math.max(1, a.poseScale?.(sprite) ?? 1) : undefined; } : undefined;
+    const waryAt = a.places && danger ? waryAsBuilt(backed.params, danger, { sceneMs, ...(a.poseApart ? { apart: a.poseApart } : {}), drawn: (who) => [...(drawn?.get(who)?.keys() ?? [])], standing: (sprite) => standingPose(sprite, a.poseScale), ...(width ? { width } : {}), ...(a.drawings ? { cast: (who: string) => (a.drawings!.get(who) ?? []).filter((s) => !a.offModel?.(s)) } : {}) }) : null;
+    const resized = (q: RenderStageParams) => { const scaled = a.poseScale ? withPoseScales(q, a.poseScale) : q; return a.poseHead ? withHeadsKept(scaled, a.poseHead) : scaled; };
+    const waring = waryAt && waryAt.params !== backed.params ? { ...waryAt, params: resized(waryAt.params) } : waryAt;
+    const spotted = waring && waring.params !== backed.params ? guarded(backed.params, 'making people wary beside a danger', waring) : backed;
+    if (waring && (spotted.params === waring.params || !waring.wary.length)) f.notes.push(...waring.notes);
+    if (danger) {
+      const moved = backing && backed.params === backing.params ? backing.notes.length : 0;
+      const wary = waring && spotted.params === waring.params ? waring.wary.length : 0;
+      dangers.set(x.id, { ...danger, moved: danger.moved + moved, wary: danger.wary + wary });
+    }
     // People spaced by their drawings' real widths, beside a large object rather than in front of it (STAGE-1b); the
     // people already standing here at the cut keep their spot, and the newcomers make room (KI-740).
     // With the narrator on screen, no one stands in his corner (KI-760), nor in the room for a presenter beat of his.
@@ -1570,7 +1619,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       });
     }
   }
-  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights }, needs, jumps };
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}) }, needs, jumps };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */

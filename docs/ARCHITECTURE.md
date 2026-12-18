@@ -4768,6 +4768,18 @@ or a drawing.
   in the scene builder after the place's spots, at the set's scale; each
   faces it (`facingDanger`). The report's 'danger' check counts who is
   left near or calm beside one.
+- As built (KI-850, SW-112, `stage/danger.ts`): a copy of a render's
+  danger the builder carries into a later shot of the place is one there
+  too (`dangerAsBuilt`), unless the plan staged that thing there and did
+  not call it one; whoever plays a subject named a handler (the
+  storyboard's "the bomb technicians") handles it
+  (`PlannedScene.handlers`). A drawing within `LIKE_BASE` of its
+  person's base drawing by outline (`outlinesApart`,
+  `stage/pose-scale.ts`) reads calm whatever its name (`calmAsDrawn`);
+  the builder makes each watcher's calm standing pose the most telling
+  wary drawing they have that is not, no wider than `WARY_ROOM` times
+  their widest in the shot (`waryAsBuilt`: theirs in the shot, then the
+  story's, then the cast's), and the check counts who is left so.
 - A place as the story left it (KI-836, SW-097, `stage/state.ts`): a
   lasting change the narration tells to a part its set names
   (`changesHeard`, strictly: never a legend, a question or a change only

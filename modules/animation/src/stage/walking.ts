@@ -76,6 +76,16 @@ function heldIn(sprite: string): { things: Set<string>; ways: Set<string>; holds
 /** Each person's drawings the story uses (their sprite → how many times a pose starts on it), from its stage scenes. */
 export type DrawnPoses = ReadonlyMap<string, ReadonlyMap<string, number>>;
 
+/** Each person's drawings among `paths` (by the person's key, as posesDrawn has it), in the order given. */
+export function drawingsOf(paths: Iterable<string>): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const path of paths) {
+    const who = whoOf(path);
+    if (who) out.set(who, [...(out.get(who) ?? []), path]);
+  }
+  return out;
+}
+
 export function posesDrawn(scenes: readonly (RenderStageParams | null)[]): DrawnPoses {
   const out = new Map<string, Map<string, number>>();
   for (const p of scenes) {

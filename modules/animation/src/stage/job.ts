@@ -94,6 +94,7 @@ import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
+import { drawingsOf } from './walking.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
@@ -698,6 +699,7 @@ class RenderRun {
         this.poseSizes = measured.sizes;
         this.poseReference = measured.references;
         this.poseShapes = measured.shapes;
+        this.poseApart = measured.apart;
         return Math.max(1, changed);
       };
       /** What the measures say, for the progress line (`again`: how many drawings were measured again, after the first time). */
@@ -968,7 +970,8 @@ class RenderRun {
         // The places shown as the story left them (information: STATE-1, KI-836): where a lasting change was heard.
         ...(this.after?.changes.length ? [stateCheck(this.after)] : []),
         // Who is left near or calm beside a danger as built (information: THREAT-1, KI-835): where one was on stage.
-        ...(built.planned.some((x) => x.danger) ? [dangerCheck(dangersLeft(built.final, new Map(built.planned.flatMap((x) => (x.danger ? [[x.id, x.danger] as const] : [])))), built.planned)] : []),
+        // As built (DANGER-2, KI-850): with the dangers the places carried on, and the poses drawn as the base drawing.
+        ...(built.dangers?.size ? [dangerCheck(dangersLeft(built.final, built.dangers, built.poseApart), [...built.dangers.values()].map((danger) => ({ danger })))] : built.planned.some((x) => x.danger) ? [dangerCheck(dangersLeft(built.final, new Map(built.planned.flatMap((x) => (x.danger ? [[x.id, x.danger] as const] : [])))), built.planned)] : []),
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
@@ -1157,6 +1160,8 @@ class RenderRun {
   private poseSizes = new Map<string, FigureSize>();
   /** Character sprite → its head's outline (KI-829, pose-scale.ts), measured with the scales. */
   private poseShapes = new Map<string, HeadShape>();
+  /** Pose sprite → how far its drawing departs from its person's base drawing (DANGER-2, KI-850, pose-scale.ts), measured with the scales. */
+  private poseApart = new Map<string, number>();
   /**
    * Each set's picture (by path) and the stored file it was read from (a set drawn again is read again): people's
    * heads are kept off its lines (KI-829), and the narrator, where he is on (KI-743).
@@ -1646,6 +1651,10 @@ class RenderRun {
     const surfaces = this.stagedSurfaces(stagingRules(inputs.guide.content.profile));
     const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
+    // A pose drawn as its person's base drawing reads calm beside a danger, whatever its name (DANGER-2, KI-850).
+    const poseApart = this.poseApart.size ? (path: string) => this.poseApart.get(path) : undefined;
+    // Every drawing measured against its person's base drawing, by person (DANGER-2, KI-850).
+    const drawings = this.poseApart.size ? drawingsOf(this.poseApart.keys()) : undefined;
     const offModel = this.poseOff.size ? (path: string) => this.poseOff.has(path) : undefined;
     const poseReference = this.poseReference.size ? (path: string) => this.poseReference.get(basePathOf(path) ?? '') : undefined;
     // Where the channel's look burns captions, no prop is left under their band (KI-739).
@@ -1667,7 +1676,7 @@ class RenderRun {
     const sentences = sized.places ? sentencesOver(planned, inputs.words) : null;
     const closeUps = heard?.size ? { heard, look: { ring: look.style.palette.accent, fill: look.style.palette.paper }, ...(fill ? { fill } : {}), ...(sentences?.size ? { sentences } : {}) } : null;
     // One moment of the story under one light across places (KI-778): the clock times the sentences name.
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}), ...(closeUps ? { closeUps } : {}), ...(sentences?.size ? { sentences } : {}) };
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(poseApart ? { poseApart } : {}), ...(drawings?.size ? { drawings } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}), ...(closeUps ? { closeUps } : {}), ...(sentences?.size ? { sentences } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     // What a build lost of the flights it was asked for (KI-802), by the presenter rooms it was built with: the scenes
@@ -1769,7 +1778,7 @@ class RenderRun {
     // the 'heads' check, which is information only. None where no set's picture was read.
     const headsLeft = heads ? headsOnLines(assembled.spec.scenes, heads.field, heads.shape, spriteAspect) : null;
     for (const x of headsLeft ?? []) reports.find((r) => r.id === x.scene)?.notes.push(`on the set's lines: ${x.who}'s head (${Math.round(x.contact * 100)}% of the band round it on them, KI-829)`);
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids, heads: headsLeft };
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids, heads: headsLeft, dangers: built.dangers ?? null, poseApart };
   }
 
   /**

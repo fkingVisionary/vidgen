@@ -51,6 +51,11 @@ import { FRAME_ASPECT } from './rules.ts';
  * on the actor's one spot, so a change of pose slid the head sideways (story 1's cut measured up to a tenth of the
  * person's height). Each later pose is moved sideways by the difference, so the head stays where the actor's first
  * pose had it; the body moves under it, as a person's does.
+ *
+ * How far a drawing departs from its person's base drawing (DANGER-2, KI-850): the picture model sometimes draws a pose
+ * as the base drawing again, whatever the pose's name (story 1's hangar crew "peering" and "eyebrows-up" with their
+ * arms folded, as in their base drawing). Each picture's outline is fitted to one box (OUTLINE_SIZE) and laid over its
+ * person's base drawing's: the share of the two that is not shared is the pose's departure (0: drawn as the base).
  */
 
 /** The top share of a picture its head is looked for in. */
@@ -104,8 +109,8 @@ export async function figureSizeOf(bytes: Uint8Array): Promise<FigureSize | null
   return (await figureOf(bytes)).size;
 }
 
-/** A picture's measures (figureSizeOf) and its head's outline (headShapeOfAlpha), from one reading of it. */
-export async function figureOf(bytes: Uint8Array): Promise<{ size: FigureSize | null; shape: HeadShape | null }> {
+/** A picture's measures (figureSizeOf), its head's outline (headShapeOfAlpha) and its figure's (outlineOfAlpha), from one reading of it. */
+export async function figureOf(bytes: Uint8Array): Promise<{ size: FigureSize | null; shape: HeadShape | null; outline?: Uint8Array | null }> {
   try {
     const { data, info } = await sharp(bytes).ensureAlpha().extractChannel('alpha').raw().toBuffer({ resolveWithObject: true });
     const { width, height } = info;
@@ -118,10 +123,55 @@ export async function figureOf(bytes: Uint8Array): Promise<{ size: FigureSize | 
     const at = headDiscAtOfAlpha(data, width, height);
     const disc = at?.disc ?? null;
     const size = { head, area: solid / (height * height), ...(headX === null ? {} : { headX, aspect: width / height }), ...(disc === null ? {} : { disc }) };
-    return { size, shape: at ? headShapeOf(data, width, height, at) : null };
+    return { size, shape: at ? headShapeOf(data, width, height, at) : null, outline: outlineOfAlpha(data, width, height) };
   } catch {
     return { size: null, shape: null };
   }
+}
+
+/** The box a figure's outline is fitted to (DANGER-2): across and down, in cells. */
+export const OUTLINE_SIZE = { w: 40, h: 80 } as const;
+
+/**
+ * A picture's figure fitted to OUTLINE_SIZE (DANGER-2, KI-850): its opaque pixels' bounds stretched to the box, each
+ * cell solid where the picture is at the cell's middle. Null where the picture has nothing solid.
+ */
+export function outlineOfAlpha(alpha: Uint8Array, width: number, height: number): Uint8Array | null {
+  let x0 = width;
+  let y0 = height;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++)
+      if (alpha[y * width + x]! > SOLID) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+  if (x1 < 0) return null;
+  const { w, h } = OUTLINE_SIZE;
+  const out = new Uint8Array(w * h);
+  const bw = x1 - x0 + 1;
+  const bh = y1 - y0 + 1;
+  for (let j = 0; j < h; j++)
+    for (let i = 0; i < w; i++) {
+      const x = Math.min(x1, x0 + Math.floor(((i + 0.5) * bw) / w));
+      const y = Math.min(y1, y0 + Math.floor(((j + 0.5) * bh) / h));
+      out[j * w + i] = alpha[y * width + x]! > SOLID ? 1 : 0;
+    }
+  return out;
+}
+
+/** How far two outlines (outlineOfAlpha) depart: the share of the cells either fills that only one fills (0: the same figure). */
+export function outlinesApart(a: Uint8Array, b: Uint8Array): number {
+  let either = 0;
+  let one = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] || b[i]) either++;
+    if (a[i] !== b[i]) one++;
+  }
+  return either ? one / either : 0;
 }
 
 /**
@@ -581,6 +631,8 @@ export interface MeasuredPoses {
   references: Map<string, string>;
   /** Each picture's head outline, where its head is told apart from its body (KI-829, heads.ts). */
   shapes: Map<string, HeadShape>;
+  /** Each pose picture's departure from its person's base drawing (DANGER-2, KI-850: outlinesApart; 0, drawn as the base), where both were read. */
+  apart: Map<string, number>;
 }
 
 /** The pose scales of the character sprites among `paths`, each picture read with `read` (null: not had; left out). */
@@ -595,11 +647,13 @@ export async function measurePoseScales(paths: Iterable<string>, read: (path: st
 export async function measurePoses(paths: Iterable<string>, read: (path: string) => Promise<Uint8Array | null>, o: { low?: (sprite: string) => boolean } = {}): Promise<MeasuredPoses> {
   const heads = new Map<string, FigureSize | null>();
   const shapes = new Map<string, HeadShape>();
+  const outlines = new Map<string, Uint8Array>();
   const measureOne = async (path: string) => {
     const bytes = await read(path);
-    const { size, shape } = bytes ? await figureOf(bytes) : { size: null, shape: null };
+    const { size, shape, outline } = bytes ? await figureOf(bytes) : { size: null, shape: null, outline: null };
     heads.set(path, size);
     if (shape) shapes.set(path, shape);
+    if (outline) outlines.set(path, outline);
   };
   for (const path of paths) {
     if (!basePathOf(path) || heads.has(path)) continue;
@@ -642,5 +696,12 @@ export async function measurePoses(paths: Iterable<string>, read: (path: string)
     const small = reference !== undefined && by <= 1 / OFF_MODEL && model!.disc! / size.disc! >= OFF_MODEL;
     if (by >= OFF_MODEL || small) offModel.set(path, Math.round(by * 100) / 100);
   }
-  return { scales: poseScales(heads, references), heads: places, offModel, sizes, references, shapes };
+  // Each pose's departure from its person's base drawing (DANGER-2).
+  const apart = new Map<string, number>();
+  for (const [path, outline] of outlines) {
+    const base = basePathOf(path)!;
+    const of = outlines.get(base);
+    if (path !== base && of) apart.set(path, Math.round(outlinesApart(outline, of) * 1000) / 1000);
+  }
+  return { scales: poseScales(heads, references), heads: places, offModel, sizes, references, shapes, apart };
 }

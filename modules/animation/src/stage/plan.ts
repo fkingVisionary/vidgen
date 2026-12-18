@@ -35,6 +35,7 @@ import { DANGER_WORDS, HANDLER_WORDS, keptFromDanger, type SceneDanger } from '.
 import type { SceneLight } from './light.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, drawingThing, seenOf, standInFor, storyThings, wrongThing } from './kinds.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
+import { personOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
@@ -282,6 +283,13 @@ export interface PlannedScene {
    * measures them again as built. Absent: no danger on stage.
    */
   danger?: SceneDanger;
+  /**
+   * DANGER-2 (KI-850): the characters (by key) on stage who handle dangers in this shot by the subject they play (the
+   * storyboard's "the bomb technicians", whatever drawing plays them; HANDLER_WORDS on the subject's name), whether or not
+   * the plan staged a danger here: the build never keeps them back from, or makes them wary of, a danger the place
+   * carries into the shot. Absent: none.
+   */
+  handlers?: string[];
 }
 
 /**
@@ -1242,7 +1250,7 @@ export function stageFromChoreography(
   shot: ShotInput,
   ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan']; guide?: PlanGuide | null; dangers?: ReadonlySet<string> },
   requested: RequestedCast,
-): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[]; unknown: UnknownActor[]; danger?: SceneDanger } | { ok: false; reasons: string[]; notes: string[]; unknown: UnknownActor[] } {
+): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[]; unknown: UnknownActor[]; danger?: SceneDanger; handlers?: string[] } | { ok: false; reasons: string[]; notes: string[]; unknown: UnknownActor[] } {
   const notes: string[] = [];
   const needs = new Map<string, CastNeed>();
   // The actors dropped because their character is neither in the library nor a checked request (KI-649).
@@ -1612,6 +1620,17 @@ export function stageFromChoreography(
   // choreographer marks as one (or anywhere else in the render, unless marked not one here), or one its name calls a
   // bomb or an explosive, keeps everyone not handling it back from it, wary and facing it.
   let danger: SceneDanger | undefined;
+  // Who handles a danger by the subject they play (DANGER-2, KI-850): story 1's "the bomb technicians" were played by a
+  // task-force officer's drawing, whose own name and description say nothing of bombs. By the subject's name only (a
+  // description may name whom its people wait for), and each member of a group that plays it.
+  const handling = new Set(
+    onStage.flatMap((a) => {
+      const s = a.subjectKey ? subjects.get(a.subjectKey) : undefined;
+      return s && HANDLER_WORDS.test(s.spec.name) ? [a.character, ...(requested.groups.get(a.character) ?? [])] : [];
+    }),
+  );
+  const handlesBySubject = (key: string) => handling.has(key) || handling.has(key.replace(/-\d+$/, ''));
+  const handlers = rules ? [...new Set(actors.flatMap((a) => personOf(a) ?? []))].filter(handlesBySubject).sort() : [];
   if (rules) {
     const marks = new Map(scene.props.map((x, i) => [`p${i + 1}`, x.danger]));
     const named = (key: string) => {
@@ -1624,7 +1643,7 @@ export function stageFromChoreography(
       const c = ctx.plan?.characters.find((x) => x.key === key);
       const lib = indexChar(key);
       const req = requested.characters.get(key)?.spec;
-      return HANDLER_WORDS.test([c?.name, c?.role, c?.description, lib?.name, lib?.description, req?.name, req?.role, req?.description].filter(Boolean).join(' ; '));
+      return handlesBySubject(key) || HANDLER_WORDS.test([c?.name, c?.role, c?.description, lib?.name, lib?.description, req?.name, req?.role, req?.description].filter(Boolean).join(' ; '));
     };
     const posesOf = (key: string) => {
       const chosen = requested.memberPoses?.get(key);
@@ -1691,7 +1710,7 @@ export function stageFromChoreography(
   // The guide code stood in does not count: a choreography that staged nothing falls back to the simple staging.
   const meaningful = parsed.data.actors.filter((x) => x.id !== 'guide').length + parsed.data.props.length + parsed.data.shapes.length;
   if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes, unknown };
-  return { ok: true, params: parsed.data, needs: [...needs.values()], notes, unknown, ...(danger ? { danger } : {}) };
+  return { ok: true, params: parsed.data, needs: [...needs.values()], notes, unknown, ...(danger ? { danger } : {}), ...(handlers.length ? { handlers } : {}) };
 }
 
 /**
@@ -1972,7 +1991,7 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
     const unknown = checked && r.unknown.length ? { unknownCast: r.unknown } : {};
     // An insert card keeps no simple staging behind it: that one is only used for a scene that lost an actor, and the
     // card has none (its set and dropped object would be bought and never shown).
-    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [], ...unknown, ...(r.danger ? { danger: r.danger } : {}) });
+    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [], ...unknown, ...(r.danger ? { danger: r.danger } : {}), ...(r.handlers ? { handlers: r.handlers } : {}) });
     else {
       const own = alone();
       scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: r.notes, needs: own.needs, fallback: null, fallbackReasons: r.reasons, ...unknown });

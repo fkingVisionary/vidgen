@@ -4830,3 +4830,53 @@ Alternatives not taken: a short cutaway lit as the place it cuts away from (KI-8
 roof at dawn amid the hangar at midday, as daylight); a story clock asked of the script writer for every beat (a new
 field in the script and the storyboard, for a gap the narration's own words close wherever it names the time); a
 window wider than 10 minutes (story 1's blast at 5:38 and lift-off at 5:50 are two moments of its action).
+
+## SW-112: A danger is one wherever the build leaves it, and a pose is what its drawing shows
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: rules in the scene builder and the plan,
+no new service, no prompt changed, no spend; the owner rejected a cut for calm people beside a robber and asked for
+general rules any story keeps). KI-850.
+
+- **Why.** Story 1 as the system stages it still stood the hangar crews calm beside the fake bombs: three of four
+  independent reviewers flagged it, two as a blocker. The scene builder carries a thing set down in a place on into the
+  place's next shots (KI-766, KI-797), and THREAT-1's rules (KI-835, SW-096) start from the dangers the plan staged, so
+  in 7 shots where the boxes were only carried on no one was kept back or made wary and the check counted nothing. And
+  the picture model drew some wary poses as the person's base drawing again (the crew "peering" and with "eyebrows up",
+  arms folded, 0.006 to 0.05 from their base drawing by outline), so a pose wary by its name was calm on screen. Read
+  the new way, the live staging left 25 crew calm beside the boxes in 15 shots; the report said none.
+- **What is decided.** A danger is one wherever the build leaves it: a copy of one of the render's dangers carried into
+  a shot is a danger there, unless the plan staged that thing in the shot itself and did not call it one (after the bomb
+  squad, the cracked boxes are harmless). Who handles dangers is known by what the plan staged (on stage with one and
+  not watching it), by the person's key, and by the storyboard subject they play (story 1's "the bomb technicians" were
+  played by a task-force officer's drawing); a subject that only mentions them in its description does not make its
+  people handlers. A pose is what its drawing shows: one drawn within 0.15 of the person's base drawing by outline reads
+  calm, whatever its name. Beside a danger, each watcher's calm standing pose becomes the most telling wary drawing they
+  have that does not read calm, and one that takes no more room than 1.15 times the widest drawing they show in the
+  shot: a wider one moved them at the cut, and the place then stood them there from their first shot of it (story 1's
+  pointing arm and arms flung out stood the crew 14% of the frame nearer the bombs in every hangar shot). Theirs in the
+  shot first, then the story's, then any drawn and checked of them for the story; with none that fits, the narrowest.
+  The pose is drawn afresh at its size, its head kept. The check reads the dangers as built and the poses as drawn.
+- **What is built.** `dangerAsBuilt`, `handlersPlanned`, `handlerByName`, `calmAsDrawn`, `waryAsBuilt`, `LIKE_BASE` and
+  `WARY_ROOM` in `stage/danger.ts`, and `dangersLeft` reading poses as drawn; `PlannedScene.handlers` (`stage/plan.ts`,
+  by the subject's name); `outlinesApart` and each drawing's distance from its person's base drawing
+  (`MeasuredPoses.apart`, `stage/pose-scale.ts`); `drawingsOf` (`stage/walking.ts`); in `stage/build.ts` the danger as
+  built after the place's spots, then kept back, then made wary with each drawing's width at its size and the cast's
+  drawings (`drawings`), the size and head applied again; `stage/job.ts` passes the measured distances and the cast's
+  drawings by person.
+- **Cost.** None: the outlines are measured from drawings the render already reads.
+- **Tests.** 21 new in `danger-2.test.ts` (outlines and calm as drawn, the danger carried on and the handlers, the wary
+  drawing by rank, width, the cast and the narrowest, the scene builder, who plays the bomb technicians). Of 8
+  deliberate breaks, every one failed a test; a first run missed one (the cast's drawings), so a test was strengthened.
+  Story 1 (no spend, the plan's staging): 15 shots with a danger (8 the plan's, 7 carried on); left calm beside one 25
+  to 2, none near one; each crew member stands at one spot in every hangar shot; continuity flags 8 before and after;
+  empty shots unchanged (8 of 107); heads under set lines unchanged (30 in 29 shots).
+- **Left.** Someone who walks on beside a danger (KI-827) comes on for about half a second in the drawing they walk in,
+  their base one, before the wary one (SH004, SH102), and is counted. The drawing step does not yet redraw a pose drawn
+  as the base drawing again (a paid redraw at the owner's render); the builder only keeps such a drawing from beside a
+  danger.
+
+Alternatives not taken: carrying dangers in the plan (it does not know what the builder carries on); trusting a pose's
+name (the picture model drew "peering" as the base drawing); the most telling wary drawing whatever its width (it moved
+the crew nearer the bombs in every hangar shot); always the narrowest (often the least telling, and for one of story 1's
+crew the narrowest drawing named wary is the base drawing again); a handler by any word of the subject's description (a
+description may name whom its people wait for).

@@ -28,7 +28,32 @@ import { needOfPath, spritePath } from './types.ts';
  * arms folded, waiting, shrugging), and face it. What could not be done is noted on the scene's row, and the render's
  * 'danger' check (information only) counts who was kept back or made wary and who is left near or calm beside one as
  * built.
+ *
+ * As built (DANGER-2, KI-850): the scene builder carries a thing set down in a place on into the place's next shots
+ * (KI-766, KI-797), so story 1's fake bombs lay on the hangar floor through shots the plan staged without them, and no
+ * rule there knew them for a danger: the crews stood in their base drawings, arms folded, and the 'danger' check
+ * counted nothing. A copy of a render's danger carried into a scene is one there too (dangerAsBuilt), unless the plan
+ * staged that thing in the scene itself and did not call it one (marked false: after the bomb squad, the cracked boxes
+ * are harmless). And a pose is what its drawing shows: the picture model drew the crews "peering" and with "eyebrows
+ * up" as their base drawing again, arms folded, so a pose drawn within LIKE_BASE of its person's base drawing
+ * (pose-scale.ts outlinesApart) reads as the way they stand, calm, whatever its name; the build makes each watcher's
+ * calm pose the most telling wary one they have drawn that is not (waryAsBuilt), and the check counts one left so.
  */
+
+/**
+ * How far a drawing must depart from its person's base drawing (pose-scale.ts outlinesApart) to show anything but the
+ * way they stand (DANGER-2): story 1's hangar crew "peering" and "eyebrows up" with arms folded as in their base drawing
+ * were 0.006 to 0.05 from it, a step back with arms still folded 0.12; pointing, peeking, flinching and stepping back
+ * with arms flung out 0.23 to 0.36.
+ */
+export const LIKE_BASE = 0.15;
+
+/**
+ * How much wider than the widest drawing someone shows in a scene a wary drawing of theirs may be (DANGER-2): story 1's
+ * hangar crew have wary drawings 5-13% wider than their own (flinching, staring down), and 29-57% wider (a pointing arm,
+ * arms flung out), which moved them.
+ */
+export const WARY_ROOM = 1.15;
 
 /** How far (of the frame's width, a person's middle to the thing's) someone not handling a danger stands from it. */
 export const DANGER_CLEAR = 0.3;
@@ -447,6 +472,132 @@ export function keptBackAsBuilt(p: RenderStageParams, d: SceneDanger | undefined
   return notes.length ? { params: { ...p, actors }, notes } : same;
 }
 
+/**
+ * The characters (by key) who handle a danger in the plan's scenes (DANGER-2): on stage with one there and not among
+ * its watchers (the one who set it down, a bomb technician), or named a handler (HANDLER_WORDS on their key's words).
+ */
+export function handlersPlanned(planned: readonly { template: string; params: unknown; startMs: number; endMs: number; danger?: SceneDanger }[]): Set<string> {
+  const out = new Set<string>();
+  for (const s of planned) {
+    const d = s.danger;
+    if (s.template !== 'stage' || !d?.keys.length) continue;
+    const p = s.params as RenderStageParams;
+    const staged = stagedDangers(p.props, (_q, k) => d.keys.includes(k));
+    for (const a of p.actors) {
+      const who = personOf(a);
+      if (who && !d.watchers.includes(a.id) && staged.some((x) => onStageWith(a, x.fromMs, s.endMs - s.startMs))) out.add(who);
+    }
+  }
+  return out;
+}
+
+/** Whether a character (by key) is named a handler of dangers by their key's words (a bomb technician, a firefighter). */
+export const handlerByName = (who: string): boolean => HANDLER_WORDS.test(who.replace(/-\d+$/, '').replace(/-/g, ' '));
+
+/**
+ * A scene's dangers as built (DANGER-2, KI-850): the plan's, and each copy of one of the render's dangers (`keys`) the
+ * builder carried into it from an earlier shot of the place (a prop not among the plan's own for the scene, `own`),
+ * resting in the frame, unless the plan staged that thing here itself and did not call it a danger; its watchers,
+ * everyone on stage with it but those who handle dangers (`handles`, by character). The plan's counts are kept.
+ */
+export function dangerAsBuilt(
+  p: Pick<RenderStageParams, 'actors' | 'props'>,
+  planned: SceneDanger | undefined,
+  o: { keys: ReadonlySet<string>; own: ReadonlySet<string>; ownKeys: ReadonlySet<string>; sceneMs: number; handles: (who: string) => boolean },
+): SceneDanger | undefined {
+  const carried = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined && !o.own.has(q.id)),
+    (_q, k) => o.keys.has(k) && (!o.ownKeys.has(k) || !!planned?.keys.includes(k)),
+  );
+  if (!carried.length) return planned;
+  const watchers = p.actors.filter((a) => {
+    const who = personOf(a);
+    return !(who && o.handles(who)) && carried.some((x) => onStageWith(a, x.fromMs, o.sceneMs));
+  });
+  const keys = [...new Set([...(planned?.keys ?? []), ...carried.map((x) => x.key)])];
+  const ids = [...new Set([...(planned?.watchers ?? []), ...watchers.map((a) => a.id)])];
+  if (planned && keys.length === planned.keys.length && ids.length === planned.watchers.length) return planned;
+  return { keys, watchers: ids, moved: planned?.moved ?? 0, wary: planned?.wary ?? 0, shifted: planned?.shifted ?? 0 };
+}
+
+/** Whether a person's drawing reads calm (DANGER-2): a calm pose by its name, or one drawn within LIKE_BASE of their base drawing (`apart`). */
+export function calmAsDrawn(sprite: string, apart?: (sprite: string) => number | undefined): boolean {
+  const pose = poseOfSprite(sprite);
+  if (!pose) return false;
+  if (calmPose(pose)) return true;
+  const by = apart?.(sprite);
+  return by !== undefined && by < LIKE_BASE;
+}
+
+/**
+ * The scene's watchers wary as built (DANGER-2, KI-850): from when a danger is on stage with them, each standing pose
+ * of theirs that reads calm (calmAsDrawn) becomes the most telling wary pose they have drawn (`drawn`: the sprites of
+ * theirs the story shows, `standing`: one they stand in) that is not drawn as their base drawing, one of this scene's
+ * first, the same one throughout. Never a pose on the move or seated. Who has none is noted, and left.
+ * With `width` (a drawing's width for its height, at its size), one that takes no more room than WARY_ROOM times the
+ * widest drawing they show in the scene, where they have one: a wider one moved them at the cut and the place stood
+ * them there from their first shot of it (story 1's hangar crew, a pointing arm and arms flung out, stood 14% of the
+ * frame nearer the bombs in every shot of the hangar). Theirs in the scene first, then the story's, then any the cast
+ * has of them (`cast`: drawn and checked for the story, shown or not); else the narrowest of all. The pose is drawn
+ * afresh (no size or sideways move of the calm one's): the scene builder draws it at its size, its head kept.
+ */
+export function waryAsBuilt(
+  p: RenderStageParams,
+  d: SceneDanger | undefined,
+  o: { sceneMs: number; apart?: (sprite: string) => number | undefined; drawn: (who: string) => Iterable<string>; standing: (sprite: string) => boolean; width?: (sprite: string) => number | undefined; cast?: (who: string) => Iterable<string> },
+): { params: RenderStageParams; notes: string[]; wary: string[] } {
+  const same = { params: p, notes: [] as string[], wary: [] as string[] };
+  if (!d?.keys.length || !d.watchers.length) return same;
+  const dangers = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined),
+    (_q, k) => d.keys.includes(k),
+  );
+  if (!dangers.length) return same;
+  const notes: string[] = [];
+  const wary: string[] = [];
+  const shows = (sprite: string) => {
+    const pose = poseOfSprite(sprite);
+    return !!pose && waryRank(pose) !== null && !calmAsDrawn(sprite, o.apart) && o.standing(sprite);
+  };
+  const byRank = (m: string, n: string) => waryRank(poseOfSprite(m)!)! - waryRank(poseOfSprite(n)!)! || (o.apart?.(n) ?? 0) - (o.apart?.(m) ?? 0);
+  const best = (xs: Iterable<string>) => [...new Set(xs)].filter(shows).sort(byRank)[0];
+  const wide = (sprite: string) => o.width?.(sprite) ?? 0;
+  const narrowest = (xs: Iterable<string>) => [...new Set(xs)].filter(shows).sort((m, n) => wide(m) - wide(n) || byRank(m, n))[0];
+  const pickFor = (a: StageActor) => {
+    const own = a.poses.map((q) => q.sprite);
+    const theirs = personOf(a) ? [...o.drawn(personOf(a)!)] : [];
+    const cast = personOf(a) && o.cast ? [...o.cast(personOf(a)!)] : [];
+    const room = Math.max(0, ...own.map(wide));
+    const fits = (sprite: string) => !room || !wide(sprite) || wide(sprite) <= room * WARY_ROOM;
+    return best(own.filter(fits)) ?? best(theirs.filter(fits)) ?? best(cast.filter(fits)) ?? narrowest([...own, ...theirs, ...cast]);
+  };
+  const actors = p.actors.map((a) => {
+    if (!d.watchers.includes(a.id)) return a;
+    const near = dangers.filter((x) => onStageWith(a, x.fromMs, o.sceneMs));
+    if (!near.length) return a;
+    const from = Math.min(...near.map((x) => x.fromMs));
+    const who = personOf(a) ?? a.id;
+    const pick = pickFor(a);
+    let left = false;
+    const poses = a.poses.map((q, i) => {
+      const end = a.poses[i + 1]?.atMs ?? o.sceneMs;
+      if (end <= from || !o.standing(q.sprite) || !calmAsDrawn(q.sprite, o.apart)) return q;
+      if (!pick) {
+        left = true;
+        return q;
+      }
+      return { atMs: q.atMs, sprite: pick };
+    });
+    const names = [...new Set(near.map((x) => x.key))].join(', ');
+    if (left) notes.push(`actor "${a.id}" (${who}) ${DANGER_LEFT_NOTE} ${names}: no wary drawing that shows it (DANGER-2)`);
+    if (!poses.some((q, i) => q !== a.poses[i])) return a;
+    wary.push(a.id);
+    notes.push(`actor "${a.id}" (${who}) wary while ${names} is on stage as built: calm pose(s) → "${poseOfSprite(pick!)}" (DANGER-2, KI-850: a calm pose, or one drawn as their base drawing)`);
+    return { ...a, poses };
+  });
+  return wary.length ? { params: { ...p, actors }, notes, wary } : { ...same, notes };
+}
+
 /** Someone left near or calm beside a danger in a scene as built. */
 export interface NearDanger {
   /** The scene (its id). */
@@ -473,7 +624,7 @@ const NEAR_SLACK = 0.03;
  * person: near where they stand within any danger's clearance, calm where a calm pose of theirs shows while one is on
  * stage, named by the nearest; how far from it at the staging's size.
  */
-export function dangersLeft(scenes: readonly { id: string; template: string; params: unknown; startMs: number; endMs: number }[], dangers: ReadonlyMap<string, SceneDanger>): NearDanger[] {
+export function dangersLeft(scenes: readonly { id: string; template: string; params: unknown; startMs: number; endMs: number }[], dangers: ReadonlyMap<string, SceneDanger>, apart?: (sprite: string) => number | undefined): NearDanger[] {
   const out: NearDanger[] = [];
   for (const s of scenes) {
     const d = dangers.get(s.id);
@@ -495,7 +646,8 @@ export function dangersLeft(scenes: readonly { id: string; template: string; par
       // A calm pose seen while it is on stage (not one held before they come on: render 4's crew drawn in their base
       // pose until they pop up at 320 ms).
       const gone = a.exit?.atMs ?? sceneMs;
-      const calm = a.poses.some((q, i) => Math.min(a.poses[i + 1]?.atMs ?? sceneMs, gone) > Math.max(q.atMs, a.enter.atMs, from) && calmPose(poseOfSprite(q.sprite) ?? ''));
+      // Calm by its name, or drawn as their base drawing whatever its name (DANGER-2).
+      const calm = a.poses.some((q, i) => Math.min(a.poses[i + 1]?.atMs ?? sceneMs, gone) > Math.max(q.atMs, a.enter.atMs, from) && calmAsDrawn(q.sprite, apart));
       if (!near && !calm) continue;
       const who = personOf(a) ?? a.id;
       const far = Math.round((Math.abs(a.x - nearest.x) / scale) * 100);
