@@ -5357,3 +5357,21 @@ to aim.
 Alternatives not taken: mending every wobble as a breath is mended (the 2 left are a punch in and back, which the pace's
 punch rule keeps for zoom; to be judged on a real render first); a smaller `minAim` (2% counts 9 story 1 shots, most a
 push in curving on its way, one gesture).
+
+## SW-127: No white border round the narrator on every set
+
+Date: 2026-12-18. Status: decided by the owner (the approved look: his drawing, his corner and his halo as SW-013 set
+them). KI-759.
+
+-  **Why.** Story 1's reviewers (SYS-11) read a set's lines dense right behind the narrator's corner as touching his
+  antennae or head (KI-759). A white sticker border round him on every set, as SW-013 gives him on a near-black one, was
+  the cheapest general answer, so it was shown to the owner first: four of story 1's shots (SH008, SH042, SH072,
+  SH108), each with and without, whole frames and close-ups.
+-  **What is decided.** The owner declined it: "I think no border just looks better in everyshot". His halo stays where
+  his corner is near-black (SW-013) and nowhere else.
+-  **What is left.** KI-759 stays open, to be answered without changing his look: shift a set's picture alone where its
+  people stand apart from its lines, or ask the set's drawing to keep his corner plain.
+-  **Cost.** None.
+
+Alternatives not taken: the border on every set (declined); a softer or thinner border (not asked for: the owner's
+answer was about any border).

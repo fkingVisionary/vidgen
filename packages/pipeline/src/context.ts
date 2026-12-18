@@ -149,7 +149,22 @@ export function createStageContext(args: {
             durationMs,
           },
         });
-        logger.info({ provider: meta.provider, operation, model: meta.model, durationMs, mock: meta.mock, costUsd: price.estimatedCostUsd, costBasis: price.costBasis }, 'provider call succeeded');
+        // costUsd is what the call costs: the vendor's own charge when it reports one, else our estimate (it once
+        // printed the estimate under a VENDOR_REPORTED basis: a Seedream picture read US$0.067, upper bound, where
+        // Runware charged about US$0.035).
+        logger.info(
+          {
+            provider: meta.provider,
+            operation,
+            model: meta.model,
+            durationMs,
+            mock: meta.mock,
+            costUsd: price.actualCostUsd ?? price.estimatedCostUsd,
+            ...(price.actualCostUsd !== null && price.estimatedCostUsd !== null ? { estimatedCostUsd: price.estimatedCostUsd } : {}),
+            costBasis: price.costBasis,
+          },
+          'provider call succeeded',
+        );
         opts.onRecorded?.(call.id);
         return result;
       } catch (err) {
@@ -180,7 +195,8 @@ export function createStageContext(args: {
               : {}),
           },
         });
-        logger.warn({ provider: info.name, operation, durationMs, err: errorMessage(err) }, 'provider call failed');
+        const billedUsd = billed ? (billed.actualCostUsd ?? billed.estimatedCostUsd) : null;
+        logger.warn({ provider: info.name, operation, durationMs, err: errorMessage(err), ...(billedUsd ? { costUsd: billedUsd, costBasis: billed?.costBasis } : {}) }, 'provider call failed');
         opts.onRecorded?.(call.id);
         throw err;
       }

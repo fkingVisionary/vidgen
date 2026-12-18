@@ -110,6 +110,31 @@ describe('the provider_calls ledger', () => {
     expect(rows[0]!.response).toEqual({ summary: [52], attempts: 1, usageSource: 'COUNTED' });
   });
 
+  it("logs a call's cost as the vendor's own charge when it reports one, with our estimate beside it", async () => {
+    const logged: { obj: Record<string, unknown>; msg?: string }[] = [];
+    const logger = { ...silentLogger, info: (obj: object, msg?: string) => void logged.push({ obj: obj as Record<string, unknown>, msg }) };
+    const db = { providerCall: { create: async () => ({ id: 'call-1' }), update: async () => ({}) } } as unknown as Database;
+    const image = { info: { name: 'runware', mock: false, rates: [{ provider: 'runware', model: 'seedream', unit: 'IMAGES' as const, usdPerUnit: 0.067 }] } };
+    const ctx = createStageContext({
+      job: { id: 'job-1', projectId: 'project-1', languageVersionId: 'lv-1' } as Job,
+      project: { id: 'project-1' } as Project,
+      languageVersion: { id: 'lv-1' } as LanguageVersion,
+      db,
+      providers: { image } as unknown as ProviderSet,
+      logger,
+      signal: new AbortController().signal,
+    });
+    const meta = { provider: 'runware', model: 'seedream', mock: false, usage: [{ unit: 'IMAGES' as const, quantity: 1 }] };
+    await ctx.callProvider('image', 'image.generate', async () => ({ meta: { ...meta, actualCostUsd: 0.035 } }));
+    await ctx.callProvider('image', 'image.generate', async () => ({ meta }));
+    const lines = logged.filter((l) => l.msg === 'provider call succeeded').map((l) => l.obj);
+    // Runware charged US$0.035 where the list-price estimate (an upper bound) says US$0.067: the line says what was charged.
+    expect(lines[0]).toMatchObject({ costUsd: 0.035, estimatedCostUsd: 0.067, costBasis: 'VENDOR_REPORTED' });
+    // No charge reported: the estimate, labelled as one.
+    expect(lines[1]).toMatchObject({ costUsd: 0.067, costBasis: 'ESTIMATED' });
+    expect(lines[1]).not.toHaveProperty('estimatedCostUsd');
+  });
+
   it('prices characters counted as sent as an ESTIMATE', () => {
     expect(priceCall({ provider: 'elevenlabs', model: 'eleven_v4', mock: false, usage: [{ unit: 'CHARACTERS', quantity: 1000 }], usageSource: 'COUNTED', attempts: 1 }, [{ provider: 'elevenlabs', model: 'eleven_v4', unit: 'CHARACTERS', usdPerUnit: 0.00008 }])).toMatchObject({ costBasis: 'ESTIMATED', estimatedCostUsd: 0.08 });
   });
