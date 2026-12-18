@@ -400,6 +400,44 @@ export function momentFrames(a: ModeInput): MomentFrames[] {
 }
 
 /**
+ * A moment's moves as modeFrames draws them, each [first, end) on the frame clock: his corner's anticipation dip or its
+ * slide out of the way before he comes in, his way in, his way out, and his corner's way back after it. A cut (a
+ * punch's) is a move of no length at its frame, and a punch's shake follows its cut in. Each move is its own span: his
+ * corner's slide out and his slide in meet at the moment's first frame, two spans touching there. The planner keeps
+ * every one clear of the picture's cuts (KI-852): the picture changing while he moves reads as a jolt.
+ */
+export function momentMoves(m: Pick<MomentFrames, 'kind' | 'from' | 'to' | 'enter' | 'exit' | 'onBefore' | 'onAfter'>, fps: number): [number, number][] {
+  const fr = (n: number) => Math.max(1, Math.round((n * fps) / 30));
+  const { from, to } = m;
+  const out: [number, number][] = [];
+  const within = (a: number, b: number): [number, number] => [a, Math.min(b, to)];
+  if (m.enter === 'pop-up' || m.enter === 'rise') {
+    if (m.onBefore) out.push([from - RIG_CHANGES.pose.lead, from]);
+    out.push(within(from, from + (m.enter === 'pop-up' ? NARRATOR_MODES.riseFrames : fr(MOVES.riseFrames))));
+  }
+  if (m.enter === 'slide-in' || m.enter === 'peek') {
+    if (m.onBefore) out.push([from - fr(MOVES.slideOutFrames), from]);
+    // The slide and its settle, two frames past it.
+    out.push(within(from, from + fr(m.enter === 'peek' ? MOVES.peekFrames : MOVES.slideFrames) + 2));
+  }
+  if (m.enter === 'spring' && m.onBefore) out.push([from, from + Math.min(fr(MOVES.springFrames), to - from)]);
+  if (m.enter === 'cut') out.push([from, from]);
+  if (m.kind === 'punch') out.push(within(from, from + PUNCH_SHAKE.length));
+  if (m.exit === 'drop' || m.exit === 'duck') {
+    const n = fr(m.exit === 'duck' ? NARRATOR_MODES.dropFrames - 1 : NARRATOR_MODES.dropFrames);
+    out.push([to - n - (m.exit === 'duck' ? fr(MOVES.duckFrames) : 0), to]);
+    if (m.onAfter) out.push([to, to + NARRATOR_MODES.riseFrames]);
+  }
+  if (m.exit === 'slide-out') {
+    out.push([to - fr(MOVES.slideOutFrames), to]);
+    if (m.onAfter) out.push([to, to + fr(MOVES.slideFrames) + 2]);
+  }
+  if (m.exit === 'spring' && m.onAfter) out.push([to - Math.min(fr(MOVES.springFrames), to - from), to]);
+  if (m.exit === 'cut') out.push([to, to]);
+  return out;
+}
+
+/**
  * Every frame's mode (index: the video's frame). Outside a moment he is in his corner. A moment's entrance and exit
  * (narratorMomentEdges) move him: a pop-up or a rise from the frame's foot (from his corner, after its anticipation
  * dip), a slide-in or a peek from past the left edge (his corner sliding out of the way first), a spring between two

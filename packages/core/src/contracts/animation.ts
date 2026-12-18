@@ -207,6 +207,8 @@ export const AnimationPresenterReport = z.object({
       band: z.number().int().min(0),
       label: z.number().int().min(0),
       short: z.number().int().min(0),
+      /** His moves (an entrance, an exit, a punch's shake, the corner's going and coming) that cross a picture cut or come within ACTION_CUT_GAP_MS of one without starting or ending on it (KI-852): must be 0. Absent on every report written before it. */
+      atCut: z.number().int().min(0).optional(),
     })
     .optional(),
   /**

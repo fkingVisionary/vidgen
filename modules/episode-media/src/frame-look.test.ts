@@ -84,6 +84,9 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * than the whole frame (timing.ts pictureCover: a dip, or a fade that meets no overlap). Every scene of a connective
  * segment joins the next by a cut (presenter-spec.ts, title-flash.ts), so the scenes cover every frame of it and he is
  * drawn as before, with no filter in the page: every frame is drawn where it was. A new digest, the same version.
+ * KI-852 (SW-114: his moves keep clear of the picture's cuts): narrator-modes.ts gained momentMoves, the span of each
+ * move modeFrames draws for a moment, which the planner reads to keep his moves off the cuts. modeFrames is unchanged
+ * and nothing that draws calls it: every frame is drawn where it was. A new digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -124,7 +127,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.6', digest: '039399c1b1fc7b6d5e0ce3ff46274b9de975fbd7303396378c86e34f1aa0d93d' };
+const RECORDED = { version: 'episode-frame.6', digest: 'e1c2947fd5f17b2d47cabc74cf87c197fdd8e359defb23dd03a7679da0c0e8bf' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

@@ -4911,3 +4911,35 @@ service, no prompt changed, no spend). KI-851.
 Alternatives not taken: swapping the drawing after the walk on was built (its room and the narrator's corner were
 measured with the drawing it walks in, and a wider one could undo them); a wary drawing for every walk on, danger or
 not; leaving it counted (it is the shot's first sight of them).
+
+## SW-114: The narrator's moves keep clear of the picture's cuts
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the narrator's planner, no new
+service, no prompt changed, no spend). KI-852.
+
+-  **Why.** A reviewer of story 1 saw him grow and change pose at the cut into SH019: his corner slid out of the way for
+  a peek a fifth of a second into the shot, so the shot opened on him already moving. His actions in place had kept
+  200 ms from a cut since R9; his moments' own moves (the way in, the way out, the corner's going and coming) had not,
+  and story 1 had 6 such moves in 4 moments.
+-  **What is decided.** Each move of his starts or ends on a cut, or keeps 200 ms from it. A moment whose way in meets a
+  cut starts on it (his corner leaves with the shot before and he comes in with the next), ending where it did while
+  its length stays within the profile's; one whose way out meets a cut ends on it; one that cannot is not made, and the
+  plan says why. A slide at a window's edge that would meet a cut is left to the profile's return. An action that does
+  not fit where it is due moves on in 100 ms steps, not 400 ms: a moment moved onto a cut moves the changes after it a
+  little, and the coarser step lost a whole action to it. Counted on the report; the presenter check fails on any left.
+-  **What is built.** `momentMoves` in the renderer's `compositions/narrator-modes.ts` (each move as `modeFrames` draws
+  it, span by span); `movesAtCut`, the snap in `planModes` for presenter beats, pops and peeks, the guard on a slide at
+  a window's edge and `ACTION_STEP_MS` in `stage/narrator.ts`; `atCut` on `AnimationPresenterReport.modes` and the
+  presenter check's line.
+-  **Cost.** None.
+-  **Tests.** 14 in the renderer hold `momentMoves` to `modeFrames` (every frame he moves on lies in a span, and every
+  span holds one); 5 new in the planner (the moves named, the stand-in story clear, a peek moved onto its cut, a pop
+  ended on one, a pop not made) and the check's test widened; KI-800's test updated (its beat now starts on its cut). Of
+  4 deliberate breaks, every one failed a test. Story 1 (no spend, the plan's staging): his moves at a cut 6 to 0; his
+  moments counted as before (10 presenter beats, 4 reactions, 2 peeks, 12 actions), the staging identical.
+-  **Left.** His return at a window's edge where no moment is (the profile's rise or drop) is not measured: it starts or
+  ends on the window's edge, which is a cut.
+
+Alternatives not taken: moving the whole moment with its start (a beat that reached its window's end stopped short of
+it); ending a moment early enough to clear the cut (shorter moments, more of them dropped); leaving it to the renderer
+(it cannot move a moment without the planner's other rules on gaps, faces and room).

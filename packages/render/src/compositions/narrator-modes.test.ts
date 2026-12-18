@@ -20,6 +20,8 @@ import {
   modeLimits,
   MOVES,
   modeShares,
+  momentFrames,
+  momentMoves,
   moveStyle,
   narratorBox,
   narratorWindowFrames,
@@ -488,4 +490,39 @@ describe('the rhythm measure', () => {
     const k = big.unit / corner.unit;
     expect(modeLimits(limits, corner, big).bobPx).toBeCloseTo(5 * k, 9);
   });
+});
+
+describe('his moves, span by span (KI-852: the planner keeps each clear of a cut)', () => {
+  const kinds: [RenderNarratorModes['moments'][number], string][] = [
+    [{ fromMs: 4000, toMs: 6000, kind: 'pop', height: 0.84 }, 'a pop-up and its drop'],
+    [{ fromMs: 4000, toMs: 6000, kind: 'pop', height: 0.84, exit: 'duck' }, 'a pop-up and its duck'],
+    [{ fromMs: 4000, toMs: 8000, kind: 'peek', height: 0.62, faceX: 0.004 }, 'a peek and its slide out'],
+    [{ fromMs: 4000, toMs: 8000, kind: 'presenter', height: 0.83 }, 'a presenter beat sprung in and out'],
+    [{ fromMs: 4000, toMs: 8000, kind: 'presenter', height: 0.83, enter: 'rise', exit: 'drop' }, 'a presenter beat risen in and dropped out'],
+    [{ fromMs: 4000, toMs: 8000, kind: 'presenter', height: 0.83, enter: 'slide-in', exit: 'slide-out' }, 'a presenter beat slid in and out'],
+    [{ fromMs: 4000, toMs: 5000, kind: 'punch', zoom: 1.2 }, 'a punch'],
+  ];
+  const rest = (m: ReturnType<typeof momentFrames>[number] | undefined) => ({ box: m && m.kind !== 'corner' && m.kind !== 'punch' ? m.box : corner, deg: m?.lean ?? 0 });
+  const same = (x: number, y: number) => Math.abs(x - y) < 1e-9;
+  for (const [moment, name] of kinds) {
+    for (const edge of ['in a window', 'at its edges'] as const) {
+      it(`${name} ${edge}: he moves on no frame outside its spans, and in each`, () => {
+        const windows = edge === 'in a window' ? [win(0, 12000)] : [win(moment.fromMs, moment.toMs)];
+        const modes: RenderNarratorModes = { moments: [moment] };
+        const input = { modes, windows: narratorWindowFrames(windows, FPS), corner, width: W, height: H, fps: FPS, frames: 360 };
+        const frames = modeFrames(input);
+        const [m] = momentFrames(input);
+        const spans = momentMoves(m!, FPS);
+        const inSpan = (f: number) => spans.some(([a, b]) => f >= a && f < b);
+        const moved = frames.map((x, f) => {
+          const r = rest(f >= m!.from && f < m!.to ? m : undefined);
+          const box = x.box;
+          return !(x.dx === 0 && x.dy === 0 && x.eyes === 0 && x.squash === NO_SQUASH && same(x.deg, r.deg) && (x.zoom?.dy ?? 0) === 0 && same(box.left, r.box.left) && same(box.top, r.box.top) && same(box.unit, r.box.unit));
+        });
+        const outside = moved.flatMap((v, f) => (v && !inSpan(f) ? [f] : []));
+        expect(outside).toEqual([]);
+        for (const [a, b] of spans) if (b > a) expect(moved.slice(a, b).some(Boolean)).toBe(true);
+      });
+    }
+  }
 });

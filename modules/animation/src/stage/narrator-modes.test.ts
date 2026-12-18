@@ -35,6 +35,7 @@ import {
   cornerFrames,
   modeOverlaps,
   modeSentences,
+  movesAtCut,
   narrate,
   narratorOverlaps,
   overlayTrack,
@@ -547,6 +548,9 @@ describe("the presenter check's modes lines", () => {
     expect(check({ band: 2 }).ok).toBe(false);
     expect(check({ label: 1 }).ok).toBe(false);
     expect(check({ short: 1 }).ok).toBe(false);
+    // A move of his at a cut (KI-852); a report written before the count reads as none.
+    expect(check({}).detail).toContain('0 moment(s) off their rules, 0 move(s) at a cut');
+    expect(check({ atCut: 1 })).toMatchObject({ ok: false, detail: expect.stringContaining('1 move(s) at a cut') });
     const warned = check({ presenter: 1, shares: { ...tally.shares, presenter: 0.03 } });
     expect(warned.ok).toBe(true);
     expect(warned.detail).toContain('warning: 1 presenter beat(s), under the 3 aimed for; presenter beats 3% of the story, under 6%');
@@ -775,8 +779,9 @@ describe('a shot left empty is his to present (KI-799)', () => {
 
 describe("the cuts beside a presenter beat's camera room are joined (KI-800)", () => {
   // The camera variant of the room (a profile that asks for it; Say What?'s falls back on it where no staging fits),
-  // and the last shot cut in two of one place, 350 ms before the story's last line: his beat for that line starts 150 ms
-  // into the second, so the shot opens on the beat's framing, a little closer than the first one ends on.
+  // and the last shot cut in two of one place, 350 ms before the story's last line: his beat for that line, due 150 ms
+  // into the second, starts on the cut (KI-852: his moves keep clear of a cut but for starting or ending on it), so the
+  // shot opens on the beat's framing, a little closer than the first one ends on.
   const CAMERA = { ...PROFILE, modes: { ...MODES, presenter: { ...MODES.presenter, room: 'camera' } } } as unknown as ChannelNarrator;
   const lastLine = sentencesOf(timelineCaptionWords(words, TITLE_MS, 1e9)).at(-1)!;
   const cut = lastLine.startMs - 350 - TITLE_MS;
@@ -797,7 +802,9 @@ describe("the cuts beside a presenter beat's camera room are joined (KI-800)", (
 
   it('without the join, the cut into the beat’s shot changes the framing a little: a jump the continuity check names', () => {
     expect(left.n.modes!.params.get('SH008b')).toMatchObject({ how: 'camera' });
-    expect(left.reports.find((r) => r.id === 'SH008b')!.notes.join(' ')).toContain('the shot opens on it: a move faster than a snap beside a cut reads as a jump (KI-800)');
+    const beat = left.n.assembled.spec.narrator!.modes!.moments.find((m) => m.kind === 'presenter' && m.fromMs >= cut)!;
+    expect(beat.fromMs).toBe(cut + left.n.assembled.offsetMs);
+    expect(left.reports.find((r) => r.id === 'SH008b')!.notes.join(' ')).toContain("the camera eases to zoom 1.02 for the narrator's presenter beat");
     expect(cameraOf(left.n, 'SH008b')[0]).toMatchObject({ atMs: 0, zoom: 1.02 });
     expect(cameraOf(left.n, 'SH008')).toEqual([{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }]);
     expect(reframes(left.n)).toEqual(['REFRAME SH008→SH008b: zoom 1.00→1.02, the picture moves 0.9% of the frame']);
@@ -897,5 +904,69 @@ describe('no one walks on or off past him on their way (KI-814)', () => {
       expect(beat(kept.n)).toEqual(beat(alone.n));
       expect([kept.n.report.overlaps, kept.n.check.ok]).toEqual([0, true]);
     });
+  });
+});
+
+describe('his moves keep clear of the cuts of the picture (KI-852)', () => {
+  // Render 4's SH019 opened on his corner already sliding out of the way, in another pose, for a peek a fifth of a
+  // second on: a move of his the picture cuts across reads as a jolt. Each move (his corner's going and coming, his way
+  // in, his way out) starts or ends on a cut, or keeps ACTION_CUT_GAP_MS from it.
+  const base = narrated(PROFILE);
+  const off = base.assembled.offsetMs;
+  const narr = (n: Narrated) => n.assembled.spec.narrator!;
+  const cutsOf = (n: Narrated) => n.assembled.spec.scenes.slice(1).map((s, i) => narratorCutMs(n.assembled.spec.scenes[i]!, s));
+  const peek = narr(base).modes!.moments.find((m) => m.kind === 'peek')!;
+  const pop = narr(base).modes!.moments.find((m) => m.kind === 'pop')!;
+  /** The story with the shot about `ms` (the spec's timeline) cut in two there (its halves with no talk and a still camera, both of which time on the whole shot's clock). */
+  const split = (ms: number) => {
+    const at = ms - off;
+    const host = scenes.find((x) => x.startMs + 1000 < at && x.endMs - 1000 > at)!;
+    const p = host.params as RenderStageParams;
+    const half = { ...host, params: { ...p, actors: p.actors.map((y) => ({ ...y, talk: [] })), camera: { keys: still } } };
+    return scenes.flatMap((x) => (x === host ? [{ ...half, endMs: at }, { ...half, id: `${x.id}b`, startMs: at }] : [x]));
+  };
+  const sides = (m: (typeof peek), ms: number) => [...new Set(movesAtCut(m, narr(base).windows, [ms], FPS).map((h) => `${h.side} ${h.ms}`))];
+  const clear = (n: Narrated) => {
+    for (const m of narr(n).modes!.moments) expect(movesAtCut(m, narr(n).windows, cutsOf(n), FPS), `the ${m.kind} at ${m.fromMs}`).toEqual([]);
+    expect(n.report.modes!.atCut).toBe(0);
+    expect(narratorModeIssues(narr(n).modes!, narr(n).windows)).toEqual([]);
+    expect(n.check.ok).toBe(true);
+    expect(n.check.detail).toContain('0 move(s) at a cut');
+  };
+
+  it('names the moves a cut meets, on the side of the moment they are on, and none that start or end on it', () => {
+    // The peek's corner slides out of the way over the frames before it (it starts inside a window).
+    expect(sides(peek, peek.fromMs - 150)).toEqual([`enter ${peek.fromMs - 150}`]);
+    expect(sides(peek, peek.fromMs - 400)).toEqual([`enter ${peek.fromMs - 400}`]);
+    expect(sides(peek, peek.fromMs - 600)).toEqual([]);
+    expect(sides(peek, peek.fromMs)).toEqual([]);
+    // The pop ducks out, and his corner comes back after it.
+    expect(sides(pop, pop.toMs - 100)).toEqual([`exit ${pop.toMs - 100}`]);
+    expect(sides(pop, pop.toMs + 150)).toEqual([`exit ${pop.toMs + 150}`]);
+    expect(sides(pop, pop.toMs)).toEqual([]);
+    // Held in the middle, he moves on no cut.
+    expect(sides(pop, Math.round((pop.fromMs + pop.toMs) / 2))).toEqual([]);
+  });
+
+  it('on the stand-in story none of his moves meets a cut, and the report counts none', () => clear(base));
+
+  it('a peek due just after a cut starts on it: his corner leaves with the shot before, and he peeks in with the next', () => {
+    const n = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, split(peek.fromMs - 150));
+    const moved = narr(n).modes!.moments.find((m) => m.kind === 'peek')!;
+    expect(moved).toMatchObject({ fromMs: peek.fromMs - 150, toMs: peek.toMs });
+    clear(n);
+  });
+
+  it('a pop his corner would come back from across a cut ends on it', () => {
+    const n = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, split(pop.toMs + 150));
+    expect(narr(n).modes!.moments.find((m) => m.kind === 'pop')).toMatchObject({ fromMs: pop.fromMs, toMs: pop.toMs + 150, exit: 'duck' });
+    clear(n);
+  });
+
+  it('a pop a cut would cut short of its least length is not made, and the plan says why', () => {
+    const n = narrated(PROFILE, SAY_WHAT_CAPTION_LOOK, split(pop.toMs - 100));
+    expect(narr(n).modes!.moments.some((m) => m.kind === 'pop' && m.fromMs === pop.fromMs)).toBe(false);
+    expect(n.modes!.notes).toContain(`no pop-up at ${(pop.fromMs / 1000).toFixed(1)} s: its moves meet a cut, and starting or ending on it leaves it off the profile's length (KI-852)`);
+    clear(n);
   });
 });

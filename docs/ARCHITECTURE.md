@@ -4886,6 +4886,17 @@ or a drawing.
   his sizes keeps left by what takes his art out of the captions' band in
   the pose that frame shows, never further than its two ends keep out
   themselves. The planner's tally and the renderer read the same frames.
+- His moves and the cuts (KI-852, SW-114): `momentMoves`
+  (`compositions/narrator-modes.ts`) gives each move the renderer draws
+  for a moment of his (his corner's going and coming, his way in, his way
+  out, a punch's shake) as its own span of frames; `movesAtCut`
+  (`stage/narrator.ts`) names each cut one meets, inside it or within
+  `ACTION_CUT_GAP_MS` of it, other than at its ends. `planModes` starts a
+  presenter beat, a pop or a peek whose way in meets one on it, ends one
+  whose way out meets one on it, and does not make one it cannot clear; a
+  slide at a window's edge that would meet one is left to the profile's
+  return. The tally's `atCut` counts what is left; the presenter check
+  fails on any.
 - Cut off by the frame (KI-801, `cutOffAt` in `stage/motion.ts`,
   `cropFlags` in `stage/continuity.ts`): every camera change of the build
   is made to hold everyone on stage with a margin, so a person cut by the

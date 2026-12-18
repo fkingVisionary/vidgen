@@ -59,6 +59,7 @@ import {
   longestStillMs,
   modeFrames,
   modeShares,
+  momentMoves,
   MOUTH_RULE,
   msToFrame,
   narratorBox,
@@ -1562,8 +1563,34 @@ export function emptyShotBeats(a: {
   return out;
 }
 
-/** How far an action in place keeps from a cut of the picture, before and after (planModes). */
+/** How far an action in place keeps from a cut of the picture, before and after (planModes); a moment's moves too (KI-852). */
 export const ACTION_CUT_GAP_MS = 200;
+/** The step an action due where it does not fit moves on by, in its line (planModes). */
+const ACTION_STEP_MS = 100;
+
+/**
+ * The cuts a moment's moves meet (KI-852): each move as the renderer draws it (momentMoves: his corner's dip or slide
+ * out of the way, his way in, his way out, his corner's way back) with a cut of the picture (ms, a scene's start) inside
+ * it or within ACTION_CUT_GAP_MS of it, other than on its first frame or just after its last; each with the side of the
+ * moment the move is on. The picture changing while he moves reads as a jolt: render 4's SH019 opened on his corner
+ * already sliding out of the way, in another pose, for a peek a fifth of a second on.
+ */
+export function movesAtCut(m: RenderNarratorMoment, windows: readonly Pick<RenderNarratorWindow, 'fromMs' | 'toMs'>[], cuts: readonly number[], fps: number): { side: 'enter' | 'exit'; ms: number }[] {
+  const from = msToFrame(m.fromMs, fps);
+  const to = msToFrame(m.toMs, fps);
+  const w = windows.find((x) => m.fromMs >= x.fromMs && m.toMs <= x.toMs);
+  const onBefore = !!w && from > msToFrame(w.fromMs, fps);
+  const onAfter = !!w && to < msToFrame(w.toMs, fps);
+  const gap = msToFrame(ACTION_CUT_GAP_MS, fps);
+  const out: { side: 'enter' | 'exit'; ms: number }[] = [];
+  for (const [s, e] of momentMoves({ kind: m.kind, from, to, ...narratorMomentEdges(m), onBefore, onAfter }, fps)) {
+    for (const ms of cuts) {
+      const c = msToFrame(ms, fps);
+      if (c !== s && c !== e && c > s - gap && c < e + gap) out.push({ side: s + e < from + to ? 'enter' : 'exit', ms });
+    }
+  }
+  return out;
+}
 
 /**
  * His modes over a story (SW-042), planned from its lines: where he steps in large (presenter beats: the set-up, a
@@ -1616,6 +1643,24 @@ export function planModes(a: ModePlanInput): ModePlan {
   };
   const changeGap = M.changeGapMs;
   const cornerGap = Math.max(M.minCornerMs, changeGap);
+  // The picture's cuts (not the video's start or end), and a moment's span with its moves clear of them (KI-852): an
+  // entrance that meets one starts on it (his corner slides or dips out of the way at the end of the shot before, and he
+  // comes in with the next), ending where it did (a line's end, a window's) while its length stays within [min, max];
+  // an exit that meets one ends on it. Null: none clear, or not within [min, max].
+  const cuts = at.slice(1, n);
+  const clearOfCuts = (make: (from: number, to: number) => RenderNarratorMoment, from0: number, to0: number, min: number, max: number): [number, number] | null => {
+    let from = from0;
+    let to = to0;
+    for (let k = 0; k < 3; k++) {
+      const hit = movesAtCut(make(from, to), windows, cuts, fps)[0];
+      if (!hit) return (from === from0 && to === to0) || (to - from >= min && to - from <= max) ? [from, to] : null;
+      if (hit.side === 'enter') {
+        from = hit.ms;
+        to = clamp(to, from + min, from + max);
+      } else to = hit.ms;
+    }
+    return null;
+  };
   /** The frames of [from, to) on which a standing box's art (from its antennae down, left of its widest reach) meets a face, a pop or a label. */
   const meetsFaces = (box: NarratorCanvas, from: number, to: number, poses: readonly PresenterPose[], lean?: ReturnType<typeof placeLean>) => {
     const zone: NarratorBox = { x0: 0, x1: Math.min(1, artRightBelow(box, 0, poses, lean) / W + 0.01), y0: Math.max(0, (box.top + FIGURE_BOX.y0 * box.unit) / H - 0.02), y1: 1 };
@@ -1707,6 +1752,19 @@ export function planModes(a: ModePlanInput): ModePlan {
       }
       if (to - from < M.presenter.ms.min) to = Math.min(s1, from + M.presenter.ms.min);
       if (w.toMs - to < 700) to = w.toMs;
+      const beat = (f: number, t: number): RenderNarratorMoment => {
+        const nextLine = a.sentences.findIndex((y) => y.startMs >= t);
+        const enter = f === w.fromMs ? (c.handover ? 'slide-in' : 'rise') : 'spring';
+        const exit = t === w.toMs ? (nextLine >= 0 && cues[nextLine]!.handover ? 'slide-out' : 'drop') : 'spring';
+        return { fromMs: Math.round(f), toMs: Math.round(t), kind: 'presenter', height: M.presenter.height, enter, exit };
+      };
+      // Its moves clear of the cuts (KI-852).
+      const clear = clearOfCuts(beat, from, to, M.presenter.ms.min, M.presenter.ms.max);
+      if (!clear) {
+        notes.push(`no presenter beat at ${(from / 1000).toFixed(1)} s: its moves meet a cut, and starting or ending on it leaves it off the profile's length (KI-852)`);
+        continue;
+      }
+      [from, to] = clear;
       if (to - from < M.presenter.ms.min || to - from > M.presenter.ms.max || to > s1 + 1) continue;
       if (!free(from, to, cornerGap) || (chosen().reduce((t, m) => t + m.toMs - m.fromMs, 0) + to - from) / a.durationMs > M.shares.presenter.max) continue;
       // Made in the shot as the plan has it: a camera joined to a room's beside it stays joined where this beat leaves it
@@ -1720,12 +1778,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       }
       params.set(a.scenes[si]!.id, { params: made.params, how: made.how, notes: [...(was?.notes ?? []), ...made.notes], ...(was?.joins ? { joins: was.joins } : {}) });
       room[made.how]++;
-      const atStart = from === w.fromMs;
-      const atEnd = to === w.toMs;
-      const nextLine = a.sentences.findIndex((y) => y.startMs >= to);
-      const enter = atStart ? (c.handover ? 'slide-in' : 'rise') : 'spring';
-      const exit = atEnd ? (nextLine >= 0 && cues[nextLine]!.handover ? 'slide-out' : 'drop') : 'spring';
-      place({ fromMs: Math.round(from), toMs: Math.round(to), kind: 'presenter', height: M.presenter.height, enter, exit });
+      place(beat(from, to));
       spans.push({ fromMs: from, toMs: to, pose: 'front' });
       joinAround(si);
     }
@@ -1742,8 +1795,16 @@ export function planModes(a: ModePlanInput): ModePlan {
     if (placed.length >= M.reaction.maxPerStory) break;
     const last = x.words[x.words.length - 1];
     const start = c.question && last ? last.startMs - 100 : (c.stressMs ?? x.startMs) - 100;
-    const from = Math.round(Math.max(x.startMs - 100, start));
-    const to = Math.round(from + clamp(x.endMs + 500 - from, M.reaction.ms.min, reactionMs));
+    const from0 = Math.round(Math.max(x.startMs - 100, start));
+    const reaction = (f: number, t: number): RenderNarratorMoment =>
+      M.reaction.kind === 'pop' ? { fromMs: f, toMs: t, kind: 'pop', height: M.reaction.height, ...(c.question ? { exit: 'duck' as const } : {}) } : { fromMs: f, toMs: t, kind: 'punch', zoom: M.reaction.zoom ?? 1.2 };
+    // Its moves clear of the cuts (KI-852).
+    const clear = clearOfCuts(reaction, from0, Math.round(from0 + clamp(x.endMs + 500 - from0, M.reaction.ms.min, reactionMs)), M.reaction.ms.min, reactionMs);
+    if (!clear) {
+      notes.push(`no ${M.reaction.kind === 'pop' ? 'pop-up' : 'punch'} at ${(from0 / 1000).toFixed(1)} s: its moves meet a cut, and starting or ending on it leaves it off the profile's length (KI-852)`);
+      continue;
+    }
+    const [from, to] = clear;
     const w = windowOf(from, to);
     if (!w || from - w.fromMs < 600 || w.toMs - to < 600) continue;
     if (placed.some((m) => Math.abs(m.fromMs - from) < M.reaction.gapMs)) continue;
@@ -1753,7 +1814,7 @@ export function planModes(a: ModePlanInput): ModePlan {
       notes.push(`no pop-up at ${(from / 1000).toFixed(1)} s: a face of the story is where he would stand`);
       continue;
     }
-    place(M.reaction.kind === 'pop' ? { fromMs: from, toMs: to, kind: 'pop', height: M.reaction.height, ...(c.question ? { exit: 'duck' as const } : {}) } : { fromMs: from, toMs: to, kind: 'punch', zoom: M.reaction.zoom ?? 1.2 });
+    place(reaction(from, to));
     spans.push({ fromMs: from, toMs: to, pose: 'front', expression: c.question ? 'skeptical' : 'shocked' });
   }
 
@@ -1765,12 +1826,19 @@ export function planModes(a: ModePlanInput): ModePlan {
   for (const [i, x] of a.sentences.entries()) {
     if (moments.filter((m) => m.kind === 'peek').length >= M.peek.maxPerStory) break;
     if (!cues[i]!.hedge) continue;
-    const from = Math.round(x.startMs - 150);
-    const to = Math.round(from + clamp(x.endMs + 300 - from, M.peek.ms.min, M.peek.ms.max));
+    const from0 = Math.round(x.startMs - 150);
+    const peek = (f: number, t: number): RenderNarratorMoment => ({ fromMs: f, toMs: t, kind: 'peek', height: M.peek.height, faceX: PEEK_PLACE.faceX });
+    // Its moves clear of the cuts (KI-852).
+    const clear = clearOfCuts(peek, from0, Math.round(from0 + clamp(x.endMs + 300 - from0, M.peek.ms.min, M.peek.ms.max)), M.peek.ms.min, M.peek.ms.max);
+    if (!clear) {
+      notes.push(`no peek at ${(from0 / 1000).toFixed(1)} s: its moves meet a cut, and starting or ending on it leaves it off the profile's length (KI-852)`);
+      continue;
+    }
+    const [from, to] = clear;
     const w = windowOf(from, to);
     if (!w || from - w.fromMs < 600 || w.toMs - to < 600 || !free(from, to, cornerGap)) continue;
     if (meetsFaces(peekBox, from, to, ['front'], placeLean(peekBox, PEEK_PLACE))) continue;
-    place({ fromMs: from, toMs: to, kind: 'peek', height: M.peek.height, faceX: PEEK_PLACE.faceX });
+    place(peek(from, to));
     spans.push({ fromMs: from, toMs: to, pose: 'front', expression: 'skeptical' });
   }
 
@@ -1787,8 +1855,11 @@ export function planModes(a: ModePlanInput): ModePlan {
     const awayAfter = beforeAway ? a.plan.states[sceneAt(w.toMs + 1)] : null;
     const out = beforeAway && awayAfter === 'template' && !moments.some((m) => m.toMs === w.toMs) && free(w.toMs - edgeMs, w.toMs, changeGap);
     if (w.toMs - w.fromMs < 2 * edgeMs + 400) return;
-    if (inn) place({ fromMs: w.fromMs, toMs: w.fromMs + edgeMs, kind: 'corner', enter: 'slide-in' });
-    if (out) place({ fromMs: w.toMs - edgeMs, toMs: w.toMs, kind: 'corner', exit: 'slide-out' });
+    // Each clear of the cuts (KI-852): else the profile's return, as the renderer draws it.
+    const slideIn: RenderNarratorMoment = { fromMs: w.fromMs, toMs: w.fromMs + edgeMs, kind: 'corner', enter: 'slide-in' };
+    const slideOut: RenderNarratorMoment = { fromMs: w.toMs - edgeMs, toMs: w.toMs, kind: 'corner', exit: 'slide-out' };
+    if (inn && !movesAtCut(slideIn, windows, cuts, fps).length) place(slideIn);
+    if (out && !movesAtCut(slideOut, windows, cuts, fps).length) place(slideOut);
   });
 
   // ── His actions in place: one a sentence at most, actions.gapMs apart, clear of every change of mode.
@@ -1829,9 +1900,11 @@ export function planModes(a: ModePlanInput): ModePlan {
       if (at.some((t, j) => j > 0 && j < n && t > from - ACTION_CUT_GAP_MS && t < to + ACTION_CUT_GAP_MS)) return false;
       return !actions.some((y) => from < y.toMs + M.actions.gapMs && to + M.actions.gapMs > y.fromMs);
     };
-    // Where it is due, else a little later in its line (a word or two on), never past the line's end.
+    // Where it is due, else a little later in its line (the first ACTION_STEP_MS on that fits), never past the line's
+    // end: a moment moved onto a cut (KI-852) moves the changes after it a little, and a coarser step lost whole
+    // actions to it.
     let from = Math.round(p.fromMs);
-    while (!fits(from, from + len) && from + 400 + len <= x.endMs + 300) from += 400;
+    while (!fits(from, from + len) && from + ACTION_STEP_MS + len <= x.endMs + 300) from += ACTION_STEP_MS;
     const to = from + Math.round(len);
     if (!fits(from, to)) continue;
     actions.push({ fromMs: from, toMs: to, kind: p.kind, ...(p.toward ? { toward: { x: round3(p.toward.x), y: round3(p.toward.y) } } : {}), host });
@@ -1909,6 +1982,7 @@ export function planModes(a: ModePlanInput): ModePlan {
     band: bandFrames,
     label: labelFrames,
     short: issues.length,
+    atCut: modes.moments.reduce((t, m) => t + movesAtCut(m, windows, cuts, fps).length, 0),
   };
   if (issues.length) notes.push(...issues.map((x) => `narrator modes: ${x.path.join('.')}: ${x.message}`));
   return { modes, track, params, tally, frames, notes, presented };
@@ -2097,12 +2171,12 @@ export function presenterCheck(r: AnimationPresenterReport, scenes: readonly Nar
   // His modes (SW-042): a moment off its rules, or his art in the band or over the label, fails; a share or a count
   // outside the profile's aim is a warning in the detail.
   const m = r.modes;
-  const modesOk = m.short === 0 && m.band === 0 && m.label === 0;
+  const modesOk = m.short === 0 && m.band === 0 && m.label === 0 && (m.atCut ?? 0) === 0;
   const warn: string[] = [];
   if (modes && m.presenter < modes.presenter.perStory.min) warn.push(`${m.presenter} presenter beat(s), under the ${modes.presenter.perStory.min} aimed for`);
   if (modes && m.shares.presenter < modes.shares.presenter.min) warn.push(`presenter beats ${pct(m.shares.presenter)} of the story, under ${pct(modes.shares.presenter.min)}`);
   const room = m.room ? `; room: staging ${m.room.staging}, camera ${m.room.camera}, none ${m.room.none}` : '';
-  const modeDetail = `; modes: ${m.presenter} presenter beat(s) (${pct(m.shares.presenter)}), ${m.reactions} reaction(s), ${m.peeks ?? 0} peek(s), ${m.actions ?? 0} action(s)${room}; ${m.band} frame(s) in the captions' band, ${m.label} over the label, ${m.short} moment(s) off their rules${warn.length ? `; warning: ${warn.join('; ')}` : ''}`;
+  const modeDetail = `; modes: ${m.presenter} presenter beat(s) (${pct(m.shares.presenter)}), ${m.reactions} reaction(s), ${m.peeks ?? 0} peek(s), ${m.actions ?? 0} action(s)${room}; ${m.band} frame(s) in the captions' band, ${m.label} over the label, ${m.short} moment(s) off their rules, ${m.atCut ?? 0} move(s) at a cut${warn.length ? `; warning: ${warn.join('; ')}` : ''}`;
   return { name: 'presenter', ok: ok && modesOk, detail: detail + modeDetail + empty };
 }
 

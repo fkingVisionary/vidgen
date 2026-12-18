@@ -92,6 +92,7 @@ export {
   modeFrames,
   modeShares,
   momentFrames,
+  momentMoves,
   modeLimits,
   narratorBox,
   narratorWindowFrames,
