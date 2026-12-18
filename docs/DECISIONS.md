@@ -4590,3 +4590,42 @@ one-shot flashback to the roof at dawn, amid the hangar at midday, as daylight, 
 time, and it did not reach SH109 and SH110, five shots from the hangar); reading the time from the narration's clock
 ("five twenty-one in the morning"), which needs the place's sunrise for the date; reading "early morning" as pre-dawn
 always, which darkens every sunny early-morning shot.
+
+## SW-106: Someone already in a place walks across it to where the shot has them
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: no new service, no paid call, no change
+to the approved look or to any prompt the owner approved). KI-844.
+
+- **Why.** A place keeps everyone where they stood when the story was last in it (`keepBlocking`: no one jumps at a
+  cut), and a person stood at one spot through a shot, coming on or going off only at a side. So someone already in a
+  place could not cross it to the thing they act on: story 1's robber swung his sledgehammer at the glass pyramid from a
+  third of the frame away, where he had stood by the helicopter.
+- **What is decided.** Someone standing here at the cut whom the shot draws walking (a run of walking poses, then a
+  standing one; from the first frame, the walk starts at the cut) walks across the floor from where they stood to where
+  the staging would stand them, over that run: at least 10% of the frame and 0.6 s, no faster than three of their
+  heights a second, speeding up from a stand and slowing to one over 0.3 s. A run of walking poses on to their walk off
+  stays that walk off. The walk is kept only where it passes no one at their height, keeps their feet on the floor, adds
+  no overlap and no one in front of the action, in the narrator's corner or in a solid thing, and puts no head where
+  they end on the set's painted lines (over 12%) that was not there where they set off; else the nearest spot within 6%
+  of the frame that is; else they stand where they stood. They face the way they walk and turn to the group as they
+  stop; the place keeps them where they ended.
+- **What is built.** `StageActor.walk` (`atMs`, `ms`, `from`) in the render contract, checked not to start before they
+  enter nor end after they exit; `walkDoneAt` and `actorXAt` in `stage-motion.ts`, which the renderer slides the drawing
+  by and the camera, captions and continuity checks read; `walksAcross` (`stage/walking.ts`), run in `build.ts` after
+  `waysClear` and before `stillWhenStanding`, which shows the walking poses only while they walk; `passedAcross` and the
+  facing in `facedBy` (`stage/places.ts`).
+- **Cost.** None: staging is code, and no drawing or paid call is added.
+- **Tests.** 14 unit (`walk-across.test.ts`, `stage-motion.test.ts`, `render-spec.test.ts`, `heads.test.ts`); of 20
+  deliberate breaks, every one failed a test (one, a walk at an even pace with no ramps, after a check was tightened).
+  Story 1 (no spend): the robber walks from 0.64 to 0.39 of the frame in SH124 and stands at the pyramid through SH034
+  to SH040 and in SH109; empty shots and continuity flags unchanged; heads on set lines 28 to 30.
+- **Left.** Where the robber sets off in SH123 and SH124 (0.64, where the place's spots now stand him ahead of the walk)
+  his head is 13 to 14% on the roof's lines. A walk is checked against the people it passes, not the set's things (the
+  ladder's rails drawn over him as he passes). Only someone standing here at the cut whom the shot draws walking walks
+  across. Where a thing is in the painted set (the cash cage's lock, SH039) is still not known without a paid reading of
+  the set.
+
+Alternatives not taken: standing them at the thing from the cut (a jump, what `keepBlocking` stops); a pop out and back
+in where they are needed (seen as a vanish); walking off and back on (an out and back, KI-795); a path round whoever
+stands on the way (one floor line: a walk that would pass someone is refused, and the nearest spot or where they stood
+is kept instead).

@@ -6,7 +6,9 @@ import {
   EXIT_DRAWN_SEC,
   FLIGHT_MOTION,
   actorBob,
+  WALK_RAMP_MS,
   actorMotionAt,
+  actorXAt,
   castGradeOf,
   cameraAt,
   cameraTransform,
@@ -32,6 +34,7 @@ import {
   STAGE_SPRINGS,
   stageMotionOf,
   turnAbout,
+  walkDoneAt,
 } from './stage-motion.ts';
 
 const close = (a: number, b: number, digits = 6) => expect(a).toBeCloseTo(b, digits);
@@ -465,5 +468,45 @@ describe('what rides on a shape (KI-806)', () => {
     expect([0, 999, 1000, 2000, 3000, 3001].map((ms) => ridesShownAt(host, ms))).toEqual([false, false, true, true, true, false]);
     expect([0, 1000, 9000].map((ms) => ridesShownAt({ atMs: 1000 }, ms))).toEqual([false, true, true]);
     expect(ridesShownAt(undefined, 0)).toBe(true);
+  });
+});
+
+describe('a walk across the floor (KI-844)', () => {
+  const walk = { atMs: 400, ms: 2520 };
+  it('sets off from a stand, keeps an even pace and comes to a stand where it ends', () => {
+    expect(walkDoneAt(walk, 0)).toBe(0);
+    expect(walkDoneAt(walk, 400)).toBe(0);
+    expect(walkDoneAt(walk, 2920)).toBe(1);
+    expect(walkDoneAt(walk, 9000)).toBe(1);
+    close(walkDoneAt(walk, 400 + 1260), 0.5);
+    // Never back, never a jump: each step a little on from the last, the steps even between the ramps.
+    let last = 0;
+    const steps: number[] = [];
+    for (let ms = 400; ms <= 2920; ms += 10) {
+      const now = walkDoneAt(walk, ms);
+      expect(now).toBeGreaterThanOrEqual(last);
+      steps.push(now - last);
+      last = now;
+    }
+    expect(Math.max(...steps)).toBeLessThan(0.01);
+    close(walkDoneAt(walk, 400 + WALK_RAMP_MS + 500) - walkDoneAt(walk, 400 + WALK_RAMP_MS + 400), walkDoneAt(walk, 400 + WALK_RAMP_MS + 1500) - walkDoneAt(walk, 400 + WALK_RAMP_MS + 1400));
+    // Slower at the ends than between them; a short walk ramps over a third of it each way.
+    expect(walkDoneAt(walk, 450)).toBeLessThan((50 / 2520) * 0.5);
+    expect(1 - walkDoneAt(walk, 2870)).toBeLessThan((50 / 2520) * 0.5);
+    close(walkDoneAt({ atMs: 0, ms: 600 }, 300), 0.5);
+  });
+
+  it("puts the actor's feet on the way from where it sets off to their spot, and slides the drawing there", () => {
+    const a = { x: 0.38, y: 0.9, height: 0.4, enter: { atMs: 0, from: 'here' as const }, walk: { ...walk, from: 0.64 } };
+    close(actorXAt(a, 0), 0.64);
+    close(actorXAt(a, 2920), 0.38);
+    expect(actorXAt({ x: 0.38 }, 1000)).toBe(0.38);
+    const fps = 30;
+    const [w, h] = [1920, 1080];
+    // Before setting off, drawn at where it sets off; once there, at its spot.
+    close(actorMotionAt(a, 0, fps, 'calm', w, h)!.dx, (0.64 - 0.38) * w);
+    close(actorMotionAt(a, 90, fps, 'calm', w, h)!.dx, 0);
+    close(actorMotionAt(a, 45, fps, 'calm', w, h)!.dx, (actorXAt(a, 1500) - 0.38) * w);
+    expect(actorMotionAt({ ...a, walk: undefined }, 45, fps, 'calm', w, h)).toEqual({ dx: 0, dy: 0, scale: 1 });
   });
 });

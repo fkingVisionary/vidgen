@@ -1,6 +1,7 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StagePose } from '@docengine/core';
 import { poseIndexAt } from '@docengine/render';
 import { ARRIVE_MS, SEATED, SEATED_POSE } from './places.ts';
+import { FRAME_ASPECT } from './rules.ts';
 import { spritePath } from './types.ts';
 
 // ── No one walks on the spot (SYS-1) ──────────────────────────────────────────────────────────────────────────────
@@ -129,10 +130,77 @@ export function walksOnAndOff(p: RenderStageParams, o: { hold?: ReadonlySet<stri
   return { params: { ...p, actors }, notes: [`${notes.join('; ')} (SYS-1)`], off };
 }
 
-/** Where a person moves in a shot: walking on (until they arrive) and walking off (from setting off to the end). */
+// ── Walking across the floor (KI-844) ────────────────────────────────────────────────────────────────────────────────
+//
+// A person already standing in a place when a shot of it starts stands where they stood (CUT-2, keepBlocking): a cut
+// back to a place never moves them. The plan may have them cross it in the shot, to the thing they act on: story 1's
+// plan walked the robber from the helicopter to the glass roof he breaks in by (SH124, drawn striding and then walking
+// armed), and the place kept him by the helicopter, 38% of the frame away, standing (his walk stripped, SYS-1) for the
+// whole break-in. Such a person walks there instead: from where they stood to where the plan stages them, while it draws
+// them walking.
+
+/** A walk across shorter than this share of the frame's width is no walk: they stand where they stood. */
+export const WALK_MIN = 0.1;
+/** No walk across is quicker than this (ms). */
+export const WALK_MIN_MS = 600;
+/** No one walks across faster than this many of their own heights a second (a brisk cartoon walk is about 1.5, a run 3). */
+export const WALK_PACE = 3;
+/** Where the plan's spot is not kept, the nearest of these either side of it (shares of the frame's width) that is. */
+export const WALK_NEAR = [0.01, 0.02, 0.03, 0.04, 0.05, 0.06] as const;
+
+/**
+ * Where someone walks across the floor in a shot (KI-844): someone already standing here at the cut (`hold`, standing
+ * from the cut) whom the plan (`staged`, the shot as planned before the place kept anyone where they stood) stands
+ * WALK_MIN or more of the frame from where they stand, and draws walking (a run of poses drawn on the move, movingAs)
+ * until a pose of theirs not drawn so, or to the shot's end when they do not walk off, walks there over that run: no
+ * quicker than WALK_MIN_MS, nor faster than WALK_PACE. Each walk is kept where it passes no one (`passes`) and the shot
+ * with it is as good as without (`ok`: no one more overlapping, in the narrator's corner, in front of a large object or
+ * in a solid thing, nor off the floor, nor their head put on the set's painted lines); where the plan's spot is not
+ * kept, the nearest WALK_NEAR of it that is (the shorter walk first); else they stand where they stood, as before.
+ */
+export function walksAcross(
+  p: RenderStageParams,
+  staged: RenderStageParams,
+  sceneMs: number,
+  o: { hold: ReadonlySet<string>; ok: (before: RenderStageParams, after: RenderStageParams) => boolean; passes: (a: StageActor, all: readonly StageActor[]) => readonly StageActor[] },
+): { params: RenderStageParams; notes: string[] } {
+  let q = p;
+  const walked: string[] = [];
+  for (const a of p.actors) {
+    const plan = staged.actors.find((y) => y.id === a.id);
+    if (!plan || !o.hold.has(a.id) || a.walk || a.enter.from !== 'here' || Math.abs(plan.x - a.x) < WALK_MIN) continue;
+    const poses = [...a.poses].sort((x, y) => x.atMs - y.atMs);
+    const first = poses.findIndex((x) => movingAs(x.sprite) === 'walk');
+    if (first < 0) continue;
+    const stop = poses.findIndex((x, k) => k > first && movingAs(x.sprite) !== 'walk');
+    // A run of walking poses on to their walk off is the walk off, not one across.
+    if (stop < 0 && a.exit) continue;
+    const atMs = first === 0 ? 0 : poses[first]!.atMs;
+    const endMs = stop < 0 ? sceneMs : poses[stop]!.atMs;
+    const ms = Math.round(endMs - atMs);
+    if (ms < WALK_MIN_MS) continue;
+    const back = Math.sign(a.x - plan.x);
+    const spots = [plan.x, ...WALK_NEAR.flatMap((d) => [plan.x + back * d, plan.x - back * d])].map((x) => Math.round(x * 1000) / 1000);
+    for (const x of spots) {
+      const heights = (Math.abs(x - a.x) * FRAME_ASPECT) / a.height;
+      if (Math.abs(x - a.x) < WALK_MIN || heights / (ms / 1000) > WALK_PACE) continue;
+      const walker: StageActor = { ...a, x, walk: { atMs, ms, from: a.x } };
+      const next = { ...q, actors: q.actors.map((y) => (y.id === a.id ? walker : y)) };
+      if (o.passes(walker, next.actors).length || !o.ok(q, next)) continue;
+      q = next;
+      walked.push(a.id);
+      break;
+    }
+  }
+  if (!walked.length) return { params: p, notes: [] };
+  return { params: q, notes: [`${walked.join(', ')} walk across to where the shot has them rather than stand where they stood (KI-844)`] };
+}
+
+/** Where a person moves in a shot: walking on (until they arrive), across the floor (KI-844) and off (from setting off to the end). */
 function movingSpans(a: StageActor, sceneMs: number): [number, number][] {
   const spans: [number, number][] = [];
   if (a.enter.from !== 'none' && a.enter.from !== 'here') spans.push([a.enter.atMs, a.enter.atMs + ARRIVE_MS]);
+  if (a.walk) spans.push([a.walk.atMs, a.walk.atMs + a.walk.ms]);
   if (a.exit && a.exit.to !== 'none') spans.push([a.exit.atMs, sceneMs]);
   return spans;
 }

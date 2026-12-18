@@ -1,5 +1,5 @@
 import type { NarratorBox, RenderStageParams, StageActor, StageProp } from '@docengine/core';
-import { cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
+import { actorXAt, cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } from '@docengine/render';
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import { isKept } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, halfWidth, isInsertCard } from './rules.ts';
@@ -126,7 +126,7 @@ export function figureAt(a: StageActor, ms: number, aspect?: SpriteAspect): Box 
   const h = a.height * (pose.scale ?? 1);
   const shape = aspect?.(pose.sprite);
   const hw = shape ? (h * shape) / FRAME_ASPECT / 2 : halfWidth({ height: h });
-  const x = a.x + poseShift({ height: a.height, flip: facingAt(a, ms) }, pose);
+  const x = actorXAt(a, ms) + poseShift({ height: a.height, flip: facingAt(a, ms) }, pose);
   return { x0: x - hw, x1: x + hw, y0: a.y - h, y1: a.y };
 }
 

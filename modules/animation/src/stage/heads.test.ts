@@ -515,6 +515,28 @@ describe('in the scene builder (KI-829)', () => {
     expect(moved(far)).toEqual([]);
   });
 
+  it('someone walking across the place (KI-844) stops short of a spot where their head would be on the lines', () => {
+    // a1 stood at 0.75 when the story was last here; this shot's plan walks them to 0.45, under a short beam painted
+    // across the crown there (0.43 to 0.47 of the frame).
+    const WALKING = 'cast/characters/crew/walking.png';
+    const walker = (x: number) => actor('a1', x, { poses: [pose(0), pose(400, WALKING), pose(2400)] });
+    const shots = [planned('SH001', 0, scene([actor('a1', 0.75)])), planned('SH002', MS, scene([walker(0.45)]))];
+    const beam: Line[] = [3, 8].map((u): Line => [0.43 * 960, crown.cy - crown.r - u, 0.47 * 960, crown.cy - crown.r - u]);
+    const a1Of = (b: ReturnType<typeof build>) => (b.final[1]!.params as RenderStageParams).actors.find((q) => q.id === 'a1')!;
+    // Without the lines, all the way.
+    const plain = a1Of(build(shots, false));
+    expect(plain.walk?.from).toBeCloseTo(0.75, 6);
+    expect(plain.x).toBeCloseTo(0.45, 6);
+    // With them, to the nearest spot clear of them, the shorter walk first.
+    const built = build(shots, beam);
+    const a1 = a1Of(built);
+    expect(a1.walk?.from).toBeCloseTo(0.75, 6);
+    expect(a1.x).toBeGreaterThan(0.45);
+    expect(a1.x - 0.45).toBeLessThanOrEqual(0.06 + 1e-9);
+    expect(personContact(a1, MS, { field: field(beam), shape: shapeOf, aspect })!).toBeLessThan(HEAD_LINES.over);
+    expect(personContact({ ...a1, x: 0.45, walk: undefined }, MS, { field: field(beam), shape: shapeOf, aspect })!).toBeGreaterThanOrEqual(HEAD_LINES.over);
+  });
+
   it('without the lines, or in a set not read, or seated, no one is moved for them', () => {
     const shots = [planned('SH001', 0, scene([actor('a1', 0.45)]))];
     const plain = build(shots, false).final[0]!.params as RenderStageParams;

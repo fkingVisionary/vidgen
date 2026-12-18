@@ -221,13 +221,36 @@ export const sideOffset = (side: StageActor['enter']['from'], footX: number, foo
 /** How long after setting off an actor walking or shrinking off is still drawn (s): the stage draws them no longer. */
 export const EXIT_DRAWN_SEC = 1.5;
 
+/** How long a walk across the floor (KI-844) takes to get up to its pace from a stand, and to come to a stop: this, at most a third of the walk. */
+export const WALK_RAMP_MS = 300;
+
+/**
+ * How far along a walk across the floor an actor is at a time (KI-844), 0 to 1: an even pace, speeding up from a stand
+ * at its start and slowing to one at its end over WALK_RAMP_MS each.
+ */
+export function walkDoneAt(walk: { atMs: number; ms: number }, ms: number): number {
+  const t = ms - walk.atMs;
+  if (t <= 0) return 0;
+  if (t >= walk.ms) return 1;
+  const ramp = Math.min(WALK_RAMP_MS, walk.ms / 3);
+  // The even pace (a share of the walk per ms) that covers it all with the two ramps.
+  const pace = 1 / (walk.ms - ramp);
+  if (t < ramp) return (pace * t * t) / (2 * ramp);
+  const left = walk.ms - t;
+  if (left < ramp) return 1 - (pace * left * left) / (2 * ramp);
+  return pace * (t - ramp / 2);
+}
+
+/** Where an actor's feet are across the frame at a time (KI-844): their x, or on their way there from where a walk across the floor sets off. */
+export const actorXAt = (a: Pick<StageActor, 'x' | 'walk'>, ms: number): number => (a.walk ? a.walk.from + (a.x - a.walk.from) * walkDoneAt(a.walk, ms) : a.x);
+
 /**
  * How the stage moves an actor on and off at a frame, as stage.tsx's Actor draws them (the KI-749 check of who a walk
  * passes uses it too): the slide of a walk on or off a side on its spring (px across and down, on a frame `width` by
- * `height`), and the size of a pop in or out where they stand (0..1). Null while they are not drawn: before they come
- * on, and EXIT_DRAWN_SEC after they set off.
+ * `height`) and of a walk across the floor (KI-844: from where it sets off, actorXAt), and the size of a pop in or out
+ * where they stand (0..1). Null while they are not drawn: before they come on, and EXIT_DRAWN_SEC after they set off.
  */
-export function actorMotionAt(actor: Pick<StageActor, 'x' | 'y' | 'height' | 'enter' | 'exit'>, frame: number, fps: number, motion: StageMotion, width: number, height: number): { dx: number; dy: number; scale: number } | null {
+export function actorMotionAt(actor: Pick<StageActor, 'x' | 'y' | 'height' | 'enter' | 'exit' | 'walk'>, frame: number, fps: number, motion: StageMotion, width: number, height: number): { dx: number; dy: number; scale: number } | null {
   const enterFrame = msToFrame(actor.enter.atMs, fps);
   if (frame < enterFrame) return null;
   const exitFrame = actor.exit ? msToFrame(actor.exit.atMs, fps) : null;
@@ -241,7 +264,8 @@ export function actorMotionAt(actor: Pick<StageActor, 'x' | 'y' | 'height' | 'en
   const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
   // A shrink away never passes nothing (KI-749: the cartoon's exit spring drew the drawing upside down).
   const scale = (actor.enter.from === 'none' ? enter : 1) * (actor.exit?.to === 'none' ? Math.max(0, 1 - leave) : 1);
-  return { dx: from.dx * (1 - enter) + to.dx * leave, dy: from.dy * (1 - enter) + to.dy * leave, scale };
+  const across = actor.walk ? (actorXAt(actor, (frame * 1000) / fps) - actor.x) * width : 0;
+  return { dx: from.dx * (1 - enter) + to.dx * leave + across, dy: from.dy * (1 - enter) + to.dy * leave, scale };
 }
 
 // ── Props ────────────────────────────────────────────────────────────────────
@@ -419,6 +443,8 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: St
   for (const a of p.actors) {
     if (a.enter.from !== 'here') spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
     if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + m.actionMs]);
+    // A walk across the floor moves them all the way (KI-844).
+    if (a.walk) spans.push([a.walk.atMs, a.walk.atMs + a.walk.ms]);
     a.poses.slice(1).forEach((x) => spans.push([x.atMs, x.atMs + m.squashMs]));
     (a.turns ?? []).forEach((t) => spans.push([t, t + m.squashMs]));
     if (calm) continue;

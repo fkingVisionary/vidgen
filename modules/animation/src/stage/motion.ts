@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop, type StagePose, type StageProp } from '@docengine/core';
-import { STAGE_MOTION, cameraAt, facingAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { STAGE_MOTION, actorXAt, cameraAt, facingAt, longestStillMs, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { aloftSpans } from './flight.ts';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
@@ -329,7 +329,7 @@ export function boxToHoldAt(p: RenderStageParams, ms: number, aspect?: SpriteAsp
   const drawn = (a: StageActor): [number, number] => {
     const pose = a.poses[poseIndexAt(a.poses, ms)]!;
     const half = poseHalf(a, pose, aspect);
-    const c = a.x + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
+    const c = actorXAt(a, ms) + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
     return [c - half, c + half];
   };
   const figures = {
@@ -431,7 +431,7 @@ export function cutOffAt(p: RenderStageParams, a: StageActor, ms: number, aspect
   const scale = pose.scale ?? 1;
   const shape = aspect?.(pose.sprite);
   const hw = shape ? (a.height * scale * shape) / FRAME_ASPECT / 2 : halfWidth(a);
-  const x = a.x + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
+  const x = actorXAt(a, ms) + poseShiftOf(pose, a.height, facingAt(a, ms)) / FRAME_ASPECT;
   return pastFrameEdge(cameraAt(p.camera.keys, ms), { l: x - hw, r: x + hw, t: a.y - a.height * scale, b: a.y });
 }
 
@@ -538,8 +538,9 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
         return { ...a, x };
       })
     : p.actors;
-  const lo = Math.max(0, Math.min(...actors.map((a) => a.x - actorHalfWidth(a, aspect)), ...things.map((b) => b.l)) - FRAME_MARGIN);
-  const hi = Math.min(1, Math.max(...actors.map((a) => a.x + actorHalfWidth(a, aspect)), ...things.map((b) => b.r)) + FRAME_MARGIN);
+  // Someone walking across the floor (KI-844) from where they set off to where they stop.
+  const lo = Math.max(0, Math.min(...actors.map((a) => Math.min(a.x, a.walk?.from ?? a.x) - actorHalfWidth(a, aspect)), ...things.map((b) => b.l)) - FRAME_MARGIN);
+  const hi = Math.min(1, Math.max(...actors.map((a) => Math.max(a.x, a.walk?.from ?? a.x) + actorHalfWidth(a, aspect)), ...things.map((b) => b.r)) + FRAME_MARGIN);
   const overhead = [...p.pops.map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble').map((sh) => sh.y - sh.h / 2)];
   // The set's foot carried down under its picture: the window may look that far below it (KI-783).
   const foot = p.set.foot ?? 0;

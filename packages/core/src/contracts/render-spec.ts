@@ -420,6 +420,12 @@ export const StageActor = z.object({
   enter: z.object({ atMs: Ms, from: z.enum(STAGE_ENTRIES) }),
   /** Leaves towards that side (none: shrinks away); gone after. */
   exit: z.object({ atMs: Ms, to: z.enum(STAGE_SIDES) }).optional(),
+  /**
+   * A walk across the floor (KI-844): standing at `from` (across the frame, as `x`) until `atMs`, then walking over
+   * `ms` to `x`, where they stand from then on. Someone already standing in a place when a shot of it starts crosses it
+   * to the thing they act on (the robber from the helicopter to the glass roof), rather than standing where they stood.
+   */
+  walk: z.object({ atMs: Ms, ms: z.number().int().min(1).max(RENDER_LIMITS.maxDurationMs), from: Unit }).optional(),
   /** Mirror the sprite (face the other way). */
   flip: z.boolean().optional(),
   /**
@@ -600,6 +606,8 @@ const stageShapeIssues = (p: z.infer<typeof StageParamsObject>): StageIssue[] =>
       if (prev && s < prev[1]) out.push({ path: ['actors', i, 'talk', k], message: 'Talk ranges overlap or are out of order' });
     });
     if (a.exit && a.exit.atMs <= a.enter.atMs) out.push({ path: ['actors', i, 'exit', 'atMs'], message: 'The actor exits before it enters' });
+    if (a.walk && a.walk.atMs < a.enter.atMs) out.push({ path: ['actors', i, 'walk', 'atMs'], message: 'The actor walks across before it enters' });
+    if (a.walk && a.exit && a.walk.atMs + a.walk.ms > a.exit.atMs) out.push({ path: ['actors', i, 'walk', 'ms'], message: 'The actor is still walking across when it exits' });
   });
   p.props.forEach((pr, i) => {
     claim(pr.id, ['props', i, 'id']);
@@ -637,6 +645,7 @@ const stageTimes = (p: z.infer<typeof StageParamsObject>): [number, (string | nu
     ...a.poses.map((x, k): [number, (string | number)[]] => [x.atMs, ['actors', i, 'poses', k, 'atMs']]),
     [a.enter.atMs, ['actors', i, 'enter', 'atMs']],
     ...(a.exit ? [[a.exit.atMs, ['actors', i, 'exit', 'atMs']] as [number, (string | number)[]]] : []),
+    ...(a.walk ? [[a.walk.atMs + a.walk.ms, ['actors', i, 'walk', 'ms']] as [number, (string | number)[]]] : []),
     ...a.hops.map((t, k): [number, (string | number)[]] => [t, ['actors', i, 'hops', k]]),
     ...(a.turns ?? []).map((t, k): [number, (string | number)[]] => [t, ['actors', i, 'turns', k]]),
     ...a.talk.map(([, e], k): [number, (string | number)[]] => [e, ['actors', i, 'talk', k]]),

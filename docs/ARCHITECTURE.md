@@ -3968,6 +3968,28 @@ now looks at the next scene's staging as it stages each one
   rebuilt: 22 people walking past his corner in 21 shots, all by the
   left, to none (21 walks became pops; one walk off just after a cut,
   `leaveAfterCut`'s, a pop away).
+- `walksAcross` (`stage/walking.ts`, after `waysClear`, before
+  `stillWhenStanding`, KI-844, SW-106): someone already standing here at
+  the cut whom the shot draws walking (a run of walking poses, then a
+  standing one; from the first frame, the walk starts at the cut) walks
+  across the floor from where they stood to where the staging would stand
+  them, rather than stand where they stood through the shot (story 1's
+  robber swung a sledgehammer a third of the frame from the glass
+  pyramid). The walk is `StageActor.walk` (`atMs`, `ms`, `from`): the
+  renderer slides the drawing from `from` to `x` (`actorXAt`,
+  `walkDoneAt`: an even pace, speeding up from a stand and slowing to one
+  over `WALK_RAMP_MS`, 0.3 s), and the camera, captions and continuity
+  checks read where they are at each time. None under `WALK_MIN` (10% of
+  the frame) or `WALK_MIN_MS` (0.6 s), nor faster than `WALK_PACE` (three
+  heights a second), nor for a run of walking poses on to their walk off.
+  Kept only where it passes no one at their height (`passedAcross`), keeps
+  their feet on the floor, adds no overlap and no one in front of the
+  action, in the narrator's corner or in a solid thing, and puts no head
+  where they end on the set's painted lines (over `HEAD_LINES.over`) that
+  was not there where they set off; else the nearest spot within
+  `WALK_NEAR` (1 to 6%) that is; else they stand where they stood. They
+  face the way they walk and turn to the group as they stop (`facedBy`);
+  the place keeps them where they ended.
 - `stillWhenStanding` (`stage/walking.ts`, after `waysClear`, before
   `faceTheAction`, KI-791): no one walks on the spot. A pose drawn on the
   move shows only while its person moves (walking on, `ARRIVE_MS`; walking

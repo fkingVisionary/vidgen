@@ -204,6 +204,21 @@ describe('stage template', () => {
     expect(stageIssues(params, 350).map((i) => i.path.join('.'))).toEqual(['actors.0.exit.atMs', 'actors.0.talk.1', 'props.0.keys.1.atMs', 'pops.0.untilMs']);
   });
 
+  it('takes a walk across the floor that starts once they are on and ends before they go off (KI-844)', () => {
+    const base = stageParams();
+    const actor = base.actors[0]!;
+    const walking = (walk: unknown, extra: Record<string, unknown> = {}) => stageParams({ actors: [{ ...actor, enter: { atMs: 0, from: 'here' }, ...extra, walk }] });
+    expect(sceneIssues(walking({ atMs: 50, ms: 300, from: 0.7 }))).toEqual([]);
+    expect(RenderStageParams.parse(walking({ atMs: 50, ms: 300, from: 0.7 })).actors[0]!.walk).toEqual({ atMs: 50, ms: 300, from: 0.7 });
+    expect(RenderStageParams.parse(stageParams()).actors[0]!.walk).toBeUndefined();
+    expect(sceneIssues(walking({ atMs: 50, ms: 300, from: 0.7 }, { enter: { atMs: 100, from: 'here' } }))).toEqual(['params.actors.0.walk.atMs: The actor walks across before it enters']);
+    expect(sceneIssues(walking({ atMs: 300, ms: 300, from: 0.7 }), 1000)).toEqual(['params.actors.0.walk.ms: The actor is still walking across when it exits']);
+    // It ends inside the scene, and is a share of the frame's width with some time to it.
+    expect(stageIssues(RenderStageParams.parse(walking({ atMs: 100, ms: 300, from: 0.7 }, { exit: undefined })), 350).map((i) => i.path.join('.'))).toContain('actors.0.walk.ms');
+    expect(RenderStageParams.safeParse(walking({ atMs: 50, ms: 0, from: 0.7 })).success).toBe(false);
+    expect(RenderStageParams.safeParse(walking({ atMs: 50, ms: 300, from: 1.4 })).success).toBe(false);
+  });
+
   it('checks order, ids, references and ranges', () => {
     const base = stageParams();
     const actor = base.actors[0]!;

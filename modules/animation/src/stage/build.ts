@@ -12,13 +12,13 @@ import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChan
 import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { markHeld, thingName } from './framed.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
 import { toSetScale, withMaps } from './set-scale.ts';
 import { EDGE as STAND_EDGE, solidsAtFeet, spaceActors, spacingFaults, turnsKeptClear } from './spacing.ts';
-import { headsClear, keptForHeads, movesKept } from './heads.ts';
+import { HEAD_LINES, headsClear, keptForHeads, movesKept, personContact } from './heads.ts';
 import type { EdgeField } from './tangents.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
@@ -28,7 +28,7 @@ import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, stil
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
-import { posesDrawn, standingPose, stillWhenStanding, walksOnAndOff } from './walking.ts';
+import { posesDrawn, standingPose, stillWhenStanding, walksAcross, walksOnAndOff } from './walking.ts';
 import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
@@ -846,11 +846,39 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const ways = waysClear(walked.params, { motion, picked: strolledOff.size ? new Set([...picked, ...strolledOff]) : picked, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(past ? { past } : {}) });
     const sided = ways.params !== walked.params ? guarded(walked.params, 'keeping the ways on and off clear of people', ways) : walked;
     if (ways.params !== walked.params && sided.params === ways.params) f.notes.push(...ofBox(ways.notes));
-    // No one walks on the spot (SYS-1): a pose drawn on the move shows while its person moves, walking on or off; held
-    // while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size.
-    const stilling = drawn ? stillWhenStanding(sided.params, sceneMs, { drawn, has, poseScale: a.poseScale }) : null;
-    const stillParams = stilling && stilling.params !== sided.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
-    const stood = stilling && stillParams ? guarded(sided.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: sided.params, notes: [] };
+    // Someone already standing here at the cut whom the plan has walk across the place, drawn walking, walks there from
+    // where they stood (KI-844), where the walk passes no one and the shot is as good with it in all else the spacing
+    // checks (no one more overlapping, in the narrator's corner, in front of a large object or in a solid thing, nor off
+    // the floor; with room for the poses of the place's later shots where the spacing kept it), and no walker's head put
+    // on the set's painted lines or made worse there (KI-829: they stand there on into the place's later shots, where
+    // nothing moves them off, story 1's robber at the glass roof 13-17% on them in eight shots); else the nearest spot to
+    // the plan's where it is. Not where the spacing had to squeeze them or found no room for them all, nor beside a danger
+    // (where everyone stands was kept back from it).
+    const walkFaults = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, crowded ? corner!.x1 : box?.x1, spacing === ownPoses ? undefined : later, atFeet.slice(0, keptClear), hold, headAt);
+    const onFloor = (q: StageActor) => q.x >= Math.max(STAND_EDGE, floor?.[0] ?? 0) && q.x <= Math.min(1 - STAND_EDGE, floor?.[1] ?? 1);
+    const walkField = a.heads && a.spriteAspect && sided.params.set.background ? a.heads.field(sided.params.set.background) : undefined;
+    const headOf = (q: StageActor) => (walkField ? personContact(q, sceneMs, { field: walkField, shape: a.heads!.shape, aspect: a.spriteAspect! }) : null);
+    const walkOk = (before: RenderStageParams, after: RenderStageParams) => {
+      if (!after.actors.every((q) => !q.walk || onFloor(q))) return false;
+      const [u, v] = [walkFaults(before), walkFaults(after)];
+      if (v.overlaps > u.overlaps || v.inFront > u.inFront || v.inCorner > u.inCorner || v.inSolid > u.inSolid) return false;
+      for (const q of after.actors) {
+        const was = before.actors.find((y) => y.id === q.id);
+        if (!q.walk || !was || was.walk) continue;
+        // Where they stand once there, as on into the place's later shots (the walk itself is a moment).
+        const c = headOf({ ...q, walk: undefined });
+        if (c !== null && c >= HEAD_LINES.over && c > (headOf(was) ?? 0)) return false;
+      }
+      return true;
+    };
+    const crossing = a.places && place && a.spriteAspect && hold.size && !danger && spacing !== squeezing && !noRoom(spacing) ? walksAcross(sided.params, atSize.params, sceneMs, { hold, ok: walkOk, passes: (q, all) => passedAcross(q, all, { motion, aspect: a.spriteAspect! }) }) : null;
+    const across = crossing && crossing.params !== sided.params ? guarded(sided.params, 'walking people across the place', crossing) : { params: sided.params, notes: [] };
+    if (crossing && crossing.params !== sided.params && across.params === crossing.params) f.notes.push(...crossing.notes);
+    // No one walks on the spot (SYS-1): a pose drawn on the move shows while its person moves, walking on, across or off;
+    // held while they stand it gives way to a standing pose of theirs holding the same things, drawn at its size.
+    const stilling = drawn ? stillWhenStanding(across.params, sceneMs, { drawn, has, poseScale: a.poseScale }) : null;
+    const stillParams = stilling && stilling.params !== across.params ? (a.poseScale ? withPoseScales(stilling.params, a.poseScale) : stilling.params) : null;
+    const stood = stilling && stillParams ? guarded(across.params, 'standing the people drawn on the move', { ...stilling, params: stillParams }) : { params: across.params, notes: [] };
     if (stilling && (stillParams ? stood.params === stillParams : true)) f.notes.push(...stilling.notes);
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).

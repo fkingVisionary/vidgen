@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageActor } from '@docengine/core';
-import { cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
+import { actorXAt, cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './motion.ts';
 import { thingName } from './framed.ts';
@@ -211,7 +211,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   if (who === null) return null;
   const pose = a.poses[poseIndexAt(a.poses, ms)]!;
   const flip = facingAt(a, ms);
-  return { who, actor: a, x: a.x + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
+  return { who, actor: a, x: actorXAt(a, ms) + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
 const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];

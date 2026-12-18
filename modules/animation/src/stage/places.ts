@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageMotion, type StagePose } from '@docengine/core';
-import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, actorXAt, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
 import { cutOffAt, heldShortAt, poseShift, type SpriteAspect } from './motion.ts';
@@ -314,7 +314,8 @@ export function movedHere(p: RenderStageParams, before: Blocking | undefined, he
     const who = personOf(a);
     const spots = who === null ? undefined : before.get(who);
     if (who === null || !held.has(a.id) || !once.has(who) || spots?.length !== 1) continue;
-    const head = a.x + headAt({ height: a.height, flip: facingAt(a, 0) }, a.poses[0]!);
+    // Where they stand at the cut: someone walking across the floor (KI-844) sets off from there.
+    const head = actorXAt(a, 0) + headAt({ height: a.height, flip: facingAt(a, 0) }, a.poses[0]!);
     if (Math.abs(head - spots[0]!.head) >= SPOT_MOVED) out.set(who, head);
   }
   return out;
@@ -1563,6 +1564,46 @@ function passes(a: StageActor, b: StageActor, way: 'on' | 'off', o: { motion: St
 }
 
 /**
+ * Whom someone's walk across the floor passes (KI-844): as passedBy has a walk on or off pass someone, frame by frame
+ * from setting off to stopping, beyond what the two overlap where the walk starts or ends (where they stand, the
+ * spacing's to judge). A walk across is one drawing sliding over or under whoever stands on its way.
+ */
+export function passedAcross(a: StageActor, all: readonly StageActor[], o: { motion: StageMotion; aspect?: SpriteAspect }): StageActor[] {
+  const walk = a.walk;
+  if (!walk) return [];
+  const fps = RENDER_LIMITS.fps;
+  const [first, last] = [Math.floor((walk.atMs * fps) / 1000), Math.ceil(((walk.atMs + walk.ms) * fps) / 1000)];
+  const drawnAt = (q: StageActor, f: number) => {
+    const m = actorMotionAt(q, f, fps, o.motion, FRAME_ASPECT, 1);
+    if (!m) return null;
+    const s = standingSpan(q, (f * 1000) / fps, o.aspect);
+    return { mid: s.mid + m.dx / FRAME_ASPECT, half: s.half * m.scale };
+  };
+  return all.filter((b) => {
+    if (b === a || b.id === a.id || !atOneHeight(a, b, walk.atMs)) return false;
+    const ends = [first, last].map((f) => [drawnAt(a, f), drawnAt(b, f)] as const);
+    const allowed = Math.max(0, ...ends.map(([u, v]) => (u && v ? overlapOf(u, v) + PASSES * 2 * Math.min(u.half, v.half) : 0)));
+    let before: { a: { mid: number; half: number }; b: { mid: number; half: number } } | null = null;
+    for (let f = first; f <= last; f++) {
+      const [pa, pb] = [drawnAt(a, f), drawnAt(b, f)];
+      if (!pa || !pb) {
+        before = null;
+        continue;
+      }
+      if (overlapOf(pa, pb, 0, 1) > allowed + 1e-9) return true;
+      const [was, now] = [before ? before.a.mid - before.b.mid : 0, pa.mid - pb.mid];
+      if (before && was * now < 0) {
+        const at = before.a.mid + (pa.mid - before.a.mid) * (was / (was - now));
+        const crossed = overlapOf({ mid: at, half: Math.min(before.a.half, pa.half) }, { mid: at, half: Math.min(before.b.half, pb.half) }, 0, 1);
+        if (crossed > allowed + 1e-9) return true;
+      }
+      before = { a: pa, b: pb };
+    }
+    return false;
+  });
+}
+
+/**
  * No one comes on or goes off through someone (KI-749). A walk on or off is one drawing sliding between the frame's
  * edge and the walker's spot, over or under whoever stands on the way: render 4's young officer going off to the right
  * slid behind the man beside him, his legs showing between the other man's for a few frames (extra legs), and story 1
@@ -1993,13 +2034,19 @@ function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seate
     if (!alone && target !== start) turn = turnTime(a, a.enter.atMs + ARRIVE_MS, until);
   } else if (held) {
     start = facingAt(a, 0);
-    // Someone sitting on a seat all through the shot turns round no more (SYS-1g): the chair drawn with them would turn too.
-    if (!alone && target !== start && !sitsThrough(a, seated)) turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
+    // Walking across the floor (KI-844): facing the way they walk, turning to the group as they stop.
+    if (a.walk) {
+      if (!alone && target !== a.x < a.walk.from) turn = turnTime(a, a.walk.atMs + a.walk.ms, until);
+    } else if (!alone && target !== start && !sitsThrough(a, seated)) {
+      // Someone sitting on a seat all through the shot turns round no more (SYS-1g): the chair drawn with them would turn too.
+      turn = turnTime(a, Math.max(TURN_FROM, turnCue(a, all, target) + TURN_FROM), until);
+    }
   }
   // Walking off: facing the way they go, turning as they set off (a turn to the group just before it is left out).
   const out = a.exit?.to === 'left' ? true : a.exit?.to === 'right' ? false : null;
   if (turn !== null && a.exit && a.exit.atMs - turn < TURN_GAP) turn = null;
-  const wants: { atMs: number; to: boolean }[] = [...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
+  const across = held && a.walk ? [{ atMs: a.walk.atMs, to: a.x < a.walk.from }] : [];
+  const wants: { atMs: number; to: boolean }[] = [...across, ...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
   const turns: { atMs: number; to: boolean }[] = [];
   let now = start;
   for (const w of wants) {
