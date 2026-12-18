@@ -26,6 +26,9 @@ import {
   ridesShownAt,
   rotationAt,
   sideOffset,
+  SIDE_WALK_MS,
+  sideWalkOffAt,
+  sideWalkOnAt,
   springAt,
   entranceSpring,
   exitSpring,
@@ -284,12 +287,18 @@ describe('still check', () => {
   };
 
   it('finds the longest stretch where nothing acts', () => {
-    // Acting: 0–600 (entrance), 1000–2000 (talk), 5000–5250 (pose swap); scene 8 s: still 2000–5000.
+    // Acting: 0–700 (a walk on, SIDE_WALK_MS), 1000–2000 (talk), 5000–5250 (pose swap); scene 8 s: still 2000–5000.
     expect(longestStillMs(base, 8000)).toBe(3000);
     // A pop at 3000 (acting until 3600) breaks that up; the tail 5250–8000 is now the longest.
     const busier = { ...base, pops: [{ atMs: 3000, x: 0.5, y: 0.5, text: '!', size: 100, colour: '#ffffff', rotation: 0 }] };
     expect(longestStillMs(busier, 8000)).toBe(2750);
     expect(longestStillMs({ ...base, actors: [] }, 4000)).toBe(4000);
+    // A walk on or off by a side acts until it is over (SIDE_WALK_MS, KI-862); one from the top or a pop, actionMs.
+    const one = { ...base.actors[0]!, poses: [base.actors[0]!.poses[0]!], talk: [] };
+    expect(longestStillMs({ ...base, actors: [{ ...one, enter: { atMs: 1000, from: 'left' } }] }, 3000)).toBe(3000 - 1000 - SIDE_WALK_MS);
+    expect(longestStillMs({ ...base, actors: [{ ...one, enter: { atMs: 1000, from: 'top' } }] }, 3000)).toBe(3000 - 1000 - STAGE_MOTION.actionMs);
+    expect(longestStillMs({ ...base, actors: [{ ...one, enter: { atMs: 0, from: 'here' }, exit: { atMs: 1000, to: 'right' } }] }, 3000)).toBe(3000 - 1000 - SIDE_WALK_MS);
+    expect(longestStillMs({ ...base, actors: [{ ...one, enter: { atMs: 0, from: 'here' }, exit: { atMs: 1000, to: 'none' } }] }, 3000)).toBe(3000 - 1000 - STAGE_MOTION.actionMs);
   });
 
   it('counts what hangs in the air where the camera shows it, and a prop\'s turn round (KI-802)', () => {
@@ -443,6 +452,48 @@ describe('a calm stage (an illustrated look)', () => {
     expect(scales[0]!.scale).toBe(0);
     expect(Math.max(...scales.map((m) => m.scale))).toBeGreaterThan(1);
     expect(scales.at(-1)!.scale).toBeLessThan(0.01);
+  });
+
+  it('walks a person on and off by a side at a walking pace, in sight for about half a second, not a fifth (KI-862)', () => {
+    // From a stand up to an even pace, all of it in SIDE_WALK_MS; a walk on is a walk off backwards.
+    expect([-50, 0, SIDE_WALK_MS, 9000].map(sideWalkOffAt)).toEqual([0, 0, 1, 1]);
+    expect([0, SIDE_WALK_MS].map(sideWalkOnAt)).toEqual([0, 1]);
+    for (let t = 0; t < SIDE_WALK_MS; t += 10) {
+      expect(sideWalkOffAt(t + 10)).toBeGreaterThan(sideWalkOffAt(t));
+      close(sideWalkOnAt(t), 1 - sideWalkOffAt(SIDE_WALK_MS - t));
+    }
+    // Setting off gently, then as far in each 100 ms (no jump where the speeding up ends).
+    expect(sideWalkOffAt(100)).toBeLessThan(0.05);
+    close(sideWalkOffAt(WALK_RAMP_MS + 1) - sideWalkOffAt(WALK_RAMP_MS), sideWalkOffAt(WALK_RAMP_MS) - sideWalkOffAt(WALK_RAMP_MS - 1), 4);
+    close(sideWalkOffAt(500) - sideWalkOffAt(400), sideWalkOffAt(600) - sideWalkOffAt(500));
+    const fps = 30;
+    const [w, h] = [1920, 1080];
+    // Frames a walk off to the right is in sight: their drawing (a fifth of their height either side of their feet) left of the frame's right edge.
+    const inSight = (x: number, height: number, dxAt: (f: number) => number) =>
+      Array.from({ length: fps * 2 }, (_, f) => f).filter((f) => x * w + dxAt(f) - 0.2 * height * h < w).length;
+    for (const [x, height] of [
+      [0.5, 0.5],
+      [0.5, 0.13],
+      [0.8, 0.5],
+    ] as const) {
+      const a = { x, y: 0.9, height, enter: { atMs: 0, from: 'here' as const }, exit: { atMs: 0, to: 'right' as const } };
+      const to = sideOffset('right', x * w, 0.9 * h, height * h, w, h);
+      for (const motion of ['cartoon', 'calm'] as const) {
+        const paced = inSight(x, height, (f) => actorMotionAt(a, f, fps, motion, w, h)?.dx ?? Infinity);
+        expect(paced, `${x} ${height} ${motion}`).toBeGreaterThanOrEqual(0.4 * fps);
+        // The cartoon's exit spring had them gone in a fifth of a second or less (5 to 7 frames).
+        const sprung = inSight(x, height, (f) => to.dx * springAt(f, fps, exitSpring('right', 'cartoon')));
+        expect(sprung, `${x} ${height}`).toBeLessThan(paced / 2);
+      }
+    }
+    // A walk on comes to a stand at the spot at SIDE_WALK_MS, never past it; one on from the top still drops on its spring.
+    const comer = { x: 0.5, y: 0.9, height: 0.5, enter: { atMs: 0, from: 'left' as const } };
+    const dxs = Array.from({ length: fps }, (_, f) => actorMotionAt(comer, f, fps, 'cartoon', w, h)!.dx);
+    expect(dxs.every((dx, f) => dx <= 0 && (f === 0 || dx >= dxs[f - 1]!))).toBe(true);
+    close(actorMotionAt(comer, (SIDE_WALK_MS * fps) / 1000, fps, 'cartoon', w, h)!.dx, 0);
+    const dropper = { ...comer, enter: { atMs: 0, from: 'top' as const } };
+    const from = sideOffset('top', 960, 972, 540, w, h);
+    close(actorMotionAt(dropper, 3, fps, 'cartoon', w, h)!.dy, from.dy * (1 - springAt(3, fps, entranceSpring('top', 'cartoon'))));
   });
 
   it('counts no hops, talking or rebounds as motion in the still check: it draws none of them', () => {

@@ -1,5 +1,5 @@
 import type { RenderStageParams, StageActor, StagePose, StageProp } from '@docengine/core';
-import { facingAt, poseIndexAt } from '@docengine/render';
+import { bySide, facingAt, poseIndexAt } from '@docengine/render';
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import type { HeadPlace } from './places.ts';
 import { FRAME_ASPECT, MAX_OVERLAP, flies } from './rules.ts';
@@ -244,15 +244,24 @@ export const MOST_OVERLAP = 0.35;
 
 /**
  * How long after setting off someone walking on is most of the way to their spot, and someone going off most of the
- * way gone (ms): the arrive and exit springs are nearly two thirds of the way or more by then, calm or not
- * (stage-motion.ts), and someone shrinking away is a third of their size or less.
+ * way gone (ms), on or off the top or bottom: the arrive and exit springs are nearly two thirds of the way or more by
+ * then, calm or not (stage-motion.ts), and someone shrinking away is a third of their size or less.
  */
 export const NEAR_SPOT_MS = 200;
 
+/**
+ * The same of a walk on or off by a side (KI-862: at a walking pace, stage-motion.ts): one walking on is 88% of the way
+ * to their spot by then, one walking off 64% of the way gone.
+ */
+export const NEAR_SPOT_WALK_MS = 500;
+
+/** How long after setting off on or off this way someone is most of the way there or gone (NEAR_SPOT_MS, NEAR_SPOT_WALK_MS). */
+export const nearSpotMs = (way: StageActor['enter']['from']): number => (bySide(way) ? NEAR_SPOT_WALK_MS : NEAR_SPOT_MS);
+
 /** When a person stands at (or about) their spot: from coming on, once there if they walk on, until a little after they set off. */
 const atSpot = (a: Pick<StageActor, 'enter' | 'exit'>): [number, number] => [
-  a.enter.atMs + (a.enter.from === 'none' || a.enter.from === 'here' ? 0 : NEAR_SPOT_MS),
-  a.exit ? a.exit.atMs + NEAR_SPOT_MS : Number.POSITIVE_INFINITY,
+  a.enter.atMs + (a.enter.from === 'none' || a.enter.from === 'here' ? 0 : nearSpotMs(a.enter.from)),
+  a.exit ? a.exit.atMs + nearSpotMs(a.exit.to) : Number.POSITIVE_INFINITY,
 ];
 
 /** Whether two people are ever on stage together, each at their spot (KI-771): one gone before the other comes on are not. */

@@ -2,7 +2,7 @@ import { RenderStageParams, type StageActor, type StageProp } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { actorHalfWidth } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
-import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, MOST_OVERLAP, NEAR_SPOT_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
+import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, MOST_OVERLAP, NEAR_SPOT_MS, NEAR_SPOT_WALK_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
 
 /**
  * Story 1's fourth render (STAGE-1b): people overlapped each other and stood in front of the helicopter they looked
@@ -223,9 +223,13 @@ describe('only people on stage together are kept apart (KI-771)', () => {
   });
 
   it('someone going off stands about their spot a moment longer; someone walking on is not at theirs at once', () => {
+    // A walk off by a side, at a walking pace (KI-862), is about the spot longer than a shrink away.
     const leaving = { enter: { atMs: 0, from: 'none' as const }, exit: { atMs: 1000, to: 'left' as const } };
-    expect(onTogether(leaving, { enter: { atMs: 1000 + NEAR_SPOT_MS - 1, from: 'none' } })).toBe(true);
-    expect(onTogether(leaving, { enter: { atMs: 1000 + NEAR_SPOT_MS, from: 'none' } })).toBe(false);
+    expect(onTogether(leaving, { enter: { atMs: 1000 + NEAR_SPOT_WALK_MS - 1, from: 'none' } })).toBe(true);
+    expect(onTogether(leaving, { enter: { atMs: 1000 + NEAR_SPOT_WALK_MS, from: 'none' } })).toBe(false);
+    const shrinking = { ...leaving, exit: { atMs: 1000, to: 'none' as const } };
+    expect(onTogether(shrinking, { enter: { atMs: 1000 + NEAR_SPOT_MS - 1, from: 'none' } })).toBe(true);
+    expect(onTogether(shrinking, { enter: { atMs: 1000 + NEAR_SPOT_MS, from: 'none' } })).toBe(false);
     expect(onTogether(leaving, { enter: { atMs: 999, from: 'right' } })).toBe(true);
     expect(onTogether(leaving, { enter: { atMs: 1000, from: 'right' } })).toBe(false);
     // Whoever does not go off is on to the end.

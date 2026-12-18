@@ -4951,6 +4951,16 @@ or a drawing.
   The scene builder walks people so in each shot's staging and again once
   every way on and off is final; anyone left gliding is noted and counted
   by the continuity check (`GLIDE`, asked for with `glides`).
+- At a walking pace (KI-862, SW-123, `sideWalkOffAt` and `sideWalkOnAt`
+  in `render/compositions/stage-motion.ts`): a walk on or off by a side
+  is a paced walk, not a spring: setting off over `WALK_RAMP_MS`, then an
+  even pace, over in `SIDE_WALK_MS` (700 ms); a walk on is the walk off
+  mirrored. A walk by the top or bottom and a pop keep their springs. The
+  builder times side walks by it (`ARRIVE_MS`, `LEAVE_MIN_MS`, and
+  `nearSpotMs`: at or off their spot `NEAR_SPOT_WALK_MS` after setting
+  off). Just after a cut, walks off come before a pop away, each clear
+  and then with newcomers waiting; a walk on with no room before the
+  person's next change sets off earlier, from the cut at the soonest.
 - Objects after a cutaway (KI-797, `objectsKept` and `stillThere` in
   `stage/prop-cuts.ts`): after at most `MAX_CUTAWAYS` scenes elsewhere, an
   object left in a place is still there unless the story showed it

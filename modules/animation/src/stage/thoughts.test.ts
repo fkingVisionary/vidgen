@@ -1,6 +1,7 @@
 import { RenderStageParams, narratorZone, stageIssues, type StageActor, type StagePop, type StageProp, type StagePropKey, type StageShape } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
+import { ARRIVE_MS } from './places.ts';
 import { continuityCheck, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { thoughtBubbles, type PlannedScene } from './plan.ts';
 import { overHead } from './rules.ts';
@@ -111,10 +112,13 @@ describe('a thought bubble stays with its thinker (thoughtsFollow)', () => {
     const sh = bubble(actor('ann', 0.3));
     const late = actor('ann', 0.3, { enter: { atMs: 800, from: 'left' } });
     const r = follow(scene([late], { shapes: [sh], props: [picture(sh)], pops: [pop(0.45, 0.25, { untilMs: 300 })] }));
-    expect(r.params.shapes[0]).toMatchObject({ atMs: 1300, x: 0.45, y: 0.25 });
-    expect(r.params.props[0]!.keys).toEqual([key(1700, 0.45, 0.25)]);
-    expect(r.params.pops[0]).toMatchObject({ atMs: 1700, untilMs: 2000 });
-    expect(r.notes).toEqual(['thought bubble "s1" opens at 1300 ms, once its thinker "ann" is on (was 0 ms) (KI-806)']);
+    // On once their walk on is over (ARRIVE_MS: 700 ms, at a walking pace, KI-862).
+    const on = 800 + ARRIVE_MS;
+    expect(on).toBe(1500);
+    expect(r.params.shapes[0]).toMatchObject({ atMs: on, x: 0.45, y: 0.25 });
+    expect(r.params.props[0]!.keys).toEqual([key(on + 400, 0.45, 0.25)]);
+    expect(r.params.pops[0]).toMatchObject({ atMs: on + 400, untilMs: on + 700 });
+    expect(r.notes).toEqual([`thought bubble "s1" opens at ${on} ms, once its thinker "ann" is on (was 0 ms) (KI-806)`]);
     // Popping in where they stand, at once.
     expect(follow(scene([actor('ann', 0.3, { enter: { atMs: 800, from: 'none' } })], { shapes: [sh] })).params.shapes[0]!.atMs).toBe(800);
   });

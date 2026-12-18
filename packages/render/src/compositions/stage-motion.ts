@@ -33,7 +33,7 @@ export const STAGE_MOTION = {
   landingBounce: 0.12,
   landingSquashMs: 200,
   landingSquash: 0.18,
-  /** How long an entrance, exit, pop or appearance counts as motion for the still check. */
+  /** How long an entrance, exit, pop or appearance counts as motion for the still check (a side walk: SIDE_WALK_MS). */
   actionMs: 600,
 } as const;
 
@@ -59,9 +59,10 @@ export const STAGE_SPRINGS: Record<StageMotion, Record<'enter' | 'arrive' | 'exi
 export const entranceSpring = (from: StageActor['enter']['from'], motion: StageMotion): SpringConfig => STAGE_SPRINGS[motion][from === 'none' ? 'enter' : 'arrive'];
 
 /**
- * The spring a person's exit moves on: a walk off a side on the stage's exit spring; one going off where they stand
- * ('none') shrinks away on the arrive spring, without overshoot (KI-749): the cartoon's exit spring went past nothing,
- * and the drawing showed upside down, a fifteenth of its size, for a few frames.
+ * The spring a person's exit moves on: off the top or bottom on the stage's exit spring (a walk off a side goes at a
+ * walking pace instead, KI-862: sideWalkOffAt); one going off where they stand ('none') shrinks away on the arrive
+ * spring, without overshoot (KI-749): the cartoon's exit spring went past nothing, and the drawing showed upside down,
+ * a fifteenth of its size, for a few frames.
  */
 export const exitSpring = (to: NonNullable<StageActor['exit']>['to'], motion: StageMotion): SpringConfig => STAGE_SPRINGS[motion][to === 'none' ? 'arrive' : 'exit'];
 
@@ -241,12 +242,42 @@ export function walkDoneAt(walk: { atMs: number; ms: number }, ms: number): numb
   return pace * (t - ramp / 2);
 }
 
+/**
+ * How long a walk on or off by a side takes (KI-862): from setting off to their spot, or from their spot to beyond the
+ * frame's edge (sideOffset), on a cartoon stage and a calm one alike. Story 1 walked 21 people off a side on the exit
+ * spring and 18 on on the arrive spring: across half the frame in a fifth of a second (150-240 ms in sight, 5 to 7
+ * frames), and its reviewers read each as a vanish or a pop. At this pace one walking off is in sight for 0.45 to 0.65 s
+ * (from near a side, or from the middle; tall in the frame, or small), setting off from a stand as they go.
+ */
+export const SIDE_WALK_MS = 700;
+
+/** Whether an entrance or exit is a walk on or off by a side (KI-862: at a walking pace). */
+export const bySide = (side: StageActor['enter']['from'] | undefined): side is 'left' | 'right' => side === 'left' || side === 'right';
+
+/**
+ * How far along a walk off by a side someone is `t` ms after setting off, 0 to 1 (KI-862): from a stand, speeding up
+ * over WALK_RAMP_MS, then on at an even pace beyond the frame's edge, all of it in SIDE_WALK_MS.
+ */
+export function sideWalkOffAt(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= SIDE_WALK_MS) return 1;
+  const pace = 1 / (SIDE_WALK_MS - WALK_RAMP_MS / 2);
+  return t < WALK_RAMP_MS ? (pace * t * t) / (2 * WALK_RAMP_MS) : pace * (t - WALK_RAMP_MS / 2);
+}
+
+/**
+ * How far along a walk on by a side someone is `t` ms after setting off, 0 to 1 (KI-862): a walk off backwards, at an
+ * even pace from beyond the frame's edge, slowing to a stand at their spot.
+ */
+export const sideWalkOnAt = (t: number): number => 1 - sideWalkOffAt(SIDE_WALK_MS - t);
+
 /** Where an actor's feet are across the frame at a time (KI-844): their x, or on their way there from where a walk across the floor sets off. */
 export const actorXAt = (a: Pick<StageActor, 'x' | 'walk'>, ms: number): number => (a.walk ? a.walk.from + (a.x - a.walk.from) * walkDoneAt(a.walk, ms) : a.x);
 
 /**
  * How the stage moves an actor on and off at a frame, as stage.tsx's Actor draws them (the KI-749 check of who a walk
- * passes uses it too): the slide of a walk on or off a side on its spring (px across and down, on a frame `width` by
+ * passes uses it too): the slide of a walk on or off a side at a walking pace (KI-862: sideWalkOnAt, sideWalkOffAt),
+ * and of one on or off the top or bottom on its spring (px across and down, on a frame `width` by
  * `height`) and of a walk across the floor (KI-844: from where it sets off, actorXAt), and the size of a pop in or out
  * where they stand (0..1). Null while they are not drawn: before they come on, and EXIT_DRAWN_SEC after they set off.
  */
@@ -258,8 +289,9 @@ export function actorMotionAt(actor: Pick<StageActor, 'x' | 'y' | 'height' | 'en
   const h = actor.height * height;
   const footX = actor.x * width;
   const footY = actor.y * height;
-  const enter = springAt(frame - enterFrame, fps, entranceSpring(actor.enter.from, motion));
-  const leave = exitFrame !== null && actor.exit ? springAt(frame - exitFrame, fps, exitSpring(actor.exit.to, motion)) : 0;
+  const sinceMs = (from: number) => ((frame - from) * 1000) / fps;
+  const enter = bySide(actor.enter.from) ? sideWalkOnAt(sinceMs(enterFrame)) : springAt(frame - enterFrame, fps, entranceSpring(actor.enter.from, motion));
+  const leave = exitFrame === null || !actor.exit ? 0 : bySide(actor.exit.to) ? sideWalkOffAt(sinceMs(exitFrame)) : springAt(frame - exitFrame, fps, exitSpring(actor.exit.to, motion));
   const from = sideOffset(actor.enter.from, footX, footY, h, width, height);
   const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
   // A shrink away never passes nothing (KI-749: the cartoon's exit spring drew the drawing upside down).
@@ -441,8 +473,8 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: St
   const calm = motion === 'calm';
   const spans: [number, number][] = [];
   for (const a of p.actors) {
-    if (a.enter.from !== 'here') spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
-    if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + m.actionMs]);
+    if (a.enter.from !== 'here') spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : bySide(a.enter.from) ? SIDE_WALK_MS : m.actionMs)]);
+    if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + (bySide(a.exit.to) ? SIDE_WALK_MS : m.actionMs)]);
     // A walk across the floor moves them all the way (KI-844).
     if (a.walk) spans.push([a.walk.atMs, a.walk.atMs + a.walk.ms]);
     a.poses.slice(1).forEach((x) => spans.push([x.atMs, x.atMs + m.squashMs]));

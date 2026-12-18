@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, type RenderStageParams, type StageActor, type StageMotion, type StagePose } from '@docengine/core';
-import { EXIT_DRAWN_SEC, STAGE_MOTION, actorMotionAt, actorXAt, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
+import { EXIT_DRAWN_SEC, SIDE_WALK_MS, STAGE_MOTION, actorMotionAt, actorXAt, bySide, cameraAt, facingAt, poseIndexAt, poseShiftOf } from '@docengine/render';
 import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
 import { cutOffAt, heldShortAt, poseShift, type SpriteAspect } from './motion.ts';
@@ -7,7 +7,7 @@ import { MAX_POSE_SHIFT } from './pose-scale.ts';
 import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth, pictured } from './rules.ts';
 import { anyThing, largeKindOf, largeThingOf } from './scale.ts';
-import { NEAR_SPOT_MS, spacingFaults } from './spacing.ts';
+import { NEAR_SPOT_WALK_MS, nearSpotMs, spacingFaults } from './spacing.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
 
 /**
@@ -475,9 +475,9 @@ export function heldAtCut(p: RenderStageParams, before: Standing | null, place: 
 // ── No one vanishes or turns round at a cut (KI-740) ──────────────────────────────────────────────────────────────
 
 /** How long before a straight cut someone not in the next shot of the place sets off, at best. */
-export const LEAVE_MS = 750;
-/** The latest they may set off: the walk off is over in ~500 ms (the calm exit spring at 97%). */
-export const LEAVE_MIN_MS = 600;
+export const LEAVE_MS = 950;
+/** The latest they may set off: the walk off is over in SIDE_WALK_MS (KI-862: at a walking pace), and a beat to spare. */
+export const LEAVE_MIN_MS = SIDE_WALK_MS + 100;
 /** The least time someone is seen after their last action (a change of pose, a hop, a line, their entrance) before they walk off. */
 export const SEEN_MS = 400;
 /** A pose drawn at less than this share of its actor's height is seated or crouching: the person stands up to walk off. */
@@ -497,7 +497,7 @@ const onAt = (a: StageActor, ms: number): boolean => a.enter.atMs <= ms && (!a.e
  */
 const lastActionOf = (a: StageActor, calm: boolean): number =>
   Math.max(
-    a.enter.from === 'here' ? 0 : a.enter.atMs + STAGE_MOTION.actionMs,
+    a.enter.from === 'here' ? 0 : a.enter.atMs + (bySide(a.enter.from) ? SIDE_WALK_MS : STAGE_MOTION.actionMs),
     ...a.poses.slice(1).map((x) => x.atMs),
     ...(a.turns ?? []),
     ...(calm ? [] : [...a.hops.map((t) => t + STAGE_MOTION.hopMs), ...a.talk.map(([, e]) => e)]),
@@ -689,15 +689,18 @@ const countOf = (p: RenderStageParams, on: (a: StageActor) => boolean = () => tr
  *   may, as one seated does, where that is clear (story 1's newspaper reader in the police office, SH015, would
  *   otherwise walk off behind the narrator); one for whom even that is not clear vanishes at the cut.
  * - In the order that lets most of them go (KI-815): one walking off can be in another's way, so each order of up to
- *   MAX_ORDERED of them is tried (fewest left without a way off, then fewest newcomers made to wait, then fewest popped
- *   away). Where someone this shot brings on stands where they would walk, or walks on past them, the newcomer comes on
+ *   MAX_ORDERED of them is tried (fewest left without a way off, then fewest popped away, then fewest newcomers made to
+ *   wait). Where someone this shot brings on stands where they would walk, or walks on past them, the newcomer comes on
  *   a moment later instead, once they have gone (the soonest time, LEAVE_STEP_MS apart, up to LEAVE_AFTER_MS +
- *   NEAR_SPOT_MS; their walks tried before the pop): only where nothing of the shot is timed by the newcomer's coming
- *   on (waitsFor: on for LEAVE_MIN_MS at least, no pose but the one they come on in, turn, hop or line of theirs, no
- *   thought shown, no shape, word or object coming on or moving and no camera move until their entrance is done),
- *   someone of the shot before only within AT_THE_CUT_MS of the cut, and a walk on that passes no one and keeps clear
- *   of the narrator's corner where it did as staged. 300 random stories vanished 72 people at a cut within one place
- *   this way or for want of time (alreadyHere); 13 now, each with no way off clear of the narrator's corner.
+ *   NEAR_SPOT_WALK_MS): only where nothing of the shot is timed by the newcomer's coming on (waitsFor: on for
+ *   LEAVE_MIN_MS at least, no pose but the one they come on in, turn, hop or line of theirs, no thought shown, no
+ *   shape, word or object coming on or moving and no camera move until their entrance is done), someone of the shot
+ *   before only within AT_THE_CUT_MS of the cut, and a walk on that passes no one and keeps clear of the narrator's
+ *   corner where it did as staged. Their walks off come first, clear as the shot has it and then with its newcomers
+ *   waiting, and only then the pop, clear and then with them waiting (KI-862: with the slower walk off, trying the pop
+ *   before any wait popped 55 people away at a cut in 300 random stories, where the quicker walk had 42; this order,
+ *   37). 300 random stories vanished 72 people at a cut within one place this way or for want of time (alreadyHere); 11
+ *   now, each with no way off clear of the narrator's corner.
  * - Not a person drawn more than once at the cut (copies of one drawing, which the plan no longer stages: STAGE-1), nor
  *   one this shot draws at all (a walk off here would draw them twice in it), nor where this shot is too short for the
  *   walk (over LEAVE_MIN_MS before its end) or already draws as many people as a stage can.
@@ -774,7 +777,7 @@ export function leaveAfterCut(
     return { ...rest, x: x.x + poseShift({ height: x.height, flip }, shown), poses: [{ ...pose, atMs: 0 }], enter: { atMs: 0, from: 'here' }, flip };
   };
   // When someone stands at (or about) their spot (spacing.ts): from coming on, once there if they walk on, until a little after they set off.
-  const spot = (x: StageActor): [number, number] => [x.enter.atMs + (walksOn(x) ? NEAR_SPOT_MS : 0), x.exit ? x.exit.atMs + NEAR_SPOT_MS : Number.POSITIVE_INFINITY];
+  const spot = (x: StageActor): [number, number] => [x.enter.atMs + (walksOn(x) ? nearSpotMs(x.enter.from) : 0), x.exit ? x.exit.atMs + nearSpotMs(x.exit.to) : Number.POSITIVE_INFINITY];
   const tooClose = (c: StageActor, b: StageActor) => spacingFaults({ actors: [c, b], props: [] }, o.aspect!).overlaps > 0;
   // Each person of the shot before (drawn once) as they stood at the cut.
   const stoodAtCut = new Map(last.params.actors.filter((x) => atCut(x) && before.get(personOf(x) ?? '') === 1).map((x) => [personOf(x)!, drawnAt(x, end - 1)]));
@@ -874,7 +877,7 @@ export function leaveAfterCut(
   ];
   const waitsFor = (b: StageActor, atMs: number, all: readonly StageActor[]): StageActor | null => {
     if (b.enter.from === 'here' || (inLast.has(personOf(b) ?? '') && atMs >= AT_THE_CUT_MS) || atMs + LEAVE_MIN_MS > Math.min(b.exit?.atMs ?? sceneMs, sceneMs)) return null;
-    const by = atMs + STAGE_MOTION.actionMs;
+    const by = atMs + (walksOn(b) ? SIDE_WALK_MS : STAGE_MOTION.actionMs);
     // A pose from their entrance on (the one they come on in shows when they do: it comes on with them).
     const own = [...b.poses.slice(1).filter((x) => x.atMs > b.enter.atMs).map((x) => x.atMs), ...(b.turns ?? []), ...b.hops, ...b.talk.map(([t]) => t)];
     if (own.some((t) => t < by) || timedOn.some((t) => t < by)) return null;
@@ -951,23 +954,28 @@ export function leaveAfterCut(
     };
     const ways = (sits ? [{ atMs: from, to: 'none' as const }] : afterCutWays(out, w)).map((way) => (way.to === 'none' ? popAway(way.atMs) : setOff(way)));
     for (const c of ways) if (clearOf(c, on)) return { actor: c, popped: false, later: new Map() };
-    // No way off clear (someone in the way, or the narrator's corner on it, seen now as the walk passes it: KI-814): they
-    // pop away where they stand as soon as they may, as one seated does, rather than vanish at the cut.
-    const pop = sits ? null : popAway(from);
-    if (pop && clearOf(pop, on)) return { actor: pop, popped: true, later: new Map() };
-    // Nor that: the newcomers in their way come on once they have gone (KI-815), as soon as a walk off leaves them
-    // room (by the first way that does then), within LEAVE_AFTER_MS and a near-spot's time (spacing.ts) of the cut;
-    // popping away only where no walk can.
-    for (const tries of pop ? [ways, [pop]] : [ways]) {
+    // The newcomers in their way come on once they have gone (KI-815), as soon as a walk off leaves them room (by the
+    // first way that does then), within LEAVE_AFTER_MS and a near-spot's time (spacing.ts) of the cut.
+    const waitFor = (tries: readonly StageActor[]): { c: StageActor; later: Map<number, StageActor> } | null => {
       const blocking = tries.map((c) => ({ c, inWay: inWayOf(c, on) })).filter((x): x is { c: StageActor; inWay: number[] } => x.inWay !== null);
-      for (let t = LEAVE_STEP_MS; blocking.length && t <= LEAVE_AFTER_MS + NEAR_SPOT_MS; t += LEAVE_STEP_MS) {
+      for (let t = LEAVE_STEP_MS; blocking.length && t <= LEAVE_AFTER_MS + NEAR_SPOT_WALK_MS; t += LEAVE_STEP_MS) {
         for (const { c, inWay } of blocking) {
           const later = roomAt(c, inWay, on, t);
-          if (later) return { actor: c, popped: c === pop, later };
+          if (later) return { c, later };
         }
       }
-    }
-    return null;
+      return null;
+    };
+    const walked = waitFor(ways);
+    if (walked) return { actor: walked.c, popped: false, later: walked.later };
+    // No way off clear, nor one the newcomers can wait for (someone in the way, or the narrator's corner on it, seen
+    // now as the walk passes it: KI-814): they pop away where they stand as soon as they may, as one seated does, the
+    // newcomers in the way of that waiting for it, rather than vanish at the cut.
+    const pop = sits ? null : popAway(from);
+    if (!pop) return null;
+    if (clearOf(pop, on)) return { actor: pop, popped: true, later: new Map() };
+    const popped = waitFor([pop]);
+    return popped ? { actor: pop, popped: true, later: popped.later } : null;
   };
   // Each in turn, by the first of their ways clear of everyone so far (the one before them walking off among them).
   const fit = (order: readonly { a: StageActor; from: number }[]) => {
@@ -996,10 +1004,10 @@ export function leaveAfterCut(
     return { all, full, blocked, popped, waited };
   };
   // In the order that lets the most of them go (KI-815): one's walk off can pass another still standing, whose every way
-  // off is then blocked, where the other way round both go. Fewest vanishing, then fewest newcomers made to wait, then
-  // fewest popping away; the order they stood in where those tie. Up to MAX_ORDERED people (24 orders).
+  // off is then blocked, where the other way round both go. Fewest vanishing, then fewest popping away, then fewest
+  // newcomers made to wait (KI-862); the order they stood in where those tie. Up to MAX_ORDERED people (24 orders).
   const orders = leaving.length > 1 && leaving.length <= MAX_ORDERED ? orderings(leaving) : [leaving];
-  const score = (r: ReturnType<typeof fit>) => [r.full + r.blocked, r.waited.size, r.popped];
+  const score = (r: ReturnType<typeof fit>) => [r.full + r.blocked, r.popped, r.waited.size];
   let best = fit(orders[0]!);
   for (const order of orders.slice(1)) {
     if (score(best).every((n) => n === 0)) break;
@@ -1239,7 +1247,11 @@ function comingOn(p: RenderStageParams, sceneMs: number, o: ComeOnOpts) {
     return !!o.seated?.(showing.sprite) || (showing.scale ?? o.poseScale?.(showing.sprite) ?? 1) < SEATED || SEATED_POSE.test(poseKey(showing.sprite));
   };
   const walkOn = (was: StageActor, side: Side): StageActor | null => {
-    const at = was.enter.atMs;
+    // Coming on too near their next change or the shot's end for the walk (KI-862): setting off as early as leaves
+    // room for it, from the cut at the soonest, where they do nothing between then and when they came on.
+    const late = gone(was) - MOVED_POSE_MS - ARRIVE_MS;
+    const at = Math.max(0, Math.min(was.enter.atMs, late));
+    if (at < was.enter.atMs && (was.poses.some((x, k) => k > 0 && x.atMs > at && x.atMs <= was.enter.atMs) || (was.turns ?? []).some((t) => t > at && t <= was.enter.atMs))) return null;
     const arrive = at + ARRIVE_MS;
     // The turn to the way the shot had them face: as they arrive, or with a change of pose soon after (null: too late).
     const turnAt = turnTime(was, arrive, sceneMs - TURN_GAP);
@@ -1340,9 +1352,10 @@ function comingOn(p: RenderStageParams, sceneMs: number, o: ComeOnOpts) {
  * nowhere.
  * - Within AT_THE_CUT_MS of the shot's start (`early`: timed by its first word), they are there from its first frame, as
  *   they come on (the cut is their entrance); else they walk on by the nearer side, else the other.
- * - Later, they walk on by the nearer side, else the other; else they are there from the first frame. One of them
- *   stood here when the place's last shot ended (`returning`: the check's VANISH, gone at the cut and back): there from
- *   its first frame first, as early.
+ * - Later, they walk on by the nearer side, else the other (one coming on too near their next change or the shot's end
+ *   for the walk sets off as early as leaves room for it, from the cut at the soonest: KI-862); else they are there
+ *   from the first frame. One of them stood here when the place's last shot ended (`returning`: the check's VANISH,
+ *   gone at the cut and back): there from its first frame first, as early.
  * - Never there from the first frame where they would appear at the cut (`newAtCut`: the last shot of the place showed
  *   where they stand, without them), nor where a copy of them goes off before they come on (they would be drawn twice);
  *   never walking on seated, kneeling, crouching or lying (`low`): one kneeling, crouching or lying walks on standing
@@ -2010,8 +2023,8 @@ export const TURN_FROM = 300;
 const TURN_WINDOW = 900;
 /** No turn this near the end of the shot, or just before someone sets off to walk off. */
 const TURN_GAP = 300;
-/** Someone walking on has arrived this long after setting off (the arrive spring at 97%). */
-export const ARRIVE_MS = 500;
+/** Someone walking on has arrived this long after setting off (a walk on by a side, KI-862; the arrive spring is at 99% by then). */
+export const ARRIVE_MS = SIDE_WALK_MS;
 
 /** The way the staging rules face someone (rules.ts): toward the group's centre; alone, toward the frame's (true: mirrored, facing left). */
 const groupFacing = (a: StageActor, group: readonly StageActor[]): boolean => {

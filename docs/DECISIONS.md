@@ -5226,3 +5226,41 @@ Alternatives not taken: moving the thing into the taker's hands (a float across 
 cut-out swap to a drawing holding it is the pick-up); a reach of half a height (SH003's second box, 0.79 off, is set
 down beside the first in one move); moving a set-down to the setter (where a thing comes on is the staging's, and the
 shot's words may name where it is put).
+
+## SW-123: People walk on and off by a side at a walking pace
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: the renderer's walk and the scene
+builder's timings, no new service, no prompt changed, no spend). KI-862.
+
+-  **Why.** SYS-10's and SYS-11's independent reviews of story 1 (class 5): people walking off read as vanishing. A
+  walk on or off by a side was a spring, half way off in 127 ms (a walk on 0.8 of the way in in 274 ms): story 1's 21
+  walks off by a side were each in sight for only 149 to 239 ms, about a fifth of a second.
+-  **What is decided.** A walk on or off by a side is a walk: it sets off over 300 ms, then keeps an even pace, and is
+  over in 700 ms; a walk on is the walk off played backwards. A walk by the top or bottom and a pop keep their springs
+  (a jump down or up, a cartoon pop). What the scene builder times by a walk takes the new length: a walk on is over in
+  700 ms, a walk off before a cut sets off at least 800 ms before it, and a side walker is at their spot (or has left
+  it) 500 ms after setting off, not 200. Just after a cut, someone still here walks off before they pop away: their
+  walks off clear of everyone first, then with the newcomers in their way waiting, and only then the pop, clear and
+  then with them waiting; of the orders of several people, the fewest vanishing, then the fewest popped away, then the
+  fewest newcomers made to wait. Someone walked back on (KI-812) or walked on instead of popping up (KI-827) too near
+  their next change or the shot's end for the slower walk sets off earlier, as early as leaves room for it, from the
+  cut at the soonest, where they do nothing between.
+-  **What is built.** `render/compositions/stage-motion.ts`: `SIDE_WALK_MS`, `bySide`, `sideWalkOffAt`, `sideWalkOnAt`;
+  `actorMotionAt` and the still check (`longestStillMs`) take them. `stage/places.ts`: `ARRIVE_MS`, `LEAVE_MIN_MS`,
+  `lastActionOf` and `waitsFor` by the walk's length; `leaveAfterCut`'s order of ways and its order score; `walkOn`
+  setting off earlier. `stage/spacing.ts`: `NEAR_SPOT_WALK_MS`, `nearSpotMs`.
+-  **Cost.** None.
+-  **Tests.** 2 new (`stage-motion.test.ts`, `stage/cut-continuity.test.ts`) and checks added to 6 more; expectations
+  updated in `stage/cut-continuity.test.ts`, `stage/spacing.test.ts` and `stage/thoughts.test.ts`. Of 20 deliberate
+  breaks, 19 failed a test (13 at first; tests were added for the rest); the 20th changes nothing (a walk on that
+  would set off before the cut has no room either way). 300 random stories: 37 people popped away just after a cut (42
+  before; 55 with the slower walk and the old order), 190 walked off (184), the same 11 vanished, 127 popped up
+  mid-shot (119), 62 shrank away (65), 9 out and back at a cut (6: walking off just after a cut with newcomers waiting,
+  rather than staying through the shot, they find no way back on in the next). 200 more stories of another fuzzer:
+  unchanged. Story 1 (no spend, the plan's staging): 22 walks off by a side (21) and 18 on, each a 700 ms walk; the
+  continuity flags unchanged (4 POP, 1 GONE).
+-  **Left.** The extra mid-shot pops are short shots with changes of pose: no room for a 700 ms walk on, or the slower
+  walk would cross someone. How the pace reads is for the next full review of story 1.
+
+Alternatives not taken: a longer spring (an even pace reads as walking, and makes the time in sight exact); trying the
+pop before any newcomer waits (55 people popped away in 300 random stories, against 37).
