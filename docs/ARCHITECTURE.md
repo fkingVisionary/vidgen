@@ -4944,7 +4944,10 @@ or a drawing.
   tall is ringed from when it is named, and a circle beside it shows its
   drawing large, clear of everyone, his corner and the captions, to the
   shot's end or as long as there is room (at least 1 s); what is left is
-  SMALL, with the reason in the notes.
+  SMALL, with the reason in the notes. Where no place is clear of every
+  thing's box, a thing whose picture was read is in the way by what it
+  draws: the circle and its line may cover at most 8% of it (KI-847,
+  SW-108, `drawnFill` in `stage/drawn-fill.ts`, read by `job.ts`).
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of

@@ -246,7 +246,7 @@ const propBox = (p: Pick<StageProp, 'height' | 'sprite'>, at: { x: number; y: nu
 };
 
 /** Whether a prop is moving at a time (between two keys at different places): a throw or a drop crossing the frame, which may pass the corner. */
-const propMoving = (p: StageProp, ms: number): boolean => {
+export const propMoving = (p: StageProp, ms: number): boolean => {
   const i = p.keys.findIndex((k) => k.atMs > ms);
   if (i <= 0) return false;
   const a = p.keys[i - 1]!;

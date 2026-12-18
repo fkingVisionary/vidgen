@@ -3,7 +3,7 @@ import { cameraAt, propAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import { figureAt } from './captions.ts';
-import { CIRCLE_AFTER_MS, CLOSE_READ, CLOSE_SEEN_MS, CLOSE_SIZE, CLOSE_SMALLER, RING_FROM_MS, closeUpOf, closeUps, hasCloseUp, heardOver, singular, smallNamed, thingWords, type CloseUpOptions, type CloseUpScene, type HeardWord } from './closeups.ts';
+import { CIRCLE_AFTER_MS, CLOSE_READ, CLOSE_SEEN_MS, CLOSE_SIZE, CLOSE_SMALLER, COVER_MOST, RING_FROM_MS, closeUpOf, closeUps, coveredShare, hasCloseUp, heardOver, singular, smallNamed, thingWords, type CloseUpOptions, type CloseUpScene, type DrawnFill, type HeardWord } from './closeups.ts';
 import { continuityFlags } from './continuity.ts';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT } from './rules.ts';
@@ -321,3 +321,105 @@ describe('in the scene builder (KI-846)', () => {
     expect(hasCloseUp(p, BOMB)).toBe(false);
   });
 });
+
+describe('a prop in the way by what it draws, not its rectangle (CLOSE-2, KI-847)', () => {
+  /** A picture drawn only where `drawn(col, row)` says, in a grid of 32. */
+  const fillOf = (drawn: (c: number, r: number) => boolean): DrawnFill => {
+    const cells = Array.from({ length: 32 * 32 }, (_, k): number => (drawn(k % 32, Math.floor(k / 32)) ? 1 : 0));
+    return { cols: 32, rows: 32, cells, total: cells.reduce((x, y) => x + y, 0) };
+  };
+  // Story 1's SH084: the GPS low on the right by the bench, the captions to its left, the abandoned helicopter's
+  // rectangle over all the room above it; its drawing (here its lower left: the cabin and the skids) well clear of it.
+  const band = { x0: 0.25, x1: 0.75, y0: 0.71, y1: 0.93 };
+  const heli = (o: Partial<StagePropKey> = {}) => prop('p2', HELI, 0.6, { height: 0.5, zIndex: 9, keys: [key(0, 0.6, { y: 0.6, ...o })] });
+  const sh084 = (o: Partial<StagePropKey> = {}) => scene([], [prop('p1', BOMB, 0.88, { height: 0.021, keys: [key(0, 0.88, { y: 0.84 })] }), heli(o)]);
+  const aspect = (sprite: string) => (sprite === HELI ? 2 : 1);
+  const lowerLeft = fillOf((c, r) => r >= 16 && c < 24);
+  const heliBox = (p: RenderStageParams, ms: number) => {
+    const st = propAt(p.props[1]!, ms)!;
+    const hw = (0.5 * 2) / FRAME_ASPECT / 2;
+    return seen(p, ms, { x0: st.x - hw, x1: st.x + hw, y0: st.y - 0.25, y1: st.y + 0.25 });
+  };
+  const run = (p: RenderStageParams, fill?: (sprite: string) => DrawnFill | undefined) => closeUps([shot('SH084', p)], options({ SH084: said(['bomb', 1267]) }, { aspect, band, ...(fill ? { fill } : {}) }));
+
+  it("the share of a picture's drawing a box covers: by its cells' opacity, mirrored with it", () => {
+    const corner = { cols: 2, rows: 2, cells: [1, 0, 0, 0], total: 1 };
+    const at = { x0: 0, x1: 1, y0: 0, y1: 1 };
+    expect(coveredShare(corner, at, { x0: 0, x1: 0.5, y0: 0, y1: 1 }, false)).toBe(1);
+    expect(coveredShare(corner, at, { x0: 0, x1: 0.5, y0: 0, y1: 1 }, true)).toBe(0);
+    expect(coveredShare(corner, at, { x0: 0, x1: 0.25, y0: 0, y1: 0.5 }, false)).toBeCloseTo(0.5, 9);
+    expect(coveredShare(corner, at, { x0: 2, x1: 3, y0: 0, y1: 1 }, false)).toBe(0);
+  });
+
+  it("where every place meets a large thing's rectangle, the circle may cover its empty part, and at most COVER_MOST of what it draws", () => {
+    expect(run(sh084()).moved.size).toBe(0);
+    const { moved, notes } = run(sh084(), (s) => (s === HELI ? lowerLeft : undefined));
+    const p = moved.get(0)!;
+    expect(notes.get(0)![0]).toContain('shown in a close-up circle');
+    const circle = p.shapes.find((x) => x.fill)!;
+    const line = p.shapes.find((x) => x.kind === 'line')!;
+    let met = false;
+    for (let ms = circle.atMs; ms < MS; ms += 100) {
+      const c = seen(p, ms, shapeBox(circle));
+      met ||= meets(c, heliBox(p, ms));
+      expect(coveredShare(lowerLeft, heliBox(p, ms), c, false)).toBeLessThanOrEqual(COVER_MOST);
+      expect(meets(c, band)).toBe(false);
+      expect(meets(seen(p, ms, shapeBox(line)), band)).toBe(false);
+    }
+    // It does meet the rectangle: the rule is what let it in.
+    expect(met).toBe(true);
+  });
+
+  it('not where it would cover more of the drawing than that, nor a large thing turned, nor the thing itself', () => {
+    // Drawn all over: the place its empty part allowed would cover more of it than COVER_MOST, so another is found,
+    // on its very edge, covering no more than that.
+    const full = fillOf(() => true);
+    const open = run(sh084(), (s) => (s === HELI ? lowerLeft : undefined)).moved.get(0)!;
+    const wide = open.shapes.find((x) => x.fill)!;
+    expect(coveredShare(full, heliBox(open, MS - 1), seen(open, MS - 1, shapeBox(wide)), false)).toBeGreaterThan(COVER_MOST);
+    const q = run(sh084(), (s) => (s === HELI ? full : undefined)).moved.get(0)!;
+    const edge = q.shapes.find((x) => x.fill)!;
+    expect(edge).not.toEqual(wide);
+    for (let ms = edge.atMs; ms < MS; ms += 100) expect(coveredShare(full, heliBox(q, ms), seen(q, ms, shapeBox(edge)), false)).toBeLessThanOrEqual(COVER_MOST);
+    expect(run(sh084({ rotation: 10 }), (s) => (s === HELI ? lowerLeft : undefined)).moved.size).toBe(0);
+    // The thing's own picture read as empty: still in the way by its rectangle (the ring is round it, the circle beside).
+    const p = run(sh084(), (s) => (s === HELI ? lowerLeft : fillOf(() => false))).moved.get(0)!;
+    const circle = p.shapes.find((x) => x.fill)!;
+    const thing = { x0: 0.88 - 0.0105 / FRAME_ASPECT, x1: 0.88 + 0.0105 / FRAME_ASPECT, y0: 0.84 - 0.0105, y1: 0.84 + 0.0105 };
+    for (let ms = circle.atMs; ms < MS; ms += 100) expect(meets(seen(p, ms, shapeBox(circle)), seen(p, ms, thing))).toBe(false);
+  });
+
+  it('a place clear of every rectangle is taken first', () => {
+    // A large thing's empty rectangle up and to the left of the bomb, where the circle is tried first; room up and to
+    // its right, clear of everything.
+    const p0 = scene([], [prop('p1', BOMB, 0.5, { keys: [key(0, 0.5, { y: 0.8 })] }), prop('p2', HELI, 0.2, { height: 0.5, zIndex: 9, keys: [key(0, 0.2, { y: 0.45 })] })]);
+    const strict = closeUps([shot('SH001', p0)], options({ SH001: said(['box', 500]) }, { aspect })).moved.get(0)!;
+    const loose = closeUps([shot('SH001', p0)], options({ SH001: said(['box', 500]) }, { aspect, fill: (s) => (s === HELI ? fillOf(() => false) : undefined) })).moved.get(0)!;
+    expect(loose).toEqual(strict);
+    // Up and to the right, clear of the rectangle: not over its empty part, up and to the left.
+    expect(strict.shapes.find((x) => x.fill)!.x).toBeGreaterThan(0.5);
+  });
+
+  it('a picture drawn mirrored is judged as the stage draws it', () => {
+    // On screen: a strip down its left and its lower left. The picture itself is the mirror of that.
+    const onScreen = (c: number, r: number) => c < 12 || (r >= 16 && c < 24);
+    const plain = run(sh084(), (s) => (s === HELI ? fillOf(onScreen) : undefined)).moved.get(0)!;
+    const p = sh084();
+    const flipped = { ...p, props: p.props.map((q) => (q.sprite === HELI ? { ...q, flip: true } : q)) };
+    const mirrored = run(flipped, (s) => (s === HELI ? fillOf((c, r) => onScreen(31 - c, r)) : undefined)).moved.get(0)!;
+    expect(mirrored.shapes).toEqual(plain.shapes);
+  });
+
+  it('another prop whose picture was not read stays in the way by its rectangle', () => {
+    const open = run(sh084(), (s) => (s === HELI ? lowerLeft : undefined)).moved.get(0)!;
+    const wide = open.shapes.find((x) => x.fill)!;
+    // A box with no picture read, where that circle was.
+    const p = sh084();
+    const box = prop('p3', CASH, wide.x, { height: 0.1, keys: [key(0, wide.x, { y: wide.y })] });
+    const got = run({ ...p, props: [...p.props, box] }, (s) => (s === HELI ? lowerLeft : undefined)).moved.get(0);
+    const rect = { x0: wide.x - 0.05 / FRAME_ASPECT, x1: wide.x + 0.05 / FRAME_ASPECT, y0: wide.y - 0.05, y1: wide.y + 0.05 };
+    const circle = got?.shapes.find((x) => x.fill);
+    if (got && circle) for (let ms = circle.atMs; ms < MS; ms += 100) expect(meets(seen(got, ms, shapeBox(circle)), seen(got, ms, rect))).toBe(false);
+  });
+});
+

@@ -1,9 +1,10 @@
 import { RENDER_LIMITS, type NarratorBox, type RenderStageParams, type StageMotion, type StageProp, type StagePropKey, type StageShape } from '@docengine/core';
 import { cameraAt, propAt, propMirroredAt, rotationAt, type CameraPose, type PropState } from '@docengine/render';
 import { ARRIVE_POP, GROW_MS, inView } from './arrivals.ts';
+import { propBox } from './captions.ts';
 import { thingName, type AboutScene } from './framed.ts';
 import type { SpriteAspect } from './motion.ts';
-import { stageMeets } from './narrator.ts';
+import { propMoving, stageMeets } from './narrator.ts';
 import { FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
 import type { StageWord } from './types.ts';
 
@@ -36,6 +37,13 @@ import type { StageWord } from './types.ts';
  *   nearest first; the shot must be as good as before in all else the scene builder keeps (`ok`). Each shot's report
  *   says what was ringed (and until when, where it closes early), and each thing left, and why; the continuity check
  *   counts a named thing too small to read with no close-up (SMALL).
+ * - A prop is in the way by what its picture draws, not its rectangle (CLOSE-2, KI-847): a large thing's picture is
+ *   mostly empty round it (story 1's abandoned helicopter drew a rotor and a tail boom across a rectangle half the
+ *   frame tall, and its GPS by the bench had no place left for a circle: above it was that rectangle, beside it the
+ *   captions). Where no place is clear of every rectangle, the circle and its line may cover up to COVER_MOST of
+ *   another prop's drawing (its cells' opacity, DrawnFill, read from the picture as drawn: drawn-fill.ts), the tip of
+ *   a rotor; never the thing itself, a person or a pop, and a prop turned, or with no picture read, by its rectangle.
+ *   A place clear of every rectangle is taken first.
  */
 
 /** A thing seen shorter than this share of the frame's height cannot be made out (story 1's decoy bombs were 0.026-0.040, its phones 0.156). */
@@ -89,6 +97,45 @@ const GAPS = [0.04, 0.08, 0.14, 0.22, 0.3] as const;
 const PEAK_MS = 200;
 /** Two states of a thing this close are the same (it stands still). */
 const STILL = 1e-4;
+/** A close-up's circle or line may cover at most this share of another prop's drawing (CLOSE-2, KI-847). */
+export const COVER_MOST = 0.08;
+
+/**
+ * What a picture draws (CLOSE-2, KI-847): its opacity averaged over a grid of `cols` × `rows` cells, row by row from the
+ * top left (each 0..1), and their sum.
+ */
+export interface DrawnFill {
+  cols: number;
+  rows: number;
+  cells: readonly number[];
+  total: number;
+}
+/** A prop's picture's fill, by its sprite; undefined where none was read. */
+export type FillOf = (sprite: string) => DrawnFill | undefined;
+
+/**
+ * The share of a picture's drawing that a box covers: the picture drawn over `at` (a box of the frame), mirrored or
+ * not, its cells' opacity weighted by how much of each the box covers.
+ */
+export function coveredShare(fill: DrawnFill, at: NarratorBox, box: NarratorBox, flip: boolean): number {
+  if (fill.total <= 0) return 0;
+  const cw = (at.x1 - at.x0) / fill.cols;
+  const ch = (at.y1 - at.y0) / fill.rows;
+  if (cw <= 0 || ch <= 0) return 0;
+  let covered = 0;
+  for (let r = 0; r < fill.rows; r++) {
+    const y0 = at.y0 + r * ch;
+    const oy = Math.min(y0 + ch, box.y1) - Math.max(y0, box.y0);
+    if (oy <= 0) continue;
+    for (let c = 0; c < fill.cols; c++) {
+      const x0 = at.x0 + c * cw;
+      const ox = Math.min(x0 + cw, box.x1) - Math.max(x0, box.x0);
+      if (ox <= 0) continue;
+      covered += (fill.cells[r * fill.cols + (flip ? fill.cols - 1 - c : c)] ?? 0) * (ox / cw) * (oy / ch);
+    }
+  }
+  return covered / fill.total;
+}
 
 /** Where a name stops saying what the thing is ("phone on a table", "box with wires"). */
 const NAME_ENDS = /\b(?:on|at|in|with|held|no|without|for|from|by|under|inside|beside|near|over|into|onto|showing|reading|labelled|marked)\b/;
@@ -213,6 +260,8 @@ export interface CloseUpPlace {
   corner: NarratorBox | null;
   /** The band the captions are burned over; null: none. */
   band: NarratorBox | null;
+  /** What each prop's picture draws (CLOSE-2, KI-847); without it, every prop is in the way by its rectangle. */
+  fill?: FillOf | undefined;
 }
 
 const meets = (a: NarratorBox, b: NarratorBox) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
@@ -339,10 +388,26 @@ export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ring
 
   const drawn = { fps: RENDER_LIMITS.fps, motion: o.motion };
   const others = p.shapes;
-  const clearAt = (b: NarratorBox, t: number, edge: number) => {
+  // The other props whose pictures were read (CLOSE-2, KI-847): where no place is clear of every rectangle, these are
+  // in the way by what they draw. The thing itself, a prop riding a shape and one with no picture read, by rectangle.
+  const fillOf = o.fill;
+  const filled = fillOf ? p.props.filter((q) => q !== thing && q.attachTo === undefined && fillOf(q.sprite)) : [];
+  const unfilled: RenderStageParams = { ...p, props: p.props.filter((q) => !filled.includes(q)) };
+  /** Whether a box of the frame covers more than COVER_MOST of a prop's drawing at a time (a turned one: whether it meets its rectangle). */
+  const covers = (q: StageProp, t: number, s: NarratorBox, cm: CameraPose) => {
+    const at = propAt(q, t, o.motion);
+    // Moving, it passes (as his corner lets a throw pass: narrator.ts).
+    if (!at || at.scale <= 0 || propMoving(q, t)) return false;
+    const box = onScreen(propBox(q, at, o.aspect), cm);
+    if (!meets(box, s)) return false;
+    if (Math.abs(at.rotation) > 0.5) return true;
+    return coveredShare(fillOf!(q.sprite)!, box, s, propMirroredAt(q, t)) > COVER_MOST;
+  };
+  const clearAt = (b: NarratorBox, t: number, edge: number, loose: boolean) => {
     const cm = cameraAt(p.camera.keys, t);
     const s = onScreen(b, cm);
-    if (!inFrame(s, edge) || !clearOfOverlays(s) || stageMeets(p, t, s, sceneMs, drawn, o.aspect)) return false;
+    if (!inFrame(s, edge) || !clearOfOverlays(s) || stageMeets(loose ? unfilled : p, t, s, sceneMs, drawn, o.aspect)) return false;
+    if (loose && filled.some((q) => covers(q, t, s, cm))) return false;
     return !others.some((x) => {
       const box = shapeBoxAt(x, t);
       return !!box && meets(onScreen(box, cm), s);
@@ -350,33 +415,36 @@ export function closeUpOf(p: RenderStageParams, sceneMs: number, n: number, ring
   };
   const moments = momentsFrom(circleAt, sceneMs);
   let best: { until: number; make: () => RenderStageParams } | null = null;
-  for (const D of [CLOSE_SIZE, CLOSE_SMALLER]) {
-    if (insideOf(D) < CLOSE_GAIN * tall) continue;
-    for (const angle of ANGLES) {
-      const u = { x: Math.cos((angle * Math.PI) / 180), y: Math.sin((angle * Math.PI) / 180) };
-      const r = edgeAlong(u);
-      for (const gap of GAPS) {
-        const dist = r + gap + D / 2;
-        const C = { x: T.x + u.x * dist, y: T.y + u.y * dist };
-        // In the picture with a margin where it comes on (the quick test), then every moment to the shot's end.
-        if (C.x - D / 2 < EDGE * FRAME_ASPECT || C.x + D / 2 > (1 - EDGE) * FRAME_ASPECT || C.y - D / 2 < EDGE || C.y + D / 2 > 1 - EDGE) continue;
-        const c = toSet(C.x, C.y);
-        const circleBox = { x0: c.x - D / z / FRAME_ASPECT / 2, x1: c.x + D / z / FRAME_ASPECT / 2, y0: c.y - D / z / 2, y1: c.y + D / z / 2 };
-        // The line from just off the ring to the circle, every bit of it: in short pieces, each by its box.
-        const from = r + LINE_OFF;
-        const pieces = Math.max(1, Math.ceil((gap - LINE_OFF) / LINE_PIECE));
-        const line = Array.from({ length: pieces }, (_, k) => {
-          const a = toSet(T.x + u.x * (from + ((gap - LINE_OFF) * k) / pieces), T.y + u.y * (from + ((gap - LINE_OFF) * k) / pieces));
-          const b = toSet(T.x + u.x * (from + ((gap - LINE_OFF) * (k + 1)) / pieces), T.y + u.y * (from + ((gap - LINE_OFF) * (k + 1)) / pieces));
-          const e = 0.004 / z;
-          return { x0: Math.min(a.x, b.x) - e / FRAME_ASPECT, x1: Math.max(a.x, b.x) + e / FRAME_ASPECT, y0: Math.min(a.y, b.y) - e, y1: Math.max(a.y, b.y) + e };
-        });
-        const until = Math.min(ring.until, clearUntil(moments, (t) => clearAt(circleBox, t, EDGE) && line.every((d) => clearAt(d, t, 0))));
-        if (until < enough || until <= (best?.until ?? -1)) continue;
-        const mid = toSet(T.x + u.x * (r + gap / 2), T.y + u.y * (r + gap / 2));
-        const make = () => withCloseUp(p, { thing, st, ringAt, circleAt, z, D, W, H, insideTall: insideOf(D), angle, gap, at: c, mid, stroke, ...(until === END ? {} : { untilMs: until }) }, o);
-        if (until === END) return make();
-        best = { until, make };
+  // A place clear of every rectangle first; then one covering no more than a corner of another prop's drawing.
+  for (const loose of filled.length ? [false, true] : [false]) {
+    for (const D of [CLOSE_SIZE, CLOSE_SMALLER]) {
+      if (insideOf(D) < CLOSE_GAIN * tall) continue;
+      for (const angle of ANGLES) {
+        const u = { x: Math.cos((angle * Math.PI) / 180), y: Math.sin((angle * Math.PI) / 180) };
+        const r = edgeAlong(u);
+        for (const gap of GAPS) {
+          const dist = r + gap + D / 2;
+          const C = { x: T.x + u.x * dist, y: T.y + u.y * dist };
+          // In the picture with a margin where it comes on (the quick test), then every moment to the shot's end.
+          if (C.x - D / 2 < EDGE * FRAME_ASPECT || C.x + D / 2 > (1 - EDGE) * FRAME_ASPECT || C.y - D / 2 < EDGE || C.y + D / 2 > 1 - EDGE) continue;
+          const c = toSet(C.x, C.y);
+          const circleBox = { x0: c.x - D / z / FRAME_ASPECT / 2, x1: c.x + D / z / FRAME_ASPECT / 2, y0: c.y - D / z / 2, y1: c.y + D / z / 2 };
+          // The line from just off the ring to the circle, every bit of it: in short pieces, each by its box.
+          const from = r + LINE_OFF;
+          const pieces = Math.max(1, Math.ceil((gap - LINE_OFF) / LINE_PIECE));
+          const line = Array.from({ length: pieces }, (_, k) => {
+            const a = toSet(T.x + u.x * (from + ((gap - LINE_OFF) * k) / pieces), T.y + u.y * (from + ((gap - LINE_OFF) * k) / pieces));
+            const b = toSet(T.x + u.x * (from + ((gap - LINE_OFF) * (k + 1)) / pieces), T.y + u.y * (from + ((gap - LINE_OFF) * (k + 1)) / pieces));
+            const e = 0.004 / z;
+            return { x0: Math.min(a.x, b.x) - e / FRAME_ASPECT, x1: Math.max(a.x, b.x) + e / FRAME_ASPECT, y0: Math.min(a.y, b.y) - e, y1: Math.max(a.y, b.y) + e };
+          });
+          const until = Math.min(ring.until, clearUntil(moments, (t) => clearAt(circleBox, t, EDGE, loose) && line.every((d) => clearAt(d, t, 0, loose))));
+          if (until < enough || until <= (best?.until ?? -1)) continue;
+          const mid = toSet(T.x + u.x * (r + gap / 2), T.y + u.y * (r + gap / 2));
+          const make = () => withCloseUp(p, { thing, st, ringAt, circleAt, z, D, W, H, insideTall: insideOf(D), angle, gap, at: c, mid, stroke, ...(until === END ? {} : { untilMs: until }) }, o);
+          if (until === END) return make();
+          best = { until, make };
+        }
       }
     }
   }
@@ -446,6 +514,8 @@ export interface CloseUpOptions {
   /** By scene (its place in the scenes), the narrator's corner it keeps clear; null: none. */
   corner: (i: number) => NarratorBox | null;
   band?: NarratorBox | null | undefined;
+  /** What each prop's picture draws (CLOSE-2, KI-847). */
+  fill?: FillOf | undefined;
   /** The scene as changed, where it is as good as before in all else the scene builder keeps; null where not (build.ts asGood). */
   ok: (i: number, before: RenderStageParams, after: RenderStageParams) => RenderStageParams | null;
 }
@@ -490,7 +560,7 @@ export function closeUps(scenes: readonly CloseUpScene[], o: CloseUpOptions): { 
           why ||= `it is not standing still ${CIRCLE_AFTER_MS + CLOSE_SEEN_MS} ms before the shot ends`;
           continue;
         }
-        const next = closeUpOf(p, sceneMs, copy.n, ringAt, { look: o.look, motion: o.motion, aspect: o.aspect, corner: o.corner(i), band: o.band ?? null });
+        const next = closeUpOf(p, sceneMs, copy.n, ringAt, { look: o.look, motion: o.motion, aspect: o.aspect, corner: o.corner(i), band: o.band ?? null, fill: o.fill });
         if (typeof next === 'string') {
           why ||= next;
           continue;

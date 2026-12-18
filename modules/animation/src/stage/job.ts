@@ -98,7 +98,8 @@ import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter,
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
-import { heardOver } from './closeups.ts';
+import { heardOver, type DrawnFill } from './closeups.ts';
+import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -655,7 +656,10 @@ class RenderRun {
         if (gaps.read || gaps.stored || gaps.failed.length)
           await ctx.progress(`Paper gaps: ${paperGapsNote({ ...gaps, noRoom: refused ? refused.share + refused.ceiling + refused.unpriced : 0 })}`, { step: 'gaps', drawings: gaps.drawings, regions: gaps.regions, read: gaps.read, stored: gaps.stored, failed: gaps.failed, ...(gaps.reader ? { reader: { ...gaps.reader, notAsked: refused } } : {}) });
         // Each set's picture: people's heads are kept off its lines (KI-829), and the narrator, where he is on (KI-743).
-        return this.readSetPictures(pub, cast);
+        const sets = await this.readSetPictures(pub, cast);
+        // Each prop's picture as drawn: a close-up is kept clear of what it draws, not its rectangle (KI-847).
+        const fills = await this.readFills(pub, cast);
+        return sets || fills;
       };
       await this.timed('files', async () => {
         await fetchFiles();
@@ -1128,6 +1132,11 @@ class RenderRun {
    * aircraft's as the cast review read it.
    */
   private readonly shapeFronts = new Map<string, { from: string; front: 'left' | 'right' | undefined }>();
+  /**
+   * What each prop's picture draws (CLOSE-2, KI-847, drawn-fill.ts), by its sprite path, with the stored file it was read
+   * from; `fill` null: it could not be read (the prop is then in a close-up's way by its rectangle).
+   */
+  private readonly propFills = new Map<string, { from: string; fill: DrawnFill | null }>();
   private reviewFronts: ReadonlyMap<string, { from: string; front: 'left' | 'right' | 'none' }> = new Map();
   /** The cast's public-dir paths → storage keys (the render's, read live): whose pictures the pieces are of. */
   private castFiles: ReadonlyMap<string, string> = new Map();
@@ -1271,6 +1280,28 @@ class RenderRun {
         read.sets.delete(path);
         read.from.set(path, key);
         this.ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's picture could not be read: its lines are not kept off people's heads or the narrator");
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * What each prop's picture draws (CLOSE-2, KI-847), read again where its stored file changed; true where any did. Only
+   * for the look that stages close-ups (build); a picture that cannot be read leaves its prop in the way by its
+   * rectangle, and is not tried again until its stored file changes.
+   */
+  private async readFills(pub: string, cast: CastState): Promise<boolean> {
+    if (!this.guideContent || !cartoonWithoutGuide(visualPolicy(this.guideContent.profile))) return false;
+    let changed = false;
+    for (const [path, key] of cast.files) {
+      if (needOfPath(path)?.kind !== 'prop' || this.propFills.get(path)?.from === key) continue;
+      changed = true;
+      try {
+        this.propFills.set(path, { from: key, fill: await drawnFill(new Uint8Array(await readFile(join(pub, path)))) });
+      } catch (err) {
+        this.ctx.signal.throwIfAborted();
+        this.propFills.set(path, { from: key, fill: null });
+        this.ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a prop's picture could not be read for what it draws: a close-up keeps clear of its whole rectangle");
       }
     }
     return changed;
@@ -1628,7 +1659,10 @@ class RenderRun {
     // A close-up of a small thing a shot names (CLOSE-1, KI-846): the words heard over each scene, the close-up drawn in
     // the channel's accent and paper colours.
     const heard = sized.places ? heardOver(planned, inputs.words) : null;
-    const closeUps = heard?.size ? { heard, look: { ring: look.style.palette.accent, fill: look.style.palette.paper } } : null;
+    // A prop is in a close-up's way by what its picture draws (CLOSE-2, KI-847).
+    const fills = this.propFills;
+    const fill = [...fills.values()].some((f) => f.fill) ? (sprite: string) => fills.get(sprite)?.fill ?? undefined : undefined;
+    const closeUps = heard?.size ? { heard, look: { ring: look.style.palette.accent, fill: look.style.palette.paper }, ...(fill ? { fill } : {}) } : null;
     const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}), ...(closeUps ? { closeUps } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;

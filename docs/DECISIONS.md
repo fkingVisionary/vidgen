@@ -4670,3 +4670,39 @@ Alternatives not taken: pushing the camera in (at most twice, the boxes still un
 than true (one size per place, KI-804, and a thing's size against the people); a cut to a card of the thing (a new shot
 in the middle of a line, out of the place); a paid close-up drawing (spend, and a drawing the story does not need: the
 thing's own drawing is shown larger).
+
+## SW-108: A thing is in a close-up's way by what it draws, where no place is clear of every box
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: no new service, no paid call, no new art,
+no change to any prompt the owner approved; the hand-made cut the owner called the perfect video put the GPS's circle
+over the empty part of the helicopter's box). KI-847.
+
+- **Why.** SW-107 kept the circle and its line off every other thing's whole box. A large thing's box is mostly empty
+  round its drawing: in story 1's SH084 the abandoned helicopter's box took all the room above the GPS unit, where its
+  drawing reaches only with its rotor's tip and its tail fin, so the GPS had no close-up.
+- **What is decided.** Each prop's picture is read once for what it draws: its opacity averaged over a grid of
+  `FILL_CELLS` (32) by 32 cells (`drawnFill`; read again when its stored file changes). The circle is still sought
+  first where it is clear of every box, as before; only where no place is, it is sought again, each other prop whose
+  picture was read in the way by what it draws: the circle and every piece of its line may cover at most `COVER_MOST`
+  (8%) of that prop's drawing at any moment to the shot's end, the drawing placed, sized and mirrored as the stage draws
+  it (`coveredShare`). A turned prop (the grid is not turned with it), one riding a shape and one whose picture could
+  not be read stay in the way by their whole box; a prop on its way across passes, as before. The thing itself, the
+  people, the pops, the shapes, the narrator's corner, the captions and the frame are judged as before.
+- **What is built.** `stage/drawn-fill.ts` (`drawnFill`, `FILL_CELLS`); in `stage/closeups.ts`, `DrawnFill`, `FillOf`,
+  `coveredShare`, `COVER_MOST` and the second pass in `closeUpOf`; `fill` in `build.ts`'s close-ups; `job.ts` reads
+  each prop's picture after its paper gaps are cleared (`readFills`, only for the look that stages close-ups; a picture
+  that cannot be read is logged and judged by its box); `propMoving` exported from `stage/narrator.ts`.
+- **Cost.** None: each picture the render already has is read once, locally.
+- **Tests.** 32 unit (`closeups.test.ts`, 6 new) and 3 (`drawn-fill.test.ts`); of 19 deliberate breaks, 18 failed a
+  test (the one that did not judges the thing itself by its drawing, which cannot change a place: it stands still from
+  the ring on, and the circle and line start outside the ring). Story 1 (no spend, the plan's staging, its own
+  pictures): 8 of the 8 named things too small to read get a close-up; SH084's circle covers the helicopter's rotor tip
+  and the top of its tail fin (checked on stills); the other 106 shots are built exactly as before; continuity flags 17
+  to 16; empty shots unchanged (8 of 107).
+- **Left.** The circle may still cover what is painted in the set. A turned thing is judged by its whole box. SH084's
+  words put the GPS inside the helicopter, and it is staged on the ground beside it (KI-848).
+
+Alternatives not taken: judging every thing by its drawing from the first (it would move close-ups that have a place
+clear of every box onto things' empty corners); a finer grid (a cell is already about 3% of a thing's width and height,
+finer than the 8% it may cover); outlines traced from the picture (slower, and no truer against a box this coarse);
+shrinking the circle below 24% (the drawing inside would hardly be larger than it is seen).
