@@ -541,10 +541,46 @@ export function calmAsDrawn(sprite: string, apart?: (sprite: string) => number |
  * has of them (`cast`: drawn and checked for the story, shown or not); else the narrowest of all. The pose is drawn
  * afresh (no size or sideways move of the calm one's): the scene builder draws it at its size, its head kept.
  */
+export interface WaryOpts {
+  /** How far a drawing is from its person's base drawing (pose-scale.ts outlinesApart). */
+  apart?: (sprite: string) => number | undefined;
+  /** The sprites of a person's the story shows. */
+  drawn: (who: string) => Iterable<string>;
+  /** Whether one stands in a drawing. */
+  standing: (sprite: string) => boolean;
+  /** A drawing's width for its height, at its size. */
+  width?: (sprite: string) => number | undefined;
+  /** The drawings the cast has of a person, drawn and checked for the story, shown or not. */
+  cast?: (who: string) => Iterable<string>;
+}
+
+/**
+ * The wary drawing a watcher holds beside a danger (waryAsBuilt): the most telling wary standing drawing of theirs
+ * that is not drawn as their base drawing, no wider than WARY_ROOM times the widest they show in the scene where they
+ * have one: theirs in the scene first, then the story's, then the cast's; else the narrowest of all. None: undefined.
+ */
+export function waryPick(a: StageActor, o: WaryOpts): string | undefined {
+  const shows = (sprite: string) => {
+    const pose = poseOfSprite(sprite);
+    return !!pose && waryRank(pose) !== null && !calmAsDrawn(sprite, o.apart) && o.standing(sprite);
+  };
+  const byRank = (m: string, n: string) => waryRank(poseOfSprite(m)!)! - waryRank(poseOfSprite(n)!)! || (o.apart?.(n) ?? 0) - (o.apart?.(m) ?? 0);
+  const best = (xs: Iterable<string>) => [...new Set(xs)].filter(shows).sort(byRank)[0];
+  const wide = (sprite: string) => o.width?.(sprite) ?? 0;
+  const narrowest = (xs: Iterable<string>) => [...new Set(xs)].filter(shows).sort((m, n) => wide(m) - wide(n) || byRank(m, n))[0];
+  const own = a.poses.map((q) => q.sprite);
+  const who = personOf(a);
+  const theirs = who ? [...o.drawn(who)] : [];
+  const cast = who && o.cast ? [...o.cast(who)] : [];
+  const room = Math.max(0, ...own.map(wide));
+  const fits = (sprite: string) => !room || !wide(sprite) || wide(sprite) <= room * WARY_ROOM;
+  return best(own.filter(fits)) ?? best(theirs.filter(fits)) ?? best(cast.filter(fits)) ?? narrowest([...own, ...theirs, ...cast]);
+}
+
 export function waryAsBuilt(
   p: RenderStageParams,
   d: SceneDanger | undefined,
-  o: { sceneMs: number; apart?: (sprite: string) => number | undefined; drawn: (who: string) => Iterable<string>; standing: (sprite: string) => boolean; width?: (sprite: string) => number | undefined; cast?: (who: string) => Iterable<string> },
+  o: WaryOpts & { sceneMs: number },
 ): { params: RenderStageParams; notes: string[]; wary: string[] } {
   const same = { params: p, notes: [] as string[], wary: [] as string[] };
   if (!d?.keys.length || !d.watchers.length) return same;
@@ -555,29 +591,13 @@ export function waryAsBuilt(
   if (!dangers.length) return same;
   const notes: string[] = [];
   const wary: string[] = [];
-  const shows = (sprite: string) => {
-    const pose = poseOfSprite(sprite);
-    return !!pose && waryRank(pose) !== null && !calmAsDrawn(sprite, o.apart) && o.standing(sprite);
-  };
-  const byRank = (m: string, n: string) => waryRank(poseOfSprite(m)!)! - waryRank(poseOfSprite(n)!)! || (o.apart?.(n) ?? 0) - (o.apart?.(m) ?? 0);
-  const best = (xs: Iterable<string>) => [...new Set(xs)].filter(shows).sort(byRank)[0];
-  const wide = (sprite: string) => o.width?.(sprite) ?? 0;
-  const narrowest = (xs: Iterable<string>) => [...new Set(xs)].filter(shows).sort((m, n) => wide(m) - wide(n) || byRank(m, n))[0];
-  const pickFor = (a: StageActor) => {
-    const own = a.poses.map((q) => q.sprite);
-    const theirs = personOf(a) ? [...o.drawn(personOf(a)!)] : [];
-    const cast = personOf(a) && o.cast ? [...o.cast(personOf(a)!)] : [];
-    const room = Math.max(0, ...own.map(wide));
-    const fits = (sprite: string) => !room || !wide(sprite) || wide(sprite) <= room * WARY_ROOM;
-    return best(own.filter(fits)) ?? best(theirs.filter(fits)) ?? best(cast.filter(fits)) ?? narrowest([...own, ...theirs, ...cast]);
-  };
   const actors = p.actors.map((a) => {
     if (!d.watchers.includes(a.id)) return a;
     const near = dangers.filter((x) => onStageWith(a, x.fromMs, o.sceneMs));
     if (!near.length) return a;
     const from = Math.min(...near.map((x) => x.fromMs));
     const who = personOf(a) ?? a.id;
-    const pick = pickFor(a);
+    const pick = waryPick(a, o);
     let left = false;
     const poses = a.poses.map((q, i) => {
       const end = a.poses[i + 1]?.atMs ?? o.sceneMs;
@@ -596,6 +616,31 @@ export function waryAsBuilt(
     return { ...a, poses };
   });
   return wary.length ? { params: { ...p, actors }, notes, wary } : { ...same, notes };
+}
+
+/**
+ * The drawing each watcher of a scene stands in to walk on, or off, while a danger is on stage with them (WALKON-1,
+ * KI-851), by person (personOf). One low as they come on walks on standing and takes the low pose as they arrive
+ * (KI-827), and one low as they go stands up to walk off (KI-828), in a standing drawing of theirs: their base drawing,
+ * arms folded, the way they stand. Story 1's hangar crew, crouched to peek at the fake bombs and flinching from them,
+ * walked on so for half a second beside them. Beside a danger they stand in the wary drawing they hold there instead
+ * (waryPick), where they have one the run can draw (`usable`: the run has it, and not on a seat); else they are left
+ * out (their base drawing, as before).
+ */
+export function waryStandIns(p: Pick<RenderStageParams, 'actors' | 'props'>, d: SceneDanger | undefined, o: WaryOpts & { sceneMs: number; usable?: (sprite: string) => boolean }): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!d?.keys.length || !d.watchers.length) return out;
+  const dangers = stagedDangers(
+    p.props.filter((q) => q.attachTo === undefined),
+    (_q, k) => d.keys.includes(k),
+  );
+  for (const a of p.actors) {
+    const who = personOf(a);
+    if (!who || out.has(who) || !d.watchers.includes(a.id) || !dangers.some((x) => onStageWith(a, x.fromMs, o.sceneMs))) continue;
+    const pick = waryPick(a, o);
+    if (pick && (o.usable?.(pick) ?? true)) out.set(who, pick);
+  }
+  return out;
 }
 
 /** Someone left near or calm beside a danger in a scene as built. */

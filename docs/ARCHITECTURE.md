@@ -4780,6 +4780,11 @@ or a drawing.
   wary drawing they have that is not, no wider than `WARY_ROOM` times
   their widest in the shot (`waryAsBuilt`: theirs in the shot, then the
   story's, then the cast's), and the check counts who is left so.
+-  Walking on beside one (KI-851, SW-113): one low as they come on walks
+  on standing (KI-827), or stands up to walk off (KI-828), in the wary
+  drawing they hold beside a danger (`waryStandIns`, picked as `waryPick`
+  picks), not their base drawing; the builder asks it of each shot with a
+  danger (`standFor`).
 - A place as the story left it (KI-836, SW-097, `stage/state.ts`): a
   lasting change the narration tells to a part its set names
   (`changesHeard`, strictly: never a legend, a question or a change only

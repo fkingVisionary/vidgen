@@ -4880,3 +4880,34 @@ name (the picture model drew "peering" as the base drawing); the most telling wa
 the crew nearer the bombs in every hangar shot); always the narrowest (often the least telling, and for one of story 1's
 crew the narrowest drawing named wary is the base drawing again); a handler by any word of the subject's description (a
 description may name whom its people wait for).
+
+## SW-113: Who walks on or off beside a danger does so wary
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the scene builder, no new
+service, no prompt changed, no spend). KI-851.
+
+-  **Why.** After SW-112, story 1's 'danger' check still left two of the hangar crew calm beside the fake bombs. Each
+  crouched to peek at them or flinched from them as they came on, popped up where they stood, and so walked on (KI-827):
+  one low as they come on walks on standing and takes the low pose as they arrive, and the standing drawing they walked
+  in was their base drawing, arms folded. Half a second, but the shot's first sight of them.
+-  **What is decided.** Beside a danger, a watcher stands in the wary drawing they hold there to walk on, or to stand up
+  and walk off (KI-828): the one SW-112 would make a calm pose of theirs, picked the same way (theirs in the shot first,
+  no wider than their room). Where they have none the run can draw, or it is a seat's, their base drawing, as before.
+  Walking on or off anywhere else is not changed: a calm walk on is right where nothing threatens.
+-  **What is built.** `waryPick` (SW-112's pick, now its own function), `WaryOpts` and `waryStandIns` in
+  `stage/danger.ts`; `personOfSprite` in `stage/places.ts`; in `stage/build.ts` the wary options shared by the build and
+  `standFor`, the stand-in for each shot with a danger, used by the walk on, the walk off and the shot offered with the
+  narrator stepped aside.
+-  **Cost.** None.
+-  **Tests.** 8 new in `walk-on-wary.test.ts` (the drawing by person, a wary one shown in the shot first, none for one
+  not watching, gone, or with no drawing to stand in; in the scene builder the walk on, the walk off and the walk on
+  offered with the narrator stepped aside). Of 8 deliberate breaks, every one failed a test; a first run missed two (the
+  walk off, and the walk on with the narrator stepped aside), so a test was added for each. Story 1 (no spend, the
+  plan's staging): left calm beside a danger 2 to 0, only the two crew members changed; every other count and flag
+  unchanged.
+-  **Left.** A watcher who walks on before the danger is brought on in the same shot walks on wary already: the stand-in
+  is the shot's, not the moment's. Story 1's two walk-ons are beside boxes there from the shot's start.
+
+Alternatives not taken: swapping the drawing after the walk on was built (its room and the narrator's corner were
+measured with the drawing it walks in, and a wider one could undo them); a wary drawing for every walk on, danger or
+not; leaving it counted (it is the shot's first sight of them).

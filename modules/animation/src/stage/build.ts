@@ -2,7 +2,7 @@ import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type Anima
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
-import { dangerAsBuilt, dangerSafe, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, type SceneDanger } from './danger.ts';
+import { dangerAsBuilt, dangerSafe, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
@@ -13,7 +13,7 @@ import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChan
 import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import { markHeld, thingName } from './framed.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, personOfSprite, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
@@ -553,6 +553,16 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   const handlersHere = new Map(a.planned.flatMap((p) => (p.handlers?.length ? [[p.id, new Set(p.handlers)] as const] : [])));
   const handles = (id: string) => (who: string) => handlers.has(who) || handlerByName(who) || !!handlersHere.get(id)?.has(who);
   const dangers = new Map<string, SceneDanger>();
+  // Each wary drawing as wide as it is drawn, and drawn at its size (DANGER-2): the drawings a watcher's wary one is
+  // picked from (waryPick), in the build and as they walk on or off beside a danger (WALKON-1).
+  const width = a.spriteAspect ? (sprite: string) => { const k = a.spriteAspect!(sprite); return k ? k * Math.max(1, a.poseScale?.(sprite) ?? 1) : undefined; } : undefined;
+  const waryOpts: WaryOpts = {
+    ...(a.poseApart ? { apart: a.poseApart } : {}),
+    drawn: (who) => [...(drawn?.get(who)?.keys() ?? [])],
+    standing: (sprite) => standingPose(sprite, a.poseScale),
+    ...(width ? { width } : {}),
+    ...(a.drawings ? { cast: (who: string) => (a.drawings!.get(who) ?? []).filter((s) => !a.offModel?.(s)) } : {}),
+  };
   const final: SpecScene[] = dressed.scenes.map((x, i) => {
     if (x.template !== 'stage') {
       lastFraming = null;
@@ -802,9 +812,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     if (backing && backed.params === backing.params) f.notes.push(...backing.notes);
     // Wary while it is there, as drawn (DANGER-2): a calm pose, or one drawn as their base drawing, becomes the most
     // telling wary drawing of theirs the story shows that is not.
-    // Each wary drawing as wide as it is drawn, and drawn at its size, its head kept, as a pose kept at a cut is.
-    const width = a.spriteAspect ? (sprite: string) => { const k = a.spriteAspect!(sprite); return k ? k * Math.max(1, a.poseScale?.(sprite) ?? 1) : undefined; } : undefined;
-    const waryAt = a.places && danger ? waryAsBuilt(backed.params, danger, { sceneMs, ...(a.poseApart ? { apart: a.poseApart } : {}), drawn: (who) => [...(drawn?.get(who)?.keys() ?? [])], standing: (sprite) => standingPose(sprite, a.poseScale), ...(width ? { width } : {}), ...(a.drawings ? { cast: (who: string) => (a.drawings!.get(who) ?? []).filter((s) => !a.offModel?.(s)) } : {}) }) : null;
+    // Each wary drawing drawn at its size, its head kept, as a pose kept at a cut is.
+    const waryAt = a.places && danger ? waryAsBuilt(backed.params, danger, { sceneMs, ...waryOpts }) : null;
     const resized = (q: RenderStageParams) => { const scaled = a.poseScale ? withPoseScales(q, a.poseScale) : q; return a.poseHead ? withHeadsKept(scaled, a.poseHead) : scaled; };
     const waring = waryAt && waryAt.params !== backed.params ? { ...waryAt, params: resized(waryAt.params) } : waryAt;
     const spotted = waring && waring.params !== backed.params ? guarded(backed.params, 'making people wary beside a danger', waring) : backed;
@@ -1306,6 +1315,13 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   }
   // One kneeling or crouching walks on, or off, in their base drawing, where it stands (KI-827, KI-828).
   const standIn = (sprite: string): string | null => ((base) => (base && has(base) && standingPose(base, a.poseScale) && !a.seated?.(base) ? base : null))(basePathOf(sprite));
+  // Beside a danger, a watcher of it in the wary drawing they hold there instead (WALKON-1, KI-851).
+  const standFor = (i: number): ((sprite: string) => string | null) => {
+    const x = final[i]!;
+    const d = x.template === 'stage' ? dangers.get(x.id) : undefined;
+    const wary = d ? waryStandIns(x.params as RenderStageParams, d, { sceneMs: x.endMs - x.startMs, ...waryOpts, usable: (s) => has(s) && !a.seated?.(s) }) : null;
+    return wary?.size ? (sprite) => ((who) => (who && wary.get(who)) || standIn(sprite))(personOfSprite(sprite)) : standIn;
+  };
   // No one pops up from nothing (KI-827), once every shot is final and the out and back above is done: whoever the
   // continuity check finds growing in where they stand (its POP: an entrance the choreographer gave a word, or a walk on
   // the builder took for passing someone) is there from the cut, or walks on by a side, where that holds as walkBackOn's
@@ -1331,7 +1347,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         ...(headAt ? { headAt } : {}),
         ...(box ? { clear: (now: StageActor, was: StageActor) => ((before) => [...walks(now)].every((f) => before.has(f)))(walks(was)) } : {}),
         ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look }),
-        stand: standIn,
+        stand: standFor(i),
       });
       reports.find((r) => r.id === x.id)?.notes.push(...on.notes);
       const popped = on.notes.filter((y) => y.includes(' still pop up from nothing where they stand: '));
@@ -1372,7 +1388,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         ...(headAt ? { headAt } : {}),
         ...(box ? { clear: (now: StageActor, was: StageActor) => ((before) => [...walks(now)].every((f) => before.has(f)))(walks(was)) } : {}),
         ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look }),
-        stand: standIn,
+        stand: standFor(i),
       });
       reports.find((r) => r.id === x.id)?.notes.push(...off.notes);
       const gone = off.notes.filter((y) => y.includes(' still shrink away to nothing where they stand: '));
@@ -1587,7 +1603,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         dress: (actors) => prepared({ ...q, actors }).actors,
         ...(headAt ? { headAt } : {}),
         ok: (r) => !!asGood(p, r, sceneMs, 0, sceneMs, { corner: null, ...look }),
-        stand: standIn,
+        stand: standFor(i),
       });
       const on = pops.length ? noPopIns(p, sceneMs, pops, opts(p)) : { params: p, notes: [] };
       const q = on.params;

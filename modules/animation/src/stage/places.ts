@@ -152,8 +152,11 @@ export function vehiclesThatFit(
 }
 
 /** The person an actor plays (the character of its first pose), or null for a sprite that is not one. */
-export const personOf = (a: RenderStageParams['actors'][number]): string | null => {
-  const need = needOfPath(a.poses[0]?.sprite ?? '');
+export const personOf = (a: RenderStageParams['actors'][number]): string | null => personOfSprite(a.poses[0]?.sprite ?? '');
+
+/** The character a drawing is of (a character's, or a pose of theirs); null: none. */
+export const personOfSprite = (sprite: string): string | null => {
+  const need = needOfPath(sprite);
   if (!need || (need.kind !== 'character' && need.kind !== 'pose')) return null;
   return need.kind === 'character' ? need.key : need.key.split('/')[0]!;
 };
