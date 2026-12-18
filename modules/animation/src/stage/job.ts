@@ -35,7 +35,7 @@ import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { sitsOnASeat } from '../cast/prompts.ts';
-import { RECHECK_VERSION, checksFigures, forVision } from '../cast/qa.ts';
+import { RECHECK_VERSION, checksFigures, faultClass, forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
@@ -2984,7 +2984,8 @@ function countBy(items: readonly string[]): Record<string, number> {
 export function summaryOf(r: AnimationRenderReport, input: Pick<AnimationRenderJobInput, 'renderId'> & Partial<Pick<AnimationRenderJobInput, 'version'>>, what = `storyboard v${input.version}`): { line: string; data: Record<string, unknown> } {
   // Information checks (no music, sounds that could not be had) never count as flagged, as in checksPassed (KI-380).
   const failed = r.checks.filter((c) => !c.ok && !INFORMATION_CHECKS.includes(c.name)).map((c) => c.name);
-  const line = `animation render summary: ${what} → ${(r.durationMs / 1000).toFixed(1)} s ${r.width}×${r.height}; ${r.scenes.total} scenes (${Object.entries(r.scenes.byTemplate).map(([k, v]) => `${v} ${k}`).join(', ')}); ${r.fallbacks.length} fallback(s); ${r.newCast.length} new cast item(s)${r.missingCast.length ? `, ${r.missingCast.length} missing` : ''}; music ${r.music.narrationOnly ? 'none (narration only)' : `${r.music.cues.length} cue(s), ${Math.round(r.music.coverage * 100)}%`}; render ${r.render?.framesPerSecond ?? '?'} fps; $${r.costs.spentUsd.toFixed(4)} of $${r.costs.ceilingUsd}; checks ${failed.length ? `flagged: ${failed.join(', ')}` : 'passed'}`;
+  const drawn = redrawsOf(r.castQa ?? []);
+  const line = `animation render summary: ${what} → ${(r.durationMs / 1000).toFixed(1)} s ${r.width}×${r.height}; ${r.scenes.total} scenes (${Object.entries(r.scenes.byTemplate).map(([k, v]) => `${v} ${k}`).join(', ')}); ${r.fallbacks.length} fallback(s); ${r.newCast.length} new cast item(s)${r.missingCast.length ? `, ${r.missingCast.length} missing` : ''}${drawn.line}; music ${r.music.narrationOnly ? 'none (narration only)' : `${r.music.cues.length} cue(s), ${Math.round(r.music.coverage * 100)}%`}; render ${r.render?.framesPerSecond ?? '?'} fps; $${r.costs.spentUsd.toFixed(4)} of $${r.costs.ceilingUsd}; checks ${failed.length ? `flagged: ${failed.join(', ')}` : 'passed'}`;
   return {
     line,
     data: {
@@ -3001,6 +3002,21 @@ export function summaryOf(r: AnimationRenderReport, input: Pick<AnimationRenderJ
       spentUsd: r.costs.spentUsd,
       checksPassed: r.checksPassed,
       failedChecks: failed,
+      ...drawn.data,
     },
   };
+}
+
+/**
+ * What the render's checked pictures cost in attempts, and what they were drawn again for (COST-3): render 4 made 1.65
+ * paid attempts per picture it kept, and nothing on the record said which fault drove the redraws. Each picture counts
+ * once per kind of fault (faultClass) among its failed attempts' reasons; a picture that passed first time has none.
+ */
+function redrawsOf(qa: readonly CastQaReport[]): { line: string; data: Record<string, unknown> } {
+  if (!qa.length) return { line: '', data: {} };
+  const attempts = qa.reduce((n, q) => n + q.attempts, 0);
+  const redrawnFor = countBy(qa.flatMap((q) => [...new Set(q.reasons.map(faultClass))]));
+  const causes = Object.entries(redrawnFor).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const line = `; ${attempts} drawing attempt(s) for ${qa.length} checked picture(s)${causes.length ? ` (redrawn for: ${causes.map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}`;
+  return { line, data: { checkedPictures: qa.length, drawingAttempts: attempts, redrawnFor } };
 }

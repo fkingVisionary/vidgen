@@ -494,6 +494,28 @@ export function toldReasons(reasons: readonly string[], kind: QaKind = 'characte
 /** How a picture not in the style anchor's drawing style reads (advisory, except for a picture painted without the anchor as its reference). */
 export const STYLE_MISMATCH_REASON = 'does not match the style anchor';
 
+/**
+ * What a failed attempt's reason was about, in one word or two (COST-3): a render's summary counts its new pictures by
+ * the faults they were drawn again for, so the commonest cause of paid redraws is named on every render. Only a failed
+ * attempt has reasons (a passed one has none), so every reason a picture's QA record holds is one it was redrawn for.
+ */
+export function faultClass(reason: string): string {
+  if (reason.startsWith(NOT_ALONE_PREFIX)) return 'not alone';
+  if (reason.startsWith(OFF_BRIEF_PREFIX)) return 'off brief';
+  if (carryReason(reason)) return 'holds something';
+  if (reason.startsWith(DEFECT_PREFIX)) return 'drawing defect';
+  if (reason === PROPORTIONS_REASON) return 'build';
+  if (reason === 'not the same person as the base drawing') return 'another person';
+  if (reason === STYLE_MISMATCH_REASON || reason.startsWith('painted without the style reference')) return 'style';
+  if (reason.startsWith('blank paper')) return 'paper';
+  if (reason.startsWith('the picture is not the place in the reference picture')) return 'not the same place';
+  if (reason.startsWith("shows the style reference's own place")) return 'wrong place';
+  if (/\bkey[- ]out\b|subject is tiny/i.test(reason)) return 'key-out';
+  if (reason.startsWith("looks like the channel's presenter")) return 'presenter';
+  if (['not a single figure', 'has people in it', 'not full body', 'has text in it'].includes(reason)) return 'framing';
+  return 'other';
+}
+
 /** The failed checks of a verdict, in words. */
 export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[] {
   const out: string[] = [];

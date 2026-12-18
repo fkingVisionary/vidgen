@@ -1,6 +1,8 @@
 import type { AnimationRenderReport } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { PROPORTIONS_REASON, faultClass, keyoutChecks, paperChecks, visionReasons } from '../cast/qa.ts';
 import { summaryOf, wholeRenderProgress } from './job.ts';
+import sharp from 'sharp';
 
 /** A render's report, cut down to what the summary line reads. */
 function report(checks: { name: string; ok: boolean }[], narrationOnly: boolean): AnimationRenderReport {
@@ -32,6 +34,58 @@ describe("a render's summary line (KI-380)", () => {
     const s = summaryOf(report([{ name: 'duration', ok: false }, { name: 'music', ok: false }, { name: 'cast', ok: false }], true), { renderId: 'r1', version: 3 });
     expect(s.line).toMatch(/; checks flagged: duration, cast$/);
     expect(s.data).toMatchObject({ checksPassed: false, failedChecks: ['duration', 'cast'] });
+  });
+});
+
+describe("a render's drawings: attempts and what they were redrawn for (COST-3)", () => {
+  const v = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] as string[] };
+
+  it('names the fault each reason the drawing checks give is about', async () => {
+    const reasons = (x: Record<string, unknown>, kind: 'character' | 'pose' | 'prop' | 'set' = 'character') => visionReasons({ ...v, ...x } as Parameters<typeof visionReasons>[0], kind).map(faultClass);
+    expect(reasons({ drawingDefects: ['a third hand on the hip'] })).toEqual(['drawing defect']);
+    expect(reasons({ parts: { heads: 1, arms: 3, hands: 2, legs: 2, eyes: 2 } })).toEqual(['drawing defect']);
+    expect(reasons({ otherThings: ['a helicopter beside the head'] })).toEqual(['not alone']);
+    expect(reasons({ offBrief: ['a red coat, the brief says navy'] })).toEqual(['off brief']);
+    expect(reasons({ drawingDefects: ['carries two boxes'] })).toEqual(['holds something']);
+    expect(reasons({ matchesProportions: false })).toEqual(['build']);
+    expect(reasons({ sameCharacter: false }, 'pose')).toEqual(['another person']);
+    expect(reasons({ singleFigure: false })).toEqual(['framing']);
+    expect(reasons({ noText: false })).toEqual(['framing']);
+    expect(reasons({ rightPlace: false, fullBody: false }, 'set')).toEqual(['wrong place']);
+    expect(reasons({ objectDefects: ['blood on the floor'] }, 'prop')).toEqual(['drawing defect']);
+    expect(reasons({ resemblesPresenter: true })).toEqual(['presenter']);
+    expect(reasons({ issues: ['the left shoe is missing'] })).toEqual(['other']);
+    expect(faultClass(PROPORTIONS_REASON)).toBe('build');
+    expect(faultClass('does not match the style anchor')).toBe('style');
+    // The pixel checks: a set on blank paper, a picture that did not key out.
+    const white = new Uint8Array(await sharp({ create: { width: 640, height: 360, channels: 3, background: '#ffffff' } }).composite([{ input: Buffer.from('<svg width="640" height="360"><rect x="120" y="60" width="400" height="240" fill="#7a8f6a"/></svg>'), left: 0, top: 0 }]).png().toBuffer());
+    expect((await paperChecks(white)).problems.map(faultClass)).toEqual(['paper']);
+    const full = new Uint8Array(await sharp({ create: { width: 512, height: 512, channels: 4, background: '#335577ff' } }).png().toBuffer());
+    const keyed = (await keyoutChecks(full, { x: 0, y: 0, width: 512, height: 512 }, { width: 512, height: 512 })).problems.map(faultClass);
+    expect(keyed.length).toBeGreaterThan(0);
+    expect(new Set(keyed)).toEqual(new Set(['key-out']));
+  });
+
+  it('counts the attempts and each picture once per fault it was redrawn for, commonest first', () => {
+    const r = report([{ name: 'duration', ok: true }], false);
+    r.castQa = [
+      { kind: 'character', key: 'guard', status: 'APPROVED', attempts: 1, reasons: [] },
+      { kind: 'pose', key: 'guard/run', status: 'APPROVED', attempts: 3, reasons: ['drawing defect: a third hand', 'drawing defect: two left feet'] },
+      { kind: 'pose', key: 'guard/sit', status: 'APPROVED', attempts: 2, reasons: ['not alone in the picture: a chair'] },
+      { kind: 'character', key: 'pilot', status: 'REJECTED', attempts: 5, reasons: ['drawing defect: an extra arm', 'not the brief: a red coat'] },
+    ];
+    const s = summaryOf(r, { renderId: 'r1', version: 3 });
+    expect(s.line).toContain('; 11 drawing attempt(s) for 4 checked picture(s) (redrawn for: drawing defect 2, not alone 1, off brief 1); music');
+    expect(s.data).toMatchObject({ checkedPictures: 4, drawingAttempts: 11, redrawnFor: { 'drawing defect': 2, 'not alone': 1, 'off brief': 1 } });
+  });
+
+  it('says nothing of drawings for a render that checked none', () => {
+    const s = summaryOf(report([{ name: 'duration', ok: true }], false), { renderId: 'r1', version: 3 });
+    expect(s.line).not.toMatch(/drawing attempt/);
+    expect(s.data).not.toHaveProperty('drawingAttempts');
+    const first = report([{ name: 'duration', ok: true }], false);
+    first.castQa = [{ kind: 'set', key: 'yard', status: 'APPROVED', attempts: 1, reasons: [] }];
+    expect(summaryOf(first, { renderId: 'r1', version: 3 }).line).toContain('; 1 drawing attempt(s) for 1 checked picture(s); music');
   });
 });
 
