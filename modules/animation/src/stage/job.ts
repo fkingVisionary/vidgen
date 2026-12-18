@@ -94,7 +94,8 @@ import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
-import { drawingsOf } from './walking.ts';
+import { drawingsOf, movingAs } from './walking.ts';
+import { headedRight } from './heading.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
@@ -632,6 +633,13 @@ class RenderRun {
             await mkdir(dirname(join(pub, path)), { recursive: true });
             await writeFile(join(pub, path), got.bytes);
           } else await this.download(got.key, join(pub, path));
+          // A drawing on the move heads the way the stage walks it (KI-858): one drawn heading left is mirrored.
+          if (movingAs(path) === 'walk') {
+            const turned = await headedRight(path, new Uint8Array(await readFile(join(pub, path))));
+            if (turned) await writeFile(join(pub, path), turned);
+            if (turned) this.headed.add(path);
+            else this.headed.delete(path);
+          }
           fetched.add(`${path}\u0000${key}`);
           publicFiles.set(path, got.key);
         };
@@ -710,9 +718,10 @@ class RenderRun {
         const named = (path: string) => /([^/]+\/[^/]+)\.png$/.exec(path)?.[1] ?? path;
         const off = this.poseOff.size ? `; ${this.poseOff.size} drawing(s) off their person's model (a head far too large or too small for the body), shown only where no other drawing of the person in the shot can stand in: ${[...this.poseOff].map(([path, by]) => `${named(path)} (${by}×)`).join(', ')}` : '';
         const rebased = this.poseReference.size ? `; ${this.poseReference.size} person(s) sized against one of their own drawings, their base drawing built unlike most of them: ${[...this.poseReference.values()].map(named).join(', ')}` : '';
-        if (!this.poseScale.size && !kept && !off && !rebased && !again) return;
+        const headed = this.headed.size ? `; ${this.headed.size} drawing(s) on the move drawn heading left, mirrored to head the way the stage walks them: ${[...this.headed].map(named).join(', ')}` : '';
+        if (!this.poseScale.size && !kept && !off && !rebased && !headed && !again) return;
         const first = again ? `Poses, measured again (${again} drawing(s) new or drawn again)` : 'Poses';
-        await ctx.progress(`${first}: ${this.poseScale.size} pose(s) drawn at their own size, so each person keeps one head size; ${kept} change(s) of pose moved sideways, so the head stays in place${off}${rebased}`, { step: 'poses', scaled: this.poseScale.size, kept, offModel: this.poseOff.size, rebased: this.poseReference.size, ...(again ? { again } : {}) });
+        await ctx.progress(`${first}: ${this.poseScale.size} pose(s) drawn at their own size, so each person keeps one head size; ${kept} change(s) of pose moved sideways, so the head stays in place${off}${rebased}${headed}`, { step: 'poses', scaled: this.poseScale.size, kept, offModel: this.poseOff.size, rebased: this.poseReference.size, headed: this.headed.size, ...(again ? { again } : {}) });
       };
       /**
        * The files fetched, the drawings measured again where they changed, and the scenes built again with them
@@ -1154,6 +1163,8 @@ class RenderRun {
   private poseHead = new Map<string, PoseHead>();
   /** Pose sprite drawn off its person's model → how many times too large its head is for its body (KI-796). */
   private poseOff = new Map<string, number>();
+  /** Drawings on the move drawn heading left, mirrored as they are fetched to head right as the stage walks them (KI-858). */
+  private headed = new Set<string>();
   /** A person's base drawing → the drawing of theirs they are sized against instead, where most are built unlike the base (KI-796). */
   private poseReference = new Map<string, string>();
   /** Character sprite → its measures (pose-scale.ts): the check of each head's size through a change of pose reads them. */

@@ -5073,3 +5073,41 @@ Alternatives not taken: tell a head by skin colour (back views, helmets and hats
 right); clear only the patch of paper inside the disc (in the stamp drawing no head was then told apart); drop the
 head's disc where it takes in paper (the drawing would be sized by its width and area alone, which the stack and the
 raised arms widen).
+
+## SW-119: A drawing on the move heads the way the stage walks it
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: a rule in the step that fetches each
+drawing, no new service, no prompt changed, no spend). KI-858.
+
+-  **Why.** The stage takes every drawing to face right: it mirrors someone who walks on from the right or off to the
+  left. A drawing of someone walking, jogging or coming in is drawn heading whichever way the picture model drew it.
+  Story 1's newsroom colleague is drawn jogging to the left, so in SH082 they jogged backwards onto the stage from the
+  right (0.5 s) and backwards off it to the right (1.2 s). Of story 1's 20 drawings on the move, 10 are drawn heading
+  left.
+-  **What is decided.** Each person's drawing on the move (a walk, a jog, a run, coming in, a step across the floor; not
+  one going backwards) is measured as it is fetched. Standing on one foot (its feet on the ground within 12% of its
+  height of each other), it heads the way that foot is from the middle of its head, by 3% of its height or more: a
+  runner's planted foot is under and ahead of them, the other kicked up behind. One heading left is mirrored, so it
+  heads right as the stage takes it to; every later step (its size, its head's place, the render) reads the mirrored
+  drawing. Both feet on the ground (a figure facing the viewer mid-step), the foot under the head, or a walk backwards:
+  left as drawn.
+-  **What is built.** `stage/heading.ts` (`headingOfAlpha`, `headedRight`, `ONE_FOOT`, `LEAD`). `stage/job.ts` mirrors
+  each drawing as it places it in the render's files and names the drawings mirrored on the poses progress line
+  (`headed`); the look bench (`bench/look.ts`) mirrors its files the same way.
+-  **Cost.** None.
+-  **Tests.** 4 new in `stage/heading.test.ts`. Of 9 deliberate breaks, all 9 failed a test. Story 1's drawings on the
+  move: 10 read heading left and are mirrored (the 3 jogging drawings; the RKP officer walking with paper; officer 3's
+  walking, stepping-in, entering-helmet and walking-gear-bag; the task force officer's entering-weapon-low and walking-
+  with-gear-bag), 1 reads right, 9 neither way (the masked man's five, facing the viewer with both feet down; a guard
+  carrying a bag; the RKP officer holding paper; a crew member walking backward and walking with a helmet). Story 1 (no
+  spend, the plan's staging) with the 10 mirrored: 5 shots changed slightly (SH015's RKP officer has their head kept in
+  place where the mirrored walk starts, the camera with it; spacing by 0.001 in SH019, SH020 and SH024); continuity
+  flags 6, stage issues 0, heads on set lines 30, drawings off their model 11, as before.
+-  **Left.** Drawings not on the move are left as drawn: which way a standing figure faces is not measured. A figure
+  facing the viewer mid-step walks on and off either way as drawn.
+
+Alternatives not taken: ask the drawing step to draw every walk heading right (drawings already made would still go
+backwards, and each new one would still need checking); turn the person round on the stage rather than the drawing
+(every rule that places, spaces and turns people reads which way they face from the flip, and would each need the
+drawing's own way); tell the way from the face (a face in profile is a few pixels; helmets, hats and back views hide
+it).

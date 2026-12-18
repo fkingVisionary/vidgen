@@ -1,0 +1,91 @@
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { LEAD, ONE_FOOT, headedRight, headingOfAlpha } from './heading.ts';
+
+const W = 200;
+const H = 400;
+
+/**
+ * A figure 200×400 on clear paper: a head (r 50) over the middle `headX` of the width, a body, and a leg to each
+ * foot, a foot `x` across the width (0..1) lifted `lift` of the height off the ground (0: on it).
+ */
+async function figure(feet: readonly { x: number; lift: number }[], headX = 0.5): Promise<Uint8Array> {
+  const hx = headX * W;
+  const legs = feet
+    .map(({ x, lift }) => {
+      const fx = x * W;
+      const fy = H - 12 - lift * H;
+      return `<path d="M ${hx} 260 L ${fx} ${fy}" stroke="#203050" stroke-width="20" stroke-linecap="round"/><ellipse cx="${fx}" cy="${fy}" rx="14" ry="10" fill="#111"/>`;
+    })
+    .join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect x="${hx - 35}" y="120" width="70" height="150" fill="#6a8fd0"/>${legs}<circle cx="${hx}" cy="70" r="50" fill="#f2c9a0"/></svg>`;
+  return new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
+}
+
+async function alphaOf(bytes: Uint8Array): Promise<{ alpha: Uint8Array; width: number; height: number }> {
+  const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const alpha = new Uint8Array(info.width * info.height);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * info.channels + info.channels - 1]!;
+  return { alpha, width: info.width, height: info.height };
+}
+
+const heading = async (bytes: Uint8Array) => {
+  const { alpha, width, height } = await alphaOf(bytes);
+  return headingOfAlpha(alpha, width, height);
+};
+
+// A runner heading left: the planted foot ahead of them on the left, the other kicked up behind on the right.
+const RUNNING_LEFT = [{ x: 0.25, lift: 0 }, { x: 0.8, lift: 0.14 }];
+const RUNNING_RIGHT = [{ x: 0.75, lift: 0 }, { x: 0.2, lift: 0.14 }];
+// Facing the viewer mid-step: both feet on the ground, apart.
+const BOTH_FEET = [{ x: 0.3, lift: 0 }, { x: 0.7, lift: 0 }];
+// One foot on the ground under the head, the other lifted.
+const UNDER = [{ x: 0.5, lift: 0 }, { x: 0.85, lift: 0.14 }];
+
+describe('a drawing on the move heads the way it goes (KI-858)', () => {
+  it('reads the way a figure on one foot heads from where that foot is', async () => {
+    expect(await heading(await figure(RUNNING_LEFT))).toBe('left');
+    expect(await heading(await figure(RUNNING_RIGHT))).toBe('right');
+    // The head off the middle: the way is the foot's from the head, not from the picture's middle.
+    expect(await heading(await figure([{ x: 0.55, lift: 0 }, { x: 0.95, lift: 0.14 }], 0.75))).toBe('left');
+  });
+
+  it('reads no way for both feet on the ground, a foot under the head, or no figure', async () => {
+    expect(await heading(await figure(BOTH_FEET))).toBeNull();
+    // Both feet on the ground off the head's middle: still a stance, no way ahead.
+    expect(await heading(await figure([{ x: 0.15, lift: 0 }, { x: 0.6, lift: 0 }]))).toBeNull();
+    expect(await heading(await figure(UNDER))).toBeNull();
+    expect(headingOfAlpha(new Uint8Array(W * H), W, H)).toBeNull();
+    // The thresholds as documented: a stance is wider than one foot, a lead clear of a foot under the head.
+    expect(ONE_FOOT).toBeGreaterThan(LEAD);
+  });
+
+  it('mirrors a drawing on the move heading left, so it heads right as the stage takes it to', async () => {
+    const left = await figure(RUNNING_LEFT);
+    const turned = await headedRight('cast/characters/jogger/jogging.png', left);
+    expect(turned).not.toBeNull();
+    expect(await heading(turned!)).toBe('right');
+    // Mirrored, nothing else: each row read backwards.
+    const a = await alphaOf(left);
+    const b = await alphaOf(turned!);
+    expect(b.width).toBe(a.width);
+    for (const y of [40, 200, 380]) for (const x of [10, 60, 150]) expect(b.alpha[y * W + (W - 1 - x)]).toBe(a.alpha[y * W + x]);
+    // A walk on, a step in, an entrance are on the move too.
+    for (const key of ['walking', 'stepping-in', 'entering-helmet', 'hurrying-with-bag']) expect(await headedRight(`cast/characters/jogger/${key}.png`, left)).not.toBeNull();
+  });
+
+  it('leaves a drawing as it is: heading right or neither way, not on the move, frozen mid-step, or not a person', async () => {
+    expect(await headedRight('cast/characters/jogger/jogging.png', await figure(RUNNING_RIGHT))).toBeNull();
+    expect(await headedRight('cast/characters/jogger/jogging.png', await figure(BOTH_FEET))).toBeNull();
+    expect(await headedRight('cast/characters/jogger/jogging.png', await figure(UNDER))).toBeNull();
+    const left = await figure(RUNNING_LEFT);
+    expect(await headedRight('cast/characters/jogger/pointing-left.png', left)).toBeNull();
+    expect(await headedRight('cast/characters/jogger/base.png', left)).toBeNull();
+    expect(await headedRight('cast/characters/jogger/frozen-mid-step.png', left)).toBeNull();
+    expect(await headedRight('cast/characters/jogger/stepping-back.png', left)).toBeNull();
+    // Walking backwards, a figure faces away from the way it goes.
+    expect(await headedRight('cast/characters/jogger/walking-backward.png', left)).toBeNull();
+    expect(await headedRight('cast/characters/jogger/walking-backwards-with-bag.png', left)).toBeNull();
+    expect(await headedRight('cast/props/jogging-machine.png', left)).toBeNull();
+  });
+});

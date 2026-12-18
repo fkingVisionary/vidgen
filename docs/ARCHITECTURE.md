@@ -4918,6 +4918,14 @@ or a drawing.
   and places it across the picture. One found again under half the
   first's size, or with its middle out of the first's rows, is not the
   head (a face left unpainted); the first stands.
+- The way on the move (KI-858, SW-119, `stage/heading.ts`): each person's
+  drawing on the move (`movingAs` 'walk', not going backwards) is measured
+  as it is fetched. Standing on one foot (feet on the ground `ONE_FOOT`,
+  12% of its height, across or less), it heads the way that foot is from
+  the middle of its head, by `LEAD` (3%) or more; one heading left is
+  mirrored (`headedRight`), so it heads right as the stage takes every
+  drawing to, and is sized, placed and rendered mirrored. Both feet down,
+  the foot under the head, or a walk backwards: left as drawn.
 - Objects after a cutaway (KI-797, `objectsKept` and `stillThere` in
   `stage/prop-cuts.ts`): after at most `MAX_CUTAWAYS` scenes elsewhere, an
   object left in a place is still there unless the story showed it

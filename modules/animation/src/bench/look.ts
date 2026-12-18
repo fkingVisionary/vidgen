@@ -15,6 +15,7 @@ import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
 import { buildScenes } from '../stage/build.ts';
 import { basePathOf, measurePoses } from '../stage/pose-scale.ts';
+import { headedRight } from '../stage/heading.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
 import { LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, judgesCast, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookCastDefect, type LookScene } from '../stage/look.ts';
@@ -431,7 +432,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         } else if (asset && status !== 'REJECTED') {
           const bytes = await bytesOf(asset);
           if (!providers.image.info.mock && (await db.mediaAsset.findUnique({ where: { id: asset }, select: { isMock: true } }))?.isMock) mockPictures.add(path);
-          files.set(path, bytes);
+          // A drawing on the move heads the way the stage walks it (KI-858).
+          files.set(path, (await headedRight(path, bytes)) ?? bytes);
           sheet.push({ kind: need.kind, key: need.key, bytes });
           entry.file = `public/${path}`;
         } else if (asset) {
