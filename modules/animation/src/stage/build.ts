@@ -1,6 +1,7 @@
 import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
+import { closeUps, type CloseUpLook, type HeardWord } from './closeups.ts';
 import { dangerSafe, facingDanger, keptBackAsBuilt } from './danger.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
@@ -196,6 +197,12 @@ export function buildScenes(a: {
    * shot's words name. The camera holds each standing on stage whole, as it holds its people. Absent: none is held.
    */
   about?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * The words heard over each scene, by its id (CLOSE-1, KI-846, closeups.ts heardOver), and the channel's colours a
+   * close-up is drawn in: the first small thing a shot names that is too small to read gets a ring and a close-up
+   * circle showing it large. Absent: none.
+   */
+  closeUps?: { heard: ReadonlyMap<string, readonly HeardWord[]>; look: CloseUpLook };
 }): BuiltScenes {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
@@ -1362,6 +1369,36 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     });
     for (const [i, ns] of came.notes) reports.find((r) => r.id === final[i]!.id)?.notes.push(...ns);
     for (const [i, params] of came.moved) {
+      const x = final[i]!;
+      final[i] = { ...x, params };
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(params, x.endMs - x.startMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params });
+    }
+  }
+  // A close-up of a small thing a shot names (CLOSE-1, KI-846), once every camera is final and everything has come on:
+  // a ring round it, a line and a circle showing it large, clear of everyone, the narrator's corner and the captions,
+  // where the shot is as good as before in all else. Before his steps aside below, which play the shot as it is now.
+  if (a.closeUps) {
+    const look = { ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const close = closeUps(final, {
+      heard: a.closeUps.heard,
+      look: a.closeUps.look,
+      motion,
+      ...look,
+      corner: (i) => keptBoxes[i] ?? null,
+      band: a.captions ?? null,
+      ok: (i, before, after) => {
+        const sceneMs = final[i]!.endMs - final[i]!.startMs;
+        return asGood(before, after, sceneMs, 0, sceneMs, { corner: keptBoxes[i] ?? null, band: a.captions ?? null, maxHold, motion, ...look });
+      },
+    });
+    for (const [i, ns] of close.notes) reports.find((r) => r.id === final[i]!.id)?.notes.push(...ns);
+    for (const [i, params] of close.moved) {
       const x = final[i]!;
       final[i] = { ...x, params };
       const still = stills.find((s) => s.id === x.id);

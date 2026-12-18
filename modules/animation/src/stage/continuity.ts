@@ -1,10 +1,11 @@
-import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageActor } from '@docengine/core';
+import { RENDER_LIMITS, type AnimationCheck, type RenderStageParams, type StageActor, type StageMotion } from '@docengine/core';
 import { actorXAt, cameraAt, facingAt, poseIndexAt, propAt, propMirroredAt, type CameraPose } from '@docengine/render';
 import { FRAMING_CUT, plainChange } from './framing.ts';
 import { cutOffAt, heldBox, poseShift, thingCutAt, type SpriteAspect } from './motion.ts';
 import { thingName } from './framed.ts';
 import { blinksIn, blinksOut, inView } from './arrivals.ts';
 import { CAMERA_PACE, breaths, moveSize, moveSpan, openingKeepsPace, paceMs } from './camera-pace.ts';
+import { hasCloseUp, smallNamed, type HeardWord } from './closeups.ts';
 import { COPIES_HIDDEN, COPIES_SEEN_MS, hiddenShare } from './copies.ts';
 import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
@@ -111,7 +112,7 @@ export const GROW_MIN = 0.15;
 /** Someone drawn this share of the frame past its edge is cut off by it (11 px of a 1080-line frame, 19 px across it). */
 export const CROP_MIN = 0.01;
 
-export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP';
+export type ContinuityKind = 'VANISH' | 'APPEAR' | 'POP' | 'GONE' | 'BLINK' | 'CROP' | 'MOVE' | 'SIZE' | 'GROW' | 'POSE' | 'TURN' | 'REFRAME' | 'OVERLAP' | 'STACK' | 'THOUGHT' | 'BREATH' | 'WHIP' | 'SMALL';
 
 /** What the check may be told besides the scenes. */
 export interface ContinuityOptions {
@@ -126,6 +127,13 @@ export interface ContinuityOptions {
    * standing still on stage that is cut off at the frame's edge. Absent: things are not checked.
    */
   about?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  /**
+   * The words heard over each scene, by its id (CLOSE-1, KI-846, closeups.ts heardOver): SMALL flags a thing a shot
+   * names that is too small to read with no close-up of it. Absent: not checked.
+   */
+  heard?: ReadonlyMap<string, readonly HeardWord[]> | undefined;
+  /** How the stage moves its things (a thing's size as it comes on); default the cartoon's. */
+  motion?: StageMotion | undefined;
 }
 
 export interface ContinuityFlag {
@@ -214,7 +222,7 @@ function seenAt(a: StageActor, ms: number, headAt: HeadPlace): Seen | null {
   return { who, actor: a, x: actorXAt(a, ms) + headAt({ height: a.height, flip }, pose), y: a.y - a.height * (pose.scale ?? 1) * 0.8, flip, pose: poseName(pose.sprite), sprite: pose.sprite };
 }
 
-const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
+const ORDER: readonly ContinuityKind[] = ['VANISH', 'APPEAR', 'POP', 'GONE', 'BLINK', 'OVERLAP', 'STACK', 'CROP', 'THOUGHT', 'SMALL', 'MOVE', 'SIZE', 'GROW', 'REFRAME', 'WHIP', 'BREATH', 'POSE', 'TURN'];
 
 /** The people standing on stage in a shot whom the frame's edge cuts off (CROP, KI-801): each once, at their worst. */
 /** Two large objects standing in each other by more than this share of the frame's width are flagged (scale.ts LARGE_TOUCH). */
@@ -725,6 +733,19 @@ function growFlags(s: ContinuityScene, headSize: (sprite: string) => number | un
   });
 }
 
+/** SMALL (CLOSE-1, KI-846): each thing a shot names that is too small to read, with no close-up of it (closeups.ts), once. */
+function smallFlags(s: ContinuityScene, heard: readonly HeardWord[], motion: StageMotion, large?: (sprite: string) => boolean): ContinuityFlag[] {
+  const p = s.params as RenderStageParams;
+  const big = large ? new Set(p.props.map((x) => x.sprite).filter(large)) : undefined;
+  const seen = new Set<string>();
+  return smallNamed(p, heard, s.endMs - s.startMs, { motion, large: big }).flatMap((t): ContinuityFlag[] => {
+    if (seen.has(t.sprite) || hasCloseUp(p, t.sprite)) return [];
+    seen.add(t.sprite);
+    const object = thingName(t.sprite);
+    return [{ kind: 'SMALL', scene: s.id, from: s.id, cutaways: 0, object, size: t.seen, detail: `SMALL ${s.id} ${object}: named ("${t.word}" at ${t.ms} ms) and seen ${pct(t.seen)} of the frame tall, too small to read, with no close-up` }];
+  });
+}
+
 /** What is left of continuity at the cuts within one place and of each shot's own faults (a head's size at a change of pose, someone cut off by the frame), the most visible first (see above). */
 export function continuityFlags(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean, o: ContinuityOptions = {}): ContinuityFlag[] {
   const out: ContinuityFlag[] = [];
@@ -735,6 +756,7 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
   if (o.large && o.aspect) for (const s of scenes) if (s.template === 'stage') out.push(...overlapFlags(s, o.large, o.aspect));
   for (const s of scenes) if (s.template === 'stage') out.push(...stackFlags(s, o.aspect, o.large));
   for (const s of scenes) if (s.template === 'stage') out.push(...breathFlags(s));
+  if (o.heard) for (const s of scenes) if (s.template === 'stage' && o.heard.has(s.id)) out.push(...smallFlags(s, o.heard.get(s.id)!, o.motion ?? 'cartoon', o.large));
   scenes.forEach((_, j) => out.push(...popFlags(scenes, j, headAt)));
   scenes.forEach((_, j) => out.push(...goneFlags(scenes, j, headAt)));
   scenes.forEach((b, j) => {

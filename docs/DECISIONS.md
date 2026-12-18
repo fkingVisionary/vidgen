@@ -4629,3 +4629,44 @@ Alternatives not taken: standing them at the thing from the cut (a jump, what `k
 in where they are needed (seen as a vanish); walking off and back on (an out and back, KI-795); a path round whoever
 stands on the way (one floor line: a walk that would pass someone is refused, and the nearest spot or where they stood
 is kept instead).
+
+## SW-107: A small thing the words name is shown in a close-up
+
+Date: 2026-12-18. Status: decided by the technical lead (engineering autonomy: no new service, no paid call, no new art,
+no change to any prompt the owner approved; the ring and circle are drawn in the channel's own accent and paper colours,
+as the hand-made cut the owner called the perfect video drew its GPS close-up). KI-846.
+
+- **Why.** A place draws a thing one size against its grown-up (KI-804), so on a wide set a small thing is a speck:
+  story 1's decoy boxes were 2.6% to 4.0% of the frame tall while the narration named them, the GPS unit 2.1%. The
+  camera may push in no further than twice, which does not make them read, and drawing them larger than true would break
+  one size per place.
+- **What is decided.** The first thing a shot's words name that is seen in the picture but never as tall as `CLOSE_READ`
+  (6%) of the frame from when it is named gets a close-up: a ring round it in the accent colour from when it is named
+  (no sooner than `RING_FROM_MS`, 0.3 s, and soon enough to be seen `CLOSE_SEEN_MS`, 1 s), then a line and a circle
+  filled with the paper colour, `CLOSE_SIZE` (30%) of the frame's height across, or `CLOSE_SMALLER` (24%) where that has
+  no room, with the thing's own drawing growing in inside it, as large as fits. Only where the thing stands still from
+  the ring to the shot's end; the ring in the picture and clear of the narrator's corner and the captions (tighter, down
+  to an oval round the thing, where a round one is not); the circle and its whole line in the picture and clear of his
+  corner, the captions, the people where the stage draws them, the pops, the other things and the shapes, to the shot's
+  end, or, where the camera's move leaves no room before then, closing (its drawing shrinking away first) at the last
+  moment there is, so long as it was seen 1 s; and the shot as good as before in all else the builder keeps. One a shot;
+  where a drawing has copies, the one seen largest.
+- **What is built.** `stage/closeups.ts`: `heardOver` (the words heard over each scene, by the middle of each word, as
+  said and in the singular), `thingWords` (a name's words that say what it is), `smallNamed`, `closeUpOf` (the ring's
+  size, the circle's place and size, and until when), `closeUps` (one a shot, with its notes) and `hasCloseUp`; a pass
+  in `build.ts` after the arrivals, before his steps aside, checked by `asGood`; `job.ts` passes the words heard and the
+  channel's colours; SMALL in `stage/continuity.ts`; `stageMeets` in `stage/narrator.ts` (who and what the stage draws,
+  as his corner's check reads them). The circle is a shape, the drawing inside a prop riding it (`attachTo`), so the
+  renderer is unchanged.
+- **Cost.** None: staging is code, and no drawing or paid call is added.
+- **Tests.** 26 unit (`closeups.test.ts`); of 39 deliberate breaks, 38 failed a test (the one that did not checks the
+  line as one box, which only refuses more places). Story 1 (no spend, the plan's staging): 7 of the 8 named things too
+  small to read get a close-up; other continuity flags (16) and empty shots (8 of 107) unchanged.
+- **Left.** SH084's GPS unit has no room beside it clear of the helicopter and the captions (counted SMALL). The circle
+  is kept off things by their boxes, not their outlines, and may cover what is painted in the set. One close-up a shot;
+  a thing still moving 1.3 s before the shot ends gets none; any word of a name names the thing.
+
+Alternatives not taken: pushing the camera in (at most twice, the boxes still under 8%); drawing small things larger
+than true (one size per place, KI-804, and a thing's size against the people); a cut to a card of the thing (a new shot
+in the middle of a line, out of the place); a paid close-up drawing (spend, and a drawing the story does not need: the
+thing's own drawing is shown larger).

@@ -308,6 +308,14 @@ function cornerHit(p: RenderStageParams, ms: number, corner: NarratorBox, sceneM
   return false;
 }
 
+/**
+ * Whether anything the stage draws meets a box of the frame at a time of the scene (CLOSE-1, KI-846, closeups.ts): a
+ * person where the stage draws them then, a pop, or a prop standing or hanging still (as his corner is cleared of them).
+ */
+export function stageMeets(p: RenderStageParams, ms: number, box: NarratorBox, sceneMs: number, drawn: CornerDrawn, aspect?: SpriteAspect): boolean {
+  return cornerHit(p, ms, box, sceneMs, 'clear', aspect, drawn);
+}
+
 /** The scene's frames (from its start, at `fps`) where something meets his corner (see cornerHit): with `motion`, each person where the stage draws them (KI-814). */
 export function cornerFrames(p: RenderStageParams, sceneMs: number, corner: NarratorBox, fps: number, mode: 'clear' | 'overlap', aspect?: SpriteAspect, motion?: StageMotion): number[] {
   const out: number[] = [];

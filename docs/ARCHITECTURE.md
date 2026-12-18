@@ -4938,6 +4938,13 @@ or a drawing.
   else stays to the shot's end where no cut after would show them gone or
   changed; where only his corner is in the way, the shot is offered with
   him stepped aside. What is left is GONE, with the reason in the notes.
+- A close-up of a small thing the words name (KI-846, SW-107, `closeUps`
+  in `stage/closeups.ts`, after the arrivals, before his steps aside): the
+  first thing a shot's words name that is seen but never 6% of the frame
+  tall is ringed from when it is named, and a circle beside it shows its
+  drawing large, clear of everyone, his corner and the captions, to the
+  shot's end or as long as there is room (at least 1 s); what is left is
+  SMALL, with the reason in the notes.
 
 Story 1 rebuilt (no spend): 31 continuity faults before the seated rule,
 20 now, none of them a person's; 8 of 107 stage shots left empty, 6 of
