@@ -59,7 +59,7 @@ one job at a time (`WORKER_CONCURRENCY` 1). That is about 4–5 videos a day on 
 |---|---|---|---|
 | 1 | Accounts and workspaces: sign-up and log-in, a workspace that owns its channels, every page, query and file kept to its workspace, tests that no one sees another's work | large | one shared password for the whole app (`apps/api/src/auth.ts`) |
 | 2 | Billing: Stripe customers and subscriptions, a credit ledger (hold the ceiling when a job starts, charge what it spent, give back the rest), receipts, tax (GST, VAT), credit returned automatically when a render fails for our reasons | large | none |
-| 3 | A library of styles (SW-128: "we need a bunch of different styles"): each a ready-made look with its own drawing prompts, look judge and sample, plus narrators and voices, the customer's own name and logo, with checks that no one copies another channel's characters | large; the biggest piece of product work | one style, Say What?'s, made by hand and approved by the owner; the look is already set per channel (the profile's visual sections, Stage 2B), so a style is a preset of those sections |
+| 3 | A library of styles (SW-128: "we need a bunch of different styles"): each a ready-made look with its own drawing prompts, look judge and sample, plus narrators and voices, the customer's own name and logo, with checks that no one copies another channel's characters | large; the biggest piece of product work | one style, Say What?'s, made by hand and approved by the owner; the look is already set per channel (the profile's visual sections, Stage 2B), so a style is a preset of those sections; designed in [STYLES.md](STYLES.md) |
 | 4 | Capacity: a fair queue across customers, drawing several pictures at once (KI-687) with the ceiling still safe, more render workers | medium to large | one job at a time; about 5 hours a video |
 | 5 | A download of the finished video, its thumbnail and its description for the customer (no upload to their channel at first, SW-128). Uploading for them, later, needs Google's app verification for the upload permission; uploads have their own allowance of 100 a day for the whole app, and more needs Google's compliance audit | small (download); medium (uploading, later) | the owner watches a 1080p copy on the phone; each channel already connects its own YouTube account |
 | 6 | Customer pages: what each video cost, what is left of their credit, failure alerts, deleting their data | medium | the owner's dashboard only |
@@ -123,9 +123,9 @@ and it gives the most predictable income.
 ## 7. In what order
 
 1. **Now (no spend, no change to production):** this design; the owner picks how to charge; render 5 measured for the
-   real cost of a video; cost cuts that keep quality (COST-3); the style library designed (what a style is in the
-   code, how a new one is made and judged, a first list for the owner to choose from; new art is the owner's to
-   approve and its sample renders theirs to start).
+   real cost of a video; cost cuts that keep quality (COST-3); the style library designed (STYLE-0,
+   [STYLES.md](STYLES.md): what a style is in the code, how a new one is made and judged, a first list for the owner
+   to choose from; new art is the owner's to approve and its sample renders theirs to start).
 2. **After the pilot is finished and published:** accounts and workspaces, invite-only; 2 or 3 friendly testers on
    ready-made looks, invoiced by hand. This changes the architecture, so it needs the owner's approval first.
 3. **Then:** Stripe billing with credits (or keys, if D or E), self-serve sign-up, the first styles, downloads. Needs
