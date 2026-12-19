@@ -93,7 +93,9 @@ export async function forecast(tx: Tx, env: Env, order: Brief, baseCents: number
   };
 }
 
-export function assertAffordable(env: Env, order: BillingOrder, estimate: OrderForecast): void {
+type PriceTerms = Pick<BillingOrder, 'priceCents' | 'creditCents' | 'operatorCostCents' | 'fulfillmentMode'>;
+
+export function assertAffordable<T extends PriceTerms>(env: Env, order: T, estimate: OrderForecast): void {
   if (env.STUDIO_PRICING !== 'adaptive') return;
   const price = order.priceCents;
   if (estimate.suggestedCents === null) {

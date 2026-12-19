@@ -10,6 +10,14 @@ const opt = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === '' ? 
 
 const ProviderName = opt(z.string().trim().toLowerCase().default('mock'));
 
+const SeriesChannels = z.string().transform((value, ctx) => {
+  try { return JSON.parse(value) as unknown; }
+  catch {
+    ctx.addIssue({ code: 'custom', message: 'Expected a JSON mapping of profile IDs to studio channel slugs.' });
+    return z.NEVER;
+  }
+}).pipe(z.record(z.uuid().toLowerCase(), z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}$/)));
+
 const StandardOffer = z.string().transform((value, ctx) => {
   try { return JSON.parse(value) as unknown; }
   catch {
@@ -92,8 +100,11 @@ export const EnvSchema = z
     STUDIO_REVISION_BUFFER_PERCENT: opt(z.coerce.number().int().min(0).max(500).default(20)),
     STUDIO_MAX_ORDER_CALLS: opt(z.coerce.number().int().min(1).max(100_000).default(4_000)),
     STUDIO_MAX_STAGE_CALLS: opt(z.coerce.number().int().min(1).max(100_000).default(2_000)),
+    STUDIO_REQUIRE_RIGHTS: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
+    STUDIO_RETENTION_DAYS: opt(z.coerce.number().int().min(0).max(3650).refine(v => v === 0 || v >= 30).default(0)),
     STUDIO_NATIVE_SAMPLES: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
     STUDIO_SAMPLE_MODEL: opt(z.string().trim().min(1).max(100).optional()),
+    STUDIO_SERIES_CHANNELS: opt(SeriesChannels.optional()),
     STUDIO_ORDER_CHANNEL: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}$/).optional()),
     STUDIO_CALL_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
     STUDIO_ORDER_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),

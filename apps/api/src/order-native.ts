@@ -2,6 +2,7 @@ import { setProjectChannel } from '@docengine/animation';
 import type { BillingOrder, Tx } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import type { AppContainer } from './container.ts';
+import { orderChannel } from './order-channel.ts';
 import { Creative, Edits } from './order-creative.ts';
 
 type Commission = Pick<BillingOrder, 'id' | 'kind' | 'brief' | 'style' | 'targetSeconds' | 'revisionNotes'>;
@@ -32,7 +33,7 @@ export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commissi
   const { revision, channelSlug, budgetCents } = options;
   const version = revision + 1;
   const offer = c.env.STUDIO_STANDARD_OFFER;
-  if (!offer || channelSlug !== c.env.STUDIO_ORDER_CHANNEL || input.kind !== 'EPISODE' || input.targetSeconds !== offer.episodeMinutes * 60 || input.style !== offer.style
+  if (!offer || !channelSlug || input.kind !== 'EPISODE' || input.targetSeconds !== offer.episodeMinutes * 60 || input.style !== offer.style
     || !Number.isSafeInteger(budgetCents) || budgetCents <= 0 || !Number.isSafeInteger(revision) || revision < 0) {
     throw new ConflictError('The current standard format or production budget does not match this commission.');
   }
@@ -48,6 +49,9 @@ export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commissi
     || !['RESERVED', 'IN_PROGRESS', 'REVISION_REQUESTED'].includes(order.status) || order.kind !== input.kind
     || order.style !== input.style || order.targetSeconds !== input.targetSeconds || order.brief !== input.brief || order.revisionNotes !== input.revisionNotes) {
     throw new ConflictError('Only the currently accepted version of a standard order can start.');
+  }
+  if (channelSlug !== await orderChannel(tx, c.env, order)) {
+    throw new ConflictError('The assigned production channel changed. Review the existing commission before continuing.');
   }
   if (run.projectId && run.jobId) return { projectId: run.projectId, jobId: run.jobId };
   if (run.projectId || run.jobId) throw new ConflictError('The production link is incomplete. Review it before restarting.');

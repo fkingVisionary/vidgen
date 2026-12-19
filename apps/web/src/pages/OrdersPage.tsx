@@ -15,6 +15,8 @@ import { CreatorProjects } from '../studio-creator-projects.tsx';
 import { SceneChanges } from '../studio-creator-changes.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
 import { StudioHealth } from '../studio-health.tsx';
+import { StudioSimulation } from '../studio-simulation.tsx';
+import { OrderSupport, StudioProtection } from '../studio-protection.tsx';
 import { OwnerReports } from '../studio-updates.tsx';
 import { OrderMemory, DirectionSummary } from '../studio-memory.tsx';
 import { StudioProfit } from '../studio-profit.tsx';
@@ -123,6 +125,7 @@ function QuoteSummary({ order }: { order: BillingOrder }) {
 
 /** Confirmation lives inside a detail view keyed by the quoted terms and the preview version. */
 function ClientChoice({ order, submit, player }: { order: BillingOrder; submit: SubmitOrder; player: RefObject<HTMLVideoElement | null> }) {
+  const [rights, setRights] = useState(false);
   const [choice, setChoice] = useState<'accept' | 'approve' | 'revise' | null>(null);
   const balance = useBilling();
   const { user } = useStudioSession();
@@ -149,7 +152,11 @@ function ClientChoice({ order, submit, player }: { order: BillingOrder; submit: 
         <p className={hint}>{formatCents(account.availableCents)} available. Accepting reserves {formatCents(total)} until you approve the final video. You can cancel before production starts.</p>
         {choice === 'accept' ? (
           <div className="flex flex-wrap gap-3">
-            <button type="button" className={button} onClick={() => submit('accept', { quoteVersion: order.quoteVersion })}>Confirm reservation of {formatCents(total)}</button>
+            <label className="flex min-h-11 w-full items-center gap-3 text-sm leading-relaxed">
+              <input type="checkbox" checked={rights} onChange={e => setRights(e.target.checked)} />
+              I own or have permission to use the scripts, artwork, likenesses and other material I supplied for this video.
+            </label>
+            <button type="button" className={button} disabled={!rights} onClick={() => submit('accept', { quoteVersion: order.quoteVersion, rights: true })}>Confirm reservation of {formatCents(total)}</button>
             <button type="button" className={other} onClick={() => setChoice(null)}>Back</button>
           </div>
         ) : <button type="button" className={button} onClick={() => setChoice('accept')}>Accept quote</button>}
@@ -443,6 +450,7 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
         <h1 className="max-w-3xl text-3xl leading-tight font-semibold tracking-tight sm:text-4xl">{titleOf(current)}</h1>
         <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`}
           order={current} owner={false} intakeClosed={data.intakeClosed} newEpisode={() => navigate('/orders?new=EPISODE' + (current.creative?.kit ? '&kit=' + encodeURIComponent(current.id) : ''))} />
+        <OrderSupport key={current.id} order={current} />
       </> : <p className="creator-card p-5" role="alert">This project is unavailable in your account.</p>}
     </div>
   );
@@ -510,6 +518,8 @@ export function OrdersPage() {
       {notice}
       <StudioHealth pick={pick} automation={list.data?.automation} />
       <OwnerReports pick={pick} />
+      <StudioSimulation />
+      <StudioProtection pick={pick} />
       {!list.data?.safetyStopped && <AutomationControl key={String(list.data?.paused) + '-' + list.data?.intakeVersion}
         owner={owner} paused={list.data?.paused} intakeVersion={list.data?.intakeVersion} />}
       {list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}

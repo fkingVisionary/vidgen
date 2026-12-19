@@ -3661,6 +3661,9 @@ model StudioHeartbeat {
 }
 
 model StudioMember {
+  ordersBlocked Boolean @default(false) @map("orders_blocked")
+  protectionVersion Int @default(0) @map("protection_version")
+  series StudioSeries[]
   creativeMemory Json? @map("creative_memory")
   memoryVersion Int @default(0) @map("memory_version")
   updatesSeenAt DateTime? @map("updates_seen_at") @db.Timestamptz(3)
@@ -3886,6 +3889,7 @@ model StripeTestEvent {
 }
 
 model BillingOrder {
+  seriesSlot StudioSeriesSlot?
   satisfaction        Json?
   requestId           String?   @map("request_id") @db.Uuid
   requestDigest       String?   @map("request_digest")
@@ -4014,4 +4018,62 @@ model OrderSpend {
   @@index([createdAt])
   @@index([service, operation, model, stage, createdAt], map: "order_spend_comparison_idx")
   @@map("order_spend")
+}
+
+
+/// A buyer-owned planning profile. Never a YouTube channel or an engine configuration.
+model StudioSeries {
+  id        String @id @default(uuid(7)) @db.Uuid
+  memberId  String @map("member_id") @db.Uuid
+  member    StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  profile   Json
+  paused    Boolean @default(false)
+  version   Int @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  slots     StudioSeriesSlot[]
+
+  @@index([memberId, createdAt])
+  @@map("studio_series")
+}
+
+model StudioSeriesSlot {
+  id            String @id @default(uuid(7)) @db.Uuid
+  seriesId      String @map("series_id") @db.Uuid
+  series        StudioSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  sequence      Int
+  date          String
+  topic         String
+  snapshot      Json?
+  state         String @default("PLANNED")
+  note          String?
+  orderId       String? @unique @map("order_id") @db.Uuid
+  order         BillingOrder? @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  estimateCents Int @map("estimate_cents")
+  dueDate       String @map("due_date")
+  approvedAt    DateTime @default(now()) @map("approved_at") @db.Timestamptz(3)
+  rightsVersion Int @map("rights_version")
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([seriesId, sequence])
+  @@index([state, date])
+  @@map("studio_series_slots")
+}
+
+model StudioCase {
+  id         String @id @default(uuid(7)) @db.Uuid
+  memberId   String @map("member_id") @db.Uuid
+  orderId    String? @map("order_id") @db.Uuid
+  category   String
+  message    String
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actorId    String @map("actor_id") @db.Uuid
+  resolvedAt DateTime? @map("resolved_at") @db.Timestamptz(3)
+  resolvedBy String? @map("resolved_by") @db.Uuid
+  resolution String?
+  redactedAt DateTime? @map("redacted_at") @db.Timestamptz(3)
+
+  @@index([memberId, createdAt])
+  @@index([orderId, category])
+  @@index([resolvedAt, redactedAt])
+  @@map("studio_cases")
 }

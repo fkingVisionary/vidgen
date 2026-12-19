@@ -1,4 +1,7 @@
-import { createHash } from 'node:crypto';
+import { admissionQueue } from './order-admission.ts';
+import { change, checkProfile, createBrief, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
+import { registerSeries, requireSeriesBudget } from './order-series.ts';
+import { registerProtection, requireUnblocked } from './order-protection.ts';
 import { requireIntake, studioHealth } from './order-health.ts';
 import { registerSafety } from './order-safety.ts';
 import { registerMemory } from './order-memory.ts';
@@ -17,36 +20,22 @@ import { funded, monthSpend } from './order-budget.ts';
 import { Creative, Edits, Kit } from './order-creative.ts';
 import { assertAffordable, forecast } from './order-forecast.ts';
 import { economics } from './order-profit.ts';
-import { autoMode, queueProduction, retryProduction, showProduction, transition } from './order-state.ts';
+import { queueProduction, retryProduction, showProduction, transition } from './order-state.ts';
 
 const root = '/api/billing/orders';
 const DAY = 86_400_000;
 const MAX_CENTS = 9_999_999;
 const Id = z.object({ id: z.uuid().toLowerCase() });
 const text = (limit: number) => z.string().trim().min(1).max(limit).refine(value => !value.includes('\0'));
-const requestKey = z.uuid().toLowerCase().optional();
-const CustomOrder = z.strictObject({
-  requestId: requestKey,
-  creative: Creative.optional(),
-  kind: z.enum(['SAMPLE', 'EPISODE']), brief: text(5_000), style: text(500), targetSeconds: z.int().min(1).max(7_200),
-}).refine(x => x.kind !== 'SAMPLE' || x.targetSeconds === 30, { path: ['targetSeconds'], message: 'Samples are 30 seconds.' });
-const NewOrder = z.union([CustomOrder, z.strictObject({
-  requestId: requestKey,
-  creative: Creative.optional(),
-  kind: z.enum(['SAMPLE', 'EPISODE']), brief: text(5_000), standard: z.literal(true),
-})]).refine(o => o.kind !== 'SAMPLE' || (o.creative?.script.length ?? 0) <= 700, 'Keep the sample script within 700 characters.');
 const Quote = z.strictObject({
   priceCents: z.int().positive().max(MAX_CENTS), revisionLimit: z.int().min(0).max(50),
   deliveryDays: z.int().min(1).max(365), expiresAt: z.iso.datetime({ offset: true }),
 });
-const Accept = z.strictObject({ quoteVersion: z.int().positive() });
+const Accept = z.strictObject({ quoteVersion: z.int().positive(), rights: z.literal(true).optional() });
 const Version = z.strictObject({ version: z.int().positive() });
 const Revision = Version.extend({ notes: text(2_500), sceneEdits: Edits.optional() });
 const Cancellation = z.strictObject({ reason: text(1_000) });
 const Support = z.strictObject({ supportMinutes: z.int().min(0).max(1_000_000), operatorCostCents: z.int().min(0).max(MAX_CENTS) });
-const member = { member: { select: { email: true } } } as const;
-type Stored = OrderRow & { member: { email: string } };
-type User = { id: string; role: 'CLIENT' | 'OWNER' };
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 const total = (row: Pick<OrderRow, 'priceCents' | 'creditCents'>) => row.priceCents === null ? null : row.priceCents - row.creditCents;
 
@@ -117,46 +106,13 @@ function requireVersion(o: Stored, version: number) {
   if (o.previewVersion !== version) throw new ConflictError('This preview has changed. Review the newest version.');
 }
 
-async function checkProfile(tx: Tx, memberId: string) {
-  const profile = await tx.billingProfile.findUnique({ where: { memberId } });
-  if (profile?.deletionRequestedAt || profile?.closingAt || profile?.closedAt) throw new ConflictError('Your account is closing. No new work or charges can be authorised.');
-}
-
-/** Read the current time after waiting on locks, even across hosts with different clocks. */
-async function now(tx: Tx) {
-  const [row] = await tx.$queryRaw<{ at: Date }[]>`SELECT clock_timestamp() AS at`;
-  if (!row) throw new Error('Missing database time');
-  return row.at;
-}
-
-/** Under the ledger's member lock. A quote can show a discount, but only explicit acceptance consumes it.
- * Recheck on acceptance, including when a newly delivered sample now qualifies. Never silently change a total. */
-async function sampleCredit(tx: Tx, o: Stored, priceCents: number) {
-  const none = { sampleOrderId: null, creditCents: 0 };
-  if (o.kind !== 'EPISODE') return none;
-  const prior = await tx.billingOrder.findFirst({
-    where: { memberId: o.memberId, kind: 'EPISODE', acceptedAt: { not: null }, status: { not: 'CANCELLED' } }, select: { id: true },
-  });
-  if (prior) return none;
-  const [sample] = await tx.$queryRaw<{ id: string; amount: number }[]>`
-    SELECT s.id, r.amount_cents AS amount FROM billing_orders s
-    JOIN billing_reservations r ON r.order_id = s.id::text AND r.member_id = s.member_id
-    WHERE s.member_id = ${o.memberId}::uuid AND s.kind = 'SAMPLE' AND s.status = 'DELIVERED' AND r.status = 'SETTLED'
-    ORDER BY r.amount_cents DESC, s.delivered_at DESC, s.id LIMIT 1`;
-  return sample ? { sampleOrderId: sample.id, creditCents: Math.min(priceCents, sample.amount) } : none;
-}
-
-/** Order snapshots and their history commit atomically with the reservation and immutable delivery proof. */
-async function change(tx: Tx, o: Stored, user: User, action: string, data: Prisma.BillingOrderUpdateInput, details: Prisma.InputJsonObject = {}) {
-  return tx.billingOrder.update({
-    where: { id: o.id }, data: { ...data, events: { create: { actorId: user.id, action, details } } }, include: member,
-  });
-}
-
 export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) {
   if (c.env.STUDIO_KIND !== 'customer' || c.env.STUDIO_AUTH !== 'accounts' || !['sandbox', 'stripe_test'].includes(c.env.STUDIO_BILLING)) return;
   const db = c.db;
+  const admit = admissionQueue();
   registerSafety(app, c, actor);
+  registerSeries(app, c, actor);
+  registerProtection(app, c, actor);
   await registerMemory(app, c, actor);
   await registerUpdates(app, c, actor);
   app.get(root + '/schedule', async req => {
@@ -178,7 +134,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const order = await lookup(tx, id, user);
       await lockMember(tx, order.memberId);
       return run(tx, order);
-    });
+    }, { maxWait: 15_000 });
     return present(saved, user);
   };
 
@@ -297,69 +253,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root, async (req, reply) => {
     const user = actor(req, 'CLIENT');
-    const { requestId, ...input } = NewOrder.parse(req.body);
-    // Hash the validated, normalised schema fields, independent of JSON key order.
-    const requestDigest = requestId ? createHash('sha256').update(JSON.stringify(input)).digest('hex') : null;
-    const saved = await db.$transaction(async tx => {
-      await lockMember(tx, user.id);
-      await checkProfile(tx, user.id);
-      if (requestId) {
-        const existing = await tx.billingOrder.findUnique({
-          where: { memberId_requestId: { memberId: user.id, requestId } }, include: member,
-        });
-        if (existing) {
-          if (requestDigest !== existing.requestDigest) throw new ConflictError('This submission belongs to a different brief. Review your existing projects.');
-          return existing;
-        }
-      }
-      await requireIntake(tx, c);
-      const current = await now(tx);
-      const recent = await tx.billingOrder.count({ where: { memberId: user.id, createdAt: { gte: new Date(+current - DAY) } } });
-      // An expired quote remains available for re-quoting, but cannot be accepted or block a new brief.
-      const open = await tx.billingOrder.count({
-        where: {
-          memberId: user.id,
-          OR: [
-            { status: { notIn: ['DELIVERED', 'CANCELLED', 'QUOTED'] } },
-            { status: 'QUOTED', expiresAt: { gt: current } },
-          ],
-        },
-      });
-      if (recent >= 20 || open >= 20) throw new DomainError('You can have 20 open requests and submit up to 20 briefs per day.', 429, 'RATE_LIMITED');
-      const offer = 'standard' in input ? c.env.STUDIO_STANDARD_OFFER : undefined;
-      if ('standard' in input && !offer) throw new ConflictError('This studio format is unavailable. Request a custom quote.');
-      const { kind, brief, creative } = input;
-      const format = 'style' in input ? input : {
-        kind, brief, creative, style: offer!.style, targetSeconds: kind === 'SAMPLE' ? 30 : offer!.episodeMinutes * 60,
-      };
-      const order = await tx.billingOrder.create({
-        data: { ...format, requestId, requestDigest, memberId: user.id, events: { create: { actorId: user.id, action: 'REQUESTED' } } }, include: member,
-      });
-      const base = offer ? (kind === 'SAMPLE' ? offer.sampleCents : offer.episodeCents) : 0;
-      // Standard episodes carry the same sample allowance for EVERY buyer.
-      // Derive it independently of eligibility, so applying a buyer's discount
-      // cannot itself raise their gross quote. Existing and custom sample
-      // credits above the allowance still get the same affordability check.
-      const adaptive = c.env.STUDIO_PRICING === 'adaptive';
-      const eligible = await sampleCredit(tx, order, MAX_CENTS);
-      let allowance = eligible.creditCents;
-      if (offer && kind === 'EPISODE' && adaptive) {
-        const sample = await forecast(tx, c.env, { ...order, kind: 'SAMPLE', targetSeconds: 30 }, offer.sampleCents, 0);
-        if (sample.suggestedCents === null) throw new ConflictError('This format requires a custom quote.');
-        allowance = sample.suggestedCents;
-      }
-      const estimate = await forecast(tx, c.env, order, base, allowance);
-      if (!offer) return tx.billingOrder.update({ where: { id: order.id }, data: { forecast: estimate }, include: member });
-      const priceCents = adaptive ? estimate.suggestedCents : base;
-      if (priceCents === null) throw new ConflictError('This format requires a custom quote.');
-      const credit = { ...eligible, creditCents: Math.min(priceCents, eligible.creditCents) };
-      const fulfillmentMode = autoMode(c.env, kind, !!creative);
-      assertAffordable(c.env, { ...order, ...credit, priceCents, fulfillmentMode }, estimate);
-      const terms = { priceCents, ...credit, revisionLimit: offer.revisionLimit, deliveryDays: offer.deliveryDays, quoteVersion: 1 };
-      const expiresAt = new Date(+current + 7 * DAY);
-      return change(tx, order, user, 'QUOTED', { ...terms, expiresAt, status: 'QUOTED', fulfillmentMode, forecast: estimate },
-        { ...terms, standard: true, expiresAt: expiresAt.toISOString() });
-    });
+    const saved = await db.$transaction(tx => createBrief(tx, c, user, req.body));
     return reply.code(201).send(view(saved, user));
   });
   app.post(root + '/:id/quote', async req => {
@@ -378,12 +272,17 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root + '/:id/accept', async req => {
     const user = actor(req, 'CLIENT');
-    const { quoteVersion } = Accept.parse(req.body);
-    return update(Id.parse(req.params).id, user, async (tx, o) => {
+    const { quoteVersion, rights } = Accept.parse(req.body);
+    const { id } = Id.parse(req.params);
+    return admit(() => update(id, user, async (tx, o) => {
       if (o.quoteVersion !== quoteVersion) throw new ConflictError('The quote changed. Review the new total before accepting.');
       if (o.acceptedAt && o.status !== 'CANCELLED') return o;
       requireStatus(o, 'QUOTED');
       await checkProfile(tx, o.memberId);
+      await requireUnblocked(tx, o.memberId);
+      if (!rights && (c.env.STUDIO_REQUIRE_RIGHTS || c.env.STUDIO_FULFILLMENT === 'native')) {
+        throw new ConflictError('Confirm that you have permission to use the materials in this order.');
+      }
       if (!o.priceCents || !o.expiresAt) throw new ConflictError('Request a new quote before accepting.');
       const credit = await sampleCredit(tx, o, o.priceCents);
       if (credit.sampleOrderId !== o.sampleOrderId || credit.creditCents !== o.creditCents) throw new ConflictError('Your sample credit changed. Ask the studio for an updated quote.');
@@ -399,15 +298,16 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       await requireIntake(tx, c, o);
       const acceptedAt = await now(tx);
       if (o.expiresAt <= acceptedAt) throw new ConflictError('This quote has expired. Request an updated quote.');
+      await requireSeriesBudget(tx, c.env, o, amountCents, acceptedAt);
       await requireSchedule(tx, c.env, o, acceptedAt);
       if (amountCents > 0) {
         const hold = await reserveOrder(tx, { memberId: o.memberId, orderId: o.id, amountCents });
         if (hold.status !== 'RESERVED') throw new ConflictError('This reservation has already closed.');
       } else await assertNoDebt(tx, o.memberId);
-      const reserved = await change(tx, o, user, 'RESERVED', { status: 'RESERVED', acceptedAt, creditedSampleId: o.sampleOrderId }, { quoteVersion, amountCents, ...credit });
+      const reserved = await change(tx, o, user, 'RESERVED', { status: 'RESERVED', acceptedAt, creditedSampleId: o.sampleOrderId }, { quoteVersion, amountCents, ...credit, ...(rights && { rightsVersion: 1 }) });
       await queueProduction(tx, c.env, reserved);
       return reserved;
-    });
+    }));
   });
   app.post(root + '/:id/start', async req => {
     const user = actor(req, 'OWNER');

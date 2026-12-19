@@ -58,6 +58,16 @@ function schedule(c: AppContainer, now: number, signal: AbortSignal): Task[] {
     { name: 'owner decisions', due: now + 30_000, every: DAY_MS, run: () => c.decisionReconciler.run() },
     { name: 'stale heartbeats', due: now, every: DAY_MS, run: (at) => c.db.studioHeartbeat.deleteMany({ where: { role: { in: ['worker', 'preview'] }, seenAt: { lt: new Date(at - DAY_MS) } } }) },
   ];
+  if (env.STUDIO_KIND === 'customer' && env.STUDIO_AUTH === 'accounts' && env.STUDIO_BILLING !== 'off') {
+    tasks.push({ name: 'scheduled quotes', due: now, every: 60_000, run: async () => {
+      const { prepareSeriesQuotes } = await import('./order-series.ts');
+      return prepareSeriesQuotes(c);
+    } });
+    if (env.STUDIO_RETENTION_DAYS) tasks.push({ name: 'studio retention', due: now + 30_000, every: DAY_MS, run: async () => {
+      const { expireStudioRecords } = await import('./order-retention.ts');
+      return expireStudioRecords(c);
+    } });
+  }
   if (env.STUDIO_FULFILLMENT === 'rehearsal' || env.STUDIO_FULFILLMENT === 'native') {
     tasks.push({ name: 'customer orders', due: now, every: HEARTBEAT_MS, run: async () => {
       const { runOrderProduction } = await import('./order-fulfillment.ts');

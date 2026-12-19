@@ -53,3 +53,6 @@ export * from './billing-orders.ts';
 export * from './studio-memory.ts';
 export * from './studio-updates.ts';
 export * from './studio-schedule.ts';
+export * from './studio-series.ts';
+export * from './studio-simulation.ts';
+export * from './studio-protection.ts';

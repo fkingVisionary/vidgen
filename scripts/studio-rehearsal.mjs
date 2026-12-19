@@ -151,7 +151,7 @@ async function launch(dir, check) {
     ...env, NODE_ENV: 'test', LOG_LEVEL: 'silent', HOST: host, PORT: String(port), DATABASE_URL: databaseUrl,
     STUDIO_ID: id, STUDIO_NAME: 'Local rehearsal', STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts',
     STUDIO_BOOTSTRAP_EMAIL: owner.email, STUDIO_BOOTSTRAP_TOKEN: token,
-    STUDIO_BILLING: 'sandbox', STUDIO_FULFILLMENT: 'rehearsal', STUDIO_PRICING: 'adaptive',
+    STUDIO_BILLING: 'sandbox', STUDIO_REQUIRE_RIGHTS: 'true', STUDIO_FULFILLMENT: 'rehearsal', STUDIO_PRICING: 'adaptive',
     STUDIO_STANDARD_OFFER: JSON.stringify(offer), STUDIO_ORDER_LIMIT: '1',
     STUDIO_CALL_CAP_CENTS: '200', STUDIO_ORDER_CAP_CENTS: '500', STUDIO_MONTHLY_CAP_CENTS: '2000',
     STUDIO_REHEARSAL_CENTS_PER_MINUTE: '80', WORKER_ENABLED: 'true', AUTOPILOT_ENABLED: 'false',

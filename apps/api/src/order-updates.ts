@@ -17,6 +17,7 @@ const period = z.strictObject({
 
 // Never pass through a provider error, event details, creative brief or customer-supplied text.
 const messages = {
+  SUPPORT_RESOLVED: 'The studio replied to your support request. Open your project to read the response.',
   REQUESTED: 'Your brief was received.',
   QUOTED: 'The studio sent a quote.',
   RESERVED: 'Your order was accepted.',
@@ -39,7 +40,7 @@ const messages = {
   artwork: 'Work started on the illustrations.',
   review: 'Visual review started.',
 } as const;
-const milestones = ['REQUESTED', 'QUOTED', 'RESERVED', 'STARTED', 'PRODUCTION_STARTED', 'PREVIEW', 'QA_PASSED',
+const milestones = ['SUPPORT_RESOLVED', 'REQUESTED', 'QUOTED', 'RESERVED', 'STARTED', 'PRODUCTION_STARTED', 'PREVIEW', 'QA_PASSED',
   'REVISION_REQUESTED', 'DELIVERED', 'CANCELLED', 'RECOVERY_SCHEDULED', 'RETRY_PRODUCTION', 'PRODUCTION_HELD'];
 
 /**

@@ -172,13 +172,12 @@ async function plan(tx: Tx, env: Env, at: number, candidates: Format[]) {
 /** Run under the existing studio:order-capacity lock before reserving any
  * funds. Manual work occupies a customer slot but has no automated deadline forecast. */
 export async function requireSchedule(tx: Tx, env: Env, order: BillingOrder, at: Date) {
-  if (!order.fulfillmentMode) {
-    const active = await tx.billingOrder.count({
-      where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } },
-    });
-    if (active >= customerSlotLimit(env)) throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
-    return;
-  }
+  // The common overload case needs no history scan or timeline simulation.
+  const active = await tx.billingOrder.count({
+    where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } },
+  });
+  if (active >= customerSlotLimit(env)) throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
+  if (!order.fulfillmentMode) return;
   const format = { kind: order.kind as BillingOrderKind, targetSeconds: order.targetSeconds, style: order.style };
   const { predict } = await plan(tx, env, +at, [format]);
   const constraint = predict(format, order.deliveryDays ?? 0).constraint;

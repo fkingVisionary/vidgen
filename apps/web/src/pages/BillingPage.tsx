@@ -339,7 +339,8 @@ function Sandbox({ account, data }: AccountProps) {
 }
 
 function OwnerBilling({ data }: { data: BillingView }) {
-  const [selected, setSelected] = useState('');
+  const [params] = useSearchParams();
+  const [selected, setSelected] = useState(params.get('account') ?? '');
   const account = data.accounts.find((a) => a.id === selected);
   const queue = data.accounts.filter((a) => a.deletionRequestedAt);
   return (

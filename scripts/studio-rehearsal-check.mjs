@@ -28,7 +28,8 @@ export async function checkDelivery(client, owner, signal) {
   assert.equal(quote.status, 'QUOTED');
   assert.equal(quote.totalCents, 1800);
   const path = root + '/' + quote.id;
-  const accepted = await client(path + '/accept', { quoteVersion: quote.quoteVersion });
+  await assert.rejects(client(path + '/accept', { quoteVersion: quote.quoteVersion }), /HTTP 409/);
+  const accepted = await client(path + '/accept', { quoteVersion: quote.quoteVersion, rights: true });
   assert.equal(accepted.status, 'RESERVED');
   assert.equal((await client('/api/billing')).accounts[0].reservedCents, 1800);
   const active = await status();
@@ -85,6 +86,33 @@ export async function checkDelivery(client, owner, signal) {
   assert.equal(after.slots.used, 0);
   const reopened = await owner(root + '/intake', { closed: false, version: closed.version });
   assert.equal(reopened.closed, false);
+  const series = root + '/series';
+  const { today, priceCents } = await client(series);
+  assert.equal(priceCents, 3200);
+  const created = await client(series, { version: 0, profile: {
+    name: 'Science club', niche: 'Botany', series: 'Outdoors', continuity: 'Follow the same guide.',
+    cadence: 'weekly', firstDate: today, monthlyCents: 6400, shortsPerEpisode: 0, kit,
+  } });
+  const channel = created.channels[0];
+  const nextWeek = new Date(Date.parse(today) + 7 * 86_400_000).toISOString().slice(0, 10);
+  const dates = { version: channel.version, priceCents, rights: true, items: [
+    { date: today, topic: 'How does a seed know when to sprout?' },
+    { date: nextWeek, topic: 'Where do plants store energy?' },
+  ] };
+  const approve = series + '/' + channel.id + '/approve';
+  const scheduled = await client(approve, dates);
+  assert.deepEqual(scheduled.channels[0].slots.map(row => row.state), ['QUOTED', 'PLANNED']);
+  await assert.rejects(client(approve, dates), /HTTP 409/);
+  const future = await client(root + '/' + scheduled.channels[0].slots[0].orderId);
+  assert.equal(future.totalCents, priceCents - quote.totalCents);
+  assert.equal((await client('/api/billing')).accounts[0].reservedCents, 0);
+  const cases = path + '/cases';
+  await client(cases, { category: 'RIGHTS', message: 'Confirm use of the test illustration.', previousId: null });
+  const { id: caseId } = (await client(cases)).cases[0];
+  await owner(root + '/protection/' + future.memberId + '/resolve', { caseId, resolution: 'Confirmed for this rehearsal.' });
+  assert.ok((await client(cases)).cases[0].resolvedAt);
+  assert.equal((await client('/api/billing')).accounts[0].availableCents, 3200);
+  console.log('Verified scheduled quotes, a duplicate approval, sample credit and support without further charges.');
   const { activeId } = await owner(root + '/safety/stop', {});
   assert.ok(activeId);
   await assert.rejects(owner(root + '/automation-pause', { paused: false, intakeVersion: reopened.version }), /HTTP 409/);

@@ -9,6 +9,8 @@ cost forecasts, optional adaptive quotes, personalised samples, single-film prod
 spending limits, private downloads and owner reporting.
 The [studio operations guide](docs/STUDIO_OPERATIONS.md) covers scheduling, reserved capacity,
 spending stops, recovery, daily reports, project updates and reusable creative profiles.
+The [series and capacity guide](docs/STUDIO_SERIES.md) covers recurring quotes, brand assignments,
+business simulations, support cases and offline recovery drills.
 Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
 and owner flows with simulated credit, temporary storage and no external generation.
 

@@ -10,6 +10,8 @@ Automatic production is off by default. Use a dedicated customer studio. Never e
 
 Custom briefs and staff-issued replacement quotes stay manual. Existing orders keep the production mode assigned at quote time. The channel demo still uses fixed stories. Personalised samples never use that demo. Anthology production and automatic uploads are outside this workflow.
 
+For channel calendars, additional production guides, rights checks, support and load testing see [Series and capacity](STUDIO_SERIES.md).
+
 ## Client projects
 
 Clients land in **Projects** after accepting an invitation. They can search by brief or brand, filter by status and open a private project link within their account. The four steps are Story, Brand, Voice and Review. A client can save one reusable kit with a name, audience, tone, illustration style, accent colour and narration preference. Each order stores its own copy. Changing or clearing the saved kit leaves previous briefs intact.

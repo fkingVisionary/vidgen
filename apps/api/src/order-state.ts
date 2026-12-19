@@ -4,6 +4,7 @@ import { ConflictError } from '@docengine/pipeline';
 import type { Env } from './env.ts';
 import { cents, monthSpend, productionCap, spending } from './order-budget.ts';
 import { assertOrderCapacity } from './order-capacity.ts';
+import { orderChannel } from './order-channel.ts';
 import { scheduledReason, unresolvedSpend } from './order-recovery.ts';
 
 const stage: Record<OrderProductionView['state'], string> = {
@@ -32,7 +33,8 @@ export async function queueProduction(tx: Tx, env: Env, order: BillingOrder) {
   }
   await tx.orderProduction.create({ data: {
     orderId: order.id, version: order.revisionsUsed + 1, mode: order.fulfillmentMode,
-    channelSlug: first?.channelSlug ?? env.STUDIO_ORDER_CHANNEL ?? null, capCents,
+    channelSlug: first?.channelSlug ?? (order.fulfillmentMode === 'native'
+      ? await orderChannel(tx, env, order) : env.STUDIO_ORDER_CHANNEL) ?? null, capCents,
   } });
   // Revisions keep the original commitment. A new order must fit before its hold can commit.
   if (!first) await assertOrderCapacity(tx, env.STUDIO_MONTHLY_CAP_CENTS);

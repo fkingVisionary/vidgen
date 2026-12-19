@@ -5,6 +5,7 @@ import { ConflictError } from '@docengine/pipeline';
 import { SCHEDULER_LEASE_MS } from './background.ts';
 import { billingAudit } from './billing-audit.ts';
 import type { AppContainer } from './container.ts';
+import { orderChannel } from './order-channel.ts';
 import { capacitySnapshot } from './order-capacity.ts';
 import { nativeSetupProblem } from './order-native.ts';
 import { safetyView } from './order-safety.ts';
@@ -86,7 +87,7 @@ function startupProblem(c: AppContainer) {
 }
 
 /** Competes with the owner's close switch. Keep the share lock until the new brief or hold commits. */
-export async function requireIntake(tx: Tx, c: AppContainer, order?: { fulfillmentMode: string | null; kind: string; style: string; targetSeconds: number }) {
+export async function requireIntake(tx: Tx, c: AppContainer, order?: { id?: string; memberId?: string; fulfillmentMode: string | null; kind: string; style: string; targetSeconds: number }) {
   const [binding] = await tx.$queryRaw<{ closed: boolean; paused: boolean; mode: string | null }[]>`
     SELECT intake_closed AS closed, production_paused AS paused, fulfillment_mode AS mode
     FROM studio_binding WHERE slot = 1 AND workspace_id = ${c.env.STUDIO_ID} AND kind = 'customer'
@@ -98,7 +99,7 @@ export async function requireIntake(tx: Tx, c: AppContainer, order?: { fulfillme
     throw new ConflictError('The production format has changed. Ask the studio for an updated quote.');
   }
   if (binding.mode !== 'native' || binding.paused || startupProblem(c)
-      || !await heartbeat(tx) || (order.kind === 'EPISODE' && !await nativeChannelReady(tx, c.env.STUDIO_ORDER_CHANNEL))) {
+      || !await heartbeat(tx) || (order.kind === 'EPISODE' && !await nativeChannelReady(tx, await orderChannel(tx, c.env, order)))) {
     throw new ConflictError('Production is temporarily unavailable. No funds were reserved. Try again later.');
   }
 }

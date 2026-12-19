@@ -23,7 +23,7 @@ pnpm studio:rehearsal
 
 1. Open the printed local Orders URL in two separate browser profiles. A regular window and a private window work. Login cookies on the loopback address can be shared across ports, so use profiles separate from any other local studios.
 2. Sign in with the temporary owner and buyer credentials shown in the terminal. The launcher accepted both invitations locally and put US$50 of test credit in the buyer account. Use fictional briefs only.
-3. As the buyer, choose **Start a project** and request a standard 30-second sample. Confirm the US$18 reservation. The buyer has US$32 available, with US$18 held until approval or cancellation.
+3. As the buyer, choose **Start a project** and request a standard 30-second sample. Confirm rights to the supplied materials and the US$18 reservation. The buyer has US$32 available, with US$18 held until approval or cancellation.
 4. As the owner, try **Close intake** after acceptance. Watch the production slot and budget while the accepted order continues. Choose **Reopen intake** before placing another order. The worker checks for orders every 15 seconds. Each sample cut records US$0.40 of simulated production cost. As the buyer, try one timecoded revision before approving the preview.
 5. Approve the final preview and download the package twice. Expect a single US$18 settlement. A standard two-minute episode costs US$32 before any eligible sample credit. These short formats and prices are examples for this rehearsal.
 6. Stop the launcher with Ctrl+C. It shuts down the API and database and removes its temporary directory. Downloads saved by your browser remain on your computer. Start again for fresh accounts.
@@ -42,6 +42,7 @@ The automated check exercises the same local studio and exits without printing c
 - Approve twice, compare both downloads with the private preview byte for byte and check that the charge settled once.
 - Rate the delivery, save an exclusion and verify that the original brief stays unchanged. Check client updates and daily owner totals.
 - Confirm that billing checks are clear, the slot and unused budget are available again, then reopen intake.
+- Approve a two-episode calendar, replay its approval and verify the sample credit without reserving more money. Open and resolve a rights request.
 - Trigger the emergency stop, reject a stale resume and verify that clearing the stop leaves both controls paused.
 
 Run `node --test scripts/studio-rehearsal.test.mjs` to include isolation and shutdown tests.

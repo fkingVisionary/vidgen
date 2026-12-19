@@ -114,6 +114,9 @@ async function ensureCanClose(c: AppContainer, tx: Tx, memberId: string) {
   if (!['canceled', 'none'].includes(subscription.status)) throw new ConflictError('Cancel the subscription and wait for paid access to end.');
   const balance = await ledgerBalance(tx, memberId);
   if (balance.availableCents || balance.owedCents || balance.reservedCents) throw new ConflictError('Resolve unused credit, outstanding balances and reserved funds first.');
+  if (await tx.studioCase.count({ where: { memberId, category: { in: ['REFUND', 'DISPUTE', 'RIGHTS'] }, resolvedAt: null } })) {
+    throw new ConflictError('Resolve open support cases before closing this account.');
+  }
   if (await tx.orderSpend.count({ where: { production: { order: { memberId } }, spentMicros: null } })) {
     throw new ConflictError('Reconcile pending production charges before closing this account.');
   }
@@ -145,6 +148,8 @@ async function closeClient(c: AppContainer, actorId: string, memberId: string) {
     if (profile.closingAt?.getTime() !== +attempt) throw new ConflictError('Account closure changed. Refresh before continuing.');
     // Keep amounts, dates and independent processor references for reconciliation.
     await tx.studioSession.deleteMany({ where: { memberId } });
+    await tx.studioSeries.deleteMany({ where: { memberId } });
+    await tx.studioCase.updateMany({ where: { memberId }, data: { message: '[removed]', resolution: null, redactedAt: new Date() } });
     await tx.billingOrderEvent.updateMany({ where: { order: { memberId } }, data: { details: {} } });
     await tx.billingDelivery.updateMany({ where: { order: { memberId } }, data: { snapshot: {} } });
     await tx.billingOrder.updateMany({ where: { memberId }, data: { brief: '[removed]', style: '[removed]', revisionNotes: null, reason: null,
@@ -204,7 +209,14 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
       const { brandKit, creativeMemory, updatesSeenAt } = await tx.studioMember.findUniqueOrThrow({
         where: { id: memberId }, select: { brandKit: true, creativeMemory: true, updatesSeenAt: true },
       });
-      return { exportedAt: new Date(), currency: 'USD', mode, profile, orders, receipts, brandKit, creativeMemory, updatesSeenAt,
+      const series = await tx.studioSeries.findMany({
+        where: { memberId }, include: { slots: { orderBy: { sequence: 'asc' } } },
+      });
+      const support = await tx.studioCase.findMany({
+        where: { memberId, category: { in: ['REFUND', 'DISPUTE', 'RIGHTS'] } }, orderBy: { createdAt: 'asc' },
+        select: { orderId: true, category: true, createdAt: true, resolvedAt: true, message: true, resolution: true },
+      });
+      return { exportedAt: new Date(), series, support, currency: 'USD', mode, profile, orders, receipts, brandKit, creativeMemory, updatesSeenAt,
         deletionRequestedAt: p?.deletionRequestedAt ?? null, plan: await plan(c, tx, memberId, p) };
     });
     return reply.header('content-disposition', 'attachment; filename="studio-account.json"').send(body);

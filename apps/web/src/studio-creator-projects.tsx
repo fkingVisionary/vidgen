@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { useStudioSession } from './studio-account.tsx';
 import { formatCents, useBilling } from './studio-billing.ts';
 import { projectGroup, projectShelf, projectTiming, titleOf, type ProjectFilter } from './studio-creator.ts';
+import { SeriesPlanner } from './studio-series.tsx';
 import { CreativeProfile } from './studio-memory.tsx';
 import { needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
 import { latestBriefLink } from './studio-wizard-drafts.ts';
@@ -101,7 +102,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
   const billing = useBilling();
   const account = billing.data?.accounts.find((account) => account.id === user?.id);
   const visible = projectShelf(orders, filter, search, now);
-  const latestBrand = orders.filter((order) => order.creative?.kit).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  const latestBrand = visible.filter((order) => order.creative?.kit).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   const isClosing = !!account?.deletionRequestedAt;
   const draftUrl = !isClosing && latestBriefLink(workspace.id, user?.id, new Set(orders.filter(order => order.creative?.kit).map(order => order.id)));
   const draftBanner = (draftUrl || data.intakeClosed) && !isClosing && (
@@ -110,7 +111,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
       {draftUrl && <Link className="inline-flex min-h-11 items-center gap-2 font-semibold hover:underline" to={draftUrl}>Continue draft <Arrow /></Link>}
     </div>
   );
-  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}<EmptyStudio settings={data} /><CreativeProfile /></div>;
+  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}<EmptyStudio settings={data} /><SeriesPlanner orders={orders} /><CreativeProfile /></div>;
   return (
     <div className="space-y-7">
       <header className="flex flex-wrap items-end justify-between gap-5">
@@ -119,11 +120,14 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
           <h1 className="creator-title">Projects</h1>
         </div>
         {!isClosing && <div className="flex flex-wrap items-center gap-3">
-          {latestBrand && <Link to={`/orders?new=EPISODE&kit=${encodeURIComponent(latestBrand.id)}`} className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-[#087867] hover:underline">Reuse brand</Link>}
+          {latestBrand && <Link to={`/orders?new=EPISODE&kit=${encodeURIComponent(latestBrand.id)}`} className="inline-flex min-h-11 max-w-full items-center px-1 text-sm font-semibold text-[#087867] hover:underline">
+            Reuse brand{latestBrand.creative?.kit.name && <span className="ml-1 max-w-36 truncate">· {latestBrand.creative.kit.name}</span>}
+          </Link>}
           <Link to="/orders?new=SAMPLE" className={createLink}><span aria-hidden className="text-xl leading-none font-normal">+</span>New project</Link>
         </div>}
       </header>
       {draftBanner}
+      {!isClosing && <SeriesPlanner orders={orders} />}
       {!isClosing && <CreativeProfile />}
       {isClosing && <p className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">Account deletion is pending. You can still view your existing orders.</p>}
       <section className="creator-card grid grid-cols-2 gap-px overflow-hidden sm:grid-cols-4" aria-label="Filter projects">
