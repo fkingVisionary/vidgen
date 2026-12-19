@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountRequest, inviteFromHash, inviteLink, opensSavedBrief, StudioSession, type StudioSessionView } from './studio-account.tsx';
+import { accountRequest, inviteFromHash, inviteLink, opensSavedBrief, watchCustomerLogout, StudioSession, type StudioSessionView } from './studio-account.tsx';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -54,6 +54,26 @@ describe('workspace entry', () => {
     expect(opensSavedBrief({ ...view, user: { ...view.user!, role: 'OWNER' } })).toBe(false);
     expect(opensSavedBrief({ ...view, workspace: { ...view.workspace, billing: 'stripe_test' } })).toBe(false);
     expect(opensSavedBrief({ ...view, workspace: { ...view.workspace, kind: 'owner' } })).toBe(false);
+  });
+
+  it('limits cross-tab invalidation to signed-in customer sandboxes and never trusts account data', () => {
+    const view: StudioSessionView = {
+      workspace: { id: 'one', name: 'Pilot', kind: 'customer', storefront: 'beta', billing: 'sandbox' },
+      mode: 'accounts', user: { id: 'member', role: 'CLIENT', name: 'Buyer', email: 'buyer@example.test' },
+    };
+    const clear = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class {});
+    expect(watchCustomerLogout({ ...view, user: null }, clear)).toBeUndefined();
+    for (const patch of [{ kind: 'owner' }, { billing: 'stripe_test' }, { storefront: undefined }] as const) {
+      expect(watchCustomerLogout({ ...view, workspace: { ...view.workspace, ...patch } }, clear)).toBeUndefined();
+    }
+    const channel = watchCustomerLogout(view, clear)!;
+    channel.onmessage!(new MessageEvent('message', { data: { user: view.user } }));
+    expect(clear).not.toHaveBeenCalled();
+    channel.onmessage!(new MessageEvent('message', { data: 'signed-out' }));
+    expect(clear).toHaveBeenCalledOnce();
+    vi.stubGlobal('BroadcastChannel', undefined);
+    expect(watchCustomerLogout(view, clear)).toBeUndefined();
   });
 
   it('sends same-origin JSON writes with the action header, including revocation', async () => {

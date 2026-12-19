@@ -72,6 +72,25 @@ Look for a single test settlement, removal of the temporary studio and a zero ex
 
 Run `node --test scripts/studio-rehearsal.test.mjs` to cover both modes, isolation, invalid options and shutdown.
 
+## Check the mobile buyer journey
+
+After building, run the browser rehearsal separately from the API checks. It needs Python 3 with Playwright available in isolated mode (tested with 1.62.0) and an installed Chrome or Chromium with H.264 and AAC playback. The runner looks for `chromium` or `google-chrome` on PATH. For a different installation, set `STUDIO_REHEARSAL_CHROMIUM` to the absolute path of the trusted local executable. No browser download runs during the check.
+
+```sh
+python3 -I -c 'from playwright.sync_api import sync_playwright'
+pnpm studio:rehearsal --check --beta --browser
+```
+
+The launcher creates a fresh loopback studio with the usual mock providers and spending caps. The browser uses separate temporary owner and customer profiles at 360 and 320 CSS pixels. It receives a disposable login through a private pipe. It accepts no target URL and reports only the failed stage on error.
+
+1. Apply, approve in Access and recover the saved brief after one interrupted request. Check that the customer cannot read Growth.
+2. Close intake while the top-up confirmation is open. Confirm that the server refuses funding, the wallet stays empty and no production slot is taken. Reopen intake, fund the exact shortfall and confirm rights before reserving US$18.
+3. Mark a scene, reload the preview after a playback error and retry feedback after a connection failure. Check that the notes survive, the retry uses the same request ID and the next preview consumes one revision.
+4. Approve v2, compare two downloads and verify one settlement, zero remaining holds and US$0.80 of simulated production cost.
+5. Sign out from a second customer tab. Both tabs must remove private delivery links and return to sign-in. A fresh download request must fail while the separate owner profile stays signed in.
+
+Expect a mobile verification message, removal of the temporary studio and a zero exit status. This checks Chromium at mobile widths. Physical devices and other browser engines still need separate testing. Browsers without BroadcastChannel fall back to the existing visibility and periodic session checks.
+
 ## Isolation and limits
 
 - The launcher chooses fresh ports on `127.0.0.1`, generates database credentials and applies migrations to its own cluster. It accepts no existing database URL or provider configuration. It runs the API from an empty working directory and uses a temporary Prisma configuration to avoid loading a checkout's `.env`.

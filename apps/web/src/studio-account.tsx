@@ -1,7 +1,7 @@
 import { bindBillingMember } from './api.ts';
 import { clearBriefDrafts } from './studio-wizard-drafts.ts';
 import { useQueryClient } from '@tanstack/react-query';
-import { Suspense, lazy, createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { primary, secondary } from './components/ui.ts';
 import { PRODUCT_NAME } from './product.ts';
 
@@ -178,10 +178,25 @@ function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { public
   );
 }
 
+// Broadcast only an invalidation within this origin. Other tabs never receive
+// a user ID, a token or a draft. The normal session checks remain the fallback.
+export function watchCustomerLogout(view: StudioSessionView, clear: () => void) {
+  if (view.mode !== 'accounts' || !view.user || view.workspace.kind !== 'customer' ||
+      view.workspace.billing !== 'sandbox' || !view.workspace.storefront) return;
+  try {
+    const channel = new BroadcastChannel('studio:customer-session');
+    channel.onmessage = event => { if (event.data === 'signed-out') clear(); };
+    return channel;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Mount above the router so even direct page links wait for a resolved session before fetching studio data. */
 export function StudioSession({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [session, setSession] = useState<StudioSessionView | null>(null);
+  const logoutChannel = useRef<BroadcastChannel | undefined>(undefined);
   const [token, setToken] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -210,6 +225,24 @@ export function StudioSession({ children }: { children: ReactNode }) {
       window.removeEventListener('hashchange', takeInvite);
     };
   }, []);
+
+  useEffect(() => {
+    if (!session?.user) return;
+    const channel = watchCustomerLogout(session, () => {
+      clearBriefDrafts();
+      client.clear();
+      bindBillingMember();
+      setToken(null);
+      setError('');
+      setSession({ ...session, user: null });
+      window.history.replaceState(null, '', '/');
+    });
+    logoutChannel.current = channel;
+    return () => {
+      channel?.close();
+      logoutChannel.current = undefined;
+    };
+  }, [client, session]);
 
   useEffect(() => {
     if (session?.mode !== 'accounts' || !session.user || busy) return;
@@ -254,6 +287,8 @@ export function StudioSession({ children }: { children: ReactNode }) {
     setError('');
     try {
       await accountRequest<void>('logout', 'POST', {});
+      try { logoutChannel.current?.postMessage('signed-out'); }
+      catch { /* A closed channel must never prevent local sign-out. */ }
       clearBriefDrafts();
       client.clear();
       bindBillingMember();

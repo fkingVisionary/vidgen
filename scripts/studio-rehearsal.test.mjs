@@ -77,6 +77,15 @@ test('rejects duplicate or unknown options even with both beta and check request
   }
 });
 
+test('browser checks require the private automated launcher and cannot target another host', async t => {
+  for (const flags of [[], ['--check'], ['--beta'], ['--beta', '--check', '--browser'], ['--beta', '--check', '--url=https://example.test']]) {
+    const result = await rehearse(t, ['--browser', ...flags]);
+    assert.equal(result.code, 1);
+    assert.match(result.errors, /Browser checks require/);
+    assert.equal(result.log, '');
+  }
+});
+
 test('starts two fresh accounts and cleans up both child services on interrupt', async t => {
   const result = await rehearse(t, [], { after: 'Ctrl+C', signal: 'SIGINT' });
   assert.equal(result.code, 0, result.errors);

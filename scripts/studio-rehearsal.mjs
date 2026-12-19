@@ -130,7 +130,43 @@ function session(port) {
   });
 }
 
-async function launch(dir, check, beta) {
+// The mobile check gets only the disposable owner login over stdin. Never
+// forward browser logs, page contents, traces or invite fragments to CI.
+async function mobileCheck(cwd, env, port, id) {
+  const executable = process.env.STUDIO_REHEARSAL_CHROMIUM;
+  requireCheck(!executable || isAbsolute(executable), 'STUDIO_REHEARSAL_CHROMIUM must be an absolute path.');
+  const script = join(repo, 'scripts', 'studio-rehearsal-browser.py');
+  const child = spawn('python3', ['-I', script], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const results = {
+    2: 'Install Python Playwright and provide a local Chromium executable.',
+    3: 'Check the temporary browser workspace and mock providers.',
+    4: 'Check mobile application, owner approval and saved brief recovery.',
+    5: 'Check stale funding, reservation and credit limits.',
+    6: 'Check Chromium MP4 playback, revision retry and delivery.',
+    7: 'Check private downloads and cross-tab sign-out.',
+  };
+  child.stdin.on('error', () => {}); // Startup failures are reported by close.
+  child.stdin.end(JSON.stringify({ port, id, executable, email: owner.email, password: owner.password }));
+  let done = false;
+  child.stdout.setEncoding('utf8');
+  let result = '';
+  child.stdout.on('data', data => { result = (result + data).slice(-64); });
+  const closed = new Promise(resolve => {
+    child.once('error', () => resolve(2));
+    child.once('close', code => { done = true; resolve(code); });
+  });
+  const cancel = () => { if (!done) child.kill('SIGTERM'); };
+  const timeout = setTimeout(cancel, 300_000);
+  signal.addEventListener('abort', cancel, { once: true });
+  const code = await closed;
+  clearTimeout(timeout);
+  signal.removeEventListener('abort', cancel);
+  signal.throwIfAborted();
+  requireCheck(code === 0 && result.trim() === 'verified', results[code] ?? 'Browser rehearsal did not complete.');
+  console.log('Verified mobile beta, blocked funding, one reservation, revision retry, delivery and cross-tab sign-out.');
+}
+
+async function launch(dir, check, beta, browser) {
   // loadEnv() checks the working directory and its grandparent. Both are fresh and private.
   const cwd = join(dir, 'app', 'runtime');
   mkdirSync(cwd, { recursive: true });
@@ -180,6 +216,7 @@ async function launch(dir, check, beta) {
   requireCheck((await admin('/api/billing/orders')).automation === 'rehearsal', 'Unexpected production mode.');
   // The automated beta check starts signed out and earns access via the
   // storefront. Pre-funding or inviting this buyer would bypass those gates.
+  if (browser) return mobileCheck(cwd, env, port, id);
   if (check && beta) return checkDelivery(client, admin, signal, session(port), true);
   const invite = await admin('/api/studio/invites', { email: buyer.email, role: 'CLIENT' });
   const { user } = await accept(client, buyer, invite.token);
@@ -200,8 +237,10 @@ async function launch(dir, check, beta) {
 }
 
 async function main(args) {
-  if (args.some(arg => !['--check', '--beta'].includes(arg)) || args.length !== new Set(args).size) {
-    throw new Error('Run node scripts/studio-rehearsal.mjs [--check] [--beta]');
+  const browser = args.includes('--browser');
+  if (args.some(arg => !['--check', '--beta', '--browser'].includes(arg)) || args.length !== new Set(args).size ||
+      (browser && !(args.includes('--check') && args.includes('--beta')))) {
+    throw new Error('Run node scripts/studio-rehearsal.mjs [--check] [--beta]. Browser checks require --check --beta --browser.');
   }
   requireCheck(existsSync(server) && existsSync(join(repo, 'apps/web/dist/index.html')) && existsSync(prisma),
     'Install dependencies and run pnpm build before starting the local rehearsal.');
@@ -212,7 +251,7 @@ async function main(args) {
     process.on(name, () => stop.abort(check ? new Error('Rehearsal check interrupted by ' + name + '.') : undefined));
   }
   try {
-    await launch(dir, check, args.includes('--beta'));
+    await launch(dir, check, args.includes('--beta'), browser);
   } catch (err) {
     if (!signal.aborted) throw err;
   } finally {
