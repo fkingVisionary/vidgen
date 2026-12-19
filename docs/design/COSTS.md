@@ -264,3 +264,45 @@ What follows from it:
 - **Not done**, because each could lower the video's quality: fewer sources, a cheaper model for writing or judging,
   less thinking. A cheaper checker only where the judge exam shows the same verdicts.
 - Estimate for a clean story of this length after these: **about US$20–22**, to be measured on the next render.
+
+## Part 5: story 1's fifth render measured, and a story from here (COST-3, 2026-12-19)
+
+Render 5 (`01a28b08`), from its ledger and the production logs (no call was made). The ledger: **US$24.00** of its
+US$25 ceiling. The logs: 427 pictures painted, about 190 of them a second try after a check turned the first down
+(render 4: 425 painted, which the vendor charged US$14.66). The logs priced each at US$0.067, the price table's upper
+bound; the vendor charges about US$0.035 (KI-866: the ledger and the caps use the vendor's figure, and the logs do
+since `cc71110`). Both paint sizes (1024 by 1024 for people and props, 1920 by 1088 for places) are in the lowest
+size band (up to 2.61 MP, US$0.02); the rest of a picture's price is its reference images (US$0.008 each).
+
+| Where | US$ | From |
+|---|---|---|
+| Pictures: 427 paints, about 190 of them second tries | ≈ 15 | 427 × ≈ 0.035 |
+| The AI: staging, the checks (Haiku: 556 calls, 0.43) and the batch service | ≈ 9 | the rest of the ledger |
+| Sounds | 0 | none made (the voice plan was Free) |
+| **Render 5** | **24.00** | the ledger |
+
+Most of render 5's pictures were the library redrawn once without the sticker border (SW-127, on the owner's yes:
+230 new library items over its two attempts); they stay in the library and are reused.
+
+Story 1 to date, about **US$101**: US$43.10 to 2026-12-07 (Part 4), render 3 US$9.41, render 4 US$23.80, render 5
+US$24.00, the model bench (MODEL-1) US$0.80. It was the test bed: each render found faults that were fixed for every
+later story, and its library was drawn twice.
+
+A story from here, as estimates until stories 2 to 4 measure them:
+
+- **Story 1's sixth render:** about US$12–17. Its drawings are reused, so it pays for the AI (≈ 9), the director's
+  review (SW-133, ≈ 0.35–1.40), the 76 drawings render 5 left out and their second tries, and sounds (≈ 2, once the
+  voice plan is paid). The render form shows the estimate before it starts; it cannot pass the US$25 ceiling.
+- **A new 8-minute story, right the first time:** about **US$35–40**: writing (research, story, script, storyboard)
+  ≈ 12–15, narration on the voice plan, and its first render ≈ 24 (new people, props and places ≈ 15, the AI ≈ 9).
+  About US$4–5 a finished minute.
+
+What brings it down, at the same quality:
+
+- **Second tries** are the largest saving left: about 45% of render 5's paints. Fewer of them (each check's reasons
+  read, the painting brief fixed where it is the cause) is COST-3's next step.
+- **The library is shared by every story** of the channel: the narrator, the mascot and people, props and places
+  that come back are drawn once.
+- **Nothing is paid twice:** a restarted render reuses its paid staging (KI-875), and a render's checks stop short of
+  its ceiling so the fixes they ask for have money (FIX-WITHIN, KI-873).
+- **A shorter story** costs less in proportion: most of the cost is per scene.
