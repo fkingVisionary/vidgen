@@ -60,6 +60,38 @@ async function onlyOne(promises: Promise<unknown>[]) {
 }
 
 describe('order production authorization with isolated ledger rows', () => {
+  it('requires a separate owner retry after accounting for a lost sample response and charges both bounds', async () => {
+    const { run, orderId } = await fundedRun();
+    await db.billingOrder.update({ where: { id: orderId }, data: { kind: 'SAMPLE', targetSeconds: 30 } });
+    const key = 'sample:image:1:1';
+    const prior = await authorize(run, key, CENT);
+    await postSpend(db, prior.id, CENT, 'REVIEWED_MAXIMUM');
+    await expect(authorize(run, key, CENT)).rejects.toThrow(/approval/);
+    await db.billingOrderEvent.create({ data: {
+      orderId, actorId: randomUUID(), action: 'RETRY_PRODUCTION', details: { version: 1 },
+    } });
+    await onlyOne([authorize(run, key, CENT), authorize(run, key, CENT)]);
+    expect(await spending(db, orderId)).toEqual({ spent: BigInt(CENT), pending: BigInt(CENT) });
+    expect(await db.orderSpend.count()).toBe(2);
+  });
+
+  it('stops repeated cheap operations per stage and order, including simultaneous revisions', async () => {
+    const { run, orderId, lease } = await fundedRun();
+    const c = { db, env: { ...limits, STUDIO_MAX_ORDER_CALLS: 2, STUDIO_MAX_STAGE_CALLS: 1 } };
+    await onlyOne(['one', 'two'].map(key => reserveSpend(c, run, { lease }, key, request(1))));
+    const receipt = await db.orderSpend.findFirstOrThrow();
+    expect(receipt.stage).toBe('artwork');
+    await postSpend(db, receipt.id, 1, 'VENDOR');
+    const v2 = await production(orderId, 2, 1000);
+    await db.billingOrder.update({ where: { id: orderId }, data: { revisionsUsed: 1 } });
+    await expect(reserveSpend(c, v2.run, { lease: v2.lease }, 'third', request(1))).rejects.toThrow(/request limit/);
+    const judge = { service: 'anthropic', model: 'test', operation: 'messages', maxCostMicros: 5 };
+    const review = await reserveSpend(c, v2.run, { lease: v2.lease }, 'sample:qa:1', judge);
+    expect(review.stage).toBe('review');
+    await expect(reserveSpend(c, v2.run, { lease: v2.lease }, 'sample:plan:1', judge)).rejects.toThrow(/request limit/);
+    expect(await db.orderSpend.count()).toBe(2);
+  });
+
   it('does not repay a completed gate request when a replacement worker resumes the same phase', async () => {
     const { run, job } = await fundedRun();
     await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });

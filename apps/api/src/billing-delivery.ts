@@ -3,7 +3,7 @@ import type { BillingDelivery, Tx } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { Bundle, packageFiles } from './billing-delivery-bundle.ts';
+import { Bundle, packageTitle, prepareOrderPackage } from './billing-delivery-bundle.ts';
 import { Digest, proveMaster, sendMaster, sidecar } from './billing-delivery-bytes.ts';
 import type { AppContainer } from './container.ts';
 import { studioUser } from './studio-auth.ts';
@@ -11,12 +11,12 @@ import { verifyNativeSelection } from './order-native.ts';
 import { assetSelect, eligible, unavailable } from './studio-review-delivery.ts';
 
 type Container = Pick<AppContainer, 'db' | 'providers' | 'env'>;
-type Master = Omit<StudioMaster, 'kind'> & { kind: 'episode' | 'film' | 'sample' | 'rehearsal' };
+type Master = Omit<StudioMaster, 'kind'> & { kind: 'episode' | 'film' | 'sample' | 'rehearsal' | 'commission' };
 const BASE = '/api/billing/orders/:id';
 const Id = z.object({ id: z.uuid() });
 const Version = Id.extend({ version: z.coerce.number().int().positive().max(2147483647) });
 const Selection = z.strictObject({
-  kind: z.enum(['film', 'episode', 'sample', 'rehearsal']), id: z.uuid(), assetId: z.uuid(),
+  kind: z.enum(['film', 'episode', 'sample', 'rehearsal', 'commission']), id: z.uuid(), assetId: z.uuid(),
   sizeBytes: z.string().regex(/^[1-9]\d{0,18}$/), checksum: Digest,
 });
 type Selection = z.infer<typeof Selection>;
@@ -108,7 +108,21 @@ async function current(db: Tx, orderId: string, kind: string, input: Selection):
       || !asset.durationMs || asset.mimeType !== 'video/mp4' || asset.checksumSha256 !== input.checksum || String(asset.sizeBytes) !== input.sizeBytes) throw unavailable();
     return { ...input, title: 'Test video', channel: 'Rehearsal', mock: true, durationMs: asset.durationMs, version: run.version, finishedAt: asset.createdAt.toISOString() };
   }
-  if (asset.provider === 'order-rehearsal') throw unavailable();
+  if (input.kind === 'commission') {
+    const proof = z.object({
+      sample: z.literal(true), runId: z.uuid(), orderId: z.uuid(), version: z.int(),
+      qa: z.object({ passed: z.literal(true), model: z.string().min(1), checksum: Digest, frames: z.literal(6) }),
+    }).safeParse(asset.metadata);
+    if (!run || kind !== 'SAMPLE' || run.mode !== 'native' || input.id !== run.id || !proof.success ||
+        proof.data.runId !== run.id || proof.data.orderId !== orderId || proof.data.version !== run.version ||
+        !run.projectId || asset.projectId !== run.projectId || asset.provider !== 'order-sample' || asset.isMock ||
+        !asset.durationMs || Math.abs(asset.durationMs - 30000) > 5000 || asset.kind !== 'VIDEO_CLIP' ||
+        asset.mimeType !== 'video/mp4' || asset.checksumSha256 !== input.checksum ||
+        proof.data.qa.checksum !== input.checksum || String(asset.sizeBytes) !== input.sizeBytes) throw unavailable();
+    return { ...input, title: 'Personalised sample', channel: 'Studio', mock: false, durationMs: asset.durationMs,
+      version: run.version, finishedAt: asset.createdAt.toISOString() };
+  }
+  if (asset.provider === 'order-rehearsal' || asset.provider?.startsWith('order-sample')) throw unavailable();
   if (run) {
     if (input.kind !== 'film' || run.mode !== 'native' || !run.projectId || asset.projectId !== run.projectId || asset.isMock) throw unavailable();
     await verifyNativeSelection(db, run.projectId, input.id);
@@ -129,11 +143,11 @@ export async function prepareDelivery(c: Container, orderId: string, body: unkno
   const asset = await c.db.mediaAsset.findUniqueOrThrow({
     where: { id: selected.assetId }, select: { projectId: true, metadata: true, storageKey: true },
   });
-  const master = await proveMaster(c.providers.storage, {
-    id: input.assetId, key: asset.storageKey, size: Number(input.sizeBytes), checksum: input.checksum,
-  });
-  const extras = selected.kind === 'rehearsal' ? [] : await packageFiles(c.db, c.providers.storage, selected, asset);
-  const { title, durationMs, mock } = selected;
+  const record = await c.db.billingOrder.findUniqueOrThrow({ where: { id: order.id } });
+  const automated = record.fulfillmentMode ? record : undefined;
+  const { master, extras } = await prepareOrderPackage(c.db, c.providers.storage, selected, asset, automated);
+  const { durationMs, mock } = selected;
+  const title = automated ? packageTitle(extras) : selected.title;
   return { orderId, version: (order.previewVersion ?? 0) + 1, bundle: { title, durationMs, mock, master, extras } };
 }
 

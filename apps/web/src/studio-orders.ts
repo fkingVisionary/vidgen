@@ -1,16 +1,7 @@
-import type { BillingOrder, BillingOrderKind } from '@docengine/core';
+import type { BillingOrder } from '@docengine/core';
 
 export const ordersUrl = '/api/billing/orders';
 export const orderPath = (id: string) => `${ordersUrl}/${encodeURIComponent(id)}`;
-
-/** Standard pricing, credits and fixed production terms always come from the server. */
-export function briefPayload(kind: BillingOrderKind, standard: boolean, form: FormData) {
-  const brief = String(form.get('brief') ?? '').trim();
-  if (standard) return { kind, brief, standard: true };
-  const style = String(form.get('style') ?? '').trim();
-  const targetSeconds = kind === 'SAMPLE' ? 30 : Number(form.get('duration')) * 60;
-  return { kind, brief, style, targetSeconds };
-}
 
 export const orderField = 'mt-1 block min-h-11 min-w-0 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-base font-normal text-stone-900 focus:outline-slate-700';
 export const orderCard = 'min-w-0 space-y-4 rounded-2xl border border-stone-200 bg-white p-4 sm:p-5';

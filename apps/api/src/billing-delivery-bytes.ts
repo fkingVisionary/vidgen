@@ -46,13 +46,14 @@ async function checkSize(storage: StorageProvider, file: FileProof) {
   if (head?.size !== file.size) throw unavailable();
 }
 
-export async function proveMaster(storage: StorageProvider, file: FileProof): Promise<MasterProof> {
+export async function proveMaster(storage: StorageProvider, file: FileProof, stage?: (block: Buffer) => Promise<void>): Promise<MasterProof> {
   await checkSize(storage, file);
   const hash = createHash('sha256');
   const hashes = [];
   for await (const chunk of blocks(storage, file, 0, file.size - 1)) {
     hash.update(chunk);
     hashes.push(sha(chunk));
+    if (stage) await stage(chunk);
   }
   if (hash.digest('hex') !== file.checksum) throw unavailable();
   return { ...file, blocks: hashes };

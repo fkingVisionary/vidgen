@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createProviders } from '@docengine/providers';
 import { frameRenderOptions } from './container.ts';
+import { sampleModel } from './order-model.ts';
 import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingSettings } from './env.ts';
 
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
@@ -22,6 +23,19 @@ describe('parseEnv', () => {
       VOICE_PROVIDER: 'elevenlabs', STORAGE_PROVIDER: 's3', JUDGE_MODEL: 'judge', ANIMATION_QA_MODEL: 'vision',
     };
     expect(parseEnv(native).STUDIO_MIN_MARGIN_PERCENT).toBe(50);
+    expect(parseEnv(native)).toMatchObject({ STUDIO_PRICING: 'fixed', STUDIO_NATIVE_SAMPLES: false });
+    const personal = { ...native, STUDIO_NATIVE_SAMPLES: 'true', ELEVENLABS_VOICE_ID: 'test',
+      STUDIO_SAMPLE_MODEL: 'claude-haiku-4-5', ANIMATION_QA_MODEL: 'claude-sonnet-5-5' };
+    const env = parseEnv(personal);
+    const order = { kind: 'SAMPLE', revisionsUsed: 0, brief: 'Quiet coast', creative: { script: '' } };
+    expect(sampleModel(env, order)).toBe('claude-haiku-4-5');
+    for (const change of [{ revisionsUsed: 1 }, { brief: 'x'.repeat(801) }, { kind: 'EPISODE' }]) {
+      expect(sampleModel(env, { ...order, ...change })).toBe(env.AI_MODEL);
+    }
+    expect(sampleModel({ ...env, STUDIO_SAMPLE_MODEL: 'claude-fable-5-1' }, order)).toBe(env.AI_MODEL);
+    for (const change of [{ ELEVENLABS_VOICE_ID: '' }, { ANIMATION_QA_MODEL: personal.STUDIO_SAMPLE_MODEL }, { STUDIO_SAMPLE_MODEL: 'unpriced' }]) {
+      expect(() => parseEnv({ ...personal, ...change })).toThrow(/STUDIO_NATIVE_SAMPLES/);
+    }
     expect(() => parseEnv({ ...native, STUDIO_KIND: 'owner' })).toThrow('STUDIO_BILLING');
     for (const invalid of [
       { STUDIO_BILLING: 'stripe_test' }, { STUDIO_BILLING: 'off' }, { STUDIO_STANDARD_OFFER: '' },

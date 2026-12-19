@@ -1,0 +1,138 @@
+import type { BillingOrder, BillingOrdersView } from '@docengine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it, vi } from 'vitest';
+import { OrdersPage } from './pages/OrdersPage.tsx';
+import { useStudioSession } from './studio-account.tsx';
+import { SceneChanges } from './studio-creator-changes.tsx';
+import { markScene, projectGroup, projectShelf, projectTiming, revisionPayload, sceneTime } from './studio-creator.ts';
+
+vi.mock('./studio-account.tsx', () => ({ useStudioSession: vi.fn() }));
+
+const at = '2026-12-19T00:00:00Z';
+const now = Date.parse(at);
+const preview: BillingOrder = {
+  id: 'mine', memberId: 'client', memberEmail: 'me@studio.example', kind: 'EPISODE', brief: 'How the railways arrived',
+  targetSeconds: 840, style: 'Transport series', status: 'IN_REVIEW', quoteVersion: 1, priceCents: 10000, creditCents: 2500,
+  totalCents: 7500, sampleOrderId: null, revisionLimit: 2, revisionsUsed: 1, deliveryDays: 4, expiresAt: at, acceptedAt: at,
+  dueAt: '2026-12-23T00:00:00Z', startedAt: at, previewVersion: 2, approvedVersion: null, revisionNotes: 'Revise the intro',
+  previewUrl: '/api/billing/orders/mine/preview/2/master', deliveryUrl: null, downloadUrl: null, deliveredAt: null,
+  cancelledAt: null, reason: null, supportMinutes: null, operatorCostCents: null, createdAt: at, updatedAt: at,
+  creative: { kit: { name: 'Atlas', audience: 'Explorers', color: '#004433', look: 'paper', voice: 'warm', tone: 'Calm' }, script: 'Look up.' },
+  sceneEdits: [{ second: 72, note: 'Replace the locomotive' }],
+};
+const building: BillingOrder = {
+  ...preview, id: 'other', brief: 'Navigation', status: 'IN_PROGRESS', previewVersion: null, previewUrl: null,
+  production: { state: 'QA', version: 1, mode: 'native', stage: 'Checking audio', etaAt: '2026-12-20T00:00:00Z',
+    reason: null, spentCents: null, capCents: null, monthlyCents: null, monthlyCapCents: null, pendingCents: null, projectId: null, canRetry: false },
+};
+
+function render(path: string, orders: BillingOrder[], fields: Partial<BillingOrdersView> = {}) {
+  vi.mocked(useStudioSession).mockReturnValue({
+    user: { id: 'client', role: 'CLIENT', name: 'Buyer', email: 'me@studio.example' }, mode: 'accounts',
+    workspace: { id: 'w', kind: 'customer', name: 'Video', billing: 'sandbox' }, logout: () => {},
+  });
+  const query = new QueryClient();
+  query.setQueryData(['billing-orders', 'w', 'client'], { orders, metrics: null, ...fields });
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: query },
+    createElement(MemoryRouter, { initialEntries: [path] }, createElement(OrdersPage))));
+  query.clear();
+  return html;
+}
+
+describe('client projects', () => {
+  it('starts with a choice of formats without inventing project activity or an adaptive price', () => {
+    const html = render('/orders', [], {
+      standardOffer: { style: 'Cut paper', sampleCents: 1111, episodeCents: 12500, episodeMinutes: 10, deliveryDays: 3, revisionLimit: 1 },
+      adaptive: true,
+    });
+    expect(html).toContain('Create your first video');
+    expect(html).toContain('/orders?new=SAMPLE');
+    expect(html).toContain('/orders?new=EPISODE');
+    expect(html).not.toContain('US$11.11');
+  });
+  it('passes instant quote settings from the account through to the selected format', () => {
+    const standardOffer = { style: 'Flat paper', sampleCents: 2499, episodeCents: 27000, episodeMinutes: 18, revisionLimit: 1, deliveryDays: 4 };
+    const sample = render('/orders?new=SAMPLE', [], { standardOffer, automation: 'native', nativeSamples: true, adaptive: true });
+    for (const value of ['US$24.99', '30 seconds', 'Custom quote', 'Minimum before credit', 'Production starts automatically']) expect(sample).toContain(value);
+    const full = render('/orders?new=EPISODE', [], { standardOffer, automation: 'rehearsal' });
+    for (const value of ['US$270.00', '18 min', 'Flat paper', '1 revision included', 'Delivery within 4 days of acceptance', 'watermarked rehearsal']) expect(full).toContain(value);
+    expect(full).not.toContain('Accept quote');
+    expect(full).not.toContain('Target length (minutes)');
+    const custom = render('/orders?new=EPISODE', []);
+    expect(custom).toContain('Target length (minutes)');
+    expect(custom).not.toContain('instant quote');
+  });
+  it('prefills the selected project’s brand and never copies its script or order terms', () => {
+    const html = render('/orders?new=EPISODE&kit=mine', [preview]);
+    expect(html).toContain('Set the visual direction');
+    expect(html).toContain('value="Atlas"');
+    expect(html).toContain('Style and voice');
+    expect(html).not.toContain('Look up.');
+    expect(html).not.toContain('US$75.00');
+  });
+  it('puts buyer actions first and filters by status, brand and brief without changing the source', () => {
+    const input = [building, preview];
+    expect(projectShelf(input, 'all', '  ATLAS ', now)).toEqual([preview, building]);
+    expect(projectShelf(input, 'production', 'navigation', now)).toEqual([building]);
+    expect(projectShelf(input, 'action', 'navigation', now)).toEqual([]);
+    expect(input[0]).toBe(building);
+    expect(projectGroup({ ...building, status: 'DELIVERED' }, now)).toBe('delivered');
+  });
+  it('distinguishes a prior-run estimate from the contractual deadline', () => {
+    expect(projectTiming(building, now)).toMatch(/^Estimated finish/);
+    expect(projectTiming(building, now + 172_800_000)).toMatch(/^Due /);
+    expect(projectTiming({ ...building, production: undefined }, now + 5 * 86_400_000)).toMatch(/^Overdue since/);
+    expect(projectTiming({ ...building, production: { ...building.production!, state: 'HELD' } }, now)).toMatch(/^Due /);
+  });
+  it('keeps other accounts and internal costs out of the shelf and direct links', () => {
+    const other = { ...building, memberId: 'someone', brief: 'Private topic' };
+    const shelf = render('/orders', [other, preview]);
+    expect(shelf).toContain('How the railways arrived');
+    expect(shelf).toContain('Reuse brand');
+    expect(shelf).not.toContain('Private topic');
+    expect(shelf).not.toContain('Internal costs');
+    expect(render('/orders?project=other', [other])).toContain('unavailable in your account');
+  });
+  it('retains version-specific playback, feedback, brand and approval controls', () => {
+    const html = render('/orders?project=mine', [preview]);
+    for (const value of ['Replace the locomotive', '1:12', 'Approve preview v2', 'Request changes', 'Reuse this brand', 'Look up.', 'Atlas']) expect(html).toContain(value);
+  });
+});
+
+describe('timecoded revision requests', () => {
+  it('limits selective revision controls to native three-scene samples', () => {
+    const changes = (order: BillingOrder) => renderToStaticMarkup(createElement(SceneChanges, {
+      order, version: 2, player: { current: null }, submit: () => {}, back: () => {},
+    }));
+    const sample: BillingOrder = { ...preview, kind: 'SAMPLE', targetSeconds: 30,
+      production: { ...building.production!, state: 'REVIEW' } };
+    const html = changes(sample);
+    expect(html).toContain('A summary alone revises all three scenes');
+    expect(html).toContain('0:20');
+    expect(changes({ ...sample, production: { ...sample.production!, mode: 'rehearsal' } })).not.toContain('Sample scenes');
+    expect(changes({ ...preview, production: sample.production })).toContain('regenerates the full episode');
+    expect(changes(preview)).not.toContain('regenerates');
+  });
+  it('captures the playhead at a whole second, allowing the first but excluding the end of a video', () => {
+    expect(markScene(0, 30, [])).toEqual({ second: 0 });
+    expect(markScene(29.99, 30, [])).toEqual({ second: 29 });
+    for (const second of [-1, NaN, 30, Infinity]) expect(markScene(second, 30, [])).toHaveProperty('error');
+    expect(sceneTime(3601)).toBe('60:01');
+  });
+  it('prevents duplicate moments and a thirteenth note', () => {
+    const edits = Array.from({ length: 12 }, (_, second) => ({ second, note: 'Focus' }));
+    expect(markScene(4.5, 30, edits.slice(0, 8))).toHaveProperty('error');
+    expect(markScene(15, 30, edits)).toHaveProperty('error');
+  });
+  it('sends one revision against the exact preview and omits empty arrays for general feedback', () => {
+    expect(revisionPayload(2, ' Shorten ', [])).toEqual({ data: { version: 2, notes: 'Shorten' } });
+    expect(revisionPayload(2, ' ', [])).toHaveProperty('error');
+    expect(revisionPayload(2, 'Revise', [{ second: 0, note: ' ' }])).toHaveProperty('error');
+    expect(revisionPayload(2, 'Revise', [{ second: 1, note: ' Faster ' }])).toEqual({
+      data: { version: 2, notes: 'Revise', sceneEdits: [{ second: 1, note: 'Faster' }] },
+    });
+  });
+});

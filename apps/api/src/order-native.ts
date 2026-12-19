@@ -2,6 +2,7 @@ import { setProjectChannel } from '@docengine/animation';
 import type { BillingOrder, Tx } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import type { AppContainer } from './container.ts';
+import { Creative, Edits } from './order-creative.ts';
 
 type Commission = Pick<BillingOrder, 'id' | 'kind' | 'brief' | 'style' | 'targetSeconds' | 'revisionNotes'>;
 type Launch = { revision: number; channelSlug: string; budgetCents: number };
@@ -55,7 +56,15 @@ export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commissi
     throw new ConflictError('Choose an active single-film channel at L1 for customer productions.');
   }
   const editorialBrief = [order.style, `Target duration ${order.targetSeconds} seconds.`];
+  if (order.creative) {
+    const { kit, script } = Creative.parse(order.creative);
+    editorialBrief.push('Audience, design and narration preferences ' + JSON.stringify(kit));
+    if (script) editorialBrief.push('Treat this draft as creative direction. Verify factual claims independently. ' + JSON.stringify(script));
+  }
   if (revision && order.revisionNotes) editorialBrief.push(`Client revision request ${JSON.stringify(order.revisionNotes)}`);
+  if (revision && order.sceneEdits) {
+    for (const edit of Edits.parse(order.sceneEdits)) editorialBrief.push(`At ${edit.second} seconds ${JSON.stringify(edit.note)}`);
+  }
   // Research reads editorialBrief. The script and storyboard readers use ownerNotes,
   // so carry the creative request through with its source and limits explicit.
   const ownerNotes = [

@@ -8,6 +8,7 @@ import { funded, managed, postSpend, productionEnabled, reserveSpend, spending }
 import { inspectOrderMedia, MediaFailure } from './order-media-qa.ts';
 import { launchNativeOrder, pollNativeOrder } from './order-native.ts';
 import { renderRehearsal } from './order-rehearsal.ts';
+import { renderOrderSample } from './order-sample.ts';
 
 // Service identity, never impersonate the client or the operator in the order history.
 const actorId = '00000000-0000-4000-8000-000000000001';
@@ -49,7 +50,11 @@ async function authority(tx: Tx, c: AppContainer, run: Claim) {
 async function start(c: AppContainer, run: Claim) {
   const saved = await c.db.$transaction(async tx => {
     const order = await authority(tx, c, run);
-    const link = run.mode === 'native' && !run.projectId
+    if (run.mode === 'native' && order.kind === 'SAMPLE' && (!c.env.STUDIO_NATIVE_SAMPLES || !order.creative ||
+        run.channelSlug !== c.env.STUDIO_ORDER_CHANNEL || c.env.STUDIO_STANDARD_OFFER?.style !== order.style || order.targetSeconds !== 30)) {
+      throw new OrderSpendError('The sample settings changed. Check the studio format before resuming.');
+    }
+    const link = run.mode === 'native' && order.kind === 'EPISODE' && !run.projectId
       ? await launchNativeOrder(c, tx, order, { channelSlug: run.channelSlug!, revision: run.version - 1, budgetCents: run.capCents })
       : {};
     if (order.status === 'RESERVED') {
@@ -74,7 +79,7 @@ async function later(db: Database, run: Claim) {
 async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
   const { run, order } = await start(c, initial);
   const { db, env } = c;
-  let selection: { kind: 'film' | 'sample' | 'rehearsal'; id: string; assetId: string; checksum: string; sizeBytes: string };
+  let selection: { kind: 'film' | 'sample' | 'rehearsal' | 'commission'; id: string; assetId: string; checksum: string; sizeBytes: string };
   if (run.mode === 'rehearsal') {
     // A deterministic, local-only operation. This line is simulated exposure,
     // never a second customer debit. Recovery reuses its original receipt.
@@ -88,6 +93,15 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
     signal.throwIfAborted();
     const file = await renderRehearsal(c, order, run.version, run.id, signal);
     selection = { id: run.id, kind: 'rehearsal', assetId: file.assetId, sizeBytes: file.sizeBytes, checksum: file.checksum };
+  } else if (order.kind === 'SAMPLE') {
+    if (run.assetId) {
+      const saved = await db.mediaAsset.findUniqueOrThrow({ where: { id: run.assetId } });
+      if (!saved.sizeBytes || !saved.checksumSha256) throw new ConflictError('The sample master is incomplete.');
+      selection = { kind: 'commission', id: run.id, assetId: saved.id, sizeBytes: String(saved.sizeBytes), checksum: saved.checksumSha256 };
+    } else {
+      const sample = await renderOrderSample(c, order, run, signal);
+      selection = { id: run.id, kind: 'commission', assetId: sample.assetId, sizeBytes: sample.sizeBytes, checksum: sample.checksum };
+    }
   } else {
     if (!run.projectId || !run.jobId) throw new OrderSpendError('The production link is missing.');
     const projectId = run.projectId;
@@ -108,7 +122,18 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
   await db.$transaction(async tx => {
     await authority(tx, c, run);
     if ((await spending(tx, order.id)).pending > 0n) throw new OrderSpendError('Outstanding provider requests require review.');
-    await tx.orderProduction.update({ where: { id: run.id }, data: { state: 'QA', assetId: selection.assetId } });
+    let projectId = run.projectId;
+    if (selection.kind === 'commission') {
+      const asset = await tx.mediaAsset.findUniqueOrThrow({ where: { id: selection.assetId } });
+      const meta = asset.metadata as { qa?: { model?: string; checksum?: string; passed?: boolean }; runId?: string } | null;
+      if (!asset.projectId || (run.projectId && run.projectId !== asset.projectId) || asset.isMock ||
+          asset.provider !== 'order-sample' || meta?.runId !== run.id || meta.qa?.passed !== true ||
+          !env.ANIMATION_QA_MODEL || meta.qa.model !== env.ANIMATION_QA_MODEL || meta.qa.checksum !== selection.checksum) {
+        throw new ConflictError('The sample needs an independent review of the current cut.');
+      }
+      projectId = asset.projectId;
+    }
+    await tx.orderProduction.update({ where: { id: run.id }, data: { state: 'QA', assetId: selection.assetId, projectId } });
   });
   const file = await db.mediaAsset.findUniqueOrThrow({ where: { id: selection.assetId } });
   const checked = await inspectOrderMedia(c.providers.storage, {

@@ -1,12 +1,12 @@
-import type { BillingOrder, BillingOrdersView, StudioOffer } from '@docengine/core';
+import type { BillingOrder } from '@docengine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import { BriefForm, OrderDetail, OrderMetrics } from './pages/OrdersPage.tsx';
+import { OrderDetail, OrderMetrics } from './pages/OrdersPage.tsx';
 import { AutomationControl } from './studio-orders-production.tsx';
-import { briefPayload, decimalCents, expiredQuote, needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
+import { decimalCents, expiredQuote, needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
 
 const stamp = '2026-12-19T01:00:00.000Z';
 const now = Date.parse(stamp);
@@ -35,59 +35,6 @@ function detail(order: BillingOrder, owner = false, paused = false) {
   client.clear();
   return html;
 }
-
-describe('optional studio format', () => {
-  const offer: StudioOffer = {
-    style: 'Flat paper animation', sampleCents: 2499, episodeCents: 27000,
-    episodeMinutes: 18, revisionLimit: 1, deliveryDays: 4,
-  };
-  function briefForm(initialKind: BillingOrder['kind'], standardOffer?: StudioOffer, automation?: BillingOrdersView['automation']) {
-    const client = new QueryClient();
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
-      createElement(BriefForm, { initialKind, standardOffer, automation, onCreated: () => {}, cancel: null })));
-    client.clear();
-    return html;
-  }
-  it('shows the fixed terms before requesting an instant quote, with a custom option', () => {
-    const sample = briefForm('SAMPLE', offer);
-    expect(sample).toContain('US$24.99');
-    expect(sample).toContain('30 seconds');
-    expect(sample).toContain('Custom quote');
-    expect(sample).toContain('Get instant quote');
-    const episode = briefForm('EPISODE', offer);
-    expect(episode).toContain('US$270.00');
-    expect(episode).toContain('18 min');
-    expect(episode).toContain(offer.style);
-    expect(episode).toContain('1 revision included');
-    expect(episode).toContain('Delivery within 4 days of acceptance');
-    expect(episode).not.toContain('Target length (minutes)');
-    expect(episode).not.toContain('Accept quote');
-  });
-  it('retains the custom form without a configured offer', () => {
-    const html = briefForm('EPISODE');
-    expect(html).toContain('Style and voice');
-    expect(html).toContain('Target length (minutes)');
-    expect(html).toContain('Send private brief');
-    expect(html).not.toContain('instant quote');
-  });
-  it('explains what starts on confirmation for native and rehearsal workspaces', () => {
-    expect(briefForm('EPISODE', offer, 'native')).toContain('Production starts automatically');
-    expect(briefForm('SAMPLE', offer, 'native')).toContain('The studio team produces your sample');
-    expect(briefForm('EPISODE', offer, 'rehearsal')).toContain('watermarked rehearsal');
-    expect(briefForm('SAMPLE', offer, 'rehearsal')).toContain('for testing only');
-    expect(briefForm('EPISODE', undefined, 'native')).not.toContain('starts automatically');
-  });
-  it('never sends custom terms or acceptance with a standard quote request', () => {
-    const form = new FormData();
-    form.set('brief', ' A short history ');
-    form.set('style', 'Custom');
-    form.set('duration', '12');
-    form.set('priceCents', '12345');
-    expect(briefPayload('EPISODE', true, form)).toEqual({ kind: 'EPISODE', brief: 'A short history', standard: true });
-    expect(briefPayload('EPISODE', false, form)).toEqual({ kind: 'EPISODE', brief: 'A short history', style: 'Custom', targetSeconds: 720 });
-    expect(briefPayload('SAMPLE', false, form)).toMatchObject({ targetSeconds: 30 });
-  });
-});
 
 describe('quote amounts and deadlines', () => {
   it('uses exact cents for decimal inputs and rejects ambiguous precision', () => {

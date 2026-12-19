@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { request } from './api.ts';
 import { danger, primary, secondary } from './components/ui.ts';
+import { formatDate } from './format.ts';
 import { useStudioSession } from './studio-account.tsx';
 import { formatCents } from './studio-billing.ts';
 import { ordersUrl, type OrderProduction } from './studio-orders.ts';
@@ -122,6 +123,12 @@ export function OrderProgress({ production, owner }: { production: OrderProducti
       </div>
       <Progress state={production.state} />
       <p role="status" className="text-sm leading-relaxed text-stone-700">{production.stage}</p>
+      {production.etaAt && Date.parse(production.etaAt) > Date.now() && ['QUEUED', 'RUNNING', 'QA'].includes(production.state) && (
+        <div className="border-t border-stone-200 pt-3">
+          <p className="text-sm font-medium">Estimated finish {formatDate(production.etaAt)}</p>
+          <p className="mt-1 text-xs text-stone-600">Based on earlier production runs. Your quoted deadline is shown separately.</p>
+        </div>
+      )}
       {held && (
         <div className="rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-950">
           <p>{owner ? production.reason || 'Check the production project before retrying.' : 'The studio needs to check this order before production can continue.'}</p>

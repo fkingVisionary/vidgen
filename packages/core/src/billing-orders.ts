@@ -1,6 +1,37 @@
 /** The quoted and collected amounts are integer USD cents. */
 export type BillingOrderKind = 'SAMPLE' | 'EPISODE';
+export type StudioKit = {
+  name: string;
+  audience: string;
+  tone: string;
+  look: 'editorial' | 'paper' | 'cinematic';
+  voice: 'studio' | 'warm' | 'bright';
+  color: string;
+};
+export type OrderCreative = { kit: StudioKit; script: string };
+export type SceneEdit = { second: number; note: string };
+export type OrderForecast = {
+  pricing: 'fixed' | 'adaptive';
+  source: 'configured' | 'history' | 'simulation';
+  observations: number;
+  generationCents: number;
+  overheadCents: number;
+  bufferCents: number;
+  suggestedCents: number | null;
+  stages: Record<string, number>;
+};
+export type OrderEconomics = {
+  periods?: { id: string; endsAt: string; fundedCents: number }[];
+  forecast: OrderForecast | null;
+  stages: Record<string, number>;
+  spentCents: number;
+  pendingCents: number;
+  overheadCents: number;
+  subscription: string | null;
+  simulated: boolean;
+};
 export interface OrderProductionView {
+  etaAt?: string;
   mode: 'native' | 'rehearsal';
   state: 'QUEUED' | 'RUNNING' | 'QA' | 'REVIEW' | 'HELD' | 'CANCELLED' | 'DELIVERED';
   version: number;
@@ -18,6 +49,9 @@ export interface OrderProductionView {
 export type BillingOrderStatus = 'REQUESTED' | 'QUOTED' | 'RESERVED' | 'IN_PROGRESS' | 'IN_REVIEW' | 'REVISION_REQUESTED' | 'DELIVERED' | 'CANCELLED';
 
 export interface BillingOrder {
+  creative?: OrderCreative;
+  sceneEdits?: SceneEdit[];
+  ownerEconomics?: OrderEconomics;
   production?: OrderProductionView;
   id: string;
   memberId: string;
@@ -80,6 +114,8 @@ export interface StudioOffer {
 }
 
 export interface BillingOrdersView {
+  adaptive?: boolean;
+  nativeSamples?: boolean;
   automation?: 'native' | 'rehearsal';
   paused?: boolean;
   standardOffer?: StudioOffer;

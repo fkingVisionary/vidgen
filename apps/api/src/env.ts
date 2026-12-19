@@ -78,6 +78,13 @@ export const EnvSchema = z
     STUDIO_STANDARD_OFFER: opt(StandardOffer.optional()),
     STUDIO_ORDER_LIMIT: opt(z.coerce.number().int().min(1).max(1000).default(1)),
     STUDIO_FULFILLMENT: opt(z.enum(['off', 'rehearsal', 'native']).default('off')),
+    STUDIO_PRICING: opt(z.enum(['fixed', 'adaptive']).default('fixed')),
+    STUDIO_COST_PER_MINUTE_CENTS: opt(z.coerce.number().int().min(1).max(9_999_999).default(667)),
+    STUDIO_REVISION_BUFFER_PERCENT: opt(z.coerce.number().int().min(0).max(500).default(20)),
+    STUDIO_MAX_ORDER_CALLS: opt(z.coerce.number().int().min(1).max(100_000).default(4_000)),
+    STUDIO_MAX_STAGE_CALLS: opt(z.coerce.number().int().min(1).max(100_000).default(2_000)),
+    STUDIO_NATIVE_SAMPLES: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
+    STUDIO_SAMPLE_MODEL: opt(z.string().trim().min(1).max(100).optional()),
     STUDIO_ORDER_CHANNEL: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}$/).optional()),
     STUDIO_CALL_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
     STUDIO_ORDER_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
@@ -297,6 +304,17 @@ export const EnvSchema = z
     }
     if (env.STUDIO_BILLING !== 'off' && (env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts')) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_BILLING'], message: 'Billing requires a dedicated customer studio using individual accounts.' });
+    }
+    if (env.STUDIO_NATIVE_SAMPLES && (env.STUDIO_FULFILLMENT !== 'native' || !env.ELEVENLABS_VOICE_ID)) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_NATIVE_SAMPLES'], message: 'Personalised samples require the native studio and a configured narration voice.' });
+    }
+    if (env.STUDIO_NATIVE_SAMPLES) {
+      const priced = ['claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-sonnet-5-5','claude-haiku-4-5','claude-fable-5-1'];
+      if (!priced.includes(env.AI_MODEL) || !priced.includes(env.ANIMATION_QA_MODEL ?? '') ||
+        (env.STUDIO_SAMPLE_MODEL && !priced.includes(env.STUDIO_SAMPLE_MODEL)) ||
+        [env.AI_MODEL, env.STUDIO_SAMPLE_MODEL].includes(env.ANIMATION_QA_MODEL)) {
+        ctx.addIssue({ code: 'custom', path: ['STUDIO_NATIVE_SAMPLES'], message: 'Samples require supported planner models and a separate priced visual reviewer.' });
+      }
     }
     if (env.STUDIO_FULFILLMENT !== 'off') {
       const fail = (message: string) => ctx.addIssue({ code: 'custom', path: ['STUDIO_FULFILLMENT'], message });

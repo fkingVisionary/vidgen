@@ -1,15 +1,20 @@
-import type { BillingMetrics, BillingOrder, BillingOrderKind, BillingOrdersView, StudioOffer } from '@docengine/core';
+import type { BillingMetrics, BillingOrder, BillingOrdersView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { request } from '../api.ts';
 import { approve, danger, pill, primary, secondary } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
 import { useStudioSession } from '../studio-account.tsx';
 import { formatCents, useBilling } from '../studio-billing.ts';
-import { briefPayload, decimalCents, expiredQuote, needsAction, orderCard, orderField, orderKind, orderLabel, orderPath, ordersUrl, overdue, type OrderAction, type SubmitOrder } from '../studio-orders.ts';
+import { decimalCents, expiredQuote, needsAction, orderCard, orderField, orderKind, orderLabel, orderPath, ordersUrl, overdue, type OrderAction, type SubmitOrder } from '../studio-orders.ts';
 import { DeliveryFiles, SharePreview } from '../studio-orders-media.tsx';
 import { AutomationControl, OrderProgress } from '../studio-orders-production.tsx';
+import { sceneTime, titleOf } from '../studio-creator.ts';
+import { CreatorProjects } from '../studio-creator-projects.tsx';
+import { SceneChanges } from '../studio-creator-changes.tsx';
+import { StudioWizard } from '../studio-wizard.tsx';
+import { StudioProfit } from '../studio-profit.tsx';
 
 const button = `${primary} min-h-11`;
 const other = `${secondary} min-h-11`;
@@ -40,109 +45,6 @@ function useOrderWrite(done?: (order: BillingOrder) => void) {
 
 function Message({ error }: { error: Error | null }) {
   return error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error.message}</p> : null;
-}
-
-function StudioTerms({ offer, kind }: { offer: StudioOffer; kind: BillingOrderKind }) {
-  const sample = kind === 'SAMPLE';
-  return (
-    <section className="space-y-3 rounded-xl bg-slate-900 p-4 text-white" aria-live="polite">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <p className="text-xs text-slate-300">Base price before credit</p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">{formatCents(sample ? offer.sampleCents : offer.episodeCents)}</p>
-        </div>
-        <p className="text-sm font-medium">{sample ? '30 seconds' : `${offer.episodeMinutes} min`}</p>
-      </div>
-      <p className="text-sm whitespace-pre-wrap text-slate-100">{offer.style}</p>
-      <div className="flex flex-wrap justify-between gap-2 border-t border-white/20 pt-3 text-sm">
-        <span>{offer.revisionLimit} {offer.revisionLimit === 1 ? 'revision' : 'revisions'} included</span>
-        <span>Delivery within {offer.deliveryDays} {offer.deliveryDays === 1 ? 'day' : 'days'} of acceptance</span>
-      </div>
-    </section>
-  );
-}
-
-export function BriefForm({ onCreated, cancel, initialKind, standardOffer, automation }: {
-  onCreated: (order: BillingOrder) => void;
-  cancel: (() => void) | null;
-  initialKind: BillingOrderKind;
-  standardOffer?: StudioOffer;
-  automation?: BillingOrdersView['automation'];
-}) {
-  const [kind, setKind] = useState(initialKind);
-  const [useStandard, setUseStandard] = useState(!!standardOffer);
-  const standard = useStandard && !!standardOffer;
-  const [style, setStyle] = useState('');
-  const [minutes, setMinutes] = useState('30');
-  const [missingBrief, setMissingBrief] = useState(false);
-  const write = useOrderWrite(onCreated);
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (write.isPending) return;
-    const data = briefPayload(kind, standard, new FormData(event.currentTarget));
-    if (!data.brief) return setMissingBrief(true);
-    write.mutate({ path: ordersUrl, data });
-  }
-  return (
-    <form onSubmit={create} className={`${orderCard} mx-auto max-w-2xl`}>
-      <h2 className="text-lg font-semibold tracking-tight">Request a quote</h2>
-      <fieldset disabled={write.isPending} className="min-w-0 space-y-4">
-        <div className="grid grid-cols-2 gap-2">
-          {(['SAMPLE', 'EPISODE'] as const).map((item) => (
-            <button key={item} type="button" aria-pressed={kind === item} onClick={() => setKind(item)}
-              className="min-h-12 rounded-xl border border-stone-200 text-sm font-semibold aria-pressed:border-stone-900 aria-pressed:bg-stone-900 aria-pressed:text-white">
-              {item === 'SAMPLE' ? '30s paid sample' : 'Full episode'}
-            </button>
-          ))}
-        </div>
-        {standardOffer && (
-          <fieldset className="min-w-0 space-y-2">
-            <legend className="text-sm font-medium">Production format</legend>
-            <div className="flex flex-wrap gap-x-5">
-              <label className="inline-flex min-h-11 items-center gap-2 text-sm">
-                <input className="size-4 accent-slate-900" type="radio" name="format" value="standard" checked={standard} onChange={() => setUseStandard(true)} />
-                Studio format · instant quote
-              </label>
-              <label className="inline-flex min-h-11 items-center gap-2 text-sm">
-                <input className="size-4 accent-slate-900" type="radio" name="format" value="custom" checked={!standard} onChange={() => setUseStandard(false)} />
-                Custom quote
-              </label>
-            </div>
-            {standard && <StudioTerms offer={standardOffer} kind={kind} />}
-            {standard && automation && (
-              <p className={hint}>
-                {automation === 'rehearsal'
-                  ? 'Confirming this quote starts a watermarked rehearsal automatically. The video is for testing only.'
-                  : kind === 'EPISODE'
-                    ? 'Production starts automatically when you confirm this episode quote.'
-                    : 'The studio team produces your sample after you confirm the quote.'}
-              </p>
-            )}
-          </fieldset>
-        )}
-        <p className={hint}>Your highest-priced delivered sample counts towards your first episode, up to the episode price. Check the credit on your quote before accepting.</p>
-        <label className={inputLabel}>
-          Video brief
-          <textarea name="brief" rows={5} className={orderField} required maxLength={5000} onChange={() => setMissingBrief(false)} placeholder="What’s the story? Include your audience, key points and anything to avoid." />
-        </label>
-        {missingBrief && <p role="alert" className="text-sm text-red-700">Enter your video brief.</p>}
-        {!standard && <label className={inputLabel}>
-          Style and voice
-          <textarea name="style" rows={2} className={orderField} required maxLength={500} value={style} onChange={(event) => setStyle(event.target.value)} placeholder="Visual style, narration, pace and tone" />
-        </label>}
-        {!standard && kind === 'EPISODE' && <label className={inputLabel}>
-          Target length (minutes)
-          <input className={orderField} name="duration" type="number" inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} min={1} max={120} required />
-        </label>}
-        <Message error={write.error} />
-        <div className="flex flex-wrap gap-3">
-          <button className={`${button} grow`} type="submit">{write.isPending ? 'Sending…' : standard ? 'Get instant quote' : 'Send private brief'}</button>
-          {cancel && <button className={other} type="button" onClick={cancel}>Back</button>}
-        </div>
-        <p className="text-xs text-stone-600">The studio team sees your brief. Sending it is free. You decide whether to reserve funds once you have a quote.</p>
-      </fieldset>
-    </form>
-  );
 }
 
 function Numeric({ name, label, min, max, initial, money = false }: { name: string; label: string; min: number; max: number; initial?: number | null; money?: boolean }) {
@@ -214,7 +116,7 @@ function QuoteSummary({ order }: { order: BillingOrder }) {
 }
 
 /** Confirmation lives inside a detail view keyed by the quoted terms and the preview version. */
-function ClientChoice({ order, submit }: { order: BillingOrder; submit: SubmitOrder }) {
+function ClientChoice({ order, submit, player }: { order: BillingOrder; submit: SubmitOrder; player: RefObject<HTMLVideoElement | null> }) {
   const [choice, setChoice] = useState<'accept' | 'approve' | 'revise' | null>(null);
   const balance = useBilling();
   const { user } = useStudioSession();
@@ -250,22 +152,7 @@ function ClientChoice({ order, submit }: { order: BillingOrder; submit: SubmitOr
   }
   const version = order.previewVersion;
   if (order.status !== 'IN_REVIEW' || !version || !order.previewUrl) return null;
-  if (choice === 'revise') return (
-    <form className="space-y-3" onSubmit={(event) => {
-      event.preventDefault();
-      submit('revise', { version, notes: String(new FormData(event.currentTarget).get('notes')).trim() });
-    }}>
-      <label className={inputLabel}>
-        Changes for preview v{version}
-        <textarea required className={orderField} name="notes" rows={4} maxLength={2500} placeholder="Include timestamps and what you’d like changed." />
-      </label>
-      <p className={hint}>This uses one included revision. Your price stays the same.</p>
-      <div className="flex flex-wrap gap-3">
-        <button type="submit" className={button}>Send feedback</button>
-        <button type="button" className={other} onClick={() => setChoice(null)}>Back</button>
-      </div>
-    </form>
-  );
+  if (choice === 'revise') return <SceneChanges order={order} version={version} submit={submit} player={player} back={() => setChoice(null)} />;
   if (choice === 'approve') return (
     <div className="space-y-3">
       <p className={hint}>Approving v{version} charges {formatCents(total)} from the reserved funds and unlocks the final files. This closes revisions.</p>
@@ -356,6 +243,7 @@ function CancelOrder({ order, submit }: { order: BillingOrder; submit: SubmitOrd
 
 export function OrderDetail({ order, owner, newEpisode, paused = false }: { order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
   const write = useOrderWrite();
+  const player = useRef<HTMLVideoElement>(null);
   const [videoError, setVideoError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const submit = (action: OrderAction, data: object) => {
@@ -366,7 +254,8 @@ export function OrderDetail({ order, owner, newEpisode, paused = false }: { orde
   const rehearsal = order.production?.mode === 'rehearsal';
   const canCancel = !cancelled && !delivered && (owner || ['REQUESTED', 'QUOTED', 'RESERVED'].includes(order.status));
   return (
-    <article className={orderCard}>
+    <article className={owner ? orderCard : 'creator-detail grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]'}>
+      <section className={owner ? 'space-y-4' : 'creator-card min-w-0 space-y-5 p-4 sm:p-6'}>
       <header className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold tracking-tight">{orderKind(order)}</h2>
@@ -376,13 +265,9 @@ export function OrderDetail({ order, owner, newEpisode, paused = false }: { orde
         </div>
         <p className="text-xs text-stone-600">{owner && `${order.memberEmail} · `}Requested {formatDate(order.createdAt)}</p>
       </header>
-      <details open={order.status === 'REQUESTED'} className="rounded-xl bg-stone-50 px-3">
-        <summary className={summary}>Brief and style</summary>
-        <p className="pb-3 text-sm whitespace-pre-wrap">{order.brief}</p>
-        <p className="pb-3 text-sm whitespace-pre-wrap text-stone-600">{order.style}</p>
-      </details>
+      {owner && <ProjectBrief order={order} owner />}
       {!owner && order.status === 'REQUESTED' && <p className={hint}>The studio is reviewing your brief. You’ll see a price and delivery window here before reserving credit.</p>}
-      <QuoteSummary order={order} />
+      {(owner || order.status === 'QUOTED') && <QuoteSummary order={order} />}
       {order.production && <OrderProgress production={order.production} owner={owner} />}
       {overdue(order, Date.now()) && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
         Delivery is overdue. {owner ? 'Update the client with your progress.' : 'Ask the studio for an update.'}
@@ -391,11 +276,19 @@ export function OrderDetail({ order, owner, newEpisode, paused = false }: { orde
       {order.revisionNotes && !cancelled && <div className="space-y-1 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
         <h3 className="font-semibold">Latest feedback</h3>
         <p className="whitespace-pre-wrap">{order.revisionNotes}</p>
+        {!!order.sceneEdits?.length && <ul className="mt-3 divide-y divide-amber-900/10 border-t border-amber-900/10">
+          {order.sceneEdits.map(({second, note}) => (
+            <li key={second} className="flex gap-3 py-2">
+              <span className="shrink-0 font-semibold tabular-nums">{sceneTime(second)}</span>
+              <span className="min-w-0 whitespace-pre-wrap">{note}</span>
+            </li>
+          ))}
+        </ul>}
       </div>}
       {order.status === 'IN_REVIEW' && order.previewUrl && <section className="space-y-2">
         <h3 className="font-semibold">Preview v{order.previewVersion}</h3>
         <div className="relative overflow-hidden rounded-xl bg-black">
-          <video key={attempt} className="block aspect-video w-full" src={order.previewUrl} controls preload="metadata" playsInline onError={() => setVideoError(true)} />
+          <video key={attempt} ref={player} className="block aspect-video w-full" src={order.previewUrl} controls preload="metadata" playsInline onError={() => setVideoError(true)} />
           {rehearsal && <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/75 px-2 py-1 text-xs font-semibold tracking-wide text-white uppercase">
             Rehearsal · test only
           </span>}
@@ -410,7 +303,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false }: { orde
       {delivered && !owner && order.kind === 'SAMPLE' && <button type="button" className={other} onClick={newEpisode}>Request an episode quote</button>}
       <fieldset className="min-w-0 space-y-3" disabled={write.isPending}>
         {owner ? <OwnerTasks order={order} submit={submit} paused={paused} /> :
-          !videoError && (order.status === 'QUOTED' || order.status === 'IN_REVIEW') && <ClientChoice order={order} submit={submit} />}
+          !videoError && (order.status === 'QUOTED' || order.status === 'IN_REVIEW') && <ClientChoice order={order} submit={submit} player={player} />}
         {owner && <details className="border-t border-stone-100">
           <summary className={summary}>Internal costs and support</summary>
           <PriceForm order={order} submit={submit} support />
@@ -420,8 +313,42 @@ export function OrderDetail({ order, owner, newEpisode, paused = false }: { orde
       {write.isPending && <p role="status" className={hint}>Saving…</p>}
       {write.isSuccess && write.variables.path.endsWith('/support') && <p role="status" className="text-sm text-emerald-800">Internal totals saved.</p>}
       <Message error={write.error} />
+      </section>
+      {!owner && <aside className="min-w-0 space-y-4">
+        {order.status !== 'QUOTED' && <QuoteSummary order={order} />}
+        <div className="creator-card min-w-0 p-4 sm:p-5">
+          <ProjectBrief order={order} owner={false} />
+        </div>
+      </aside>}
     </article>
   );
+}
+
+function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean }) {
+  const creative = order.creative;
+  return <>
+    <details open={!owner || order.status === 'REQUESTED'} className={owner ? 'rounded-xl bg-stone-50 px-3' : ''}>
+      <summary className={summary}>Brief and style</summary>
+      <p className="max-h-64 overflow-auto pb-3 text-sm whitespace-pre-wrap">{order.brief}</p>
+      <p className="pb-3 text-sm whitespace-pre-wrap text-stone-600">{order.style}</p>
+    </details>
+    {creative && <>
+      {creative.script && <details className="border-t border-black/10">
+        <summary className={summary}>Script</summary>
+        <p className="max-h-72 overflow-auto text-sm whitespace-pre-wrap">{creative.script}</p>
+      </details>}
+      <section className="space-y-2 border-t border-black/10 pt-4">
+        <h3 className="text-xs font-semibold tracking-wider text-slate-500 uppercase">Brand kit</h3>
+        <p className="flex items-center gap-2 text-sm font-semibold">
+          {/^#[a-f0-9]{6}$/i.test(creative.kit.color) && <span className="size-4 shrink-0 rounded-full border border-black/10" style={{ backgroundColor: creative.kit.color }} />}
+          {creative.kit.name || 'Project style'}
+        </p>
+        {(creative.kit.audience || creative.kit.tone) && <p className={hint}>{[creative.kit.audience, creative.kit.tone].filter(Boolean).join(' · ')}</p>}
+        <p className={hint}>{creative.kit.look} · {creative.kit.voice} voice</p>
+        {!owner && <Link to={`/orders?new=EPISODE&kit=${encodeURIComponent(order.id)}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-[#087867] underline">Reuse this brand</Link>}
+      </section>
+    </>}
+  </>;
 }
 
 export function OrderMetrics({ metrics }: { metrics: BillingMetrics }) {
@@ -477,11 +404,43 @@ function OrderList({ orders, owner, current, pick, now }: { orders: BillingOrder
   );
 }
 
+function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersView; orders: BillingOrder[]; now: number; lastSync: number }) {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const newKind = params.get('new');
+  const projectId = params.get('project');
+  const current = orders.find((order) => order.id === projectId);
+  const reuse = orders.find((order) => order.id === params.get('kit'));
+  const write = useOrderWrite((order) => navigate('/orders?project=' + encodeURIComponent(order.id), { replace: true }));
+  if (newKind === 'SAMPLE' || newKind === 'EPISODE') {
+    return (
+      <div className="mx-auto max-w-[1040px]">
+        <StudioWizard key={`${newKind}-${reuse?.id ?? ''}`} initialKind={newKind} standardOffer={data.standardOffer}
+          initialKit={reuse?.creative?.kit} initialStep={reuse?.creative?.kit || params.get('step') === 'brand' ? 'brand' : undefined}
+          automation={data.automation} nativeSamples={data.nativeSamples} adaptive={data.adaptive}
+          cancel={() => navigate(reuse ? '/orders?project=' + encodeURIComponent(reuse.id) : '/orders')}
+          submit={(payload: object) => { if (!write.isPending) write.mutate({ path: ordersUrl, data: payload }); }}
+          pending={write.isPending} error={write.error} />
+      </div>
+    );
+  }
+  if (!projectId) return <CreatorProjects orders={orders} data={data} now={now} lastSync={lastSync} />;
+  return (
+    <div className="creator-board space-y-5">
+      <Link className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[#087867]" to="/orders"><span aria-hidden>←</span> All projects</Link>
+      {current ? <>
+        <h1 className="max-w-3xl text-3xl leading-tight font-semibold tracking-tight sm:text-4xl">{titleOf(current)}</h1>
+        <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`}
+          order={current} owner={false} newEpisode={() => navigate('/orders?new=EPISODE' + (current.creative?.kit ? '&kit=' + encodeURIComponent(current.id) : ''))} />
+      </> : <p className="creator-card p-5" role="alert">This project is unavailable in your account.</p>}
+    </div>
+  );
+}
+
 export function OrdersPage() {
   const { user, workspace } = useStudioSession();
   const owner = user?.role === 'OWNER';
   const enabled = (owner || user?.role === 'CLIENT') && (workspace.billing === 'sandbox' || workspace.billing === 'stripe_test');
-  const [creating, setCreating] = useState<BillingOrderKind | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const list = useQuery({
     queryKey: ['billing-orders', workspace.id, user?.id],
@@ -492,42 +451,50 @@ export function OrdersPage() {
     retry: false,
   });
   const now = Date.now();
-  const orders = [...(list.data?.orders ?? [])].sort((a, b) => Number(needsAction(b, owner, now)) - Number(needsAction(a, owner, now)));
+  const orders = (list.data?.orders ?? []).filter((item) => owner || item.memberId === user?.id)
+    .sort((a, b) => Number(needsAction(b, owner, now)) - Number(needsAction(a, owner, now)));
   const current = orders.find((order) => order.id === selected) ?? orders[0];
   // A fresh brief or a status change must never switch the active order during a review.
   useEffect(() => {
     if (current && !selected) setSelected(current.id);
   }, [current?.id, selected]);
   if (!enabled) return <p>Orders are unavailable in this workspace.</p>;
+  const notice = list.isPending ? <p role="status" className={hint}>Loading projects…</p> : list.isError ? (
+    <div className="space-y-3">
+      <Message error={list.error} />
+      <button type="button" className={other} onClick={() => void list.refetch()}>Try again</button>
+    </div>
+  ) : null;
+  if (!owner) return (
+    <div className="space-y-5 wrap-anywhere">
+      {notice}
+      {list.data && <ClientWorkspace orders={orders} data={list.data} now={now} lastSync={list.dataUpdatedAt} />}
+      <p className="text-xs text-slate-600">Test workspace · All prices are in USD. No real payments are taken.</p>
+    </div>
+  );
   const attention = orders.filter((order) => needsAction(order, owner, now)).length;
   return (
     <div className="mx-auto max-w-5xl space-y-5 wrap-anywhere">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{owner ? 'Client orders' : 'My orders'}</h1>
-          <p className={hint}>{attention ? `${attention} awaiting your action` : owner ? 'Quotes, production and delivery' : 'Private briefs, quotes and downloads'}</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Client orders</h1>
+          <p className={hint}>{attention ? `${attention} awaiting your action` : 'Quotes, production and delivery'}</p>
         </div>
         <div className="flex items-center gap-3">
-          {owner && <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/billing">Billing</Link>}
-          {!owner && current && !creating && <button type="button" className={button} onClick={() => setCreating('SAMPLE')}>New brief</button>}
+          <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/billing">Billing</Link>
         </div>
       </header>
       <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
         <strong>{workspace.billing === 'sandbox' ? 'Sandbox' : 'Stripe test'}</strong> · All prices are in USD. No real payments are taken.
       </p>
-      {list.isPending && <p role="status" className={hint}>Loading orders…</p>}
-      {list.isError && <div className="space-y-3">
-        <Message error={list.error} />
-        <button type="button" className={other} onClick={() => void list.refetch()}>Try again</button>
-      </div>}
-      {owner && <AutomationControl key={String(list.data?.paused)} owner={owner} paused={list.data?.paused} />}
-      {owner && list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}
-      {list.data && (!owner && (creating || !current) ? (
-        <BriefForm initialKind={creating ?? 'SAMPLE'} standardOffer={list.data.standardOffer} automation={list.data.automation} cancel={current ? () => setCreating(null) : null} onCreated={(order) => { setSelected(order.id); setCreating(null); }} />
-      ) : current ? (
+      {notice}
+      <AutomationControl key={String(list.data?.paused)} owner={owner} paused={list.data?.paused} />
+      {list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}
+      {list.data && <StudioProfit orders={orders} />}
+      {list.data && (current ? (
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
           <OrderList orders={orders} owner={owner} current={current.id} pick={setSelected} now={now} />
-          <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => setCreating('EPISODE')} />
+          <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => {}} />
         </div>
       ) : <p className={`${orderCard} text-sm text-stone-600`}>No briefs yet. New requests will appear here.</p>)}
     </div>

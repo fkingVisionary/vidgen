@@ -1,5 +1,5 @@
 import type { BillingMetrics, BillingOrder, BillingOrderStatus, BillingOrdersView } from '@docengine/core';
-import type { BillingOrder as OrderRow, Job, Prisma, Tx } from '@docengine/database';
+import { Prisma, type BillingOrder as OrderRow, type Job, type Tx } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -8,6 +8,9 @@ import { assertNoDebt, lockMember, releaseOrder, reserveOrder, settleOrder } fro
 import type { AppContainer } from './container.ts';
 import { studioUser } from './studio-auth.ts';
 import { funded, monthSpend } from './order-budget.ts';
+import { Creative, Edits, Kit } from './order-creative.ts';
+import { assertAffordable, forecast } from './order-forecast.ts';
+import { economics } from './order-profit.ts';
 import { autoMode, queueProduction, retryProduction, showProduction, transition } from './order-state.ts';
 
 const root = '/api/billing/orders';
@@ -16,18 +19,20 @@ const MAX_CENTS = 9_999_999;
 const Id = z.object({ id: z.uuid().toLowerCase() });
 const text = (limit: number) => z.string().trim().min(1).max(limit).refine(value => !value.includes('\0'));
 const CustomOrder = z.strictObject({
+  creative: Creative.optional(),
   kind: z.enum(['SAMPLE', 'EPISODE']), brief: text(5_000), style: text(500), targetSeconds: z.int().min(1).max(7_200),
 }).refine(x => x.kind !== 'SAMPLE' || x.targetSeconds === 30, { path: ['targetSeconds'], message: 'Samples are 30 seconds.' });
 const NewOrder = z.union([CustomOrder, z.strictObject({
+  creative: Creative.optional(),
   kind: z.enum(['SAMPLE', 'EPISODE']), brief: text(5_000), standard: z.literal(true),
-})]);
+})]).refine(o => o.kind !== 'SAMPLE' || (o.creative?.script.length ?? 0) <= 700, 'Keep the sample script within 700 characters.');
 const Quote = z.strictObject({
   priceCents: z.int().positive().max(MAX_CENTS), revisionLimit: z.int().min(0).max(50),
   deliveryDays: z.int().min(1).max(365), expiresAt: z.iso.datetime({ offset: true }),
 });
 const Accept = z.strictObject({ quoteVersion: z.int().positive() });
 const Version = z.strictObject({ version: z.int().positive() });
-const Revision = Version.extend({ notes: text(2_500) });
+const Revision = Version.extend({ notes: text(2_500), sceneEdits: Edits.optional() });
 const Cancellation = z.strictObject({ reason: text(1_000) });
 const Support = z.strictObject({ supportMinutes: z.int().min(0).max(1_000_000), operatorCostCents: z.int().min(0).max(MAX_CENTS) });
 const member = { member: { select: { email: true } } } as const;
@@ -45,10 +50,11 @@ function actor(req: FastifyRequest, role?: User['role']): User {
 }
 
 function view(row: Stored, user: User): BillingOrder {
-  const { member: buyer, creditedSampleId: _, fulfillmentMode: _mode, ...o } = row;
+  const { member: buyer, creditedSampleId: _, fulfillmentMode: _mode, forecast: _estimate, creative, sceneEdits, ...o } = row;
   const deliveryUrl = o.status === 'DELIVERED' && o.approvedVersion ? `${root}/${o.id}/delivery/${o.approvedVersion}` : null;
   return {
     ...o, kind: o.kind as BillingOrder['kind'], status: o.status as BillingOrderStatus, memberEmail: buyer.email,
+    creative: creative ? Creative.parse(creative) : undefined, sceneEdits: sceneEdits ? Edits.parse(sceneEdits) : undefined,
     totalCents: total(o), dueAt: o.acceptedAt && o.deliveryDays ? new Date(+o.acceptedAt + o.deliveryDays * DAY).toISOString() : null,
     expiresAt: iso(o.expiresAt), acceptedAt: iso(o.acceptedAt), startedAt: iso(o.startedAt), deliveredAt: iso(o.deliveredAt),
     createdAt: o.createdAt.toISOString(), updatedAt: o.updatedAt.toISOString(), cancelledAt: iso(o.cancelledAt),
@@ -141,8 +147,10 @@ async function change(tx: Tx, o: Stored, user: User, action: string, data: Prism
 export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) {
   if (c.env.STUDIO_KIND !== 'customer' || c.env.STUDIO_AUTH !== 'accounts' || !['sandbox', 'stripe_test'].includes(c.env.STUDIO_BILLING)) return;
   const db = c.db;
-  const present = async (order: Stored, user: User, monthly?: bigint) => ({
+  const present = async (order: Stored, user: User, monthly?: bigint,
+    batch?: Awaited<ReturnType<typeof economics>>): Promise<BillingOrder> => ({
     ...view(order, user), production: await showProduction(db, c.env, order, user.role === 'OWNER', monthly),
+    ownerEconomics: user.role === 'OWNER' ? (batch ?? await economics(db, c.env, [order])).get(order.id) : undefined,
   });
   // The order row is always locked before the ledger member. Filter by owner in the
   // locking query as well, so unrelated clients cannot block each other's orders.
@@ -167,8 +175,27 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const owner = user.role === 'OWNER';
     const paused = automation && owner ? (await db.studioBinding.findUniqueOrThrow({ where: { slot: 1 } })).productionPaused : undefined;
     const monthly = owner && automation ? await monthSpend(db) : undefined;
-    return { orders: await Promise.all(rows.map(o => present(o, user, monthly))), metrics: owner ? metrics(rows) : null,
+    const batch = owner ? await economics(db, c.env, rows) : undefined;
+    return { orders: await Promise.all(rows.map(o => present(o, user, monthly, batch))), metrics: owner ? metrics(rows) : null,
+      adaptive: c.env.STUDIO_PRICING === 'adaptive' || undefined, nativeSamples: c.env.STUDIO_NATIVE_SAMPLES || undefined,
       standardOffer: c.env.STUDIO_STANDARD_OFFER, automation, paused };
+  });
+  // Kits are a convenience for the next brief. Every accepted order carries
+  // its own snapshot, so editing a kit can never alter work in progress.
+  app.get(root + '/kit', async req => {
+    const { id } = actor(req, 'CLIENT');
+    const { brandKit } = await db.studioMember.findUniqueOrThrow({ where: { id }, select: { brandKit: true } });
+    return { kit: brandKit ? Kit.parse(brandKit) : null };
+  });
+  app.post(root + '/kit', async req => {
+    const { id } = actor(req, 'CLIENT');
+    const { kit } = z.strictObject({ kit: Kit.nullable() }).parse(req.body);
+    return db.$transaction(async tx => {
+      await lockMember(tx, id);
+      await checkProfile(tx, id);
+      await tx.studioMember.update({ where: { id }, data: { brandKit: kit ?? Prisma.DbNull } });
+      return { kit };
+    });
   });
   app.post(root + '/automation-pause', async req => {
     const user = actor(req, 'OWNER');
@@ -187,7 +214,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const run = await tx.orderProduction.findFirst({ where: {
         orderId: o.id, version: o.revisionsUsed + 1, mode: 'native', state: { in: ['HELD', 'CANCELLED'] },
       } });
-      if (!run || !run.projectId || await tx.job.count({ where: { projectId: run.projectId, status: 'RUNNING' } })) {
+      if (!run || (!run.projectId && o.kind !== 'SAMPLE') || (run.projectId && await tx.job.count({ where: { projectId: run.projectId, status: 'RUNNING' } }))) {
         throw new ConflictError('Wait until production stops and verify the provider statement before reconciling.');
       }
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
@@ -246,19 +273,36 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (recent >= 20 || open >= 20) throw new DomainError('You can have 20 open requests and submit up to 20 briefs per day.', 429, 'RATE_LIMITED');
       const offer = 'standard' in input ? c.env.STUDIO_STANDARD_OFFER : undefined;
       if ('standard' in input && !offer) throw new ConflictError('This studio format is unavailable. Request a custom quote.');
-      const { kind, brief } = input;
+      const { kind, brief, creative } = input;
       const format = 'style' in input ? input : {
-        kind, brief, style: offer!.style, targetSeconds: kind === 'SAMPLE' ? 30 : offer!.episodeMinutes * 60,
+        kind, brief, creative, style: offer!.style, targetSeconds: kind === 'SAMPLE' ? 30 : offer!.episodeMinutes * 60,
       };
       const order = await tx.billingOrder.create({
         data: { ...format, memberId: user.id, events: { create: { actorId: user.id, action: 'REQUESTED' } } }, include: member,
       });
-      if (!offer) return order;
-      const priceCents = kind === 'SAMPLE' ? offer.sampleCents : offer.episodeCents;
-      const credit = await sampleCredit(tx, order, priceCents);
+      const base = offer ? (kind === 'SAMPLE' ? offer.sampleCents : offer.episodeCents) : 0;
+      // Standard episodes carry the same sample allowance for EVERY buyer.
+      // Derive it independently of eligibility, so applying a buyer's discount
+      // cannot itself raise their gross quote. Existing and custom sample
+      // credits above the allowance still get the same affordability check.
+      const adaptive = c.env.STUDIO_PRICING === 'adaptive';
+      const eligible = await sampleCredit(tx, order, MAX_CENTS);
+      let allowance = eligible.creditCents;
+      if (offer && kind === 'EPISODE' && adaptive) {
+        const sample = await forecast(tx, c.env, { ...order, kind: 'SAMPLE', targetSeconds: 30 }, offer.sampleCents, 0);
+        if (sample.suggestedCents === null) throw new ConflictError('This format requires a custom quote.');
+        allowance = sample.suggestedCents;
+      }
+      const estimate = await forecast(tx, c.env, order, base, allowance);
+      if (!offer) return tx.billingOrder.update({ where: { id: order.id }, data: { forecast: estimate }, include: member });
+      const priceCents = adaptive ? estimate.suggestedCents : base;
+      if (priceCents === null) throw new ConflictError('This format requires a custom quote.');
+      const credit = { ...eligible, creditCents: Math.min(priceCents, eligible.creditCents) };
+      const fulfillmentMode = autoMode(c.env, kind, !!creative);
+      assertAffordable(c.env, { ...order, ...credit, priceCents, fulfillmentMode }, estimate);
       const terms = { priceCents, ...credit, revisionLimit: offer.revisionLimit, deliveryDays: offer.deliveryDays, quoteVersion: 1 };
       const expiresAt = new Date(+current + 7 * DAY);
-      return change(tx, order, user, 'QUOTED', { ...terms, expiresAt, status: 'QUOTED', fulfillmentMode: autoMode(c.env, kind) },
+      return change(tx, order, user, 'QUOTED', { ...terms, expiresAt, status: 'QUOTED', fulfillmentMode, forecast: estimate },
         { ...terms, standard: true, expiresAt: expiresAt.toISOString() });
     });
     return reply.code(201).send(view(saved, user));
@@ -271,8 +315,10 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const expiresAt = new Date(input.expiresAt);
       if (!(expiresAt > await now(tx))) throw new ConflictError('Set the quote expiry in the future.');
       const credit = await sampleCredit(tx, o, input.priceCents);
+      const estimate = await forecast(tx, c.env, o, 0, credit.creditCents);
+      assertAffordable(c.env, { ...o, ...credit, priceCents: input.priceCents, fulfillmentMode: null }, estimate);
       const quoteVersion = o.quoteVersion + 1;
-      return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED', fulfillmentMode: null }, { ...input, ...credit, quoteVersion });
+      return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED', fulfillmentMode: null, forecast: estimate }, { ...input, ...credit, quoteVersion });
     });
   });
   app.post(root + '/:id/accept', async req => {
@@ -287,6 +333,11 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const credit = await sampleCredit(tx, o, o.priceCents);
       if (credit.sampleOrderId !== o.sampleOrderId || credit.creditCents !== o.creditCents) throw new ConflictError('Your sample credit changed. Ask the studio for an updated quote.');
       const amountCents = o.priceCents - o.creditCents;
+      // Never silently change an issued quote. A higher forecast can block
+      // acceptance only. A fresh total always requires new client approval.
+      if (c.env.STUDIO_PRICING === 'adaptive') {
+        assertAffordable(c.env, o, await forecast(tx, c.env, o, 0, credit.creditCents));
+      }
       // Acceptance is the only transition into paid work. Serialize across buyers,
       // including fully discounted orders, before allocating the final open slot.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-capacity', 0))`;
@@ -328,14 +379,15 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root + '/:id/revise', async req => {
     const user = actor(req, 'CLIENT');
-    const { version, notes } = Revision.parse(req.body);
+    const { version, notes, sceneEdits = [] } = Revision.parse(req.body);
     return update(Id.parse(req.params).id, user, async (tx, o) => {
       requireVersion(o, version);
       await checkProfile(tx, o.memberId);
       if (o.revisionsUsed >= o.revisionLimit) throw new ConflictError('All revisions in this quote have been used.');
+      if (sceneEdits.some(edit => edit.second >= o.targetSeconds)) throw new ConflictError('Choose timestamps inside this video.');
       const revised = await change(tx, o, user, 'REVISION_REQUESTED', {
-        status: 'REVISION_REQUESTED', revisionNotes: notes, revisionsUsed: { increment: 1 },
-      }, { version });
+        status: 'REVISION_REQUESTED', revisionNotes: notes, sceneEdits, revisionsUsed: { increment: 1 },
+      }, { version, sceneEdits });
       await queueProduction(tx, c.env, revised);
       return revised;
     });

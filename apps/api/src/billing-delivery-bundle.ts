@@ -1,17 +1,21 @@
+import { mkdtemp, open, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { RenderCaptionWord } from '@docengine/core';
-import type { Tx } from '@docengine/database';
+import type { BillingOrder, Tx } from '@docengine/database';
 import type { StorageProvider } from '@docengine/providers';
 import { cuesFromWords, toSrt, toVtt } from '@docengine/render';
 import { z } from 'zod';
-import { FileProof, MasterProof, sidecar } from './billing-delivery-bytes.ts';
+import { FileProof, MasterProof, proveMaster, sidecar } from './billing-delivery-bytes.ts';
+import { orderExtras } from './order-extras.ts';
 import { unavailable } from './studio-review-delivery.ts';
 
 const Extra = z.object({
-  name: z.enum(['metadata', 'chapters', 'sources', 'thumbnail', 'srt', 'vtt']),
-  label: z.string(), extension: z.enum(['json', 'png', 'jpg', 'srt', 'vtt']), type: z.string(),
+  name: z.enum(['metadata', 'description', 'chapters', 'sources', 'thumbnail', 'srt', 'vtt']),
+  label: z.string(), extension: z.enum(['json', 'txt', 'png', 'jpg', 'srt', 'vtt']), type: z.string(),
   content: z.union([z.string(), FileProof]),
 });
-type Extra = z.infer<typeof Extra>;
+export type Extra = z.infer<typeof Extra>;
 export const Bundle = z.object({
   title: z.string(), durationMs: z.number().int().positive(), mock: z.boolean(),
   master: MasterProof, extras: z.array(Extra),
@@ -28,10 +32,47 @@ const captions = {
   vtt: { extension: 'vtt', label: 'WebVTT captions', type: 'text/vtt' },
 } as const;
 
-/** Pin public package fields only. Never expose reports, prompts, raw sources, notes or storage keys. */
-export async function packageFiles(db: Tx, storage: StorageProvider, source: {
+// A managed film's internal project title can contain the entire client brief.
+export function packageTitle(extras: Extra[]): string {
+  const file = extras.find((item) => item.name === 'metadata');
+  if (typeof file?.content === 'string') {
+    const title = obj(JSON.parse(file.content)).title;
+    if (typeof title === 'string' && title.trim()) return title;
+  }
+  return 'Animated film';
+}
+
+type Selection = {
   kind: string; id: string; title: string; durationMs: number; version: number; mock: boolean;
-}, asset: { projectId: string | null; metadata: unknown }) {
+  assetId: string; checksum: string; sizeBytes: string;
+};
+type Asset = { projectId: string | null; metadata: unknown; storageKey: string };
+
+/** Stage only managed native video. The same blocks supply the proof and the thumbnail, with no extra object read. */
+export async function prepareOrderPackage(db: Tx, storage: StorageProvider, source: Selection, asset: Asset, order?: BillingOrder) {
+  const file = { id: source.assetId, key: asset.storageKey, size: Number(source.sizeBytes), checksum: source.checksum };
+  if (!order && ['commission', 'rehearsal'].includes(source.kind)) throw unavailable();
+  if (!order || source.kind === 'rehearsal') {
+    const master = await proveMaster(storage, file);
+    const extras = order ? await orderExtras(db, storage, source, asset, order) : await packageFiles(db, storage, source, asset);
+    return { master, extras };
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'order-preview-'));
+  try {
+    const path = join(dir, 'master.mp4');
+    const local = await open(path, 'wx', 0o600);
+    const master = await proveMaster(storage, file, (block) => local.writeFile(block)).finally(() => local.close());
+    const extras = await orderExtras(db, storage, source, asset, order, path);
+    return { master, extras };
+  } catch {
+    throw unavailable();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Pin public package fields only. Never expose reports, prompts, raw sources, notes or storage keys. */
+export async function packageFiles(db: Tx, storage: StorageProvider, source: Selection, asset: Asset) {
   const projectId = asset.projectId;
   if (!projectId) throw unavailable();
   const extras: Extra[] = [];

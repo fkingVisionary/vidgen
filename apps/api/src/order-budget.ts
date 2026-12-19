@@ -7,7 +7,8 @@ import type { Env } from './env.ts';
 const CENT = 10_000n;
 export function cents(micros: bigint) { return Number((micros + CENT - 1n) / CENT); }
 type Config = Pick<Env, 'STUDIO_ORDER_CAP_CENTS' | 'STUDIO_CALL_CAP_CENTS' | 'STUDIO_MONTHLY_CAP_CENTS' |
-  'STUDIO_OVERHEAD_CENTS' | 'STUDIO_MIN_MARGIN_PERCENT' | 'STUDIO_FULFILLMENT' | 'STUDIO_MAX_VIDEO_COST_USD'>;
+  'STUDIO_OVERHEAD_CENTS' | 'STUDIO_MIN_MARGIN_PERCENT' | 'STUDIO_FULFILLMENT' | 'STUDIO_MAX_VIDEO_COST_USD'> &
+  Partial<Pick<Env, 'STUDIO_MAX_ORDER_CALLS' | 'STUDIO_MAX_STAGE_CALLS'>>;
 type Runtime = { db: Database; env: Config };
 type Request = Pick<OrderSpendRequest, 'model' | 'maxCostMicros'> & { service: string; operation: string };
 
@@ -63,6 +64,17 @@ export async function productionEnabled(tx: Tx, env: Config) {
 }
 
 type Authority = { job: Pick<Job, 'id' | 'attempts' | 'lockedBy'> } | { lease: string };
+
+function stageOf(request: Request, key: string, job?: string) {
+  if (request.service === 'tavily') return 'research';
+  if (request.service === 'elevenlabs') return 'voice';
+  if (request.service === 'runware') return 'artwork';
+  if (request.service !== 'anthropic') return 'other';
+  if (key.startsWith('judge:') || key.startsWith('sample:qa')) return 'review';
+  if (job === 'RESEARCH') return 'research';
+  if (job === 'VISUAL_PLAN' || job === 'ANIMATION_RENDER') return 'artwork';
+  return 'writing';
+}
 export async function reserveSpend(c: Runtime, run: OrderProduction, authority: Authority,
   operationKey: string, request: Request) {
   check(Number.isSafeInteger(request.maxCostMicros) && request.maxCostMicros >= 0, 'A firm price is required.');
@@ -75,12 +87,14 @@ export async function reserveSpend(c: Runtime, run: OrderProduction, authority: 
     const current = await tx.orderProduction.findUniqueOrThrow({ where: { id: run.id } });
     check(current.orderId === order.id && current.state === 'RUNNING' && current.mode === c.env.STUDIO_FULFILLMENT &&
       current.version === order.revisionsUsed + 1, 'Production is no longer running.');
+    let jobType: string | undefined;
     if ('job' in authority) {
       const { job } = authority;
-      const [owned] = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM jobs WHERE id = ${job.id}::uuid AND project_id = ${current.projectId}::uuid
+      const [owned] = await tx.$queryRaw<{ id: string; type: string }[]>`
+        SELECT id, type::text AS type FROM jobs WHERE id = ${job.id}::uuid AND project_id = ${current.projectId}::uuid
           AND status = 'RUNNING' AND locked_by = ${job.lockedBy} AND attempts = ${job.attempts} FOR SHARE`;
       check(owned, 'The job changed workers.');
+      jobType = owned.type;
     } else {
       check(current.lease === authority.lease && current.leaseUntil && current.leaseUntil > new Date(), 'Production changed workers.');
     }
@@ -90,9 +104,36 @@ export async function reserveSpend(c: Runtime, run: OrderProduction, authority: 
     check(totals.spent + totals.pending + maximumMicros <= BigInt(cap) * CENT, 'The order limit or minimum margin would be exceeded.');
     check((await monthSpend(tx)) + maximumMicros <= BigInt(c.env.STUDIO_MONTHLY_CAP_CENTS) * CENT, 'The studio monthly spending limit would be exceeded.');
     if ('lease' in authority) check(current.leaseUntil && current.leaseUntil > new Date(), 'The production lease expired.');
-    const data = { productionId: current.id, operationKey, maximumMicros,
+    const stage = stageOf(request, operationKey, jobType);
+    // Bound cheap or zero-cost correction loops as well as dollars. Count the
+    // entire order, including unresolved attempts, prior versions and retries.
+    const [counts] = await tx.$queryRaw<{ calls: number; inStage: number }[]>`
+      SELECT count(*)::int AS calls, (count(*) FILTER (WHERE s.stage = ${stage}))::int AS "inStage"
+      FROM order_spend s JOIN order_productions p ON p.id = s.production_id WHERE p.order_id = ${run.orderId}::uuid`;
+    check(counts && counts.calls < (c.env.STUDIO_MAX_ORDER_CALLS ?? 4000) &&
+      counts.inStage < (c.env.STUDIO_MAX_STAGE_CALLS ?? 2000), 'Generation stopped at the request limit. Check the stage for repeated work.');
+    // A lost sample response has no checkpoint to restore. After the owner
+    // records the full maximum AND explicitly retries, allow exactly one fresh
+    // authorization. Restarting that worker must reuse the new key. Successful
+    // responses and untouched stages never become eligible for a second charge.
+    let key = operationKey;
+    if (order.kind === 'SAMPLE' && current.mode === 'native' && operationKey.startsWith('sample:')) {
+      const reviewed = await tx.orderSpend.findFirst({ where: {
+        productionId: current.id, basis: 'REVIEWED_MAXIMUM', settledAt: { not: null },
+        OR: [{ operationKey }, { operationKey: { startsWith: operationKey + ':recovery:' } }],
+      }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, settledAt: true } });
+      if (reviewed?.settledAt) {
+        const retry = await tx.billingOrderEvent.findFirst({ where: {
+          orderId: run.orderId, action: 'RETRY_PRODUCTION', createdAt: { gte: reviewed.settledAt },
+          details: { path: ['version'], equals: current.version },
+        } });
+        check(retry, 'Explicit studio approval is required to replace this missing sample response.');
+        key = operationKey + ':recovery:' + reviewed.id;
+      }
+    }
+    const data = { productionId: current.id, operationKey: key, maximumMicros, stage,
       operation: request.operation, model: request.model, service: request.service };
-    check(!await tx.orderSpend.count({ where: { productionId: current.id, operationKey } }), 'This operation was already authorized. Check the previous receipt.');
+    check(!await tx.orderSpend.count({ where: { productionId: current.id, operationKey: key } }), 'This operation was already authorized. Check the previous receipt.');
     return tx.orderSpend.create({ data });
   });
 }
@@ -135,12 +176,15 @@ function accounted(request: OrderSpendRequest, meta: CallMeta, providers: Provid
   return { micros: request.maxCostMicros, basis: 'MAXIMUM' };
 }
 
-export async function managed<T>(c: Runtime & { providers: ProviderSet }, run: OrderProduction, authority: Authority, work: () => Promise<T>) {
+export async function managed<T>(c: Runtime & { providers: ProviderSet }, run: OrderProduction, authority: Authority, work: () => Promise<T>, operationPrefix?: string) {
   // A restart of the same phase must not pay twice for a lost Judge response.
   // Project phase and completed job identity advance only with durable work.
   let prefix: string;
   if ('job' in authority) prefix = 'job:' + authority.job.id;
-  else {
+  else if (operationPrefix) {
+    check(operationPrefix.startsWith('sample:') && operationPrefix.length <= 256, 'Invalid sample operation.');
+    prefix = operationPrefix;
+  } else {
     const project = await c.db.project.findUniqueOrThrow({ where: { id: run.projectId! }, select: {
       phaseSeq: true, status: true, jobs: { where: { status: 'SUCCEEDED' },
         orderBy: [{ completedAt: 'desc' }, { id: 'desc' }], take: 1, select: { id: true } },

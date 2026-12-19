@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode, Suspense, lazy, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
+import { CreatorShell } from './studio-creator-shell.tsx';
 import { StudioSession, useStudioSession } from './studio-account.tsx';
 import { Layout, PageLoading } from './components/Layout.tsx';
 import './index.css';
@@ -65,28 +66,15 @@ function StudioRoutes() {
   const { user, workspace, logout } = useStudioSession();
   const billing = workspace.billing === 'sandbox' || workspace.billing === 'stripe_test';
   if (user?.role === 'CLIENT') return (
-    <div className="mx-auto min-h-dvh max-w-5xl space-y-5 px-4 py-4 sm:px-7">
-      <header className="space-y-2 border-b border-stone-200">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0"><strong className="block truncate text-lg">{workspace.name}</strong>
-            <span className="block truncate text-xs text-stone-500">{user.email}</span></div>
-          <button type="button" onClick={logout} className="min-h-11 shrink-0 px-2 text-sm font-semibold">Sign out</button>
-        </div>
-        <nav aria-label="Client workspace" className="flex items-center gap-5">
-          {['orders', 'billing'].map(path => <NavLink key={path} to={'/' + path} className={({ isActive }) =>
-            'inline-flex min-h-11 items-center border-b-2 text-sm font-semibold ' + (isActive ? 'border-stone-900' : 'border-transparent text-stone-500')
-          }>{path === 'orders' ? 'Orders' : 'Billing'}</NavLink>)}
-          <span className="ml-auto text-xs text-amber-800">Test funds</span>
-        </nav>
-      </header>
-      <main><Suspense fallback={<PageLoading />}>
+    <CreatorShell>
+      <Suspense fallback={<PageLoading />}>
         <Routes>
           <Route path="/orders" element={<OrdersPage />} />
           <Route path="/billing" element={<BillingPage />} />
-          <Route path="*" element={<Navigate to="/billing" replace />} />
+          <Route path="*" element={<Navigate to="/orders" replace />} />
         </Routes>
-      </Suspense></main>
-    </div>
+      </Suspense>
+    </CreatorShell>
   );
   if (user?.role === 'REVIEWER') return (
     <div className="mx-auto max-w-5xl space-y-5 p-4">

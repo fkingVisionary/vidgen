@@ -1,4 +1,4 @@
-import type { Tx } from '@docengine/database';
+import type { StripeTestCheckout, Tx } from '@docengine/database';
 import { DomainError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type Stripe from 'stripe';
@@ -24,15 +24,18 @@ function latest(tx: Tx, memberId: string) {
 }
 
 /** Payment grants determine spendable balances. Subscription status alone gives no access. */
-export async function stripePlan(tx: Tx, memberId: string): Promise<{
+export function stripePlanStatus(row: Pick<StripeTestCheckout, 'status' | 'periodEnd' | 'cancelAtPeriodEnd'> | null, now = Date.now()): {
   status: 'none' | 'active' | 'past_due' | 'canceled' | 'ending'; periodEnd: string | null;
-}> {
-  const row = await latest(tx, memberId);
+} {
   if (!row) return { status: 'none', periodEnd: null };
   const periodEnd = row.periodEnd?.toISOString() ?? null;
   if (row.status === 'canceled' || row.status === 'incomplete_expired') return { status: 'canceled', periodEnd };
-  if (row.status !== 'active' || !row.periodEnd || +row.periodEnd <= Date.now()) return { status: 'past_due', periodEnd };
+  if (row.status !== 'active' || !row.periodEnd || +row.periodEnd <= now) return { status: 'past_due', periodEnd };
   return { status: row.cancelAtPeriodEnd ? 'ending' : 'active', periodEnd };
+}
+
+export async function stripePlan(tx: Tx, memberId: string) {
+  return stripePlanStatus(await latest(tx, memberId));
 }
 
 export async function billingStripeRoutes(app: FastifyInstance, c: StripeContext, transport?: Stripe.HttpClient) {

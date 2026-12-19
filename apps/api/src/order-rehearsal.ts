@@ -9,6 +9,7 @@ import type { BillingOrder, MediaAsset } from '@docengine/database';
 import { buildAssetKey, fileStorage } from '@docengine/providers';
 import sharp from 'sharp';
 import type { AppContainer } from './container.ts';
+import { Creative, Edits } from './order-creative.ts';
 
 const run = promisify(execFile);
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -35,12 +36,15 @@ function lines(value: string) {
 
 async function panels(dir: string, order: BillingOrder, version: number, signal: AbortSignal) {
   const brief = order.brief.trim();
+  const creative = order.creative && Creative.parse(order.creative);
+  const edits = order.sceneEdits && Edits.parse(order.sceneEdits);
+  const instructions = [order.revisionNotes, ...(edits || []).map(edit => edit.second + 's • ' + edit.note)].filter(Boolean).join(' ');
   const scenes = [
     ['Opening', brief, '#FFA582'],
-    ['Visual style', order.style, '#9CC9FF'],
-    ['Story beat', brief.slice(Math.max(0, brief.length - 135)), '#EFC86C'],
-    order.revisionNotes?.trim()
-      ? ['Revision notes', order.revisionNotes, '#A8E0B9']
+    ['Visual style', creative ? [creative.kit.name, creative.kit.look, creative.kit.voice, order.style].filter(Boolean).join(' • ') : order.style, '#9CC9FF'],
+    ['Story beat', (creative && creative.script) || brief.slice(Math.max(0, brief.length - 135)), '#EFC86C'],
+    instructions
+      ? ['Revision notes', instructions, '#A8E0B9']
       : ['Playback check', 'Check the moving marker and test tones before reviewing the production cut.', '#A8E0B9'],
   ] as const;
   const illustrations = [
@@ -64,7 +68,7 @@ async function panels(dir: string, order: BillingOrder, version: number, signal:
         <g clip-path="url(#copy)">${text}</g>
         <circle cx="975" cy="350" r="194" fill="#123C45" stroke="${colour}" stroke-width="3"/>
         <circle cx="975" cy="350" r="142" fill="none" stroke="#42616B" stroke-width="2"/>
-        <g fill="${colour}">${illustrations[i]}</g>
+        <g fill="${creative ? creative.kit.color : colour}">${illustrations[i]}</g>
         <text x="74" y="607" font-size="21" fill="#B6D4D5">STORYBOARD    0${i + 1}    /    04</text>
         <text x="1204" y="607" font-size="21" text-anchor="end" fill="#B6D4D5">SYNTHETIC TEST AUDIO</text>
         ${scenes.map((_, j) => `<rect x="${74 + 286 * j}" y="637" width="272" height="7" rx="3" fill="${i === j ? colour : '#43636B'}"/>`).join('')}
@@ -116,7 +120,8 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 7200 || !Number.isSafeInteger(version) || version < 1 ||
       !(order.kind === 'EPISODE' || (order.kind === 'SAMPLE' && seconds === 30)) || !runId) throw new Error('Invalid rehearsal request.');
   const storage = fileStorage(c.providers.storage);
-  const fingerprint = sha256(JSON.stringify([order.id, order.kind, order.brief, order.style, order.revisionNotes, seconds, version, runId]));
+  const fingerprint = sha256(JSON.stringify([order.id, order.kind, order.brief, order.style, order.revisionNotes, seconds, version, runId,
+    ...(order.creative || order.sceneEdits ? [order.creative, order.sceneEdits] : [])]));
   const slug = 'test-video-' + fingerprint.slice(0, 40);
   const prior = await c.db.project.findUnique({ where: { slug }, select: { id: true, archivedAt: true, metadata: true } });
   if (prior && (!prior.archivedAt || (prior.metadata as { fingerprint?: string } | null)?.fingerprint !== fingerprint)) throw new Error('Rehearsal project mismatch.');

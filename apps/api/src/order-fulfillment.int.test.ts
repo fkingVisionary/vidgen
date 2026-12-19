@@ -128,6 +128,60 @@ async function preview(buyer: Account, path: string, version: number) {
 }
 
 describe('sandbox order production through the full HTTP app', () => {
+  it('estimates preview readiness from comparable completed runs and exposes only the stage label', async () => {
+    const { buyer, owner, id, path } = await setup();
+    await topUp(owner, buyer);
+    await order(buyer, path + '/accept', accept);
+    const current = await db.orderProduction.update({
+      where: { orderId_version: { orderId: id, version: 1 } },
+      data: { state: 'RUNNING', expenses: { create: {
+        operationKey: 'secret', service: 'test', stage: 'voice', operation: 'test', model: 'private', maximumMicros: 200,
+      } } },
+    });
+    const early = await order(buyer, path);
+    expect(early.production?.stage).toContain('soundtrack');
+    expect(early.production?.etaAt).toBeUndefined();
+    expect(JSON.stringify(early)).not.toMatch(/secret|forecast|ownerEconomics|operationKey/);
+    const createdAt = new Date(Date.now() - 3600_000);
+    for (const [seconds, elapsed] of [[30, 100], [30, 120], [30, 95], [60, 400]] as const) {
+      await db.billingOrder.create({ data: {
+        memberId: buyer.id, kind: 'SAMPLE', targetSeconds: seconds, brief: 'Finished sample', style: 'Cutouts',
+        productions: { create: { mode: 'rehearsal', state: 'REVIEW', version: 1, capCents: 1000, createdAt } },
+        events: { create: { actorId: owner.id, action: 'QA_PASSED', details: { version: 1 },
+          createdAt: new Date(+createdAt + elapsed * 1000) } },
+      } });
+    }
+    expect((await order(buyer, path)).production?.etaAt).toBe(new Date(+current.createdAt + 120_000).toISOString());
+    await db.orderProduction.update({ where: { id: current.id }, data: { createdAt } });
+    expect((await order(buyer, path)).production?.etaAt).toBeUndefined();
+  });
+
+  it('keeps brand kits private, snapshots creative direction and rejects forged settings', async () => {
+    const { buyer, owner } = await setup();
+    const other = await invite(owner);
+    const url = orders + '/kit';
+    const kit = { name: 'The lantern', color: '#d3f4a3', voice: 'warm', look: 'paper', audience: 'Sailors', tone: 'Dry wit' };
+    const creative = { kit, script: 'The sea tells a story.' };
+    expect((await call(owner, url)).statusCode).toBe(403);
+    expect((await call(buyer, url, { kit, memberId: other.id })).statusCode).toBe(400);
+    expect((await call(buyer, url, { kit: { ...kit, color: 'url(test)' } })).statusCode).toBe(400);
+    expect((await call(buyer, url, { kit })).json()).toEqual({ kit });
+    expect((await call(buyer, url)).json()).toEqual({ kit });
+    expect((await call(other, url)).json()).toEqual({ kit: null });
+    expect((await call(buyer, orders, { ...sample, creative: { ...creative, script: 'a'.repeat(701) } })).statusCode).toBe(400);
+    expect((await call(buyer, orders, { ...sample, creative: { ...creative, model: 'test' } })).statusCode).toBe(400);
+    const created = await call(buyer, orders, { ...sample, creative });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json().creative).toEqual(creative);
+    const path = orders + '/' + created.json().id;
+    expect((await call(buyer, '/api/billing/export')).json()).toMatchObject({ brandKit: kit });
+    expect((await call(buyer, url, { kit: null })).json()).toEqual({ kit: null });
+    expect((await call(buyer, url)).json()).toEqual({ kit: null });
+    expect((await order(buyer, path)).creative).toEqual(creative);
+    expect((await call(other, path)).statusCode).toBe(404);
+    expect((await call(other, '/api/billing/export')).body).not.toContain('The lantern');
+  });
+
   it('shows unresolved charges only to staff and conservatively accounts for a verified maximum without retrying', async () => {
     const { owner, buyer, id, path } = await setup();
     await topUp(owner, buyer);
@@ -195,8 +249,11 @@ describe('sandbox order production through the full HTTP app', () => {
     expect((await call(other, path + '/preview/1/master')).statusCode).toBe(404);
     expect((await call(other, path + '/approve', { version: 1 })).statusCode).toBe(404);
 
-    const revision = { version: 1, notes: 'Move the opening to sunrise.' };
+    const revision = { version: 1, notes: 'Move the opening to sunrise.', sceneEdits: [{ second: 4, note: 'Warm light.' }] };
+    expect((await call(buyer, path + '/revise', { ...revision, sceneEdits: [{ second: 30, note: 'Outside clip' }] })).statusCode).toBe(409);
+    expect((await call(buyer, path + '/revise', { ...revision, sceneEdits: [...revision.sceneEdits, ...revision.sceneEdits] })).statusCode).toBe(400);
     const revised = await order(buyer, path + '/revise', revision);
+    expect(revised.sceneEdits).toEqual(revision.sceneEdits);
     expect(revised).toMatchObject({ status: 'REVISION_REQUESTED', revisionsUsed: 1 });
     expect((await call(buyer, path + '/revise', revision)).statusCode).toBe(409);
     expect((await call(buyer, path + '/preview/1/master')).statusCode).toBe(404);
@@ -226,6 +283,14 @@ describe('sandbox order production through the full HTTP app', () => {
     }
     const manifest = (await call(buyer, delivery)).json();
     expect(manifest).toMatchObject({ mock: true, version: 2 });
+    for (const name of ['thumbnail', 'description', 'metadata', 'chapters']) {
+      expect(manifest.files).toContainEqual(expect.objectContaining({ name }));
+      const file = await call(buyer, delivery + '/' + name);
+      expect(file.statusCode).toBe(200);
+      if (name === 'thumbnail') expect(file.rawPayload.subarray(1, 4).toString()).toBe('PNG');
+      else expect(file.body).not.toContain('Warm light.');
+      expect((await call(other, delivery + '/' + name)).statusCode).toBe(404);
+    }
     // The MP4's final AAC packet can extend a fraction beyond the video stream.
     expect(Math.abs(manifest.durationMs - 30_000)).toBeLessThan(100);
     expect((await call(buyer, path + '/delivery/1/master')).statusCode).toBe(404);
