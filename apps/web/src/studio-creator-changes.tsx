@@ -4,6 +4,44 @@ import { primary, secondary } from './components/ui.ts';
 import { markScene, revisionPayload, sceneTime } from './studio-creator.ts';
 import { orderField, type SubmitOrder } from './studio-orders.ts';
 
+function jump(video: HTMLVideoElement | null, second: number) {
+  if (!video || video.readyState < 1 || video.error) return 'Load the preview before choosing a moment.';
+  if (second >= video.duration) return 'This moment falls outside the current preview.';
+  video.pause();
+  video.currentTime = second;
+  video.scrollIntoView({ block: 'nearest' });
+  return '';
+}
+
+export function LatestFeedback({ order, player, buyer }: {
+  order: BillingOrder; player: RefObject<HTMLVideoElement | null>; buyer: boolean;
+}) {
+  const [error, setError] = useState('');
+  if (!order.revisionNotes || order.status === 'CANCELLED') return null;
+  const review = order.status === 'IN_REVIEW' && order.previewUrl && order.previewVersion;
+  const pending = buyer && ['REVISION_REQUESTED', 'IN_PROGRESS'].includes(order.status);
+  return <section className="space-y-1 rounded-xl bg-amber-50 p-3 text-sm wrap-anywhere text-amber-950">
+    <h3 className="font-semibold">{pending ? 'Feedback received' : 'Latest feedback'}</h3>
+    {pending && <p role="status">Revision {order.revisionsUsed} of {order.revisionLimit} requested. Your existing reservation covers these changes. No need to send them again.</p>}
+    <p className="whitespace-pre-wrap">{order.revisionNotes}</p>
+    {!!order.sceneEdits?.length && <>
+      {review && <p>Choose a timestamp to check that moment in preview v{review}.</p>}
+      <ul className="mt-3 divide-y divide-amber-900/10 border-t border-amber-900/10">
+        {order.sceneEdits.map(({ second, note }) => (
+          <li key={second} className="flex items-start gap-3 py-2">
+            {review ? <button type="button" className="min-h-11 min-w-11 shrink-0 rounded-lg bg-white font-semibold tabular-nums underline"
+              aria-label={'Jump to ' + sceneTime(second) + ' in preview v' + review}
+              onClick={() => setError(jump(player.current, second))}>{sceneTime(second)}</button>
+              : <span className="shrink-0 font-semibold tabular-nums">{sceneTime(second)}</span>}
+            <span className="min-w-0 whitespace-pre-wrap">{note}</span>
+          </li>
+        ))}
+      </ul>
+      {error && <p role="alert">{error}</p>}
+    </>}
+  </section>;
+}
+
 export function SceneChanges({ order, version, player, submit, back }: {
   order: BillingOrder;
   version: number;
@@ -11,6 +49,8 @@ export function SceneChanges({ order, version, player, submit, back }: {
   submit: SubmitOrder;
   back: () => void;
 }) {
+  // This draft unmounts on a new preview or deliberate discard, not a failed POST.
+  const [requestId] = useState(() => crypto.randomUUID());
   const [edits, setEdits] = useState<SceneEdit[]>([]);
   const [error, setError] = useState('');
   const [notes, setNotes] = useState('');
@@ -25,12 +65,7 @@ export function SceneChanges({ order, version, player, submit, back }: {
     setError('');
   }
   function seek(second: number) {
-    const video = player.current;
-    if (!video || video.readyState < 1) return setError('Load the preview before choosing a moment.');
-    video.pause();
-    video.currentTime = second;
-    video.scrollIntoView({ block: 'nearest' });
-    setError('');
+    setError(jump(player.current, second));
   }
   return (
     <form className="space-y-4" onSubmit={(event) => {
@@ -38,7 +73,7 @@ export function SceneChanges({ order, version, player, submit, back }: {
       const result = revisionPayload(version, notes, edits);
       if ('error' in result) return setError(result.error);
       setError('');
-      submit('revise', result.data);
+      submit('revise', { ...result.data, requestId });
     }}>
       <div className="space-y-3 rounded-xl bg-[#f2f6f3] p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">

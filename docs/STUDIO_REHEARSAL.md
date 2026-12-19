@@ -24,9 +24,11 @@ pnpm studio:rehearsal
 1. Open the printed local Orders URL in two separate browser profiles. A regular window and a private window work. Login cookies on the loopback address can be shared across ports, so use profiles separate from any other local studios.
 2. Sign in with the temporary owner and buyer credentials shown in the terminal. The launcher accepted both invitations locally and put US$50 of test credit in the buyer account. Use fictional briefs only.
 3. As the buyer, choose **Start a project** and request a standard 30-second sample. Confirm rights to the supplied materials and the US$18 reservation. The buyer has US$32 available, with US$18 held until approval or cancellation.
-4. As the owner, try **Close intake** after acceptance. Watch the production slot and budget while the accepted order continues. Choose **Reopen intake** before placing another order. The worker checks for orders every 15 seconds. Each sample cut records US$0.40 of simulated production cost. As the buyer, try one timecoded revision before approving the preview.
-5. Approve the final preview and download the package twice. Expect a single US$18 settlement. A standard two-minute episode costs US$32 before any eligible sample credit. These short formats and prices are examples for this rehearsal.
-6. Stop the launcher with Ctrl+C. It shuts down the API and database and removes its temporary directory. Downloads saved by your browser remain on your computer. Start again for fresh accounts.
+4. As the owner, try **Close intake** after acceptance. Watch the production slot and budget while the accepted order continues. Choose **Reopen intake** before placing another order. The worker checks for orders every 15 seconds. Each sample cut records US$0.40 of simulated production cost.
+5. In the buyer browser, pause preview v1 at 0:05. Choose **Request changes**, **Mark current time**, add a note and a summary, then choose **Send feedback**. If playback fails while editing, **Reload preview** should keep both fields in the open form. If the connection drops during submission, retry the same notes in that form. A confirmed request uses one revision and keeps the original US$18 reserved.
+6. On preview v2, tap **0:05** in **Latest feedback** to pause at the marked moment. Check the note against the new cut. The local clip illustrates feedback on a test panel. It does not perform a creative edit.
+7. Approve the final preview and download the package twice. Expect a single US$18 settlement. A standard two-minute episode costs US$32 before any eligible sample credit. These short formats and prices are examples for this rehearsal.
+8. Stop the launcher with Ctrl+C. It shuts down the API and database and removes its temporary directory. Downloads saved by your browser remain on your computer. Start again for fresh accounts.
 
 For the [storefront and membership walkthrough](STUDIO_GROWTH.md), open the printed storefront URL in a signed-out profile. Run `pnpm studio:rehearsal --beta` for owner-approved invitations instead of open test registration.
 
@@ -41,7 +43,9 @@ The automated check exercises the same local studio and exits without printing c
 - Confirm the provider settings, worker, owner diagnostics and opening balance.
 - Save a creative profile, copy it to a brief, submit that brief twice, verify a single order and reserve the buyer’s funds.
 - Close intake. Check that the next brief is blocked while the accepted sample reaches media QA and review.
-- Approve twice, compare both downloads with the private preview byte for byte and check that the charge settled once.
+- Submit two simultaneous copies of the same timestamped request. Reject changed feedback under the same request ID, retire the first preview and verify that the second cut brings simulated production cost to US$0.80.
+- Retry the original feedback after v2 arrives. Verify the latest version comes back, stale approval and extra revisions fail, and the same reservation and production slot remain in use.
+- Approve v2 twice, compare both downloads with the revised preview byte for byte and check that the charge settled once.
 - Rate the delivery, save an exclusion and verify that the original brief stays unchanged. Check client updates and daily owner totals.
 - Confirm that billing checks are clear, the slot and unused budget are available again, then reopen intake.
 - Approve a two-episode calendar, replay its approval and verify the sample credit without reserving more money. Open and resolve a rights request.

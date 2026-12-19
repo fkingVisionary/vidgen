@@ -122,20 +122,44 @@ export async function checkDelivery(client, owner, signal, visitor, beta = false
   assert.equal(closed.closed, true);
   await assert.rejects(client(root, { ...brief, requestId: randomUUID() }), /HTTP 409/);
   console.log('Sandbox funds reserved and intake closed. Waiting for the accepted order to clear the worker and media checks…');
-  let review = accepted;
-  const end = Date.now() + 120_000;
-  while (review.status !== 'IN_REVIEW') {
-    assert.ok(Date.now() < end, 'Sample preview timed out.');
-    assert.notEqual(review.production?.state, 'HELD', 'Local production stopped. Check FFmpeg codecs and resources.');
-    await sleep(750, undefined, { signal });
-    review = await client(path);
+  async function waitForCut(version) {
+    const end = Date.now() + 120_000;
+    for (;;) {
+      const cut = await client(path);
+      assert.notEqual(cut.production?.state, 'HELD', 'Local production stopped. Check FFmpeg codecs and resources.');
+      if (cut.status === 'IN_REVIEW') {
+        assert.equal(cut.previewVersion, version);
+        assert.equal(cut.production.mode, 'rehearsal');
+        assert.equal(cut.downloadUrl, null);
+        await assert.rejects(visitor(cut.previewUrl, undefined, true), /HTTP 401/);
+        const video = await client(cut.previewUrl, undefined, true);
+        assert.equal(video.subarray(4, 8).toString(), 'ftyp');
+        assert.equal((await owner(path)).production.spentCents, 40 * version);
+        return { cut, video };
+      }
+      assert.ok(Date.now() < end, 'Sample preview timed out.');
+      await sleep(750, undefined, { signal });
+    }
   }
-  assert.equal(review.production.mode, 'rehearsal');
-  assert.equal(review.downloadUrl, null);
-  const preview = await client(review.previewUrl, undefined, true);
-  await assert.rejects(visitor(review.previewUrl, undefined, true), /HTTP 401/);
-  assert.equal(preview.subarray(4, 8).toString(), 'ftyp');
-  assert.equal((await owner(path)).production.spentCents, 40);
+  const first = await waitForCut(1);
+  const revision = { requestId: randomUUID(), version: 1, notes: 'Explain the colour change.',
+    sceneEdits: [{ second: 5, note: 'Show the leaf in close-up.' }] };
+  const revise = data => client(path + '/revise', data);
+  for (const result of await Promise.all([revise(revision), revise(revision)])) {
+    assert.equal(result.revisionsUsed, 1);
+    assert.equal(result.totalCents, 1800);
+  }
+  await assert.rejects(revise({ ...revision, notes: 'Different change' }), /HTTP 409/);
+  await assert.rejects(client(first.cut.previewUrl, undefined, true), /HTTP 404/);
+  const { cut: review, video: preview } = await waitForCut(2);
+  assert.ok(!preview.equals(first.video));
+  assert.deepEqual(review.sceneEdits, revision.sceneEdits);
+  assert.equal((await revise(revision)).previewVersion, 2);
+  await assert.rejects(client(path + '/approve', { version: 1 }), /HTTP 409/);
+  await assert.rejects(revise({ ...revision, requestId: randomUUID(), version: 2 }), /HTTP 409/);
+  assert.equal((await client('/api/billing')).accounts[0].reservedCents, 1800);
+  assert.equal((await status()).slots.used, 1);
+  console.log('Verified one timecoded revision, duplicate retries, retired preview and unchanged reservation.');
   for (let attempt = 0; attempt < 2; attempt++) {
     const order = await client(path + '/approve', { version: review.previewVersion });
     assert.equal(order.status, 'DELIVERED');

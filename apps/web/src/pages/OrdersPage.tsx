@@ -10,9 +10,9 @@ import { formatCents, useBilling } from '../studio-billing.ts';
 import { decimalCents, expiredQuote, needsAction, orderCard, orderField, orderKind, orderLabel, orderPath, ordersUrl, overdue, type OrderAction, type SubmitOrder } from '../studio-orders.ts';
 import { DeliveryFiles, SharePreview } from '../studio-orders-media.tsx';
 import { AutomationControl, OrderProgress } from '../studio-orders-production.tsx';
-import { sceneTime, titleOf } from '../studio-creator.ts';
+import { titleOf } from '../studio-creator.ts';
 import { CreatorProjects } from '../studio-creator-projects.tsx';
-import { SceneChanges } from '../studio-creator-changes.tsx';
+import { LatestFeedback, SceneChanges } from '../studio-creator-changes.tsx';
 import { MembershipInvitation, QuoteTopUp } from '../studio-membership.tsx';
 import { useOnboarding } from '../studio-onboarding.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
@@ -290,18 +290,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
         Delivery is overdue. {owner ? 'Update the client with your progress.' : 'Ask the studio for an update.'}
       </p>}
       {!owner && order.status === 'RESERVED' && <p className={hint}>Production hasn’t started. You can still cancel to release the reserved funds.</p>}
-      {order.revisionNotes && !cancelled && <div className="space-y-1 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
-        <h3 className="font-semibold">Latest feedback</h3>
-        <p className="whitespace-pre-wrap">{order.revisionNotes}</p>
-        {!!order.sceneEdits?.length && <ul className="mt-3 divide-y divide-amber-900/10 border-t border-amber-900/10">
-          {order.sceneEdits.map(({second, note}) => (
-            <li key={second} className="flex gap-3 py-2">
-              <span className="shrink-0 font-semibold tabular-nums">{sceneTime(second)}</span>
-              <span className="min-w-0 whitespace-pre-wrap">{note}</span>
-            </li>
-          ))}
-        </ul>}
-      </div>}
+      <LatestFeedback order={order} player={player} buyer={!owner} />
       {order.status === 'IN_REVIEW' && order.previewUrl && <section className="space-y-2">
         <h3 className="font-semibold">Preview v{order.previewVersion}</h3>
         <div className="relative overflow-hidden rounded-xl bg-black">
@@ -324,7 +313,10 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
         {owner ? <OwnerTasks order={order} submit={submit} paused={paused} /> :
           intakeClosed && order.status === 'QUOTED'
             ? <p role="status" className={hint}>The studio is closed to new orders. You can accept this quote if intake reopens before it expires.</p>
-            : !videoError && (order.status === 'QUOTED' || order.status === 'IN_REVIEW') && <ClientChoice order={order} submit={submit} player={player} />}
+            : (order.status === 'QUOTED' || order.status === 'IN_REVIEW') &&
+              <fieldset hidden={videoError} disabled={videoError} className="min-w-0">
+                <ClientChoice order={order} submit={submit} player={player} />
+              </fieldset>}
         {owner && <details className="border-t border-stone-100">
           <summary className={summary}>Internal costs and support</summary>
           <PriceForm order={order} submit={submit} support />
@@ -333,7 +325,9 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
       </fieldset>
       {write.isPending && <p role="status" className={hint}>Saving…</p>}
       {write.isSuccess && write.variables.path.endsWith('/support') && <p role="status" className="text-sm text-emerald-800">Internal totals saved.</p>}
-      <Message error={write.error} />
+      {write.error instanceof TypeError && write.variables?.path.endsWith('/revise')
+        ? <p role="alert" className={hint}>Couldn’t confirm feedback. Check your connection and retry the same notes with Send feedback. A retry won’t use another revision.</p>
+        : <Message error={write.error} />}
       </section>
       {!owner && <aside className="min-w-0 space-y-4">
         {order.status !== 'QUOTED' && <QuoteSummary order={order} />}

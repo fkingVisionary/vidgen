@@ -96,6 +96,17 @@ describe('client projects', () => {
     expect(shelf).not.toContain('Internal costs');
     expect(render('/orders?project=other', [other])).toContain('unavailable in your account');
   });
+  it('only links scene notes to an active cut and confirms an outstanding revision', () => {
+    const pending = render('/orders?project=mine', [{ ...preview, status: 'REVISION_REQUESTED', previewUrl: null }]);
+    expect(pending).toContain('Feedback received');
+    expect(pending).toContain('Revision 1 of 2 requested');
+    expect(pending).not.toContain('Jump to 1:12');
+    expect(pending).not.toContain('Approve preview');
+    expect(render('/orders?project=mine', [preview])).toContain('Jump to 1:12 in preview v2');
+    const general = render('/orders?project=mine', [{ ...preview, sceneEdits: [] }]);
+    expect(general).toContain('Revise the intro');
+    expect(general).not.toContain('Choose a timestamp');
+  });
   it('retains version-specific playback, feedback, brand and approval controls', () => {
     const html = render('/orders?project=mine', [preview]);
     for (const value of ['Replace the locomotive', '1:12', 'Approve preview v2', 'Request changes', 'Reuse this brand', 'Look up.', 'Atlas']) expect(html).toContain(value);

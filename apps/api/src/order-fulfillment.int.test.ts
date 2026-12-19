@@ -382,7 +382,16 @@ describe('sandbox order production through the full HTTP app', () => {
     const revision = { version: 1, notes: 'Move the opening to sunrise.', sceneEdits: [{ second: 4, note: 'Warm light.' }] };
     expect((await call(buyer, path + '/revise', { ...revision, sceneEdits: [{ second: 30, note: 'Outside clip' }] })).statusCode).toBe(409);
     expect((await call(buyer, path + '/revise', { ...revision, sceneEdits: [...revision.sceneEdits, ...revision.sceneEdits] })).statusCode).toBe(400);
-    const revised = await order(buyer, path + '/revise', revision);
+    const keyed = { ...revision, requestId: randomUUID() };
+    const sendRevision = () => order(buyer, path + '/revise', keyed);
+    const [revised, replay] = await Promise.all([sendRevision(), sendRevision()]);
+    expect(replay).toMatchObject({ status: 'REVISION_REQUESTED', revisionsUsed: 1 });
+    expect((await call(other, path + '/revise', keyed)).statusCode).toBe(404);
+    expect((await call(owner, path + '/revise', keyed)).statusCode).toBe(403);
+    for (const diff of [{ notes: 'Different request' }, { version: 2 }, { sceneEdits: [] }, { requestId: randomUUID() }]) {
+      expect((await call(buyer, path + '/revise', { ...keyed, ...diff })).statusCode).toBe(409);
+    }
+    expect(await db.billingOrderEvent.count({ where: { orderId: id, action: 'REVISION_REQUESTED' } })).toBe(1);
     expect(revised.sceneEdits).toEqual(revision.sceneEdits);
     expect(revised).toMatchObject({ status: 'REVISION_REQUESTED', revisionsUsed: 1 });
     expect((await call(buyer, path + '/revise', revision)).statusCode).toBe(409);
@@ -394,6 +403,10 @@ describe('sandbox order production through the full HTTP app', () => {
     await runOrderProduction(c);
     const second = await preview(buyer, path, 2);
     expect(second.equals(first)).toBe(false);
+    const latest = await order(buyer, path + '/revise', keyed);
+    expect(latest).toMatchObject({ status: 'IN_REVIEW', revisionsUsed: 1, previewVersion: 2 });
+    expect(JSON.stringify(latest)).not.toContain(keyed.requestId);
+    expect(await db.orderProduction.count({ where: { orderId: id } })).toBe(2);
     expect((await order(owner, path)).production).toMatchObject({ capCents: 900, spentCents: 80, pendingCents: 0 });
     expect((await call(buyer, path + '/approve', { version: 1 })).statusCode).toBe(409);
     expect((await call(buyer, path + '/revise', { ...revision, version: 2 })).statusCode).toBe(409);

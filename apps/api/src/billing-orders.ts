@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { admissionQueue } from './order-admission.ts';
 import { catalogueOffer, change, checkProfile, createBrief, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
 import { registerSeries, requireSeriesBudget } from './order-series.ts';
@@ -34,7 +35,7 @@ const Quote = z.strictObject({
 });
 const Accept = z.strictObject({ quoteVersion: z.int().positive(), rights: z.literal(true).optional() });
 const Version = z.strictObject({ version: z.int().positive() });
-const Revision = Version.extend({ notes: text(2_500), sceneEdits: Edits.optional() });
+const Revision = Version.extend({ requestId: z.uuid().toLowerCase().optional(), notes: text(2_500), sceneEdits: Edits.optional() });
 const Cancellation = z.strictObject({ reason: text(1_000) });
 const Support = z.strictObject({ supportMinutes: z.int().min(0).max(1_000_000), operatorCostCents: z.int().min(0).max(MAX_CENTS) });
 const iso = (d: Date | null) => d?.toISOString() ?? null;
@@ -336,15 +337,29 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root + '/:id/revise', async req => {
     const user = actor(req, 'CLIENT');
-    const { version, notes, sceneEdits = [] } = Revision.parse(req.body);
+    const { requestId, version, notes, sceneEdits = [] } = Revision.parse(req.body);
     return update(Id.parse(req.params).id, user, async (tx, o) => {
-      requireVersion(o, version);
       await checkProfile(tx, o.memberId);
+      const details = { version, notes, sceneEdits, ...(requestId ? { requestId } : {}) };
+      // The locked order and its immutable event are the receipt. A lost response
+      // may be retried even after the next cut arrives. Return current state only.
+      if (requestId) {
+        const prior = await tx.billingOrderEvent.findFirst({
+          where: { orderId: o.id, actorId: user.id, action: 'REVISION_REQUESTED',
+            details: { path: ['requestId'], equals: requestId } },
+          select: { details: true },
+        });
+        if (prior) {
+          if (isDeepStrictEqual(prior.details, details)) return o;
+          throw new ConflictError('This feedback was already submitted with different details. Check the latest preview before requesting more changes.');
+        }
+      }
+      requireVersion(o, version);
       if (o.revisionsUsed >= o.revisionLimit) throw new ConflictError('All revisions in this quote have been used.');
       if (sceneEdits.some(edit => edit.second >= o.targetSeconds)) throw new ConflictError('Choose timestamps inside this video.');
       const revised = await change(tx, o, user, 'REVISION_REQUESTED', {
         status: 'REVISION_REQUESTED', revisionNotes: notes, sceneEdits, revisionsUsed: { increment: 1 },
-      }, { version, notes, sceneEdits });
+      }, details);
       await queueProduction(tx, c.env, revised);
       return revised;
     });
