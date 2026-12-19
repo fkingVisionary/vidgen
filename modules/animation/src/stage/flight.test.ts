@@ -564,14 +564,25 @@ describe('a flight placed in the sky of its set (flyProps)', () => {
     expect(landingsOf(flying, flight(), () => true).params).toBe(flying);
   });
 
-  it('in a shallow sky it is small, never left out; one already placed is left as it is', () => {
+  it('in a shallow sky it flies lower, in front of the roofs, never smaller than reads (KI-872); never left out; one already placed is left as it is', () => {
     const shallow = flight({ sky: () => ({ bottom: 0.13, open: 1 }) });
-    // A sky 0.1 deep holds a thing 0.08 tall: a helicopter 0.5 tall on the ground is 0.16 of its size up there.
-    expect(placed(scene([flyer('p1', HELI, PAST)]), shallow).params.props[0]!.keys[0]).toMatchObject({ scale: 0.16 });
-    // A balloon 0.09 tall would be a speck at 0.6 of that: it is drawn 0.06 tall.
+    // A sky 0.1 deep would hold a thing 0.08 tall (story 1's fifth render: its helicopter 0.11 tall over the depot and
+    // the hangar). The band reaches down to 0.32, in front of what stands under the sky: a helicopter 0.5 tall on the
+    // ground is 0.24 tall up there, as it is over story 1's roofs, its rise and fall inside the band.
+    const heli = placed(scene([flyer('p1', HELI, PAST)]), shallow);
+    expect(heli.params.props[0]!.keys[0]).toMatchObject({ scale: 0.48 });
+    const k = heli.params.props[0]!.keys[0]!;
+    // Its rise and fall stays inside the band (0.02 to 0.32), and it reaches below the sky's 0.13, in front of the roofs.
+    expect(k.y - 0.24 * (0.5 + 0.03)).toBeGreaterThanOrEqual(FLIGHT.margin.top - 1e-3);
+    expect(k.y + 0.24 * (0.5 + 0.03)).toBeLessThanOrEqual(FLIGHT.margin.top + FLIGHT.seen / FLIGHT.fill + 1e-3);
+    expect(k.y + 0.24 / 2).toBeGreaterThan(0.13);
+    expect(heli.notes.join(' ')).toMatch(/down to 0\.32 of it, in front of what stands under its sky, to be seen \(KI-872\)/);
+    // A balloon 0.09 tall on the ground is never drawn larger in the air than on it: it is drawn at its own size.
     const small = placed(scene([flyer('p1', BALLOON, PAST, { height: 0.09 })]), shallow);
-    expect(small.params.props[0]!.keys[0]).toMatchObject({ scale: 0.667 });
+    expect(small.params.props[0]!.keys[0]).toMatchObject({ scale: 1 });
     expect(small.left).toBe(0);
+    // A sky deep enough to hold it at that size is as it was: the band is the sky's, and nothing says otherwise.
+    expect(placed(scene([flyer('p1', HELI, PAST)])).notes.join(' ')).not.toMatch(/KI-872/);
     const once = placed(scene([flyer('p1', HELI, PAST)]));
     expect(placed(once.params).params).toBe(once.params);
   });

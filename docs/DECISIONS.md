@@ -5446,3 +5446,23 @@ Date: 2026-12-19. Status: LIVE at `8d87dd4` (deployed 04:23 UTC; LIPS-1; KI-871)
 -  **Not done.** More mouth shapes (an "oo" or an "ee") would need new mouth drawings; they are the owner's to approve
   and are not part of this.
 -  **Cost.** None.
+
+## SW-131: A thing in the air is drawn large enough to read, lower in front of the buildings where the sky is a strip
+
+Date: 2026-12-19. Status: fixed in code, not yet deployed (FLIGHT-SIZE; KI-872). Reversible: set `FLIGHT.seen` back
+to 0.06 in `modules/animation/src/stage/flight.ts`.
+
+-  **What was asked.** The owner on story 1's fifth render: "There was a scene with a very small helicopter".
+-  **What was found.** A thing staged in the air (KI-802) is sized to the set's open sky: a band from 0.02 of the
+  frame to just above the sky's bottom, the thing at most 0.8 of the band's depth. Three of story 1's 15 sets show
+  their sky only above the buildings (the police hangar's to 0.17 of the frame, the depot's to 0.18). Over those the
+  helicopter flew 0.11 of the frame tall, smaller than the helicopters parked in the hangar under it.
+-  **What was weighed.** A camera push on the sky would make it larger, but the sets are drawn at 1920x1080, so a
+  push softens the whole picture. A smaller band leaves it unreadable. A nearer aircraft needs neither.
+-  **What is decided.** A thing in the air is drawn at least 0.24 of the frame tall (`FLIGHT.seen`, what fills a sky
+  reaching a third of the way down the picture), or at its own size on the ground where that is smaller (a balloon is
+  never drawn larger in the air than on the ground). Where the strip of sky cannot hold it at that size,
+  its band reaches down in front of what stands under the sky, as far as that needs (0.32 of the frame), never below
+  0.5 of it, where the people stand. It is still never wider than half the picture. The shot's note says when it flies
+  below its sky's line. Over a sky deep enough to hold it nothing changes.
+-  **Cost.** None.

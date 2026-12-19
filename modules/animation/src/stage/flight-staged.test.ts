@@ -133,12 +133,13 @@ describe('at a cut within one place, what flies carries on exactly as it was (KI
     expect(report(b).check).toMatchObject({ ok: true, detail: '2 aircraft in the air in 2 shot(s)' });
   });
 
-  it('however small it is drawn there: a hover over a strip of sky is still there in the next shot', () => {
+  it('a hover over a strip of sky, flown lower to be seen (KI-872), is still there in the next shot', () => {
     const set = { background: STRIP, colour: '#ffffff' };
     const b = build([scene([heli('p1', HANGS)], { set, actors: robber() }), scene([], { set, actors: robber() })]);
-    // 16% of its size on the ground: under what any other object must be drawn at to be carried on.
-    expect(propsOf(b, 0)[0]!.keys).toEqual([key(0, 0.6, 0.065, { scale: 0.16 })]);
-    expect(propsOf(b, 1)).toMatchObject([{ id: 'kept1', placement: 'flies', keys: [key(0, 0.6, 0.065, { scale: 0.16 })] }]);
+    // As large as over an open sky (story 1's fifth render drew it 0.11 of the frame tall over such a strip), in front
+    // of the roofs under it; carried on exactly so.
+    expect(propsOf(b, 0)[0]!.keys).toEqual([key(0, 0.6, 0.156, AIR)]);
+    expect(propsOf(b, 1)).toMatchObject([{ id: 'kept1', placement: 'flies', keys: [key(0, 0.6, 0.156, AIR)] }]);
     expect(continuityFlags(b.final)).toEqual([]);
   });
 

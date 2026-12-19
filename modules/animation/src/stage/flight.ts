@@ -27,9 +27,11 @@ export { flies };
  *   stands on the ground where its path touches the ground, and is left out where it never does (the place without
  *   it is a picture; an aircraft hung over a ceiling is not). On an insert card it is shown still.
  * - HOW (flyProps): inside the picture's sky, above everything standing in the set and never lower than the middle of
- *   the picture, small (it is far off; one size for a place), level, behind the people, nose first on every leg of its
- *   path: mirrored where its drawing faces the other way than it goes, turned round where it goes back (a helicopter's
- *   front is read from its shape, tailFront; any other's is asked of the cast review, which sees every drawing anyway).
+ *   the picture, smaller than on the ground (it is further off; one size for a place) but never too small to read
+ *   (KI-872: where the sky is a strip over the roofs, it flies lower, in front of them), level, behind the people,
+ *   nose first on every leg of its path: mirrored where its drawing faces the other way than it goes, turned round
+ *   where it goes back (a helicopter's front is read from its shape, tailFront; any other's is asked of the cast
+ *   review, which sees every drawing anyway).
  *   A key on the ground is a take-off or a landing: there it stands on the floor line at its full size, and it shrinks
  *   as it climbs. Nothing comes to rest over what the narrator keeps clear, nothing comes on out of thin air, and an
  *   aeroplane never hangs still in the air: it flies through. A shot with nobody on its stage is its flight's: the
@@ -79,8 +81,13 @@ export const FLIGHT = {
   far: 0.6,
   /** The most of the sky's height it fills. */
   fill: 0.8,
-  /** The smallest it is drawn in the air (a share of the frame's height), where it is that tall on the ground: under this it is a speck. */
-  least: 0.06,
+  /**
+   * The least it is drawn in the air (a share of the frame's height), where it is that tall on the ground: smaller, it
+   * reads as a toy on a phone (KI-872: story 1's fifth render flew its helicopter 0.11 of the frame tall in the strip of
+   * sky over the depot and the police hangar, smaller than the helicopters parked in the hangar below it; the owner:
+   * "a scene with a very small helicopter"). A quarter of the picture: what fills a sky reaching a third of the way down.
+   */
+  seen: 0.24,
   /** The lowest the sky a thing is flown in reaches (0..1 of the frame): the people stand below, however far down the picture's sky goes. */
   lowest: 0.5,
   /** The most of the picture's width a thing in the air is drawn across. */
@@ -238,19 +245,21 @@ const halfWidth = (prop: Pick<StageProp, 'sprite'>, height: number, aspect?: Spr
 
 /**
  * The sky a thing is flown in: from under the frame's top to over the skyline, and never lower than `lowest` (where a
- * picture is sky most of the way down, its people still stand in its lower half).
+ * picture is sky most of the way down, its people still stand in its lower half). Where the picture's sky is a strip
+ * over the roofs too shallow to hold it at `seen` (KI-872: story 1's depot and hangar, sky in their top sixth), it
+ * reaches down as far as that needs, in front of what stands under the sky: a nearer aircraft, not a smaller one.
  */
-const bandOf = (sky: SetSky) => ({ top: FLIGHT.margin.top, bottom: Math.min(sky.bottom - FLIGHT.margin.bottom, FLIGHT.lowest) });
+const bandOf = (sky: SetSky) => ({ top: FLIGHT.margin.top, bottom: Math.min(Math.max(sky.bottom - FLIGHT.margin.bottom, FLIGHT.margin.top + FLIGHT.seen / FLIGHT.fill), FLIGHT.lowest) });
 
 /**
- * How tall a thing is drawn in the air in a band: further off than on the ground (`far`), inside the band (`fill`),
- * no wider than `across` of the picture, and never a speck (`least`, where it is that tall on the ground and the band
- * has the room). One size for a place: the same thing over the same set is the same size in every shot.
+ * How tall a thing is drawn in the air in a band: further off than on the ground (`far`), and never smaller than reads
+ * (`seen`, where it is that tall on the ground; bandOf gives the band the room), always inside the band (`fill`) and no
+ * wider than `across` of the picture. One size for a place: the same thing over the same set is the same size in
+ * every shot.
  */
 function airHeight(prop: Pick<StageProp, 'sprite' | 'height'>, band: { top: number; bottom: number }, aspect?: SpriteAspect): number {
-  const room = (band.bottom - band.top) * FLIGHT.fill;
-  const h = Math.min(prop.height * FLIGHT.far, room, (FLIGHT.across * FRAME_ASPECT) / (aspect?.(prop.sprite) ?? FLIGHT.shape));
-  return round3(Math.max(h, Math.min(prop.height, FLIGHT.least, room)));
+  const most = Math.min((band.bottom - band.top) * FLIGHT.fill, (FLIGHT.across * FRAME_ASPECT) / (aspect?.(prop.sprite) ?? FLIGHT.shape));
+  return round3(Math.max(Math.min(prop.height * FLIGHT.far, most), Math.min(prop.height, FLIGHT.seen, most)));
 }
 
 /** A key staged on the ground: a take-off or a landing. */
@@ -617,7 +626,7 @@ export function flyProps(
     const phase = was?.aloft ? was.phase : 0;
     const { landing: _landing, attachTo: _attachTo, flip: _flip, turns: _turns, ...rest } = prop;
     notes.push(
-      `${who} flies in the set's open sky (above ${round3(sky.bottom)} of the picture), ${Math.round(scale * 100)}% of its size on the ground${touches ? ', from or to the ground' : ''}${carried}${
+      `${who} flies in the set's open sky (above ${round3(sky.bottom)} of the picture${band.bottom > sky.bottom - FLIGHT.margin.bottom + 1e-9 ? `; down to ${round3(band.bottom)} of it, in front of what stands under its sky, to be seen (KI-872)` : ''}), ${Math.round(scale * 100)}% of its size on the ground${touches ? ', from or to the ground' : ''}${carried}${
         flip ? ', mirrored to go nose first' : goes && front === undefined ? ', as drawn: which way its drawing faces is not known' : ''
       }${turns.length ? `, turning round ${turns.length} time(s)` : ''} (KI-802)`,
     );
