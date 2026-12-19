@@ -18,6 +18,8 @@ provider stops and personal deadlines. The [offline continuity benchmark](docs/S
 compares two sets of independent judge results on 18 controlled clips.
 The [full episode checks](docs/STUDIO_EPISODE.md) cover anthology exports and revisions.
 [Studio economics](docs/STUDIO_ECONOMICS.md) uses receipts to estimate costs, prices and available capacity.
+[Production readiness](docs/STUDIO_PILOT.md) checks a variable-length anthology against
+its approved master and receipts, then rehearses spending, revisions and delivery offline.
 Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
 and owner flows with simulated credit, temporary storage and no external generation.
 

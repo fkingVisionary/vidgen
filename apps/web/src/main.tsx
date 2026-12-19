@@ -25,6 +25,7 @@ const TeamPage = page(() => import('./pages/TeamPage.tsx'), 'TeamPage');
 const OrdersPage = page(() => import('./pages/OrdersPage.tsx'), 'OrdersPage');
 const StudioGrowth = page(() => import('./studio-growth.tsx'), 'StudioGrowth');
 const StudioCommand = page(() => import('./studio-command.tsx'), 'StudioCommand');
+const StudioReadiness = page(() => import('./studio-readiness.tsx'), 'StudioReadiness');
 const StudioEpisode = page(() => import('./studio-episode.tsx'), 'StudioEpisode');
 const StudioEconomics = page(() => import('./studio-economics.tsx'), 'StudioEconomics');
 const StudioBenchmark = page(() => import('./studio-benchmark.tsx'), 'StudioBenchmark');
@@ -109,6 +110,7 @@ function StudioRoutes() {
         {billing && workspace.kind === 'customer' && user?.role === 'OWNER' && <>
           <Route path="/command" element={<StudioCommand />} />
           <Route path="/benchmark" element={<StudioBenchmark />} />
+          <Route path="/readiness" element={<StudioReadiness />} />
           <Route path="/episode-qa" element={<StudioEpisode />} />
           <Route path="/economics" element={<StudioEconomics />} />
         </>}

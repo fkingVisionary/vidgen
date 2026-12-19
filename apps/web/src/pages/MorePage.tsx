@@ -55,6 +55,7 @@ export function MorePage() {
         <LinkList items={[
           ...(user?.role === 'OWNER' && workspace.billing && workspace.billing !== 'off' ? [
             { to: '/command', label: 'Command centre', note: 'Daily numbers, interventions and personal deadlines' },
+            { to: '/readiness', label: 'Production readiness', note: 'Verify anthology revisions, match receipts and rehearse delivery' },
             { to: '/episode-qa', label: 'Full episode QA', note: 'Check story continuity, audio timing, chapters and revisions' },
             { to: '/economics', label: 'Studio economics', note: 'Production receipts, sustainable prices and weekly capacity' },
             { to: '/benchmark', label: 'Continuity benchmark', note: 'Compare judge results and correction costs' },

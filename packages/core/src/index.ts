@@ -63,3 +63,6 @@ export * from './studio-command.ts';
 export * from './studio-benchmark.ts';
 export * from './studio-episode.ts';
 export * from './studio-economics.ts';
+export * from './studio-anthology.ts';
+export * from './studio-pilot.ts';
+export * from './studio-cut-ledger.ts';
