@@ -81,6 +81,8 @@ class FakeRenderAI extends FakeStoryboardAI {
   rejectDrawn: string | null = null;
   /** The re-check's user messages (each drawing's claims are in them). */
   rechecks: string[] = [];
+  /** KI-870: the re-staging call answers with no scene (as if its run went unanswered): the shot keeps the staging it had. */
+  restageBlank = false;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -134,6 +136,7 @@ class FakeRenderAI extends FakeStoryboardAI {
       return answer({ scenes: ids.map((id, i) => (this.lookCalls === 1 && i === 0 ? { id, styleMatch: 8, legibility: 3, composition: 4, onBrief: 7, physics: 8, issues: ['the trader is too small and stands off the floor'] } : { id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
     }
     this.choreographies.push(user);
+    if (this.restageBlank && user.includes('RE-STAGING')) return answer({ scenes: [], newCast: { characters: [], poses: [], props: [], sets: [] } } satisfies ChoreographyOutput);
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     const first = shots[0]!;
     const w = (i: number) => first.words[Math.min(first.words.length - 1, i)]!;
@@ -393,6 +396,36 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(drawing[0]).toMatch(/^Drawing the cast: picture 1 of (\d+) \(/);
     const of = Number(/ of (\d+) /.exec(drawing[0]!)![1]);
     expect(drawing.some((m) => new RegExp(`^Drawing the cast: picture ${of} of ${of} \\(.*\\); \\d+ drawn new so far`).test(m))).toBe(true);
+  });
+  it("KI-870: a shot the re-staging gives no staging keeps the one it had, never the simple staging (nor the pictures that one would buy)", { timeout: 600_000 }, async () => {
+    const s = setup();
+    s.ai.restageBlank = true;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s);
+    await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.error).toBeNull();
+    expect(done.status).toBe('SUCCEEDED');
+    const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+    // The look judge put the first shot under the bar; its re-staging was asked for and came back with nothing for it.
+    expect(s.ai.choreographies).toHaveLength(2);
+    expect(s.ai.choreographies[1]).toMatch(/RE-STAGING[\s\S]*the trader is too small/);
+    // It keeps the choreographer's first staging (story 1's fifth render swapped 67 such scenes for the simple staging).
+    expect(report.scenes.list.map((x) => [x.id === 'title' ? 'title' : 'shot', x.template, x.source])).toEqual([
+      ['title', 'motion', 'title'],
+      ['shot', 'stage', 'choreography'],
+      ['shot', 'stage', 'fallback'],
+    ]);
+    expect(report.fallbacks).toHaveLength(1);
+    expect(report.missingCast).toEqual([]);
+    // Nothing re-staged, nothing judged again; the review says the scene kept the staging it had.
+    const firstShot = report.scenes.list[1]!.id;
+    expect(report.look).toMatchObject({ ran: true, rounds: 1, ok: false });
+    expect(report.look!.scenes.find((x) => x.id === firstShot)?.restaged).not.toBe(true);
+    expect(report.look!.notes).toEqual(expect.arrayContaining([expect.stringMatching(/^1 scene\(s\) under \d+ kept the staging they had: the re-staging could not be made/)]));
+    expect(s.ai.animationCalls['animation.look-judge']).toBe(1);
+    expect(report.probe).toMatchObject({ check: { ok: true } });
   });
   it('History & Economics: a set that fails its QA does not fail the render or get painted again; its scene stands in a nearby set, as it always did', { timeout: 300_000 }, async () => {
     const priced = pricedImages(0.001);

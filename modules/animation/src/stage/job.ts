@@ -604,8 +604,9 @@ class RenderRun {
           const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, castPlan, lib, cast, built, maxHold, 'precheck'));
           if (restaged) {
             built = restaged.built;
-            restagedBefore.push(...fixes.keys());
-          } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling or the call failed); the render goes on and its checks say so', { step: 'precheck' });
+            restagedBefore.push(...restaged.shots);
+            if (restaged.shots.length < fixes.size) await ctx.progress(`Staging rules: ${fixes.size - restaged.shots.length} of ${fixes.size} shot(s) kept the staging they had: their re-staging could not be made or drawn (over the ceiling, the call failed, or its answer could not be staged or drawn)`, { step: 'precheck' });
+          } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling, the call failed, or its answers could not be staged or drawn); the render goes on and its checks say so', { step: 'precheck' });
         }
       }
     }
@@ -808,11 +809,14 @@ class RenderRun {
         // its scenes, drew 77 pictures for them and judged them again for no gain (mean score 4.86 before, 4.80 after).
         const restaged = failing.length && cfg.lookRestage ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
         if (failing.length && !cfg.lookRestage) look.notes.push(`${failing.length} scene(s) under ${threshold}: not re-staged (the look review's re-staging is off, KI-632)`);
-        else if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
+        else if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold} kept the staging they had: the re-staging could not be made (over the ceiling, the call failed, or its answers could not be staged or drawn)`);
+        else if (restaged && restaged.shots.length < failing.length) look.notes.push(`${failing.length - restaged.shots.length} of ${failing.length} scene(s) under ${threshold} kept the staging they had: their re-staging could not be made or drawn (over the ceiling, the call failed, or its answer could not be staged or drawn)`);
         if (restaged) built = restaged.built;
         else if (away.length) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
         if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (not re-staged)`);
-        const redone = new Set([...(restaged ? failing.map((f) => f.id) : []), ...away, ...touched]);
+        // Only the scenes the round staged anew (KI-870: a shot whose run went unanswered keeps the staging it had).
+        const restagedIds = new Set(failing.filter((f) => restaged?.shots.includes(f.shotKey!)).map((f) => f.id));
+        const redone = new Set([...restagedIds, ...away, ...touched]);
         if (redone.size) {
           // A set the re-staging drew is read for the line check, a pose it brought in is measured: its scenes are built
           // again with them.
@@ -832,7 +836,7 @@ class RenderRun {
           }
           look.scenes = look.scenes.map((x) => {
             if (!redone.has(x.id)) return x;
-            const wasRestaged = !!restaged && failing.some((f) => f.id === x.id);
+            const wasRestaged = restagedIds.has(x.id);
             const next = again?.scores.find((y) => y.id === x.id);
             return next ? { ...next, restaged: wasRestaged } : { ...x, restaged: wasRestaged, issues: [...x.issues, 'not judged again (the second look call could not be made)'] };
           });
@@ -2752,7 +2756,7 @@ class RenderRun {
   }
 
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
-  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' = 'restage'): Promise<{ built: Built } | null> {
+  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' = 'restage'): Promise<{ built: Built; shots: string[] } | null> {
     const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
     if (!shots.length) return null;
     const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
@@ -2763,6 +2767,21 @@ class RenderRun {
       const name = n ? `${step}.${n + 1}` : step;
       runs.push({ section: name, shots: shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL), fixes, step: name });
     }
+    // The answers as they stood before the round: a shot that keeps the staging it had keeps its answer's pops (for the
+    // staging checks) and its sound with it (KI-870), not the answer it was not staged by.
+    const priorAnswered = new Map(this.answered);
+    const priorSounds = new Map(this.sounds);
+    const restore = (kept: readonly string[]) => {
+      for (const sh of shots) {
+        if (kept.includes(sh.key)) continue;
+        const a = priorAnswered.get(sh.key);
+        if (a) this.answered.set(sh.key, a);
+        else this.answered.delete(sh.key);
+        const snd = priorSounds.get(sh.key);
+        if (snd) this.sounds.set(sh.key, snd);
+        else this.sounds.delete(sh.key);
+      }
+    };
     // SW-044: the round's runs as one batch first (the same as the first staging's sections).
     const batched = await this.stageInBatch(runs, inputs, title, plan);
     const outputs: ChoreographyOutput[] = [];
@@ -2775,21 +2794,34 @@ class RenderRun {
     // adds is counted against what is left.
     const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan, extras: { limit: this.extraLimit, added: this.extras } }, outputs);
     this.extras = replan.extras ?? this.extras;
-    await this.ensureCast(lib, replan.scenes, cast);
+    // Only a shot the round gave a usable answer is staged again (KI-870). One whose run went unanswered (its call would
+    // pass the ceiling, or failed) or whose answer could not be staged keeps the staging it had: never the simple staging
+    // the plan gives a shot without an answer, nor the pictures that one would buy. Story 1's fifth render left 14 of
+    // its 22 runs unanswered at the ceiling: 67 scenes were shown simply staged, and the 76 drawings asked for them
+    // could not be had.
+    const answered = replan.scenes.filter((y) => y.source !== 'fallback');
+    if (!answered.length) {
+      restore([]);
+      return null;
+    }
+    await this.ensureCast(lib, answered, cast);
     await this.readSurfaces(lib, cast);
     await this.readPieces(lib, cast);
     await this.readSkies(lib, cast);
-    let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
+    let scenes = built.planned.map((x) => answered.find((y) => y.id === x.id) ?? x);
     let next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
-    // Never blank: a re-staged scene that could not be shown (its new set failed the QA) keeps the staging it had.
-    if (!this.ctx.providers.image.info.mock) {
-      const bad = new Set(this.unshowable(next, cast).map((u) => u.id));
-      if (bad.size) {
-        scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
-        next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
-      }
+    // A re-staged scene whose new drawings could not be had (shown simply staged for want of them) keeps the staging it
+    // had too (KI-870); and, never blank, so does one that could not be shown at all (its new set failed the QA).
+    const ids = new Set(answered.map((y) => y.id));
+    const bad = new Set(next.reports.filter((r) => ids.has(r.id) && r.source === 'fallback').map((r) => r.id));
+    if (!this.ctx.providers.image.info.mock) for (const u of this.unshowable(next, cast)) bad.add(u.id);
+    if (bad.size) {
+      scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
+      next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
     }
-    return { built: next };
+    const kept = answered.filter((y) => !bad.has(y.id)).map((y) => y.shotKey ?? y.id);
+    restore(kept);
+    return kept.length ? { built: next, shots: kept } : null;
   }
 }
 

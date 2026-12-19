@@ -5396,7 +5396,8 @@ bought by it.
 
 ## SW-129: The look review's re-staging round is off
 
-Date: 2026-12-19. Status: in code, not yet deployed (COST-3; KI-632). Reversible with one setting.
+Date: 2026-12-19. Status: LIVE at `cc71110` (deployed 2026-12-19 03:45 UTC while nothing rendered; COST-3;
+KI-632). Reversible with one setting.
 
 -  **What was measured.** Story 1's fifth render judged 107 scenes against Say What?'s pass mark of 8. None passed
   (mean 4.86; no scene's composition or on-brief score above 7), so the round re-staged all 107 (22 batch requests),
