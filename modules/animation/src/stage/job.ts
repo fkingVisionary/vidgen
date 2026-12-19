@@ -259,6 +259,29 @@ export const soundReserveUsd = (maxCostUsd: number, sounds: boolean): number => 
 /** What is still held back for the sound effects once `spentOnSoundsUsd` has gone on them. */
 export const heldForSounds = (reserveUsd: number, spentOnSoundsUsd: number): number => Math.max(0, reserveUsd - spentOnSoundsUsd);
 
+/**
+ * What a render keeps from its judging for the fixes the judging asks for (FIX-WITHIN, KI-873): a judge (the look
+ * review, the contact sheet's review, the gap reader) stops this far short of the ceiling, so the drawings it finds
+ * drawn wrong can still be drawn again and the scenes it finds wanting staged again. Story 1's fifth render spent its
+ * ceiling on a judged round and left 14 of its re-staging runs unanswered (KI-870); a render that judges more must
+ * never judge away the money its fixes need. US$2 or a tenth of the ceiling, whichever is less: about twenty redraws
+ * with their checks, or five re-staging calls. Fixes and the first staging and drawings may spend it.
+ */
+export const FIX_RESERVE_USD = 2;
+
+/** What a render keeps from its judging for its fixes. */
+export const fixReserveUsd = (maxCostUsd: number): number => Math.round(Math.min(FIX_RESERVE_USD, maxCostUsd / 10) * 1e6) / 1e6;
+
+/** What a paid call is for, as the ceiling sees it: a sound effect, a judge's look, or anything else (making and fixing). */
+export type SpendUse = 'sound' | 'judge' | 'other';
+
+/**
+ * Whether a call estimated at `usd` fits: under the ceiling less what is still held for the sound effects (a sound may
+ * spend that), and for a judge less what is kept for the fixes too (FIX-WITHIN).
+ */
+export const roomFor = (o: { spentUsd: number; soundsSpentUsd: number; soundReserveUsd: number; fixReserveUsd: number; maxUsd: number; usd: number | null; use: SpendUse }): boolean =>
+  withinCeiling(o.spentUsd + (o.use === 'sound' ? 0 : heldForSounds(o.soundReserveUsd, o.soundsSpentUsd)) + (o.use === 'judge' ? o.fixReserveUsd : 0), o.usd, o.maxUsd);
+
 class RenderRun {
   private steps!: StepCheckpoint<string>;
   /** This attempt (recorded on the chunks it renders: a chunk of another run was rendered before a restart). */
@@ -269,6 +292,8 @@ class RenderRun {
   private input!: RenderJobInput;
   /** What this render holds back for its sound effects (KI-617; 0 without them), set once its guide is read. */
   private soundReserve = 0;
+  /** What is kept from the judging for the fixes it asks for (FIX-WITHIN). */
+  private fixReserve = 0;
   /** The gap reader's calls of this render kept under their share of its ceiling (made with the first question). */
   private gapBudget: GapReaderBudget | null = null;
 
@@ -345,13 +370,12 @@ class RenderRun {
   /**
    * Whether a paid call estimated at `usd` still fits under the ceiling (a call without a price never does). A sound
    * effect may spend what is held back for the sounds (KI-617); every other call fits under the ceiling less what is
-   * still held.
+   * still held; a judge's call less what is kept for the fixes too (FIX-WITHIN).
    */
-  private async fits(usd: number | null, use: 'sound' | 'other' = 'other'): Promise<boolean> {
+  private async fits(usd: number | null, use: SpendUse = 'other'): Promise<boolean> {
     this.ctx.signal.throwIfAborted();
     const { total, sfx } = await this.spent();
-    const held = use === 'sound' ? 0 : heldForSounds(this.soundReserve, sfx);
-    return withinCeiling(total + held, usd, this.input.maxCostUsd);
+    return roomFor({ spentUsd: total, soundsSpentUsd: sfx, soundReserveUsd: this.soundReserve, fixReserveUsd: this.fixReserve, maxUsd: this.input.maxCostUsd, usd, use });
   }
 
   private async work(): Promise<Record<string, unknown>> {
@@ -370,6 +394,7 @@ class RenderRun {
     const sfx = sfxOf(inputs.guide.content.profile);
     // Their share of the ceiling is held back from here on (KI-617): the mix comes last.
     this.soundReserve = soundReserveUsd(input.maxCostUsd, sfx !== null);
+    this.fixReserve = fixReserveUsd(input.maxCostUsd);
     // The channel's narrator on screen (SW-024): his approved vector set is checked before anything is paid for.
     const narrator = narratorOf(inputs.guide.content.profile);
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
@@ -411,7 +436,7 @@ class RenderRun {
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
     const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
     await ctx.progress(
-      `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}${this.soundReserve ? ` (US$${this.soundReserve} of it held for the sound effects)` : ''}`,
+      `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}${this.soundReserve ? ` (US$${this.soundReserve} of it held for the sound effects)` : ''}${this.fixReserve ? `; the judging stops US$${this.fixReserve} short of it, kept for the fixes it asks for` : ''}`,
       { renderId: input.renderId, shots: inputs.shots.length, staged: staged.length, sections: parts.length, guideVersion: inputs.guide.version },
     );
 
@@ -1529,7 +1554,7 @@ class RenderRun {
    */
   private async fitsBesideTheRest(usd: number): Promise<boolean> {
     const [{ total }, reader] = await Promise.all([this.spent(), renderSpendOnTask(this.ctx.db, this.input.renderId, GAP_READER_TASK)]);
-    return this.fits(usd + restOwedUsd(this.input.estimateUsd, total, reader));
+    return this.fits(usd + restOwedUsd(this.input.estimateUsd, total, reader), 'judge');
   }
 
   /**
@@ -1904,11 +1929,11 @@ class RenderRun {
     await writeFile(file, await this.ctx.providers.storage.get(storageKey));
   }
 
-  /** The vision model's call estimate under the ceiling; false: not made. */
-  private async fitsVision(images: number, promptChars: number): Promise<boolean> {
+  /** The vision model's call estimate under the ceiling (a judge's: short of what is kept for the fixes); false: not made. */
+  private async fitsVision(images: number, promptChars: number, use: SpendUse = 'other'): Promise<boolean> {
     const { ctx, cfg } = this;
     if (ctx.providers.ai.info.mock) return true;
-    return this.fits(qaUsd(ctx.providers.ai.info, cfg.qaModel, qaCallTokens(images, promptChars)));
+    return this.fits(qaUsd(ctx.providers.ai.info, cfg.qaModel, qaCallTokens(images, promptChars)), use);
   }
 
   // ── The art director ─────────────────────────────────────────────────────
@@ -2420,7 +2445,7 @@ class RenderRun {
       const anchor = this.anchors.character;
       const system = castReviewSystemPrompt(this.guideContent!);
       const content = castReviewPrompt({ period, items, anchored: !!anchor, ...(named.length ? { props: named } : {}) });
-      if (!(await this.fitsVision((anchor ? 1 : 0) + (sheet ? 1 : 0) + (propsSheet ? 1 : 0), system.length + content.length + 4000))) return { report: empty("not run: the review call would pass the render's ceiling") };
+      if (!(await this.fitsVision((anchor ? 1 : 0) + (sheet ? 1 : 0) + (propsSheet ? 1 : 0), system.length + content.length + 4000, 'judge'))) return { report: empty("not run: the review call would pass the render's ceiling less what it keeps for its fixes") };
       const keep = async (png: Uint8Array, role: string, of: readonly SheetItem[]): Promise<string> => {
         const id = randomUUID();
         const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'IMAGE', assetId: id, ext: 'png' });
@@ -2710,8 +2735,8 @@ class RenderRun {
       for (const batch of batches(scenes)) {
         const content = lookPrompt(batch, this.castPlan?.unseen ?? []);
         const images = lookImages(batch, frames, anchor);
-        if (!(await this.fitsVision(images.length, system.length + content.length))) {
-          notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (the call would pass the render's ceiling)`);
+        if (!(await this.fitsVision(images.length, system.length + content.length, 'judge'))) {
+          notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (the call would pass the render's ceiling less what it keeps for its fixes)`);
           continue;
         }
         try {

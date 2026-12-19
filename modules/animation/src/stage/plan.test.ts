@@ -5,7 +5,7 @@ import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { SET_REFERENCES, SPRITE_REFERENCES, aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
-import { SOUND_RESERVE_USD, heldForSounds, narrationArgs, soundReserveUsd, withinCeiling } from './job.ts';
+import { FIX_RESERVE_USD, SOUND_RESERVE_USD, fixReserveUsd, heldForSounds, narrationArgs, roomFor, soundReserveUsd, withinCeiling, type SpendUse } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
@@ -738,6 +738,28 @@ describe("the channel's image model and the render's ceiling", () => {
     // fits (US$0.75 is still the sounds'), while the sounds themselves still do.
     expect(withinCeiling(11.3 + heldForSounds(1, 0.25), 0.4, 12)).toBe(false);
     expect(withinCeiling(11.3, 0.4, 12)).toBe(true);
+  });
+
+  it('keeps money from the judging for the fixes it asks for (FIX-WITHIN, KI-873); the making, the fixes and the sounds may spend it', () => {
+    // US$2 or a tenth of the ceiling, whichever is less.
+    expect(fixReserveUsd(25)).toBe(FIX_RESERVE_USD);
+    expect(fixReserveUsd(12)).toBe(1.2);
+    expect(fixReserveUsd(5)).toBe(0.5);
+    // A US$25 render with US$1 held for its sounds, US$21.80 spent: a look review batch at US$0.15 would leave less than
+    // the US$2 kept for fixes, so it is not made; a redraw or a re-staging call at the same price is.
+    const at = (spentUsd: number, use: SpendUse, usd: number | null = 0.15, soundsSpentUsd = 0) => roomFor({ spentUsd, soundsSpentUsd, soundReserveUsd: 1, fixReserveUsd: 2, maxUsd: 25, usd, use });
+    expect(at(21.8, 'judge')).toBe(true);
+    expect(at(21.9, 'judge')).toBe(false);
+    expect(at(21.9, 'other')).toBe(true);
+    expect(at(23.9, 'other')).toBe(false);
+    // The sounds may spend what is held for them and what the fixes left.
+    expect(at(24.8, 'sound')).toBe(true);
+    // Once the sounds have spent their share, what was held for them is free for the rest, never for the judging's room.
+    expect(at(22.85, 'judge', 0.15, 1)).toBe(true);
+    expect(at(22.9, 'judge', 0.15, 1)).toBe(false);
+    // A call without a price never fits.
+    expect(at(0, 'judge', null)).toBe(false);
+    expect(at(0, 'other', null)).toBe(false);
   });
 
   it('prices the choreographer calls, and only them, at the batch price when the AI has a batch service (SW-044)', () => {

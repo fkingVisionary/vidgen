@@ -5466,3 +5466,24 @@ to 0.06 in `modules/animation/src/stage/flight.ts`.
   0.5 of it, where the people stand. It is still never wider than half the picture. The shot's note says when it flies
   below its sky's line. Over a sky deep enough to hold it nothing changes.
 -  **Cost.** None.
+
+## SW-132: A render keeps money from its checks for the fixes they ask for
+
+Date: 2026-12-19. Status: fixed in code, not yet deployed (FIX-WITHIN; KI-873). Reversible: set `FIX_RESERVE_USD` to 0
+in `modules/animation/src/stage/job.ts`.
+
+-  **What was asked.** The owner, after story 1's fifth render: the render "should fix/gen etc within its boundaries
+  whatever is wrong", and more judging is wanted.
+-  **What was found.** Story 1's fifth render reached its US$25 ceiling with 14 of its 22 re-staging runs unanswered:
+  those 67 scenes fell back to the simple staging and their 76 drawings were never made (KI-870, LIVE since 04:05
+  UTC). The round that spent the money is off (SW-129), and a scene whose fix goes unanswered keeps its first staging
+  (KI-870). But nothing kept money for fixes: the checks (the look review's scoring, the contact sheet's review, the
+  gap reader) could spend toward the ceiling as the making does, and the fixes they ask for come after them.
+-  **What is decided.** The checks stop short of the ceiling by a fix reserve: US$2, or a tenth of the ceiling where
+  that is less (US$2 of story 1's US$25; about twenty redraws with their checks, or five re-staging calls). The
+  first staging and drawings, the fixes (redraws, re-staging) and the sound effects may spend it; the sound effects
+  keep their own share as before (KI-617). A check that would reach into it is not made and is noted as before. Every
+  new check (DIRECT-REVIEW, CUT-JUDGE) is held the same way, so more judging can never judge away the fixes' money.
+-  **Not done.** The first staging and drawings are not held back for the fixes: they are what the video is made of,
+  and a ceiling that cannot pay for them is the render's estimate's to refuse.
+-  **Cost.** None; it moves no spend, it only orders it.
