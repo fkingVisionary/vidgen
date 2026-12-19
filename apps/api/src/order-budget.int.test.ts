@@ -60,6 +60,54 @@ async function onlyOne(promises: Promise<unknown>[]) {
 }
 
 describe('order production authorization with isolated ledger rows', () => {
+  it('compares measured costs with similar receipts and preserves the first unusual response before stopping', async () => {
+    const { run, orderId } = await fundedRun();
+    for (let i = 0; i < 8; i++) {
+      const row = await authorize(run, 'base' + i, 50 * CENT);
+      await postSpend(db, row.id, 50 * CENT, 'VENDOR');
+    }
+    const boundary = await authorize(run, 'boundary', 150 * CENT);
+    await postSpend(db, boundary.id, 150 * CENT, 'VENDOR');
+    const estimate = await authorize(run, 'estimate', 151 * CENT);
+    await postSpend(db, estimate.id, 151 * CENT, 'MAXIMUM');
+    expect(await db.studioSafetyEvent.count()).toBe(0);
+    const high = await authorize(run, 'high', 200 * CENT);
+    await postSpend(db, high.id, 151 * CENT, 'VENDOR');
+    await postSpend(db, high.id, 151 * CENT, 'VENDOR');
+    const incidents = await db.studioSafetyEvent.findMany();
+    expect(incidents).toMatchObject([{ orderId, reason: 'SPIKE', limitMicros: 1_500_000n, observedMicros: 1_510_000n }]);
+    expect(await db.studioBinding.findFirst()).toMatchObject({
+      productionPaused: true, intakeClosed: true, safetyStopId: incidents[0]!.id,
+    });
+    await expect(authorize(run, 'blocked', 1)).rejects.toThrow(OrderSpendError);
+    expect((await spending(db, orderId)).spent).toBe(8_520_000n);
+  });
+
+  it('stops a concurrent burst before issuing the second receipt and retains the first charge', async () => {
+    const env = { ...limits, STUDIO_BURST_CAP_CENTS: 100 };
+    const [a, b] = await Promise.all([fundedRun(), fundedRun()]);
+    await onlyOne([authorize(a.run, 'one', 500_001, env), authorize(b.run, 'two', 500_001, env)]);
+    expect(await db.orderSpend.count()).toBe(1);
+    expect(await db.studioSafetyEvent.findMany()).toMatchObject([{
+      reason: 'BURST', limitMicros: 1_000_000n, observedMicros: 1_000_002n,
+    }]);
+    await postSpend(db, (await db.orderSpend.findFirstOrThrow()).id, 400_000, 'VENDOR');
+    expect(await monthSpend(db)).toBe(400_000n);
+    await expect(authorize(b.run, 'blocked', 1, env)).rejects.toThrow(OrderSpendError);
+  });
+
+  it('carries unresolved requests across burst windows while allowing expired settled usage to roll off', async () => {
+    const env = { ...limits, STUDIO_BURST_CAP_CENTS: 100 };
+    const { run } = await fundedRun();
+    const charged = await authorize(run, 'charged', 40 * CENT, env);
+    await postSpend(db, charged.id, 40 * CENT, 'VENDOR');
+    await authorize(run, 'pending', 60 * CENT, env);
+    await db.orderSpend.updateMany({ data: { createdAt: new Date(Date.now() - 16 * 60_000) } });
+    await authorize(run, 'allowed', 40 * CENT, env);
+    await expect(authorize(run, 'rejected', 1, env)).rejects.toThrow(/15-minute/);
+    expect(await db.orderSpend.count()).toBe(3);
+  });
+
   it('requires a separate owner retry after accounting for a lost sample response and charges both bounds', async () => {
     const { run, orderId } = await fundedRun();
     await db.billingOrder.update({ where: { id: orderId }, data: { kind: 'SAMPLE', targetSeconds: 30 } });

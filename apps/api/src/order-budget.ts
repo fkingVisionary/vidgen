@@ -3,12 +3,14 @@ import { priceCall } from '@docengine/pipeline';
 import { OrderSpendError, withOrderGuard, type CallMeta, type OrderSpendRequest, type ProviderSet } from '@docengine/providers';
 import { assertNoDebt, lockMember } from './billing-ledger.ts';
 import type { Env } from './env.ts';
+import { burstUsage, lockSafety, stopStudio, unusualCost } from './order-safety.ts';
 
 const CENT = 10_000n;
 export function cents(micros: bigint) { return Number((micros + CENT - 1n) / CENT); }
 type Config = Pick<Env, 'STUDIO_ORDER_CAP_CENTS' | 'STUDIO_CALL_CAP_CENTS' | 'STUDIO_MONTHLY_CAP_CENTS' |
   'STUDIO_OVERHEAD_CENTS' | 'STUDIO_MIN_MARGIN_PERCENT' | 'STUDIO_FULFILLMENT' | 'STUDIO_MAX_VIDEO_COST_USD'> &
-  Partial<Pick<Env, 'STUDIO_MAX_ORDER_CALLS' | 'STUDIO_MAX_STAGE_CALLS'>>;
+  Partial<Pick<Env, 'STUDIO_MAX_ORDER_CALLS' | 'STUDIO_MAX_STAGE_CALLS' | 'STUDIO_BURST_CAP_CENTS' |
+    'STUDIO_SPIKE_MIN_CENTS' | 'STUDIO_SPIKE_MULTIPLIER'>>;
 type Runtime = { db: Database; env: Config };
 type Request = Pick<OrderSpendRequest, 'model' | 'maxCostMicros'> & { service: string; operation: string };
 
@@ -80,8 +82,11 @@ export async function reserveSpend(c: Runtime, run: OrderProduction, authority: 
   check(Number.isSafeInteger(request.maxCostMicros) && request.maxCostMicros >= 0, 'A firm price is required.');
   const maximumMicros = BigInt(request.maxCostMicros);
   check(maximumMicros <= BigInt(c.env.STUDIO_CALL_CAP_CENTS) * CENT, 'The request exceeds the per-call limit.');
-  return c.db.$transaction(async tx => {
+  const result = await c.db.$transaction(async tx => {
     const order = await funded(tx, run.orderId);
+    const burstCap = BigInt(c.env.STUDIO_BURST_CAP_CENTS ?? 0) * CENT;
+    // Take the stronger lock up front if this request could trip a stop.
+    if (burstCap) await lockSafety(tx);
     await productionEnabled(tx, c.env);
     await tx.$queryRaw`SELECT id FROM order_productions WHERE id = ${run.id}::uuid FOR SHARE`;
     const current = await tx.orderProduction.findUniqueOrThrow({ where: { id: run.id } });
@@ -138,20 +143,32 @@ export async function reserveSpend(c: Runtime, run: OrderProduction, authority: 
     const data = { productionId: current.id, operationKey: key, maximumMicros, stage, createdAt: at,
       operation: request.operation, model: request.model, service: request.service };
     check(!await tx.orderSpend.count({ where: { productionId: current.id, operationKey: key } }), 'This operation was already authorized. Check the previous receipt.');
+    if (burstCap) {
+      const projected = await burstUsage(tx, at) + maximumMicros;
+      if (projected > burstCap) {
+        await stopStudio(tx, { reason: 'BURST', orderId: order.id, observedMicros: projected, limitMicros: burstCap });
+        return null;
+      }
+    }
     return tx.orderSpend.create({ data });
   });
+  // Throw after committing the pause, without issuing a receipt or invoking the provider.
+  check(result, 'The 15-minute spending limit blocked the request. Production has been paused.');
+  return result;
 }
 
 /** Post even after cancellation. The vendor may already have accepted the request. */
-export async function postSpend(db: Database, id: string, micros: number, basis: string) {
+export async function postSpend(db: Database, id: string, micros: number, basis: string,
+  limits: Pick<Config, 'STUDIO_SPIKE_MIN_CENTS' | 'STUDIO_SPIKE_MULTIPLIER'> = {}) {
   check(Number.isSafeInteger(micros) && micros >= 0, 'Uncertain provider cost. Reconcile before continuing.');
   const spentMicros = BigInt(micros);
   const over = await db.$transaction(async tx => {
     // Acquire the binding lock before the shared budget lock. Commit a
     // circuit-breaker pause in the same transaction as any over-limit charge.
     const original = await tx.orderSpend.findUniqueOrThrow({ where: { id } });
-    if (spentMicros > original.maximumMicros) {
-      await tx.$queryRaw`SELECT slot FROM studio_binding WHERE slot = 1 FOR UPDATE`;
+    if (spentMicros > original.maximumMicros ||
+        ((basis === 'VENDOR' || basis === 'METERED') && spentMicros >= BigInt(limits.STUDIO_SPIKE_MIN_CENTS ?? 100) * CENT)) {
+      await lockSafety(tx);
     }
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
     const row = await tx.orderSpend.findUniqueOrThrow({ where: { id } });
@@ -163,13 +180,19 @@ export async function postSpend(db: Database, id: string, micros: number, basis:
       && (basis === 'VENDOR' || basis === 'METERED');
     if (row.spentMicros !== null && !correction) {
       check(row.spentMicros === spentMicros && row.basis === basis, 'A different charge is already recorded.');
-      return spentMicros > row.maximumMicros;
+      return overrun ? 'OVERRUN' : null;
     }
-    if (overrun) await tx.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: true } });
+    const spike = overrun ? null : await unusualCost(tx, row, spentMicros, basis, limits);
+    if (overrun || spike !== null) {
+      const { orderId } = await tx.orderProduction.findUniqueOrThrow({ where: { id: row.productionId }, select: { orderId: true } });
+      await stopStudio(tx, { reason: overrun ? 'OVERRUN' : 'SPIKE', orderId, observedMicros: spentMicros, limitMicros: spike ?? row.maximumMicros });
+    }
     await tx.orderSpend.update({ where: { id }, data: { spentMicros, basis, settledAt: new Date() } });
-    return spentMicros > row.maximumMicros;
+    return overrun ? 'OVERRUN' : spike !== null ? 'SPIKE' : null;
   });
-  if (over) {
+  // Keep a valid, in-budget response available for checkpointing. The
+  // incident is committed already and blocks every new authorization.
+  if (over === 'OVERRUN') {
     throw new OrderSpendError('A provider exceeded its authorized maximum. Production has been paused.');
   }
 }
@@ -209,7 +232,7 @@ export async function managed<T>(c: Runtime & { providers: ProviderSet }, run: O
     const receipt = await reserveSpend(c, run, authority, prefix + ':' + (++next), request);
     return async meta => {
       const { micros, basis } = accounted(request, meta, c.providers);
-      await postSpend(c.db, receipt.id, micros, basis);
+      await postSpend(c.db, receipt.id, micros, basis, c.env);
     };
   }, work);
 }

@@ -7,6 +7,8 @@ import { billingAudit } from './billing-audit.ts';
 import type { AppContainer } from './container.ts';
 import { capacitySnapshot } from './order-capacity.ts';
 import { nativeSetupProblem } from './order-native.ts';
+import { safetyView } from './order-safety.ts';
+import { customerSlotLimit } from './order-schedule.ts';
 
 const findings = {
   UNSETTLED: 'Verify the outstanding provider charge before retrying or closing this order.',
@@ -114,7 +116,8 @@ export async function studioHealth(c: AppContainer): Promise<StudioHealthView> {
     checks.push(bound
       ? { label: 'Workspace', state: 'ok', message: 'This database matches the customer studio and its billing and production modes.' }
       : { label: 'Workspace', state: 'blocked', message: 'Check the workspace binding before accepting orders.' });
-    const slots = { limit: env.STUDIO_ORDER_LIMIT, used: await tx.billingOrder.count({
+    if (b.safetyStopId) checks.push({ label: 'Spending stop', state: 'blocked', message: 'Review the incident before reopening intake or resuming production.' });
+    const slots = { limit: customerSlotLimit(env), used: await tx.billingOrder.count({
       where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } },
     }) };
     let capacity: StudioHealthView['capacity'] = null;
@@ -142,6 +145,7 @@ export async function studioHealth(c: AppContainer): Promise<StudioHealthView> {
     return {
       checkedAt: at.toISOString(), intake: { closed: b.intakeClosed, version: b.intakeVersion },
       mode, paused: b.productionPaused, slots, capacity, checks,
+      safety: mode === 'off' ? undefined : await safetyView(tx, env, b.safetyStopId, at),
       ...await attentionQueue(tx, b.productionPaused), audit: await billingAudit(tx),
     };
   }, { isolationLevel: 'RepeatableRead', timeout: 10_000 });

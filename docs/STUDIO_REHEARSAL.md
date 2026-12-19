@@ -37,10 +37,12 @@ pnpm studio:rehearsal --check
 The automated check exercises the same local studio and exits without printing credentials.
 
 - Confirm the provider settings, worker, owner diagnostics and opening balance.
-- Submit the same brief twice, verify a single order and reserve the buyer’s funds.
+- Save a creative profile, copy it to a brief, submit that brief twice, verify a single order and reserve the buyer’s funds.
 - Close intake. Check that the next brief is blocked while the accepted sample reaches media QA and review.
 - Approve twice, compare both downloads with the private preview byte for byte and check that the charge settled once.
+- Rate the delivery, save an exclusion and verify that the original brief stays unchanged. Check client updates and daily owner totals.
 - Confirm that billing checks are clear, the slot and unused budget are available again, then reopen intake.
+- Trigger the emergency stop, reject a stale resume and verify that clearing the stop leaves both controls paused.
 
 Run `node --test scripts/studio-rehearsal.test.mjs` to include isolation and shutdown tests.
 

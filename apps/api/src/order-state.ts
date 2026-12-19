@@ -4,6 +4,7 @@ import { ConflictError } from '@docengine/pipeline';
 import type { Env } from './env.ts';
 import { cents, monthSpend, productionCap, spending } from './order-budget.ts';
 import { assertOrderCapacity } from './order-capacity.ts';
+import { scheduledReason, unresolvedSpend } from './order-recovery.ts';
 
 const stage: Record<OrderProductionView['state'], string> = {
   QUEUED: 'Waiting for a production worker.',
@@ -66,21 +67,24 @@ export async function showProduction(db: Tx, env: Env, order: BillingOrder, staf
   if (!run) return undefined;
   const totals = staff ? await spending(db, order.id) : null;
   const state = run.state as OrderProductionView['state'];
-  const status = state === 'RUNNING' ? await progress(db, run, order) : undefined;
-  const review = !!totals?.pending && (state === 'HELD' || state === 'CANCELLED') && run.mode === 'native';
+  const scheduled = !run.lease && run.reason === scheduledReason && ['QUEUED', 'RUNNING', 'QA'].includes(state);
+  const status = !scheduled && state === 'RUNNING' ? await progress(db, run, order) : undefined;
+  const review = staff && (state === 'HELD' || state === 'CANCELLED') && run.mode === 'native';
   const pendingRequests = review ? (await db.orderSpend.findMany({
     where: { productionId: run.id, spentMicros: null }, orderBy: { createdAt: 'asc' }, take: 20,
     select: { id: true, service: true, operation: true, maximumMicros: true, createdAt: true },
   })).map(r => ({ ...r, maximumMicros: String(r.maximumMicros), createdAt: r.createdAt.toISOString() })) : undefined;
   return {
-    state, version: run.version, mode: run.mode as OrderProductionView['mode'], stage: status?.label || stage[state], pendingRequests,
+    state, version: run.version, mode: run.mode as OrderProductionView['mode'], pendingRequests,
+    stage: scheduled ? scheduledReason : status?.label || stage[state],
+    recoveryCount: run.recoveryCount || undefined, retryAt: scheduled ? run.nextRunAt.toISOString() : undefined,
     etaAt: status?.etaAt,
     capCents: staff ? Math.min(run.capCents, productionCap(env, order)) : null,
-    reason: staff ? run.reason : null, projectId: staff ? run.projectId : null,
+    reason: staff && !scheduled ? run.reason : null, projectId: staff ? run.projectId : null,
     spentCents: totals ? cents(totals.spent) : null, pendingCents: totals ? cents(totals.pending) : null,
     monthlyCents: staff ? cents(monthly ?? await monthSpend(db)) : null,
     monthlyCapCents: staff ? env.STUDIO_MONTHLY_CAP_CENTS : null,
-    canRetry: staff && state === 'HELD' && totals?.pending === 0n,
+    canRetry: staff && state === 'HELD' && !await unresolvedSpend(db, run),
   };
 }
 
@@ -96,7 +100,7 @@ export async function transition(tx: Tx, order: BillingOrder, state: 'DELIVERED'
 export async function retryProduction(tx: Tx, env: Env, order: BillingOrder): Promise<OrderProduction> {
   if ((await tx.studioBinding.findUniqueOrThrow({ where: { slot: 1 } })).productionPaused) throw new ConflictError('Resume automation before retrying.');
   const current = await tx.orderProduction.findFirst({ where: { orderId: order.id, version: order.revisionsUsed + 1, state: 'HELD' } });
-  if (!current || current.mode !== env.STUDIO_FULFILLMENT || (await spending(tx, order.id)).pending > 0n) {
+  if (!current || current.mode !== env.STUDIO_FULFILLMENT || await unresolvedSpend(tx, current)) {
     throw new ConflictError('Review the production state and any pending charges before retrying.');
   }
   return tx.orderProduction.update({ where: { id: current.id }, data: {

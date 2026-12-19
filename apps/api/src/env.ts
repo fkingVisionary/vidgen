@@ -76,6 +76,15 @@ export const EnvSchema = z
     // Billing is optional and confined to test funds in dedicated customer studios.
     STUDIO_BILLING: opt(z.enum(['off', 'sandbox', 'stripe_test']).default('off')),
     STUDIO_STANDARD_OFFER: opt(StandardOffer.optional()),
+    STUDIO_RESERVED_SLOTS: opt(z.coerce.number().int().min(0).max(999).default(0)),
+    STUDIO_AUTO_RECOVERIES: opt(z.coerce.number().int().min(0).max(5).default(2)),
+    STUDIO_REPORT_TIMEZONE: opt(z.string().max(80).refine(zone => {
+      if (zone !== 'UTC' && !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/.test(zone)) return false;
+      try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
+    }, 'Choose an IANA time zone such as Australia/Brisbane.').default('Australia/Brisbane')),
+    STUDIO_BURST_CAP_CENTS: opt(z.coerce.number().int().min(0).max(99_999_999).default(0)),
+    STUDIO_SPIKE_MULTIPLIER: opt(z.coerce.number().int().min(2).max(100).default(3)),
+    STUDIO_SPIKE_MIN_CENTS: opt(z.coerce.number().int().min(1).max(9_999_999).default(100)),
     STUDIO_ORDER_LIMIT: opt(z.coerce.number().int().min(1).max(1000).default(1)),
     STUDIO_FULFILLMENT: opt(z.enum(['off', 'rehearsal', 'native']).default('off')),
     STUDIO_PRICING: opt(z.enum(['fixed', 'adaptive']).default('fixed')),
@@ -304,6 +313,9 @@ export const EnvSchema = z
     }
     if (env.STUDIO_BILLING !== 'off' && (env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts')) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_BILLING'], message: 'Billing requires a dedicated customer studio using individual accounts.' });
+    }
+    if (env.STUDIO_RESERVED_SLOTS >= env.STUDIO_ORDER_LIMIT) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_RESERVED_SLOTS'], message: 'Leave at least one customer slot within STUDIO_ORDER_LIMIT.' });
     }
     if (env.STUDIO_NATIVE_SAMPLES && (env.STUDIO_FULFILLMENT !== 'native' || !env.ELEVENLABS_VOICE_ID)) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_NATIVE_SAMPLES'], message: 'Personalised samples require the native studio and a configured narration voice.' });

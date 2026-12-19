@@ -4,34 +4,32 @@ import { ConflictError } from '@docengine/pipeline';
 import { OrderSpendError } from '@docengine/providers';
 import { attachDelivery, prepareDelivery } from './billing-delivery.ts';
 import type { AppContainer } from './container.ts';
-import { funded, managed, postSpend, productionEnabled, reserveSpend, spending } from './order-budget.ts';
-import { inspectOrderMedia, MediaFailure } from './order-media-qa.ts';
+import { funded, managed, postSpend, productionEnabled, reserveSpend } from './order-budget.ts';
+import { inspectOrderMedia } from './order-media-qa.ts';
 import { launchNativeOrder, pollNativeOrder } from './order-native.ts';
+import { checkReadiness, ProductionInterrupted, recordFailure, unresolvedSpend } from './order-recovery.ts';
 import { renderRehearsal } from './order-rehearsal.ts';
 import { renderOrderSample } from './order-sample.ts';
+import { nextProduction } from './order-schedule.ts';
 
 // Service identity, never impersonate the client or the operator in the order history.
 const actorId = '00000000-0000-4000-8000-000000000001';
 const working = ['QUEUED', 'RUNNING', 'QA'];
 const leaseMs = 120_000;
-type Claim = OrderProduction & { lease: string };
+type Claim = OrderProduction & { lease: string; interrupted?: boolean };
 const fence = (run: Claim) => ({ id: run.id, lease: run.lease, state: { in: working } });
 const release = { lease: null, leaseUntil: null };
 
 async function claim(c: AppContainer): Promise<Claim | null> {
   return c.db.$transaction(async tx => {
-    const [candidate] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT p.id FROM order_productions p JOIN studio_binding b ON b.slot = 1
-      WHERE p.mode = ${c.env.STUDIO_FULFILLMENT} AND p.mode = b.fulfillment_mode AND NOT b.production_paused
-        AND p.state IN ('QUEUED','RUNNING','QA') AND p.next_run_at <= clock_timestamp()
-        AND (p.lease_until IS NULL OR p.lease_until < clock_timestamp())
-      ORDER BY p.next_run_at, p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED`;
+    const candidate = await nextProduction(tx, c.env);
     if (!candidate) return null;
+    const prior = await tx.orderProduction.findUniqueOrThrow({ where: candidate, select: { lease: true } });
     const lease = randomUUID();
     const run = await tx.orderProduction.update({ where: candidate, data: {
       lease, leaseUntil: new Date(Date.now() + leaseMs), attempts: { increment: 1 },
     } });
-    return { ...run, lease };
+    return { ...run, lease, interrupted: prior.lease !== null };
   });
 }
 
@@ -64,7 +62,7 @@ async function start(c: AppContainer, run: Claim) {
       orderId: order.id, actorId, action: 'PRODUCTION_STARTED', details: { version: run.version },
     } });
     const updated = await tx.orderProduction.update({ where: { id: run.id }, data: {
-      state: run.assetId ? 'QA' : 'RUNNING', ...link,
+      state: run.assetId ? 'QA' : 'RUNNING', reason: null, ...link,
     } });
     return { order, run: { ...updated, lease: run.lease } };
   }, { timeout: 15_000 });
@@ -73,10 +71,19 @@ async function start(c: AppContainer, run: Claim) {
 }
 
 async function later(db: Database, run: Claim) {
-  await db.orderProduction.updateMany({ where: fence(run), data: { ...release, nextRunAt: new Date(Date.now() + 15_000) } });
+  await db.orderProduction.updateMany({ where: { ...fence(run), leaseUntil: { gt: new Date() } }, data: { ...release, nextRunAt: new Date(Date.now() + 15_000) } });
 }
 
 async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
+  if (initial.interrupted) {
+    // A separate film job may still be working. Polling it never repeats a request.
+    if (initial.jobId && initial.projectId && await c.db.job.count({
+      where: { projectId: initial.projectId, status: { in: ['RUNNING', 'QUEUED'] } },
+    })) return later(c.db, initial);
+    throw new ProductionInterrupted('A production worker stopped before finishing this version.');
+  }
+  if (initial.mode === 'native' && !initial.projectId && !initial.assetId) await checkReadiness(c);
+  signal.throwIfAborted();
   const { run, order } = await start(c, initial);
   const { db, env } = c;
   let selection: { kind: 'film' | 'sample' | 'rehearsal' | 'commission'; id: string; assetId: string; checksum: string; sizeBytes: string };
@@ -121,7 +128,7 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
   signal.throwIfAborted();
   await db.$transaction(async tx => {
     await authority(tx, c, run);
-    if ((await spending(tx, order.id)).pending > 0n) throw new OrderSpendError('Outstanding provider requests require review.');
+    if (await unresolvedSpend(tx, run)) throw new OrderSpendError('Outstanding provider requests require review.');
     let projectId = run.projectId;
     if (selection.kind === 'commission') {
       const asset = await tx.mediaAsset.findUniqueOrThrow({ where: { id: selection.assetId } });
@@ -176,10 +183,8 @@ export async function runOrderProduction(c: AppContainer, shutdown?: AbortSignal
     await work(c, run, signal);
   } catch (err) {
     if (signal.aborted) return; // Another worker may safely claim the same identity after lease expiry.
-    const reason = err instanceof OrderSpendError || err instanceof MediaFailure || err instanceof ConflictError ?
-      err.message.slice(0, 350) : 'Production stopped. Check the project, storage and payment records before retrying.';
-    await c.db.orderProduction.updateMany({ where: fence(run), data: { ...release, state: 'HELD', reason } });
-    c.logger.warn({ productionId: run.id, category: err instanceof Error ? err.name : 'error' }, 'Order production on hold');
+    const action = await recordFailure(c, run, actorId, err);
+    if (action) c.logger.warn({ productionId: run.id, action, category: err instanceof Error ? err.name : 'error' }, 'Order production interrupted');
   } finally {
     clearInterval(beat);
   }

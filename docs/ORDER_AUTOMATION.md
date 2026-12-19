@@ -22,6 +22,8 @@ On a reviewable version, pause at a scene, select **Request changes**, then **Ma
 
 ## Running the private beta
 
+See [studio operations and creative profiles](STUDIO_OPERATIONS.md) for scheduling, recovery limits, cost anomaly rules, daily reports and customer preferences.
+
 For a disposable test on one computer, use the [local studio rehearsal](STUDIO_REHEARSAL.md). The launcher sets up a fresh database, a buyer with test credit and an owner. It can also run the entire approval and download check unattended. The launcher has its own limits and a shorter episode than the manual setup below.
 
 Open **Orders** as an owner to check intake, reserved slots, the monthly budget, worker status and billing. The page refreshes checks every 30 seconds while open. **Refresh checks** requests a new snapshot. The checks never invoke a generation provider, take payment or read stored video bytes.
@@ -30,9 +32,9 @@ Open **Orders** as an owner to check intake, reserved slots, the monthly budget,
 | --- | --- | --- |
 | Close intake | Stops new briefs and acceptance of quotes. A buyer can still edit a draft. | Production, revisions, review, approval, cancellation and downloads continue. |
 | Pause automation | Stops automatic dispatch and new spending authorizations. New native reservations stop. Rehearsal orders can still queue. | Work already sent to a provider can finish and incur cost. Inspect held orders before retrying. |
-| Close intake and pause automation | Stops both new orders and new automatic spending. | Existing commitments and charges remain visible. The buyer can still approve a ready preview. |
+| Emergency stop | Closes intake and pauses new spending in one step. Review the incident, then resume and reopen separately. | Existing commitments and charges remain visible. The buyer can still approve a ready preview. |
 
-Intake starts open. Reopening uses the version visible to the owner so a stale tab cannot override a newer decision. Quotes can expire while intake is closed. The two switches are independent.
+Intake starts open. Reopening uses the version visible to the owner so a stale tab cannot override a newer decision. Quotes can expire while intake is closed. Ordinary pauses and intake changes are independent. An active spending stop locks both controls.
 
 The client wizard can save an unfinished brief in this tab's session storage for up to 12 hours of inactivity. **Resume draft** restores it. Discarding, successfully sending or signing out clears the corresponding draft. Avoid shared profiles for confidential briefs. A browser that blocks storage cannot recover drafts across reloads. If the response to a submission is lost, retry the same draft without changing it. The same buyer and request ID resolve to the original order, even after intake closes. Check Projects before starting over. Changing the submitted brief creates a new request. Older API callers that omit the optional UUID `requestId` have no protection against duplicate brief creation.
 
@@ -129,7 +131,7 @@ All configured amounts use US cents. The worker uses integer millionths of a US 
 | `STUDIO_MIN_MARGIN_PERCENT` | Defaults to 50. Deduct this fraction from the price after sample credit before budgeting. |
 | `STUDIO_OVERHEAD_CENTS` | Deduct fixed overhead and separately recorded operator costs from the remaining amount. |
 | `STUDIO_MONTHLY_CAP_CENTS` | Per customer studio, counted by UTC authorization month, including pending requests from earlier months. |
-| `STUDIO_ORDER_LIMIT` | Maximum simultaneous reserved or active orders, one by default. |
+| `STUDIO_ORDER_LIMIT` | Total slots, one by default. Subtract `STUDIO_RESERVED_SLOTS` for the customer order limit. |
 | `STUDIO_MAX_ORDER_CALLS` | Stops after 4,000 authorised operations by default across all attempts and revisions. |
 | `STUDIO_MAX_STAGE_CALLS` | Stops a stage after 2,000 authorisations by default, even for inexpensive calls. |
 

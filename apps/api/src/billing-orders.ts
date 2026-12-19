@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
 import { requireIntake, studioHealth } from './order-health.ts';
+import { registerSafety } from './order-safety.ts';
+import { registerMemory } from './order-memory.ts';
+import { registerUpdates } from './order-updates.ts';
+import { requireSchedule, scheduleView } from './order-schedule.ts';
 import type { BillingMetrics, BillingOrder, BillingOrderStatus, BillingOrdersView } from '@docengine/core';
 import { Prisma, type BillingOrder as OrderRow, type Job, type Tx } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
@@ -55,7 +59,7 @@ function actor(req: FastifyRequest, role?: User['role']): User {
 }
 
 function view(row: Stored, user: User): BillingOrder {
-  const { requestId: _key, requestDigest: _digest, member: buyer, creditedSampleId: _, fulfillmentMode: _mode, forecast: _estimate, creative, sceneEdits, ...o } = row;
+  const { satisfaction: _satisfaction, requestId: _key, requestDigest: _digest, member: buyer, creditedSampleId: _, fulfillmentMode: _mode, forecast: _estimate, creative, sceneEdits, ...o } = row;
   const deliveryUrl = o.status === 'DELIVERED' && o.approvedVersion ? `${root}/${o.id}/delivery/${o.approvedVersion}` : null;
   return {
     ...o, kind: o.kind as BillingOrder['kind'], status: o.status as BillingOrderStatus, memberEmail: buyer.email,
@@ -152,6 +156,13 @@ async function change(tx: Tx, o: Stored, user: User, action: string, data: Prism
 export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) {
   if (c.env.STUDIO_KIND !== 'customer' || c.env.STUDIO_AUTH !== 'accounts' || !['sandbox', 'stripe_test'].includes(c.env.STUDIO_BILLING)) return;
   const db = c.db;
+  registerSafety(app, c, actor);
+  await registerMemory(app, c, actor);
+  await registerUpdates(app, c, actor);
+  app.get(root + '/schedule', async req => {
+    actor(req, 'OWNER');
+    return db.$transaction(tx => scheduleView(tx, c.env), { isolationLevel: 'RepeatableRead' });
+  });
   const present = async (order: Stored, user: User, monthly?: bigint,
     batch?: Awaited<ReturnType<typeof economics>>): Promise<BillingOrder> => ({
     ...view(order, user), production: await showProduction(db, c.env, order, user.role === 'OWNER', monthly),
@@ -184,6 +195,8 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const batch = owner ? await economics(db, c.env, rows) : undefined;
     return { orders: await Promise.all(rows.map(o => present(o, user, monthly, batch))), metrics: owner ? metrics(rows) : null,
       adaptive: c.env.STUDIO_PRICING === 'adaptive' || undefined, nativeSamples: c.env.STUDIO_NATIVE_SAMPLES || undefined,
+      intakeVersion: owner && automation ? binding.intakeVersion : undefined,
+      safetyStopped: owner && !!binding.safetyStopId || undefined,
       standardOffer: c.env.STUDIO_STANDARD_OFFER, automation, paused, intakeClosed: binding.intakeClosed || undefined };
   });
   app.get(root + '/health', async req => {
@@ -195,7 +208,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const { closed, version } = z.strictObject({ closed: z.boolean(), version: z.int().nonnegative() }).parse(req.body);
     // One owner cannot silently undo a later decision from a different session.
     const changed = await db.studioBinding.updateMany({
-      where: { slot: 1, kind: 'customer', workspaceId: c.env.STUDIO_ID, intakeVersion: version, intakeClosed: !closed },
+      where: { slot: 1, kind: 'customer', workspaceId: c.env.STUDIO_ID, intakeVersion: version, intakeClosed: !closed, safetyStopId: null },
       data: { intakeClosed: closed, intakeVersion: { increment: 1 } },
     });
     if (!changed.count) throw new ConflictError('Intake changed. Refresh the status before trying again.');
@@ -221,9 +234,17 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root + '/automation-pause', async req => {
     const user = actor(req, 'OWNER');
-    const { paused } = z.strictObject({ paused: z.boolean() }).parse(req.body);
+    const { paused, intakeVersion } = z.strictObject({
+      paused: z.boolean(), intakeVersion: z.int().nonnegative().optional(),
+    }).parse(req.body);
     if (c.env.STUDIO_FULFILLMENT === 'off') throw new ConflictError('Production automation is disabled.');
-    await db.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: paused } });
+    // Existing callers without a revision can still pause. A historic
+    // confirmation must never resume spending after a later emergency.
+    const changed = await db.studioBinding.updateMany({
+      where: { slot: 1, safetyStopId: null, ...(!paused && { intakeVersion: intakeVersion ?? 0 }) },
+      data: { productionPaused: paused },
+    });
+    if (!changed.count) throw new ConflictError('The studio controls changed. Refresh and review any spending stop before continuing.');
     req.log.info({ actor: user.id, paused }, 'Automatic production pause changed');
     return { paused };
   });
@@ -231,7 +252,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   // maximum. This never creates available credit or resubmits a request.
   app.post(root + '/:id/account-maximum', async req => {
     const user = actor(req, 'OWNER');
-    const input = z.strictObject({ id: z.uuid(), maximumMicros: z.string().regex(/^[1-9]\d{0,18}$/), verified: z.literal(true) }).parse(req.body);
+    const input = z.strictObject({ id: z.uuid(), maximumMicros: z.string().regex(/^(?:0|[1-9]\d{0,18})$/), verified: z.literal(true) }).parse(req.body);
     return update(Id.parse(req.params).id, user, async (tx, o) => {
       const run = await tx.orderProduction.findFirst({ where: {
         orderId: o.id, version: o.revisionsUsed + 1, mode: 'native', state: { in: ['HELD', 'CANCELLED'] },
@@ -376,10 +397,9 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       // including fully discounted orders, before allocating the final open slot.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-capacity', 0))`;
       await requireIntake(tx, c, o);
-      const active = await tx.billingOrder.count({ where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } } });
-      if (active >= c.env.STUDIO_ORDER_LIMIT) throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
       const acceptedAt = await now(tx);
       if (o.expiresAt <= acceptedAt) throw new ConflictError('This quote has expired. Request an updated quote.');
+      await requireSchedule(tx, c.env, o, acceptedAt);
       if (amountCents > 0) {
         const hold = await reserveOrder(tx, { memberId: o.memberId, orderId: o.id, amountCents });
         if (hold.status !== 'RESERVED') throw new ConflictError('This reservation has already closed.');
@@ -422,7 +442,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (sceneEdits.some(edit => edit.second >= o.targetSeconds)) throw new ConflictError('Choose timestamps inside this video.');
       const revised = await change(tx, o, user, 'REVISION_REQUESTED', {
         status: 'REVISION_REQUESTED', revisionNotes: notes, sceneEdits, revisionsUsed: { increment: 1 },
-      }, { version, sceneEdits });
+      }, { version, notes, sceneEdits });
       await queueProduction(tx, c.env, revised);
       return revised;
     });

@@ -15,6 +15,8 @@ import { CreatorProjects } from '../studio-creator-projects.tsx';
 import { SceneChanges } from '../studio-creator-changes.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
 import { StudioHealth } from '../studio-health.tsx';
+import { OwnerReports } from '../studio-updates.tsx';
+import { OrderMemory, DirectionSummary } from '../studio-memory.tsx';
 import { StudioProfit } from '../studio-profit.tsx';
 
 const button = `${primary} min-h-11`;
@@ -40,7 +42,9 @@ function useOrderWrite(done?: (order: BillingOrder) => void) {
     onSettled: () => {
       void client.invalidateQueries({ queryKey: key });
       void client.invalidateQueries({ queryKey: ['billing', workspace.id, user?.id] });
-      if (user?.role === 'OWNER') void client.invalidateQueries({ queryKey: ['studio-health', workspace.id, user.id] });
+      for (const area of user?.role === 'OWNER' ? ['studio-health', 'studio-schedule', 'studio-daily'] : ['studio-updates']) {
+        void client.invalidateQueries({ queryKey: [area, workspace.id, user?.id] });
+      }
     },
   });
 }
@@ -302,6 +306,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
       </section>}
       {cancelled && <p className={hint}>Cancelled {formatDate(order.cancelledAt)} · {order.reason}</p>}
       {delivered && order.approvedVersion && <DeliveryFiles id={order.id} version={order.approvedVersion} rehearsal={rehearsal} />}
+      {!owner && <OrderMemory order={order} />}
       {delivered && !owner && order.kind === 'SAMPLE' && <button type="button" className={other} onClick={newEpisode}>Request an episode quote</button>}
       <fieldset className="min-w-0 space-y-3" disabled={write.isPending}>
         {owner ? <OwnerTasks order={order} submit={submit} paused={paused} /> :
@@ -349,6 +354,7 @@ function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean })
         </p>
         {(creative.kit.audience || creative.kit.tone) && <p className={hint}>{[creative.kit.audience, creative.kit.tone].filter(Boolean).join(' · ')}</p>}
         <p className={hint}>{creative.kit.look} · {creative.kit.voice} voice</p>
+        {creative.direction && <DirectionSummary direction={creative.direction} />}
         {!owner && <Link to={`/orders?new=EPISODE&kit=${encodeURIComponent(order.id)}`} className="inline-flex min-h-11 items-center text-sm font-semibold text-[#087867] underline">Reuse this brand</Link>}
       </section>
     </>}
@@ -478,6 +484,14 @@ export function OrdersPage() {
       <p className="text-xs text-slate-600">Test workspace · All prices are in USD. No real payments are taken.</p>
     </div>
   );
+  const pick = (id: string) => {
+    if (!orders.some(order => order.id === id)) { void list.refetch(); setSelected(id); return; }
+    setSelected(id);
+    requestAnimationFrame(() => {
+      detail.current?.focus({ preventScroll: true });
+      detail.current?.scrollIntoView({ block: 'start' });
+    });
+  };
   const attention = orders.filter((order) => needsAction(order, owner, now)).length;
   return (
     <div className="mx-auto max-w-5xl space-y-5 wrap-anywhere">
@@ -494,15 +508,10 @@ export function OrdersPage() {
         <strong>{workspace.billing === 'sandbox' ? 'Sandbox' : 'Stripe test'}</strong> · All prices are in USD. No real payments are taken.
       </p>
       {notice}
-      <StudioHealth pick={(id) => {
-        if (!orders.some(order => order.id === id)) { void list.refetch(); setSelected(id); return; }
-        setSelected(id);
-        requestAnimationFrame(() => {
-          detail.current?.focus({ preventScroll: true });
-          detail.current?.scrollIntoView({ block: 'start' });
-        });
-      }} />
-      <AutomationControl key={String(list.data?.paused)} owner={owner} paused={list.data?.paused} />
+      <StudioHealth pick={pick} automation={list.data?.automation} />
+      <OwnerReports pick={pick} />
+      {!list.data?.safetyStopped && <AutomationControl key={String(list.data?.paused) + '-' + list.data?.intakeVersion}
+        owner={owner} paused={list.data?.paused} intakeVersion={list.data?.intakeVersion} />}
       {list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}
       {list.data && <StudioProfit orders={orders} />}
       {list.data && (current ? (

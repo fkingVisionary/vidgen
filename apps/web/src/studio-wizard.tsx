@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { request } from './api.ts';
 import { useStudioSession } from './studio-account.tsx';
 import { formatCents } from './studio-billing.ts';
+import { BriefDirection } from './studio-memory.tsx';
+import { cleanDirection, directionDetails } from './studio-memory-model.ts';
 import { ordersUrl } from './studio-orders.ts';
 import { StyleSketch } from './studio-wizard-art.tsx';
 import { cleanKit, defaultKit, kitError, looks, quotePayload, scriptLimit, stepError, validColor, voices, type Draft } from './studio-wizard-data.ts';
@@ -124,6 +126,7 @@ function Brand({ draft, change }: EditProps) {
     </div>
     <p className="sw-hint">These illustrations show a creative direction. Your finished scenes will follow the brief and production format.</p>
     <SavedKit value={kit} apply={kit => change({ kit })}/>
+    <BriefDirection direction={draft.direction} change={direction => change({ direction })} useKit={kit => change({ kit })}/>
     <div className="sw-columns">
       <label className="sw-field">Brand or channel name<input value={kit.name} maxLength={80} placeholder="Optional" onChange={e => update({ name: e.target.value })}/></label>
       <label className="sw-field">Tone<input value={kit.tone} maxLength={120} placeholder="Curious and conversational" onChange={e => update({ tone: e.target.value })}/></label>
@@ -169,6 +172,7 @@ function Narration({ draft, change, native }: EditProps & { native: boolean }) {
 
 function Review({ draft, edit }: { draft: Draft; edit: (index: number) => void }) {
   const kit = cleanKit(draft.kit);
+  const direction = draft.direction && cleanDirection(draft.direction);
   const blocks = [
     ['Story', draft.brief.trim()],
     ['Brand', [kit.name, looks[kit.look].label, kit.color, kit.tone, kit.audience, !draft.standard && draft.style.trim()].filter(Boolean).join(' · ')],
@@ -181,6 +185,10 @@ function Review({ draft, edit }: { draft: Draft; edit: (index: number) => void }
         <p>{content}</p>
       </section>
     ))}
+    {direction && <section className="sw-review">
+      <div><h3>Creative direction</h3><button type="button" className="sw-link" aria-label="Edit creative direction" onClick={() => edit(1)}>Edit</button></div>
+      {directionDetails(direction).map(([term, value]) => <p key={term}><strong>{term}</strong> {value}</p>)}
+    </section>}
     <p className="sw-hint">Requesting a quote is free. You choose whether to reserve funds after reviewing it.</p>
   </>;
 }

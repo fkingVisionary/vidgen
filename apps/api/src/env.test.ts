@@ -7,6 +7,15 @@ import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingS
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
 
 describe('parseEnv', () => {
+  it('validates studio headroom, retries, anomaly thresholds and reporting timezone', () => {
+    expect(parseEnv(base)).toMatchObject({ STUDIO_REPORT_TIMEZONE: 'Australia/Brisbane', STUDIO_BURST_CAP_CENTS: 0,
+      STUDIO_AUTO_RECOVERIES: 2, STUDIO_RESERVED_SLOTS: 0, STUDIO_SPIKE_MIN_CENTS: 100, STUDIO_SPIKE_MULTIPLIER: 3 });
+    for (const invalid of [{ STUDIO_REPORT_TIMEZONE: 'Mars/Olympus' }, { STUDIO_RESERVED_SLOTS: '1' },
+      { STUDIO_BURST_CAP_CENTS: '-1' }, { STUDIO_SPIKE_MIN_CENTS: '0' }, { STUDIO_SPIKE_MULTIPLIER: '1' },
+      { STUDIO_AUTO_RECOVERIES: '6' }]) expect(() => parseEnv({ ...base, ...invalid })).toThrow(EnvError);
+    expect(parseEnv({ ...base, STUDIO_ORDER_LIMIT: '3', STUDIO_RESERVED_SLOTS: '1' }).STUDIO_RESERVED_SLOTS).toBe(1);
+  });
+
   it('only enables generation for an explicitly budgeted, dedicated native studio', () => {
     expect(parseEnv(base).STUDIO_FULFILLMENT).toBe('off');
     const customer = {

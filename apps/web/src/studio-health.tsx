@@ -1,3 +1,4 @@
+import { StudioSafety } from './studio-safety.tsx';
 import type { StudioHealthView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -121,7 +122,7 @@ function Diagnostics({ data, pick }: { data: StudioHealthView } & PickOrder) {
 }
 
 /** A refreshed version invalidates an earlier confirmation, even if intake has since returned to its old state. */
-export function StudioHealth({ pick }: PickOrder) {
+export function StudioHealth({ pick, automation }: PickOrder & { automation?: 'native' | 'rehearsal' }) {
   const { user, workspace } = useStudioSession();
   const enabled = user?.role === 'OWNER' && workspace.kind === 'customer' && (workspace.billing === 'sandbox' || workspace.billing === 'stripe_test');
   const client = useQueryClient();
@@ -148,6 +149,7 @@ export function StudioHealth({ pick }: PickOrder) {
   const data = health.data;
   if (health.isError || health.isPaused) return (
     <section className={card + ' space-y-3'}>
+      {automation && <StudioSafety pick={pick} />}
       <p role="alert" className="text-sm text-amber-900">Couldn’t verify intake or available budget. Refresh before making changes.</p>
       <button className={secondary + ' min-h-11'} type="button" disabled={health.isFetching} onClick={() => void health.refetch()}>Retry checks</button>
     </section>
@@ -156,6 +158,7 @@ export function StudioHealth({ pick }: PickOrder) {
   const { intake: { closed, version }, slots, capacity, mode } = data;
   return (
     <section aria-label="Studio health" className={card}>
+      {data.safety && <StudioSafety key={data.safety.activeId} status={data.safety} pick={pick} />}
       <div className={capacity ? 'grid items-start gap-3 md:grid-cols-[2fr_3fr] md:gap-6' : undefined}>
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -166,7 +169,7 @@ export function StudioHealth({ pick }: PickOrder) {
               </h2>
               <p className={help}>{slots.used} of {slots.limit} {slots.limit === 1 ? 'slot' : 'slots'} in use{slots.used >= slots.limit && ' · At capacity'}</p>
             </div>
-            <fieldset disabled={change.isPending} className="flex min-w-0 flex-wrap gap-2">
+            {!data.safety?.activeId && <fieldset disabled={change.isPending} className="flex min-w-0 flex-wrap gap-2">
               {closed && confirmVersion === version ? <>
                 <button className={primary + ' min-h-11'} type="button" onClick={() => change.mutate({ closed: false, version })}>Confirm reopening</button>
                 <button className={secondary + ' min-h-11'} type="button" onClick={() => setConfirmVersion(null)}>Back</button>
@@ -174,7 +177,7 @@ export function StudioHealth({ pick }: PickOrder) {
                 onClick={() => closed ? setConfirmVersion(version) : change.mutate({ closed: true, version })}>
                 {closed ? 'Reopen intake' : 'Close intake'}
               </button>}
-            </fieldset>
+            </fieldset>}
           </div>
           <p className={help}>Closing intake stops new briefs and quote acceptances. Existing orders stay active.</p>
           {change.isPending && <p className={help} role="status">Updating intake…</p>}

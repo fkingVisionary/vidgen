@@ -90,12 +90,15 @@ export async function renderOrderSample(c: AppContainer, input: BillingOrder, ru
   signal.throwIfAborted();
   // The worker may carry a snapshot from before a cancellation or revision.
   const order = await current(c, input.id, run);
-  const { kit, script } = Creative.parse(order.creative);
+  const { kit, script, direction } = Creative.parse(order.creative);
   const edits = Edits.parse(order.sceneEdits ?? []);
   ensure(script.length <= 700 && edits.every(e => e.second < 30) && (!edits.length || run.version > 1));
   const planningModel = sampleModel(env, order);
   ensure(planningModel !== reviewModel && reviewModel !== env.AI_MODEL, 'This sample needs an independent visual reviewer.');
-  const directions = { brief: order.brief, style: order.style, kit, script, notes: order.revisionNotes, edits };
+  // Keep the original cache key for older orders. Only direction approved
+  // on this brief goes to planning and review. Never read a live profile.
+  const directions = { brief: order.brief, style: order.style, kit, script, notes: order.revisionNotes, edits,
+    ...(direction && { direction }) };
   const fingerprint = digest(['sample-v1', run.id, run.version, order.id, directions, planningModel, reviewModel,
     env.ANIMATION_LOOK_THRESHOLD, image.defaults.model, voice.defaults.model, voiceId]);
   const scope = { orderId: order.id, runId: run.id, version: run.version, fingerprint };
@@ -126,6 +129,7 @@ export async function renderOrderSample(c: AppContainer, input: BillingOrder, ru
         'Return a short public title and exactly three ten-second beats in order. Use a hook, a development and a payoff.',
         'Write 17 to 22 natural spoken English words per beat with no tags. Each visual describes one concrete matching composition.',
         'Keep visual continuity. Do not expose private notes, contact details or production instructions in any output.',
+        ...(direction ? ['Use direction as creative preferences within these constraints. Keep recurring characters consistent, respect exclusions and let explicit revision notes take precedence.'] : []),
         'Only change the indicated beat indexes in revisions. If unsafe, unsupported or unsuitable for an original illustration, return safe=false.',
       ].join(' '),
       messages: [{ role: 'user', content: JSON.stringify({ ...directions, changeIndexes: changed,

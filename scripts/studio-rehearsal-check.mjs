@@ -13,9 +13,17 @@ export async function checkDelivery(client, owner, signal) {
   assert.equal(before.audit.checkedAccounts, 1);
   assert.equal(before.capacity.freeCents, 2000);
   await assert.rejects(client(root + '/health'), /HTTP 403/);
+  await assert.rejects(client(root + '/schedule'), /HTTP 403/);
+  assert.equal((await owner(root + '/schedule')).queueCount, 0);
 
-  const brief = { requestId: randomUUID(), kind: 'SAMPLE', brief: 'Why do leaves change colour in autumn?', standard: true };
+  const initial = await client(root + '/memory');
+  const saved = await client(root + '/memory', { version: initial.version,
+    profile: { structure: 'explainer', pace: 'brisk', characters: 'A botanist', visuals: '', narration: '', avoid: [] } });
+  const kit = { name: 'Seasonal science', audience: 'Gardeners', tone: 'Curious', look: 'paper', voice: 'warm', color: '#227755' };
+  const brief = { requestId: randomUUID(), kind: 'SAMPLE', brief: 'Why do leaves change colour in autumn?', standard: true,
+    creative: { kit, script: '', direction: saved.profile } };
   const quote = await client(root, brief);
+  assert.equal(quote.creative.direction.characters, 'A botanist');
   assert.equal((await client(root, brief)).id, quote.id);
   assert.equal(quote.status, 'QUOTED');
   assert.equal(quote.totalCents, 1800);
@@ -56,6 +64,18 @@ export async function checkDelivery(client, owner, signal) {
   const [account] = (await client('/api/billing')).accounts;
   assert.equal(account.availableCents, 3200);
   assert.equal(account.reservedCents, 0);
+  const rated = await client(path + '/experience', {
+    version: saved.version, remember: true, feedback: { score: 5, note: '', dislikes: ['Fast zooms'] },
+  });
+  assert.deepEqual(rated.profile.avoid, ['Fast zooms']);
+  assert.deepEqual((await client(path)).creative.direction.avoid, []);
+  const updates = await client(root + '/updates');
+  assert.ok(updates.unread > 0);
+  await client(root + '/updates/seen', { through: updates.asOf });
+  assert.equal((await client(root + '/updates')).unread, 0);
+  const report = await owner(root + '/daily');
+  assert.equal(report.days.reduce((sum, day) => sum + day.revenueCents, 0), 1800);
+  assert.equal(report.days.reduce((sum, day) => sum + day.delivered, 0), 1);
   const after = await status();
   assert.equal(after.audit.issueCount, 0);
   assert.equal(after.audit.checkedOrders, 1);
@@ -65,6 +85,14 @@ export async function checkDelivery(client, owner, signal) {
   assert.equal(after.slots.used, 0);
   const reopened = await owner(root + '/intake', { closed: false, version: closed.version });
   assert.equal(reopened.closed, false);
+  const { activeId } = await owner(root + '/safety/stop', {});
+  assert.ok(activeId);
+  await assert.rejects(owner(root + '/automation-pause', { paused: false, intakeVersion: reopened.version }), /HTTP 409/);
+  await owner(root + '/safety/review', { activeId, reviewed: true });
+  const reviewed = await status();
+  assert.equal(reviewed.paused, true);
+  assert.equal(reviewed.intake.closed, true);
+  console.log('Verified creative preferences, delivery updates, daily totals and emergency stop.');
   console.log('One brief, clean billing checks and unused budget released.');
   console.log('Passed quote, reservation, production, QA, approval and repeat download. The test charge settled once.');
 }

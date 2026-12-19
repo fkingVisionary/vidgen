@@ -1,3 +1,5 @@
+import type { StudioDirection } from './studio-memory.ts';
+
 /** The quoted and collected amounts are integer USD cents. */
 export type BillingOrderKind = 'SAMPLE' | 'EPISODE';
 export type StudioKit = {
@@ -8,7 +10,7 @@ export type StudioKit = {
   voice: 'studio' | 'warm' | 'bright';
   color: string;
 };
-export type OrderCreative = { kit: StudioKit; script: string };
+export type OrderCreative = { direction?: StudioDirection; kit: StudioKit; script: string };
 export type SceneEdit = { second: number; note: string };
 export type OrderForecast = {
   pricing: 'fixed' | 'adaptive';
@@ -31,6 +33,8 @@ export type OrderEconomics = {
   simulated: boolean;
 };
 export interface OrderProductionView {
+  recoveryCount?: number;
+  retryAt?: string;
   etaAt?: string;
   mode: 'native' | 'rehearsal';
   state: 'QUEUED' | 'RUNNING' | 'QA' | 'REVIEW' | 'HELD' | 'CANCELLED' | 'DELIVERED';
@@ -114,6 +118,8 @@ export interface StudioOffer {
 }
 
 export interface BillingOrdersView {
+  intakeVersion?: number;
+  safetyStopped?: boolean;
   intakeClosed?: boolean;
   adaptive?: boolean;
   nativeSamples?: boolean;
@@ -126,6 +132,7 @@ export interface BillingOrdersView {
 
 /** Owner-only snapshot. The public project list exposes only intakeClosed. */
 export interface StudioHealthView {
+  safety?: StudioSafetyView;
   checkedAt: string;
   intake: { closed: boolean; version: number };
   mode: 'off' | 'rehearsal' | 'native';
@@ -141,4 +148,22 @@ export interface StudioHealthView {
   checks: { label: string; state: 'ok' | 'warning' | 'blocked'; message: string }[];
   attentionCount: number;
   attention: { orderId: string; code: string; urgent: boolean; message: string }[];
+}
+
+/** No member identifiers, request contents or processor references. */
+export interface StudioSafetyView {
+  activeId: string | null;
+  burstCapCents: number;
+  burstUsedCents: number;
+  spikeMultiplier: number;
+  spikeMinCents: number;
+  incidents: {
+    id: string;
+    reason: 'EMERGENCY' | 'OVERRUN' | 'SPIKE' | 'BURST';
+    orderId: string | null;
+    observedMicros: string | null;
+    limitMicros: string | null;
+    createdAt: string;
+    resolvedAt: string | null;
+  }[];
 }

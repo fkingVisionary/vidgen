@@ -1,4 +1,5 @@
 import type { BillingOrderKind } from '@docengine/core';
+import { restorableDirection } from './studio-memory-model.ts';
 import { looks, quotePayload, voices, type Draft } from './studio-wizard-data.ts';
 
 const prefix = 'studio:brief:v1:';
@@ -44,6 +45,7 @@ function valid({ draft, step, savedAt, requestId }: SavedBrief, now: number) {
     Number.isInteger(step) && step >= 0 && step <= 3 &&
     (requestId === null || (typeof requestId === 'string' && uuid.test(requestId))) &&
     (draft?.kind === 'SAMPLE' || draft?.kind === 'EPISODE') && typeof draft.standard === 'boolean' &&
+    (draft.direction === undefined || restorableDirection(draft.direction)) &&
     text(draft.brief, 5000) && text(draft.script, 5000) && text(draft.style, 500) && text(draft.minutes, 24) &&
     kit && text(kit.name, 80) && text(kit.audience, 200) && text(kit.tone, 120) && text(kit.color, 7) &&
     typeof kit.look === 'string' && Object.hasOwn(looks, kit.look) && typeof kit.voice === 'string' && Object.hasOwn(voices, kit.voice);

@@ -128,6 +128,34 @@ async function preview(buyer: Account, path: string, version: number) {
 }
 
 describe('sandbox order production through the full HTTP app', () => {
+  it('stops intake and spending together, keeping both paused after review and blocking stale resumes', async () => {
+    const { owner, buyer, path } = await setup();
+    await topUp(owner, buyer);
+    const stop = orders + '/safety/stop';
+    const review = orders + '/safety/review';
+    const resume = orders + '/automation-pause';
+    const intake = orders + '/intake';
+    expect((await call(buyer, stop, {})).statusCode).toBe(403);
+    const { activeId } = (await call(owner, stop, {})).json();
+    expect((await call(owner, stop, {})).json()).toEqual({ activeId });
+    expect((await call(owner, orders + '/health')).json().safety).toMatchObject({
+      activeId, incidents: [{ id: activeId, reason: 'EMERGENCY', resolvedAt: null }],
+    });
+    expect((await call(buyer, orders)).body).not.toMatch(/intakeVersion|safetyStopped|EMERGENCY/);
+    expect((await call(buyer, path + '/accept', accept)).statusCode).toBe(409);
+    expect((await call(owner, resume, { paused: false, intakeVersion: 1 })).statusCode).toBe(409);
+    expect((await call(owner, intake, { closed: false, version: 1 })).statusCode).toBe(409);
+    expect((await call(buyer, review, { activeId, reviewed: true })).statusCode).toBe(403);
+    expect((await call(owner, review, { activeId: randomUUID(), reviewed: true })).statusCode).toBe(409);
+    expect((await call(owner, review, { activeId, reviewed: true })).json()).toEqual({ activeId: null, paused: true, closed: true });
+    expect((await call(owner, orders)).json()).toMatchObject({ paused: true, intakeClosed: true, intakeVersion: 2 });
+    expect((await call(owner, resume, { paused: false, intakeVersion: 1 })).statusCode).toBe(409);
+    expect((await call(owner, resume, { paused: false, intakeVersion: 2 })).statusCode).toBe(200);
+    expect((await call(owner, intake, { closed: false, version: 2 })).statusCode).toBe(200);
+    expect((await call(buyer, path + '/accept', accept)).statusCode).toBe(200);
+    expect(await db.studioSafetyEvent.findMany()).toMatchObject([{ actorId: owner.id, resolvedBy: owner.id }]);
+  });
+
   it('deduplicates concurrent submissions per account, rejects a conflicting retry and recovers a lost response after closure', async () => {
     const { buyer, owner } = await setup();
     const other = await invite(owner);
@@ -300,6 +328,13 @@ describe('sandbox order production through the full HTTP app', () => {
     expect((await order(owner, target, data)).production).toMatchObject({ pendingCents: 0, spentCents: 1, state: 'HELD' });
     expect((await call(owner, target, data)).statusCode).toBe(409);
     expect(await db.orderSpend.findUnique({ where: { id: receipt.id } })).toMatchObject({ spentMicros: 3300n, basis: 'REVIEWED_MAXIMUM' });
+    const zero = await db.orderSpend.create({ data: {
+      productionId: run.id, operationKey: 'zero', operation: 'voice', service: 'elevenlabs', model: 'fixture', maximumMicros: 0n,
+    } });
+    expect((await order(owner, path)).production).toMatchObject({ pendingCents: 0, canRetry: false });
+    expect((await order(owner, target, { ...data, id: zero.id, maximumMicros: '0' })).production).toMatchObject({
+      spentCents: 1, pendingCents: 0, state: 'HELD', canRetry: true,
+    });
     expect(await wallet(buyer)).toMatchObject({ availableCents: 3200, reservedCents: 1800 });
     expect(await db.job.count()).toBe(0);
   });

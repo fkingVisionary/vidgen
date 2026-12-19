@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { blankDirection } from './studio-memory-model.ts';
 import { defaultKit, type Draft } from './studio-wizard-data.ts';
 import { briefKey, clearBriefDrafts, forgetBrief, latestBriefLink, loadBrief, rememberBrief, snapshot } from './studio-wizard-drafts.ts';
 
@@ -84,6 +85,24 @@ describe('tab draft recovery', () => {
     expect(loadBrief(key)).toEqual(newer);
     forgetBrief(key, newer.requestId!);
     expect(loadBrief(key)).toBeNull();
+  });
+
+  it('restores chosen direction and rotates the request only for a changed or removed instruction', () => {
+    const direction = { ...blankDirection, visuals: 'Sunrise', avoid: ['Fade to black'] };
+    const first = snapshot({ ...draft, direction }, 3, null, true);
+    rememberBrief(key, first);
+    const restored = loadBrief(key)!;
+    expect(restored.draft.direction).toEqual(direction);
+    const equivalent = { ...direction, visuals: ' Sunrise ', avoid: ['Fade to black', '', 'fade TO black'] };
+    expect(snapshot({ ...draft, direction: equivalent }, 3, restored, true).requestId).toBe(first.requestId);
+    for (const changed of [undefined, { ...direction, visuals: 'Dusk' }, { ...direction, avoid: ['Jump cuts'] }]) {
+      expect(snapshot({ ...draft, direction: changed }, 3, restored, true).requestId).not.toBe(first.requestId);
+    }
+    for (const invalid of [null, { ...direction, pace: 'constructor' }, { ...direction, avoid: [false] },
+      { ...direction, visuals: 'x'.repeat(501) }, { ...direction, avoid: [' '.repeat(1500)] }]) {
+      storage.set(key, JSON.stringify({ ...first, draft: { ...draft, direction: invalid } }));
+      expect(loadBrief(key)).toBeNull();
+    }
   });
 
   it('keeps retries safe in memory if session storage is blocked', () => {

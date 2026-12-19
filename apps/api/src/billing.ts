@@ -148,9 +148,10 @@ async function closeClient(c: AppContainer, actorId: string, memberId: string) {
     await tx.billingOrderEvent.updateMany({ where: { order: { memberId } }, data: { details: {} } });
     await tx.billingDelivery.updateMany({ where: { order: { memberId } }, data: { snapshot: {} } });
     await tx.billingOrder.updateMany({ where: { memberId }, data: { brief: '[removed]', style: '[removed]', revisionNotes: null, reason: null,
-      creative: Prisma.DbNull, sceneEdits: Prisma.DbNull, requestId: null, requestDigest: null } });
+      creative: Prisma.DbNull, sceneEdits: Prisma.DbNull, satisfaction: Prisma.DbNull, requestId: null, requestDigest: null } });
     await tx.studioMember.update({ where: { id: memberId }, data: {
       email: 'closed-' + memberId + '@account.invalid', name: 'Closed account', passwordHash: 'closed', active: false, brandKit: Prisma.DbNull,
+      creativeMemory: Prisma.DbNull, memoryVersion: 0, updatesSeenAt: null,
     } });
     await tx.billingProfile.update({ where: { memberId }, data: { closedBy: actorId, closedAt: new Date() } });
   });
@@ -193,13 +194,17 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
         select: { id: true, kind: true, brief: true, targetSeconds: true, style: true, status: true, quoteVersion: true,
           priceCents: true, creditCents: true, revisionLimit: true, revisionsUsed: true, deliveryDays: true, expiresAt: true,
           acceptedAt: true, startedAt: true, approvedVersion: true, revisionNotes: true, deliveredAt: true, creative: true, sceneEdits: true,
+          satisfaction: true, events: { where: { action: 'REVISION_REQUESTED' }, orderBy: { createdAt: 'asc' },
+            select: { details: true, createdAt: true } },
           cancelledAt: true, createdAt: true, updatedAt: true,
           deliveries: { select: { version: true, createdAt: true, checksum: true } } },
       });
       const receipts = await tx.billingReceipt.findMany({ where: { memberId }, orderBy: { createdAt: 'asc' },
         select: { id: true, orderId: true, amountCents: true, kind: true, createdAt: true, lot: { select: { expiresAt: true } } } });
-      const { brandKit } = await tx.studioMember.findUniqueOrThrow({ where: { id: memberId }, select: { brandKit: true } });
-      return { exportedAt: new Date(), currency: 'USD', mode, profile, orders, receipts, brandKit,
+      const { brandKit, creativeMemory, updatesSeenAt } = await tx.studioMember.findUniqueOrThrow({
+        where: { id: memberId }, select: { brandKit: true, creativeMemory: true, updatesSeenAt: true },
+      });
+      return { exportedAt: new Date(), currency: 'USD', mode, profile, orders, receipts, brandKit, creativeMemory, updatesSeenAt,
         deletionRequestedAt: p?.deletionRequestedAt ?? null, plan: await plan(c, tx, memberId, p) };
     });
     return reply.header('content-disposition', 'attachment; filename="studio-account.json"').send(body);

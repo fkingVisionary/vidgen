@@ -10,20 +10,25 @@ import { formatCents } from './studio-billing.ts';
 import { ordersUrl, type OrderProduction } from './studio-orders.ts';
 
 /** Pause immediately. Resuming can incur provider charges, so require an explicit second tap. */
-export function AutomationControl({ owner, paused }: { owner: boolean; paused?: boolean }) {
+export function AutomationControl({ owner, paused, intakeVersion }: { owner: boolean; paused?: boolean; intakeVersion?: number }) {
   const client = useQueryClient();
   const { user, workspace } = useStudioSession();
   const key = ['billing-orders', workspace.id, user?.id];
   const [confirm, setConfirm] = useState(false);
   const change = useMutation({
-    mutationFn: (value: boolean) => request<{ paused: boolean }>('POST', ordersUrl + '/automation-pause', { paused: value }),
-    retry: false,
+    mutationFn: (value: boolean) => request<{ paused: boolean }>('POST', ordersUrl + '/automation-pause',
+      value ? { paused: true } : { paused: false, intakeVersion }),
+    retry: false, networkMode: 'always',
     onSuccess: async (saved) => {
       await client.cancelQueries({ queryKey: key });
       client.setQueryData<BillingOrdersView>(key, (old) => old && { ...old, paused: saved.paused });
       setConfirm(false);
     },
-    onSettled: () => client.invalidateQueries({ queryKey: key }),
+    onSettled: () => Promise.all([
+      client.invalidateQueries({ queryKey: key }),
+      client.invalidateQueries({ queryKey: ['studio-health', workspace.id, user?.id] }),
+      client.invalidateQueries({ queryKey: ['studio-schedule', workspace.id, user?.id] }),
+    ]),
   });
   if (!owner || typeof paused !== 'boolean') return null;
   return (
@@ -123,7 +128,13 @@ export function OrderProgress({ production, owner }: { production: OrderProducti
       </div>
       <Progress state={production.state} />
       <p role="status" className="text-sm leading-relaxed text-stone-700">{production.stage}</p>
-      {production.etaAt && Date.parse(production.etaAt) > Date.now() && ['QUEUED', 'RUNNING', 'QA'].includes(production.state) && (
+      {production.retryAt && !held && ['QUEUED', 'RUNNING', 'QA'].includes(production.state) && (
+        <p className="rounded-lg bg-amber-100 p-3 text-sm text-amber-950">
+          Recovery scheduled for {formatDate(production.retryAt)}. No action needed.
+        </p>
+      )}
+      {owner && !!production.recoveryCount && <p className="text-xs text-stone-600">Automatic recoveries scheduled · {production.recoveryCount}</p>}
+      {!production.retryAt && production.etaAt && Date.parse(production.etaAt) > Date.now() && ['QUEUED', 'RUNNING', 'QA'].includes(production.state) && (
         <div className="border-t border-stone-200 pt-3">
           <p className="text-sm font-medium">Estimated finish {formatDate(production.etaAt)}</p>
           <p className="mt-1 text-xs text-stone-600">Based on earlier production runs. Your quoted deadline is shown separately.</p>

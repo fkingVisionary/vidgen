@@ -1,4 +1,5 @@
 import type { BillingOrderKind, OrderCreative, StudioKit } from '@docengine/core';
+import { cleanDirection, directionIssue } from './studio-memory-model.ts';
 
 export const defaultKit: StudioKit = { name: '', audience: '', tone: '', look: 'editorial', voice: 'studio', color: '#087867' };
 export const looks = {
@@ -38,7 +39,7 @@ export function stepError(step: number, draft: Draft) {
   }
   if (step === 1) {
     if (!draft.standard && draft.style.length > 500) return 'Keep your custom direction within 500 characters.';
-    return kitError(draft.kit);
+    return kitError(draft.kit) || (draft.direction ? directionIssue(draft.direction) : '');
   }
   if (step === 2 && draft.script.length > scriptLimit(draft.kind)) return 'Shorten the script to ' + scriptLimit(draft.kind).toLocaleString('en-US') + ' characters before continuing.';
   return '';
@@ -47,7 +48,10 @@ export function stepError(step: number, draft: Draft) {
 /** Never include client-side prices, credits, approval or automation settings in a quote request. */
 export function quotePayload(draft: Draft) {
   const kit = cleanKit(draft.kit);
-  const shared = { kind: draft.kind, brief: draft.brief.trim(), creative: { kit, script: draft.script.trim() } };
+  const direction = draft.direction && cleanDirection(draft.direction);
+  const shared = { kind: draft.kind, brief: draft.brief.trim(), creative: {
+    kit, script: draft.script.trim(), ...(direction && { direction }),
+  } };
   if (draft.standard) return { ...shared, standard: true };
   const style = draft.style.trim() || [looks[kit.look].label, voices[kit.voice].label + ' narration', kit.tone].filter(Boolean).join(' · ');
   return { ...shared, style, targetSeconds: draft.kind === 'SAMPLE' ? 30 : Number(draft.minutes) * 60 };

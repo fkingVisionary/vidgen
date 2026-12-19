@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { useStudioSession } from './studio-account.tsx';
+import { BuyerUpdates } from './studio-updates-inbox.tsx';
 import './studio-creator.css';
 
 export function CreatorShell({ children }: { children: ReactNode }) {
@@ -33,12 +34,13 @@ export function CreatorShell({ children }: { children: ReactNode }) {
             </svg>
             <span className="truncate">{workspace.name}</span>
           </Link>
-          <nav aria-label="Client workspace" className="order-last col-span-2 flex h-full gap-7 sm:order-none sm:col-span-1">
+          <nav aria-label="Client workspace" className="order-last col-span-2 flex h-full gap-5 sm:order-none sm:col-span-1">
             {([['/orders', 'Projects'], ['/billing', 'Billing']] as const).map(([route, label]) => (
               <NavLink key={route} to={route} className="inline-flex min-h-11 items-center border-b-2 border-transparent px-1 text-sm font-medium text-slate-500 hover:text-slate-900 aria-[current=page]:border-[#087867] aria-[current=page]:text-[#087867]">
                 {label}
               </NavLink>
             ))}
+            <BuyerUpdates />
           </nav>
           <div className="flex items-center justify-end gap-3">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-900">

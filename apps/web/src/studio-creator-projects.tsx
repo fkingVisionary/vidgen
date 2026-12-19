@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { useStudioSession } from './studio-account.tsx';
 import { formatCents, useBilling } from './studio-billing.ts';
 import { projectGroup, projectShelf, projectTiming, titleOf, type ProjectFilter } from './studio-creator.ts';
+import { CreativeProfile } from './studio-memory.tsx';
 import { needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
 import { latestBriefLink } from './studio-wizard-drafts.ts';
 import { StyleSketch } from './studio-wizard-art.tsx';
@@ -109,7 +110,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
       {draftUrl && <Link className="inline-flex min-h-11 items-center gap-2 font-semibold hover:underline" to={draftUrl}>Continue draft <Arrow /></Link>}
     </div>
   );
-  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}<EmptyStudio settings={data} /></div>;
+  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}<EmptyStudio settings={data} /><CreativeProfile /></div>;
   return (
     <div className="space-y-7">
       <header className="flex flex-wrap items-end justify-between gap-5">
@@ -123,6 +124,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
         </div>}
       </header>
       {draftBanner}
+      {!isClosing && <CreativeProfile />}
       {isClosing && <p className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">Account deletion is pending. You can still view your existing orders.</p>}
       <section className="creator-card grid grid-cols-2 gap-px overflow-hidden sm:grid-cols-4" aria-label="Filter projects">
         {modes.map(([key, name]) => {

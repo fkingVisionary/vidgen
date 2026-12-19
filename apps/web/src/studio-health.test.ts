@@ -46,6 +46,22 @@ describe('owner order health', () => {
     expect(html).not.toContain('Reopen intake');
   });
 
+  it('shows the active incident and keeps reopening unavailable until the owner reviews it', () => {
+    const stopped: StudioHealthView = {
+      ...sample, mode: 'native', paused: true, intake: { closed: true, version: 3 },
+      safety: {
+        activeId: 'incident', burstCapCents: 200, burstUsedCents: 170, spikeMultiplier: 3, spikeMinCents: 100,
+        incidents: [{ id: 'incident', reason: 'SPIKE', orderId: '12345678-extra', observedMicros: '1500001',
+          limitMicros: '1500000', createdAt: sample.checkedAt, resolvedAt: null }],
+      },
+    };
+    const html = render(stopped);
+    for (const text of ['New orders and spending stopped', 'Check order 12345678', '$1.500001',
+      'Clear stop and stay paused', 'Needs review']) expect(html).toContain(text);
+    expect(html).not.toMatch(/Reopen intake|12345678-extra/);
+    expect(render(stopped, 'CLIENT')).toBe('');
+  });
+
   it('shows paid generation risk even when intake is closed and an overage has exhausted all capacity', () => {
     const html = render({ ...sample, intake: { closed: true, version: 3 }, mode: 'native', paused: true,
       slots: { used: 4, limit: 4 }, capacity: { ...sample.capacity!, usedCents: 1200, freeCents: 0 } });

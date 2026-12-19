@@ -57,8 +57,9 @@ export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commissi
   }
   const editorialBrief = [order.style, `Target duration ${order.targetSeconds} seconds.`];
   if (order.creative) {
-    const { kit, script } = Creative.parse(order.creative);
+    const { kit, script, direction } = Creative.parse(order.creative);
     editorialBrief.push('Audience, design and narration preferences ' + JSON.stringify(kit));
+    if (direction) editorialBrief.push('Story structure, pacing, recurring characters, visuals, narration and exclusions ' + JSON.stringify(direction));
     if (script) editorialBrief.push('Treat this draft as creative direction. Verify factual claims independently. ' + JSON.stringify(script));
   }
   if (revision && order.revisionNotes) editorialBrief.push(`Client revision request ${JSON.stringify(order.revisionNotes)}`);

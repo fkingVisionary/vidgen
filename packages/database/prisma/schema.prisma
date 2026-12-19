@@ -3626,12 +3626,29 @@ model StudioBinding {
   accounts    Boolean  @default(false)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   fulfillmentMode String? @map("fulfillment_mode")
+  safetyStopId String? @map("safety_stop_id") @db.Uuid
   intakeClosed Boolean @default(false) @map("intake_closed")
   intakeVersion Int @default(0) @map("intake_version")
   productionPaused Boolean @default(false) @map("production_paused")
   billingMode String? @map("billing_mode")
   stripeTestPrices String? @map("stripe_test_prices")
   @@map("studio_binding")
+}
+
+/// Owner-facing incident log. No request text, external identifiers or provider payloads.
+model StudioSafetyEvent {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  reason          String
+  orderId         String?  @map("order_id") @db.Uuid
+  actorId         String?  @map("actor_id") @db.Uuid
+  observedMicros  BigInt?  @map("observed_micros")
+  limitMicros     BigInt?  @map("limit_micros")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedBy      String?  @map("resolved_by") @db.Uuid
+  resolvedAt      DateTime? @map("resolved_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("studio_safety_events")
 }
 
 model StudioHeartbeat {
@@ -3644,6 +3661,9 @@ model StudioHeartbeat {
 }
 
 model StudioMember {
+  creativeMemory Json? @map("creative_memory")
+  memoryVersion Int @default(0) @map("memory_version")
+  updatesSeenAt DateTime? @map("updates_seen_at") @db.Timestamptz(3)
   brandKit     Json?    @map("brand_kit")
   id           String   @id @default(uuid(7)) @db.Uuid
   email        String   @unique
@@ -3866,6 +3886,7 @@ model StripeTestEvent {
 }
 
 model BillingOrder {
+  satisfaction        Json?
   requestId           String?   @map("request_id") @db.Uuid
   requestDigest       String?   @map("request_digest")
   creative            Json?
@@ -3946,6 +3967,7 @@ model BillingDelivery {
 
 /// Durable work item. Each buyer revision gets a fresh identity and shares the original order budget.
 model OrderProduction {
+  recoveryCount   Int      @default(0) @map("recovery_count")
   id              String   @id @default(uuid(7)) @db.Uuid
   orderId         String   @map("order_id") @db.Uuid
   version         Int
@@ -3990,5 +4012,6 @@ model OrderSpend {
 
   @@unique([productionId, operationKey])
   @@index([createdAt])
+  @@index([service, operation, model, stage, createdAt], map: "order_spend_comparison_idx")
   @@map("order_spend")
 }

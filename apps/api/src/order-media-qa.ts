@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import type { StorageProvider } from '@docengine/providers';
+import { ProviderError, type StorageProvider } from '@docengine/providers';
 import { DETECT_FILTERS, DETECT_THRESHOLDS, parseDetections } from '@docengine/render';
 import { z } from 'zod';
 
 type File = { key: string; size: number; checksum: string };
 const run = promisify(execFile);
 export class MediaFailure extends Error {}
+export class TransientMediaFailure extends MediaFailure {}
 const damaged = () => new MediaFailure('The complete master could not be decoded.');
 const changed = () => new MediaFailure('The stored master does not match this version.');
 const maxDrift = 0.15;
@@ -145,6 +146,12 @@ export async function inspectOrderMedia(
   } catch (error) {
     if (signal?.aborted) throw new MediaFailure('The media check was cancelled.');
     if (error instanceof MediaFailure) throw error;
+    if (error instanceof ProviderError && error.retryable && !error.meta) {
+      throw new TransientMediaFailure('The stored master was temporarily unavailable.');
+    }
+    if (error instanceof Error && 'code' in error && ['EAGAIN', 'EMFILE', 'ENFILE'].includes(String(error.code))) {
+      throw new TransientMediaFailure('The media worker was temporarily unavailable.');
+    }
     throw new MediaFailure('The master could not be verified. Check the stored file and media tools.');
   }
 }
