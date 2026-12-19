@@ -194,7 +194,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     const input = Accept.parse(req.body);
     return guard(req, input.token, async () => {
       const passwordHash = await hashPassword(input.password);
-      const member = await db.$transaction(async tx => {
+      const { member, restoreSample } = await db.$transaction(async tx => {
         // Match the lock order used by teamChange when an owner replaces or revokes an invitation.
         await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
         const [invite] = await tx.$queryRaw<{ id: string; email: string; role: string }[]>`
@@ -205,11 +205,15 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
         const client = await tx.studioMember.create({ data: { email: invite.email, role: invite.role, name: input.name, passwordHash } });
         if (client.role === 'CLIENT') {
           const row = await tx.studioProspect.findUnique({ where: { inviteId: invite.id } });
-          if (row?.status === 'invited' && row.email === client.email) await claimProspect(tx, row, client);
+          if (row?.status === 'invited' && row.email === client.email) {
+            await claimProspect(tx, row, client);
+            return { member: client, restoreSample: true };
+          }
         }
-        return client;
+        return { member: client, restoreSample: false };
       });
-      return start(reply, Member.parse(member));
+      const session = await start(reply, Member.parse(member));
+      return restoreSample && workspace.storefront ? { ...session, restoreSample: true } : session;
     });
   });
   app.get(root + '/team', async () => {
@@ -241,7 +245,11 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
   });
   app.delete(root + '/invites/:id', async (req, reply) => {
     const { id } = Id.parse(req.params);
-    await teamChange(req, tx => tx.studioInvite.deleteMany({ where: { id } }));
+    await teamChange(req, async tx => {
+      await tx.studioInvite.deleteMany({ where: { id } });
+      await tx.studioProspect.updateMany({ where: { inviteId: id, status: 'invited' },
+        data: { inviteId: null, status: 'waitlisted' } });
+    });
     return reply.code(204).send();
   });
   app.patch(root + '/members/:id', async (req, reply) => {

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { request } from './api.ts';
 import { primary, secondary } from './components/ui.ts';
 import { formatDate } from './format.ts';
@@ -9,7 +9,7 @@ import { decimalCents, orderCard, orderField } from './studio-orders.ts';
 export interface Prospects {
   leads: {
     id: string; displayName: string; email: string; appliedAt: string; source: string; campaign: string;
-    referral: string; segment: string; niche: string; contact: boolean; status: 'waitlisted' | 'invited';
+    referral: string; segment: string; niche: string; contact: boolean; status: 'waitlisted' | 'invited'; inviteId: string | null; expiresAt: string | null;
   }[];
   contacts: { id: string; email: string }[];
   campaigns: { id: string; costCents: number }[];
@@ -142,25 +142,48 @@ export function StopContact({ id, refresh }: Refresh & { id: string }) {
 }
 
 function Applicant({ lead, refresh }: Refresh & { lead: Lead }) {
-  const [confirm, setConfirm] = useState<'invite' | 'archive'>();
-  const [url, setUrl] = useState('');
+  const [decision, decide] = useState<{ action: 'invite' | 'archive'; expectedInviteId: string | null }>();
+  const confirm = decision?.expectedInviteId === lead.inviteId ? decision?.action : undefined;
+  const [issued, setIssued] = useState<{ id: string; url: string }>();
+  const [now, setNow] = useState(Date.now);
+  const expires = Date.parse(lead.expiresAt ?? '');
+  const active = lead.status === 'invited' && expires > now;
+  const url = active && issued?.id === lead.inviteId ? issued.url : '';
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [active, expires, now]);
+  useEffect(() => {
+    if (decision && !confirm) decide(undefined);
+    if (issued && !url) setIssued(undefined);
+  }, [decision, confirm, issued, url]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const invited = lead.status === 'invited';
   // Keep single-use tokens in this applicant's local state, outside both query and mutation caches.
   async function apply() {
-    if (!confirm || busy) return;
+    if (!confirm || !decision || busy) return;
     setBusy(true);
     setError('');
     try {
       const path = endpoint + encodeURIComponent(lead.id) + '/';
+      const body = { expectedInviteId: decision.expectedInviteId };
       if (confirm === 'invite') {
-        const result = await request<{ token: string }>('POST', path + 'invite', {});
-        setUrl(inviteLink(window.location.origin, result.token));
-      } else await request('POST', path + 'archive', {});
-      setConfirm(undefined);
+        const result = await request<{ token: string; inviteId: string }>('POST', path + 'invite', body);
+        await refresh();
+        setNow(Date.now());
+        setIssued({ id: result.inviteId, url: inviteLink(window.location.origin, result.token) });
+      } else {
+        await request('POST', path + 'archive', body);
+        await refresh();
+      }
+      decide(undefined);
+    } catch (err) {
+      decide(undefined);
+      setError((err as Error).message);
       await refresh();
-    } catch (err) { setError((err as Error).message); }
+    }
     finally { setBusy(false); }
   }
   return <li className="space-y-2 py-4">
@@ -168,13 +191,15 @@ function Applicant({ lead, refresh }: Refresh & { lead: Lead }) {
       <h3 className="font-semibold">{lead.displayName}</h3>
       <span className={hint}>{invited ? 'Invited' : 'Waiting'} · {formatDate(lead.appliedAt)}</span>
     </div>
-    <p>{lead.email}</p>
+    <p className="wrap-anywhere">{lead.email}</p>
+    {invited && <p className={hint}>{active ? 'Link expires ' + formatDate(lead.expiresAt!)
+      : 'Link expired or revoked. Replace it to grant access.'}</p>}
     <p className={hint}>{[lead.segment, lead.niche, lead.source, lead.campaign, lead.referral].filter(Boolean).join(' · ')}</p>
     <p className={hint}>{lead.contact ? 'Opted into follow-ups' : 'No promotional follow-ups'}</p>
     {url ? <div className="rounded-xl bg-teal-50 p-3">
-      <p role="status">Private single-use link for {lead.email}. Copy it before leaving. No email was sent.</p>
+      <p role="status">Private single-use link for {lead.email}. Copy it before leaving. No email was sent. The applicant can open it in a signed-out browser to review their saved brief.</p>
       <CopyLink url={url} label="Invitation link" />
-      <button type="button" className="min-h-11 font-medium underline" onClick={() => setUrl('')}>Hide private link</button>
+      <button type="button" className="min-h-11 font-medium underline" onClick={() => setIssued(undefined)}>Hide private link</button>
     </div> : confirm ? <div className="space-y-2 rounded-xl bg-stone-100 p-3">
       <p>{confirm === 'archive' ? 'Erase this application’s contact details and revoke any invitation?' :
         (invited ? 'Replace the previous link and invalidate it for ' : 'Create a private client invitation for ') + lead.email + '?'}</p>
@@ -182,11 +207,11 @@ function Applicant({ lead, refresh }: Refresh & { lead: Lead }) {
         <button type="button" className={button} disabled={busy} onClick={() => void apply()}>
           {busy ? 'Saving…' : confirm === 'archive' ? 'Confirm archive' : 'Create invitation'}
         </button>
-        <button type="button" className={other} disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</button>
+        <button type="button" className={other} disabled={busy} onClick={() => decide(undefined)}>Cancel</button>
       </div>
     </div> : <div className="flex flex-wrap gap-3">
-      <button type="button" className={other} onClick={() => setConfirm('invite')}>{invited ? 'Replace link' : 'Approve application'}</button>
-      <button type="button" className="min-h-11 px-2 underline" onClick={() => setConfirm('archive')}>Archive</button>
+      <button type="button" className={other} disabled={busy} onClick={() => { setError(''); decide({ action: 'invite', expectedInviteId: lead.inviteId }); }}>{invited ? 'Replace link' : 'Approve application'}</button>
+      <button type="button" className="min-h-11 px-2 underline" disabled={busy} onClick={() => { setError(''); decide({ action: 'archive', expectedInviteId: lead.inviteId }); }}>Archive</button>
     </div>}
     {error && <p role="alert" className="text-red-800">{error}</p>}
   </li>;

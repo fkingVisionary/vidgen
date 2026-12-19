@@ -115,14 +115,44 @@ describe('commercial rehearsal entry', () => {
     const path = prospects + '/' + leads[0].id;
     await ok(path + '/unsubscribe', {}, owner);
     const first = await ok(path + '/invite', {}, owner);
-    const second = await ok(path + '/invite', {}, owner);
+    const pending = (await ok(prospects, undefined, owner)).leads[0];
+    expect(pending).toMatchObject({ inviteId: first.inviteId, expiresAt: first.expiresAt, status: 'invited' });
+    expect(JSON.stringify(pending)).not.toContain(first.token);
+    const second = await ok(path + '/invite', { expectedInviteId: first.inviteId }, owner);
+    expect(second.inviteId).not.toBe(first.inviteId);
+    for (const op of ['/invite', '/archive']) {
+      expect((await call(path + op, { expectedInviteId: first.inviteId }, owner)).statusCode).toBe(409);
+    }
     const accept = '/api/studio/accept';
     expect((await call(accept, { name: 'Guest', password, token: first.token })).statusCode).toBe(409);
-    const { user } = await ok(accept, { name: 'Guest', password, token: second.token });
+    const { user, restoreSample } = await ok(accept, { name: 'Guest', password, token: second.token });
+    expect(restoreSample).toBe(true);
     expect(user.role).toBe('CLIENT');
     expect(await db.studioProspect.findUnique({ where: { memberId: user.id } })).toMatchObject({ config, contact: false, status: 'joined' });
     expect((await call(path + '/archive', {}, owner)).statusCode).toBe(409);
     expect((await ok(prospects, undefined, owner)).leads).toHaveLength(0);
+  });
+  it('serialises concurrent approvals, reflects revocation and keeps team invitations separate', async () => {
+    await setup('beta');
+    await ok(root + '/join', { ...form, token: await draft() });
+    const [lead] = (await ok(prospects, undefined, owner)).leads;
+    expect(lead).toMatchObject({ status: 'waitlisted', inviteId: null, expiresAt: null });
+    const path = prospects + '/' + lead.id + '/invite';
+    const results = await Promise.all([call(path, {}, owner), call(path, {}, owner)]);
+    expect(results.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    const created = results.find(r => r.statusCode === 200)!.json();
+    expect(await db.studioInvite.count({ where: { email: form.email } })).toBe(1);
+    const revoked = await app.inject({ method: 'DELETE', url: '/api/studio/invites/' + created.inviteId,
+      headers: { 'x-studio-action': '1', cookie: 'studio=' + owner } });
+    expect(revoked.statusCode).toBe(204);
+    expect((await ok(prospects, undefined, owner)).leads[0]).toMatchObject({
+      status: 'waitlisted', inviteId: null, expiresAt: null,
+    });
+    const accept = '/api/studio/accept';
+    expect((await call(accept, { token: created.token, name: 'Guest', password })).statusCode).toBe(409);
+    const team = await ok('/api/studio/invites', { email: form.email, role: 'CLIENT' }, owner);
+    const joined = await ok(accept, { token: team.token, name: 'Guest', password });
+    expect(joined.restoreSample).toBeUndefined();
   });
   it('respects an intake stop, revokes archived invites and redacts abandoned plans', async () => {
     await setup('open');
@@ -133,7 +163,7 @@ describe('commercial rehearsal entry', () => {
     const { leads } = await ok(prospects, undefined, owner);
     const path = prospects + '/' + leads[0].id;
     const invitation = await ok(path + '/invite', {}, owner);
-    await ok(path + '/archive', {}, owner);
+    await ok(path + '/archive', { expectedInviteId: invitation.inviteId }, owner);
     expect((await call('/api/studio/accept', { token: invitation.token, name: 'Guest', password })).statusCode).toBe(409);
     const abandoned = await draft();
     await ok(root + '/save', { token: abandoned, email: form.email, contact: true });

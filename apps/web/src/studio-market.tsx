@@ -177,7 +177,8 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
   if (progress === 'queued') return <section className="sm-frame sm-confirm" role="status">
     <p className="sm-label">Private beta</p>
     <h2>You’re on the waitlist.</h2>
-    <p>We’ve recorded your request for {plan.name}. No account, order or payment was created. This test studio doesn’t send emails.</p>
+    <p>If approved, ask the studio owner for your private link. Open the newest link in a signed-out browser within 48 hours to review your brief.</p>
+    <p className="sm-note">This sandbox sends no email. Applying does not place an order, reserve credit or start production.</p>
     <button className="sm-cta" type="button" onClick={onSignIn}>Back to sign in <Arrow /></button>
   </section>;
   return <div className="sm-frame sm-layout">
@@ -192,7 +193,7 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
       <div hidden={step !== 2}>
         <fieldset className="sm-account" disabled={step !== 2 || busy}>
           <p>{open ? 'Create your test account, then review the sample brief. Signing up won’t place an order.' :
-            'We’ll keep your plan with your application. A studio owner can review your request before inviting you.'}</p>
+            'Use fictional details for this test. The owner reviews requests and shares private links directly. No email will be sent.'}</p>
           <div className="sm-pair">
             <label>Display name<input name="displayName" autoComplete="name" required maxLength={80} /></label>
             <label>Email<input ref={email} readOnly={saved} autoComplete="email" type="email" required maxLength={254} /></label>

@@ -13,6 +13,7 @@ export interface StudioSessionView {
   mode: 'legacy' | 'accounts';
   workspace: { id: string; name: string; kind: 'owner' | 'customer'; storefront?: 'beta' | 'open'; billing?: 'off' | 'sandbox' | 'stripe_test' };
   user: StudioUser | null;
+  restoreSample?: boolean;
 }
 
 export const roleName: Record<StudioRole, string> = { OWNER: 'Owner', PRODUCER: 'Producer', REVIEWER: 'Reviewer', CLIENT: 'Client' };
@@ -79,6 +80,13 @@ export function inviteFromHash(hash: string) {
   return hash.startsWith('#invite=') ? new URLSearchParams(hash.slice(1)).get('invite') : null;
 }
 
+export function opensSavedBrief(session: StudioSessionView) {
+  const { workspace, user } = session;
+  return session.restoreSample === true && session.mode === 'accounts' && user?.role === 'CLIENT' &&
+    workspace.kind === 'customer' && workspace.billing === 'sandbox' &&
+    (workspace.storefront === 'beta' || workspace.storefront === 'open');
+}
+
 function AccountCard({ children }: { children: ReactNode }) {
   return (
     <main className="grid min-h-dvh place-items-center bg-stone-100 px-4 py-10">
@@ -115,9 +123,14 @@ function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { public
         ? await accountRequest<StudioSessionView>('accept', 'POST', { token, name, password })
         : await accountRequest<StudioSessionView>('login', 'POST', { email, password });
       if (session.mode !== 'accounts' || !session.user) throw new Error('Could not sign in. Please try again.');
+      // BrowserRouter mounts after authentication. Keep the single-use link and
+      // the original application details out of history and the destination URL.
+      if (joining && opensSavedBrief(session)) window.history.replaceState(null, '', '/orders?new=SAMPLE&welcome=1');
       onSuccess(session);
     } catch (err) {
-      setError((err as Error).message);
+      setError(err instanceof TypeError && joining
+        ? 'Connection interrupted. Try signing in with your test account before requesting another link.'
+        : (err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -128,6 +141,10 @@ function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { public
         <h1 className="text-2xl font-semibold tracking-tight">{joining ? 'Join the workspace' : 'Sign in'}</h1>
         <p className="text-sm break-words text-stone-600">{workspace}</p>
       </div>
+      {joining && publicEntry && <p className="text-sm text-stone-600">
+        Sandbox access only. Use the latest private link and a unique test password.
+        Accepting does not place an order or charge you.
+      </p>}
       <form className="space-y-4" onSubmit={submit}>
         <label className="block text-sm font-medium">
           {joining ? 'Display name' : 'Email'}

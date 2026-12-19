@@ -77,7 +77,7 @@ describe('owner growth dashboard', () => {
 
   it('shows consent, invitation state and total spend without rendering unsolicited messages or secrets', () => {
     const prospects: Prospects = {
-      leads: [{ id: 'id1', displayName: 'Applicant', email: 'beta@example.test', status: 'waitlisted',
+      leads: [{ id: 'id1', displayName: 'Applicant', email: 'beta@example.test', status: 'waitlisted', inviteId: null, expiresAt: null,
         appliedAt: '2026-03-22T13:00:00Z', source: 'organic', campaign: 'alpha', segment: 'creators',
         niche: 'Ocean life', referral: '', contact: false }],
       contacts: [{ id: 'id2', email: 'subscriber@example.test' }], mode: 'beta',
@@ -90,7 +90,14 @@ describe('owner growth dashboard', () => {
     expect(html).toContain('Stop follow-ups');
     expect(html).not.toMatch(/href=|mailto:|#invite|Confirm archive|Invitation link/);
     prospects.leads[0]!.status = 'invited';
-    expect(renderToStaticMarkup(createElement(AccessPanel, { prospects, refresh }))).toContain('Replace link');
+    const expired = renderToStaticMarkup(createElement(AccessPanel, { prospects, refresh }));
+    expect(expired).toContain('Replace link');
+    expect(expired).toContain('Link expired or revoked');
+    prospects.leads[0]!.expiresAt = new Date(Date.now() + 60_000).toISOString();
+    prospects.leads[0]!.inviteId = 'private-id';
+    const pending = renderToStaticMarkup(createElement(AccessPanel, { prospects, refresh }));
+    expect(pending).toContain('Link expires');
+    expect(pending).not.toMatch(/private-id|#invite|Invitation link/);
     const page = renderToStaticMarkup(createElement(CampaignBuilder, { campaigns: prospects.campaigns, refresh }));
     expect(page).toContain('US$72.99');
     expect(page).not.toContain('example.test');

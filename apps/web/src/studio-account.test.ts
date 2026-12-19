@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountRequest, inviteFromHash, inviteLink, StudioSession } from './studio-account.tsx';
+import { accountRequest, inviteFromHash, inviteLink, opensSavedBrief, StudioSession, type StudioSessionView } from './studio-account.tsx';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -40,6 +40,20 @@ describe('workspace entry', () => {
     await expect(accountRequest('session')).rejects.toThrow(/verify access/);
     await expect(accountRequest('session')).resolves.toMatchObject({ mode: 'accounts', user: null });
     await expect(accountRequest('session')).rejects.toThrow(/verify access/);
+  });
+
+  it('only restores an approved customer brief for an explicit sandbox client handoff', () => {
+    const view: StudioSessionView = {
+      mode: 'accounts', restoreSample: true,
+      workspace: { id: 'pilot', name: 'Demo', kind: 'customer', billing: 'sandbox', storefront: 'beta' },
+      user: { id: 'a', name: 'Guest', email: 'guest@example.test', role: 'CLIENT' },
+    };
+    expect(opensSavedBrief(view)).toBe(true);
+    expect(opensSavedBrief({ ...view, restoreSample: false })).toBe(false);
+    expect(opensSavedBrief({ ...view, user: null })).toBe(false);
+    expect(opensSavedBrief({ ...view, user: { ...view.user!, role: 'OWNER' } })).toBe(false);
+    expect(opensSavedBrief({ ...view, workspace: { ...view.workspace, billing: 'stripe_test' } })).toBe(false);
+    expect(opensSavedBrief({ ...view, workspace: { ...view.workspace, kind: 'owner' } })).toBe(false);
   });
 
   it('sends same-origin JSON writes with the action header, including revocation', async () => {

@@ -437,6 +437,17 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
   const reuse = orders.find((order) => order.id === params.get('kit'));
   const expandSample = params.get('expand') === '1' && newKind === 'EPISODE' && reuse?.kind === 'SAMPLE' && reuse.status === 'DELIVERED';
   const write = useOrderWrite((order) => navigate('/orders?project=' + encodeURIComponent(order.id), { replace: true }));
+  if (firstSample && onboarding.isError && !onboarding.data) return (
+    <section className={orderCard}>
+      <h1 role="alert" className="font-semibold">Couldn’t restore your channel brief</h1>
+      <p className={hint}>Check your connection and retry. No order was placed or credit reserved.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={other} disabled={onboarding.isFetching}
+          onClick={() => void onboarding.refetch()}>Retry saved brief</button>
+        <button type="button" className={other} onClick={() => navigate('/orders')}>Back to projects</button>
+      </div>
+    </section>
+  );
   if (firstSample && onboarding.isLoading) return <p role="status">Restoring your channel brief…</p>;
   if (newKind === 'SAMPLE' || newKind === 'EPISODE') {
     return (

@@ -32,10 +32,13 @@ async function enrol(visitor, owner, beta, config, email, displayName) {
     const invite = prospects + '/' + leads[0].id + '/invite';
     const accept = token => visitor('/api/studio/accept', { name: displayName, password, token });
     const first = await owner(invite, {});
-    const replacement = await owner(invite, {});
+    await assert.rejects(owner(invite, {}), /HTTP 409/);
+    const replacement = await owner(invite, { expectedInviteId: first.inviteId });
     await assert.rejects(accept(first.token), /HTTP 409/);
     assert.equal((await visitor('/api/studio/session')).user, null);
-    assert.equal((await accept(replacement.token)).user.role, 'CLIENT');
+    const accepted = await accept(replacement.token);
+    assert.equal(accepted.restoreSample, true);
+    assert.equal(accepted.user.role, 'CLIENT');
     await assert.rejects(accept(replacement.token), /HTTP 409/);
     assert.equal((await owner(prospects)).leads.length, 0);
     await assert.rejects(visitor(prospects), /HTTP 403/);

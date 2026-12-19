@@ -15,7 +15,14 @@ After [building the local rehearsal](STUDIO_REHEARSAL.md), run `pnpm studio:rehe
 7. As the owner, review **Growth**. Check conversion, campaign results, active memberships, held credit and recorded delivery contribution. The retention tab shows suggested actions and consented drafts. No transport is connected.
 8. Stop the launcher with Ctrl+C. Temporary data and test media are deleted. Downloads remain in the browser's download folder.
 
-For private beta, run `pnpm studio:rehearsal --beta` instead. Submit an application, then use **Growth → Access** in the owner browser to approve it. Open the private invitation in the applicant's browser and choose a password. Invitations last 48 hours. Creating a replacement invalidates the previous link. Archiving an application removes the linked invitation and redacts the application. Sharing an invitation is an explicit owner action. The studio never automatically messages applicants.
+## Check private beta access
+
+After building the rehearsal, run `pnpm studio:rehearsal --check --beta` to verify duplicate approval, link replacement, single use, saved brief access and the sandbox purchase flow. For a manual check, start `pnpm studio:rehearsal --beta` instead.
+
+1. In a signed-out mobile browser, submit a fictional application with a distinctive topic and brand. Check that the confirmation leaves out personal details. The sandbox sends no email.
+2. Open **Growth → Access** in two owner tabs. Start approving the same application in both. Confirm in one tab and keep the private link there. Confirm in the older tab. It should report the change and refresh without invalidating the first link. The list shows the expiry and never returns the private link.
+3. Open the link directly in the signed-out test browser within 48 hours. Choose a unique test password. Verify that the saved topic and brand appear in the sample wizard, with no order or reserved credit. To test recovery, block the first request to `/api/billing/onboarding`, unblock it and choose **Retry saved brief**.
+4. With another fictional application, try **Replace link** and confirm the old link fails. Revoking the invitation in **Team** returns the application to the waiting list. Archiving in **Access** redacts the application and revokes its linked invitation. Ordinary team invitations do not open a saved brief.
 
 ## Funding and capacity
 
