@@ -66,7 +66,6 @@ html:has(.studio-theme) { scroll-padding-top: 1.25rem; }
    Keep chart fills and meaningful status dots independent from text colours. */
 .studio-theme :where(.bg-white, .bg-white\/95, .bg-white\/80, .bg-white\/70, .bg-white\/60) { background-color: var(--studio-card); }
 .studio-theme [class~="aria-pressed:bg-white"][aria-pressed=true] { background: var(--studio-paper); color: var(--studio-ink); }
-.studio-theme button[aria-pressed].grow { overflow-wrap: normal; }
 .studio-theme :where(.bg-stone-50, .bg-stone-100, .bg-slate-50, .bg-slate-100, .bg-stone-50\/70) { background-color: var(--studio-raised); }
 .studio-theme :where(.bg-stone-200, .bg-stone-200\/70, .bg-slate-200) { background-color: #344543; }
 .studio-theme :where(.bg-slate-900, .bg-slate-950) { background-color: #182c2d; }

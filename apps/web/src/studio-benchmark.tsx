@@ -225,7 +225,7 @@ function Cases({ data, selected }: { data: Analysis; selected: BenchmarkReport }
       <div className="flex flex-wrap gap-1 rounded-xl bg-stone-100 p-1">
         {filters.filter((_, i) => comparison || i < 2).map(item =>
           <button type="button" key={item} aria-pressed={item === filter} onClick={() => setFilter(item)}
-            className={'min-h-11 grow rounded-lg px-3 text-xs font-medium ' +
+            className={'min-h-11 grow rounded-lg px-3 text-xs font-medium whitespace-nowrap ' +
               (filter === item ? 'bg-white text-stone-950 shadow-sm' : 'text-stone-600 hover:bg-white/70')}>{item}</button>)}
       </div>
     </div>
@@ -239,8 +239,8 @@ function Cases({ data, selected }: { data: Analysis; selected: BenchmarkReport }
           <code className="text-xs text-stone-500">{row.id}</code>
           <span className="ml-2 font-medium capitalize">{describe(row.issue)}</span>
           {row.correction !== 'none' && row.correction !== 'fixed' && <span className="ml-2 text-xs text-amber-900">{corrections[row.correction]}</span>}
-          {comparison?.regressed.includes(row.id) && <span className="ml-2 text-xs text-amber-900">Regressed</span>}
-          {comparison?.improved.includes(row.id) && <span className="ml-2 text-xs text-teal-800">Improved</span>}
+          {comparison?.regressed.includes(row.id) && <span className="ml-2 inline-block text-xs text-amber-900">Regressed</span>}
+          {comparison?.improved.includes(row.id) && <span className="ml-2 inline-block text-xs text-teal-800">Improved</span>}
         </summary>
         <div className="space-y-3 pb-4">
           <p><strong className="font-medium">Expected {row.expected}.</strong> {row.reason}</p>
