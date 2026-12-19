@@ -264,6 +264,7 @@ export function createContainer(
       ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
       ...(env.ANIMATION_GAP_READER_MODEL ? { gapReaderModel: env.ANIMATION_GAP_READER_MODEL } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
+      lookRestage: env.ANIMATION_LOOK_RESTAGE === 'on',
       sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS,
     });
   }

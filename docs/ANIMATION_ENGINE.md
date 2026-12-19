@@ -267,6 +267,9 @@ vision model.
 Env: `ANIMATION_QA_MODEL` (optional cheaper vision model), `ANIMATION_LOOK_THRESHOLD` (default 6); bench:
 `BENCH_REAL`, `BENCH_OUT`, `BENCH_MAX_COST_USD`.
 
+Since 2026-12-19 (SW-129, KI-632) the re-staging round above runs only with `ANIMATION_LOOK_RESTAGE=on`; by
+default the look review scores and reports, and only drawings it finds drawn wrong are drawn again.
+
 ## Revision 3 (2026-12-05): fixes from the first quality-system render
 
 The Tulip opening's render (33 new pictures, 19 rejected and dropped, the re-staging cut off) showed bare grey

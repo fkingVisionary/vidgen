@@ -128,6 +128,16 @@ describe('anthology episodes', () => {
   });
 });
 
+describe("the look review's re-staging setting (COST-3, KI-632)", () => {
+  it('is off unless ANIMATION_LOOK_RESTAGE is on, and refuses other values', () => {
+    expect(parseEnv(base).ANIMATION_LOOK_RESTAGE).toBe('off');
+    expect(parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: '' }).ANIMATION_LOOK_RESTAGE).toBe('off');
+    expect(parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: ' ON ' }).ANIMATION_LOOK_RESTAGE).toBe('on');
+    expect(parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: 'off' }).ANIMATION_LOOK_RESTAGE).toBe('off');
+    expect(() => parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: 'sometimes' })).toThrow(/ANIMATION_LOOK_RESTAGE/);
+  });
+});
+
 describe('the AI batch service setting (SW-044)', () => {
   it('is on unless AI_BATCH is off, and the Anthropic provider has the batch service only when it is on', () => {
     expect(providerSettings(parseEnv(base)).anthropic).toMatchObject({ batch: true });

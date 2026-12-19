@@ -168,6 +168,11 @@ export const EnvSchema = z
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
     /**
+     * The look review's re-staging (COST-3, KI-632): `on` re-stages the scenes it scores under the pass mark once, draws
+     * their new pictures and judges them again. Off (the default): it lifted no score in story 1's fifth render.
+     */
+    ANIMATION_LOOK_RESTAGE: opt(z.string().trim().toLowerCase().pipe(z.enum(['on', 'off'])).default('off')),
+    /**
      * Sound effects (SW-030): a sound one render generated is reused by every later video (the shared library). Off (the
      * default) until the owner confirms that keeping them is within the provider's terms (KNOWN_ISSUES KI-322): each
      * render generates its own, reused within that video only.

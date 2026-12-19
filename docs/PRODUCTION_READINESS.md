@@ -217,6 +217,7 @@ records for the Railway service, or what the lead set on production.
 | `AI_MODEL`, `ANIMATION_MODEL`, `PACKAGER_MODEL`, `IDEAS_MODEL`, `SCRIPT_MODELS`, `STORYBOARD_MODELS` | see `env.ts` | Model choices per role | Unknown |
 | `IDEAS_AUTOGENERATE`, `IDEAS_INTERVAL_MINUTES`, `IDEAS_MIN_WAITING` | true, 360, 3 | The ideas scheduler (runs only with `AUTOPILOT_ENABLED`) | Unknown |
 | `ANIMATION_LOOK_THRESHOLD`, `ANIMATION_RENDER_CONCURRENCY` | 6, CPU count | Look-judge re-stage threshold; Remotion browser tabs | Unknown |
+| `ANIMATION_LOOK_RESTAGE` | off | `on` re-stages the scenes the look judge scores under the pass mark, once (KI-632, SW-129) | Unknown (off: nothing to set) |
 | `WORKER_CONCURRENCY`, `JOB_MAX_ATTEMPTS`, `JOB_LOCK_TIMEOUT_MS` | 1, 3, 900000 | Job runner | Unknown (defaults documented) |
 | `MUSIC_PROVIDER`, `MUSIC_GENERATION_ENABLED` | mock, false | Generated music. Not wired to any job | Unknown (not needed) |
 | `VIDEO_PROVIDER`, `RENDER_PROVIDER`, `PUBLISHING_PROVIDER` | mock | Only mock is implemented. The real render and Publisher work outside these slots, which is why `/api/health` always reports mock (KI-09; the dashboard's More > System says real or mock per slot) | Mock (the only value) |

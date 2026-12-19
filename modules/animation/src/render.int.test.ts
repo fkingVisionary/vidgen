@@ -224,7 +224,7 @@ function setup(image?: ImageProvider) {
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
   /** A runner of these providers; the render stage with `extra` settings (its chunks, a wrapped renderer). */
   const makeRunner = (extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {}) => {
-    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, lookRestage: true, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
     return new JobRunner({
       db,
       queue: new PostgresJobQueue(db),

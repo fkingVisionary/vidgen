@@ -5393,3 +5393,24 @@ bought by it.
   both (SAAS.md §5); the price (the owner's figure: about US$500 a month with one video or about 30 minutes); when to
   start building (recommended: after the pilot is published).
 -  **Cost.** None.
+
+## SW-129: The look review's re-staging round is off
+
+Date: 2026-12-19. Status: in code, not yet deployed (COST-3; KI-632). Reversible with one setting.
+
+-  **What was measured.** Story 1's fifth render judged 107 scenes against Say What?'s pass mark of 8. None passed
+  (mean 4.86; no scene's composition or on-brief score above 7), so the round re-staged all 107 (22 batch requests),
+  drew about 75 pictures for the new staging, and judged them again: mean 4.80, none at 8; 32 scenes scored better,
+  35 worse and 40 the same. It took about 75 minutes (01:26 to 02:40 UTC). Story 1's third render had shown the same
+  pattern on a smaller scale: 83 shots re-staged, 14 of them lifted over that render's mark of 6.
+-  **What is decided.** Under the owner's COST-3 instruction to cut what does not add quality, the round is off by
+  default: `ANIMATION_LOOK_RESTAGE` (`on` or `off`, default `off`). With it off the look review still scores every
+  scene, and its scores are the render's report and the Judge's; a drawing it finds drawn wrong is still drawn again
+  before the video, and the scenes showing it judged again; the narrator still steps aside where the judge found him
+  in the way. Only the re-staging of scenes under the mark, and the pictures and second look that came with it, are
+  left out. `ANIMATION_LOOK_RESTAGE=on` brings the round back unchanged.
+-  **Why not lower the pass mark instead.** The scores did not move with the round at all, so a lower mark would
+  re-stage fewer scenes for the same lack of gain. What the scores point at (composition and fit to the brief) is
+  made by the first staging and the drawings, where the work continues.
+-  **Cost.** Saves the round's pictures, its re-staging calls and the second look of the re-staged scenes, and about
+  75 minutes of a story's render. No new spend.

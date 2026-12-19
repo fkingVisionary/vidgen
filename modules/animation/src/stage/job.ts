@@ -166,8 +166,14 @@ export interface AnimationRenderConfig {
    * SW-065, gap-reader.ts). Unset (the default): nobody is asked and no call is paid for.
    */
   gapReaderModel?: string;
-  /** A scene whose lowest look score is under this is re-staged once (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
+  /** A scene whose lowest look score is under this is re-staged once where lookRestage is on, and counted under the pass mark either way (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
   lookThreshold?: number;
+  /**
+   * ANIMATION_LOOK_RESTAGE (COST-3, KI-632): the scenes the look review scores under the pass mark are re-staged once,
+   * their new pictures drawn, and judged again. Off (the default): the review's scores are the render's report, and only
+   * the drawings it finds drawn wrong are drawn again. Story 1's fifth render re-staged all 107 scenes for no gain.
+   */
+  lookRestage?: boolean;
   /**
    * SFX_REUSE_ACROSS_VIDEOS (SW-030, KNOWN_ISSUES KI-322): a sound effect one render generated is found by every later
    * video (the shared library). Off (the default): it is kept for, and found by, the render that made it only.
@@ -185,7 +191,7 @@ export interface AnimationRenderConfig {
 /** The render's row while its job waits for the next worker after a restart (a deploy): it carries on where it stopped. */
 export const INTERRUPTED_NOTE = 'Interrupted by a restart: it carries on where it stopped';
 
-export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD };
+export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD, lookRestage: false };
 
 export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderConfig, 'narrationAudio'>> & Pick<AnimationRenderConfig, 'narrationAudio'>): StageHandler {
   const cfg: AnimationRenderConfig = { ...DEFAULT_ANIMATION_RENDER_CONFIG, ...config };
@@ -798,8 +804,11 @@ class RenderRun {
         // story 1's look judge saw only that "the judges are missing", and the re-staging, told only that, invented the
         // same keys again.
         const withCast = staging ? withCastFixes(failing, this.stagingProblems(built, inputs, cast.missing, cast.aspects)) : failing;
-        const restaged = failing.length ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
-        if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
+        // COST-3 (KI-632): re-staged only where ANIMATION_LOOK_RESTAGE is on. Story 1's fifth render re-staged all 107 of
+        // its scenes, drew 77 pictures for them and judged them again for no gain (mean score 4.86 before, 4.80 after).
+        const restaged = failing.length && cfg.lookRestage ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
+        if (failing.length && !cfg.lookRestage) look.notes.push(`${failing.length} scene(s) under ${threshold}: not re-staged (the look review's re-staging is off, KI-632)`);
+        else if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
         if (restaged) built = restaged.built;
         else if (away.length) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
         if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (not re-staged)`);
