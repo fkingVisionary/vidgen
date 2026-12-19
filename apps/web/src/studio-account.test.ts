@@ -1,0 +1,64 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { accountRequest, inviteFromHash, inviteLink, StudioSession } from './studio-account.tsx';
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('workspace entry', () => {
+  it('does not mount the studio until the session is resolved', () => {
+    const client = new QueryClient();
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
+      createElement(StudioSession, null, createElement('p', null, 'private project title'))));
+    expect(html).toContain('Opening workspace');
+    expect(html).not.toContain('private project title');
+    client.clear();
+  });
+
+  it('carries an invitation in the fragment only and leaves ordinary anchors alone', () => {
+    const token = 'q9-_+/& =';
+    const location = new URL(inviteLink('https://studio.example', token));
+    expect(location.pathname).toBe('/');
+    expect(location.search).toBe('');
+    expect(inviteFromHash(location.hash)).toBe(token);
+    expect(inviteFromHash('#invite=')).toBe('');
+    expect(inviteFromHash('#judge')).toBeNull();
+    expect(inviteFromHash('#section&invite=bad')).toBeNull();
+  });
+
+  it('allows the owner console in legacy mode and requires individual accounts for customers', async () => {
+    const legacy = { mode: 'legacy', workspace: { id: 'one', kind: 'owner', name: 'Workspace' }, user: null };
+    const customer = { ...legacy, workspace: { ...legacy.workspace, kind: 'customer' } };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(legacy))
+      .mockResolvedValueOnce(Response.json(customer))
+      .mockResolvedValueOnce(Response.json({ ...customer, mode: 'accounts' }))
+      .mockResolvedValueOnce(Response.json({ ...customer, mode: 'accounts', user: { id: 'x', email: 'a@example.com', name: 'A', role: 'UNKNOWN' } }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(accountRequest('session')).resolves.toEqual(legacy);
+    await expect(accountRequest('session')).rejects.toThrow(/verify access/);
+    await expect(accountRequest('session')).resolves.toMatchObject({ mode: 'accounts', user: null });
+    await expect(accountRequest('session')).rejects.toThrow(/verify access/);
+  });
+
+  it('sends same-origin JSON writes with the action header, including revocation', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    await accountRequest('invites/example', 'DELETE');
+    expect(fetch).toHaveBeenCalledWith('/api/studio/invites/example', expect.objectContaining({
+      method: 'DELETE', credentials: 'same-origin', mode: 'same-origin', cache: 'no-store',
+      headers: { 'content-type': 'application/json', 'x-studio-action': '1' }, body: '{}',
+    }));
+  });
+
+  it('keeps failed login on the form but signals an expired team session to the shell', async () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('window', { dispatchEvent });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ message: 'Sign in required' }, { status: 401 })));
+    await expect(accountRequest('login', 'POST', {})).rejects.toThrow('Sign in required');
+    expect(dispatchEvent).not.toHaveBeenCalled();
+    await expect(accountRequest('team')).rejects.toThrow('Sign in required');
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'studio:unauthorized' }));
+  });
+});

@@ -13,6 +13,7 @@ import { StoryboardService, createStoryboardStage, parseStoryboardModels, storyb
 import { VoiceService, createVoiceStage, voiceGate, type VoiceStageConfig } from '@docengine/voice';
 import type { Logger } from 'pino';
 import { providerSelection, providerSettings, visualPricingSettings, type Env } from './env.ts';
+import { assertStudioBinding } from './studio-binding.ts';
 import { toJobView } from './views.ts';
 
 /**
@@ -186,7 +187,7 @@ export const frameRenderOptions = (env: Pick<Env, 'ANIMATION_RENDER_CONCURRENCY'
  * Whether this process runs the EpisodeDirector's sweep: only with EPISODES_ENABLED, and only where the job runner
  * runs (the worker always; the API only with WORKER_ENABLED). Elsewhere the Director only answers nudges.
  */
-export const runsEpisodeSweep = (env: Pick<Env, 'EPISODES_ENABLED' | 'WORKER_ENABLED'>, process: 'server' | 'worker'): boolean => env.EPISODES_ENABLED && (process === 'worker' || env.WORKER_ENABLED);
+export const runsEpisodeSweep = (env: Pick<Env, 'EPISODES_ENABLED' | 'WORKER_ENABLED'> & Partial<Pick<Env, 'WORKER_LANE'>>, process: 'server' | 'worker'): boolean => env.WORKER_LANE !== 'preview' && env.EPISODES_ENABLED && (process === 'worker' || env.WORKER_ENABLED);
 
 /**
  * The autopilot's look at a project after a person's decision (a gate decision, an approved idea). The same rule as
@@ -206,6 +207,23 @@ export const nudgeAfterDecision =
     void autopilot.advance(projectId, trigger);
   };
 
+/** Validate the studio before starting any provider probe, queue runner or HTTP route. */
+export async function createBoundContainer(env: Env, logger: Logger): Promise<AppContainer> {
+  const db = createDatabase({ connectionString: env.DATABASE_URL, maxConnections: env.DATABASE_POOL_SIZE });
+  try {
+    await assertStudioBinding(db, env);
+    const c = createContainer(env, logger, { db });
+    const close = c.close;
+    c.close = async () => {
+      try { await close(); } finally { await db.$disconnect(); }
+    };
+    return c;
+  } catch (error) {
+    await db.$disconnect();
+    throw error;
+  }
+}
+
 export function createContainer(
   env: Env,
   logger: Logger,
@@ -224,8 +242,8 @@ export function createContainer(
   const db = overrides.db ?? createDatabase({ connectionString: env.DATABASE_URL, maxConnections: env.DATABASE_POOL_SIZE });
   // Fails fast with a clear message if a provider is configured that is not implemented.
   // The MOCK AI answers only with fixtures registered per task: the topic ideas' labelled placeholders (TOPICS-1).
-  const providers = overrides.providers ?? createProviders(providerSelection(env), { settings: providerSettings(env), aiFixtures: TOPIC_IDEAS_MOCK_FIXTURES });
-  const queue: JobQueue = new PostgresJobQueue(db);
+  const providers = overrides.providers ?? createProviders(providerSelection(env), { studioId: env.STUDIO_KIND === 'customer' ? env.STUDIO_ID : undefined, settings: providerSettings(env), aiFixtures: TOPIC_IDEAS_MOCK_FIXTURES });
+  const queue: JobQueue = new PostgresJobQueue(db, env.WORKER_LANE);
   // Forecasts only: the catalog prices what a storyboard would cost to produce later; nothing in it is ever called.
   const visualCatalog = createVisualCatalog(visualPricingSettings(env));
   const projects = new ProjectService({
@@ -351,7 +369,7 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
-    onJobSettled: nudgeAfterJob(db, autopilot, director),
+    onJobSettled: env.WORKER_LANE === 'preview' ? undefined : nudgeAfterJob(db, autopilot, director),
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);

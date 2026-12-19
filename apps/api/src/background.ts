@@ -1,0 +1,152 @@
+import { randomUUID } from 'node:crypto';
+import type { Database } from '@docengine/database';
+import { DIRECTOR_SWEEP_MS } from '@docengine/judge';
+import type { AppContainer } from './container.ts';
+
+const HEARTBEAT_MS = 15_000;
+export const SCHEDULER_LEASE_MS = 3 * HEARTBEAT_MS;
+const DAY_MS = 86_400_000;
+
+interface Task {
+  name: string;
+  due: number;
+  every: number;
+  run: (now: number) => Promise<unknown>;
+}
+
+/**
+ * The queue has one runner per worker process. Only periodic work needs a
+ * leader. A short transaction serialises elections across replicas, including
+ * overlapping deployments. No pooled connection is held between pulses or
+ * while a publication, pitch, reconciliation or Director sweep runs.
+ */
+export async function renewScheduler(db: Database, worker: string, scheduler: string, startedAt: Date): Promise<Date | null> {
+  return db.$transaction(async (tx) => {
+    // Read the clock after taking the lock. The following SELECT gets a fresh
+    // snapshot of the previous holder's commit under READ COMMITTED.
+    const [row] = await tx.$queryRaw<{ at: Date }[]>`
+      SELECT clock_timestamp() AS at
+      FROM pg_advisory_xact_lock(hashtextextended('vidgen:studio-scheduler', 0))`;
+    if (!row) throw new Error('No database timestamp for the scheduler heartbeat');
+    const seenAt = row.at;
+    const beat = (id: string, role: 'worker' | 'scheduler') =>
+      tx.studioHeartbeat.upsert({ where: { id }, create: { id, role, startedAt, seenAt }, update: { seenAt } });
+    await beat(worker, 'worker');
+    const leader = await tx.studioHeartbeat.findFirst({
+      where: { role: 'scheduler' },
+      orderBy: { seenAt: 'desc' },
+      select: { id: true, seenAt: true },
+    });
+    if (leader && leader.id !== scheduler) {
+      if (seenAt.getTime() - leader.seenAt.getTime() < SCHEDULER_LEASE_MS) return null;
+      await tx.studioHeartbeat.deleteMany({ where: { role: 'scheduler' } });
+    }
+    await beat(scheduler, 'scheduler');
+    return seenAt;
+  }, { isolationLevel: 'ReadCommitted' });
+}
+
+/**
+ * Use the same feature gates and cadence as the individual schedulers. Call
+ * their individual ticks on a fresh lease only. Their own timers could keep
+ * firing after losing leadership, and stopping the Director permanently
+ * would also suppress ordinary job and owner nudges on a follower.
+ */
+function schedule(c: AppContainer, now: number): Task[] {
+  const { env, director } = c;
+  const tasks: Task[] = [
+    { name: 'owner decisions', due: now + 30_000, every: DAY_MS, run: () => c.decisionReconciler.run() },
+    { name: 'stale heartbeats', due: now, every: DAY_MS, run: (at) => c.db.studioHeartbeat.deleteMany({ where: { role: { in: ['worker', 'preview'] }, seenAt: { lt: new Date(at - DAY_MS) } } }) },
+  ];
+  if (env.EPISODES_ENABLED && director) {
+    tasks.push({ name: 'episodes', due: now, every: DIRECTOR_SWEEP_MS, run: () => director.sweep() });
+  }
+  if (env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET) {
+    tasks.push({ name: 'upload cleanup', due: now, every: Infinity, run: () => c.publisher.sweepUploadDirs() });
+    tasks.push({ name: 'publishing', due: now, every: 60_000, run: () => c.publisher.tick() });
+  }
+  if (env.AUTOPILOT_ENABLED && (env.IDEAS_AUTOGENERATE || (env.EPISODES_ENABLED && env.EPISODES_AUTOPITCH))) {
+    tasks.push({ name: 'ideas', due: now + 120_000, every: env.IDEAS_INTERVAL_MINUTES * 60_000, run: () => c.ideasScheduler.tick() });
+  }
+  return tasks;
+}
+
+/** Starts a standalone or embedded worker and returns its shutdown hook. */
+export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () => Promise<void> {
+  if (mode === 'server' && !c.env.WORKER_ENABLED) return async () => {};
+  const preview = c.env.WORKER_LANE === 'preview';
+  if (preview && mode !== 'worker') throw new Error('A preview worker must run standalone.');
+  c.runner.start();
+  const startedAt = new Date();
+  const id = randomUUID();
+  const worker = `${preview ? 'preview' : 'worker'}:${id}`;
+  const scheduler = `scheduler:${id}`;
+  const pending = new Map<string, Promise<void>>();
+  let tasks: Task[] | undefined;
+  let pulse: Promise<void> | undefined;
+  let stopping: Promise<void> | undefined;
+
+  async function renew() {
+    if (preview) {
+      // Preview workers never contend for the scheduler or signal that
+      // the production workers are alive. Use database time at both ends.
+      await c.db.$executeRaw`
+        INSERT INTO studio_heartbeats (id, role, started_at, seen_at)
+        VALUES (${worker}, 'preview', now(), now())
+        ON CONFLICT (id) DO UPDATE SET seen_at = now()`;
+      return;
+    }
+    const sent = performance.now();
+    const lease = await renewScheduler(c.db, worker, scheduler, startedAt);
+    if (stopping) return;
+    if (!lease) {
+      if (tasks) c.logger.info({ scheduler }, 'background scheduler now on standby');
+      tasks = undefined;
+      return;
+    }
+    // A stalled connection may deliver the result after another worker has
+    // taken over. Never dispatch on an old response.
+    if (performance.now() - sent >= HEARTBEAT_MS) return;
+    const now = lease.getTime();
+    if (!tasks) {
+      tasks = schedule(c, now);
+      c.logger.info({ scheduler }, 'background scheduler elected');
+    }
+    for (const task of tasks) {
+      if (task.due > now || pending.has(task.name)) continue;
+      // Missed intervals run once; never replay a backlog of paid pitches.
+      task.due += (1 + Math.floor((now - task.due) / task.every)) * task.every;
+      const work = (async () => {
+        try {
+          await task.run(now);
+        } catch (err) {
+          c.logger.error({ err, task: task.name }, 'background task failed');
+        }
+      })().finally(() => pending.delete(task.name));
+      pending.set(task.name, work);
+    }
+  }
+
+  function tick() {
+    if (pulse || stopping) return;
+    pulse = renew()
+      .catch((err: unknown) => c.logger.error({ err }, 'background heartbeat failed; skipping scheduled work'))
+      .finally(() => { pulse = undefined; });
+  }
+  const timer = setInterval(tick, HEARTBEAT_MS);
+  timer.unref();
+  tick();
+
+  return () => {
+    if (stopping) return stopping;
+    clearInterval(timer);
+    // Abort the job before waiting on HTTP or uploads. A successor can
+    // acquire the lease immediately after the last periodic task drains.
+    stopping = (async () => {
+      await Promise.all([c.runner.stop(), pulse, ...pending.values()]);
+      await c.db.studioHeartbeat.deleteMany({ where: { id: { in: [worker, scheduler] } } })
+        .catch((err: unknown) => c.logger.warn({ err }, 'could not remove worker heartbeats; they will expire'));
+    })();
+    return stopping;
+  };
+}

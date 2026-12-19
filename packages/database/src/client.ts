@@ -36,7 +36,9 @@ class OneQueryAtATime extends pg.Client {
  */
 export function createDatabase(opts: DatabaseOptions): PrismaClient {
   if (!opts.connectionString) throw new Error('DATABASE_URL is not set');
-  const adapter = new PrismaPg({ connectionString: opts.connectionString, max: opts.maxConnections ?? 10, Client: OneQueryAtATime });
+  // Keep lock/lease clocks, raw SQL timestamps and Prisma Date parameters in the same zone
+  // even when the server default uses a local offset.
+  const adapter = new PrismaPg({ connectionString: opts.connectionString, options: '-c timezone=UTC', max: opts.maxConnections ?? 10, Client: OneQueryAtATime });
   return new PrismaClient({ adapter });
 }
 

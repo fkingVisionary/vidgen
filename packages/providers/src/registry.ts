@@ -20,6 +20,7 @@ import { TavilyResearchProvider } from './tavily/tavily.ts';
 import type { PublishingProvider } from './publishing.ts';
 import type { RenderProvider } from './render.ts';
 import type { ResearchProvider } from './research.ts';
+import { studioStorage } from './studio-storage.ts';
 import type { StorageProvider } from './storage.ts';
 import type { ProviderSettings } from './types.ts';
 import type { VideoProvider } from './video.ts';
@@ -166,10 +167,11 @@ function pick<F>(slot: ProviderSlot, table: Record<string, F>, name: string): F 
 
 export function createProviders(
   selection: ProviderSelection,
-  opts: { settings?: ProviderSettings; aiFixtures?: BaseContext['aiFixtures'] } = {},
+  opts: { studioId?: string; settings?: ProviderSettings; aiFixtures?: BaseContext['aiFixtures'] } = {},
 ): ProviderSet {
   const base: BaseContext = { settings: opts.settings ?? {}, aiFixtures: opts.aiFixtures ?? {} };
-  const storage = pick('storage', STORAGE_FACTORIES, selection.storage)(base);
+  const raw = pick('storage', STORAGE_FACTORIES, selection.storage)(base);
+  const storage = opts.studioId === undefined ? raw : studioStorage(raw, opts.studioId);
   const ctx: FactoryContext = { ...base, storage };
   const build = <S extends OtherSlot>(slot: S): ProviderSet[S] => pick(slot, FACTORIES[slot], selection[slot])(ctx);
   return {

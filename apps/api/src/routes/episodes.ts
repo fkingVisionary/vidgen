@@ -39,7 +39,7 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
   };
   /**
    * The channels' topic ideas (TOPICS-1), with episodes on: made by the AI slot with the Ideas agent's model, in the
-   * ledger. Reading readiness may start a set in the background; the app waits for it when it closes.
+   * ledger. The legacy owner can refill on read. In accounts mode only an explicit Fresh ideas action can start a set.
    */
   const topics = c.episodes ? new TopicIdeasService({ db: c.db, providers: c.providers, logger: c.logger, ...(c.env.IDEAS_MODEL ? { model: c.env.IDEAS_MODEL } : {}) }) : null;
   app.addHook('onClose', async () => topics?.settled());
@@ -55,7 +55,7 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
         videoCeilingUsd: c.env.STUDIO_MAX_VIDEO_COST_USD,
         connection: (channelId) => c.publisher.connection(channelId),
         autopilotEnabled: c.env.AUTOPILOT_ENABLED,
-        ...(topics ? { topicIdeas: (channel, ready) => topics.view(channel, { ready, actor }) } : {}),
+        ...(topics ? { topicIdeas: (channel, ready) => topics.view(channel, { ready: ready && c.env.STUDIO_AUTH === 'legacy', actor }) } : {}),
       },
       ref,
     );

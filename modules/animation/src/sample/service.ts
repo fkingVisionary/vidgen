@@ -1,7 +1,7 @@
 import { AnimationRenderReport, CaptionLook, roundUsd, type AnimationCheck } from '@docengine/core';
 import { BrandRegistryError, channelBrandAssets, presenterMascotAssets } from '@docengine/channel';
 import type { Channel, Database, Job, JobType, Prisma, Project, Tx } from '@docengine/database';
-import { ConflictError, DomainError, EVENT, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, DomainError, EVENT, sampleInProgress, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { effectiveConfig, familyCurrent, libraryDefault, profileLabel, profileRef } from '@docengine/voice';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +27,8 @@ import { narrationEstimate, sampleVoice, type SampleVoice } from './narration.ts
  *
  * Refused with 409 (owner words): while another sample, or any
  * ANIMATION_RENDER, EPISODE_FRAME_RENDER or EPISODE_ASSEMBLE job, is queued or
- * running; on a channel that is paused or archived; where the narrator's
+ * running (with a dedicated preview worker, only another sample blocks it);
+ * on a channel that is paused or archived; where the narrator's
  * files await approval; where the voice cannot narrate; where real narration
  * would be kept in memory; where the estimate cannot be priced or passes the
  * cap; where the render is a MOCK stage. A cap above ANIMATION_MAX_COST_USD is
@@ -44,6 +45,8 @@ export interface SampleServiceDeps {
   ceilingUsd: number;
   /** The ANIMATION_RENDER stage is real here (the AI provider is configured); else a sample is refused. */
   realStage: boolean;
+  /** A separate standalone worker runs just the studio's 30-second samples. */
+  dedicatedPreview?: boolean;
   /** ANIMATION_QA_MODEL and the render's model, for the estimate. */
   qaModel?: string;
   aiModel?: string;
@@ -51,7 +54,7 @@ export interface SampleServiceDeps {
   maxAttempts?: number;
 }
 
-/** The jobs a sample never runs beside (a sample is itself an ANIMATION_RENDER job). */
+/** Blocking jobs on the default shared worker (a sample is itself an ANIMATION_RENDER job). */
 export const SAMPLE_BLOCKING_JOBS = ['ANIMATION_RENDER', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE'] as const satisfies readonly JobType[];
 const SAMPLE_LOCK = 'docengine:channel-sample';
 
@@ -164,9 +167,11 @@ export function overCap(e: Pick<SampleEstimate, 'usd'>, capUsd: number, ceilingU
   return null;
 }
 
+const sampleRunning = { code: 'SAMPLE_RUNNING', message: 'A sample is already being made. Wait for it to finish: one sample at a time.' } as const;
+
 /** A queued or running job of SAMPLE_BLOCKING_JOBS, as the 409 says it (code SAMPLE_RUNNING or RENDER_RUNNING). */
 export function busyReason(job: { type: JobType; input: unknown; project: { title: string } }): { code: 'SAMPLE_RUNNING' | 'RENDER_RUNNING'; message: string } {
-  if (isSampleInput(job.input)) return { code: 'SAMPLE_RUNNING', message: 'A sample is already being made. Wait for it to finish: one sample at a time.' };
+  if (isSampleInput(job.input)) return sampleRunning;
   const input = job.input as { soundPreview?: unknown } | null;
   if (job.type === 'ANIMATION_RENDER' && input && typeof input === 'object' && 'soundPreview' in input) return { code: 'RENDER_RUNNING', message: 'A sound preview is being made right now. A sample waits until it is done: try again in a moment.' };
   if (job.type === 'ANIMATION_RENDER') return { code: 'RENDER_RUNNING', message: `"${job.project.title}" is being rendered right now. A sample waits until no video is rendering, so it never slows real work down: try again once it is done.` };
@@ -182,7 +187,16 @@ export class SampleService {
   }
 
   /** The job in the way of a sample now, in plain words (null: none). */
-  private async busy(db: Db): Promise<ReturnType<typeof busyReason> | null> {
+  private async busy(db: Db): Promise<{ code: SampleRefusal; message: string } | null> {
+    if (this.deps.dedicatedPreview) {
+      // Four missed pulses. Stay off the production queue if no preview
+      // worker is available, including during a rolling deployment.
+      const [heartbeat] = await db.$queryRaw<{ alive: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM studio_heartbeats
+          WHERE role = 'preview' AND seen_at > clock_timestamp() - interval '60 seconds') AS alive`;
+      if (!heartbeat?.alive) return { code: 'BLOCKED', message: 'The sample worker is offline. Try again when it reconnects.' };
+      return await sampleInProgress(db, true) ? sampleRunning : null;
+    }
     const job = await db.job.findFirst({
       where: { type: { in: [...SAMPLE_BLOCKING_JOBS] }, status: { in: ['QUEUED', 'RUNNING'] } },
       orderBy: { createdAt: 'asc' },

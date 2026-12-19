@@ -1,5 +1,6 @@
 import { buildApp } from './app.ts';
-import { createContainer, runsEpisodeSweep } from './container.ts';
+import { startBackground } from './background.ts';
+import { createBoundContainer } from './container.ts';
 import { loadEnv } from './env.ts';
 import { createLogger } from './logger.ts';
 import { APP_VERSION } from './version.ts';
@@ -10,10 +11,12 @@ import { APP_VERSION } from './version.ts';
  */
 async function main() {
   const env = loadEnv();
+  if (env.WORKER_LANE === 'preview') throw new Error('WORKER_LANE=preview requires the standalone worker entry point.');
   const logger = createLogger(env);
-  const c = createContainer(env, logger);
+  const c = await createBoundContainer(env, logger);
   const app = await buildApp(c);
 
+  let stopBackground: (() => Promise<void>) | undefined;
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
@@ -26,9 +29,7 @@ async function main() {
     force.unref();
     try {
       // The worker is told before the HTTP server drains: a render in hand is abandoned and its job released at once (KI-23).
-      const workerStopped = c.runner.stop();
-      await app.close();
-      await workerStopped;
+      await Promise.all([stopBackground?.(), app.close()]);
       await c.close();
       logger.info('shutdown complete');
       process.exit(0);
@@ -42,15 +43,8 @@ async function main() {
   process.on('unhandledRejection', (err) => logger.error({ err }, 'unhandled promise rejection'));
 
   await app.listen({ port: env.PORT, host: env.HOST });
-  if (env.WORKER_ENABLED) c.runner.start();
-  // The ideas scheduler keeps autonomous channels' ideas topped up (only with the autopilot on).
-  if (env.WORKER_ENABLED) c.ideasScheduler.start();
-  // Owner decision records: the backfill on the first start after LEARN-0 ships, then a nightly rebuild (idempotent).
-  if (env.WORKER_ENABLED) c.decisionReconciler.start();
-  // Uploads what the person approved at Gate 2, when it is due (only with publishing credentials set).
-  if (env.WORKER_ENABLED) c.publisher.start();
-  // The EpisodeDirector's sweep runs where the job runner runs, only with EPISODES_ENABLED.
-  if (runsEpisodeSweep(env, 'server')) c.director?.start();
+  if (shuttingDown) return;
+  stopBackground = startBackground(c, 'server');
   logger.info({ version: APP_VERSION, port: env.PORT, worker: env.WORKER_ENABLED, env: env.NODE_ENV }, 'documentary engine started');
 }
 

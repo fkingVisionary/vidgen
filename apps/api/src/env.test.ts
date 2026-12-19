@@ -6,6 +6,17 @@ import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingS
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
 
 describe('parseEnv', () => {
+  it('uses one shared lane by default and validates the dedicated worker before startup', () => {
+    expect(parseEnv(base).WORKER_LANE).toBe('all');
+    expect(parseEnv({ ...base, WORKER_LANE: 'production' }).WORKER_LANE).toBe('production');
+    expect(() => parseEnv({ ...base, WORKER_LANE: 'typo' })).toThrow(/WORKER_LANE/);
+    expect(() => parseEnv({ ...base, WORKER_LANE: 'preview', WORKER_CONCURRENCY: '2' })).toThrow(/WORKER_CONCURRENCY/);
+    const preview = { ...base, WORKER_LANE: 'preview', NODE_ENV: 'production', DASHBOARD_PASSWORD: 'a-test-password' };
+    expect(() => parseEnv(preview)).toThrow(/STORAGE_PROVIDER/);
+    expect(() => parseEnv({ ...preview, STORAGE_PROVIDER: 's3' })).toThrow(/AI_PROVIDER/);
+    expect(parseEnv({ ...preview, STORAGE_PROVIDER: 's3', AI_PROVIDER: 'anthropic' }).WORKER_LANE).toBe('preview');
+  });
+
   it('applies defaults, including all-mock providers', () => {
     const env = parseEnv(base);
     expect(env).toMatchObject({ NODE_ENV: 'development', PORT: 3000, WORKER_ENABLED: true, JOB_MAX_ATTEMPTS: 3 });

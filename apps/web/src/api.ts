@@ -261,17 +261,18 @@ function readDisplay(): Promise<void> {
   return displayRead;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const [res] = await Promise.all([
     fetch(path, {
       method,
-      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      headers: { ...(method === 'GET' ? {} : { 'x-studio-action': '1' }), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
-    readDisplay(),
+    path.startsWith('/api/studio/reviews') ? undefined : readDisplay(),
   ]);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event('studio:unauthorized'));
     const issues = data?.issues?.map((i: { path: string; message: string }) => `${i.path}: ${i.message}`).join('; ');
     throw new ApiError(res.status, issues ? `${data.message} — ${issues}` : (data?.message ?? `HTTP ${res.status}`), data);
   }

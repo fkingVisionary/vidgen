@@ -1,5 +1,8 @@
 # Documentary Engine
 
+See the [private studio guide](docs/STUDIO_WORKSPACES.md) for the Operations dashboard,
+individual accounts, dedicated workers, review links and direct MP4 delivery.
+
 AI-assisted production system for premium historical & economic documentaries
 (10–15 minutes, YouTube). Research → story → script → narration → storyboard →
 visuals & infographics → edit → QA → render → publish, with a human approving

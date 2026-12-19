@@ -1,3 +1,4 @@
+import { useStudioSession } from '../studio-account.tsx';
 import { ATTENTION_WORDS } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -45,9 +46,18 @@ const SLOT_NOTES: Record<string, string> = {
 };
 
 export function MorePage() {
+  const { user, workspace } = useStudioSession();
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">More</h1>
+      <section className="space-y-2">
+        <h2 className="break-words text-sm font-semibold tracking-wide text-stone-500 uppercase">{workspace.name}</h2>
+        <LinkList items={[
+          { to: '/operations', label: 'Operations', note: 'Production health, costs and alerts' },
+          { to: '/reviews', label: user ? 'Reviews & delivery' : 'Delivery', note: user ? 'Review finished versions, read notes and download approved masters' : 'Approve and download finished masters without uploading to YouTube' },
+          ...(user?.role === 'OWNER' ? [{ to: '/team', label: 'Team', note: 'Invite members and manage their access' }] : []),
+        ]} />
+      </section>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold tracking-wide text-stone-500 uppercase">Productions</h2>
         <LinkList

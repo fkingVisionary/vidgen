@@ -1,0 +1,221 @@
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import type { StudioMember, Tx } from '@docengine/database';
+import { ConflictError, DomainError } from '@docengine/pipeline';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { registerBasicAuth } from './auth.ts';
+import type { AppContainer } from './container.ts';
+import { inviteLifetime, tokenHash } from './studio-binding.ts';
+
+const Role = z.enum(['OWNER', 'PRODUCER', 'REVIEWER']);
+const Email = z.email().max(254).toLowerCase();
+const Password = z.string().min(12).max(128);
+const Login = z.strictObject({ email: Email, password: Password });
+const Accept = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/), name: z.string().trim().min(1).max(80), password: Password });
+const Invite = z.strictObject({ email: Email, role: Role });
+const Change = z.strictObject({ role: Role.optional(), active: z.boolean().optional() }).refine(x => Object.keys(x).length > 0);
+const Id = z.object({ id: z.uuid() });
+const Member = z.object({ id: z.uuid(), email: Email, name: z.string(), role: Role });
+type Member = z.infer<typeof Member>;
+type Request = FastifyRequest & { studioUser?: Member; actor?: string };
+export const studioUser = (req: FastifyRequest) => (req as Request).studioUser ?? null;
+const token = () => randomBytes(32).toString('base64url');
+const maxAge = 12 * 3600;
+const denied = () => new DomainError('Your account cannot perform this action.', 403, 'FORBIDDEN');
+
+function derive(password: string, salt: string) {
+  return new Promise<Buffer>((resolve, reject) =>
+    scrypt(password, salt, 64, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }, (err, key) => err ? reject(err) : resolve(key)));
+}
+async function hashPassword(password: string) {
+  const salt = token();
+  return ['scrypt-v1', salt, (await derive(password, salt)).toString('base64url')].join('.');
+}
+async function verify(password: string, member: StudioMember | null) {
+  const [version, salt, saved] = member?.passwordHash.split('.') ?? [];
+  const actual = await derive(password, salt ?? token());
+  const expected = saved ? Buffer.from(saved, 'base64url') : Buffer.alloc(actual.length);
+  return version === 'scrypt-v1' && actual.length === expected.length && timingSafeEqual(actual, expected) && member?.active;
+}
+
+/** Bound both CPU/memory and the per-process throttle map. Never keep raw addresses or emails as keys. */
+function loginGuard() {
+  const attempts = new Map<string, { until: number; count: number }>();
+  let pending = 0;
+  return async <T>(req: FastifyRequest, identity: string, work: () => Promise<T>) => {
+    const now = Date.now();
+    const busy = () => new DomainError('Please wait before trying again.', 429, 'RATE_LIMITED');
+    if (pending >= 3) throw busy();
+    for (const [value, max] of [[req.ip, 40], [identity, 10]] as const) {
+      const key = tokenHash(value);
+      let entry = attempts.get(key);
+      if (!entry || entry.until <= now) {
+        if (attempts.size >= 4000) {
+          for (const [k, v] of attempts) if (v.until <= now) attempts.delete(k);
+          if (attempts.size >= 4000) throw busy();
+        }
+        entry = { until: now + 5 * 60_000, count: 0 };
+        attempts.set(key, entry);
+      }
+      if (++entry.count > max) throw busy();
+    }
+    pending++;
+    try { return await work(); } finally { pending--; }
+  };
+}
+
+// Use Fastify's matched route patterns, never a client-supplied path or role.
+function canAccess(role: Member['role'], method: string, route: string) {
+  if (role === 'OWNER') return true;
+  if (route === '/api/studio/logout' || route === '/api/studio/reviews' || route.startsWith('/api/studio/reviews/')) return true;
+  if (role === 'REVIEWER') return false;
+  if (route.startsWith('/api/studio/')) return route === '/api/studio/operations';
+  if (/^\/api\/(ops\/|oauth\/|animation\/(model-trial|look-bench))/.test(route)) return false;
+  if (route.endsWith('/youtube/connect')) return false;
+  if (method === 'GET' || method === 'HEAD') return true;
+  return !['/connection', '/publish', '/final', '/cap', '/autonomy'].some(s => route.endsWith(s));
+}
+
+export async function studioAuth(app: FastifyInstance, c: AppContainer) {
+  const { db, env } = c;
+  const workspace = { id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND };
+  const mode = env.STUDIO_AUTH;
+  const root = '/api/studio';
+  if (mode === 'legacy') {
+    registerBasicAuth(app, env.DASHBOARD_USER, env.DASHBOARD_PASSWORD);
+    app.get(root + '/session', async () => ({ mode, workspace, user: null }));
+    return;
+  }
+  const secure = env.NODE_ENV === 'production';
+  const cookieName = secure ? '__Host-studio' : 'studio';
+  const cookie = (value: string, seconds: number) =>
+    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? '; Secure' : ''}`;
+  const sessionToken = (req: FastifyRequest) => req.headers.cookie?.split(';').map(k => k.trim()).find(k => k.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+  const guard = loginGuard();
+  const sessionView = (user: Member | null) => ({ mode, workspace, user });
+  app.addHook('onRequest', async (req, reply) => {
+    const route = req.routeOptions.url;
+    if (!route?.startsWith('/api/')) return;
+    reply.header('cache-control', 'private, no-store');
+    if (!['GET', 'HEAD'].includes(req.method) && (req.headers['x-studio-action'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site')) throw denied();
+    if (route === root + '/login' || route === root + '/accept') return;
+    const raw = sessionToken(req);
+    const session = raw ? await db.studioSession.findUnique({
+      where: { tokenHash: tokenHash(raw) },
+      select: { expiresAt: true, member: { select: { id: true, name: true, email: true, role: true, active: true } } },
+    }) : null;
+    if (session?.member.active && session.expiresAt.getTime() > Date.now()) {
+      const user = Member.parse(session.member);
+      (req as Request).studioUser = user;
+      (req as Request).actor = 'member:' + user.id;
+      if (route !== '/api/health' && route !== root + '/session' && !canAccess(user.role, req.method, route)) throw denied();
+    } else if (route !== '/api/health' && route !== root + '/session' && route !== root + '/logout') {
+      return reply.code(401).send({ error: 'UNAUTHORIZED', message: 'Sign in to this studio.' });
+    }
+  });
+  // Some older routes accept both everyday production commands and owner decisions.
+  // Authorise the parsed request before those handlers run.
+  app.addHook('preHandler', async req => {
+    if (studioUser(req)?.role !== 'PRODUCER' || req.method === 'GET' || req.method === 'HEAD') return;
+    const route = req.routeOptions.url;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if ((route === '/api/channels/:ref/status' && body.restoreLevel)
+      || (route === '/api/channels/:ref/episodes/pitch' && body.capUsd !== undefined)
+      || (route === '/api/episodes/:id/resume' && body.action === 'GRANT')
+      || (route === '/api/projects/:id/approvals' && body.gate === 'FINAL_VIDEO')
+      || (route === '/api/projects/:id/jobs' && body.type === 'PUBLISH')) throw denied();
+    if (route === '/api/jobs/:id/retry') {
+      const id = Id.parse(req.params).id;
+      if ((await db.job.findUnique({ where: { id }, select: { type: true } }))?.type === 'PUBLISH') throw denied();
+    }
+  });
+  // Ensure the media helper's cache policy cannot outlive membership on a shared device.
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (req.routeOptions.url?.startsWith('/api/')) reply.header('cache-control', 'private, no-store');
+    return payload;
+  });
+  async function start(reply: FastifyReply, user: Member) {
+    const raw = token();
+    await db.$transaction([
+      db.studioSession.deleteMany({ where: { expiresAt: { lte: new Date() } } }),
+      db.studioSession.create({ data: { memberId: user.id, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + maxAge * 1000) } }),
+    ]);
+    reply.header('set-cookie', cookie(raw, maxAge));
+    return sessionView(user);
+  }
+  app.get(root + '/session', async req => sessionView(studioUser(req)));
+  app.post(root + '/login', async (req, reply) => {
+    const input = Login.parse(req.body);
+    return guard(req, input.email, async () => {
+      const member = await db.studioMember.findUnique({ where: { email: input.email } });
+      if (!await verify(input.password, member)) throw new DomainError('Email or password is incorrect.', 401, 'INVALID_LOGIN');
+      return start(reply, Member.parse(member));
+    });
+  });
+  app.post(root + '/logout', async (req, reply) => {
+    const raw = sessionToken(req);
+    if (raw) await db.studioSession.deleteMany({ where: { tokenHash: tokenHash(raw) } });
+    return reply.header('set-cookie', cookie('', 0)).code(204).send();
+  });
+  app.post(root + '/accept', async (req, reply) => {
+    const input = Accept.parse(req.body);
+    return guard(req, input.token, async () => {
+      const passwordHash = await hashPassword(input.password);
+      const member = await db.$transaction(async tx => {
+        // Match the lock order used by teamChange when an owner replaces or revokes an invitation.
+        await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
+        const [invite] = await tx.$queryRaw<{ email: string; role: string }[]>`
+          DELETE FROM studio_invites WHERE token_hash = ${tokenHash(input.token)} AND expires_at > NOW()
+          RETURNING email, role`;
+        if (!invite) throw new ConflictError('This invitation is no longer valid. Ask the studio owner for a new link.');
+        return tx.studioMember.create({ data: { ...invite, name: input.name, passwordHash } });
+      });
+      return start(reply, Member.parse(member));
+    });
+  });
+  app.get(root + '/team', async () => {
+    const [members, invites] = await Promise.all([
+      db.studioMember.findMany({ select: { id: true, email: true, name: true, role: true, active: true }, orderBy: { createdAt: 'asc' } }),
+      db.studioInvite.findMany({ where: { expiresAt: { gt: new Date() } }, select: { id: true, email: true, role: true, expiresAt: true }, orderBy: { createdAt: 'desc' } }),
+    ]);
+    return { members, invites };
+  });
+  // Serialize team changes and recheck ownership after waiting for another administrator.
+  const teamChange = async <T>(req: FastifyRequest, fn: (tx: Tx, actor: string) => Promise<T>) => db.$transaction(async tx => {
+    await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
+    const actor = studioUser(req);
+    if (!actor || !await tx.studioMember.count({ where: { id: actor.id, role: 'OWNER', active: true } })) throw denied();
+    return fn(tx, actor.id);
+  });
+  app.post(root + '/invites', async req => {
+    const input = Invite.parse(req.body);
+    return teamChange(req, async (tx, actor) => {
+      if (await tx.studioMember.count({ where: { email: input.email } })) throw new ConflictError('That email already belongs to this team.');
+      const raw = token();
+      const data = { ...input, invitedBy: actor, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + inviteLifetime) };
+      await tx.studioInvite.upsert({ where: { email: input.email }, create: data, update: data });
+      return { token: raw };
+    });
+  });
+  app.delete(root + '/invites/:id', async (req, reply) => {
+    const { id } = Id.parse(req.params);
+    await teamChange(req, tx => tx.studioInvite.deleteMany({ where: { id } }));
+    return reply.code(204).send();
+  });
+  app.patch(root + '/members/:id', async (req, reply) => {
+    const { id } = Id.parse(req.params);
+    const patch = Change.parse(req.body);
+    await teamChange(req, async (tx, actor) => {
+      if (id === actor) throw new ConflictError('Another owner must change your own access.');
+      const member = await tx.studioMember.findUnique({ where: { id } });
+      if (!member) throw new DomainError('No such member.', 404, 'NOT_FOUND');
+      if ((patch.active ?? member.active) === member.active && (patch.role ?? member.role) === member.role) return;
+      await tx.studioMember.update({ where: { id }, data: patch });
+      await tx.studioSession.deleteMany({ where: { memberId: id } });
+      await tx.studioInvite.deleteMany({ where: { invitedBy: id } });
+      await tx.studioReview.updateMany({ where: { reviewerId: id, revokedAt: null }, data: { revokedAt: new Date() } });
+      req.log.info({ actor, memberId: id, role: patch.role, active: patch.active }, 'studio access changed');
+    });
+    return reply.code(204).send();
+  });
+}

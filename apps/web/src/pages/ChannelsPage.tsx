@@ -7,6 +7,9 @@ import { newChannelGuideTemplate } from '../channel-template.ts';
 import { ERA_CHOICES, ERA_WORDS, withStoryEras } from '../era-plan.ts';
 import type { EraMix } from '@docengine/core';
 import { ArchivedToggle, ChannelActions, ChannelStatePill } from '../components/lifecycle.tsx';
+import { useStudioSession } from '../studio-account.tsx';
+import { channelHandle, studioStarter } from '../studio-starter.ts';
+import { input as textField, primary } from '../components/ui.ts';
 import { CHANNEL_STATE_LINE } from '../lifecycle-plan.ts';
 
 /**
@@ -16,6 +19,7 @@ import { CHANNEL_STATE_LINE } from '../lifecycle-plan.ts';
  * never are. /channels
  */
 export function ChannelsPage() {
+  const { workspace } = useStudioSession();
   const [showArchived, setShowArchived] = useState(false);
   const channels = useQuery({ queryKey: ['channels', 'lifecycle', showArchived], queryFn: () => lifecycleApi.channels(showArchived), placeholderData: (previous) => previous });
   // The channels in use first, by name as the server lists them; the archived ones, when shown, after them.
@@ -27,7 +31,7 @@ export function ChannelsPage() {
         <h1 className="text-2xl font-semibold">Channels</h1>
         <p className="mt-1 text-xs text-stone-500">A channel has its own style guide (look, music, pacing and the rules its review notes became), a cast library and a music profile. Every video of the channel is made with them.</p>
       </div>
-      <NewChannelForm />
+      {workspace.kind === 'customer' ? <CustomerChannelForm first={channels.isSuccess && !list.length && !archived} /> : <NewChannelForm />}
       {channels.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {channels.isError && <p className="text-sm text-red-700">Could not load the channels: {channels.error.message}</p>}
       {channels.data && list.length === 0 && <p className="text-sm text-stone-500">{archived > 0 ? 'No channel in use: every one is archived.' : 'No channel yet.'}</p>}
@@ -53,6 +57,56 @@ export function ChannelsPage() {
       )}
       <ArchivedToggle shown={showArchived} count={archived} onToggle={() => setShowArchived((v) => !v)} />
     </div>
+  );
+}
+
+/** A starter that does not require a prior channel, a private brand pack or an edited guide document. */
+function CustomerChannelForm({ first }: { first: boolean }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [name, setName] = useState('');
+  const [handle, setHandle] = useState<string | null>(null);
+  const [subject, setSubject] = useState('');
+  const [audience, setAudience] = useState('');
+  const [colour, setColour] = useState('#145b58');
+  const slug = handle ?? channelHandle(name);
+  const create = useMutation({
+    mutationFn: async () => api.createChannel(studioStarter({ name, slug, subject, audience, colour })),
+    onSuccess: (guide) => {
+      void queryClient.invalidateQueries({ queryKey: ['channels'] });
+      void navigate('/channels/' + guide.channelSlug);
+    },
+  });
+  return (
+    <details open={first} className="rounded-xl border border-stone-200 bg-white p-4" data-new-channel>
+      <summary className="cursor-pointer text-base font-semibold text-stone-900">{first ? 'Create your first channel' : 'New channel'}</summary>
+      <p className="mt-2 text-sm leading-5 text-stone-600">Start with an illustrated documentary, 8 to 15 minutes long. You review each step. The workspace owner chooses a narrator after setup.</p>
+      <form className="mt-4 grid gap-4 text-sm sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+        <label>
+          Channel name
+          <input required maxLength={120} className={textField + ' min-h-11'} placeholder="Open Atlas" value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          Channel handle
+          <input required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={80} className={textField + ' min-h-11'} placeholder="open-atlas" autoCapitalize="none" value={slug} onChange={(e) => setHandle(e.target.value.toLowerCase())} />
+        </label>
+        <label className="sm:col-span-2">
+          What does the channel cover?
+          <input required maxLength={300} className={textField + ' min-h-11'} placeholder="How cities, roads and railways shape our lives" value={subject} onChange={(e) => setSubject(e.target.value)} />
+        </label>
+        <label className="sm:col-span-2">
+          Who are you making videos for?
+          <input required maxLength={600} className={textField + ' min-h-11'} placeholder="People who enjoy design and engineering stories" value={audience} onChange={(e) => setAudience(e.target.value)} />
+        </label>
+        <label className="flex items-center gap-3">
+          <input className="h-11 w-14 cursor-pointer rounded-md border border-stone-300 bg-white p-1" type="color" value={colour} onChange={(e) => setColour(e.target.value)} />
+          Thumbnail colour
+        </label>
+        <button type="submit" disabled={create.isPending} className={primary + ' min-h-11 sm:justify-self-end'}>{create.isPending ? 'Creating…' : 'Create channel'}</button>
+        <p className="text-xs leading-5 text-stone-500 sm:col-span-2">New uploads default to private. Creating a channel does not start generation.</p>
+        {create.error && <p role="alert" className="break-words text-red-700 sm:col-span-2">{plainReason(create.error.message)}</p>}
+      </form>
+    </details>
   );
 }
 

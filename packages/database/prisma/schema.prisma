@@ -979,6 +979,7 @@ model ProjectEvent {
   job     Job?    @relation(fields: [jobId], references: [id], onDelete: SetNull)
 
   @@index([projectId, createdAt])
+  @@index([jobId, createdAt])
   @@map("project_events")
 }
 
@@ -1028,6 +1029,7 @@ model ProviderCall {
   @@index([projectId])
   @@index([jobId])
   @@index([provider, providerJobId])
+  @@index([startedAt])
   @@map("provider_calls")
 }
 
@@ -2935,6 +2937,8 @@ model AnimationRender {
   job             Job?             @relation(fields: [jobId], references: [id], onDelete: SetNull)
   asset           MediaAsset?      @relation(fields: [assetId], references: [id], onDelete: SetNull)
   episodeSegments EpisodeSegment[]
+  studioReviews StudioReview[]
+  deliveries    StudioDelivery[]
 
   @@index([projectId, createdAt])
   @@index([storyboardId])
@@ -3446,6 +3450,9 @@ model EpisodeCut {
   /// Gate 2 decisions on this cut.
   approvals Approval[]
 
+  reviews    StudioReview[]
+  deliveries StudioDelivery[]
+
   @@unique([episodeId, version])
   @@index([episodeId, manifestHash])
   @@map("episode_cuts")
@@ -3608,4 +3615,108 @@ model OwnerDecision {
   @@index([actor, reasonAsked, createdAt])
   @@index([kind, createdAt])
   @@map("owner_decisions")
+}
+
+/// Exactly one workspace per database, pinned before any web process, seed or worker starts.
+/// Production records retain their primary keys, storage keys, snapshots and history.
+model StudioBinding {
+  slot        Int      @id @default(1)
+  workspaceId String   @map("workspace_id")
+  kind        String
+  accounts    Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("studio_binding")
+}
+
+model StudioHeartbeat {
+  id        String   @id
+  role      String
+  seenAt    DateTime @map("seen_at") @db.Timestamptz(3)
+  startedAt DateTime @map("started_at") @db.Timestamptz(3)
+  @@index([role, seenAt])
+  @@map("studio_heartbeats")
+}
+
+model StudioMember {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  email        String   @unique
+  name         String
+  role         String
+  passwordHash String   @map("password_hash")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  sessions     StudioSession[]
+  reviews      StudioReview[]
+  @@map("studio_members")
+}
+
+model StudioInvite {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  email     String   @unique
+  role      String
+  tokenHash String   @unique @map("token_hash")
+  invitedBy String   @map("invited_by")
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("studio_invites")
+}
+
+model StudioSession {
+  tokenHash String       @id @map("token_hash")
+  memberId  String       @map("member_id") @db.Uuid
+  expiresAt DateTime     @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  member    StudioMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  @@index([memberId])
+  @@index([expiresAt])
+  @@map("studio_sessions")
+}
+
+model StudioReview {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  cutId      String?   @map("cut_id") @db.Uuid
+  renderId   String?   @map("render_id") @db.Uuid
+  reviewerId String    @map("reviewer_id") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  reviewer   StudioMember @relation(fields: [reviewerId], references: [id], onDelete: Cascade)
+  render     AnimationRender? @relation(fields: [renderId], references: [id], onDelete: Cascade)
+  cut        EpisodeCut? @relation(fields: [cutId], references: [id], onDelete: Cascade)
+  notes      StudioReviewNote[]
+  @@unique([cutId, reviewerId])
+  @@unique([renderId, reviewerId])
+  @@index([reviewerId, revokedAt])
+  @@map("studio_reviews")
+}
+
+model StudioReviewNote {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  reviewId  String       @map("review_id") @db.Uuid
+  atMs      Int          @map("at_ms")
+  text      String
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  review    StudioReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  @@index([reviewId, atMs])
+  @@map("studio_review_notes")
+}
+
+/// An immutable version approved for direct delivery. Independent of any platform upload.
+model StudioDelivery {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  cutId       String?   @map("cut_id") @db.Uuid
+  renderId    String?   @map("render_id") @db.Uuid
+  assetId     String    @map("asset_id") @db.Uuid
+  checksum    String
+  sizeBytes   BigInt    @map("size_bytes")
+  approvedBy  String    @map("approved_by")
+  approvedAt  DateTime  @default(now()) @map("approved_at") @db.Timestamptz(3)
+  withdrawnBy String?   @map("withdrawn_by")
+  withdrawnAt DateTime? @map("withdrawn_at") @db.Timestamptz(3)
+
+  cut    EpisodeCut?      @relation(fields: [cutId], references: [id], onDelete: Restrict)
+  render AnimationRender? @relation(fields: [renderId], references: [id], onDelete: Restrict)
+
+  @@index([cutId, withdrawnAt])
+  @@index([renderId, withdrawnAt])
+  @@map("studio_deliveries")
 }

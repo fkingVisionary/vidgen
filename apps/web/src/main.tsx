@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { StrictMode, lazy, type ComponentType } from 'react';
+import { StrictMode, Suspense, lazy, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
-import { Layout } from './components/Layout.tsx';
+import { StudioSession, useStudioSession } from './studio-account.tsx';
+import { Layout, PageLoading } from './components/Layout.tsx';
 import './index.css';
 
 /**
@@ -18,6 +19,9 @@ const loadMoney = () => import('./pages/MoneyPage.tsx');
 const loadMore = () => import('./pages/MorePage.tsx');
 const loadChannels = () => import('./pages/ChannelsPage.tsx');
 
+const OperationsPage = page(() => import('./pages/OperationsPage.tsx'), 'OperationsPage');
+const TeamPage = page(() => import('./pages/TeamPage.tsx'), 'TeamPage');
+const ReviewPage = page(() => import('./pages/ReviewPage.tsx'), 'ReviewPage');
 const InboxPage = page(loadInbox, 'InboxPage');
 const MakingPage = page(loadMaking, 'MakingPage');
 const MoneyPage = page(loadMoney, 'MoneyPage');
@@ -55,44 +59,70 @@ function ToHome() {
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
+function StudioRoutes() {
+  const { user, workspace, logout } = useStudioSession();
+  if (user?.role === 'REVIEWER') return (
+    <div className="mx-auto max-w-5xl space-y-5 p-4">
+      <header className="flex items-center justify-between gap-4 border-b border-stone-200 pb-3">
+        <strong className="min-w-0 truncate">{workspace.name}</strong>
+        <button type="button" onClick={logout} className="min-h-11 shrink-0 px-3 text-sm font-semibold">Sign out</button>
+      </header>
+      <Suspense fallback={<PageLoading />}>
+        <Routes>
+          <Route path="/reviews" element={<ReviewPage />} />
+          <Route path="*" element={<Navigate to="/reviews" replace />} />
+        </Routes>
+      </Suspense>
+    </div>
+  );
+  return (
+    <Layout>
+      <Routes>
+        {/* Home: what needs you (the Needs-you queue), then the ideas and videos its Gate 1 and Gate 2 cards open. */}
+        <Route path="/" element={<InboxPage />} />
+        <Route path="/inbox" element={<ToHome />} />
+        <Route path="/making" element={<MakingPage />} />
+        {/* New video (SW-028): the sheet, and an episode's page while its stories are picked and once it is made. */}
+        <Route path="/new" element={<NewVideoPage />} />
+        <Route path="/episodes/:id" element={<EpisodePage />} />
+        <Route path="/operations" element={<OperationsPage />} />
+        {user?.role === 'OWNER' && <Route path="/team" element={<TeamPage />} />}
+        <Route path="/reviews" element={<ReviewPage />} />
+        <Route path="/money" element={<MoneyPage />} />
+        <Route path="/more" element={<MorePage />} />
+        <Route path="/more/system" element={<SystemPage />} />
+        <Route path="/more/activity" element={<ActivityPage />} />
+        <Route path="/projects" element={<ProjectsPage />} />
+        <Route path="/projects/:id" element={<ProjectPage />} />
+        <Route path="/projects/:id/research" element={<ResearchPage />} />
+        <Route path="/projects/:id/story" element={<StoryPage />} />
+        <Route path="/projects/:id/script" element={<ScriptPage />} />
+        <Route path="/projects/:id/voice" element={<VoicePage />} />
+        <Route path="/projects/:id/storyboard" element={<StoryboardPage />} />
+        <Route path="/projects/:id/animation" element={<AnimationPage />} />
+        <Route path="/channels" element={<ChannelsPage />} />
+        <Route path="/channels/:ref" element={<ChannelPage />} />
+        {[page(() => import('./pages/SamplePage.tsx'), 'SamplePage')].map((SamplePage) => <Route key="sample" path="/channels/:ref/sample" element={<SamplePage />} />)}
+        {[page(() => import('./pages/ModelsPage.tsx'), 'ModelsPage')].map((ModelsPage) => <Route key="models" path="/channels/:ref/models" element={<ModelsPage />} />)}
+        <Route path="/writing" element={<WritingPage />} />
+        <Route path="/voice-profiles" element={<VoiceProfilesPage />} />
+        <Route path="/voice-profiles/:id" element={<VoiceProfilesPage />} />
+        <Route path="/visual-profiles" element={<VisualProfilesPage />} />
+        <Route path="/visual-profiles/:id" element={<VisualProfilesPage />} />
+        <Route path="*" element={<p className="text-stone-500">Page not found.</p>} />
+      </Routes>
+    </Layout>
+  );
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Layout>
-          <Routes>
-            {/* Home: what needs you (the Needs-you queue), then the ideas and videos its Gate 1 and Gate 2 cards open. */}
-            <Route path="/" element={<InboxPage />} />
-            <Route path="/inbox" element={<ToHome />} />
-            <Route path="/making" element={<MakingPage />} />
-            {/* New video (SW-028): the sheet, and an episode's page while its stories are picked and once it is made. */}
-            <Route path="/new" element={<NewVideoPage />} />
-            <Route path="/episodes/:id" element={<EpisodePage />} />
-            <Route path="/money" element={<MoneyPage />} />
-            <Route path="/more" element={<MorePage />} />
-            <Route path="/more/system" element={<SystemPage />} />
-            <Route path="/more/activity" element={<ActivityPage />} />
-            <Route path="/projects" element={<ProjectsPage />} />
-            <Route path="/projects/:id" element={<ProjectPage />} />
-            <Route path="/projects/:id/research" element={<ResearchPage />} />
-            <Route path="/projects/:id/story" element={<StoryPage />} />
-            <Route path="/projects/:id/script" element={<ScriptPage />} />
-            <Route path="/projects/:id/voice" element={<VoicePage />} />
-            <Route path="/projects/:id/storyboard" element={<StoryboardPage />} />
-            <Route path="/projects/:id/animation" element={<AnimationPage />} />
-            <Route path="/channels" element={<ChannelsPage />} />
-            <Route path="/channels/:ref" element={<ChannelPage />} />
-            {[page(() => import('./pages/SamplePage.tsx'), 'SamplePage')].map((SamplePage) => <Route key="sample" path="/channels/:ref/sample" element={<SamplePage />} />)}
-            {[page(() => import('./pages/ModelsPage.tsx'), 'ModelsPage')].map((ModelsPage) => <Route key="models" path="/channels/:ref/models" element={<ModelsPage />} />)}
-            <Route path="/writing" element={<WritingPage />} />
-            <Route path="/voice-profiles" element={<VoiceProfilesPage />} />
-            <Route path="/voice-profiles/:id" element={<VoiceProfilesPage />} />
-            <Route path="/visual-profiles" element={<VisualProfilesPage />} />
-            <Route path="/visual-profiles/:id" element={<VisualProfilesPage />} />
-            <Route path="*" element={<p className="text-stone-500">Page not found.</p>} />
-          </Routes>
-        </Layout>
-      </BrowserRouter>
+      <StudioSession>
+        <BrowserRouter>
+          <StudioRoutes />
+        </BrowserRouter>
+      </StudioSession>
     </QueryClientProvider>
   </StrictMode>,
 );

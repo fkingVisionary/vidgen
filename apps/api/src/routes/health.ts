@@ -2,6 +2,7 @@ import type { HealthView } from '@docengine/core';
 import { describeProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import type { AppContainer } from '../container.ts';
+import { studioUser } from '../studio-auth.ts';
 import { APP_VERSION } from '../version.ts';
 
 const withTimeout = <T>(p: Promise<T>, ms: number) =>
@@ -9,7 +10,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number) =>
 
 /** Public (no auth): used by Railway's deploy health check. Reveals no secrets. */
 export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
-  app.get('/api/health', async (_req, reply) => {
+  app.get('/api/health', async (req, reply) => {
     // Connectivity was checked once at startup; a check still running reads as not confirmed. Both waits run together.
     const [database, connectivity] = await Promise.all([
       withTimeout(c.db.$queryRaw`SELECT 1`, 3_000).then(
@@ -21,6 +22,11 @@ export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promi
       ),
       withTimeout(c.connectivity.done, 3_000).catch(() => c.connectivity.current()),
     ]);
+    const member = studioUser(req);
+    if (c.env.STUDIO_AUTH === 'accounts' && (!member || member.role === 'REVIEWER')) {
+      // The platform only needs readiness. Keep diagnostics within the production team.
+      return reply.code(database === 'ok' ? 200 : 503).send({ status: database === 'ok' ? 'ok' : 'degraded' });
+    }
     const providers = describeProviders(c.providers);
     const body: HealthView = {
       status: database === 'ok' ? 'ok' : 'degraded',

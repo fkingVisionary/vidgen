@@ -57,7 +57,17 @@ export const EnvSchema = z
     DASHBOARD_USER: opt(z.string().min(1).default('admin')),
     DASHBOARD_PASSWORD: opt(z.string().optional()),
 
+    // One private database per studio. No request can override its routing.
+    STUDIO_KIND: opt(z.enum(['owner', 'customer']).default('owner')),
+    STUDIO_ID: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).default('owner')),
+    STUDIO_NAME: opt(z.string().trim().min(1).max(80).default('Studio')),
+    STUDIO_AUTH: opt(z.enum(['legacy', 'accounts']).default('legacy')),
+    STUDIO_BOOTSTRAP_EMAIL: opt(z.email().max(254).toLowerCase().optional()),
+    STUDIO_BOOTSTRAP_TOKEN: opt(z.string().regex(/^[A-Za-z0-9_-]{32,128}$/).optional()),
+
     WORKER_ENABLED: opt(z.stringbool().default(true)),
+    // Split mode: API and regular workers use production, a standalone sample worker uses preview.
+    WORKER_LANE: opt(z.enum(['all', 'production', 'preview']).default('all')),
     WORKER_POLL_INTERVAL_MS: opt(z.coerce.number().int().min(50).default(1_000)),
     WORKER_CONCURRENCY: opt(z.coerce.number().int().min(1).max(16).default(1)),
     JOB_MAX_ATTEMPTS: opt(z.coerce.number().int().min(1).max(10).default(3)),
@@ -242,7 +252,28 @@ export const EnvSchema = z
     RAILWAY_GIT_COMMIT_SHA: opt(z.string().optional()),
   })
   .superRefine((env, ctx) => {
-    if (env.NODE_ENV === 'production' && (!env.DASHBOARD_PASSWORD || env.DASHBOARD_PASSWORD.length < 12)) {
+    if (env.WORKER_LANE === 'preview' && env.WORKER_CONCURRENCY !== 1) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_CONCURRENCY'], message: 'The preview worker requires WORKER_CONCURRENCY=1' });
+    }
+    if (env.NODE_ENV === 'production' && env.WORKER_LANE !== 'all' && env.STORAGE_PROVIDER === 'mock') {
+      ctx.addIssue({ code: 'custom', path: ['STORAGE_PROVIDER'], message: 'Separate production and preview processes require shared durable storage' });
+    }
+    if (env.NODE_ENV === 'production' && env.WORKER_LANE === 'preview' && env.AI_PROVIDER === 'mock') {
+      ctx.addIssue({ code: 'custom', path: ['AI_PROVIDER'], message: 'The preview worker requires the real animation renderer' });
+    }
+    if (env.STUDIO_KIND === 'customer' && (env.STUDIO_ID === 'owner' || env.STUDIO_AUTH !== 'accounts')) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_ID'], message: 'Customer studios require a unique STUDIO_ID and STUDIO_AUTH=accounts' });
+    }
+    if (!!env.STUDIO_BOOTSTRAP_EMAIL !== !!env.STUDIO_BOOTSTRAP_TOKEN || (env.STUDIO_AUTH === 'legacy' && env.STUDIO_BOOTSTRAP_EMAIL)) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_AUTH'], message: 'Set both bootstrap values together, in accounts mode only' });
+    }
+    // Existing installations may already have tokens protected by the legacy password.
+    // Never fall back to the local development key for a connected account.
+    if (env.STUDIO_AUTH === 'accounts' && env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET
+      && !env.TOKEN_ENCRYPTION_KEY && (env.STUDIO_KIND === 'customer' || (env.DASHBOARD_PASSWORD?.length ?? 0) < 12)) {
+      ctx.addIssue({ code: 'custom', path: ['TOKEN_ENCRYPTION_KEY'], message: 'Publishing with studio accounts requires a private token key. Retain the original key on existing owner studios.' });
+    }
+    if (env.STUDIO_AUTH === 'legacy' && env.NODE_ENV === 'production' && (!env.DASHBOARD_PASSWORD || env.DASHBOARD_PASSWORD.length < 12)) {
       ctx.addIssue({
         code: 'custom',
         path: ['DASHBOARD_PASSWORD'],

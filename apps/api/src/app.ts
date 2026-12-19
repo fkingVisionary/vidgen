@@ -8,7 +8,9 @@ import { DomainError } from '@docengine/pipeline';
 import { VersionConflictError } from '@docengine/storyboard';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
-import { registerBasicAuth } from './auth.ts';
+import { studioAuth } from './studio-auth.ts';
+import { studioOperationsRoutes } from './studio-operations.ts';
+import { studioReviewRoutes } from './studio-review.ts';
 import type { AppContainer } from './container.ts';
 import { animationRoutes } from './routes/animation.ts';
 import { channelRoutes } from './routes/channels.ts';
@@ -61,7 +63,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
 
   // One concise structured line per request; dashboard polling (GET /api/*) only at debug level.
   app.addHook('onResponse', async (req, reply) => {
-    const entry = { method: req.method, url: req.url, statusCode: reply.statusCode, durationMs: Math.round(reply.elapsedTime) };
+    const entry = { method: req.method, url: req.url.split('?')[0], statusCode: reply.statusCode, durationMs: Math.round(reply.elapsedTime) };
     if (reply.statusCode >= 500) req.log.error(entry, 'request');
     else if (req.method === 'GET' && req.url.startsWith('/api/')) req.log.debug(entry, 'request');
     else req.log.info(entry, 'request');
@@ -89,10 +91,16 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
     return reply.code(500).send({ error: 'INTERNAL_ERROR', message: 'Internal server error', requestId: req.id });
   });
 
-  registerBasicAuth(app, c.env.DASHBOARD_USER, c.env.DASHBOARD_PASSWORD);
+  await studioAuth(app, c);
+  await studioOperationsRoutes(app, c);
+  await studioReviewRoutes(app, c);
 
   await healthRoutes(app, c);
-  await (await import('./routes/ops.ts')).opsRoutes(app, c);
+  if (c.env.STUDIO_KIND === 'owner') {
+    await (await import('./routes/ops.ts')).opsRoutes(app, c);
+    await benchRoutes(app, c);
+    await modelTrialRoutes(app, c);
+  }
   await projectRoutes(app, c);
   await storyRoutes(app, c);
   await scriptRoutes(app, c);
@@ -103,8 +111,6 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await animationRoutes(app, c);
   await channelRoutes(app, c);
   await episodeSuggestRoutes(app, c);
-  await benchRoutes(app, c);
-  await modelTrialRoutes(app, c);
   await brandRoutes(app, c);
   await modernAnchorRoutes(app, c);
   await (await import('./routes/sample.ts')).sampleRoutes(app, c);
