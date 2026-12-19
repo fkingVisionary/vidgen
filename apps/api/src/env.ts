@@ -77,6 +77,14 @@ export const EnvSchema = z
     STUDIO_BILLING: opt(z.enum(['off', 'sandbox', 'stripe_test']).default('off')),
     STUDIO_STANDARD_OFFER: opt(StandardOffer.optional()),
     STUDIO_ORDER_LIMIT: opt(z.coerce.number().int().min(1).max(1000).default(1)),
+    STUDIO_FULFILLMENT: opt(z.enum(['off', 'rehearsal', 'native']).default('off')),
+    STUDIO_ORDER_CHANNEL: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}$/).optional()),
+    STUDIO_CALL_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
+    STUDIO_ORDER_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
+    STUDIO_MONTHLY_CAP_CENTS: opt(z.coerce.number().int().min(0).max(99_999_999).default(0)),
+    STUDIO_MIN_MARGIN_PERCENT: opt(z.coerce.number().int().min(0).max(100).default(50)),
+    STUDIO_OVERHEAD_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
+    STUDIO_REHEARSAL_CENTS_PER_MINUTE: opt(z.coerce.number().int().min(0).max(99999).default(0)),
     STUDIO_PUBLIC_URL: opt(z.url().optional()),
     STRIPE_TEST_SECRET_KEY: opt(z.string().regex(/^sk_test_[a-zA-Z0-9]+$/).optional()),
     STRIPE_TEST_WEBHOOK_SECRET: opt(z.string().regex(/^whsec_[a-zA-Z0-9_]+$/).optional()),
@@ -289,6 +297,25 @@ export const EnvSchema = z
     }
     if (env.STUDIO_BILLING !== 'off' && (env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts')) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_BILLING'], message: 'Billing requires a dedicated customer studio using individual accounts.' });
+    }
+    if (env.STUDIO_FULFILLMENT !== 'off') {
+      const fail = (message: string) => ctx.addIssue({ code: 'custom', path: ['STUDIO_FULFILLMENT'], message });
+      if (env.STUDIO_BILLING === 'off' || !env.STUDIO_STANDARD_OFFER) fail('Configure customer billing and a standard offer first.');
+      if (env.YOUTUBE_CLIENT_ID || env.YOUTUBE_CLIENT_SECRET || env.PUBLISHING_PROVIDER !== 'mock') fail('Order automation cannot publish or use publishing credentials.');
+      if (env.STUDIO_FULFILLMENT === 'native') {
+        if (env.STUDIO_BILLING !== 'sandbox') fail('Native production requires owner-issued sandbox funds. Stripe test payments cannot fund paid work.');
+        if (!env.STUDIO_CALL_CAP_CENTS || !env.STUDIO_ORDER_CAP_CENTS || !env.STUDIO_MONTHLY_CAP_CENTS) fail('Set positive call, order and monthly limits in USD cents.');
+        if (!env.STUDIO_ORDER_CHANNEL || !env.AUTOPILOT_ENABLED || env.IDEAS_AUTOGENERATE || env.EPISODES_ENABLED || env.AI_BATCH !== 'off') {
+          fail('Select an order channel, enable the single-film autopilot and disable ideas, anthology episodes and AI batches.');
+        }
+        if (env.AI_PROVIDER !== 'anthropic' || env.RESEARCH_PROVIDER !== 'tavily' || env.VOICE_PROVIDER !== 'elevenlabs'
+            || env.IMAGE_PROVIDER !== 'runware' || env.STORAGE_PROVIDER !== 's3' || !env.ANIMATION_QA_MODEL || !env.JUDGE_MODEL) {
+          fail('Native orders require supported production providers, durable storage, a look check and an explicit Judge.');
+        }
+      } else if ([env.AI_PROVIDER, env.RESEARCH_PROVIDER, env.VOICE_PROVIDER, env.IMAGE_PROVIDER, env.MUSIC_PROVIDER, env.VIDEO_PROVIDER, env.RENDER_PROVIDER]
+        .some(name => name !== 'mock') || env.AUTOPILOT_ENABLED || env.MUSIC_GENERATION_ENABLED) {
+        fail('Rehearsals require mock generation providers and a disabled autopilot.');
+      }
     }
     if (env.STUDIO_BILLING === 'stripe_test') {
       const required = ['STUDIO_PUBLIC_URL', 'STRIPE_TEST_SECRET_KEY', 'STRIPE_TEST_WEBHOOK_SECRET', 'STRIPE_TEST_TOPUP_PRICE_ID',

@@ -1,3 +1,4 @@
+export { withOrderGuard, OrderSpendError, type OrderSpendRequest, type OrderGuard } from './order-guard.ts';
 export * from './types.ts';
 export * from './ai.ts';
 export * from './research.ts';

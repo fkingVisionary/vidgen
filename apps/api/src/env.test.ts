@@ -6,6 +6,30 @@ import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingS
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
 
 describe('parseEnv', () => {
+  it('only enables generation for an explicitly budgeted, dedicated native studio', () => {
+    expect(parseEnv(base).STUDIO_FULFILLMENT).toBe('off');
+    const customer = {
+      ...base, STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts', STUDIO_ID: 'client', STUDIO_BILLING: 'sandbox',
+      STUDIO_STANDARD_OFFER: JSON.stringify({ style: 'Illustrated', sampleCents: 1000, episodeCents: 20000, episodeMinutes: 10, revisionLimit: 1, deliveryDays: 7 }),
+      STUDIO_FULFILLMENT: 'rehearsal',
+    };
+    expect(parseEnv(customer).STUDIO_CALL_CAP_CENTS).toBe(0);
+    expect(() => parseEnv({ ...customer, IMAGE_PROVIDER: 'runware' })).toThrow('STUDIO_FULFILLMENT');
+    const native = {
+      ...customer, STUDIO_FULFILLMENT: 'native', STUDIO_ORDER_CHANNEL: 'studio', STUDIO_CALL_CAP_CENTS: '1000',
+      STUDIO_ORDER_CAP_CENTS: '4000', STUDIO_MONTHLY_CAP_CENTS: '20000', AI_BATCH: 'off', AUTOPILOT_ENABLED: 'true',
+      IDEAS_AUTOGENERATE: 'false', RESEARCH_PROVIDER: 'tavily', AI_PROVIDER: 'anthropic', IMAGE_PROVIDER: 'runware',
+      VOICE_PROVIDER: 'elevenlabs', STORAGE_PROVIDER: 's3', JUDGE_MODEL: 'judge', ANIMATION_QA_MODEL: 'vision',
+    };
+    expect(parseEnv(native).STUDIO_MIN_MARGIN_PERCENT).toBe(50);
+    expect(() => parseEnv({ ...native, STUDIO_KIND: 'owner' })).toThrow('STUDIO_BILLING');
+    for (const invalid of [
+      { STUDIO_BILLING: 'stripe_test' }, { STUDIO_BILLING: 'off' }, { STUDIO_STANDARD_OFFER: '' },
+      { STUDIO_CALL_CAP_CENTS: '0' }, { STUDIO_ORDER_CAP_CENTS: '0' }, { STUDIO_MONTHLY_CAP_CENTS: '0' },
+      { AI_BATCH: 'on' }, { EPISODES_ENABLED: 'true' }, { YOUTUBE_CLIENT_ID: 'disallowed' }, { IDEAS_AUTOGENERATE: 'true' },
+    ]) expect(() => parseEnv({ ...native, ...invalid })).toThrow('STUDIO_FULFILLMENT');
+  });
+
   it('defaults to one prepaid slot and manual quotes and rejects incomplete or fractional pricing', () => {
     const env = parseEnv(base);
     expect(env.STUDIO_BILLING).toBe('off');

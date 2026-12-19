@@ -24,6 +24,7 @@ export async function assertStudioBinding(db: Database, env: Env) {
     env.STRIPE_TEST_TOPUP_PRICE_ID, env.STRIPE_TEST_TOPUP_CENTS, env.STRIPE_TEST_MONTHLY_PRICE_ID, env.STRIPE_TEST_MONTHLY_CENTS,
   ]) : null;
   const kind = env.STUDIO_KIND;
+  const fulfillmentMode = env.STUDIO_FULFILLMENT === 'off' ? null : env.STUDIO_FULFILLMENT;
   await db.$transaction(async tx => {
     await tx.$executeRaw`LOCK TABLE studio_binding IN EXCLUSIVE MODE`;
     const current = await tx.studioBinding.findUnique({ where: { slot: 1 } });
@@ -33,12 +34,17 @@ export async function assertStudioBinding(db: Database, env: Env) {
       }
       // Disabling the portal is always possible. Its test ledger cannot be reused by a different payment source.
       if (billingMode && current.billingMode && current.billingMode !== billingMode) throw new Error('Billing mode belongs to another ledger. Use a separate database.');
+      // Never let a regular worker pick up a managed job without the provider guard.
+      if (current.fulfillmentMode && current.fulfillmentMode !== fulfillmentMode) throw new Error('The automation mode is bound to this studio. Pause production in Orders instead.');
       if (stripeTestPrices && current.billingMode && current.stripeTestPrices !== stripeTestPrices) {
         throw new Error('Stripe test prices have changed. Restore the original prices to reconcile earlier purchases.');
       }
       if (billingMode && !current.billingMode) await tx.studioBinding.update({ where: { slot: 1 }, data: { billingMode, stripeTestPrices } });
       if (current.accounts && !accounts) throw new Error('This studio already uses individual accounts. Shared login is disabled.');
       if (accounts && !current.accounts) await tx.studioBinding.update({ where: { slot: 1 }, data: { accounts } });
+      // Existing customer studios can enable billing and automation together.
+      // The fulfillment constraint requires both prerequisites on the row.
+      if (fulfillmentMode && !current.fulfillmentMode) await tx.studioBinding.update({ where: { slot: 1 }, data: { fulfillmentMode } });
     } else {
       if (kind === 'customer') {
         // Check every app table once, including shared assets and examples without a project.
@@ -53,7 +59,7 @@ export async function assertStudioBinding(db: Database, env: Env) {
           throw new Error('New customer studios require an empty database.');
         }
       }
-      await tx.studioBinding.create({ data: { slot: 1, workspaceId, kind, accounts, billingMode, stripeTestPrices } });
+      await tx.studioBinding.create({ data: { slot: 1, workspaceId, kind, accounts, billingMode, stripeTestPrices, fulfillmentMode } });
     }
     // Only the first account can be bootstrapped. A restart never renews a used or expired link.
     if (!accounts || await tx.studioMember.count()) return;

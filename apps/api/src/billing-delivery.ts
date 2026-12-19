@@ -7,15 +7,16 @@ import { Bundle, packageFiles } from './billing-delivery-bundle.ts';
 import { Digest, proveMaster, sendMaster, sidecar } from './billing-delivery-bytes.ts';
 import type { AppContainer } from './container.ts';
 import { studioUser } from './studio-auth.ts';
+import { verifyNativeSelection } from './order-native.ts';
 import { assetSelect, eligible, unavailable } from './studio-review-delivery.ts';
 
 type Container = Pick<AppContainer, 'db' | 'providers' | 'env'>;
-type Master = Omit<StudioMaster, 'kind'> & { kind: 'episode' | 'film' | 'sample' };
+type Master = Omit<StudioMaster, 'kind'> & { kind: 'episode' | 'film' | 'sample' | 'rehearsal' };
 const BASE = '/api/billing/orders/:id';
 const Id = z.object({ id: z.uuid() });
 const Version = Id.extend({ version: z.coerce.number().int().positive().max(2147483647) });
 const Selection = z.strictObject({
-  kind: z.enum(['film', 'episode', 'sample']), id: z.uuid(), assetId: z.uuid(),
+  kind: z.enum(['film', 'episode', 'sample', 'rehearsal']), id: z.uuid(), assetId: z.uuid(),
   sizeBytes: z.string().regex(/^[1-9]\d{0,18}$/), checksum: Digest,
 });
 type Selection = z.infer<typeof Selection>;
@@ -91,7 +92,27 @@ async function candidates(db: Tx, kind: string, only?: Selection) {
     : kind === 'EPISODE' && m.kind !== 'sample');
 }
 
-async function current(db: Tx, kind: string, input: Selection) {
+async function current(db: Tx, orderId: string, kind: string, input: Selection): Promise<Master> {
+  // A managed master can never be attached to another client's manual order,
+  // even before its first preview has been installed.
+  const asset = await db.mediaAsset.findUnique({ where: { id: input.assetId } });
+  if (!asset) throw unavailable();
+  const run = await db.orderProduction.findFirst({ where: { OR: [
+    { assetId: input.assetId }, ...(asset.projectId ? [{ projectId: asset.projectId }] : []),
+  ] } });
+  if (run && (run.orderId !== orderId || run.assetId !== input.assetId || !['QA', 'REVIEW'].includes(run.state))) throw unavailable();
+  if (input.kind === 'rehearsal') {
+    const meta = z.object({ rehearsal: z.literal(true), runId: z.uuid(), orderId: z.uuid(), version: z.int() }).safeParse(asset.metadata);
+    if (!run || run.mode !== 'rehearsal' || input.id !== run.id || !meta.success || meta.data.runId !== run.id
+      || meta.data.orderId !== orderId || meta.data.version !== run.version || asset.provider !== 'order-rehearsal' || !asset.isMock
+      || !asset.durationMs || asset.mimeType !== 'video/mp4' || asset.checksumSha256 !== input.checksum || String(asset.sizeBytes) !== input.sizeBytes) throw unavailable();
+    return { ...input, title: 'Test video', channel: 'Rehearsal', mock: true, durationMs: asset.durationMs, version: run.version, finishedAt: asset.createdAt.toISOString() };
+  }
+  if (asset.provider === 'order-rehearsal') throw unavailable();
+  if (run) {
+    if (input.kind !== 'film' || run.mode !== 'native' || !run.projectId || asset.projectId !== run.projectId || asset.isMock) throw unavailable();
+    await verifyNativeSelection(db, run.projectId, input.id);
+  }
   const choice = (await candidates(db, kind, input)).find((m) => m.kind === input.kind && m.id === input.id
     && m.assetId === input.assetId && m.checksum === input.checksum && m.sizeBytes === input.sizeBytes);
   if (!choice) throw unavailable();
@@ -104,14 +125,14 @@ type Prepared = { orderId: string; version: number; bundle: Bundle };
 export async function prepareDelivery(c: Container, orderId: string, body: unknown): Promise<Prepared> {
   const input = Selection.parse(body);
   const order = await orderFor(c.db, orderId, attachmentStates);
-  const selected = await current(c.db, order.kind, input);
+  const selected = await current(c.db, order.id, order.kind, input);
   const asset = await c.db.mediaAsset.findUniqueOrThrow({
     where: { id: selected.assetId }, select: { projectId: true, metadata: true, storageKey: true },
   });
   const master = await proveMaster(c.providers.storage, {
     id: input.assetId, key: asset.storageKey, size: Number(input.sizeBytes), checksum: input.checksum,
   });
-  const extras = await packageFiles(c.db, c.providers.storage, selected, asset);
+  const extras = selected.kind === 'rehearsal' ? [] : await packageFiles(c.db, c.providers.storage, selected, asset);
   const { title, durationMs, mock } = selected;
   return { orderId, version: (order.previewVersion ?? 0) + 1, bundle: { title, durationMs, mock, master, extras } };
 }
@@ -127,7 +148,7 @@ export async function attachDelivery(tx: Tx, orderId: string, body: unknown, pre
   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${'delivery/' + file.checksum}, 0))`;
   const claimed = await tx.billingDelivery.findFirst({ where: { OR: [{ assetId: file.id }, { checksum: file.checksum }] }, select: { id: true } });
   if (claimed) throw new ConflictError('This file was already assigned. Choose a new version.');
-  await current(tx, order.kind, input);
+  await current(tx, order.id, order.kind, input);
   await checkAsset(tx, file);
   await tx.billingDelivery.create({ data: {
     orderId, version, kind: input.kind, sourceId: input.id, assetId: file.id, checksum: file.checksum, sizeBytes: BigInt(file.size),
@@ -149,7 +170,7 @@ async function opened(db: Tx, row: BillingDelivery, pendingKind?: string) {
   if (row.assetId !== master.id || row.checksum !== master.checksum || row.sizeBytes !== BigInt(master.size)) throw unavailable();
   await checkAsset(db, master);
   // A completed purchase stays pinned to its approved bytes after later productions supersede it.
-  if (pendingKind) await current(db, pendingKind, Selection.parse({
+  if (pendingKind) await current(db, row.orderId, pendingKind, Selection.parse({
     id: row.sourceId, kind: row.kind, assetId: row.assetId, checksum: row.checksum, sizeBytes: String(row.sizeBytes),
   }));
   return { master, ...rest };
@@ -185,7 +206,13 @@ export function billingDeliveryRoutes(app: FastifyInstance, c: Container) {
     actor(c, req, true);
     const { id } = Id.parse(req.params);
     const order = await orderFor(db, id, attachmentStates);
-    const options = await candidates(db, order.kind);
+    if (await db.orderProduction.count({ where: { orderId: id } })) throw new ConflictError('This order is managed by the production worker.');
+    const all = await candidates(db, order.kind);
+    const privateFiles = await db.mediaAsset.findMany({ where: {
+      id: { in: all.map(m => m.assetId) },
+      projectId: { in: (await db.orderProduction.findMany({ where: { projectId: { not: null } }, select: { projectId: true } })).map(row => row.projectId!) },
+    }, select: { id: true } });
+    const options = all.filter(m => !privateFiles.some(file => file.id === m.assetId));
     const used = await db.billingDelivery.findMany({
       where: { OR: [{ assetId: { in: options.map((m) => m.assetId) } }, { checksum: { in: options.map((m) => m.checksum) } }] },
       select: { assetId: true, checksum: true },

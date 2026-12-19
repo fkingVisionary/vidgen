@@ -58,7 +58,7 @@ export function SharePreview({ order, submit }: { order: BillingOrder; submit: S
   );
 }
 
-export function DeliveryFiles({ id, version }: { id: string; version: number }) {
+export function DeliveryFiles({ id, version, rehearsal = false }: { id: string; version: number; rehearsal?: boolean }) {
   const url = `${orderPath(id)}/delivery/${version}`;
   const delivery = useQuery({
     queryKey: ['order-delivery', id, version],
@@ -76,7 +76,8 @@ export function DeliveryFiles({ id, version }: { id: string; version: number }) 
   return (
     <section className="space-y-3">
       <h3 className="font-semibold">Download files</h3>
-      <p className="text-sm text-stone-600">{title} · v{version} · {formatLength(durationMs)}{mock && ' · Test delivery'}</p>
+      {rehearsal && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950">Watermarked rehearsal files · for testing only</p>}
+      <p className="text-sm text-stone-600">{title} · v{version} · {formatLength(durationMs)}{mock && !rehearsal && ' · Test delivery'}</p>
       <ul className="divide-y divide-stone-100">
         {files.map((file) => (
           <li key={file.name}>

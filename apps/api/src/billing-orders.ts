@@ -1,5 +1,5 @@
 import type { BillingMetrics, BillingOrder, BillingOrderStatus, BillingOrdersView } from '@docengine/core';
-import type { BillingOrder as OrderRow, Prisma, Tx } from '@docengine/database';
+import type { BillingOrder as OrderRow, Job, Prisma, Tx } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -7,6 +7,8 @@ import { approveDelivery, attachDelivery, prepareDelivery, verifyPreview } from 
 import { assertNoDebt, lockMember, releaseOrder, reserveOrder, settleOrder } from './billing-ledger.ts';
 import type { AppContainer } from './container.ts';
 import { studioUser } from './studio-auth.ts';
+import { funded, monthSpend } from './order-budget.ts';
+import { autoMode, queueProduction, retryProduction, showProduction, transition } from './order-state.ts';
 
 const root = '/api/billing/orders';
 const DAY = 86_400_000;
@@ -43,7 +45,7 @@ function actor(req: FastifyRequest, role?: User['role']): User {
 }
 
 function view(row: Stored, user: User): BillingOrder {
-  const { member: buyer, creditedSampleId: _, ...o } = row;
+  const { member: buyer, creditedSampleId: _, fulfillmentMode: _mode, ...o } = row;
   const deliveryUrl = o.status === 'DELIVERED' && o.approvedVersion ? `${root}/${o.id}/delivery/${o.approvedVersion}` : null;
   return {
     ...o, kind: o.kind as BillingOrder['kind'], status: o.status as BillingOrderStatus, memberEmail: buyer.email,
@@ -139,6 +141,9 @@ async function change(tx: Tx, o: Stored, user: User, action: string, data: Prism
 export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) {
   if (c.env.STUDIO_KIND !== 'customer' || c.env.STUDIO_AUTH !== 'accounts' || !['sandbox', 'stripe_test'].includes(c.env.STUDIO_BILLING)) return;
   const db = c.db;
+  const present = async (order: Stored, user: User, monthly?: bigint) => ({
+    ...view(order, user), production: await showProduction(db, c.env, order, user.role === 'OWNER', monthly),
+  });
   // The order row is always locked before the ledger member. Filter by owner in the
   // locking query as well, so unrelated clients cannot block each other's orders.
   const update = async (id: string, user: User, run: (tx: Tx, o: Stored) => Promise<Stored>) => {
@@ -150,7 +155,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       await lockMember(tx, order.memberId);
       return run(tx, order);
     });
-    return view(saved, user);
+    return present(saved, user);
   };
 
   app.get(root, async (req): Promise<BillingOrdersView> => {
@@ -158,11 +163,67 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const rows = await db.billingOrder.findMany({
       where: user.role === 'CLIENT' ? { memberId: user.id } : {}, include: member, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     });
-    return { orders: rows.map(o => view(o, user)), metrics: user.role === 'OWNER' ? metrics(rows) : null, standardOffer: c.env.STUDIO_STANDARD_OFFER };
+    const automation = c.env.STUDIO_FULFILLMENT === 'off' ? undefined : c.env.STUDIO_FULFILLMENT;
+    const owner = user.role === 'OWNER';
+    const paused = automation && owner ? (await db.studioBinding.findUniqueOrThrow({ where: { slot: 1 } })).productionPaused : undefined;
+    const monthly = owner && automation ? await monthSpend(db) : undefined;
+    return { orders: await Promise.all(rows.map(o => present(o, user, monthly))), metrics: owner ? metrics(rows) : null,
+      standardOffer: c.env.STUDIO_STANDARD_OFFER, automation, paused };
+  });
+  app.post(root + '/automation-pause', async req => {
+    const user = actor(req, 'OWNER');
+    const { paused } = z.strictObject({ paused: z.boolean() }).parse(req.body);
+    if (c.env.STUDIO_FULFILLMENT === 'off') throw new ConflictError('Production automation is disabled.');
+    await db.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: paused } });
+    req.log.info({ actor: user.id, paused }, 'Automatic production pause changed');
+    return { paused };
+  });
+  // An operator may account for a lost response only at its entire reserved
+  // maximum. This never creates available credit or resubmits a request.
+  app.post(root + '/:id/account-maximum', async req => {
+    const user = actor(req, 'OWNER');
+    const input = z.strictObject({ id: z.uuid(), maximumMicros: z.string().regex(/^[1-9]\d{0,18}$/), verified: z.literal(true) }).parse(req.body);
+    return update(Id.parse(req.params).id, user, async (tx, o) => {
+      const run = await tx.orderProduction.findFirst({ where: {
+        orderId: o.id, version: o.revisionsUsed + 1, mode: 'native', state: { in: ['HELD', 'CANCELLED'] },
+      } });
+      if (!run || !run.projectId || await tx.job.count({ where: { projectId: run.projectId, status: 'RUNNING' } })) {
+        throw new ConflictError('Wait until production stops and verify the provider statement before reconciling.');
+      }
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
+      const posted = await tx.orderSpend.updateMany({
+        where: { id: input.id, productionId: run.id, spentMicros: null, maximumMicros: BigInt(input.maximumMicros) },
+        data: { spentMicros: BigInt(input.maximumMicros), settledAt: new Date(), basis: 'REVIEWED_MAXIMUM' },
+      });
+      if (!posted.count) throw new ConflictError('The charge changed or has already been recorded. Refresh before continuing.');
+      return change(tx, o, user, 'REVIEWED_MAXIMUM', {}, { receipt: input.id, maximumMicros: input.maximumMicros });
+    });
+  });
+  app.post(root + '/:id/retry-production', async req => {
+    const user = actor(req, 'OWNER');
+    z.strictObject({}).parse(req.body ?? {});
+    let queued: Job | undefined;
+    const updated = await update(Id.parse(req.params).id, user, async (tx, o) => {
+      requireStatus(o, 'RESERVED', 'IN_PROGRESS', 'REVISION_REQUESTED');
+      await funded(tx, o.id);
+      const run = await retryProduction(tx, c.env, o);
+      if (run.mode === 'native' && run.projectId && !run.assetId) {
+        const project = await tx.project.findUniqueOrThrow({ where: { id: run.projectId } });
+        if (project.status === 'FAILED') {
+          const job = await tx.job.findFirst({ where: { projectId: project.id, phaseSeq: project.phaseSeq, status: 'FAILED' },
+            orderBy: [{ completedAt: 'desc' }, { id: 'desc' }] });
+          if (!job) throw new ConflictError('The failed project has no recoverable job.');
+          queued = await c.projects.retryJob(job.id, 'member:' + user.id, tx);
+        }
+      }
+      return change(tx, o, user, 'RETRY_PRODUCTION', {}, { version: run.version });
+    });
+    if (queued) await c.projects.jobQueued(queued);
+    return updated;
   });
   app.get(root + '/:id', async req => {
     const user = actor(req);
-    return view(await lookup(db, Id.parse(req.params).id, user), user);
+    return present(await lookup(db, Id.parse(req.params).id, user), user);
   });
   app.post(root, async (req, reply) => {
     const user = actor(req, 'CLIENT');
@@ -197,7 +258,8 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const credit = await sampleCredit(tx, order, priceCents);
       const terms = { priceCents, ...credit, revisionLimit: offer.revisionLimit, deliveryDays: offer.deliveryDays, quoteVersion: 1 };
       const expiresAt = new Date(+current + 7 * DAY);
-      return change(tx, order, user, 'QUOTED', { ...terms, expiresAt, status: 'QUOTED' }, { ...terms, standard: true, expiresAt: expiresAt.toISOString() });
+      return change(tx, order, user, 'QUOTED', { ...terms, expiresAt, status: 'QUOTED', fulfillmentMode: autoMode(c.env, kind) },
+        { ...terms, standard: true, expiresAt: expiresAt.toISOString() });
     });
     return reply.code(201).send(view(saved, user));
   });
@@ -210,7 +272,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (!(expiresAt > await now(tx))) throw new ConflictError('Set the quote expiry in the future.');
       const credit = await sampleCredit(tx, o, input.priceCents);
       const quoteVersion = o.quoteVersion + 1;
-      return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED' }, { ...input, ...credit, quoteVersion });
+      return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED', fulfillmentMode: null }, { ...input, ...credit, quoteVersion });
     });
   });
   app.post(root + '/:id/accept', async req => {
@@ -236,7 +298,9 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
         const hold = await reserveOrder(tx, { memberId: o.memberId, orderId: o.id, amountCents });
         if (hold.status !== 'RESERVED') throw new ConflictError('This reservation has already closed.');
       } else await assertNoDebt(tx, o.memberId);
-      return change(tx, o, user, 'RESERVED', { status: 'RESERVED', acceptedAt, creditedSampleId: o.sampleOrderId }, { quoteVersion, amountCents, ...credit });
+      const reserved = await change(tx, o, user, 'RESERVED', { status: 'RESERVED', acceptedAt, creditedSampleId: o.sampleOrderId }, { quoteVersion, amountCents, ...credit });
+      await queueProduction(tx, c.env, reserved);
+      return reserved;
     });
   });
   app.post(root + '/:id/start', async req => {
@@ -244,6 +308,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     z.strictObject({}).parse(req.body ?? {});
     return update(Id.parse(req.params).id, user, (tx, o) => {
       requireStatus(o, 'RESERVED');
+      if (o.fulfillmentMode) throw new ConflictError('This order is managed by the production worker.');
       return change(tx, o, user, 'STARTED', { status: 'IN_PROGRESS', startedAt: new Date() });
     });
   });
@@ -251,6 +316,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const user = actor(req, 'OWNER');
     const { id } = Id.parse(req.params);
     const before = await lookup(db, id, user);
+    if (before.fulfillmentMode) throw new ConflictError('This order requires automatic quality checks.');
     requireStatus(before, 'IN_PROGRESS', 'REVISION_REQUESTED');
     const proof = await prepareDelivery(c, id, req.body);
     return update(id, user, async (tx, o) => {
@@ -263,12 +329,15 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   app.post(root + '/:id/revise', async req => {
     const user = actor(req, 'CLIENT');
     const { version, notes } = Revision.parse(req.body);
-    return update(Id.parse(req.params).id, user, (tx, o) => {
+    return update(Id.parse(req.params).id, user, async (tx, o) => {
       requireVersion(o, version);
+      await checkProfile(tx, o.memberId);
       if (o.revisionsUsed >= o.revisionLimit) throw new ConflictError('All revisions in this quote have been used.');
-      return change(tx, o, user, 'REVISION_REQUESTED', {
+      const revised = await change(tx, o, user, 'REVISION_REQUESTED', {
         status: 'REVISION_REQUESTED', revisionNotes: notes, revisionsUsed: { increment: 1 },
       }, { version });
+      await queueProduction(tx, c.env, revised);
+      return revised;
     });
   });
   app.post(root + '/:id/approve', async req => {
@@ -276,7 +345,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const { id } = Id.parse(req.params);
     const { version } = Version.parse(req.body);
     const before = await lookup(db, id, user);
-    if (before.status === 'DELIVERED' && before.approvedVersion === version) return view(before, user);
+    if (before.status === 'DELIVERED' && before.approvedVersion === version) return present(before, user);
     requireVersion(before, version);
     await verifyPreview(c, id, version, user.id);
     return update(id, user, async (tx, o) => {
@@ -284,6 +353,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       requireVersion(o, version);
       await checkProfile(tx, o.memberId);
       await approveDelivery(tx, id, version);
+      await transition(tx, o, 'DELIVERED');
       const amountCents = total(o);
       if (amountCents === null || amountCents < 0 || !o.acceptedAt) throw new ConflictError('This order has no confirmed quote.');
       if (amountCents === 0) await assertNoDebt(tx, o.memberId);
@@ -301,6 +371,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (o.status === 'CANCELLED') return o;
       if (user.role === 'CLIENT') requireStatus(o, 'REQUESTED', 'QUOTED', 'RESERVED');
       if (o.status === 'DELIVERED') throw new ConflictError('Delivered orders cannot be cancelled.');
+      await transition(tx, o, 'CANCELLED');
       if (o.acceptedAt && total(o)) await releaseOrder(tx, { memberId: o.memberId, orderId: o.id });
       return change(tx, o, user, 'CANCELLED', { status: 'CANCELLED', cancelledAt: new Date(), reason, creditedSampleId: null });
     });

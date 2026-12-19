@@ -1,0 +1,160 @@
+import type { BillingOrder, Database, Job, OrderProduction, Tx } from '@docengine/database';
+import { priceCall } from '@docengine/pipeline';
+import { OrderSpendError, withOrderGuard, type CallMeta, type OrderSpendRequest, type ProviderSet } from '@docengine/providers';
+import { assertNoDebt, lockMember } from './billing-ledger.ts';
+import type { Env } from './env.ts';
+
+const CENT = 10_000n;
+export function cents(micros: bigint) { return Number((micros + CENT - 1n) / CENT); }
+type Config = Pick<Env, 'STUDIO_ORDER_CAP_CENTS' | 'STUDIO_CALL_CAP_CENTS' | 'STUDIO_MONTHLY_CAP_CENTS' |
+  'STUDIO_OVERHEAD_CENTS' | 'STUDIO_MIN_MARGIN_PERCENT' | 'STUDIO_FULFILLMENT' | 'STUDIO_MAX_VIDEO_COST_USD'>;
+type Runtime = { db: Database; env: Config };
+type Request = Pick<OrderSpendRequest, 'model' | 'maxCostMicros'> & { service: string; operation: string };
+
+export function productionCap(env: Config, o: Pick<BillingOrder, 'priceCents' | 'creditCents' | 'operatorCostCents'>) {
+  const net = (o.priceCents ?? 0) - o.creditCents;
+  const netLimit = Math.floor(net * (100 - env.STUDIO_MIN_MARGIN_PERCENT) / 100) - env.STUDIO_OVERHEAD_CENTS - o.operatorCostCents;
+  const videoLimit = env.STUDIO_FULFILLMENT === 'native' ? Math.floor(env.STUDIO_MAX_VIDEO_COST_USD * 100) : Infinity;
+  return Math.max(0, Math.min(env.STUDIO_ORDER_CAP_CENTS, videoLimit, netLimit));
+}
+
+export async function spending(tx: Tx, orderId: string) {
+  const [totals] = await tx.$queryRaw<{ spent: bigint; pending: bigint }[]>`
+    SELECT coalesce(sum(s.spent_micros), 0)::bigint AS spent,
+      coalesce(sum(s.maximum_micros) FILTER (WHERE s.spent_micros IS NULL), 0)::bigint AS pending
+    FROM order_spend s JOIN order_productions p ON p.id = s.production_id WHERE p.order_id = ${orderId}::uuid`;
+  return totals!;
+}
+
+/** Charge each operation to its UTC authorization month. Carry unresolved risk forward until reconciled. */
+export async function monthSpend(tx: Tx) {
+  const [row] = await tx.$queryRaw<{ total: bigint }[]>`
+    SELECT coalesce(sum(coalesce(spent_micros, maximum_micros)), 0)::bigint AS total FROM order_spend
+    WHERE spent_micros IS NULL OR created_at >= (date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+  return row!.total;
+}
+
+function check(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new OrderSpendError(message);
+}
+
+/** Serialize order transitions before the member balance, then the shared studio limit. */
+export async function funded(tx: Tx, orderId: string) {
+  await tx.$queryRaw`SELECT id FROM billing_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+  const order = await tx.billingOrder.findUniqueOrThrow({ where: { id: orderId } });
+  await lockMember(tx, order.memberId);
+  const client = await tx.studioMember.findUniqueOrThrow({ where: { id: order.memberId }, include: { billingProfile: true } });
+  check(client.active && client.role === 'CLIENT' && !client.billingProfile?.deletionRequestedAt && !client.billingProfile?.closingAt
+    && !client.billingProfile?.closedAt, 'The client account is unavailable or closing.');
+  check(order.acceptedAt && ['RESERVED', 'IN_PROGRESS', 'REVISION_REQUESTED'].includes(order.status), 'The order is no longer active.');
+  await assertNoDebt(tx, order.memberId);
+  const due = (order.priceCents ?? 0) - order.creditCents;
+  if (due > 0) {
+    const hold = await tx.billingReservation.findUnique({ where: { orderId } });
+    check(hold?.status === 'RESERVED' && hold.memberId === client.id && hold.amountCents === due, 'The customer reservation needs review.');
+  }
+  return order;
+}
+
+export async function productionEnabled(tx: Tx, env: Config) {
+  const [binding] = await tx.$queryRaw<{ mode: string; paused: boolean }[]>`
+    SELECT fulfillment_mode AS mode, production_paused AS paused FROM studio_binding WHERE slot = 1 FOR SHARE`;
+  check(env.STUDIO_FULFILLMENT !== 'off' && binding?.mode === env.STUDIO_FULFILLMENT && !binding.paused, 'Automatic production is paused or misconfigured.');
+}
+
+type Authority = { job: Pick<Job, 'id' | 'attempts' | 'lockedBy'> } | { lease: string };
+export async function reserveSpend(c: Runtime, run: OrderProduction, authority: Authority,
+  operationKey: string, request: Request) {
+  check(Number.isSafeInteger(request.maxCostMicros) && request.maxCostMicros >= 0, 'A firm price is required.');
+  const maximumMicros = BigInt(request.maxCostMicros);
+  check(maximumMicros <= BigInt(c.env.STUDIO_CALL_CAP_CENTS) * CENT, 'The request exceeds the per-call limit.');
+  return c.db.$transaction(async tx => {
+    const order = await funded(tx, run.orderId);
+    await productionEnabled(tx, c.env);
+    await tx.$queryRaw`SELECT id FROM order_productions WHERE id = ${run.id}::uuid FOR SHARE`;
+    const current = await tx.orderProduction.findUniqueOrThrow({ where: { id: run.id } });
+    check(current.orderId === order.id && current.state === 'RUNNING' && current.mode === c.env.STUDIO_FULFILLMENT &&
+      current.version === order.revisionsUsed + 1, 'Production is no longer running.');
+    if ('job' in authority) {
+      const { job } = authority;
+      const [owned] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM jobs WHERE id = ${job.id}::uuid AND project_id = ${current.projectId}::uuid
+          AND status = 'RUNNING' AND locked_by = ${job.lockedBy} AND attempts = ${job.attempts} FOR SHARE`;
+      check(owned, 'The job changed workers.');
+    } else {
+      check(current.lease === authority.lease && current.leaseUntil && current.leaseUntil > new Date(), 'Production changed workers.');
+    }
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
+    const totals = await spending(tx, run.orderId);
+    const cap = Math.min(current.capCents, productionCap(c.env, order));
+    check(totals.spent + totals.pending + maximumMicros <= BigInt(cap) * CENT, 'The order limit or minimum margin would be exceeded.');
+    check((await monthSpend(tx)) + maximumMicros <= BigInt(c.env.STUDIO_MONTHLY_CAP_CENTS) * CENT, 'The studio monthly spending limit would be exceeded.');
+    if ('lease' in authority) check(current.leaseUntil && current.leaseUntil > new Date(), 'The production lease expired.');
+    const data = { productionId: current.id, operationKey, maximumMicros,
+      operation: request.operation, model: request.model, service: request.service };
+    check(!await tx.orderSpend.count({ where: { productionId: current.id, operationKey } }), 'This operation was already authorized. Check the previous receipt.');
+    return tx.orderSpend.create({ data });
+  });
+}
+
+/** Post even after cancellation. The vendor may already have accepted the request. */
+export async function postSpend(db: Database, id: string, micros: number, basis: string) {
+  check(Number.isSafeInteger(micros) && micros >= 0, 'Uncertain provider cost. Reconcile before continuing.');
+  const spentMicros = BigInt(micros);
+  const over = await db.$transaction(async tx => {
+    // Acquire the binding lock before the shared budget lock. Commit a
+    // circuit-breaker pause in the same transaction as any over-limit charge.
+    const original = await tx.orderSpend.findUniqueOrThrow({ where: { id } });
+    if (spentMicros > original.maximumMicros && original.spentMicros === null) {
+      await tx.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: true } });
+    }
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
+    const row = await tx.orderSpend.findUniqueOrThrow({ where: { id } });
+    if (row.spentMicros !== null) {
+      check(row.spentMicros === spentMicros && row.basis === basis, 'A different charge is already recorded.');
+      return spentMicros > row.maximumMicros;
+    }
+    await tx.orderSpend.update({ where: { id }, data: { spentMicros, basis, settledAt: new Date() } });
+    return spentMicros > row.maximumMicros;
+  });
+  if (over) {
+    throw new OrderSpendError('A provider exceeded its authorized maximum. Production has been paused.');
+  }
+}
+
+function accounted(request: OrderSpendRequest, meta: CallMeta, providers: ProviderSet) {
+  const slot = request.service === 'anthropic' ? 'ai' : request.service === 'tavily' ? 'research' :
+    request.service === 'runware' ? 'image' : request.operation === 'music' ? 'music' : 'voice';
+  const price = priceCall(meta, providers[slot].info.rates);
+  if (meta.actualCostUsd != null) return { micros: Math.ceil(meta.actualCostUsd * 1e6), basis: 'VENDOR' };
+  // Only release unused room for metered model usage. A missing receipt, unreported
+  // quantity or incomplete rate card can never make a request look free.
+  if (request.service === 'anthropic' && price.costBasis === 'ESTIMATED' && price.estimatedCostUsd && price.estimatedCostUsd > 0) {
+    return { micros: Math.ceil(price.estimatedCostUsd * 1e6) + 1, basis: 'METERED' };
+  }
+  return { micros: request.maxCostMicros, basis: 'MAXIMUM' };
+}
+
+export async function managed<T>(c: Runtime & { providers: ProviderSet }, run: OrderProduction, authority: Authority, work: () => Promise<T>) {
+  // A restart of the same phase must not pay twice for a lost Judge response.
+  // Project phase and completed job identity advance only with durable work.
+  let prefix: string;
+  if ('job' in authority) prefix = 'job:' + authority.job.id;
+  else {
+    const project = await c.db.project.findUniqueOrThrow({ where: { id: run.projectId! }, select: {
+      phaseSeq: true, status: true, jobs: { where: { status: 'SUCCEEDED' },
+        orderBy: [{ completedAt: 'desc' }, { id: 'desc' }], take: 1, select: { id: true } },
+    } });
+    prefix = ['judge', project.phaseSeq, project.status, project.jobs[0]?.id].join(':');
+  }
+  let next = 0;
+  // A new execution after a crash may never blindly repeat a request accepted by a vendor.
+  check(!await c.db.orderSpend.count({ where: { productionId: run.id, spentMicros: null } }), 'Unresolved provider request. Review the original payment first.');
+  return withOrderGuard(async request => {
+    const receipt = await reserveSpend(c, run, authority, prefix + ':' + (++next), request);
+    return async meta => {
+      const { micros, basis } = accounted(request, meta, c.providers);
+      await postSpend(c.db, receipt.id, micros, basis);
+    };
+  }, work);
+}

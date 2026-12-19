@@ -1,5 +1,6 @@
 import type { Rate, UsageItem } from '@docengine/core';
 import type { FetchResponse, ResearchProvider, ResearchQuery, SearchResponse, SearchResult } from '../research.ts';
+import { guardGeneration, orderManaged, OrderSpendError, type OrderSpendRequest } from '../order-guard.ts';
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
 
 /**
@@ -62,7 +63,20 @@ export class TavilyResearchProvider implements ResearchProvider {
     this.timeoutMs = opts.timeoutMs ?? 90_000;
   }
 
+  private quote(operation: 'search' | 'extract', depth: 'basic' | 'advanced', groups: number): OrderSpendRequest {
+    if (!this.opts.apiKey || (depth !== 'basic' && depth !== 'advanced')) throw new OrderSpendError('Unsupported order research configuration.');
+    const units = (depth === 'advanced' ? 2 : 1) * groups;
+    // Use at least the pay-as-you-go rate even on a discounted plan.
+    const maxCostMicros = Math.ceil(units * Math.max(0.008, this.opts.usdPerCredit) * 1e6);
+    return { service: 'tavily', operation, model: operation + ':' + depth, units, maxCostMicros };
+  }
+
   async search(q: ResearchQuery): Promise<SearchResponse> {
+    const query = { ...q };
+    return guardGeneration(this, () => this.quote('search', query.depth ?? 'advanced', 1), () => this.runSearch(query));
+  }
+
+  private async runSearch(q: ResearchQuery): Promise<SearchResponse> {
     const depth = q.depth ?? 'advanced';
     const body: Record<string, unknown> = {
       query: q.query,
@@ -98,6 +112,11 @@ export class TavilyResearchProvider implements ResearchProvider {
     if (urls.length === 0) throw new ProviderError('tavily', 'fetchDocuments needs at least one URL', false);
     if (urls.length > MAX_EXTRACT_URLS) throw new ProviderError('tavily', `Tavily extract accepts at most ${MAX_EXTRACT_URLS} URLs per call`, false);
     const depth = opts.depth ?? 'advanced';
+    const snapshot = [...urls];
+    return guardGeneration(this, () => this.quote('extract', depth, Math.ceil(snapshot.length / 5)), () => this.extract(snapshot, depth));
+  }
+
+  private async extract(urls: string[], depth: 'basic' | 'advanced'): Promise<FetchResponse> {
     const data = await this.post<TavilyExtractResponse>('/extract', {
       urls,
       extract_depth: depth, // advanced: tables & embedded content, higher success rate
@@ -150,6 +169,7 @@ export class TavilyResearchProvider implements ResearchProvider {
       mock: false,
       usage,
       costNote,
+      ...(orderManaged(this) && { usageSource: typeof reported === 'number' && Number.isFinite(reported) ? 'REPORTED' as const : 'COUNTED' as const }),
       ...(data.request_id ? { providerRequestId: data.request_id } : {}),
     };
   }
@@ -163,6 +183,7 @@ export class TavilyResearchProvider implements ResearchProvider {
     try {
       res = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: 'POST',
+        ...(orderManaged(this) && { redirect: 'error' }),
         headers,
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeoutMs),

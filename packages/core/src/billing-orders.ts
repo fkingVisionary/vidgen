@@ -1,8 +1,24 @@
 /** The quoted and collected amounts are integer USD cents. */
 export type BillingOrderKind = 'SAMPLE' | 'EPISODE';
+export interface OrderProductionView {
+  mode: 'native' | 'rehearsal';
+  state: 'QUEUED' | 'RUNNING' | 'QA' | 'REVIEW' | 'HELD' | 'CANCELLED' | 'DELIVERED';
+  version: number;
+  stage: string;
+  reason: string | null;
+  capCents: number | null;
+  spentCents: number | null;
+  pendingCents: number | null;
+  monthlyCents: number | null;
+  monthlyCapCents: number | null;
+  projectId: string | null;
+  canRetry: boolean;
+  pendingRequests?: { id: string; service: string; operation: string; maximumMicros: string; createdAt: string }[];
+}
 export type BillingOrderStatus = 'REQUESTED' | 'QUOTED' | 'RESERVED' | 'IN_PROGRESS' | 'IN_REVIEW' | 'REVISION_REQUESTED' | 'DELIVERED' | 'CANCELLED';
 
 export interface BillingOrder {
+  production?: OrderProductionView;
   id: string;
   memberId: string;
   memberEmail: string;
@@ -64,6 +80,8 @@ export interface StudioOffer {
 }
 
 export interface BillingOrdersView {
+  automation?: 'native' | 'rehearsal';
+  paused?: boolean;
   standardOffer?: StudioOffer;
   orders: BillingOrder[];
   metrics: BillingMetrics | null;

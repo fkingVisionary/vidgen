@@ -9,6 +9,7 @@ import { useStudioSession } from '../studio-account.tsx';
 import { formatCents, useBilling } from '../studio-billing.ts';
 import { briefPayload, decimalCents, expiredQuote, needsAction, orderCard, orderField, orderKind, orderLabel, orderPath, ordersUrl, overdue, type OrderAction, type SubmitOrder } from '../studio-orders.ts';
 import { DeliveryFiles, SharePreview } from '../studio-orders-media.tsx';
+import { AutomationControl, OrderProgress } from '../studio-orders-production.tsx';
 
 const button = `${primary} min-h-11`;
 const other = `${secondary} min-h-11`;
@@ -61,11 +62,12 @@ function StudioTerms({ offer, kind }: { offer: StudioOffer; kind: BillingOrderKi
   );
 }
 
-export function BriefForm({ onCreated, cancel, initialKind, standardOffer }: {
+export function BriefForm({ onCreated, cancel, initialKind, standardOffer, automation }: {
   onCreated: (order: BillingOrder) => void;
   cancel: (() => void) | null;
   initialKind: BillingOrderKind;
   standardOffer?: StudioOffer;
+  automation?: BillingOrdersView['automation'];
 }) {
   const [kind, setKind] = useState(initialKind);
   const [useStandard, setUseStandard] = useState(!!standardOffer);
@@ -107,6 +109,15 @@ export function BriefForm({ onCreated, cancel, initialKind, standardOffer }: {
               </label>
             </div>
             {standard && <StudioTerms offer={standardOffer} kind={kind} />}
+            {standard && automation && (
+              <p className={hint}>
+                {automation === 'rehearsal'
+                  ? 'Confirming this quote starts a watermarked rehearsal automatically. The video is for testing only.'
+                  : kind === 'EPISODE'
+                    ? 'Production starts automatically when you confirm this episode quote.'
+                    : 'The studio team produces your sample after you confirm the quote.'}
+              </p>
+            )}
           </fieldset>
         )}
         <p className={hint}>Your highest-priced delivered sample counts towards your first episode, up to the episode price. Check the credit on your quote before accepting.</p>
@@ -274,7 +285,37 @@ function ClientChoice({ order, submit }: { order: BillingOrder; submit: SubmitOr
   );
 }
 
-function OwnerTasks({ order, submit }: { order: BillingOrder; submit: SubmitOrder }) {
+function OwnerTasks({ order, submit, paused }: { order: BillingOrder; submit: SubmitOrder; paused: boolean }) {
+  const pending = order.production?.pendingRequests;
+  if (pending?.length) return (
+    <details className="rounded-xl bg-amber-50 px-3 pb-2 text-sm text-amber-950">
+      <summary className={summary}>Review uncertain provider charges ({pending.length})</summary>
+      <p>Check the provider statement first. Record the full reserved amount only if it covers the charge. This keeps the full amount in your costs and leaves production stopped.</p>
+      {pending.map(item => (
+        <form key={item.id} className="mt-3 space-y-2 border-t border-amber-200 py-3" onSubmit={event => {
+          event.preventDefault();
+          submit('account-maximum', { id: item.id, maximumMicros: item.maximumMicros, verified: true });
+        }}>
+          <p>{item.service} · {item.operation} · {formatDate(item.createdAt)}</p>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" required />
+            I verified this request cost no more than USD {(Number(item.maximumMicros) / 1e6).toFixed(6)}.
+          </label>
+          <button className={other} type="submit">Record full reserved cost</button>
+        </form>
+      ))}
+    </details>
+  );
+  if (order.production && ['RESERVED', 'IN_PROGRESS', 'REVISION_REQUESTED'].includes(order.status)) {
+    if (order.production.state !== 'HELD' || !order.production.canRetry) return null;
+    if (paused) return <p className={hint}>Resume studio automation before retrying this order.</p>;
+    return (
+      <div className="space-y-2">
+        <p className={hint}>Review the hold and budget first. Retrying can use the remaining provider budget.</p>
+        <button className={button} type="button" onClick={() => submit('retry-production', {})}>Retry production</button>
+      </div>
+    );
+  }
   switch (order.status) {
     case 'REQUESTED': return <PriceForm order={order} submit={submit} />;
     case 'QUOTED': return (
@@ -313,7 +354,7 @@ function CancelOrder({ order, submit }: { order: BillingOrder; submit: SubmitOrd
   );
 }
 
-export function OrderDetail({ order, owner, newEpisode }: { order: BillingOrder; owner: boolean; newEpisode: () => void }) {
+export function OrderDetail({ order, owner, newEpisode, paused = false }: { order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
   const write = useOrderWrite();
   const [videoError, setVideoError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -322,6 +363,7 @@ export function OrderDetail({ order, owner, newEpisode }: { order: BillingOrder;
   };
   const cancelled = order.status === 'CANCELLED';
   const delivered = order.status === 'DELIVERED';
+  const rehearsal = order.production?.mode === 'rehearsal';
   const canCancel = !cancelled && !delivered && (owner || ['REQUESTED', 'QUOTED', 'RESERVED'].includes(order.status));
   return (
     <article className={orderCard}>
@@ -341,6 +383,7 @@ export function OrderDetail({ order, owner, newEpisode }: { order: BillingOrder;
       </details>
       {!owner && order.status === 'REQUESTED' && <p className={hint}>The studio is reviewing your brief. You’ll see a price and delivery window here before reserving credit.</p>}
       <QuoteSummary order={order} />
+      {order.production && <OrderProgress production={order.production} owner={owner} />}
       {overdue(order, Date.now()) && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
         Delivery is overdue. {owner ? 'Update the client with your progress.' : 'Ask the studio for an update.'}
       </p>}
@@ -351,17 +394,22 @@ export function OrderDetail({ order, owner, newEpisode }: { order: BillingOrder;
       </div>}
       {order.status === 'IN_REVIEW' && order.previewUrl && <section className="space-y-2">
         <h3 className="font-semibold">Preview v{order.previewVersion}</h3>
-        <video key={attempt} className="aspect-video w-full rounded-xl bg-black" src={order.previewUrl} controls preload="metadata" playsInline onError={() => setVideoError(true)} />
+        <div className="relative overflow-hidden rounded-xl bg-black">
+          <video key={attempt} className="block aspect-video w-full" src={order.previewUrl} controls preload="metadata" playsInline onError={() => setVideoError(true)} />
+          {rehearsal && <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/75 px-2 py-1 text-xs font-semibold tracking-wide text-white uppercase">
+            Rehearsal · test only
+          </span>}
+        </div>
         {videoError && <div className="space-y-2">
           <p role="alert" className="text-sm text-red-700">This preview could not be played. Check your connection or ask the studio for help.</p>
           <button type="button" className={other} onClick={() => { setVideoError(false); setAttempt(attempt + 1); }}>Reload preview</button>
         </div>}
       </section>}
       {cancelled && <p className={hint}>Cancelled {formatDate(order.cancelledAt)} · {order.reason}</p>}
-      {delivered && order.approvedVersion && <DeliveryFiles id={order.id} version={order.approvedVersion} />}
+      {delivered && order.approvedVersion && <DeliveryFiles id={order.id} version={order.approvedVersion} rehearsal={rehearsal} />}
       {delivered && !owner && order.kind === 'SAMPLE' && <button type="button" className={other} onClick={newEpisode}>Request an episode quote</button>}
       <fieldset className="min-w-0 space-y-3" disabled={write.isPending}>
-        {owner ? <OwnerTasks order={order} submit={submit} /> :
+        {owner ? <OwnerTasks order={order} submit={submit} paused={paused} /> :
           !videoError && (order.status === 'QUOTED' || order.status === 'IN_REVIEW') && <ClientChoice order={order} submit={submit} />}
         {owner && <details className="border-t border-stone-100">
           <summary className={summary}>Internal costs and support</summary>
@@ -411,7 +459,7 @@ function OrderList({ orders, owner, current, pick, now }: { orders: BillingOrder
         Select order · {orders.length}
         <select className={orderField} value={current} onChange={(event) => pick(event.target.value)}>
           {orders.map((order) => <option key={order.id} value={order.id}>
-            {overdue(order, now) && 'Overdue · '}{owner ? order.memberEmail + ' · ' : ''}{orderLabel(order, now)} · {orderKind(order)} · {order.brief.slice(0, 60)}
+            {order.production?.mode === 'rehearsal' && 'Test · '}{overdue(order, now) && 'Overdue · '}{owner ? order.memberEmail + ' · ' : ''}{orderLabel(order, now)} · {orderKind(order)} · {order.brief.slice(0, 60)}
           </option>)}
         </select>
       </label>
@@ -419,7 +467,7 @@ function OrderList({ orders, owner, current, pick, now }: { orders: BillingOrder
         {orders.map((order) => (
           <button key={order.id} type="button" aria-pressed={current === order.id} onClick={() => pick(order.id)}
             className="block w-full space-y-1 rounded-xl p-3 text-left hover:bg-stone-100 aria-pressed:bg-slate-900 aria-pressed:text-white">
-            <span className="block text-xs opacity-80">{overdue(order, now) && 'Overdue · '}{orderKind(order)} · {orderLabel(order, now)}</span>
+            <span className="block text-xs opacity-80">{order.production?.mode === 'rehearsal' && 'Test · '}{overdue(order, now) && 'Overdue · '}{orderKind(order)} · {orderLabel(order, now)}</span>
             <span className="line-clamp-2 text-sm font-medium">{order.brief}</span>
             <span className="block truncate text-xs opacity-80">{owner ? order.memberEmail : formatDate(order.createdAt)}</span>
           </button>
@@ -439,7 +487,8 @@ export function OrdersPage() {
     queryKey: ['billing-orders', workspace.id, user?.id],
     queryFn: () => request<BillingOrdersView>('GET', ordersUrl),
     enabled,
-    refetchInterval: 20_000,
+    refetchInterval: ({ state }) => state.data?.orders.some((order) =>
+      order.production && ['QUEUED', 'RUNNING', 'QA'].includes(order.production.state)) ? 10_000 : 20_000,
     retry: false,
   });
   const now = Date.now();
@@ -471,13 +520,14 @@ export function OrdersPage() {
         <Message error={list.error} />
         <button type="button" className={other} onClick={() => void list.refetch()}>Try again</button>
       </div>}
+      {owner && <AutomationControl key={String(list.data?.paused)} owner={owner} paused={list.data?.paused} />}
       {owner && list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}
       {list.data && (!owner && (creating || !current) ? (
-        <BriefForm initialKind={creating ?? 'SAMPLE'} standardOffer={list.data.standardOffer} cancel={current ? () => setCreating(null) : null} onCreated={(order) => { setSelected(order.id); setCreating(null); }} />
+        <BriefForm initialKind={creating ?? 'SAMPLE'} standardOffer={list.data.standardOffer} automation={list.data.automation} cancel={current ? () => setCreating(null) : null} onCreated={(order) => { setSelected(order.id); setCreating(null); }} />
       ) : current ? (
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
           <OrderList orders={orders} owner={owner} current={current.id} pick={setSelected} now={now} />
-          <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} newEpisode={() => setCreating('EPISODE')} />
+          <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => setCreating('EPISODE')} />
         </div>
       ) : <p className={`${orderCard} text-sm text-stone-600`}>No briefs yet. New requests will appear here.</p>)}
     </div>

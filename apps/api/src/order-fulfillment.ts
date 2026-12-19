@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto';
+import type { Database, OrderProduction, Tx } from '@docengine/database';
+import { ConflictError } from '@docengine/pipeline';
+import { OrderSpendError } from '@docengine/providers';
+import { attachDelivery, prepareDelivery } from './billing-delivery.ts';
+import type { AppContainer } from './container.ts';
+import { funded, managed, postSpend, productionEnabled, reserveSpend, spending } from './order-budget.ts';
+import { inspectOrderMedia, MediaFailure } from './order-media-qa.ts';
+import { launchNativeOrder, pollNativeOrder } from './order-native.ts';
+import { renderRehearsal } from './order-rehearsal.ts';
+
+// Service identity, never impersonate the client or the operator in the order history.
+const actorId = '00000000-0000-4000-8000-000000000001';
+const working = ['QUEUED', 'RUNNING', 'QA'];
+const leaseMs = 120_000;
+type Claim = OrderProduction & { lease: string };
+const fence = (run: Claim) => ({ id: run.id, lease: run.lease, state: { in: working } });
+const release = { lease: null, leaseUntil: null };
+
+async function claim(c: AppContainer): Promise<Claim | null> {
+  return c.db.$transaction(async tx => {
+    const [candidate] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT p.id FROM order_productions p JOIN studio_binding b ON b.slot = 1
+      WHERE p.mode = ${c.env.STUDIO_FULFILLMENT} AND p.mode = b.fulfillment_mode AND NOT b.production_paused
+        AND p.state IN ('QUEUED','RUNNING','QA') AND p.next_run_at <= clock_timestamp()
+        AND (p.lease_until IS NULL OR p.lease_until < clock_timestamp())
+      ORDER BY p.next_run_at, p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED`;
+    if (!candidate) return null;
+    const lease = randomUUID();
+    const run = await tx.orderProduction.update({ where: candidate, data: {
+      lease, leaseUntil: new Date(Date.now() + leaseMs), attempts: { increment: 1 },
+    } });
+    return { ...run, lease };
+  });
+}
+
+async function authority(tx: Tx, c: AppContainer, run: Claim) {
+  const order = await funded(tx, run.orderId);
+  await productionEnabled(tx, c.env);
+  const [locked] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM order_productions WHERE id = ${run.id}::uuid AND lease = ${run.lease}::uuid
+      AND lease_until > clock_timestamp() AND state IN ('QUEUED','RUNNING','QA') FOR UPDATE`;
+  if (!locked || order.revisionsUsed + 1 !== run.version || order.fulfillmentMode !== run.mode) {
+    throw new OrderSpendError('Production ownership changed.');
+  }
+  return order;
+}
+
+async function start(c: AppContainer, run: Claim) {
+  const saved = await c.db.$transaction(async tx => {
+    const order = await authority(tx, c, run);
+    const link = run.mode === 'native' && !run.projectId
+      ? await launchNativeOrder(c, tx, order, { channelSlug: run.channelSlug!, revision: run.version - 1, budgetCents: run.capCents })
+      : {};
+    if (order.status === 'RESERVED') {
+      await tx.billingOrder.update({ where: { id: order.id }, data: { status: 'IN_PROGRESS', startedAt: new Date() } });
+    }
+    if (run.state === 'QUEUED') await tx.billingOrderEvent.create({ data: {
+      orderId: order.id, actorId, action: 'PRODUCTION_STARTED', details: { version: run.version },
+    } });
+    const updated = await tx.orderProduction.update({ where: { id: run.id }, data: {
+      state: run.assetId ? 'QA' : 'RUNNING', ...link,
+    } });
+    return { order, run: { ...updated, lease: run.lease } };
+  }, { timeout: 15_000 });
+  if (!run.jobId && saved.run.jobId) await c.projects.jobQueued(await c.db.job.findUniqueOrThrow({ where: { id: saved.run.jobId } }));
+  return saved;
+}
+
+async function later(db: Database, run: Claim) {
+  await db.orderProduction.updateMany({ where: fence(run), data: { ...release, nextRunAt: new Date(Date.now() + 15_000) } });
+}
+
+async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
+  const { run, order } = await start(c, initial);
+  const { db, env } = c;
+  let selection: { kind: 'film' | 'sample' | 'rehearsal'; id: string; assetId: string; checksum: string; sizeBytes: string };
+  if (run.mode === 'rehearsal') {
+    // A deterministic, local-only operation. This line is simulated exposure,
+    // never a second customer debit. Recovery reuses its original receipt.
+    const key = 'rehearsal';
+    const prior = await db.orderSpend.findUnique({ where: { productionId_operationKey: { productionId: run.id, operationKey: key } } });
+    const receipt = prior ?? await reserveSpend(c, run, { lease: run.lease }, key, {
+      service: 'local', model: 'test', operation: 'rehearsal',
+      maxCostMicros: Math.ceil(order.targetSeconds * env.STUDIO_REHEARSAL_CENTS_PER_MINUTE / 60) * 10000,
+    });
+    if (receipt.spentMicros === null) await postSpend(db, receipt.id, Number(receipt.maximumMicros), 'SIMULATED');
+    signal.throwIfAborted();
+    const file = await renderRehearsal(c, order, run.version, run.id, signal);
+    selection = { id: run.id, kind: 'rehearsal', assetId: file.assetId, sizeBytes: file.sizeBytes, checksum: file.checksum };
+  } else {
+    if (!run.projectId || !run.jobId) throw new OrderSpendError('The production link is missing.');
+    const projectId = run.projectId;
+    const jobId = run.jobId;
+    if (await db.job.count({ where: { projectId, status: { in: ['RUNNING', 'QUEUED'] } } })) return later(db, run);
+    if (run.assetId) {
+      const render = await db.animationRender.findFirstOrThrow({ where: { projectId, assetId: run.assetId }, include: { asset: true } });
+      selection = { kind: 'film', id: render.id, assetId: run.assetId, sizeBytes: String(render.asset!.sizeBytes), checksum: render.asset!.checksumSha256! };
+    } else {
+      const result = await managed(c, run, { lease: run.lease }, () => pollNativeOrder(c, projectId, jobId));
+      if (result.state === 'held') throw new OrderSpendError(result.reason);
+      if (result.state === 'running') return later(db, run);
+      selection = result.selection;
+    }
+  }
+
+  signal.throwIfAborted();
+  await db.$transaction(async tx => {
+    await authority(tx, c, run);
+    if ((await spending(tx, order.id)).pending > 0n) throw new OrderSpendError('Outstanding provider requests require review.');
+    await tx.orderProduction.update({ where: { id: run.id }, data: { state: 'QA', assetId: selection.assetId } });
+  });
+  const file = await db.mediaAsset.findUniqueOrThrow({ where: { id: selection.assetId } });
+  const checked = await inspectOrderMedia(c.providers.storage, {
+    key: file.storageKey, size: Number(selection.sizeBytes), checksum: selection.checksum,
+  }, order.targetSeconds, signal);
+  const proof = await prepareDelivery(c, order.id, selection);
+  if (Math.abs(checked.durationMs - proof.bundle.durationMs) > 150 || proof.bundle.mock !== (run.mode === 'rehearsal')) {
+    throw new OrderSpendError('The master does not match the expected runtime or provider mode.');
+  }
+  signal.throwIfAborted();
+  // Private review only. The client's explicit approval still settles the hold
+  // and installs the download grant in the existing approval transaction.
+  await db.$transaction(async tx => {
+    await authority(tx, c, run);
+    const { version } = await attachDelivery(tx, order.id, selection, proof);
+    if (version !== run.version) throw new ConflictError('The requested version has changed.');
+    await tx.orderProduction.update({ where: { id: run.id }, data: { ...release, state: 'REVIEW', quality: checked } });
+    await tx.billingOrder.update({ where: { id: order.id }, data: {
+      status: 'IN_REVIEW', previewVersion: version,
+      events: { create: { actorId, action: 'QA_PASSED', details: { version, ...checked } } },
+    } });
+  }, { timeout: 15_000 });
+}
+
+/** Claim one order. No database locks are held across a render, provider call or media inspection. */
+export async function runOrderProduction(c: AppContainer, shutdown?: AbortSignal) {
+  if (!['rehearsal', 'native'].includes(c.env.STUDIO_FULFILLMENT) || c.env.STUDIO_KIND !== 'customer' ||
+    c.env.STUDIO_AUTH !== 'accounts' || c.env.STUDIO_BILLING === 'off' || c.env.WORKER_LANE === 'preview' || shutdown?.aborted) return;
+  const run = await claim(c);
+  if (!run) return;
+  const lost = new AbortController();
+  const signal = shutdown ? AbortSignal.any([lost.signal, shutdown]) : lost.signal;
+  const beat = setInterval(() => {
+    c.db.orderProduction.updateMany({ where: { ...fence(run), leaseUntil: { gt: new Date() } },
+      data: { leaseUntil: new Date(Date.now() + leaseMs) } })
+      .then(changed => { if (!changed.count) lost.abort(); }).catch(() => lost.abort());
+  }, 15_000);
+  beat.unref();
+  try {
+    await work(c, run, signal);
+  } catch (err) {
+    if (signal.aborted) return; // Another worker may safely claim the same identity after lease expiry.
+    const reason = err instanceof OrderSpendError || err instanceof MediaFailure || err instanceof ConflictError ?
+      err.message.slice(0, 350) : 'Production stopped. Check the project, storage and payment records before retrying.';
+    await c.db.orderProduction.updateMany({ where: fence(run), data: { ...release, state: 'HELD', reason } });
+    c.logger.warn({ productionId: run.id, category: err instanceof Error ? err.name : 'error' }, 'Order production on hold');
+  } finally {
+    clearInterval(beat);
+  }
+}

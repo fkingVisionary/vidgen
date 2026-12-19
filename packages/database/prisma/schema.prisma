@@ -3625,6 +3625,8 @@ model StudioBinding {
   kind        String
   accounts    Boolean  @default(false)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  fulfillmentMode String? @map("fulfillment_mode")
+  productionPaused Boolean @default(false) @map("production_paused")
   billingMode String? @map("billing_mode")
   stripeTestPrices String? @map("stripe_test_prices")
   @@map("studio_binding")
@@ -3892,6 +3894,9 @@ model BillingOrder {
   member StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
   events              BillingOrderEvent[]
   deliveries          BillingDelivery[]
+  // A staff requote removes automatic production eligibility.
+  fulfillmentMode     String?   @map("fulfillment_mode")
+  productions         OrderProduction[]
 
   @@index([memberId, createdAt])
   @@index([status, updatedAt])
@@ -3928,4 +3933,52 @@ model BillingDelivery {
   @@unique([orderId, version])
   @@index([assetId])
   @@map("billing_deliveries")
+}
+
+/// Durable work item. Each buyer revision gets a fresh identity and shares the original order budget.
+model OrderProduction {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  orderId         String   @map("order_id") @db.Uuid
+  version         Int
+  mode            String
+  state           String   @default("QUEUED")
+  reason          String?
+  channelSlug     String?  @map("channel_slug")
+  capCents        Int      @map("cap_cents")
+  projectId       String?  @unique @map("project_id") @db.Uuid
+  jobId           String?  @unique @map("job_id") @db.Uuid
+  assetId         String?  @unique @map("asset_id") @db.Uuid
+  quality         Json?
+  lease           String?  @db.Uuid
+  leaseUntil      DateTime? @map("lease_until") @db.Timestamptz(3)
+  nextRunAt       DateTime @default(now()) @map("next_run_at") @db.Timestamptz(3)
+  attempts        Int      @default(0)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  order           BillingOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  expenses        OrderSpend[]
+
+  @@unique([orderId, version])
+  @@index([state, nextRunAt])
+  @@map("order_productions")
+}
+
+/// Reserve before transport. A missing settlement is always counted at the full authorized maximum.
+model OrderSpend {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  productionId    String   @map("production_id") @db.Uuid
+  operationKey    String   @map("operation_key")
+  service         String
+  operation       String
+  model           String
+  maximumMicros   BigInt   @map("maximum_micros")
+  spentMicros     BigInt?  @map("spent_micros")
+  basis           String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  settledAt       DateTime? @map("settled_at") @db.Timestamptz(3)
+  production      OrderProduction @relation(fields: [productionId], references: [id], onDelete: Restrict)
+
+  @@unique([productionId, operationKey])
+  @@index([createdAt])
+  @@map("order_spend")
 }

@@ -4,7 +4,7 @@ Use this guide to rehearse selling a sample, delivering an episode and reconcili
 
 ## Keep personal production separate
 
-Leave the owner studio at `STUDIO_BILLING=off` (the default). No billing routes or client invitations are available there. A client can never start a render, set provider budgets or publish a video. An accepted order reserves funds and an order slot. A trusted operator handles production separately.
+Leave the owner studio at `STUDIO_BILLING=off` (the default). No billing routes or client invitations are available there. An accepted order reserves funds and an order slot. A trusted operator handles production by default. In an explicitly configured customer studio, [order automation](ORDER_AUTOMATION.md) can start work on acceptance. The client has no direct worker, budget or publishing controls.
 
 Start with the [clean customer studio procedure](STUDIO_WORKSPACES.md#a-clean-second-brand). Give each customer organisation its own origin, database, storage, workers and provider credentials. Owners are trusted operators with access to every client and production in their studio. Invite buyers as **Client**. Producer and Reviewer roles have no access to billing. Client and staff accounts cannot be converted into one another.
 

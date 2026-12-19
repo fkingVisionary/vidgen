@@ -4,6 +4,8 @@ See the [private studio guide](docs/STUDIO_WORKSPACES.md) for the Operations das
 individual accounts, dedicated workers, review links and direct MP4 delivery.
 The [prepaid studio guide](docs/PREPAID_STUDIO.md) covers client orders, quotes,
 reservations, test subscriptions and account closure. Billing is disabled by default.
+The [order automation guide](docs/ORDER_AUTOMATION.md) explains the offline rehearsal,
+automatic single-film production, spending limits and private delivery checks.
 
 AI-assisted production system for premium historical & economic documentaries
 (10–15 minutes, YouTube). Research → story → script → narration → storyboard →

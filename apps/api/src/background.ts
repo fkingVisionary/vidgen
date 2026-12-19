@@ -52,12 +52,18 @@ export async function renewScheduler(db: Database, worker: string, scheduler: st
  * firing after losing leadership, and stopping the Director permanently
  * would also suppress ordinary job and owner nudges on a follower.
  */
-function schedule(c: AppContainer, now: number): Task[] {
+function schedule(c: AppContainer, now: number, signal: AbortSignal): Task[] {
   const { env, director } = c;
   const tasks: Task[] = [
     { name: 'owner decisions', due: now + 30_000, every: DAY_MS, run: () => c.decisionReconciler.run() },
     { name: 'stale heartbeats', due: now, every: DAY_MS, run: (at) => c.db.studioHeartbeat.deleteMany({ where: { role: { in: ['worker', 'preview'] }, seenAt: { lt: new Date(at - DAY_MS) } } }) },
   ];
+  if (env.STUDIO_FULFILLMENT === 'rehearsal' || env.STUDIO_FULFILLMENT === 'native') {
+    tasks.push({ name: 'customer orders', due: now, every: HEARTBEAT_MS, run: async () => {
+      const { runOrderProduction } = await import('./order-fulfillment.ts');
+      await runOrderProduction(c, signal);
+    } });
+  }
   if (env.EPISODES_ENABLED && director) {
     tasks.push({ name: 'episodes', due: now, every: DIRECTOR_SWEEP_MS, run: () => director.sweep() });
   }
@@ -82,6 +88,7 @@ export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () 
   const worker = `${preview ? 'preview' : 'worker'}:${id}`;
   const scheduler = `scheduler:${id}`;
   const pending = new Map<string, Promise<void>>();
+  const shutdown = new AbortController();
   let tasks: Task[] | undefined;
   let pulse: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
@@ -109,7 +116,7 @@ export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () 
     if (performance.now() - sent >= HEARTBEAT_MS) return;
     const now = lease.getTime();
     if (!tasks) {
-      tasks = schedule(c, now);
+      tasks = schedule(c, now, shutdown.signal);
       c.logger.info({ scheduler }, 'background scheduler elected');
     }
     for (const task of tasks) {
@@ -140,6 +147,7 @@ export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () 
   return () => {
     if (stopping) return stopping;
     clearInterval(timer);
+    shutdown.abort();
     // Abort the job before waiting on HTTP or uploads. A successor can
     // acquire the lease immediately after the last periodic task drains.
     stopping = (async () => {

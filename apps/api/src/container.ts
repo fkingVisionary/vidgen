@@ -14,6 +14,8 @@ import { VoiceService, createVoiceStage, voiceGate, type VoiceStageConfig } from
 import type { Logger } from 'pino';
 import { providerSelection, providerSettings, visualPricingSettings, type Env } from './env.ts';
 import { assertStudioBinding } from './studio-binding.ts';
+import { requireOrderGuardFor, OrderSpendError } from '@docengine/providers';
+import { managed } from './order-budget.ts';
 import { toJobView } from './views.ts';
 
 /**
@@ -243,6 +245,8 @@ export function createContainer(
   // Fails fast with a clear message if a provider is configured that is not implemented.
   // The MOCK AI answers only with fixtures registered per task: the topic ideas' labelled placeholders (TOPICS-1).
   const providers = overrides.providers ?? createProviders(providerSelection(env), { studioId: env.STUDIO_KIND === 'customer' ? env.STUDIO_ID : undefined, settings: providerSettings(env), aiFixtures: TOPIC_IDEAS_MOCK_FIXTURES });
+  const nativeOrders = env.STUDIO_FULFILLMENT === 'native';
+  if (nativeOrders) requireOrderGuardFor(providers);
   const queue: JobQueue = new PostgresJobQueue(db, env.WORKER_LANE);
   // Forecasts only: the catalog prices what a storyboard would cost to produce later; nothing in it is ever called.
   const visualCatalog = createVisualCatalog(visualPricingSettings(env));
@@ -321,7 +325,7 @@ export function createContainer(
     pronunciations,
     logger,
     ...(env.EPISODES_ENABLED ? { nudgeEpisode: (episodeId: string) => director?.nudge(episodeId) } : {}),
-    config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
+    config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD, nativeOrders },
   });
   const nudgeMember = nudgeAfterDecision(db, autopilot, logger);
   if (env.EPISODES_ENABLED) {
@@ -359,6 +363,20 @@ export function createContainer(
     },
   );
   const decisionReconciler = new DecisionReconciler({ db, logger });
+  if (nativeOrders) {
+    // The order scheduler is the only source of progression in a dedicated
+    // production studio. Unlinked jobs never acquire paid provider capabilities.
+    for (const handler of Object.values(handlers)) {
+      const perform = handler.run.bind(handler);
+      handler.run = async ctx => {
+        const run = await db.orderProduction.findUnique({ where: { projectId: ctx.project.id } });
+        if (!run || run.mode !== 'native' || run.state !== 'RUNNING' || handler.mock) {
+          throw new OrderSpendError('This worker only handles authorized orders.');
+        }
+        return managed({ db, env, providers }, run, { job: ctx.job }, () => perform(ctx));
+      };
+    }
+  }
   const runner = new JobRunner({
     db,
     queue,
@@ -369,7 +387,7 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
-    onJobSettled: env.WORKER_LANE === 'preview' ? undefined : nudgeAfterJob(db, autopilot, director),
+    onJobSettled: env.WORKER_LANE === 'preview' || nativeOrders ? undefined : nudgeAfterJob(db, autopilot, director),
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);

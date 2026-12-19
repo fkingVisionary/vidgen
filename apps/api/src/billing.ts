@@ -114,6 +114,9 @@ async function ensureCanClose(c: AppContainer, tx: Tx, memberId: string) {
   if (!['canceled', 'none'].includes(subscription.status)) throw new ConflictError('Cancel the subscription and wait for paid access to end.');
   const balance = await ledgerBalance(tx, memberId);
   if (balance.availableCents || balance.owedCents || balance.reservedCents) throw new ConflictError('Resolve unused credit, outstanding balances and reserved funds first.');
+  if (await tx.orderSpend.count({ where: { production: { order: { memberId } }, spentMicros: null } })) {
+    throw new ConflictError('Reconcile pending production charges before closing this account.');
+  }
   if (await tx.billingOrder.count({ where: { memberId, status: { notIn: ['CANCELLED', 'DELIVERED'] } } })) {
     throw new ConflictError('Complete or cancel open orders before closing this account.');
   }
