@@ -42,6 +42,7 @@ import { ChannelStateBanner } from '../components/lifecycle.tsx';
 import { KEPT_IDEAS } from '../lifecycle-plan.ts';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
+import { useStudioSession } from '../studio-account.tsx';
 
 /**
  * A channel: its style guide (look, music tone profile, pacing, captions
@@ -53,6 +54,8 @@ import { formatDate } from '../format.ts';
  */
 export function ChannelPage() {
   const { ref = '' } = useParams();
+  const { workspace, user } = useStudioSession();
+  const managesChannel = !user || user.role === 'OWNER';
   const guide = useQuery({ queryKey: ['channel-guide', ref], queryFn: () => api.channelGuide(ref) });
   // Read by its ref whatever its state: the list leaves an archived channel out, and this page is how it is brought back.
   const one = useQuery({ queryKey: ['channels', 'one', ref], queryFn: () => lifecycleApi.channel(ref) });
@@ -87,6 +90,12 @@ export function ChannelPage() {
         <CostumesWaitingLine channelRef={ref} />
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
+      {workspace.kind === 'customer' && channel?.status === 'ACTIVE' && managesChannel && (
+        <CustomerNarrator key={channel.id + channel.voiceProfileFamilyId} channelRef={ref} current={channel.voiceProfileFamilyId} level={channel.autonomyLevel} language={guide.data.content.profile.identity.language} />
+      )}
+      {workspace.kind === 'customer' && channel?.status === 'ACTIVE' && !managesChannel && !channel.voiceProfileFamilyId && (
+        <p className="text-sm text-stone-600">Ask the workspace owner to choose a narrator before making a sample or narrating a film.</p>
+      )}
       {/* The sample sits at the top, where the owner looks first: a short real render of the channel's look, voice and sound. */}
       {!archived && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-stone-200 bg-white p-4" data-channel-sample-box>
@@ -101,7 +110,7 @@ export function ChannelPage() {
         </div>
       )}
       {/* MODEL-1: the same people and places drawn by each candidate drawing model, side by side (Say What? only: story 1's). */}
-      {!archived && channel?.slug === 'say-what' && (
+      {!archived && managesChannel && workspace.kind === 'owner' && channel?.slug === 'say-what' && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-stone-200 bg-white p-4" data-channel-models-box>
           <Link
             to={`/channels/${encodeURIComponent(ref)}/models`}
@@ -116,8 +125,8 @@ export function ChannelPage() {
       {/* MODERN-1: the person and place of today a story of the last decades is drawn with (amber while none is picked). */}
       {!archived && <ModernSamples channelRef={ref} />}
       <BrandSection channelRef={ref} />
-      {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
-      {!archived && <ConnectionSection channelRef={ref} />}
+      {managesChannel && channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
+      {!archived && managesChannel && <ConnectionSection channelRef={ref} />}
       {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSection name={name} slug={channel?.slug ?? ref} format={anthologyOf(guide.data)!} active={channel?.status === 'ACTIVE'} /> : <IdeasSection channelRef={ref} />}
       {!archived && <ScriptStyleSection guide={guide.data} />}
       {!archived && <StoryErasSection key={guide.data.version} guide={guide.data} />}
@@ -127,6 +136,44 @@ export function ChannelPage() {
       <CastSection channelRef={ref} />
       {!archived && <MusicSection channelRef={ref} />}
     </div>
+  );
+}
+
+/** Updating a channel at L1 can start paid work. Only allow standalone narrator changes in manual mode. */
+function CustomerNarrator({ channelRef, current, level, language }: { channelRef: string; current: string | null; level: AutonomyLevel; language: string }) {
+  const [choice, setChoice] = useState(current ?? '');
+  const library = useQuery({ queryKey: ['voice-profiles', false], queryFn: () => api.voiceProfiles(false) });
+  const queryClient = useQueryClient();
+  const save = useChannelChange(
+    () => api.setChannelAutonomy(channelRef, { level: 'L0', voiceProfileFamilyId: choice }),
+    () => void queryClient.invalidateQueries({ queryKey: ['channel-sample', channelRef] }),
+  );
+  const provider = library.data?.provider;
+  const voices = library.data?.families.filter((v) => v.current && !v.archived && v.language === language && (provider?.mock || v.provider === provider?.name)) ?? [];
+  const selected = voices.some((v) => v.id === choice);
+  return (
+    <Section title="Narrator">
+      <p className="text-sm text-stone-600">
+        Choose a voice before making a sample or narrating a film. <Link to="/voice-profiles" className="underline">Manage voice profiles</Link>
+      </p>
+      {library.isPending && <p className="text-sm text-stone-500">Loading voices…</p>}
+      {library.isError && <p className="text-sm text-red-700">{plainReason(library.error.message)}</p>}
+      {library.isSuccess && !voices.length && <p className="text-sm text-stone-600">Create a voice profile for this channel’s language ({language}) in the library first.</p>}
+      {!!voices.length && (
+        <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); if (level === 'L0' && selected && choice !== current) save.mutate(undefined); }}>
+          <label className="min-w-0 flex-1 basis-48 text-xs text-stone-600">
+            Voice profile
+            <select className={input + ' min-h-11'} value={selected ? choice : ''} disabled={level !== 'L0' || save.isPending} onChange={(e) => setChoice(e.target.value)}>
+              <option value="" disabled>Choose a narrator</option>
+              {voices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          </label>
+          <button className={primary + ' min-h-11'} disabled={level !== 'L0' || save.isPending || !selected || choice === current}>Save narrator</button>
+        </form>
+      )}
+      {level !== 'L0' && <p className="text-sm text-stone-600">Set <a href="#autonomy" className="underline">autonomy</a> to L0 before changing the channel’s narrator.</p>}
+      {save.error && <p role="alert" className="text-sm text-red-700">{plainReason(save.error.message)}</p>}
+    </Section>
   );
 }
 

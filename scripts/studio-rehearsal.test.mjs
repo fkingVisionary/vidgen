@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+
+const launcher = join(import.meta.dirname, 'studio-rehearsal.mjs');
+
+// Explicit suite, outside the unit test glob. Requires a build, PostgreSQL binaries and FFmpeg.
+async function rehearse(t, args, interrupt) {
+  const home = mkdtempSync(resolve(tmpdir(), 'studio-test-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  let connections = 0;
+  const trap = createServer(socket => { connections++; socket.destroy(); });
+  trap.listen(0, '127.0.0.1');
+  await once(trap, 'listening');
+  t.after(() => trap.close());
+  const database = 'postgresql://decoy@127.0.0.1:' + trap.address().port + '/forbidden';
+  writeFileSync(join(home, '.env'), 'YOUTUBE_CLIENT_ID=decoy\nDATABASE_URL=' + database + '\n');
+  const child = spawn(process.execPath, [launcher, ...args], {
+    cwd: home,
+    env: {
+      PATH: process.env.PATH, HOME: home, TMPDIR: home, DATABASE_URL: database, TEST_DATABASE_URL: database,
+      NODE_ENV: 'production', HOST: '0.0.0.0', STUDIO_KIND: 'owner', STUDIO_FULFILLMENT: 'native',
+      YOUTUBE_CLIENT_SECRET: 'decoy', STORAGE_PROVIDER: 's3', AI_PROVIDER: 'anthropic', WORKER_ENABLED: 'false',
+    },
+  });
+  const timeout = setTimeout(() => child.kill('SIGTERM'), 240_000);
+  const output = [];
+  const errors = [];
+  child.stderr.on('data', part => errors.push(part));
+  child.stdout.on('data', part => {
+    output.push(part);
+    if (interrupt && Buffer.concat(output).includes(interrupt.after)) {
+      child.kill(interrupt.signal);
+      interrupt = undefined;
+    }
+  });
+  const [code] = await once(child, 'close');
+  clearTimeout(timeout);
+  assert.equal(connections, 0);
+  assert.deepEqual(readdirSync(home), ['.env']);
+  return { code, log: Buffer.concat(output).toString(), errors: Buffer.concat(errors).toString() };
+}
+
+test('ignores existing database and provider settings throughout an automated delivery', async t => {
+  const result = await rehearse(t, ['--check']);
+  assert.equal(result.code, 0, result.errors);
+  assert.ok(result.log.includes('The test charge settled once.'));
+  assert.ok(result.log.includes('Verified referral attribution'));
+  assert.ok(!result.log.includes('owner@example.test'));
+});
+
+test('starts two fresh accounts and cleans up both child services on interrupt', async t => {
+  const result = await rehearse(t, [], { after: 'Ctrl+C', signal: 'SIGINT' });
+  assert.equal(result.code, 0, result.errors);
+  assert.ok(result.log.includes('http://127.0.0.1:'));
+  assert.ok(result.log.includes('Owner  owner@example.test') && result.log.includes('Buyer  buyer@example.test'));
+  assert.ok(result.log.includes('Temporary studio removed.'));
+});
+
+test('stopping --check partway through production fails the check and cleans up', async t => {
+  const result = await rehearse(t, ['--check'], { after: 'Sandbox funds reserved', signal: 'SIGTERM' });
+  assert.equal(result.code, 1);
+  assert.match(result.errors, /interrupted by SIGTERM/);
+  assert.ok(result.log.includes('Temporary studio removed.'));
+  assert.ok(!result.log.includes('The test charge settled once.'));
+});
+
+test('rejects an external database option before launching anything', async t => {
+  const result = await rehearse(t, ['--database-url=postgresql://127.0.0.1/not-a-test']);
+  assert.equal(result.code, 1);
+  assert.match(result.errors, /Run node/);
+  assert.equal(result.log, '');
+});

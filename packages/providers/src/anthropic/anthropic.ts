@@ -14,6 +14,7 @@ import type {
   TextGenerationRequest,
   TextGenerationResult,
 } from '../ai.ts';
+import { guardGeneration, orderManaged, OrderSpendError, refuseBatch, type OrderSpendRequest } from '../order-guard.ts';
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
 
 /**
@@ -84,7 +85,7 @@ export interface AnthropicClientLike {
     messages: {
       stream(
         params: Anthropic.Beta.Messages.MessageCreateParamsStreaming | Record<string, unknown>,
-        options?: { signal?: AbortSignal },
+        options?: { signal?: AbortSignal; maxRetries?: number; fetchOptions?: { redirect: 'error' } },
       ): { finalMessage(): Promise<Anthropic.Beta.Messages.BetaMessage> };
       /** Absent on a client without the batch service: the provider then has none. */
       batches?: AnthropicBatchesLike;
@@ -106,7 +107,12 @@ type MessageParams = Record<string, unknown> & { max_tokens: number };
 
 export class AnthropicAIProvider implements AIProvider {
   readonly info: ProviderInfo = { kind: 'AI', name: 'anthropic', mock: false, rates: ANTHROPIC_RATES };
-  readonly batch?: AIBatchService;
+  private readonly batchService?: AIBatchService;
+
+  get batch(): AIBatchService | undefined {
+    return orderManaged(this) ? undefined : this.batchService;
+  }
+
   private readonly client: AnthropicClientLike;
   /**
    * The JSON Schemas the API refused to compile for constrained decoding (D25), by `schemaKey`: from then on asked
@@ -125,8 +131,9 @@ export class AnthropicAIProvider implements AIProvider {
       }) as unknown as AnthropicClientLike);
     const batches = this.client.beta.messages.batches;
     if (opts.batch !== false && batches) {
-      this.batch = new AnthropicBatchService(
+      this.batchService = new AnthropicBatchService(
         batches,
+        () => refuseBatch(this),
         (req, format) => this.params(req, format),
         (msg) => this.meta(msg),
         this.tooComplex,
@@ -135,11 +142,33 @@ export class AnthropicAIProvider implements AIProvider {
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
-    const msg = await this.run(req, undefined);
-    return { text: textOf(msg), stopReason: 'end', meta: this.meta(msg) };
+    const request = { ...req, model: req.model ?? this.opts.model };
+    return guardGeneration(this, () => this.quote(request), async () => {
+      const msg = await this.run(request, undefined);
+      return { text: textOf(msg), stopReason: 'end' as const, meta: this.meta(msg) };
+    });
   }
 
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const request = { ...req, model: req.model ?? this.opts.model };
+    return guardGeneration(this, () => this.quote(request), () => this.object(request));
+  }
+
+  /** Reserve the whole input window, including schema, images and possible cache writes.
+   * Models whose prices are known for only a shorter input tier are deliberately excluded. */
+  private quote(req: TextGenerationRequest & { model: string }): OrderSpendRequest {
+    const model = req.model;
+    const units = 1_000_000;
+    const outputUnits = req.maxTokens ?? DEFAULT_MAX_TOKENS;
+    if (!['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-haiku-4-5', 'claude-fable-5-1'].includes(model)
+        || outputUnits > units) throw new OrderSpendError('Unsupported order model or output limit.');
+    const [input, output, read, write] = PRICES[model]!;
+    // USD / million tokens equals micro-USD / token.
+    return { service: 'anthropic', operation: 'messages', model, units, outputUnits,
+      maxCostMicros: Math.ceil(units * Math.max(input, read, write) + outputUnits * output) };
+  }
+
+  private async object<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     // JSON Schema derived from the zod schema (the SDK adapts it to what structured outputs support).
     const { schema } = betaZodOutputFormat(req.schema);
     const key = schemaKey(schema);
@@ -148,7 +177,7 @@ export class AnthropicAIProvider implements AIProvider {
       try {
         msg = await this.run(req, { type: 'json_schema', schema });
       } catch (err) {
-        if (!isSchemaTooComplex(err)) throw err;
+        if (orderManaged(this) || !isSchemaTooComplex(err)) throw err;
         // Structured outputs compile the schema into a grammar, and the API refuses grammars over an
         // internal size limit it does not publish (the request is rejected before any generation, so
         // nothing is billed). Ask for the same JSON with the schema stated in the instructions; the
@@ -182,11 +211,15 @@ export class AnthropicAIProvider implements AIProvider {
   }
 
   private async run(req: TextGenerationRequest, format: Record<string, unknown> | undefined): Promise<Anthropic.Beta.Messages.BetaMessage> {
-    const params = { ...this.params(req, format), betas: [FALLBACK_BETA], fallbacks: 'default' };
+    const guarded = orderManaged(this);
+    const params = { ...this.params(req, format), ...(!guarded && { betas: [FALLBACK_BETA], fallbacks: 'default' }) };
+    const options = guarded
+      ? { ...(req.signal && { signal: req.signal }), maxRetries: 0, fetchOptions: { redirect: 'error' as const } }
+      : req.signal ? { signal: req.signal } : undefined;
 
     let msg: Anthropic.Beta.Messages.BetaMessage;
     try {
-      msg = await this.client.beta.messages.stream(params, req.signal ? { signal: req.signal } : undefined).finalMessage();
+      msg = await this.client.beta.messages.stream(params, options).finalMessage();
     } catch (err) {
       throw toProviderError(req.task, err);
     }
@@ -225,6 +258,7 @@ class AnthropicBatchService implements AIBatchService {
 
   constructor(
     private readonly batches: AnthropicBatchesLike,
+    private readonly checkScope: () => void,
     private readonly paramsOf: (req: TextGenerationRequest, format: Record<string, unknown> | undefined) => MessageParams,
     private readonly metaOf: (msg: Anthropic.Beta.Messages.BetaMessage) => CallMeta,
     /** The provider's: schemas the API refused to compile, shared with its direct calls. */
@@ -232,6 +266,7 @@ class AnthropicBatchService implements AIBatchService {
   ) {}
 
   async submit(requests: readonly AIBatchRequest[], signal?: AbortSignal): Promise<{ batchId: string }> {
+    this.checkScope();
     if (requests.length === 0) throw new ProviderError('anthropic', 'batch: no requests to send', false);
     const seen = new Set<string>();
     for (const { customId } of requests) {

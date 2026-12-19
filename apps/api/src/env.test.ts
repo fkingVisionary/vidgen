@@ -1,11 +1,82 @@
 import { describe, expect, it } from 'vitest';
 import { createProviders } from '@docengine/providers';
 import { frameRenderOptions } from './container.ts';
+import { sampleModel } from './order-model.ts';
 import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingSettings } from './env.ts';
 
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
 
 describe('parseEnv', () => {
+  it('validates studio headroom, retries, anomaly thresholds and reporting timezone', () => {
+    expect(parseEnv(base)).toMatchObject({ STUDIO_REPORT_TIMEZONE: 'Australia/Brisbane', STUDIO_BURST_CAP_CENTS: 0,
+      STUDIO_AUTO_RECOVERIES: 2, STUDIO_RESERVED_SLOTS: 0, STUDIO_SPIKE_MIN_CENTS: 100, STUDIO_SPIKE_MULTIPLIER: 3 });
+    for (const invalid of [{ STUDIO_REPORT_TIMEZONE: 'Mars/Olympus' }, { STUDIO_RESERVED_SLOTS: '1' },
+      { STUDIO_BURST_CAP_CENTS: '-1' }, { STUDIO_SPIKE_MIN_CENTS: '0' }, { STUDIO_SPIKE_MULTIPLIER: '1' },
+      { STUDIO_AUTO_RECOVERIES: '6' }]) expect(() => parseEnv({ ...base, ...invalid })).toThrow(EnvError);
+    expect(parseEnv({ ...base, STUDIO_ORDER_LIMIT: '3', STUDIO_RESERVED_SLOTS: '1' }).STUDIO_RESERVED_SLOTS).toBe(1);
+  });
+
+  it('only enables generation for an explicitly budgeted, dedicated native studio', () => {
+    expect(parseEnv(base).STUDIO_FULFILLMENT).toBe('off');
+    const customer = {
+      ...base, STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts', STUDIO_ID: 'client', STUDIO_BILLING: 'sandbox',
+      STUDIO_STANDARD_OFFER: JSON.stringify({ style: 'Illustrated', sampleCents: 1000, episodeCents: 20000, episodeMinutes: 10, revisionLimit: 1, deliveryDays: 7 }),
+      STUDIO_FULFILLMENT: 'rehearsal',
+    };
+    expect(parseEnv(customer).STUDIO_CALL_CAP_CENTS).toBe(0);
+    expect(() => parseEnv({ ...customer, IMAGE_PROVIDER: 'runware' })).toThrow('STUDIO_FULFILLMENT');
+    const native = {
+      ...customer, STUDIO_FULFILLMENT: 'native', STUDIO_ORDER_CHANNEL: 'studio', STUDIO_CALL_CAP_CENTS: '1000',
+      STUDIO_ORDER_CAP_CENTS: '4000', STUDIO_MONTHLY_CAP_CENTS: '20000', AI_BATCH: 'off', AUTOPILOT_ENABLED: 'true',
+      IDEAS_AUTOGENERATE: 'false', RESEARCH_PROVIDER: 'tavily', AI_PROVIDER: 'anthropic', IMAGE_PROVIDER: 'runware',
+      VOICE_PROVIDER: 'elevenlabs', STORAGE_PROVIDER: 's3', JUDGE_MODEL: 'judge', ANIMATION_QA_MODEL: 'vision',
+    };
+    expect(parseEnv(native).STUDIO_MIN_MARGIN_PERCENT).toBe(50);
+    expect(parseEnv(native)).toMatchObject({ STUDIO_PRICING: 'fixed', STUDIO_NATIVE_SAMPLES: false });
+    const personal = { ...native, STUDIO_NATIVE_SAMPLES: 'true', ELEVENLABS_VOICE_ID: 'test',
+      STUDIO_SAMPLE_MODEL: 'claude-haiku-4-5', ANIMATION_QA_MODEL: 'claude-sonnet-5-5' };
+    const env = parseEnv(personal);
+    const order = { kind: 'SAMPLE', revisionsUsed: 0, brief: 'Quiet coast', creative: { script: '' } };
+    expect(sampleModel(env, order)).toBe('claude-haiku-4-5');
+    for (const change of [{ revisionsUsed: 1 }, { brief: 'x'.repeat(801) }, { kind: 'EPISODE' }]) {
+      expect(sampleModel(env, { ...order, ...change })).toBe(env.AI_MODEL);
+    }
+    expect(sampleModel({ ...env, STUDIO_SAMPLE_MODEL: 'claude-fable-5-1' }, order)).toBe(env.AI_MODEL);
+    for (const change of [{ ELEVENLABS_VOICE_ID: '' }, { ANIMATION_QA_MODEL: personal.STUDIO_SAMPLE_MODEL }, { STUDIO_SAMPLE_MODEL: 'unpriced' }]) {
+      expect(() => parseEnv({ ...personal, ...change })).toThrow(/STUDIO_NATIVE_SAMPLES/);
+    }
+    expect(() => parseEnv({ ...native, STUDIO_KIND: 'owner' })).toThrow('STUDIO_BILLING');
+    for (const invalid of [
+      { STUDIO_BILLING: 'stripe_test' }, { STUDIO_BILLING: 'off' }, { STUDIO_STANDARD_OFFER: '' },
+      { STUDIO_CALL_CAP_CENTS: '0' }, { STUDIO_ORDER_CAP_CENTS: '0' }, { STUDIO_MONTHLY_CAP_CENTS: '0' },
+      { AI_BATCH: 'on' }, { EPISODES_ENABLED: 'true' }, { YOUTUBE_CLIENT_ID: 'disallowed' }, { IDEAS_AUTOGENERATE: 'true' },
+    ]) expect(() => parseEnv({ ...native, ...invalid })).toThrow('STUDIO_FULFILLMENT');
+  });
+
+  it('defaults to one prepaid slot and manual quotes and rejects incomplete or fractional pricing', () => {
+    const env = parseEnv(base);
+    expect(env.STUDIO_BILLING).toBe('off');
+    expect(env.STUDIO_ORDER_LIMIT).toBe(1);
+    expect(env.STUDIO_STANDARD_OFFER).toBeUndefined();
+    const offer = { style: 'Flat', sampleCents: 1800, episodeCents: 30000, episodeMinutes: 25, revisionLimit: 1, deliveryDays: 7 };
+    expect(parseEnv({ ...base, STUDIO_STANDARD_OFFER: JSON.stringify(offer) }).STUDIO_STANDARD_OFFER).toEqual(offer);
+    for (const value of ['{', '{}', JSON.stringify({ ...offer, sampleCents: 0.5 }), JSON.stringify({ ...offer, episodeMinutes: 121 })]) {
+      expect(() => parseEnv({ ...base, STUDIO_STANDARD_OFFER: value })).toThrow(/STUDIO_STANDARD_OFFER/);
+    }
+    expect(() => parseEnv({ ...base, STUDIO_ORDER_LIMIT: '0' })).toThrow(/STUDIO_ORDER_LIMIT/);
+  });
+
+  it('uses one shared lane by default and validates the dedicated worker before startup', () => {
+    expect(parseEnv(base).WORKER_LANE).toBe('all');
+    expect(parseEnv({ ...base, WORKER_LANE: 'production' }).WORKER_LANE).toBe('production');
+    expect(() => parseEnv({ ...base, WORKER_LANE: 'typo' })).toThrow(/WORKER_LANE/);
+    expect(() => parseEnv({ ...base, WORKER_LANE: 'preview', WORKER_CONCURRENCY: '2' })).toThrow(/WORKER_CONCURRENCY/);
+    const preview = { ...base, WORKER_LANE: 'preview', NODE_ENV: 'production', DASHBOARD_PASSWORD: 'a-test-password' };
+    expect(() => parseEnv(preview)).toThrow(/STORAGE_PROVIDER/);
+    expect(() => parseEnv({ ...preview, STORAGE_PROVIDER: 's3' })).toThrow(/AI_PROVIDER/);
+    expect(parseEnv({ ...preview, STORAGE_PROVIDER: 's3', AI_PROVIDER: 'anthropic' }).WORKER_LANE).toBe('preview');
+  });
+
   it('applies defaults, including all-mock providers', () => {
     const env = parseEnv(base);
     expect(env).toMatchObject({ NODE_ENV: 'development', PORT: 3000, WORKER_ENABLED: true, JOB_MAX_ATTEMPTS: 3 });

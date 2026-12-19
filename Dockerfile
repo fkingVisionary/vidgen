@@ -3,6 +3,9 @@
 # Used by Railway (see railway.json) and runnable anywhere Docker runs.
 
 ARG NODE_VERSION=22.22.0
+# Build customer installations with --build-arg STUDIO_KIND=customer. Keep private
+# files off every stage reachable from that image, including the build cache.
+ARG STUDIO_KIND=owner
 
 # ── base ─────────────────────────────────────────────────────────────────────
 FROM node:${NODE_VERSION}-bookworm-slim AS base
@@ -32,7 +35,7 @@ COPY scripts/fetch-vision-models.sh scripts/
 RUN VISION_MODELS_DIR=/app/models/vision sh scripts/fetch-vision-models.sh
 
 # ── build: install everything, generate the Prisma client, build web + api ──
-FROM base AS build
+FROM base AS build-common
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
@@ -53,11 +56,18 @@ COPY modules/storyboard/package.json modules/storyboard/
 COPY modules/voice/package.json modules/voice/
 COPY modules/writing/package.json modules/writing/
 RUN pnpm install --frozen-lockfile
-COPY . .
+COPY --exclude=brand --exclude=modules/animation/assets . .
 RUN pnpm build
 
+FROM build-common AS build-owner
+COPY brand/say-what brand/say-what
+COPY modules/animation/assets modules/animation/assets
+
+FROM build-common AS build-customer
+FROM build-${STUDIO_KIND} AS build
+
 # ── runtime: production dependencies + build output only ─────────────────────
-FROM base AS runtime
+FROM base AS runtime-common
 ENV NODE_ENV=production
 # The animated render (ANIMATION_RENDER): ffmpeg/ffprobe for the mix, mux and probe check; the shared libraries
 # Remotion's Chrome Headless Shell needs (software WebGL, no GPU); DejaVu, the fonts the render styles name, and
@@ -101,20 +111,6 @@ COPY --from=build /app/apps/api/dist apps/api/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 COPY --from=build /app/packages/database/prisma packages/database/prisma
 COPY --from=build /app/packages/database/prisma.config.ts packages/database/
-# The approved style anchors the seed imports into the History & Economics library (Animation Engine Revision 2).
-COPY --from=build /app/modules/animation/assets modules/animation/assets
-# The approved Say What? brand set the seed registers into the channel's library (Stage 3): the mascot's vector master,
-# heads, views, poses and talking mouths, and the logo set, SVG only (the fonts are the renderer's, copied below; the
-# PNG exports, references, review sheets and build scripts stay out of the image).
-COPY --from=build /app/brand/say-what/mascot/mascot_front.svg brand/say-what/mascot/
-COPY --from=build /app/brand/say-what/mascot/heads brand/say-what/mascot/heads
-COPY --from=build /app/brand/say-what/mascot/views brand/say-what/mascot/views
-COPY --from=build /app/brand/say-what/mascot/poses brand/say-what/mascot/poses
-COPY --from=build /app/brand/say-what/mascot/mouths/*.svg brand/say-what/mascot/mouths/
-COPY --from=build /app/brand/say-what/logo/*.svg brand/say-what/logo/
-COPY --from=build /app/brand/say-what/logo/outlined brand/say-what/logo/outlined
-# The thumbnails' costumes (SW-035, SAY_WHAT_COSTUME_FILES), which the seed's thumbnails step registers (KI-755).
-COPY --from=build /app/brand/say-what/costumes/*.svg brand/say-what/costumes/
 # Remotion bundles the compositions from their TypeScript source at the first render (the API's bundle reaches
 # them through @docengine/render/entry): the render package's and core's sources and their tsconfigs.
 COPY --from=build /app/tsconfig.base.json ./
@@ -146,6 +142,30 @@ RUN node --input-type=module -e "const r = await import('/app/packages/render/no
  && mkdir -p /app/node_modules/.cache \
  && chown node:node /app/node_modules/.cache
 COPY scripts/release.sh scripts/
+
+FROM runtime-common AS runtime-owner
+ENV STUDIO_KIND=owner
+RUN echo owner > .studio-kind
+# The approved style anchors the seed imports into the History & Economics library (Animation Engine Revision 2).
+COPY --from=build /app/modules/animation/assets modules/animation/assets
+# The approved Say What? brand set the seed registers into the channel's library (Stage 3): the mascot's vector master,
+# heads, views, poses and talking mouths, and the logo set, SVG only (the fonts are the renderer's, copied below; the
+# PNG exports, references, review sheets and build scripts stay out of the image).
+COPY --from=build /app/brand/say-what/mascot/mascot_front.svg brand/say-what/mascot/
+COPY --from=build /app/brand/say-what/mascot/heads brand/say-what/mascot/heads
+COPY --from=build /app/brand/say-what/mascot/views brand/say-what/mascot/views
+COPY --from=build /app/brand/say-what/mascot/poses brand/say-what/mascot/poses
+COPY --from=build /app/brand/say-what/mascot/mouths/*.svg brand/say-what/mascot/mouths/
+COPY --from=build /app/brand/say-what/logo/*.svg brand/say-what/logo/
+COPY --from=build /app/brand/say-what/logo/outlined brand/say-what/logo/outlined
+# The thumbnails' costumes (SW-035, SAY_WHAT_COSTUME_FILES), which the seed's thumbnails step registers (KI-755).
+COPY --from=build /app/brand/say-what/costumes/*.svg brand/say-what/costumes/
+
+FROM runtime-common AS runtime-customer
+ENV STUDIO_KIND=customer
+RUN test ! -e /app/brand && test ! -e /app/modules/animation/assets && echo customer > .studio-kind
+
+FROM runtime-${STUDIO_KIND} AS runtime
 USER node
 EXPOSE 3000
 # Railway runs `sh scripts/release.sh` (migrations + idempotent seed) as the pre-deploy command.

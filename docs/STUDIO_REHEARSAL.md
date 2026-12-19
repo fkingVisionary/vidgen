@@ -1,0 +1,59 @@
+# Rehearse the customer studio locally
+
+Try both sides of a video order on one computer. The launcher runs the built dashboard, API, embedded worker and a new local PostgreSQL cluster. All accounts, balances and media are temporary. The worker makes marked test clips with synthetic sound. This exercise checks fulfilment and billing behaviour. It cannot establish artistic quality, production costs or live payment readiness.
+
+## Prepare the machine
+
+Use a non-root account on Linux or macOS with the repository's Node and pnpm versions. Install PostgreSQL server tools, FFmpeg with libx264 and AAC, FFprobe and a system font. Put `initdb`, `postgres`, `ffmpeg` and `ffprobe` on `PATH`. If your PostgreSQL tools live in a versioned directory, run `export PATH="$(pg_config --bindir):$PATH"` in that shell.
+
+Build the checkout once, and rebuild after changing the API or dashboard. Use a clean development checkout with no live credentials. These preparation steps use the normal repository build tools.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+## Try both roles
+
+From the repository root, run the following command.
+
+```sh
+pnpm studio:rehearsal
+```
+
+1. Open the printed local Orders URL in two separate browser profiles. A regular window and a private window work. Login cookies on the loopback address can be shared across ports, so use profiles separate from any other local studios.
+2. Sign in with the temporary owner and buyer credentials shown in the terminal. The launcher accepted both invitations locally and put US$50 of test credit in the buyer account. Use fictional briefs only.
+3. As the buyer, choose **Start a project** and request a standard 30-second sample. Confirm rights to the supplied materials and the US$18 reservation. The buyer has US$32 available, with US$18 held until approval or cancellation.
+4. As the owner, try **Close intake** after acceptance. Watch the production slot and budget while the accepted order continues. Choose **Reopen intake** before placing another order. The worker checks for orders every 15 seconds. Each sample cut records US$0.40 of simulated production cost. As the buyer, try one timecoded revision before approving the preview.
+5. Approve the final preview and download the package twice. Expect a single US$18 settlement. A standard two-minute episode costs US$32 before any eligible sample credit. These short formats and prices are examples for this rehearsal.
+6. Stop the launcher with Ctrl+C. It shuts down the API and database and removes its temporary directory. Downloads saved by your browser remain on your computer. Start again for fresh accounts.
+
+For the [storefront and membership walkthrough](STUDIO_GROWTH.md), open the printed storefront URL in a signed-out profile. Run `pnpm studio:rehearsal --beta` for owner-approved invitations instead of open test registration.
+
+## Run the hands-off check
+
+```sh
+pnpm studio:rehearsal --check
+```
+
+The automated check exercises the same local studio and exits without printing credentials.
+
+- Confirm the provider settings, worker, owner diagnostics and opening balance.
+- Save a creative profile, copy it to a brief, submit that brief twice, verify a single order and reserve the buyer’s funds.
+- Close intake. Check that the next brief is blocked while the accepted sample reaches media QA and review.
+- Approve twice, compare both downloads with the private preview byte for byte and check that the charge settled once.
+- Rate the delivery, save an exclusion and verify that the original brief stays unchanged. Check client updates and daily owner totals.
+- Confirm that billing checks are clear, the slot and unused budget are available again, then reopen intake.
+- Approve a two-episode calendar, replay its approval and verify the sample credit without reserving more money. Open and resolve a rights request.
+- Create a separate client through the storefront, verify its campaign and channel plan, start and cancel a membership, and check that a repeated request only funds the wallet once.
+- Trigger the emergency stop, reject a stale resume and verify that clearing the stop leaves both controls paused.
+
+Run `node --test scripts/studio-rehearsal.test.mjs` to include isolation and shutdown tests.
+
+## Isolation and limits
+
+- The launcher chooses fresh ports on `127.0.0.1`, generates database credentials and applies migrations to its own cluster. It accepts no existing database URL or provider configuration. It runs the API from an empty working directory and uses a temporary Prisma configuration to avoid loading a checkout's `.env`.
+- All nine providers are mocks, including storage and publishing. There is no external checkout or video upload. Per-request, per-order and monthly simulated ceilings are US$2, US$5 and US$20. One accepted order can be active at a time.
+- Use the runner locally on a trusted development computer. Keep the terminal private. The service runs over loopback HTTP. Avoid forwarding its ports or sharing the test credentials.
+- A forced kill or machine crash can interrupt cleanup. If that happens, identify the rehearsal's own processes and temporary directory under the operating system's temp folder before removing anything. Each run creates its own directory beginning with `studio-rehearsal-`.
+- See [order automation](ORDER_AUTOMATION.md) for the distinction between rehearsal and native generation. Enabling native generation elsewhere can incur real charges even with test funds.

@@ -5,6 +5,8 @@ import { Link, useLocation, useNavigationType } from 'react-router';
 import { ApiError, api, attentionApi } from '../api.ts';
 import { badgeCount, badgeWords } from '../attention-plan.ts';
 import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
+import { OpsNotifications } from '../studio-operations-notifications.tsx';
+import { useStudioSession } from '../studio-account.tsx';
 import { PRODUCT_NAME } from '../product.ts';
 
 /**
@@ -137,6 +139,7 @@ export function PageLoading() {
  */
 export function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
+  const { workspace, user, logout } = useStudioSession();
   // A tapped tab is the active one at once: the page's place is keyed on the path, so a page whose code is still
   // loading shows its loading line and "Loading…" under the new tab instead of keeping the old page on screen.
   const current = activeTab(pathname);
@@ -154,11 +157,14 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen">
       <ScrollToTop />
+      <OpsNotifications />
       <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="flex h-12 items-center justify-between pr-1 pl-4 md:pl-5">
-          <Link to="/" className="text-base font-semibold tracking-tight text-stone-900">
-            {PRODUCT_NAME}
+          <Link to="/" className="mr-auto min-w-0 truncate text-base font-semibold tracking-tight text-stone-900">
+            {user ? workspace.name : PRODUCT_NAME}
           </Link>
+          <Link className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs font-semibold text-stone-700 hover:text-stone-950" to="/operations">Operations</Link>
+          {user && <button type="button" className="min-h-11 shrink-0 px-2 text-xs text-stone-600" onClick={logout}>Sign out</button>}
           <Link to="/more/system" className="flex h-11 min-w-11 items-center justify-center gap-2 rounded-md px-2 text-xs text-stone-500 hover:bg-stone-100" aria-label={`System: ${HEALTH_TONE_WORDS[tone]}`} title={HEALTH_TONE_WORDS[tone]} data-health={tone}>
             <span className="hidden md:inline">System</span>
             <span className={`inline-block h-2.5 w-2.5 rounded-full ${DOT[tone]}`} />

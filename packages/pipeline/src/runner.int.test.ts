@@ -1,17 +1,17 @@
 import type { JobType, ProjectStatus } from '@docengine/core';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { NonRetryableError } from './errors.ts';
 import type { StageHandler, StageHandlers } from './handlers.ts';
 import { ProjectService } from './project-service.ts';
 import { PostgresJobQueue } from './queue.ts';
-import { JobRunner, isRetryable, retryDelayMs } from './runner.ts';
+import { JobRunner, isRetryable, retryDelayMs, type JobRunnerOptions } from './runner.ts';
 import { createMockStageHandlers } from './stages/mock-stages.ts';
 
 const db = useTestDatabase();
 
-function setup(overrides: Partial<StageHandlers> = {}, runnerOpts: { workerId?: string } = {}) {
+function setup(overrides: Partial<StageHandlers> = {}, runnerOpts: Pick<JobRunnerOptions, 'workerId' | 'lockTimeoutMs' | 'onJobSettled'> = {}) {
   const projects = new ProjectService({ db });
   const queue = new PostgresJobQueue(db);
   const runner = new JobRunner({
@@ -220,6 +220,73 @@ describe('queue mechanics', () => {
     expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'QUEUED', lockedBy: null });
     await runner.drain();
     expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+  });
+
+  it('leaves a renewed heartbeat or another attempt alone, even if a scan already found the expired lock', async () => {
+    const settled = vi.fn(async () => {});
+    const { projects, queue, runner } = setup({}, { onJobSettled: settled });
+    const p = await projects.createProject(tulipInput, 'test');
+    const job = await projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
+    await queue.claim('same-host');
+    await db.$executeRaw`UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id = ${job.id}::uuid`;
+    const snapshot = await queue.findAbandoned(60_000);
+    expect(snapshot).toHaveLength(1);
+    vi.spyOn(queue, 'findAbandoned').mockResolvedValue(snapshot);
+    expect(await queue.heartbeat(job.id, 'same-host', 1)).toBe(true);
+    expect(await runner.recoverAbandoned()).toBe(0);
+    // Even if the worker id and timestamp repeat, the attempt distinguishes the new claim.
+    await db.job.update({ where: { id: job.id }, data: { attempts: 2, lockedAt: snapshot[0]!.lockedAt } });
+    expect(await queue.heartbeat(job.id, 'same-host', 1)).toBe(false);
+    expect(await runner.recoverAbandoned()).toBe(0);
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'RUNNING', attempts: 2, lockedBy: 'same-host' });
+    expect(await db.projectEvent.count({ where: { jobId: job.id, type: 'JOB_RETRY_SCHEDULED' } })).toBe(0);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  it('settles a lost last attempt exactly once across simultaneous worker sweeps', async () => {
+    const settled = vi.fn(async () => {});
+    const a = setup({}, { workerId: 'a', onJobSettled: settled });
+    const b = setup({}, { workerId: 'b', onJobSettled: settled });
+    const p = await a.projects.createProject(tulipInput, 'test');
+    const job = await a.projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
+    await a.queue.claim('dead-worker');
+    await db.$executeRaw`UPDATE jobs SET attempts = max_attempts, locked_at = now() - interval '1 hour' WHERE id = ${job.id}::uuid`;
+    const snapshot = await a.queue.findAbandoned(60_000);
+    for (const { queue } of [a, b]) vi.spyOn(queue, 'findAbandoned').mockResolvedValue(snapshot);
+    const one = a.runner.recoverAbandoned();
+    expect(a.runner.recoverAbandoned()).toBe(one);
+    expect((await Promise.all([one, b.runner.recoverAbandoned()])).sort()).toEqual([0, 1]);
+    expect(await db.projectEvent.count({ where: { jobId: job.id, type: 'JOB_FAILED' } })).toBe(1);
+    expect(settled).toHaveBeenCalledOnce();
+  });
+
+  it('recovers another worker’s abandoned claim while its only job slot is busy', async () => {
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    const blocking: StageHandler = {
+      type: 'RESEARCH', mock: true,
+      run: (ctx) => new Promise((_, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new Error('stopped')));
+        started();
+      }),
+    };
+    const { projects, queue, runner } = setup({ RESEARCH: blocking }, { lockTimeoutMs: 750 });
+    const first = await projects.createProject(tulipInput, 'test');
+    const lost = await projects.enqueueJob(first.id, { type: 'RESEARCH' }, 'test');
+    await queue.claim('dead-worker');
+    const second = await projects.createProject({ ...tulipInput, title: 'Long render' }, 'test');
+    const busy = await projects.enqueueJob(second.id, { type: 'RESEARCH' }, 'test');
+    runner.start();
+    try {
+      await running;
+      await db.$executeRaw`UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id = ${lost.id}::uuid`;
+      await vi.waitFor(async () => {
+        expect(await db.job.findUniqueOrThrow({ where: { id: lost.id } })).toMatchObject({ status: 'QUEUED', attempts: 1 });
+      }, { timeout: 5_000 });
+      expect(await db.job.findUniqueOrThrow({ where: { id: busy.id } })).toMatchObject({ status: 'RUNNING', attempts: 1 });
+    } finally {
+      await runner.stop();
+    }
   });
 
   it('returns an interrupted job to the queue on shutdown without using an attempt, in its place (KI-513)', async () => {

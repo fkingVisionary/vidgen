@@ -102,6 +102,8 @@ export const AUTOPILOT_ACTOR = 'autopilot';
 export interface AutopilotConfig {
   /** AUTOPILOT_ENABLED: false, the Judge only advises. */
   enabled: boolean;
+  /** Explicit opt-in on a dedicated customer worker. Never grants access without a running order. */
+  nativeOrders?: boolean;
   /** STUDIO_MAX_VIDEO_COST_USD: the platform's ceiling per video (a channel's profile may set a lower cap). */
   capUsd: number;
   /** ANIMATION_MAX_COST_USD: the platform's ceiling per render (a channel's profile may set a lower cap). */
@@ -427,6 +429,7 @@ interface Ctx {
   project: Project;
   channel: Channel | null;
   level: AutonomyLevel;
+  nativeOrder: 'running' | 'held' | null;
   /** The project's episode row (a story's, the frame's own); null for a single film. */
   episode: EpisodeCtx | null;
   /** A story's candidate row. */
@@ -561,12 +564,24 @@ export class Autopilot {
     return this.look(projectId, trigger).then(() => undefined);
   }
 
+  /** Called only by the order worker inside its spending guard. A manual nudge
+   * already in progress has no such authority, so do not coalesce into it. */
+  async advanceOrder(projectId: string): Promise<AdvanceOutcome> {
+    if (!this.deps.config.nativeOrders || !this.enabled) return 'HELD';
+    await this.running.get(projectId);
+    return this.visit(projectId, 'commissioned order check', true);
+  }
+
   /**
    * advance(), saying what came of the nudge: LOOKED (this autopilot looked at the project, or is looking and will
    * look once more), or HELD (another process's autopilot holds the project: it was told, and looks again before it
    * lets go).
    */
   look(projectId: string, trigger = 'nudge'): Promise<AdvanceOutcome> {
+    return this.visit(projectId, trigger, false);
+  }
+
+  private visit(projectId: string, trigger: string, orderCheck: boolean): Promise<AdvanceOutcome> {
     const current = this.running.get(projectId);
     if (current) {
       this.again.add(projectId);
@@ -584,7 +599,7 @@ export class Autopilot {
             // Let go only of a lease nobody marked since it was last renewed: a process that could not claim it
             // meanwhile is owed one more look (at most MAX_LOOKS in all).
             for (let looks = 0; ; ) {
-              looks = await this.looks(projectId, trigger, looks);
+              looks = await this.looks(projectId, trigger, looks, orderCheck);
               if (await this.release(projectId)) break;
               if (looks >= MAX_LOOKS) {
                 // The lease was marked (or lost) at the bound: what the other process was nudged about is owed a look,
@@ -625,13 +640,13 @@ export class Autopilot {
    * A look that started a step is the last: the job it queued nudges when it is done, so a step is started once per
    * advance, as it was before the lease.
    */
-  private async looks(projectId: string, trigger: string, done: number): Promise<number> {
+  private async looks(projectId: string, trigger: string, done: number, orderCheck: boolean): Promise<number> {
     for (let looks = done + 1; ; looks++) {
       this.again.delete(projectId);
       this.marked.delete(projectId);
       this.starts.delete(projectId);
       const before = this.work.get(projectId) ?? 0;
-      await this.run(projectId, trigger);
+      await this.run(projectId, trigger, orderCheck);
       if (this.again.has(projectId)) continue;
       const worked = (this.work.get(projectId) ?? 0) !== before;
       const nudged = this.marked.has(projectId);
@@ -733,7 +748,7 @@ export class Autopilot {
     while (this.running.size) await Promise.allSettled([...this.running.values()]);
   }
 
-  private async run(projectId: string, trigger: string): Promise<void> {
+  private async run(projectId: string, trigger: string, orderCheck: boolean): Promise<void> {
     // Each step that moves the project without queueing a job (an approval) is followed by the next one.
     for (let i = 0; i < 8; i++) {
       if (!(await this.renew(projectId))) {
@@ -746,6 +761,7 @@ export class Autopilot {
       // channel that is paused or archived: no Judge call, no advice, no try used up, nothing recorded.
       if (ctx.project.archivedAt) return;
       if (ctx.channel && ctx.channel.status !== 'ACTIVE') return;
+      if (ctx.nativeOrder === 'held' || (ctx.nativeOrder === 'running') !== orderCheck) return;
       // Every finished render is judged, whatever the level: at L0, and at L1 with the kill switch off, as advice the
       // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts). Never
       // for a member that is out of its episode, or a finished story: nothing is spent on those.
@@ -766,6 +782,7 @@ export class Autopilot {
     return {
       project: rest,
       channel,
+      nativeOrder: await this.nativeOrder(rest, channel),
       // A paused or archived channel never acts on its own, whatever level its row holds.
       level: channel && channel.status === 'ACTIVE' ? channel.autonomyLevel : 'L0',
       episode: episode
@@ -781,6 +798,30 @@ export class Autopilot {
         : null,
       candidate: episodeCandidate,
     };
+  }
+
+  /** Check again on every advance, including render callbacks, restarts and manual nudges.
+   * Project metadata identifies the intended version. Only the durable order can authorize it. */
+  private async nativeOrder(project: Project, channel: Channel | null): Promise<Ctx['nativeOrder']> {
+    const meta = project.metadata as { orderId?: string; orderVersion?: number } | null;
+    if (!meta?.orderId && !this.deps.config.nativeOrders) return null;
+    if (!this.deps.config.nativeOrders) return 'held';
+    const run = await this.deps.db.orderProduction.findUnique({
+      where: { projectId: project.id },
+      select: { state: true, mode: true, channelSlug: true, jobId: true, orderId: true, version: true, order: { select: {
+        acceptedAt: true, status: true, revisionsUsed: true, kind: true, cancelledAt: true, fulfillmentMode: true,
+        member: { select: { role: true, active: true } },
+      } } },
+    });
+    if (!run && !meta?.orderId) return null;
+    if (!run || !this.enabled || project.kind !== 'FILM' || project.format !== 'SINGLE_FILM'
+      || !channel || channel.internal || channel.status !== 'ACTIVE' || channel.autonomyLevel !== 'L1'
+      || run.mode !== 'native' || run.channelSlug !== channel.slug || !run.jobId || run.order.fulfillmentMode !== 'native'
+      || !run.order.member.active || run.order.member.role !== 'CLIENT'
+      || run.state !== 'RUNNING' || run.orderId !== meta?.orderId || run.version !== meta.orderVersion
+      || run.order.kind !== 'EPISODE' || !run.order.acceptedAt || run.order.cancelledAt
+      || run.version !== run.order.revisionsUsed + 1 || !['IN_PROGRESS', 'REVISION_REQUESTED'].includes(run.order.status)) return 'held';
+    return 'running';
   }
 
   /** Tells the episode's Director to look now (never awaited, never thrown from: the Director may nudge this autopilot back). */
@@ -887,9 +928,8 @@ export class Autopilot {
       return false;
     }
     const gate = gateOf(project.status, project.kind);
-    // The research dossier is the person's gate unless they already approved the idea it came from (Gate 1 is
-    // then the idea, and the Judge decides the research like every gate after it).
-    if (gate && HUMAN_GATES.includes(gate) && !(gate === 'RESEARCH' && (await this.fromApprovedIdea(project.id)))) return false;
+    // Gate 1 stays human unless an approved idea or the active commission explicitly authorizes research review.
+    if (gate && HUMAN_GATES.includes(gate) && !(gate === 'RESEARCH' && (ctx.nativeOrder === 'running' || await this.fromApprovedIdea(project.id)))) return false;
     if (gate) return this.atGate(ctx, gate);
     if (!this.enabled) {
       // The kill switch stops every action, never the Judge: a finished render not judged yet is judged as advice.
@@ -1455,6 +1495,10 @@ export class Autopilot {
       return false;
     }
     if (j.verdict === 'PASS') {
+      if (ctx.nativeOrder === 'running') {
+        await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, 'Judge passed the commissioned film. Private delivery checks are still required.');
+        return false;
+      }
       // Packaged before it reaches the person (title options, description with chapters, thumbnail), within the budget.
       let packaged = '';
       if (this.deps.packager) {
@@ -1699,7 +1743,8 @@ export class Autopilot {
       if (story && project.failedFromStatus === 'RESEARCHING') return { ...base, state: 'WORKING', stage, reason: "The story's research failed: its episode decides whether it is replaced." };
       return waiting(stage, 'A job failed: retry it or rewind the project.');
     }
-    if (gate && HUMAN_GATES.includes(gate)) return waiting(`Gate 1: ${JUDGE_GATE_LABELS[gate]}`, 'At L1 you approve the idea: the research dossier. The autopilot takes it from there.');
+    if (ctx.nativeOrder === 'held') return waiting(null, 'This production is not authorised to advance.');
+    if (gate && HUMAN_GATES.includes(gate) && ctx.nativeOrder !== 'running') return waiting(`Gate 1: ${JUDGE_GATE_LABELS[gate]}`, 'At L1 you approve the idea: the research dossier. The autopilot takes it from there.');
     const active = await db.job.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'desc' }, select: { type: true } });
     if (active) return { ...base, state: 'WORKING', stage: active.type === 'ANIMATION_RENDER' ? 'animation' : stageOf(project.status), reason: null };
     if (project.status === 'STORYBOARD_APPROVED' && !story) {

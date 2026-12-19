@@ -1,6 +1,7 @@
 import type { Rate } from '@docengine/core';
 import { audioMetadata } from '../audio.ts';
 import { checkMusicRequest, type MusicCheck, type MusicProvider, type MusicRequest, type MusicResult } from '../music.ts';
+import { guardGeneration, orderManaged, OrderSpendError } from '../order-guard.ts';
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
 import { errorDetail } from './elevenlabs.ts';
 
@@ -70,6 +71,16 @@ export class ElevenLabsMusicProvider implements MusicProvider {
 
   async compose(req: MusicRequest): Promise<MusicResult> {
     checkMusicRequest('elevenlabs', req);
+    const request = { ...req };
+    return guardGeneration(this, () => {
+      const units = request.lengthMs;
+      if (this.model !== ELEVENLABS_MUSIC_DEFAULT_MODEL) throw new OrderSpendError('No verified price for this music model.');
+      return { service: 'elevenlabs', operation: 'music', model: this.model, units,
+        maxCostMicros: Math.ceil(units * ELEVENLABS_MUSIC_PRICES_PER_MINUTE[this.model]! * 1e6 / 60_000) };
+    }, () => this.generate(request));
+  }
+
+  private async generate(req: MusicRequest): Promise<MusicResult> {
     const notes: string[] = [];
     if (req.seed !== undefined) notes.push(`seed ${req.seed} not sent: ElevenLabs Music takes no seed with a prompt`);
     const body = { prompt: req.prompt, music_length_ms: req.lengthMs, model_id: this.model, force_instrumental: req.instrumental };
@@ -94,6 +105,7 @@ export class ElevenLabsMusicProvider implements MusicProvider {
     try {
       res = await this.fetchImpl(`${this.baseUrl}/v1/music?output_format=${encodeURIComponent(this.outputFormat)}`, {
         method: 'POST',
+        ...(orderManaged(this) && { redirect: 'error' }),
         headers: { 'xi-api-key': this.opts.apiKey!, 'content-type': 'application/json', accept: 'audio/mpeg' },
         body: JSON.stringify(body),
         signal: this.signal(this.timeoutMs, req.signal),

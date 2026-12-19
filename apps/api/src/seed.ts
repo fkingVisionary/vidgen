@@ -1,17 +1,18 @@
-import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SAY_WHAT_VISUAL_PRESET, seedAnimationLibrary, seedSayWhat, type SayWhatSeedResult } from '@docengine/animation/seed';
 import { pinProjectGuide } from '@docengine/channel';
-import { createDatabase } from '@docengine/database';
+import { createDatabase, type Database } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { createProviders, type StorageProvider } from '@docengine/providers';
-import { parseEnv, providerSelection, providerSettings, type Env } from './env.ts';
+import { loadEnv, providerSelection, providerSettings, type Env } from './env.ts';
+import { assertStudioBinding } from './studio-binding.ts';
 import { seedDemoProject } from './demo.ts';
 import { logEpisodeMediaSelfTest } from './media-selftest.ts';
 
 /**
  * `pnpm db:seed` (dev) / `node apps/api/dist/seed.js` (Railway pre-deploy).
- * Only needs DATABASE_URL. Safe to run on every deploy. After History &
+ * Check the workspace binding before any owner fixtures or storage. Customer
+ * workspaces start empty and stay independent of the owner. After History &
  * Economics, the Say What? channel (Stage 3): its brand files need durable
  * storage, so with MOCK storage, storage that is not configured right, or
  * storage that cannot take the files when the channel is made, it is not
@@ -23,46 +24,48 @@ import { logEpisodeMediaSelfTest } from './media-selftest.ts';
  * (it never fails the deploy).
  */
 async function main() {
-  for (const f of ['.env', '../../.env']) {
-    if (existsSync(f)) {
-      process.loadEnvFile(f);
-      break;
-    }
-  }
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error('DATABASE_URL is not set');
-  const db = createDatabase({ connectionString: url, maxConnections: 2 });
+  const env = loadEnv();
+  const db = createDatabase({ connectionString: env.DATABASE_URL, maxConnections: 2 });
   try {
-    const result = await seedDemoProject(db, new ProjectService({ db }));
-    console.log(
-      result.created
-        ? `Seeded demo project "Tulip Mania" (${result.projectId})`
-        : `Demo project already exists (${result.projectId}); left unchanged`,
-    );
-    const storage = seedStorage();
-    const library = await seedAnimationLibrary(db, storage.kind === 'durable' ? storage.storage : undefined);
-    if (library.archived) console.log(`Channel "History & Economics" is archived (${library.channelId}): left as it is (no rule, no anchor, no new guide version)`);
-    else console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
-    if (library.anchorsSet) console.log('Imported the approved style anchors of "History & Economics" and set them on its style guide');
-    // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is),
-    // pinned to the channel's newest guide version like every project put in a channel. A channel that is paused or
-    // archived takes no project: the film is left where it is.
-    const channel = await db.channel.findUniqueOrThrow({ where: { id: library.channelId }, select: { status: true } });
-    const placed = channel.status === 'ACTIVE' ? await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } }) : { count: 0 };
-    if (channel.status !== 'ACTIVE' && (await db.project.count({ where: { id: result.projectId, channelId: null } }))) {
-      console.log(`"Tulip Mania" is not put in the channel "History & Economics": the channel is ${channel.status.toLowerCase()}`);
-    }
-    if (placed.count) {
-      const pinned = await pinProjectGuide(db, result.projectId);
-      console.log(`Put "Tulip Mania" in the channel "History & Economics" (made with its guide v${pinned?.version ?? '-'})`);
-    }
-    if (storage.kind === 'mock') console.log('Storage is MOCK (in memory): the channel "Say What?" is not seeded (its brand files need durable storage)');
-    else if (storage.kind === 'error') sayWhatSkipped(`its storage cannot be set up (${storage.message})`);
-    else logSayWhat(await seedSayWhat(db, storage.storage, { voice: { model: storage.env.ELEVENLABS_MODEL_ID, outputFormat: storage.env.ELEVENLABS_OUTPUT_FORMAT }, root: BRAND_ROOT }));
+    await seedStudio(db, env);
   } finally {
     await db.$disconnect();
   }
   await logEpisodeMediaSelfTest();
+}
+
+export async function seedStudio(db: Database, env: Env) {
+  await assertStudioBinding(db, env);
+  if (env.STUDIO_KIND !== 'owner') {
+    console.log('Customer workspace verified. Skipping owner projects, channels and assets.');
+    return;
+  }
+  const result = await seedDemoProject(db, new ProjectService({ db }));
+  console.log(
+    result.created
+      ? `Seeded demo project "Tulip Mania" (${result.projectId})`
+      : `Demo project already exists (${result.projectId}); left unchanged`,
+  );
+  const storage = seedStorage(env);
+  const library = await seedAnimationLibrary(db, storage.kind === 'durable' ? storage.storage : undefined);
+  if (library.archived) console.log(`Channel "History & Economics" is archived (${library.channelId}): left as it is (no rule, no anchor, no new guide version)`);
+  else console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
+  if (library.anchorsSet) console.log('Imported the approved style anchors of "History & Economics" and set them on its style guide');
+  // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is),
+  // pinned to the channel's newest guide version like every project put in a channel. A channel that is paused or
+  // archived takes no project: the film is left where it is.
+  const channel = await db.channel.findUniqueOrThrow({ where: { id: library.channelId }, select: { status: true } });
+  const placed = channel.status === 'ACTIVE' ? await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } }) : { count: 0 };
+  if (channel.status !== 'ACTIVE' && (await db.project.count({ where: { id: result.projectId, channelId: null } }))) {
+    console.log(`"Tulip Mania" is not put in the channel "History & Economics": the channel is ${channel.status.toLowerCase()}`);
+  }
+  if (placed.count) {
+    const pinned = await pinProjectGuide(db, result.projectId);
+    console.log(`Put "Tulip Mania" in the channel "History & Economics" (made with its guide v${pinned?.version ?? '-'})`);
+  }
+  if (storage.kind === 'mock') console.log('Storage is MOCK (in memory): the channel "Say What?" is not seeded (its brand files need durable storage)');
+  else if (storage.kind === 'error') sayWhatSkipped(`its storage cannot be set up (${storage.message})`);
+  else logSayWhat(await seedSayWhat(db, storage.storage, { voice: { model: storage.env.ELEVENLABS_MODEL_ID, outputFormat: storage.env.ELEVENLABS_OUTPUT_FORMAT }, root: BRAND_ROOT }));
 }
 
 /** The repository's root as the image lays it out (/app, from /app/apps/api/dist), where the brand files are read. */
@@ -75,9 +78,8 @@ type SeedStorage = { kind: 'durable'; storage: StorageProvider; env: Env } | { k
  * The configured object storage. History & Economics' style anchors are imported only into durable storage, and left
  * for a later seed otherwise (said so); Say What? is seeded only with it.
  */
-function seedStorage(): SeedStorage {
+function seedStorage(env: Env): SeedStorage {
   try {
-    const env = parseEnv(process.env);
     const storage = createProviders({ ...providerSelection(env), ai: 'mock', research: 'mock', voice: 'mock', image: 'mock', music: 'mock', video: 'mock', render: 'mock', publishing: 'mock' }, { settings: providerSettings(env) }).storage;
     if (storage.info.mock) {
       console.log('Storage is MOCK (in memory): the style anchors are not imported');
@@ -119,7 +121,9 @@ function logSayWhat(r: SayWhatSeedResult): void {
   for (const note of r.notes) console.log(`  Say What?: ${note}`);
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

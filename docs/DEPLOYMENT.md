@@ -916,15 +916,13 @@ generated.
 | `GUIDED_OUT` | `$STORYBOARD_UI_OUT/guided` | Where the guided route's screenshots go |
 | `PLAYWRIGHT_MODULE` | — | As for the Voice page |
 
-## Scaling the worker (later)
+## Scaling the worker
 
-1. Add a service from the same repository; *Settings* → *Deploy* → custom
-   start command `node apps/api/dist/worker.js`; same variables as the app
-   (`DATABASE_URL`, `NODE_ENV`, provider settings). No domain, no health check
-   path.
-2. On the web service set `WORKER_ENABLED=false`.
-3. Raise `WORKER_CONCURRENCY` or add replicas; `FOR UPDATE SKIP LOCKED`
-   guarantees each job is claimed once.
+See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts, backups and rollback.
+
+1. Start a standalone worker with `node apps/api/dist/worker.js` using the same studio identity, database, storage, provider variables and feature flags as its API. Do not assign a domain or HTTP health check to the worker.
+2. Verify the worker and scheduler heartbeats on Operations before disabling the embedded worker with `WORKER_ENABLED=false` on the API. Production workers elect one active scheduler per studio. A preview worker cannot take over scheduling.
+3. Size `WORKER_CONCURRENCY` per process. A dedicated preview worker requires an explicit split across all processes in that studio. Keep a private database and separate worker capacity for each customer.
 
 ## Operations
 

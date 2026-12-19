@@ -1,31 +1,40 @@
-import { createContainer, runsEpisodeSweep } from './container.ts';
+import { startBackground } from './background.ts';
+import { createBoundContainer } from './container.ts';
 import { loadEnv } from './env.ts';
 import { createLogger } from './logger.ts';
 
 /**
- * Standalone worker: the same JobRunner as the embedded one, without HTTP.
- * Not needed in V1. When generation work grows, deploy this as a second
- * Railway service (start command `node apps/api/dist/worker.js`) and set
- * WORKER_ENABLED=false on the web service.
+ * Standalone worker: the same queue and scheduler as the embedded one,
+ * without HTTP. Keep the studio's feature flags and provider credentials
+ * consistent on all worker replicas, including any embedded ones.
  */
 async function main() {
   const env = loadEnv();
   const logger = createLogger(env, 'worker');
-  const c = createContainer(env, logger);
+  const c = await createBoundContainer(env, logger);
+  const stopBackground = startBackground(c, 'worker');
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     logger.info({ signal }, 'worker shutting down');
-    await c.close();
-    process.exit(0);
+    const force = setTimeout(() => {
+      logger.error('worker shutdown timed out; exiting');
+      process.exit(1);
+    }, 25_000);
+    force.unref();
+    try {
+      await stopBackground();
+      await c.close();
+      process.exit(0);
+    } catch (err) {
+      logger.error({ err }, 'error during worker shutdown');
+      process.exit(1);
+    }
   };
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
-
-  c.runner.start();
-  // Owner decision records: the backfill, then a nightly rebuild (idempotent, so a web service running it too is harmless).
-  c.decisionReconciler.start();
-  // The EpisodeDirector's sweep runs where the job runner runs, only with EPISODES_ENABLED.
-  if (runsEpisodeSweep(env, 'worker')) c.director?.start();
 }
 
 main().catch((err) => {

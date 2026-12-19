@@ -1,3 +1,4 @@
+import { restrictToOrders } from './order-guard.ts';
 import type { ProviderKind, ProviderStatusView } from '@docengine/core';
 import type { AIProvider } from './ai.ts';
 import { AnthropicAIProvider } from './anthropic/anthropic.ts';
@@ -20,6 +21,7 @@ import { TavilyResearchProvider } from './tavily/tavily.ts';
 import type { PublishingProvider } from './publishing.ts';
 import type { RenderProvider } from './render.ts';
 import type { ResearchProvider } from './research.ts';
+import { studioStorage } from './studio-storage.ts';
 import type { StorageProvider } from './storage.ts';
 import type { ProviderSettings } from './types.ts';
 import type { VideoProvider } from './video.ts';
@@ -166,10 +168,11 @@ function pick<F>(slot: ProviderSlot, table: Record<string, F>, name: string): F 
 
 export function createProviders(
   selection: ProviderSelection,
-  opts: { settings?: ProviderSettings; aiFixtures?: BaseContext['aiFixtures'] } = {},
+  opts: { studioId?: string; settings?: ProviderSettings; aiFixtures?: BaseContext['aiFixtures'] } = {},
 ): ProviderSet {
   const base: BaseContext = { settings: opts.settings ?? {}, aiFixtures: opts.aiFixtures ?? {} };
-  const storage = pick('storage', STORAGE_FACTORIES, selection.storage)(base);
+  const raw = pick('storage', STORAGE_FACTORIES, selection.storage)(base);
+  const storage = opts.studioId === undefined ? raw : studioStorage(raw, opts.studioId);
   const ctx: FactoryContext = { ...base, storage };
   const build = <S extends OtherSlot>(slot: S): ProviderSet[S] => pick(slot, FACTORIES[slot], selection[slot])(ctx);
   return {
@@ -204,3 +207,18 @@ export const ALL_MOCK: ProviderSelection = {
   render: 'mock',
   publishing: 'mock',
 };
+
+/** A dedicated order worker may never submit generation outside its order scope. */
+export function requireOrderGuardFor(providers: ProviderSet): ProviderSet {
+  const { ai, research, voice, image, music, video, render, publishing } = providers;
+  if ((!ai.info.mock && !(ai instanceof AnthropicAIProvider)) ||
+      (!research.info.mock && !(research instanceof TavilyResearchProvider)) ||
+      (!voice.info.mock && !(voice instanceof ElevenLabsVoiceProvider)) ||
+      (!image.info.mock && !(image instanceof RunwareImageProvider)) ||
+      (!music.info.mock && !(music instanceof ElevenLabsMusicProvider)) ||
+      !video.info.mock || !render.info.mock || !publishing.info.mock) {
+    throw new ProviderConfigError('This studio has a provider without order spend enforcement.');
+  }
+  for (const provider of [ai, research, voice, image, music]) restrictToOrders(provider);
+  return providers;
+}

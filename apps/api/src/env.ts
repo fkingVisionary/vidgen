@@ -10,6 +10,29 @@ const opt = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === '' ? 
 
 const ProviderName = opt(z.string().trim().toLowerCase().default('mock'));
 
+const SeriesChannels = z.string().transform((value, ctx) => {
+  try { return JSON.parse(value) as unknown; }
+  catch {
+    ctx.addIssue({ code: 'custom', message: 'Expected a JSON mapping of profile IDs to studio channel slugs.' });
+    return z.NEVER;
+  }
+}).pipe(z.record(z.uuid().toLowerCase(), z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}$/)));
+
+const StandardOffer = z.string().transform((value, ctx) => {
+  try { return JSON.parse(value) as unknown; }
+  catch {
+    ctx.addIssue({ code: 'custom', message: 'Expected a JSON object describing the studio format.' });
+    return z.NEVER;
+  }
+}).pipe(z.strictObject({
+  style: z.string().trim().min(1).max(500).refine(value => !value.includes('\0')),
+  sampleCents: z.int().positive().max(9_999_999),
+  episodeCents: z.int().positive().max(9_999_999),
+  episodeMinutes: z.int().min(1).max(120),
+  revisionLimit: z.int().min(0).max(50),
+  deliveryDays: z.int().min(1).max(365),
+}));
+
 /** The settings that hold the user's visual prices; each becomes the source of the rates it sets. */
 const PRICE_SETTINGS = ['VISUAL_PRICE_OVERRIDES', 'ARCHIVAL_USD_PER_ITEM'] as const;
 type PriceSetting = (typeof PRICE_SETTINGS)[number];
@@ -57,7 +80,61 @@ export const EnvSchema = z
     DASHBOARD_USER: opt(z.string().min(1).default('admin')),
     DASHBOARD_PASSWORD: opt(z.string().optional()),
 
+    // One private database per studio. No request can override its routing.
+    // Billing is optional and confined to test funds in dedicated customer studios.
+    STUDIO_BILLING: opt(z.enum(['off', 'sandbox', 'stripe_test']).default('off')),
+    STUDIO_STANDARD_OFFER: opt(StandardOffer.optional()),
+    STUDIO_STOREFRONT: opt(z.enum(['closed', 'beta', 'open']).default('closed')),
+    STUDIO_PLAN_CAPACITY: opt(z.coerce.number().int().min(0).max(10000).default(0)),
+    STUDIO_PLAN_PROTECTED: opt(z.coerce.number().int().min(0).max(10000).default(0)),
+    STUDIO_PLAN_RECOVERY: opt(z.coerce.number().int().min(0).max(10000).default(0)),
+    STUDIO_PLAN_GRACE_DAYS: opt(z.coerce.number().int().min(0).max(31).default(7)),
+    STUDIO_RESERVED_SLOTS: opt(z.coerce.number().int().min(0).max(999).default(0)),
+    STUDIO_PROVIDER_STOP: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
+    STUDIO_AUTO_RECOVERIES: opt(z.coerce.number().int().min(0).max(5).default(2)),
+    STUDIO_REPORT_TIMEZONE: opt(z.string().max(80).refine(zone => {
+      if (zone !== 'UTC' && !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/.test(zone)) return false;
+      try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
+    }, 'Choose an IANA time zone such as Australia/Brisbane.').default('Australia/Brisbane')),
+    STUDIO_BURST_CAP_CENTS: opt(z.coerce.number().int().min(0).max(99_999_999).default(0)),
+    STUDIO_SPIKE_MULTIPLIER: opt(z.coerce.number().int().min(2).max(100).default(3)),
+    STUDIO_SPIKE_MIN_CENTS: opt(z.coerce.number().int().min(1).max(9_999_999).default(100)),
+    STUDIO_ORDER_LIMIT: opt(z.coerce.number().int().min(1).max(1000).default(1)),
+    STUDIO_FULFILLMENT: opt(z.enum(['off', 'rehearsal', 'native']).default('off')),
+    STUDIO_PRICING: opt(z.enum(['fixed', 'adaptive']).default('fixed')),
+    STUDIO_COST_PER_MINUTE_CENTS: opt(z.coerce.number().int().min(1).max(9_999_999).default(667)),
+    STUDIO_REVISION_BUFFER_PERCENT: opt(z.coerce.number().int().min(0).max(500).default(20)),
+    STUDIO_MAX_ORDER_CALLS: opt(z.coerce.number().int().min(1).max(100_000).default(4_000)),
+    STUDIO_MAX_STAGE_CALLS: opt(z.coerce.number().int().min(1).max(100_000).default(2_000)),
+    STUDIO_REQUIRE_RIGHTS: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
+    STUDIO_RETENTION_DAYS: opt(z.coerce.number().int().min(0).max(3650).refine(v => v === 0 || v >= 30).default(0)),
+    STUDIO_NATIVE_SAMPLES: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
+    STUDIO_SAMPLE_MODEL: opt(z.string().trim().min(1).max(100).optional()),
+    STUDIO_SERIES_CHANNELS: opt(SeriesChannels.optional()),
+    STUDIO_ORDER_CHANNEL: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}$/).optional()),
+    STUDIO_CALL_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
+    STUDIO_ORDER_CAP_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
+    STUDIO_MONTHLY_CAP_CENTS: opt(z.coerce.number().int().min(0).max(99_999_999).default(0)),
+    STUDIO_MIN_MARGIN_PERCENT: opt(z.coerce.number().int().min(0).max(100).default(50)),
+    STUDIO_OVERHEAD_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
+    STUDIO_REHEARSAL_CENTS_PER_MINUTE: opt(z.coerce.number().int().min(0).max(99999).default(0)),
+    STUDIO_PUBLIC_URL: opt(z.url().optional()),
+    STRIPE_TEST_SECRET_KEY: opt(z.string().regex(/^sk_test_[a-zA-Z0-9]+$/).optional()),
+    STRIPE_TEST_WEBHOOK_SECRET: opt(z.string().regex(/^whsec_[a-zA-Z0-9_]+$/).optional()),
+    STRIPE_TEST_TOPUP_PRICE_ID: opt(z.string().regex(/^price_[a-zA-Z0-9_]+$/).optional()),
+    STRIPE_TEST_MONTHLY_PRICE_ID: opt(z.string().regex(/^price_[a-zA-Z0-9_]+$/).optional()),
+    STRIPE_TEST_TOPUP_CENTS: opt(z.coerce.number().int().min(50).max(99_999_999).optional()),
+    STRIPE_TEST_MONTHLY_CENTS: opt(z.coerce.number().int().min(50).max(99_999_999).optional()),
+    STUDIO_KIND: opt(z.enum(['owner', 'customer']).default('owner')),
+    STUDIO_ID: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).default('owner')),
+    STUDIO_NAME: opt(z.string().trim().min(1).max(80).default('Studio')),
+    STUDIO_AUTH: opt(z.enum(['legacy', 'accounts']).default('legacy')),
+    STUDIO_BOOTSTRAP_EMAIL: opt(z.email().max(254).toLowerCase().optional()),
+    STUDIO_BOOTSTRAP_TOKEN: opt(z.string().regex(/^[A-Za-z0-9_-]{32,128}$/).optional()),
+
     WORKER_ENABLED: opt(z.stringbool().default(true)),
+    // Split mode: API and regular workers use production, a standalone sample worker uses preview.
+    WORKER_LANE: opt(z.enum(['all', 'production', 'preview']).default('all')),
     WORKER_POLL_INTERVAL_MS: opt(z.coerce.number().int().min(50).default(1_000)),
     WORKER_CONCURRENCY: opt(z.coerce.number().int().min(1).max(16).default(1)),
     JOB_MAX_ATTEMPTS: opt(z.coerce.number().int().min(1).max(10).default(3)),
@@ -247,7 +324,83 @@ export const EnvSchema = z
     RAILWAY_GIT_COMMIT_SHA: opt(z.string().optional()),
   })
   .superRefine((env, ctx) => {
-    if (env.NODE_ENV === 'production' && (!env.DASHBOARD_PASSWORD || env.DASHBOARD_PASSWORD.length < 12)) {
+    if (env.WORKER_LANE === 'preview' && env.WORKER_CONCURRENCY !== 1) {
+      ctx.addIssue({ code: 'custom', path: ['WORKER_CONCURRENCY'], message: 'The preview worker requires WORKER_CONCURRENCY=1' });
+    }
+    if (env.NODE_ENV === 'production' && env.WORKER_LANE !== 'all' && env.STORAGE_PROVIDER === 'mock') {
+      ctx.addIssue({ code: 'custom', path: ['STORAGE_PROVIDER'], message: 'Separate production and preview processes require shared durable storage' });
+    }
+    if (env.NODE_ENV === 'production' && env.WORKER_LANE === 'preview' && env.AI_PROVIDER === 'mock') {
+      ctx.addIssue({ code: 'custom', path: ['AI_PROVIDER'], message: 'The preview worker requires the real animation renderer' });
+    }
+    if (env.STUDIO_BILLING !== 'off' && (env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts')) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_BILLING'], message: 'Billing requires a dedicated customer studio using individual accounts.' });
+    }
+    if (env.STUDIO_STOREFRONT !== 'closed' && (env.STUDIO_BILLING !== 'sandbox' || env.STUDIO_FULFILLMENT !== 'rehearsal' ||
+      env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts' || !env.STUDIO_STANDARD_OFFER)) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_STOREFRONT'], message: 'The storefront requires an isolated customer rehearsal with accounts, sandbox billing and a standard offer.' });
+    }
+    if (env.STUDIO_RESERVED_SLOTS >= env.STUDIO_ORDER_LIMIT) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_RESERVED_SLOTS'], message: 'Leave at least one customer slot within STUDIO_ORDER_LIMIT.' });
+    }
+    if (env.STUDIO_NATIVE_SAMPLES && (env.STUDIO_FULFILLMENT !== 'native' || !env.ELEVENLABS_VOICE_ID)) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_NATIVE_SAMPLES'], message: 'Personalised samples require the native studio and a configured narration voice.' });
+    }
+    if (env.STUDIO_NATIVE_SAMPLES) {
+      const priced = ['claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-sonnet-5-5','claude-haiku-4-5','claude-fable-5-1'];
+      if (!priced.includes(env.AI_MODEL) || !priced.includes(env.ANIMATION_QA_MODEL ?? '') ||
+        (env.STUDIO_SAMPLE_MODEL && !priced.includes(env.STUDIO_SAMPLE_MODEL)) ||
+        [env.AI_MODEL, env.STUDIO_SAMPLE_MODEL].includes(env.ANIMATION_QA_MODEL)) {
+        ctx.addIssue({ code: 'custom', path: ['STUDIO_NATIVE_SAMPLES'], message: 'Samples require supported planner models and a separate priced visual reviewer.' });
+      }
+    }
+    if (env.STUDIO_FULFILLMENT !== 'off') {
+      const fail = (message: string) => ctx.addIssue({ code: 'custom', path: ['STUDIO_FULFILLMENT'], message });
+      if (env.STUDIO_BILLING === 'off' || !env.STUDIO_STANDARD_OFFER) fail('Configure customer billing and a standard offer first.');
+      if (env.YOUTUBE_CLIENT_ID || env.YOUTUBE_CLIENT_SECRET || env.PUBLISHING_PROVIDER !== 'mock') fail('Order automation cannot publish or use publishing credentials.');
+      if (env.STUDIO_FULFILLMENT === 'native') {
+        if (env.STUDIO_BILLING !== 'sandbox') fail('Native production requires owner-issued sandbox funds. Stripe test payments cannot fund paid work.');
+        if (!env.STUDIO_CALL_CAP_CENTS || !env.STUDIO_ORDER_CAP_CENTS || !env.STUDIO_MONTHLY_CAP_CENTS) fail('Set positive call, order and monthly limits in USD cents.');
+        if (!env.STUDIO_ORDER_CHANNEL || !env.AUTOPILOT_ENABLED || env.IDEAS_AUTOGENERATE || env.EPISODES_ENABLED || env.AI_BATCH !== 'off') {
+          fail('Select an order channel, enable the single-film autopilot and disable ideas, anthology episodes and AI batches.');
+        }
+        if (env.AI_PROVIDER !== 'anthropic' || env.RESEARCH_PROVIDER !== 'tavily' || env.VOICE_PROVIDER !== 'elevenlabs'
+            || env.IMAGE_PROVIDER !== 'runware' || env.STORAGE_PROVIDER !== 's3' || !env.ANIMATION_QA_MODEL || !env.JUDGE_MODEL) {
+          fail('Native orders require supported production providers, durable storage, a look check and an explicit Judge.');
+        }
+      } else if ([env.AI_PROVIDER, env.RESEARCH_PROVIDER, env.VOICE_PROVIDER, env.IMAGE_PROVIDER, env.MUSIC_PROVIDER, env.VIDEO_PROVIDER, env.RENDER_PROVIDER]
+        .some(name => name !== 'mock') || env.AUTOPILOT_ENABLED || env.MUSIC_GENERATION_ENABLED) {
+        fail('Rehearsals require mock generation providers and a disabled autopilot.');
+      }
+    }
+    if (env.STUDIO_BILLING === 'stripe_test') {
+      const required = ['STUDIO_PUBLIC_URL', 'STRIPE_TEST_SECRET_KEY', 'STRIPE_TEST_WEBHOOK_SECRET', 'STRIPE_TEST_TOPUP_PRICE_ID',
+        'STRIPE_TEST_MONTHLY_PRICE_ID', 'STRIPE_TEST_TOPUP_CENTS', 'STRIPE_TEST_MONTHLY_CENTS'] as const;
+      for (const key of required) if (!env[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'Required in Stripe test mode' });
+      if (env.STRIPE_TEST_TOPUP_PRICE_ID === env.STRIPE_TEST_MONTHLY_PRICE_ID) {
+        ctx.addIssue({ code: 'custom', path: ['STRIPE_TEST_MONTHLY_PRICE_ID'], message: 'Monthly and one-time prices must differ.' });
+      }
+      if (env.STUDIO_PUBLIC_URL) {
+        const url = URL.parse(env.STUDIO_PUBLIC_URL);
+        const local = env.NODE_ENV !== 'production' && url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+        if (!url || (!local && url.protocol !== 'https:') || url.origin !== env.STUDIO_PUBLIC_URL) {
+          ctx.addIssue({ code: 'custom', path: ['STUDIO_PUBLIC_URL'], message: 'Use an HTTPS origin without credentials, paths or a trailing slash.' });
+        }
+      }
+    }
+    if (env.STUDIO_KIND === 'customer' && (env.STUDIO_ID === 'owner' || env.STUDIO_AUTH !== 'accounts')) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_ID'], message: 'Customer studios require a unique STUDIO_ID and STUDIO_AUTH=accounts' });
+    }
+    if (!!env.STUDIO_BOOTSTRAP_EMAIL !== !!env.STUDIO_BOOTSTRAP_TOKEN || (env.STUDIO_AUTH === 'legacy' && env.STUDIO_BOOTSTRAP_EMAIL)) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_AUTH'], message: 'Set both bootstrap values together, in accounts mode only' });
+    }
+    // Existing installations may already have tokens protected by the legacy password.
+    // Never fall back to the local development key for a connected account.
+    if (env.STUDIO_AUTH === 'accounts' && env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET
+      && !env.TOKEN_ENCRYPTION_KEY && (env.STUDIO_KIND === 'customer' || (env.DASHBOARD_PASSWORD?.length ?? 0) < 12)) {
+      ctx.addIssue({ code: 'custom', path: ['TOKEN_ENCRYPTION_KEY'], message: 'Publishing with studio accounts requires a private token key. Retain the original key on existing owner studios.' });
+    }
+    if (env.STUDIO_AUTH === 'legacy' && env.NODE_ENV === 'production' && (!env.DASHBOARD_PASSWORD || env.DASHBOARD_PASSWORD.length < 12)) {
       ctx.addIssue({
         code: 'custom',
         path: ['DASHBOARD_PASSWORD'],
