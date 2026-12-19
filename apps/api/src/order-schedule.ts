@@ -3,8 +3,22 @@ import type { BillingOrder, Tx } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
 import type { Env } from './env.ts';
 
-export function customerSlotLimit(env: Env) {
-  return env.STUDIO_ORDER_LIMIT - env.STUDIO_RESERVED_SLOTS;
+// A deadline is a planning reservation only. Count overlapping deadlines
+// against existing protected slots first. Never evict an accepted order.
+export function protectionWindow(at: Date) {
+  return { gt: new Date(+at - day), lte: new Date(+at + 2 * day) };
+}
+
+export async function customerSlotLimit(tx: Tx, env: Env, at: Date) {
+  const due = await tx.studioDeadline.count({ where: { closedAt: null, dueAt: protectionWindow(at) } });
+  return Math.max(0, env.STUDIO_ORDER_LIMIT - Math.max(env.STUDIO_RESERVED_SLOTS, due));
+}
+
+export async function productionFull(tx: Tx, env: Env, at: Date) {
+  const active = await tx.billingOrder.count({
+    where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } },
+  });
+  return active >= await customerSlotLimit(tx, env, at);
 }
 
 const day = 86_400_000;
@@ -125,8 +139,8 @@ async function plan(tx: Tx, env: Env, at: number, candidates: Format[]) {
     FROM billing_orders o LEFT JOIN order_productions p ON p.order_id = o.id AND p.version = o.revisions_used + 1
     WHERE o.accepted_at IS NOT NULL AND o.status NOT IN ('DELIVERED','CANCELLED')`;
   const totalSlots = env.STUDIO_ORDER_LIMIT;
-  const reservedSlots = env.STUDIO_RESERVED_SLOTS;
-  const customerSlots = customerSlotLimit(env);
+  const customerSlots = await customerSlotLimit(tx, env, new Date(at));
+  const reservedSlots = totalSlots - customerSlots;
   const activeOrders = active.length;
   const freeSlots = Math.max(0, customerSlots - activeOrders);
   const waiting = active.filter(r => !r.reviewing && r.id && r.state && ['QUEUED','RUNNING','QA'].includes(r.state));
@@ -173,16 +187,19 @@ async function plan(tx: Tx, env: Env, at: number, candidates: Format[]) {
  * funds. Manual work occupies a customer slot but has no automated deadline forecast. */
 export async function requireSchedule(tx: Tx, env: Env, order: BillingOrder, at: Date) {
   // The common overload case needs no history scan or timeline simulation.
-  const active = await tx.billingOrder.count({
-    where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } },
-  });
-  if (active >= customerSlotLimit(env)) throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
+  if (await productionFull(tx, env, at)) throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
   if (!order.fulfillmentMode) return;
   const format = { kind: order.kind as BillingOrderKind, targetSeconds: order.targetSeconds, style: order.style };
   const { predict } = await plan(tx, env, +at, [format]);
   const constraint = predict(format, order.deliveryDays ?? 0).constraint;
   if (constraint === 'slots') throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
   if (constraint === 'deadline') throw new ConflictError('The studio cannot meet this delivery window. No funds were reserved. Ask for a later date.');
+}
+
+/** Complete projection, before the dashboard truncates its queue for display. */
+export async function predictedDelays(tx: Tx, env: Env, at: Date) {
+  const { timeline } = await plan(tx, env, +at, []);
+  return new Set(timeline.filter(item => item.finish > item.job.due).map(item => item.job.orderId));
 }
 
 export async function scheduleView(tx: Tx, env: Env): Promise<StudioScheduleView> {

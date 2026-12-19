@@ -36,7 +36,9 @@ export function StudioSafety({ status, pick }: { status?: StudioSafetyView; pick
   const incidents = status?.incidents.map(item => (
     <li key={item.id} className="space-y-1 py-2 text-sm">
       <p className="text-xs">{formatDate(item.createdAt)} · {item.resolvedAt ? 'Reviewed' : 'Needs review'}</p>
-      <p className="font-medium">{labels[item.reason]}</p>
+      <p className="font-medium">{item.provider ? (item.provider === 'readiness'
+        ? 'Storage or voice connectivity failed a repeat check. Verify both before resuming.'
+        : 'An owner reported a provider outage (' + item.provider + '). Verify service before resuming.') : labels[item.reason]}</p>
       {item.observedMicros && item.limitMicros && <p>
         {item.reason === 'BURST' ? 'Projected usage' : 'Recorded charge'} {precise(item.observedMicros)} · Threshold {precise(item.limitMicros)}
       </p>}

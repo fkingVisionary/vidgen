@@ -10,7 +10,7 @@ import { day, growthReport, type Account, type Sale } from './studio-growth-mode
 // Sum every revision before rounding to cents, including spending on failed
 // and cancelled work. Attribute overhead and labour to the first start, falling
 // back to the first charge, delivery or order date for manually fulfilled work.
-async function orders(tx: Tx, since: Date, overhead: number) {
+export async function orders(tx: Tx, since: Date, overhead: number) {
   return tx.$queryRaw<Sale[]>`
     WITH costs AS (
       SELECT p.order_id, min(s.created_at) AS first_charge,
@@ -36,7 +36,7 @@ async function orders(tx: Tx, since: Date, overhead: number) {
 // Read-only, set-based projection. Credit is never granted here. Only a free
 // unexpired monthly lot can trigger an unused credit reminder. Reversal debt
 // and active cases suppress promotional previews.
-async function customers(tx: Tx, at: Date) {
+export async function customers(tx: Tx, at: Date) {
   return tx.$queryRaw<Account[]>`
     WITH allocated AS (
       SELECT a.lot_id, sum(a.amount_cents) AS used

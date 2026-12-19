@@ -105,6 +105,19 @@ describe('isolated customer memberships', () => {
     expect((await read(action('start', 1, creator), waiting)).status).toBe('active');
   });
 
+  it('keeps existing monthly commitments when personal deadlines leave no slots for new sales', async () => {
+    await read(start());
+    await db.studioDeadline.createMany({ data: [1, 2, 3, 4].map(i => ({
+      title: 'Private ' + i, minutes: 30, dueAt: new Date(Date.now() + i * 3_600_000), createdBy: owner,
+    })) });
+    expect(await db.$transaction(tx => planCapacity(tx, c.env))).toBe(0);
+    expect((await call(other, start())).statusCode).toBe(409);
+    expect((await call(buyer, action('change', 1, growth))).statusCode).toBe(409);
+    expect(await trigger()).toBe(1);
+    expect(await read()).toMatchObject({ version: 2, tier: 'creator', status: 'active' });
+    expect(await db.billingLot.count()).toBe(2);
+  });
+
   it('blocks sales or reapproval outside studio limits and never renews a changed price silently', async () => {
     c.env.STUDIO_MONTHLY_CAP_CENTS = 999;
     expect((await read()).offers[0]?.availability).toBe('full');

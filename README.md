@@ -13,6 +13,9 @@ The [series and capacity guide](docs/STUDIO_SERIES.md) covers recurring quotes, 
 business simulations, support cases and offline recovery drills.
 The [customer growth guide](docs/STUDIO_GROWTH.md) covers the opt-in storefront, beta access,
 sample conversion, membership rehearsals, campaign reporting and retention.
+Use the [owner command centre](docs/STUDIO_COMMAND.md) for revenue, production alerts,
+provider stops and personal deadlines. The [offline continuity benchmark](docs/STUDIO_BENCHMARK.md)
+compares two sets of independent judge results on 18 controlled clips.
 Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
 and owner flows with simulated credit, temporary storage and no external generation.
 

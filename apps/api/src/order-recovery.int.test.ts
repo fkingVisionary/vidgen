@@ -91,6 +91,26 @@ describe('bounded production recovery', () => {
     expect(await db.billingReservation.findUniqueOrThrow({ where: { orderId: order.id } })).toMatchObject({ status: 'RESERVED' });
   });
 
+  it('optionally stops intake on a failed readiness recheck without generation, retries or disclosing raw errors', async () => {
+    const { read, order } = await setup();
+    c = { ...c, env: { ...c.env, STUDIO_PROVIDER_STOP: true } };
+    const offline: Connectivity = { storage: 'ok', storageDetail: null, voice: 'error', voiceDetail: 'PRIVATE-VOICE' };
+    c.connectivity = { done: Promise.resolve(offline), current: () => offline };
+    c.providers.voice.check = vi.fn(async () => ({ ok: false, detail: 'PRIVATE-VOICE' }));
+    await runOrderProduction(c);
+    await runOrderProduction(c);
+    expect(c.providers.voice.check).toHaveBeenCalledTimes(1);
+    expect(await read()).toMatchObject({ state: 'HELD', recoveryCount: 0, lease: null });
+    const incidents = await db.studioSafetyEvent.findMany();
+    expect(incidents).toMatchObject([{ provider: 'readiness', orderId: order.id, reason: 'EMERGENCY' }]);
+    expect(JSON.stringify(incidents)).not.toContain('PRIVATE-VOICE');
+    expect(await db.studioBinding.findFirst()).toMatchObject({
+      intakeClosed: true, productionPaused: true, safetyStopId: incidents[0]!.id,
+    });
+    expect(await db.orderSpend.count()).toBe(0);
+    expect(await db.job.count()).toBe(0);
+  });
+
   it('bounds preflight retries, doubles the delay, respects a pause and keeps explicit retries separate from automatic recovery', async () => {
     const { read, due, order, events } = await setup();
     const offline: Connectivity = { storage: 'ok', storageDetail: null, voice: 'error', voiceDetail: 'PRIVATE-VOICE' };

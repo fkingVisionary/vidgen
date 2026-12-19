@@ -21,7 +21,7 @@ export async function lockSafety(tx: Tx) {
 /** Caller locks the binding before the shared spend lock. Every later overage
  * replaces the incident ID, invalidating any older review confirmation. */
 export async function stopStudio(tx: Tx, data: {
-  reason: Incident['reason']; actorId?: string; orderId?: string; observedMicros?: bigint; limitMicros?: bigint;
+  reason: Incident['reason']; provider?: string; actorId?: string; orderId?: string; observedMicros?: bigint; limitMicros?: bigint;
 }) {
   const [{ at }] = await tx.$queryRaw<[{ at: Date }]>`SELECT clock_timestamp() AS at`;
   const event = await tx.studioSafetyEvent.create({ data: { ...data, createdAt: at } });
@@ -67,7 +67,7 @@ export async function safetyView(tx: Tx, env: Env, activeId: string | null, now:
     burstUsedCents: Number((await burstUsage(tx, now) + cent - 1n) / cent),
     spikeMultiplier: env.STUDIO_SPIKE_MULTIPLIER, spikeMinCents: env.STUDIO_SPIKE_MIN_CENTS,
     incidents: rows.map(r => ({
-      id: r.id, reason: r.reason as Incident['reason'], orderId: r.orderId,
+      id: r.id, ...(r.provider && { provider: r.provider }), reason: r.reason as Incident['reason'], orderId: r.orderId,
       observedMicros: r.observedMicros?.toString() ?? null, limitMicros: r.limitMicros?.toString() ?? null,
       createdAt: r.createdAt.toISOString(), resolvedAt: r.resolvedAt?.toISOString() ?? null,
     })),

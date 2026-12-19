@@ -3637,6 +3637,7 @@ model StudioBinding {
 
 /// Owner-facing incident log. No request text, external identifiers or provider payloads.
 model StudioSafetyEvent {
+  provider        String?
   id              String   @id @default(uuid(7)) @db.Uuid
   reason          String
   orderId         String?  @map("order_id") @db.Uuid
@@ -4150,4 +4151,30 @@ model StudioPlanEvent {
   member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
   @@index([memberId, createdAt])
   @@map("studio_plan_events")
+}
+
+/// Owner-entered planning only. Never linked to a channel, asset, production or job.
+model StudioDeadline {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  title     String
+  dueAt     DateTime  @map("due_at") @db.Timestamptz(3)
+  minutes   Int
+  createdBy String    @map("created_by") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedBy  String?   @map("closed_by") @db.Uuid
+  closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
+  outcome   String?
+
+  @@index([closedAt, dueAt])
+  @@map("studio_deadlines")
+}
+
+/// Acknowledgements are specific to one version of an advisory. Never a safety override.
+model StudioAdvisoryReview {
+  key        String   @id
+  reviewedBy String   @map("reviewed_by") @db.Uuid
+  reviewedAt DateTime @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+
+  @@index([reviewedAt])
+  @@map("studio_advisory_reviews")
 }

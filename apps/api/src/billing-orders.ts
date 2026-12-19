@@ -3,6 +3,7 @@ import { catalogueOffer, change, checkProfile, createBrief, member, now, sampleC
 import { registerSeries, requireSeriesBudget } from './order-series.ts';
 import { registerProtection, requireUnblocked } from './order-protection.ts';
 import { requireIntake, studioHealth } from './order-health.ts';
+import { registerCommand } from './studio-guard.ts';
 import { registerSafety } from './order-safety.ts';
 import { registerMemory } from './order-memory.ts';
 import { registerUpdates } from './order-updates.ts';
@@ -110,6 +111,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   if (c.env.STUDIO_KIND !== 'customer' || c.env.STUDIO_AUTH !== 'accounts' || !['sandbox', 'stripe_test'].includes(c.env.STUDIO_BILLING)) return;
   const db = c.db;
   const admit = admissionQueue();
+  registerCommand(app, c, actor);
   registerSafety(app, c, actor);
   registerSeries(app, c, actor);
   registerProtection(app, c, actor);

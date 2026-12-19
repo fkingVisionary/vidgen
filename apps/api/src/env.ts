@@ -90,6 +90,7 @@ export const EnvSchema = z
     STUDIO_PLAN_RECOVERY: opt(z.coerce.number().int().min(0).max(10000).default(0)),
     STUDIO_PLAN_GRACE_DAYS: opt(z.coerce.number().int().min(0).max(31).default(7)),
     STUDIO_RESERVED_SLOTS: opt(z.coerce.number().int().min(0).max(999).default(0)),
+    STUDIO_PROVIDER_STOP: opt(z.enum(['true','false']).default('false').transform(x => x === 'true')),
     STUDIO_AUTO_RECOVERIES: opt(z.coerce.number().int().min(0).max(5).default(2)),
     STUDIO_REPORT_TIMEZONE: opt(z.string().max(80).refine(zone => {
       if (zone !== 'UTC' && !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/.test(zone)) return false;

@@ -27,6 +27,9 @@ export async function seedStudio(db, media) {
   const incident = randomUUID(), owner = randomUUID();
   await db.query(`INSERT INTO studio_members (id, email, name, role, password_hash)
     VALUES ($1, 'owner@example.test', 'Recovery owner', 'OWNER', 'no-login')`, [owner]);
+  await db.query(`INSERT INTO studio_deadlines (id, title, due_at, minutes, created_by)
+    VALUES ($1, 'Planning fixture', now() + interval '1 day', 30, $2)`, [randomUUID(), owner]);
+  await db.query('INSERT INTO studio_advisory_reviews (key, reviewed_by) VALUES ($1, $2)', [hash(incident), owner]);
   await db.query("INSERT INTO studio_safety_events (id, reason, actor_id) VALUES ($1, 'EMERGENCY', $2)", [incident, owner]);
   await db.query(`INSERT INTO studio_binding (workspace_id, kind, accounts, billing_mode, fulfillment_mode,
     production_paused, intake_closed, safety_stop_id) VALUES ($1, 'customer', true, 'sandbox', 'rehearsal', true, true, $2)`,
@@ -111,7 +114,7 @@ export async function seedStudio(db, media) {
 export async function snapshot(db, media) {
   const records = {};
   for (const table of ['studio_binding', 'studio_safety_events', 'studio_members', 'channels', 'projects', 'jobs', 'provider_calls',
-    'studio_campaigns', 'studio_prospects', 'studio_plans', 'studio_plan_events',
+    'studio_deadlines', 'studio_advisory_reviews', 'studio_campaigns', 'studio_prospects', 'studio_plans', 'studio_plan_events',
     'studio_series', 'studio_series_slots', 'studio_cases', 'media_assets', 'billing_orders', 'order_productions', 'order_spend',
     'billing_lots', 'billing_reservations', 'billing_allocations', 'billing_receipts', 'billing_events', 'billing_deliveries']) {
     const result = await db.query('SELECT to_jsonb(t)::text AS record FROM ' + table + ' t ORDER BY 1');

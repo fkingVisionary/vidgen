@@ -54,6 +54,8 @@ export function MorePage() {
         <h2 className="break-words text-sm font-semibold tracking-wide text-stone-500 uppercase">{workspace.name}</h2>
         <LinkList items={[
           ...(user?.role === 'OWNER' && workspace.billing && workspace.billing !== 'off' ? [
+            { to: '/command', label: 'Command centre', note: 'Daily numbers, interventions and personal deadlines' },
+            { to: '/benchmark', label: 'Continuity benchmark', note: 'Compare judge results and correction costs' },
             { to: '/orders', label: 'Client orders', note: 'Quote requests, review rounds and approved deliveries' },
             ...(workspace.storefront ? [{ to: '/growth', label: 'Growth', note: 'Acquisition, applications, memberships and retention' }] : []),
             { to: '/billing', label: 'Billing', note: 'Client balances, allowances and account requests' },

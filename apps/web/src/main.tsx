@@ -24,6 +24,8 @@ const OperationsPage = page(() => import('./pages/OperationsPage.tsx'), 'Operati
 const TeamPage = page(() => import('./pages/TeamPage.tsx'), 'TeamPage');
 const OrdersPage = page(() => import('./pages/OrdersPage.tsx'), 'OrdersPage');
 const StudioGrowth = page(() => import('./studio-growth.tsx'), 'StudioGrowth');
+const StudioCommand = page(() => import('./studio-command.tsx'), 'StudioCommand');
+const StudioBenchmark = page(() => import('./studio-benchmark.tsx'), 'StudioBenchmark');
 const BillingPage = page(() => import('./pages/BillingPage.tsx'), 'BillingPage');
 const ReviewPage = page(() => import('./pages/ReviewPage.tsx'), 'ReviewPage');
 const InboxPage = page(loadInbox, 'InboxPage');
@@ -102,6 +104,10 @@ function StudioRoutes() {
         <Route path="/new" element={<NewVideoPage />} />
         <Route path="/episodes/:id" element={<EpisodePage />} />
         {billing && user?.role === 'OWNER' && <Route path="/orders" element={<OrdersPage />} />}
+        {billing && workspace.kind === 'customer' && user?.role === 'OWNER' && <>
+          <Route path="/command" element={<StudioCommand />} />
+          <Route path="/benchmark" element={<StudioBenchmark />} />
+        </>}
         {workspace.storefront && billing && user?.role === 'OWNER' && <Route path="/growth" element={<StudioGrowth />} />}
         {billing && user?.role === 'OWNER' && <Route path="/billing" element={<BillingPage />} />}
         <Route path="/operations" element={<OperationsPage />} />

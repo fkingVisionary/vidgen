@@ -58,3 +58,6 @@ export * from './studio-simulation.ts';
 export * from './studio-protection.ts';
 export * from './studio-plans.ts';
 export * from './studio-growth.ts';
+export * from './studio-guard.ts';
+export * from './studio-command.ts';
+export * from './studio-benchmark.ts';

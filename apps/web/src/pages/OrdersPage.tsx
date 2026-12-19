@@ -471,7 +471,14 @@ export function OrdersPage() {
   const owner = user?.role === 'OWNER';
   const enabled = (owner || user?.role === 'CLIENT') && (workspace.billing === 'sandbox' || workspace.billing === 'stripe_test');
   const detail = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [query] = useSearchParams();
+  const target = owner ? query.get('project') : null;
+  const [selected, setSelected] = useState<string | null>(target);
+  const pending = useRef(target);
+  useEffect(() => {
+    pending.current = target;
+    setSelected(target);
+  }, [target]);
   const list = useQuery({
     queryKey: ['billing-orders', workspace.id, user?.id],
     queryFn: () => request<BillingOrdersView>('GET', ordersUrl),
@@ -483,7 +490,16 @@ export function OrdersPage() {
   const now = Date.now();
   const orders = (list.data?.orders ?? []).filter((item) => owner || item.memberId === user?.id)
     .sort((a, b) => Number(needsAction(b, owner, now)) - Number(needsAction(a, owner, now)));
-  const current = orders.find((order) => order.id === selected) ?? orders[0];
+  const current = selected !== null ? orders.find(order => order.id === selected) : orders[0];
+  useEffect(() => {
+    if (!owner || !current || current.id !== pending.current) return;
+    const handle = requestAnimationFrame(() => {
+      pending.current = null;
+      detail.current?.focus({ preventScroll: true });
+      detail.current?.scrollIntoView({ block: 'start' });
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [current?.id, owner]);
   // A fresh brief or a status change must never switch the active order during a review.
   useEffect(() => {
     if (current && !selected) setSelected(current.id);
@@ -518,7 +534,8 @@ export function OrdersPage() {
           <h1 className="text-2xl font-semibold tracking-tight">Client orders</h1>
           <p className={hint}>{attention ? `${attention} awaiting your action` : 'Quotes, production and delivery'}</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/command">Command centre</Link>
           {workspace.storefront && <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/growth">Growth</Link>}
           <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/billing">Billing</Link>
         </div>
@@ -542,7 +559,9 @@ export function OrdersPage() {
             <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => {}} />
           </div>
         </div>
-      ) : <p className={`${orderCard} text-sm text-stone-600`}>No briefs yet. New requests will appear here.</p>)}
+      ) : selected !== null ? <p className={orderCard} role="alert">
+        This order is unavailable. <Link className="font-semibold underline" to="/orders" onClick={() => setSelected(null)}>View all orders</Link>
+      </p> : <p className={`${orderCard} text-sm text-stone-600`}>No briefs yet. New requests will appear here.</p>)}
     </div>
   );
 }

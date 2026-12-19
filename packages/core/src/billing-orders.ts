@@ -159,6 +159,7 @@ export interface StudioSafetyView {
   spikeMinCents: number;
   incidents: {
     id: string;
+    provider?: string;
     reason: 'EMERGENCY' | 'OVERRUN' | 'SPIKE' | 'BURST';
     orderId: string | null;
     observedMicros: string | null;

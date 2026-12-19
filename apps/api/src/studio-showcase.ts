@@ -4,6 +4,7 @@ import { ConflictError, DomainError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContainer } from './container.ts';
+import { productionFull } from './order-schedule.ts';
 import { catalogueOffer } from './order-create.ts';
 import { tokenHash } from './studio-binding.ts';
 import { planCapacity, plansEnabled } from './studio-plans-offers.ts';
@@ -41,7 +42,8 @@ async function catalogue(tx: Tx, c: AppContainer) {
   const env = c.env;
   const offer = await catalogueOffer(tx, env);
   if (!offer) throw new ConflictError('Standard pricing is temporarily unavailable. Please check back later.');
-  const open = await accepting(tx);
+  const [{ at }] = await tx.$queryRaw<[{ at: Date }]>`SELECT clock_timestamp() AS at`;
+  const open = await accepting(tx) && !await productionFull(tx, env, at);
   return { name: env.STUDIO_NAME, mode: env.STUDIO_STOREFRONT, open, remaining: open ? await planCapacity(tx, env) : 0, offer };
 }
 
@@ -113,6 +115,9 @@ export function registerShowcase(app: FastifyInstance, c: AppContainer, auth: Id
         const row = await editable(tx, input.token);
         if (!row.config) throw new ConflictError('Plan your channel first.');
         const data = { email: input.email, contact: input.contact, displayName: input.displayName, appliedAt: new Date() };
+        // Serialize the final channel decision with order acceptance and personal reservations.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-capacity', 0))`;
+        await tx.$queryRaw`SELECT slot FROM studio_binding WHERE slot = 1 FOR SHARE`;
         const admit = env.STUDIO_STOREFRONT === 'open' && (await catalogue(tx, c)).open;
         const existing = await tx.studioMember.findUnique({ where: { email: input.email } });
         const invite = await tx.studioInvite.findUnique({ where: { email: input.email } });

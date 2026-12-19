@@ -118,7 +118,7 @@ export async function studioHealth(c: AppContainer): Promise<StudioHealthView> {
       ? { label: 'Workspace', state: 'ok', message: 'This database matches the customer studio and its billing and production modes.' }
       : { label: 'Workspace', state: 'blocked', message: 'Check the workspace binding before accepting orders.' });
     if (b.safetyStopId) checks.push({ label: 'Spending stop', state: 'blocked', message: 'Review the incident before reopening intake or resuming production.' });
-    const slots = { limit: customerSlotLimit(env), used: await tx.billingOrder.count({
+    const slots = { limit: await customerSlotLimit(tx, env, at), used: await tx.billingOrder.count({
       where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } },
     }) };
     let capacity: StudioHealthView['capacity'] = null;
