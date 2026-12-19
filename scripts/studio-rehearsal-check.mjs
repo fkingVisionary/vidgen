@@ -2,9 +2,84 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const market = '/api/showcase';
+const plans = '/api/billing/plans';
+const prospects = '/api/billing/prospects';
+const topic = 'Why do leaves change colour in autumn?';
+
+async function enrol(visitor, owner, beta, config, email, displayName) {
+  const terms = await visitor(market);
+  assert.ok(terms.open);
+  assert.equal(terms.mode, beta ? 'beta' : 'open');
+  const password = randomUUID();
+  async function apply() {
+    const { token } = await visitor(market + '/visit', {
+      campaign: 'rehearsal', source: 'organic', referral: 'demo', segment: 'channels',
+    });
+    await visitor(market + '/plan', { token, config });
+    return visitor(market + '/join', { token, displayName, contact: false, email, ...(!beta && { password }) });
+  }
+  if (beta) {
+    // Separate visits from one applicant must not create two leads or grant access.
+    for (let i = 0; i < 2; i++) assert.equal((await apply()).status, 'waitlisted');
+    assert.equal((await visitor('/api/studio/session')).user, null);
+    await assert.rejects(visitor('/api/billing/orders'), /HTTP 401/);
+    const { leads, contacts } = await owner(prospects);
+    assert.equal(contacts.length, 0);
+    assert.equal(leads.length, 1);
+    assert.equal(leads[0].email, email);
+    assert.equal(leads[0].status, 'waitlisted');
+    const invite = prospects + '/' + leads[0].id + '/invite';
+    const accept = token => visitor('/api/studio/accept', { name: displayName, password, token });
+    const first = await owner(invite, {});
+    const replacement = await owner(invite, {});
+    await assert.rejects(accept(first.token), /HTTP 409/);
+    assert.equal((await visitor('/api/studio/session')).user, null);
+    assert.equal((await accept(replacement.token)).user.role, 'CLIENT');
+    await assert.rejects(accept(replacement.token), /HTTP 409/);
+    assert.equal((await owner(prospects)).leads.length, 0);
+    await assert.rejects(visitor(prospects), /HTTP 403/);
+  } else {
+    assert.equal((await apply()).status, 'joined');
+  }
+  const { user } = await visitor('/api/studio/session');
+  assert.equal(user.role, 'CLIENT');
+  assert.equal(user.email, email);
+  const saved = await visitor('/api/billing/onboarding');
+  assert.deepEqual(saved.config, config);
+  assert.equal(saved.contact, false);
+  assert.equal((await visitor(plans)).availableCents, 0);
+  assert.equal((await visitor('/api/billing/orders')).orders.length, 0);
+}
+
+async function fundQuote(client, quote, path) {
+  const { shortfalls } = await client(plans);
+  assert.equal(shortfalls.length, 1);
+  const { orderId, quoteVersion, amountCents } = shortfalls[0];
+  assert.equal(orderId, quote.id);
+  assert.equal(quoteVersion, quote.quoteVersion);
+  assert.equal(amountCents, quote.totalCents);
+  const funding = { action: 'topup', requestId: randomUUID(), version: 0, orderId, quoteVersion, amountCents };
+  await assert.rejects(client(plans, { ...funding, requestId: randomUUID(), amountCents: amountCents + 1 }), /HTTP 409/);
+  await assert.rejects(client(plans, { ...funding, requestId: randomUUID(), quoteVersion: quoteVersion + 1 }), /HTTP 409/);
+  await Promise.all([client(plans, funding), client(plans, funding)]);
+  const funded = await client(plans);
+  assert.equal(funded.availableCents, amountCents);
+  assert.equal(funded.shortfalls.length, 0);
+  assert.equal((await client('/api/billing')).accounts[0].reservedCents, 0);
+  assert.equal((await client(path)).status, 'QUOTED');
+  console.log('Verified exact beta funding, stale quote rejection and concurrent retries without starting production.');
+}
+
 /** Run the public buyer workflow in the disposable studio. All amounts are test USD. */
-export async function checkDelivery(client, owner, signal, visitor) {
+export async function checkDelivery(client, owner, signal, visitor, beta = false) {
   const root = '/api/billing/orders';
+  if (beta) {
+    await enrol(client, owner, true, { name: 'Seasonal science', niche: 'Gardeners', topic, episodes: 2,
+      look: 'paper', voice: 'warm' }, 'buyer@example.test', 'Pilot buyer');
+    console.log('Verified private beta approval, invitation replacement, one-time acceptance and an empty wallet.');
+  }
+  const remainingCents = beta ? 0 : 3200;
   const status = () => owner(root + '/health');
   const before = await status();
   assert.equal(before.intake.closed, false);
@@ -20,7 +95,7 @@ export async function checkDelivery(client, owner, signal, visitor) {
   const saved = await client(root + '/memory', { version: initial.version,
     profile: { structure: 'explainer', pace: 'brisk', characters: 'A botanist', visuals: '', narration: '', avoid: [] } });
   const kit = { name: 'Seasonal science', audience: 'Gardeners', tone: 'Curious', look: 'paper', voice: 'warm', color: '#227755' };
-  const brief = { requestId: randomUUID(), kind: 'SAMPLE', brief: 'Why do leaves change colour in autumn?', standard: true,
+  const brief = { requestId: randomUUID(), kind: 'SAMPLE', brief: topic, standard: true,
     creative: { kit, script: '', direction: saved.profile } };
   const quote = await client(root, brief);
   assert.equal(quote.creative.direction.characters, 'A botanist');
@@ -28,6 +103,7 @@ export async function checkDelivery(client, owner, signal, visitor) {
   assert.equal(quote.status, 'QUOTED');
   assert.equal(quote.totalCents, 1800);
   const path = root + '/' + quote.id;
+  if (beta) await fundQuote(client, quote, path);
   await assert.rejects(client(path + '/accept', { quoteVersion: quote.quoteVersion }), /HTTP 409/);
   const accepted = await client(path + '/accept', { quoteVersion: quote.quoteVersion, rights: true });
   assert.equal(accepted.status, 'RESERVED');
@@ -54,6 +130,7 @@ export async function checkDelivery(client, owner, signal, visitor) {
   assert.equal(review.production.mode, 'rehearsal');
   assert.equal(review.downloadUrl, null);
   const preview = await client(review.previewUrl, undefined, true);
+  await assert.rejects(visitor(review.previewUrl, undefined, true), /HTTP 401/);
   assert.equal(preview.subarray(4, 8).toString(), 'ftyp');
   assert.equal((await owner(path)).production.spentCents, 40);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -63,7 +140,7 @@ export async function checkDelivery(client, owner, signal, visitor) {
     assert.ok(video.equals(preview), 'Delivery must match the approved preview.');
   }
   const [account] = (await client('/api/billing')).accounts;
-  assert.equal(account.availableCents, 3200);
+  assert.equal(account.availableCents, remainingCents);
   assert.equal(account.reservedCents, 0);
   const rated = await client(path + '/experience', {
     version: saved.version, remember: true, feedback: { score: 5, note: '', dislikes: ['Fast zooms'] },
@@ -111,22 +188,15 @@ export async function checkDelivery(client, owner, signal, visitor) {
   const { id: caseId } = (await client(cases)).cases[0];
   await owner(root + '/protection/' + future.memberId + '/resolve', { caseId, resolution: 'Confirmed for this rehearsal.' });
   assert.ok((await client(cases)).cases[0].resolvedAt);
-  assert.equal((await client('/api/billing')).accounts[0].availableCents, 3200);
+  assert.equal((await client('/api/billing')).accounts[0].availableCents, remainingCents);
   console.log('Verified scheduled quotes, a duplicate approval, sample credit and support without further charges.');
-  // Exercise the public entry separately from the invited buyer. Only this
-  // local runner can create a new rehearsal account through its own origin.
-  const market = '/api/showcase';
-  const terms = await visitor(market);
-  assert.ok(terms.open && terms.mode === 'open');
-  const { token } = await visitor(market + '/visit', { campaign: 'rehearsal', source: 'organic', referral: 'demo', segment: 'channels' });
+  // A second signed-in client must never receive the first buyer's files.
   const config = { name: 'Line One', niche: 'Railways', topic: 'The last station', episodes: 2, look: 'paper', voice: 'warm' };
-  await visitor(market + '/plan', { token, config });
-  const joined = await visitor(market + '/join', { token, displayName: 'Test subscriber', contact: false,
-    email: 'subscriber@example.test', password: randomUUID() });
-  assert.equal(joined.status, 'joined');
-  assert.equal((await visitor('/api/studio/session')).user.role, 'CLIENT');
-  assert.deepEqual((await visitor('/api/billing/onboarding')).config, config);
-  const plans = '/api/billing/plans';
+  await enrol(visitor, owner, beta, config, 'subscriber@example.test', 'Test subscriber');
+  await assert.rejects(visitor(path), /HTTP 404/);
+  await assert.rejects(visitor(review.previewUrl, undefined, true), /HTTP 404/);
+  await assert.rejects(visitor((await client(path)).downloadUrl, undefined, true), /HTTP 404/);
+  console.log('Verified client isolation for order details, preview and final download.');
   const initialPlans = await visitor(plans);
   assert.equal(initialPlans.availableCents, 0);
   const creator = initialPlans.offers.find(option => option.tier === 'creator');

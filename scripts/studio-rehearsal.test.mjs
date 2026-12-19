@@ -51,7 +51,30 @@ test('ignores existing database and provider settings throughout an automated de
   assert.equal(result.code, 0, result.errors);
   assert.ok(result.log.includes('The test charge settled once.'));
   assert.ok(result.log.includes('Verified referral attribution'));
+  assert.ok(result.log.includes('Verified client isolation'));
+  assert.ok(!result.log.includes('private beta approval'));
   assert.ok(!result.log.includes('owner@example.test'));
+});
+
+test('runs a private beta from anonymous applications through one paid delivery and client isolation', async t => {
+  const result = await rehearse(t, ['--beta', '--check']);
+  assert.equal(result.code, 0, result.errors);
+  assert.match(result.log, /private beta approval/);
+  assert.match(result.log, /exact beta funding/);
+  assert.match(result.log, /Verified client isolation/);
+  assert.match(result.log, /membership replay/);
+  assert.match(result.log, /The test charge settled once/);
+  assert.match(result.log, /Temporary studio removed/);
+  assert.doesNotMatch(result.log + result.errors, /@example\.test|#invite=|postgresql:|password/i);
+});
+
+test('rejects duplicate or unknown options even with both beta and check requested', async t => {
+  for (const extra of ['--beta', '--check', '--host=0.0.0.0']) {
+    const result = await rehearse(t, ['--beta', '--check', extra]);
+    assert.equal(result.code, 1);
+    assert.match(result.errors, /Run node/);
+    assert.equal(result.log, '');
+  }
 });
 
 test('starts two fresh accounts and cleans up both child services on interrupt', async t => {

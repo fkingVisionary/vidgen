@@ -48,7 +48,25 @@ The automated check exercises the same local studio and exits without printing c
 - Create a separate client through the storefront, verify its campaign and channel plan, start and cancel a membership, and check that a repeated request only funds the wallet once.
 - Trigger the emergency stop, reject a stale resume and verify that clearing the stop leaves both controls paused.
 
-Run `node --test scripts/studio-rehearsal.test.mjs` to include isolation and shutdown tests.
+## Check an invite-only beta
+
+After building the app, run the complete journey without signing in manually.
+
+```sh
+pnpm studio:rehearsal --check --beta
+```
+
+This starts a separate temporary customer studio. The automated buyer enters through the storefront with no account and no credit. The interactive `--beta` demo still includes a funded buyer for exploring the dashboard.
+
+1. Submit a channel plan twice. Verify one waitlisted application, no contact opt-in and no access to orders before approval.
+2. Have the owner issue and replace the local invitation. Confirm the old link fails, the replacement works once and the client receives the original plan with no access to the owner’s application list.
+3. Quote a US$18 test sample. Reject an incorrect amount and an outdated quote version. Send two concurrent copies of the same top-up. Check that the wallet contains exactly US$18 and the order is still awaiting acceptance with no funds reserved.
+4. Exercise the same rights, reservation, media QA, approval, delivery and support checks as the open rehearsal. The beta buyer ends with no remaining balance. The signed-out visitor cannot read the preview.
+5. Admit a second client through the same beta process. Confirm their account cannot read the first client’s order, preview or final file. Exercise the membership, attribution and emergency stop checks.
+
+Look for a single test settlement, removal of the temporary studio and a zero exit status. Both flag orders are supported. No invites are sent. The generated links, passwords and customer data stay within the local run.
+
+Run `node --test scripts/studio-rehearsal.test.mjs` to cover both modes, isolation, invalid options and shutdown.
 
 ## Isolation and limits
 

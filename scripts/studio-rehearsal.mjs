@@ -178,6 +178,9 @@ async function launch(dir, check, beta) {
   requireCheck(health.worker === 'embedded' && health.providers.length === 9 && health.providers.every(p => p.mock === true),
     'Expected all mock providers and an embedded worker.');
   requireCheck((await admin('/api/billing/orders')).automation === 'rehearsal', 'Unexpected production mode.');
+  // The automated beta check starts signed out and earns access via the
+  // storefront. Pre-funding or inviting this buyer would bypass those gates.
+  if (check && beta) return checkDelivery(client, admin, signal, session(port), true);
   const invite = await admin('/api/studio/invites', { email: buyer.email, role: 'CLIENT' });
   const { user } = await accept(client, buyer, invite.token);
   await admin('/api/billing/sandbox', { memberId: user.id, action: 'TOP_UP', requestId: randomUUID() });
@@ -197,7 +200,9 @@ async function launch(dir, check, beta) {
 }
 
 async function main(args) {
-  if (args.length > 1 || (args.length && !['--check', '--beta'].includes(args[0]))) throw new Error('Run node scripts/studio-rehearsal.mjs [--check | --beta]');
+  if (args.some(arg => !['--check', '--beta'].includes(arg)) || args.length !== new Set(args).size) {
+    throw new Error('Run node scripts/studio-rehearsal.mjs [--check] [--beta]');
+  }
   requireCheck(existsSync(server) && existsSync(join(repo, 'apps/web/dist/index.html')) && existsSync(prisma),
     'Install dependencies and run pnpm build before starting the local rehearsal.');
   const dir = mkdtempSync(resolve(tmpdir(), 'studio-rehearsal-'));
