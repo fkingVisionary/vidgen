@@ -5490,8 +5490,9 @@ in `modules/animation/src/stage/job.ts`.
 
 ## SW-133: A director reads each scene's staging before it is drawn
 
-Date: 2026-12-19. Status: built, off by default (`ANIMATION_DIRECTOR_REVIEW`, `on` or `off`, default `off`;
-DIRECT-REVIEW; KI-874); not yet deployed. Reversible: the setting.
+Date: 2026-12-19. Status: LIVE at `6b0a425` (deployed 23:30 UTC while nothing rendered), off by default
+(`ANIMATION_DIRECTOR_REVIEW`, `on` or `off`, default `off`; DIRECT-REVIEW; KI-874) until the owner says yes.
+Reversible: the setting.
 
 -  **What was asked.** The owner, after story 1's fifth render: "the court scene is just 3 people kinda bumbling about
   it doesn't feel high quality just lazy/ generated we want excellent quality levels maybe we need multiple judges or
