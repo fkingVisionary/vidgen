@@ -28,6 +28,8 @@ import { TitlePreviewService } from '../title-preview.ts';
  *                                      channel is paused or archived; no voice; the narrator's files await approval
  *
  * The sample runs on the job runner (the worker) as an ANIMATION_RENDER job.
+ * In split mode only another sample blocks it. An offline preview worker
+ * refuses new requests, and the production worker cannot pick them up.
  *
  * The title intro preview (SW-033, title-preview.ts): the title flash of a typed title or a topic idea, with the real
  * voice and the channel library's people and props, on its own cap of US$0.50.
@@ -71,6 +73,7 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
     providers: c.providers,
     ceilingUsd: c.env.ANIMATION_MAX_COST_USD,
     realStage: c.realStages.includes('ANIMATION_RENDER'),
+    dedicatedPreview: c.env.WORKER_LANE === 'production',
     aiModel: c.env.ANIMATION_MODEL ?? c.env.AI_MODEL,
     maxAttempts: c.env.JOB_MAX_ATTEMPTS,
     ...(c.env.ANIMATION_QA_MODEL ? { qaModel: c.env.ANIMATION_QA_MODEL } : {}),

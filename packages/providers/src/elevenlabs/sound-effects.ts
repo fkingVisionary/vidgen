@@ -1,5 +1,6 @@
 import type { Rate } from '@docengine/core';
 import { audioMetadata } from '../audio.ts';
+import { orderManaged } from '../order-guard.ts';
 import { ProviderError, type CallMeta } from '../types.ts';
 import { soundEffectProblem, type SoundEffectRequest, type SoundEffectResult } from '../voice.ts';
 
@@ -82,6 +83,7 @@ export async function generateSoundEffect(call: SoundEffectCall, req: SoundEffec
   try {
     res = await call.fetch(`${call.baseUrl}/v1/sound-generation?output_format=${OUTPUT_FORMAT}`, {
       method: 'POST',
+      ...(orderManaged(call) && { redirect: 'error' }),
       headers: { 'xi-api-key': call.apiKey, 'content-type': 'application/json', accept: 'audio/mpeg' },
       body: JSON.stringify(body),
       signal,

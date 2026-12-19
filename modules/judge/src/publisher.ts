@@ -302,8 +302,11 @@ export class Publisher {
     }
     const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' }, include: { asset: { select: { durationMs: true } } } });
     if (!render?.assetId) throw new ConflictError('The project has no finished render to publish');
-    const open = await db.publication.findFirst({ where: { renderId: render.id, status: { in: OPEN_PUBLICATION } } });
-    if (open) throw new ConflictError(`This render is already ${open.status === 'PUBLISHED' ? 'published' : 'approved for publishing'}`);
+    const assertUnpublished = async (client: DbClient) => {
+      const open = await client.publication.findFirst({ where: { renderId: render.id, status: { in: OPEN_PUBLICATION } }, select: { status: true } });
+      if (open) throw new ConflictError(`This render is already ${open.status === 'PUBLISHED' ? 'published' : 'approved for publishing'}`);
+    };
+    await assertUnpublished(db);
     const conn = await db.channelConnection.findUnique({ where: { channelId: project.channelId } });
     if (!conn || conn.status !== 'CONNECTED') throw new ConflictError('The channel is not connected to its publishing account: connect it on the channel page first');
     if ((render.asset?.durationMs ?? 0) > LONG_UPLOAD_MS && conn.longUploads !== 'allowed') throw new ConflictError('The video is over 15 minutes and the account is not allowed long uploads (verify it by phone in YouTube Studio), or the platform removes it');
@@ -320,6 +323,9 @@ export class Publisher {
     const channelId = project.channelId;
     const row = await db.$transaction(async (tx) => {
       await assertProjectOpen(tx, projectId, 'PUBLISH', { lock: true });
+      // Two approvals may have passed the early check before either had a
+      // package. Only the first under the project lock creates a publication.
+      await assertUnpublished(tx);
       return tx.publication.create({ data: { projectId, channelId, renderId: render.id, packageId: pkg.id, title, privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
     });
     this.logger.info({ projectId, publicationId: row.id, publishAt, privacy }, 'video approved for publishing');
@@ -658,7 +664,15 @@ export class Publisher {
 
   private async upload(p: Publication): Promise<void> {
     const { db, providers, key } = this.deps;
-    const claimed = await db.publication.updateMany({ where: { id: p.id, status: p.status }, data: { status: 'UPLOADING', attempts: { increment: 1 } } });
+    // A stale poll can see WAITING again after another worker tried the
+    // upload. Claim only the exact attempt and schedule the poll observed.
+    const claimed = await db.publication.updateMany({
+      where: {
+        id: p.id, status: p.status, attempts: p.attempts, notBefore: p.notBefore, externalVideoId: p.externalVideoId,
+        channel: { status: 'ACTIVE' }, project: { archivedAt: null },
+      },
+      data: { status: 'UPLOADING', attempts: { increment: 1 } },
+    });
     if (!claimed.count) return;
     const attempts = p.attempts + 1;
     const mine: UploadClaim = { id: p.id, status: 'UPLOADING', attempts };

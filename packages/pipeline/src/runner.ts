@@ -7,7 +7,7 @@ import { EVENT } from './events.ts';
 import type { StageHandlers } from './handlers.ts';
 import { silentLogger, type Logger } from './logger.ts';
 import type { ProjectService } from './project-service.ts';
-import type { JobQueue } from './queue.ts';
+import type { JobClaim, JobQueue } from './queue.ts';
 
 export interface JobRunnerOptions {
   db: Database;
@@ -58,7 +58,7 @@ export class JobRunner {
   private readonly o: Required<Omit<JobRunnerOptions, 'logger' | 'workerId' | 'onJobSettled'>> & { logger: Logger; onJobSettled?: JobRunnerOptions['onJobSettled'] };
   private loops: Promise<void>[] = [];
   private abort = new AbortController();
-  private lastRecovery = 0;
+  private recovering: Promise<number> | null = null;
 
   constructor(opts: JobRunnerOptions) {
     this.workerId = opts.workerId ?? `${hostname()}:${process.pid}`;
@@ -89,7 +89,7 @@ export class JobRunner {
   start(): void {
     if (this.running) return;
     this.abort = new AbortController();
-    this.loops = Array.from({ length: this.o.concurrency }, (_, i) => this.loop(i));
+    this.loops = [this.recoveryLoop(), ...Array.from({ length: this.o.concurrency }, () => this.loop())];
     this.o.logger.info({ concurrency: this.o.concurrency, queue: this.o.queue.name }, 'job runner started');
   }
 
@@ -118,27 +118,44 @@ export class JobRunner {
   }
 
   /** Fails-or-retries RUNNING jobs whose worker died (no heartbeat within the lock timeout). */
-  async recoverAbandoned(): Promise<number> {
-    const abandoned = await this.o.queue.findAbandoned(this.o.lockTimeoutMs);
-    for (const job of abandoned) {
-      const err = new Error(`Worker ${job.lockedBy ?? 'unknown'} stopped responding (no heartbeat for ${this.o.lockTimeoutMs}ms)`);
-      await this.handleFailure(job, err, job.lockedBy ?? '', this.o.logger.child({ jobId: job.id, projectId: job.projectId, jobType: job.type }));
-    }
-    if (abandoned.length > 0) this.o.logger.warn({ count: abandoned.length }, 'recovered abandoned jobs');
-    return abandoned.length;
+  recoverAbandoned(): Promise<number> {
+    this.recovering ??= this.recoverClaims().finally(() => { this.recovering = null; });
+    return this.recovering;
   }
 
   // ── internals ─────────────────────────────────────────────────────────────
 
-  private async loop(index: number): Promise<void> {
+  private async recoverClaims(): Promise<number> {
+    const abandoned = await this.o.queue.findAbandoned(this.o.lockTimeoutMs);
+    let count = 0;
+    for (const job of abandoned) {
+      if (this.abort.signal.aborted) break;
+      const err = new Error(`Worker ${job.lockedBy ?? 'unknown'} stopped responding (no heartbeat for ${this.o.lockTimeoutMs}ms)`);
+      const log = this.o.logger.child({ jobId: job.id, projectId: job.projectId, jobType: job.type });
+      if (await this.handleFailure(job, err, log, { abandoned: true })) count++;
+    }
+    if (count > 0) this.o.logger.warn({ count }, 'recovered abandoned jobs');
+    return count;
+  }
+
+  /** Independent of render slots. A long job must never defer the next search for lost workers. */
+  private async recoveryLoop(): Promise<void> {
+    const signal = this.abort.signal;
+    while (!signal.aborted) {
+      try {
+        await this.recoverAbandoned();
+      } catch (err) {
+        this.o.logger.error({ err: errorMessage(err) }, 'job recovery loop error');
+      }
+      await sleep(Math.min(60_000, this.o.lockTimeoutMs), signal);
+    }
+  }
+
+  private async loop(): Promise<void> {
     const signal = this.abort.signal;
     while (!signal.aborted) {
       let didWork = false;
       try {
-        if (index === 0 && Date.now() - this.lastRecovery > Math.min(60_000, this.o.lockTimeoutMs)) {
-          this.lastRecovery = Date.now();
-          await this.recoverAbandoned();
-        }
         didWork = await this.runOnce();
       } catch (err) {
         // Infrastructure trouble (e.g. database unreachable). Never crash the process; back off and retry.
@@ -151,8 +168,11 @@ export class JobRunner {
   private async execute(job: Job): Promise<void> {
     const log = this.o.logger.child({ jobId: job.id, projectId: job.projectId, jobType: job.type, attempt: job.attempts });
     const started = performance.now();
+    const lost = new AbortController();
     const heartbeat = setInterval(() => {
-      this.o.queue.heartbeat(job.id, this.workerId).catch((err) => log.warn({ err: errorMessage(err) }, 'heartbeat failed'));
+      this.o.queue.heartbeat(job.id, this.workerId, job.attempts).then((owned) => {
+        if (!owned) lost.abort();
+      }).catch((err) => log.warn({ err: errorMessage(err) }, 'heartbeat failed'));
     }, this.o.heartbeatIntervalMs);
     heartbeat.unref();
     log.info({}, 'job started');
@@ -174,16 +194,16 @@ export class JobRunner {
         db: this.o.db,
         providers: this.o.providers,
         logger: log,
-        signal: this.abort.signal,
+        signal: AbortSignal.any([this.abort.signal, lost.signal]),
       });
 
       const result = await handler.run(ctx);
       const isMock = handler.mock || ctx.usedMockProvider();
       const durationMs = Math.round(performance.now() - started);
 
-      await this.o.db.$transaction(async (tx) => {
+      const committed = await this.o.db.$transaction(async (tx) => {
         const claimed = await tx.job.updateMany({
-          where: { id: job.id, status: 'RUNNING', lockedBy: this.workerId },
+          where: { id: job.id, status: 'RUNNING', lockedBy: this.workerId, attempts: job.attempts },
           data: {
             status: 'SUCCEEDED',
             result: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
@@ -196,7 +216,7 @@ export class JobRunner {
         });
         if (claimed.count === 0) {
           log.warn({}, 'job lock lost before completion; result discarded');
-          return;
+          return false;
         }
         const done = await tx.job.findUniqueOrThrow({ where: { id: job.id } });
         await tx.projectEvent.create({
@@ -209,15 +229,19 @@ export class JobRunner {
           },
         });
         await this.o.projects.onJobSucceeded(tx, done);
+        return true;
       });
+      if (!committed) return;
       log.info({ durationMs, status: 'SUCCEEDED', isMock }, 'job succeeded');
       await this.settled(job, log);
     } catch (err) {
-      if (this.abort.signal.aborted) {
+      if (lost.signal.aborted) {
+        log.warn({}, 'job lock lost; obsolete attempt stopped');
+      } else if (this.abort.signal.aborted) {
         // Interrupted by shutdown (e.g. a Railway redeploy), not by a fault: hand the job back without using up an attempt.
         await this.release(job, log);
       } else {
-        await this.handleFailure(job, err, this.workerId, log, Math.round(performance.now() - started));
+        await this.handleFailure(job, err, log, { durationMs: Math.round(performance.now() - started) });
       }
     } finally {
       clearInterval(heartbeat);
@@ -232,27 +256,41 @@ export class JobRunner {
         UPDATE jobs
            SET status = 'QUEUED', attempts = GREATEST(attempts - 1, 0), locked_at = NULL, locked_by = NULL,
                run_after = LEAST(run_after, now()), updated_at = now()
-         WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${this.workerId}`;
+         WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${this.workerId} AND attempts = ${job.attempts}`;
       log.warn({ status: 'RELEASED' }, 'job interrupted by shutdown; returned to the queue');
     } catch (err) {
       log.error({ err: errorMessage(err) }, 'could not release job on shutdown; it will be recovered after the lock timeout');
     }
   }
 
-  private async handleFailure(job: Job, err: unknown, lockOwner: string, log: Logger, durationMs?: number): Promise<void> {
+  private async handleFailure(job: JobClaim, err: unknown, log: Logger, { abandoned, durationMs }: { abandoned?: boolean; durationMs?: number }): Promise<boolean> {
+    const lockOwner = job.lockedBy;
+    if (!lockOwner) return false;
     const message = errorMessage(err).slice(0, 4_000);
     const retry = isRetryable(err) && job.attempts < job.maxAttempts;
     try {
-      await this.o.db.$transaction(async (tx) => {
+      const changed = await this.o.db.$transaction(async (tx) => {
+        if (abandoned) {
+          // The scan is a hint. A heartbeat or another attempt could have
+          // arrived since. Recheck the exact, still-expired claim under the
+          // same row lock as the retry/failure, and skip a contested row.
+          const rows = await tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM jobs
+             WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${lockOwner}
+               AND attempts = ${job.attempts} AND locked_at = ${job.lockedAt}
+               AND locked_at < now() - (${Math.round(this.o.lockTimeoutMs)}::int * interval '1 millisecond')
+             FOR UPDATE SKIP LOCKED`;
+          if (!rows.length) return false;
+        }
         // A job of an episode's member that was stopped while it ran (its episode cancelled, or the member archived) is
         // never queued again: it ends CANCELLED, as the stop would have left it had it been queued (KI-381). Films never.
         const stopped = retry ? await stoppedMemberOf(tx, job.projectId) : null;
         if (stopped) {
           const n = await tx.job.updateMany({
-            where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner },
+            where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner, attempts: job.attempts },
             data: { status: 'CANCELLED', error: message, completedAt: new Date(), lockedAt: null, lockedBy: null },
           });
-          if (n.count === 0) return;
+          if (n.count === 0) return false;
           await tx.projectEvent.create({
             data: {
               projectId: job.projectId,
@@ -269,8 +307,8 @@ export class JobRunner {
             UPDATE jobs
                SET status = 'QUEUED', error = ${message}, locked_at = NULL, locked_by = NULL, updated_at = now(),
                    run_after = now() + (${delayMs}::int * interval '1 millisecond')
-             WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${lockOwner}`;
-          if (n === 0) return;
+             WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${lockOwner} AND attempts = ${job.attempts}`;
+          if (n === 0) return false;
           await tx.projectEvent.create({
             data: {
               projectId: job.projectId,
@@ -283,10 +321,10 @@ export class JobRunner {
           log.warn({ durationMs, status: 'RETRY_SCHEDULED', delayMs, err: message }, 'job failed; retry scheduled');
         } else {
           const n = await tx.job.updateMany({
-            where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner },
+            where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner, attempts: job.attempts },
             data: { status: 'FAILED', error: message, completedAt: new Date(), lockedAt: null, lockedBy: null },
           });
-          if (n.count === 0) return;
+          if (n.count === 0) return false;
           const failed = await tx.job.findUniqueOrThrow({ where: { id: job.id } });
           await tx.projectEvent.create({
             data: {
@@ -300,9 +338,12 @@ export class JobRunner {
           await this.o.projects.onJobFailed(tx, failed);
           log.error({ durationMs, status: 'FAILED', err: message }, 'job failed');
         }
+        return true;
       });
+      if (!changed) return false;
     } catch (dbErr) {
       log.error({ err: errorMessage(dbErr), original: message }, 'could not record job failure');
+      return false;
     }
     if (retry) {
       const queued = await this.o.db.job.findUnique({ where: { id: job.id } });
@@ -310,10 +351,11 @@ export class JobRunner {
     } else {
       await this.settled(job, log);
     }
+    return true;
   }
 
   /** The job's outcome is committed: hand it to the settle hook (never throws). */
-  private async settled(job: Job, log: Logger): Promise<void> {
+  private async settled(job: JobClaim, log: Logger): Promise<void> {
     if (!this.o.onJobSettled) return;
     try {
       const now = await this.o.db.job.findUnique({ where: { id: job.id } });

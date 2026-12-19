@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import type { Rate } from '@docengine/core';
 import { ImageRefusedError, sniffImage, type ImageCheck, type ImageCostEstimate, type ImageProvider, type ImageRequest, type ImageResult } from '../image.ts';
+import { guardGeneration, orderManaged, OrderSpendError } from '../order-guard.ts';
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
 
 /**
@@ -272,6 +273,28 @@ export class RunwareImageProvider implements ImageProvider {
     const maxReferences = row?.maxReferences ?? RUNWARE_MODELS[RUNWARE_DEFAULT_MODEL]!.maxReferences;
     if (refs.length > maxReferences) throw new ProviderError('runware', `${refs.length} reference images: at most ${maxReferences}; not sent`, false);
 
+    const request = { ...req, model, referenceImages: [...refs] };
+    return guardGeneration(this, () => {
+      // Never interpolate a price or accept a measured compute-time estimate for orders.
+      // Use the most expensive approved band.
+      let maxCostMicros: number;
+      if (model === RUNWARE_DEFAULT_MODEL && this.tuningOf(model).steps === 4 && this.tuningOf(model).cfgScale === 1) {
+        maxCostMicros = 3300;
+      } else if (model === 'bfl:flux@3.1-image' && runwarePriceUsd(model, request.width, request.height) !== null) {
+        maxCostMicros = 60_000;
+      } else if (model === 'bytedance:seedream@5.5' && runwarePriceUsd(model, request.width, request.height) !== null) {
+        maxCostMicros = 79_000 + 8000 * request.referenceImages.length;
+      } else {
+        throw new OrderSpendError('No verified price bound for this image model, size or settings.');
+      }
+      return { service: 'runware', operation: 'image', model, units: 1, maxCostMicros };
+    }, () => this.paint(request));
+  }
+
+  private async paint(req: ImageRequest & { model: string; referenceImages: NonNullable<ImageRequest['referenceImages']> }): Promise<ImageResult> {
+    const model = req.model;
+    const row = RUNWARE_MODELS[model];
+    const refs = req.referenceImages;
     const notes: string[] = [];
     const { steps, cfgScale } = this.tuningOf(model);
     const sendsSeed = row?.seed ?? true;
@@ -363,13 +386,14 @@ export class RunwareImageProvider implements ImageProvider {
       try {
         res = await this.fetchImpl(this.baseUrl, {
           method: 'POST',
+          ...(orderManaged(this) && { redirect: 'error' }),
           headers: { authorization: `Bearer ${this.opts.apiKey!}`, 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify(tasks),
           signal: this.signal(signal),
         });
       } catch (err) {
         if (signal?.aborted) throw new ProviderError('runware', 'imageInference: cancelled', false, { cause: err, attempts });
-        if (attempt < 1) continue;
+        if (attempt < 1 && !orderManaged(this)) continue;
         throw new ProviderError('runware', `imageInference: request ${describeFailure(err, this.timeoutMs)}`, true, { cause: err, attempts });
       }
       let text: string;

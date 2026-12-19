@@ -1,5 +1,30 @@
 # Documentary Engine
 
+See the [private studio guide](docs/STUDIO_WORKSPACES.md) for the Operations dashboard,
+individual accounts, dedicated workers, review links and direct MP4 delivery.
+The [prepaid studio guide](docs/PREPAID_STUDIO.md) covers client orders, quotes,
+reservations, test subscriptions and account closure. Billing is disabled by default.
+The [order automation guide](docs/ORDER_AUTOMATION.md) covers the customer project builder,
+cost forecasts, optional adaptive quotes, personalised samples, single-film production,
+spending limits, private downloads and owner reporting.
+The [studio operations guide](docs/STUDIO_OPERATIONS.md) covers scheduling, reserved capacity,
+spending stops, recovery, daily reports, project updates and reusable creative profiles.
+The [series and capacity guide](docs/STUDIO_SERIES.md) covers recurring quotes, brand assignments,
+business simulations, support cases and offline recovery drills.
+The [customer growth guide](docs/STUDIO_GROWTH.md) covers the opt-in storefront, beta access,
+sample conversion, membership rehearsals, campaign reporting and retention.
+Use the [owner command centre](docs/STUDIO_COMMAND.md) for revenue, production alerts,
+provider stops and personal deadlines. The [offline continuity benchmark](docs/STUDIO_BENCHMARK.md)
+compares two sets of independent judge results on 18 controlled clips.
+The [full episode checks](docs/STUDIO_EPISODE.md) cover anthology exports and revisions.
+[Studio economics](docs/STUDIO_ECONOMICS.md) uses receipts to estimate costs, prices and available capacity.
+[Production readiness](docs/STUDIO_PILOT.md) checks a variable-length anthology against
+its approved master and receipts, then rehearses spending, revisions and delivery offline.
+[Audience insights](docs/STUDIO_AUDIENCE.md) compares same-age performance and retention
+on published cuts and keeps reversible, evidence-backed experiments in a private workbook.
+Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
+and owner flows with simulated credit, temporary storage and no external generation.
+
 AI-assisted production system for premium historical & economic documentaries
 (10–15 minutes, YouTube). Research → story → script → narration → storyboard →
 visuals & infographics → edit → QA → render → publish, with a human approving

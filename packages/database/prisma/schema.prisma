@@ -979,6 +979,7 @@ model ProjectEvent {
   job     Job?    @relation(fields: [jobId], references: [id], onDelete: SetNull)
 
   @@index([projectId, createdAt])
+  @@index([jobId, createdAt])
   @@map("project_events")
 }
 
@@ -1028,6 +1029,7 @@ model ProviderCall {
   @@index([projectId])
   @@index([jobId])
   @@index([provider, providerJobId])
+  @@index([startedAt])
   @@map("provider_calls")
 }
 
@@ -2935,6 +2937,8 @@ model AnimationRender {
   job             Job?             @relation(fields: [jobId], references: [id], onDelete: SetNull)
   asset           MediaAsset?      @relation(fields: [assetId], references: [id], onDelete: SetNull)
   episodeSegments EpisodeSegment[]
+  studioReviews StudioReview[]
+  deliveries    StudioDelivery[]
 
   @@index([projectId, createdAt])
   @@index([storyboardId])
@@ -3446,6 +3450,9 @@ model EpisodeCut {
   /// Gate 2 decisions on this cut.
   approvals Approval[]
 
+  reviews    StudioReview[]
+  deliveries StudioDelivery[]
+
   @@unique([episodeId, version])
   @@index([episodeId, manifestHash])
   @@map("episode_cuts")
@@ -3608,4 +3615,566 @@ model OwnerDecision {
   @@index([actor, reasonAsked, createdAt])
   @@index([kind, createdAt])
   @@map("owner_decisions")
+}
+
+/// Exactly one workspace per database, pinned before any web process, seed or worker starts.
+/// Production records retain their primary keys, storage keys, snapshots and history.
+model StudioBinding {
+  slot        Int      @id @default(1)
+  workspaceId String   @map("workspace_id")
+  kind        String
+  accounts    Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  fulfillmentMode String? @map("fulfillment_mode")
+  safetyStopId String? @map("safety_stop_id") @db.Uuid
+  intakeClosed Boolean @default(false) @map("intake_closed")
+  intakeVersion Int @default(0) @map("intake_version")
+  productionPaused Boolean @default(false) @map("production_paused")
+  billingMode String? @map("billing_mode")
+  stripeTestPrices String? @map("stripe_test_prices")
+  @@map("studio_binding")
+}
+
+/// Owner-facing incident log. No request text, external identifiers or provider payloads.
+model StudioSafetyEvent {
+  provider        String?
+  id              String   @id @default(uuid(7)) @db.Uuid
+  reason          String
+  orderId         String?  @map("order_id") @db.Uuid
+  actorId         String?  @map("actor_id") @db.Uuid
+  observedMicros  BigInt?  @map("observed_micros")
+  limitMicros     BigInt?  @map("limit_micros")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedBy      String?  @map("resolved_by") @db.Uuid
+  resolvedAt      DateTime? @map("resolved_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("studio_safety_events")
+}
+
+model StudioHeartbeat {
+  id        String   @id
+  role      String
+  seenAt    DateTime @map("seen_at") @db.Timestamptz(3)
+  startedAt DateTime @map("started_at") @db.Timestamptz(3)
+  @@index([role, seenAt])
+  @@map("studio_heartbeats")
+}
+
+model StudioMember {
+  prospect StudioProspect?
+  subscription StudioPlan?
+  subscriptionEvents StudioPlanEvent[]
+  ordersBlocked Boolean @default(false) @map("orders_blocked")
+  protectionVersion Int @default(0) @map("protection_version")
+  series StudioSeries[]
+  creativeMemory Json? @map("creative_memory")
+  memoryVersion Int @default(0) @map("memory_version")
+  updatesSeenAt DateTime? @map("updates_seen_at") @db.Timestamptz(3)
+  brandKit     Json?    @map("brand_kit")
+  id           String   @id @default(uuid(7)) @db.Uuid
+  email        String   @unique
+  name         String
+  role         String
+  passwordHash String   @map("password_hash")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  sessions     StudioSession[]
+  reviews      StudioReview[]
+  billingProfile BillingProfile?
+  billingLots BillingLot[]
+  billingReservations BillingReservation[]
+  billingReceipts BillingReceipt[]
+  orders BillingOrder[]
+  @@map("studio_members")
+}
+
+model StudioInvite {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  email     String   @unique
+  role      String
+  tokenHash String   @unique @map("token_hash")
+  invitedBy String   @map("invited_by")
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("studio_invites")
+}
+
+model StudioSession {
+  tokenHash String       @id @map("token_hash")
+  memberId  String       @map("member_id") @db.Uuid
+  expiresAt DateTime     @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  member    StudioMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  @@index([memberId])
+  @@index([expiresAt])
+  @@map("studio_sessions")
+}
+
+model StudioReview {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  cutId      String?   @map("cut_id") @db.Uuid
+  renderId   String?   @map("render_id") @db.Uuid
+  reviewerId String    @map("reviewer_id") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  reviewer   StudioMember @relation(fields: [reviewerId], references: [id], onDelete: Cascade)
+  render     AnimationRender? @relation(fields: [renderId], references: [id], onDelete: Cascade)
+  cut        EpisodeCut? @relation(fields: [cutId], references: [id], onDelete: Cascade)
+  notes      StudioReviewNote[]
+  @@unique([cutId, reviewerId])
+  @@unique([renderId, reviewerId])
+  @@index([reviewerId, revokedAt])
+  @@map("studio_reviews")
+}
+
+model StudioReviewNote {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  reviewId  String       @map("review_id") @db.Uuid
+  atMs      Int          @map("at_ms")
+  text      String
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  review    StudioReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  @@index([reviewId, atMs])
+  @@map("studio_review_notes")
+}
+
+/// An immutable version approved for direct delivery. Independent of any platform upload.
+model StudioDelivery {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  cutId       String?   @map("cut_id") @db.Uuid
+  renderId    String?   @map("render_id") @db.Uuid
+  assetId     String    @map("asset_id") @db.Uuid
+  checksum    String
+  sizeBytes   BigInt    @map("size_bytes")
+  approvedBy  String    @map("approved_by")
+  approvedAt  DateTime  @default(now()) @map("approved_at") @db.Timestamptz(3)
+  withdrawnBy String?   @map("withdrawn_by")
+  withdrawnAt DateTime? @map("withdrawn_at") @db.Timestamptz(3)
+
+  cut    EpisodeCut?      @relation(fields: [cutId], references: [id], onDelete: Restrict)
+  render AnimationRender? @relation(fields: [renderId], references: [id], onDelete: Restrict)
+
+  @@index([cutId, withdrawnAt])
+  @@index([renderId, withdrawnAt])
+  @@map("studio_deliveries")
+}
+
+/// Client self-service state. Financial records are retained separately from identity fields.
+model BillingProfile {
+  memberId            String    @id @map("member_id") @db.Uuid
+  deletionRequestedAt DateTime? @map("deletion_requested_at") @db.Timestamptz(3)
+  closingAt           DateTime? @map("closing_at") @db.Timestamptz(3)
+  closedAt            DateTime? @map("closed_at") @db.Timestamptz(3)
+  closedBy            String?   @map("closed_by") @db.Uuid
+  sandboxStatus       String    @default("none") @map("sandbox_status")
+  sandboxPeriodEnd    DateTime? @map("sandbox_period_end") @db.Timestamptz(3)
+  member              StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@map("billing_profiles")
+}
+
+/// Store the original sandbox action. A repeated browser request cannot issue a second deposit.
+model BillingSimulation {
+  id         String   @id @db.Uuid
+  actorId    String   @map("actor_id") @db.Uuid
+  memberId   String   @map("member_id") @db.Uuid
+  action     String
+  receiptId  String?  @map("receipt_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("billing_simulations")
+}
+
+/// Customer credit denominated in whole US cents. Face value and original expiry are immutable.
+model BillingLot {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  memberId    String    @map("member_id") @db.Uuid
+  paymentId   String    @unique @map("payment_id")
+  amountCents Int       @map("amount_cents")
+  expiresAt   DateTime? @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  allocations BillingAllocation[]
+  receipts    BillingReceipt[]
+
+  @@index([memberId, expiresAt])
+  @@map("billing_lots")
+}
+
+/// The order keeps its original allocation, including after settlement or release.
+model BillingReservation {
+  orderId     String    @id @map("order_id")
+  memberId    String    @map("member_id") @db.Uuid
+  amountCents Int       @map("amount_cents")
+  status      String    @default("RESERVED")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime? @map("closed_at") @db.Timestamptz(3)
+  member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  allocations BillingAllocation[]
+  receipts    BillingReceipt[]
+
+  @@index([memberId, status])
+  @@map("billing_reservations")
+}
+
+model BillingAllocation {
+  orderId     String   @map("order_id")
+  lotId       String   @map("lot_id") @db.Uuid
+  amountCents Int      @map("amount_cents")
+  order       BillingReservation @relation(fields: [orderId], references: [orderId], onDelete: Restrict)
+  lot         BillingLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
+
+  @@id([orderId, lotId])
+  @@index([lotId])
+  @@map("billing_allocations")
+}
+
+/// Append-only. Amounts are positive magnitudes, with the direction given by kind.
+model BillingReceipt {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  memberId     String   @map("member_id") @db.Uuid
+  operationKey String   @unique @map("operation_key")
+  kind         String
+  amountCents  Int      @map("amount_cents")
+  lotId        String?  @map("lot_id") @db.Uuid
+  orderId      String?  @map("order_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  member       StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  lot          BillingLot? @relation(fields: [lotId], references: [id], onDelete: Restrict)
+  order        BillingReservation? @relation(fields: [orderId], references: [orderId], onDelete: Restrict)
+  events       BillingEvent[]
+
+  @@index([memberId, createdAt])
+  @@index([lotId, kind])
+  @@map("billing_receipts")
+}
+
+/// Multiple processor event IDs can describe a single economic transaction.
+model BillingEvent {
+  eventId     String   @id @map("event_id")
+  receiptId   String   @map("receipt_id") @db.Uuid
+  receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  receipt     BillingReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  @@index([receiptId])
+  @@map("billing_events")
+}
+
+/// Stripe test-mode identities. Member records are deactivated and anonymised, never deleted.
+model StripeTestCustomer {
+  memberId   String   @id @map("member_id") @db.Uuid
+  customerId String   @unique @map("customer_id")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("stripe_test_customers")
+}
+
+/// A locally authorised offer. Only server-created checkouts can fund an account.
+model StripeTestCheckout {
+  requestId         String    @id @map("request_id") @db.Uuid
+  memberId          String    @map("member_id") @db.Uuid
+  kind              String
+  sessionId         String?   @unique @map("session_id")
+  checkoutExpiresAt DateTime  @map("checkout_expires_at") @db.Timestamptz(3)
+  subscriptionId    String?   @unique @map("subscription_id")
+  status            String?
+  periodEnd         DateTime? @map("period_end") @db.Timestamptz(3)
+  cancelAtPeriodEnd Boolean   @default(false) @map("cancel_at_period_end")
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@index([memberId, kind, createdAt])
+  @@map("stripe_test_checkouts")
+}
+
+/// Deduplication receipts only. Webhook payloads and payment details never go into the event log.
+model StripeTestEvent {
+  id          String   @id
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(3)
+  @@map("stripe_test_events")
+}
+
+model BillingOrder {
+  seriesSlot StudioSeriesSlot?
+  satisfaction        Json?
+  requestId           String?   @map("request_id") @db.Uuid
+  requestDigest       String?   @map("request_digest")
+  creative            Json?
+  sceneEdits          Json?     @map("scene_edits")
+  forecast            Json?
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  memberId            String    @map("member_id") @db.Uuid
+  kind                String
+  brief               String
+  targetSeconds       Int       @map("target_seconds")
+  style               String
+  status              String    @default("REQUESTED")
+  quoteVersion        Int       @default(0) @map("quote_version")
+  priceCents          Int?      @map("price_cents")
+  creditCents         Int       @default(0) @map("credit_cents")
+  sampleOrderId       String?   @map("sample_order_id") @db.Uuid
+  creditedSampleId    String?   @unique @map("credited_sample_id") @db.Uuid
+  revisionLimit       Int       @default(0) @map("revision_limit")
+  revisionsUsed       Int       @default(0) @map("revisions_used")
+  deliveryDays        Int?      @map("delivery_days")
+  expiresAt           DateTime? @map("expires_at") @db.Timestamptz(3)
+  acceptedAt          DateTime? @map("accepted_at") @db.Timestamptz(3)
+  startedAt           DateTime? @map("started_at") @db.Timestamptz(3)
+  previewVersion      Int?      @map("preview_version")
+  approvedVersion     Int?      @map("approved_version")
+  revisionNotes       String?   @map("revision_notes")
+  deliveredAt         DateTime? @map("delivered_at") @db.Timestamptz(3)
+  cancelledAt         DateTime? @map("cancelled_at") @db.Timestamptz(3)
+  reason              String?
+  supportMinutes      Int       @default(0) @map("support_minutes")
+  operatorCostCents   Int       @default(0) @map("operator_cost_cents")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  member StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  events              BillingOrderEvent[]
+  deliveries          BillingDelivery[]
+  // A staff requote removes automatic production eligibility.
+  fulfillmentMode     String?   @map("fulfillment_mode")
+  productions         OrderProduction[]
+
+  @@index([memberId, createdAt])
+  @@index([status, updatedAt])
+  @@unique([memberId, requestId])
+  @@map("billing_orders")
+}
+
+model BillingOrderEvent {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  orderId   String       @map("order_id") @db.Uuid
+  actorId   String       @map("actor_id") @db.Uuid
+  action    String
+  details   Json         @default("{}")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  order     BillingOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@map("billing_order_events")
+}
+
+/// Immutable record of exactly what the owner shared for one private order revision.
+model BillingDelivery {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  version   Int
+  kind      String
+  sourceId  String   @map("source_id") @db.Uuid
+  assetId   String   @map("asset_id") @db.Uuid
+  checksum  String
+  sizeBytes BigInt   @map("size_bytes")
+  snapshot  Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  order     BillingOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, version])
+  @@index([assetId])
+  @@map("billing_deliveries")
+}
+
+/// Durable work item. Each buyer revision gets a fresh identity and shares the original order budget.
+model OrderProduction {
+  recoveryCount   Int      @default(0) @map("recovery_count")
+  id              String   @id @default(uuid(7)) @db.Uuid
+  orderId         String   @map("order_id") @db.Uuid
+  version         Int
+  mode            String
+  state           String   @default("QUEUED")
+  reason          String?
+  channelSlug     String?  @map("channel_slug")
+  capCents        Int      @map("cap_cents")
+  projectId       String?  @unique @map("project_id") @db.Uuid
+  jobId           String?  @unique @map("job_id") @db.Uuid
+  assetId         String?  @unique @map("asset_id") @db.Uuid
+  quality         Json?
+  lease           String?  @db.Uuid
+  leaseUntil      DateTime? @map("lease_until") @db.Timestamptz(3)
+  nextRunAt       DateTime @default(now()) @map("next_run_at") @db.Timestamptz(3)
+  attempts        Int      @default(0)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  order           BillingOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  expenses        OrderSpend[]
+
+  @@unique([orderId, version])
+  @@index([state, nextRunAt])
+  @@map("order_productions")
+}
+
+/// Reserve before transport. A missing settlement is always counted at the full authorized maximum.
+model OrderSpend {
+  stage           String   @default("other")
+  id              String   @id @default(uuid(7)) @db.Uuid
+  productionId    String   @map("production_id") @db.Uuid
+  operationKey    String   @map("operation_key")
+  service         String
+  operation       String
+  model           String
+  maximumMicros   BigInt   @map("maximum_micros")
+  spentMicros     BigInt?  @map("spent_micros")
+  basis           String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  settledAt       DateTime? @map("settled_at") @db.Timestamptz(3)
+  production      OrderProduction @relation(fields: [productionId], references: [id], onDelete: Restrict)
+
+  @@unique([productionId, operationKey])
+  @@index([createdAt])
+  @@index([service, operation, model, stage, createdAt], map: "order_spend_comparison_idx")
+  @@map("order_spend")
+}
+
+
+/// A buyer-owned planning profile. Never a YouTube channel or an engine configuration.
+model StudioSeries {
+  id        String @id @default(uuid(7)) @db.Uuid
+  memberId  String @map("member_id") @db.Uuid
+  member    StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  profile   Json
+  paused    Boolean @default(false)
+  version   Int @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  slots     StudioSeriesSlot[]
+
+  @@index([memberId, createdAt])
+  @@map("studio_series")
+}
+
+model StudioSeriesSlot {
+  id            String @id @default(uuid(7)) @db.Uuid
+  seriesId      String @map("series_id") @db.Uuid
+  series        StudioSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
+  sequence      Int
+  date          String
+  topic         String
+  snapshot      Json?
+  state         String @default("PLANNED")
+  note          String?
+  orderId       String? @unique @map("order_id") @db.Uuid
+  order         BillingOrder? @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  estimateCents Int @map("estimate_cents")
+  dueDate       String @map("due_date")
+  approvedAt    DateTime @default(now()) @map("approved_at") @db.Timestamptz(3)
+  rightsVersion Int @map("rights_version")
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([seriesId, sequence])
+  @@index([state, date])
+  @@map("studio_series_slots")
+}
+
+model StudioCase {
+  id         String @id @default(uuid(7)) @db.Uuid
+  memberId   String @map("member_id") @db.Uuid
+  orderId    String? @map("order_id") @db.Uuid
+  category   String
+  message    String
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actorId    String @map("actor_id") @db.Uuid
+  resolvedAt DateTime? @map("resolved_at") @db.Timestamptz(3)
+  resolvedBy String? @map("resolved_by") @db.Uuid
+  resolution String?
+  redactedAt DateTime? @map("redacted_at") @db.Timestamptz(3)
+
+  @@index([memberId, createdAt])
+  @@index([orderId, category])
+  @@index([resolvedAt, redactedAt])
+  @@map("studio_cases")
+}
+
+/// Only the opaque, expiring visit capability can change an unclaimed draft.
+model StudioProspect {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  source       String
+  campaign     String
+  referral     String
+  segment      String
+  config       Json?
+  niche        String?
+  email        String?
+  displayName  String?   @map("display_name")
+  contact      Boolean   @default(false)
+  status       String    @default("visited")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  configuredAt DateTime? @map("configured_at") @db.Timestamptz(3)
+  appliedAt    DateTime? @map("applied_at") @db.Timestamptz(3)
+  joinedAt     DateTime? @map("joined_at") @db.Timestamptz(3)
+  memberId     String?   @unique @map("member_id") @db.Uuid
+  inviteId     String?   @unique @map("invite_id") @db.Uuid
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  member       StudioMember? @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@index([status, updatedAt])
+  @@index([email])
+  @@index([campaign, createdAt])
+  @@map("studio_prospects")
+}
+
+model StudioCampaign {
+  id        String   @id
+  costCents Int      @default(0) @map("cost_cents")
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  @@map("studio_campaigns")
+}
+
+model StudioPlan {
+  memberId       String    @id @map("member_id") @db.Uuid
+  tier           String
+  status         String
+  priceCents     Int       @map("price_cents")
+  slots          Int
+  nextTier       String?   @map("next_tier")
+  nextPriceCents Int?      @map("next_price_cents")
+  nextSlots      Int?      @map("next_slots")
+  periodEnd      DateTime? @map("period_end") @db.Timestamptz(3)
+  retryAt        DateTime? @map("retry_at") @db.Timestamptz(3)
+  failures       Int       @default(0)
+  failNext       Boolean   @default(false) @map("fail_next")
+  version        Int       @default(0)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  member         StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@index([status, periodEnd])
+  @@index([retryAt])
+  @@map("studio_plans")
+}
+
+model StudioPlanEvent {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  memberId    String   @map("member_id") @db.Uuid
+  digest      String
+  action      String
+  tier        String?
+  amountCents Int      @default(0) @map("amount_cents")
+  feedback    String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@index([memberId, createdAt])
+  @@map("studio_plan_events")
+}
+
+/// Owner-entered planning only. Never linked to a channel, asset, production or job.
+model StudioDeadline {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  title     String
+  dueAt     DateTime  @map("due_at") @db.Timestamptz(3)
+  minutes   Int
+  createdBy String    @map("created_by") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedBy  String?   @map("closed_by") @db.Uuid
+  closedAt  DateTime? @map("closed_at") @db.Timestamptz(3)
+  outcome   String?
+
+  @@index([closedAt, dueAt])
+  @@map("studio_deadlines")
+}
+
+/// Acknowledgements are specific to one version of an advisory. Never a safety override.
+model StudioAdvisoryReview {
+  key        String   @id
+  reviewedBy String   @map("reviewed_by") @db.Uuid
+  reviewedAt DateTime @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+
+  @@index([reviewedAt])
+  @@map("studio_advisory_reviews")
 }

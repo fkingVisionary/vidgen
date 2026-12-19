@@ -1,0 +1,95 @@
+import { randomBytes } from 'node:crypto';
+import { ConflictError, DomainError } from '@docengine/pipeline';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AppContainer } from './container.ts';
+import { lockMember } from './billing-ledger.ts';
+import { checkProfile } from './order-create.ts';
+import { studioUser } from './studio-auth.ts';
+import { inviteLifetime, tokenHash } from './studio-binding.ts';
+import { archived, channelConfig, prospectKit } from './studio-showcase.ts';
+
+const root = '/api/billing/prospects';
+const id = z.object({ id: z.uuid().toLowerCase() });
+const empty = z.strictObject({});
+const spend = z.strictObject({ id: z.string().regex(/^[a-z0-9_-]{1,64}$/), costCents: z.int().min(0).max(99_999_999) });
+
+function actor(req: FastifyRequest, role: 'OWNER' | 'CLIENT') {
+  const user = studioUser(req);
+  if (!user || user.role !== role || (req.method === 'POST' && req.headers['x-studio-member'] !== user.id)) {
+    throw new DomainError('Refresh your account before continuing.', 403, 'FORBIDDEN');
+  }
+  return user.id;
+}
+
+export function registerProspects(app: FastifyInstance, c: AppContainer) {
+  const { db, env } = c;
+  app.get(root, async req => {
+    actor(req, 'OWNER');
+    const [leads, campaigns, contacts] = await Promise.all([
+      db.studioProspect.findMany({
+        where: { status: { in: ['waitlisted', 'invited'] } }, orderBy: { appliedAt: 'asc' },
+        select: { id: true, email: true, displayName: true, status: true, appliedAt: true, segment: true, niche: true,
+          source: true, campaign: true, referral: true, contact: true },
+      }),
+      db.studioCampaign.findMany({ select: { id: true, costCents: true }, orderBy: { updatedAt: 'desc' } }),
+      db.studioProspect.findMany({ where: { contact: true, email: { not: null } }, select: { id: true, email: true } }),
+    ]);
+    return { mode: env.STUDIO_STOREFRONT, leads, campaigns, contacts };
+  });
+  app.post('/api/billing/campaigns', req => {
+    actor(req, 'OWNER');
+    const data = spend.parse(req.body);
+    return db.studioCampaign.upsert({ where: { id: data.id }, create: data, update: { costCents: data.costCents } }).then(() => ({ ok: true }));
+  });
+  for (const action of ['invite', 'archive', 'unsubscribe'] as const) {
+    app.post(root + '/:id/' + action, req => {
+      const owner = actor(req, 'OWNER');
+      const where = id.parse(req.params);
+      empty.parse(req.body);
+      return db.$transaction(async tx => {
+        await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
+        if (!await tx.studioMember.count({ where: { id: owner, role: 'OWNER', active: true } })) throw new ConflictError('Owner access changed.');
+        const row = await tx.studioProspect.findUnique({ where });
+        if (!row?.email) throw new ConflictError('This request is unavailable.');
+        if (action === 'unsubscribe') {
+          await tx.studioProspect.updateMany({ where: { email: row.email }, data: { contact: false } });
+          return { ok: true };
+        }
+        if (row.memberId || !['waitlisted','invited'].includes(row.status)) throw new ConflictError('Refresh the applications list.');
+        if (row.inviteId) await tx.studioInvite.deleteMany({ where: { id: row.inviteId, email: row.email, role: 'CLIENT' } });
+        if (action === 'archive') {
+          await tx.studioProspect.update({ where, data: archived });
+          return { ok: true };
+        }
+        if (await tx.studioInvite.count({ where: { email: row.email } }) || await tx.studioMember.count({ where: { email: row.email } })) {
+          throw new ConflictError('An account or a separate team invitation already exists for this address.');
+        }
+        const raw = randomBytes(32).toString('base64url');
+        const invitation = await tx.studioInvite.create({ data: { email: row.email, role: 'CLIENT', invitedBy: owner,
+          tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + inviteLifetime) } });
+        await tx.studioProspect.update({ where, data: { status: 'invited', inviteId: invitation.id } });
+        return { token: raw };
+      });
+    });
+  }
+  app.get('/api/billing/onboarding', async req => {
+    const memberId = actor(req, 'CLIENT');
+    const row = await db.studioProspect.findUnique({ where: { memberId }, select: { config: true, contact: true } });
+    const config = row && channelConfig.parse(row.config);
+    return { config, kit: config && prospectKit(config), contact: row?.contact ?? false,
+      referral: 'client-' + tokenHash(env.STUDIO_ID + ':' + memberId).slice(0, 16) };
+  });
+  app.post('/api/billing/onboarding', req => {
+    const memberId = actor(req, 'CLIENT');
+    const { contact } = z.strictObject({ contact: z.boolean() }).parse(req.body);
+    return db.$transaction(async tx => {
+      await lockMember(tx, memberId);
+      await checkProfile(tx, memberId);
+      const row = await tx.studioProspect.findUnique({ where: { memberId } });
+      if (!row) throw new ConflictError('No marketing preferences are registered.');
+      await tx.studioProspect.updateMany({ where: !contact && row.email ? { email: row.email } : { memberId }, data: { contact } });
+      return { contact };
+    });
+  });
+}

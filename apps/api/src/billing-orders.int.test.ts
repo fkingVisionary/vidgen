@@ -1,0 +1,236 @@
+import { randomUUID } from 'node:crypto';
+import type { BillingOrder } from '@docengine/core';
+import type { Tx } from '@docengine/database';
+import { ConflictError, DomainError } from '@docengine/pipeline';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
+import { useTestDatabase } from '../../../test/helpers.ts';
+import { verifyPreview } from './billing-delivery.ts';
+import { creditPayment, ledgerBalance, refundPayment } from './billing-ledger.ts';
+import { billingOrderRoutes } from './billing-orders.ts';
+import type { AppContainer } from './container.ts';
+import { parseEnv } from './env.ts';
+import { studioAuth } from './studio-auth.ts';
+import { tokenHash } from './studio-binding.ts';
+
+// Exercise the real request authentication, order, ledger and row lock paths.
+// Media proofs and download streams have their own integration tests.
+vi.mock('./billing-delivery.ts', () => ({
+  prepareDelivery: vi.fn(async () => ({})),
+  attachDelivery: vi.fn(async (tx: Tx, id: string) => {
+    const o = await tx.billingOrder.findUniqueOrThrow({ where: { id } });
+    return { version: (o.previewVersion ?? 0) + 1 };
+  }),
+  approveDelivery: vi.fn(async () => {}),
+  verifyPreview: vi.fn(async () => {}),
+}));
+
+const db = useTestDatabase();
+const base = '/api/billing/orders';
+const env = parseEnv({
+  DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test',
+  STUDIO_ID: 'pilot', STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts', STUDIO_BILLING: 'sandbox',
+});
+const sample = { kind: 'SAMPLE', brief: 'An excerpt on vintage cameras', style: 'Flat cartoon', targetSeconds: 30 };
+const episode = { ...sample, kind: 'EPISODE', targetSeconds: 1_200 };
+const quote = (priceCents = 2_000) => ({ priceCents, revisionLimit: 1, deliveryDays: 3, expiresAt: new Date(Date.now() + 3600_000).toISOString() });
+const accept = { quoteVersion: 1 };
+const cancel = { reason: 'No longer needed' };
+let app: FastifyInstance;
+type Identity = { id: string; cookie: string };
+let buyer: Identity, other: Identity, owner: Identity;
+async function identity(role: string) {
+  const token = randomUUID();
+  const m = await db.studioMember.create({
+    data: {
+      role, name: 'Test', email: token + '@example.com', passwordHash: 'unused',
+      sessions: { create: { tokenHash: tokenHash(token), expiresAt: new Date(Date.now() + 3600_000) } },
+    },
+  });
+  return { id: m.id, cookie: 'studio=' + token };
+}
+beforeEach(async () => {
+  const c = { db, env } as AppContainer;
+  app = Fastify();
+  app.setErrorHandler((e, _req, reply) => {
+    if (e instanceof DomainError) return reply.code(e.httpStatus).send({ error: e.code });
+    if (e instanceof ZodError) return reply.code(400).send({ error: 'VALIDATION_ERROR' });
+    return reply.code(500).send({ error: String(e) });
+  });
+  await db.studioBinding.create({ data: { workspaceId: env.STUDIO_ID, kind: 'customer', accounts: true, billingMode: 'sandbox' } });
+  await studioAuth(app, c);
+  await billingOrderRoutes(app, c);
+  [buyer, other, owner] = await Promise.all([identity('CLIENT'), identity('CLIENT'), identity('OWNER')]);
+});
+afterEach(async () => { await app.close(); vi.clearAllMocks(); });
+
+const fund = (amountCents = 100_000, paymentId: string = randomUUID()) =>
+  db.$transaction(tx => creditPayment(tx, { memberId: buyer.id, amountCents, paymentId, eventId: randomUUID() }));
+const balance = () => db.$transaction(tx => ledgerBalance(tx, buyer.id));
+const get = (u: Identity, id = '') => app.inject({ method: 'GET', url: base + (id ? '/' + id : ''), headers: { cookie: u.cookie } });
+const post = (u: Identity, path: string, payload: object = {}) =>
+  app.inject({ method: 'POST', url: base + (path ? '/' + path : ''), headers: { cookie: u.cookie, 'x-studio-action': '1' }, payload });
+async function save(u: Identity, path: string, payload: object = {}): Promise<BillingOrder> {
+  const r = await post(u, path, payload);
+  expect(r.statusCode, r.body).toBe(path ? 200 : 201);
+  return r.json();
+}
+async function quoted(priceCents: number, brief = sample) {
+  const draft = await save(buyer, '', brief);
+  return save(owner, draft.id + '/quote', quote(priceCents));
+}
+async function preview(id: string) {
+  await save(buyer, id + '/accept', accept);
+  await save(owner, id + '/start');
+  return save(owner, id + '/preview');
+}
+
+describe('private prepaid order workflow', () => {
+  it('scopes orders and costs, rejects forged prices and prevents non-buyers or wrong clients from accepting', async () => {
+    const order = await quoted(1_100);
+    expect((await get(other)).json()).toEqual({ orders: [], metrics: null });
+    expect((await get(other, order.id)).statusCode).toBe(404);
+    expect((await post(other, order.id + '/accept', accept)).statusCode).toBe(404);
+    expect((await post(other, order.id + '/cancel', cancel)).statusCode).toBe(404);
+    expect((await post(owner, order.id + '/accept', accept)).statusCode).toBe(403);
+    expect((await post(buyer, order.id + '/quote', quote())).statusCode).toBe(403);
+    expect((await post(buyer, order.id + '/accept', { ...accept, priceCents: 1 })).statusCode).toBe(400);
+    expect((await post(owner, order.id + '/quote', quote(1.5))).statusCode).toBe(400);
+    expect((await post(buyer, '', { ...sample, memberId: other.id })).statusCode).toBe(400);
+    expect((await post(buyer, '', { ...sample, targetSeconds: 45 })).statusCode).toBe(400);
+    expect((await post(buyer, '', { kind: 'SAMPLE', brief: 'A pilot', standard: true })).statusCode).toBe(409);
+    expect((await get(await identity('PRODUCER'))).statusCode).toBe(403);
+    expect((await get(await identity('REVIEWER'))).statusCode).toBe(403);
+    const support = { supportMinutes: 15, operatorCostCents: 390 };
+    await save(owner, order.id + '/support', support);
+    await save(owner, order.id + '/support', support);
+    expect((await get(owner)).json().metrics).toMatchObject(support);
+    expect((await get(buyer, order.id)).json()).toMatchObject({ supportMinutes: null, operatorCostCents: null });
+    expect((await get(buyer)).json().metrics).toBeNull();
+    expect(await db.billingReceipt.count()).toBe(0);
+  });
+
+  it('reserves only the current quote and rejects expired, unfunded and closing accounts', async () => {
+    const { id } = await quoted(1_750);
+    expect((await post(buyer, id + '/accept', accept)).json().error).toBe('INSUFFICIENT_CREDIT');
+    await fund(2_000);
+    const updated = await save(owner, id + '/quote', quote(1_800));
+    expect(updated.quoteVersion).toBe(2);
+    expect((await post(buyer, id + '/accept', accept)).statusCode).toBe(409);
+    await db.billingOrder.update({ where: { id }, data: { expiresAt: new Date(0) } });
+    expect((await post(buyer, id + '/accept', { quoteVersion: 2 })).statusCode).toBe(409);
+    await save(owner, id + '/quote', quote(1_650));
+    await db.billingProfile.create({ data: { memberId: buyer.id, deletionRequestedAt: new Date() } });
+    expect((await post(buyer, id + '/accept', { quoteVersion: 3 })).statusCode).toBe(409);
+    expect((await post(buyer, '', sample)).statusCode).toBe(409);
+    expect((await save(buyer, id + '/cancel', cancel)).status).toBe('CANCELLED');
+    expect(await balance()).toMatchObject({ reservedCents: 0, availableCents: 2_000 });
+  });
+
+  it('limits new briefs without counting old expired quotes as active work', async () => {
+    await db.billingOrder.createMany({
+      data: Array.from({ length: 20 }, () => ({
+        ...sample, memberId: buyer.id, status: 'QUOTED', quoteVersion: 1, priceCents: 100, expiresAt: new Date(0),
+      })),
+    });
+    expect((await post(buyer, '', sample)).statusCode).toBe(429);
+    await db.billingOrder.updateMany({ where: { memberId: buyer.id }, data: { createdAt: new Date(0), status: 'REQUESTED' } });
+    expect((await post(buyer, '', sample)).statusCode).toBe(429);
+    await db.billingOrder.updateMany({ where: { memberId: buyer.id }, data: { status: 'QUOTED' } });
+    expect((await save(buyer, '', sample)).status).toBe('REQUESTED');
+  });
+
+  it('leaves overdue holds visible until the client cancels before production, releasing only once', async () => {
+    await fund(2_000);
+    const { id } = await quoted(1_750);
+    await save(buyer, id + '/accept', accept);
+    await db.billingOrder.update({ where: { id }, data: { acceptedAt: new Date(0), expiresAt: new Date(0) } });
+    expect((await get(buyer, id)).json()).toMatchObject({ status: 'RESERVED', dueAt: '1970-01-04T00:00:00.000Z' });
+    expect(await balance()).toMatchObject({ reservedCents: 1_750, availableCents: 250 });
+    await db.billingProfile.create({ data: { memberId: buyer.id, deletionRequestedAt: new Date() } });
+    await Promise.all([save(buyer, id + '/cancel', cancel), save(buyer, id + '/cancel', cancel)]);
+    expect(await balance()).toMatchObject({ reservedCents: 0, availableCents: 2_000 });
+    expect(await db.billingOrderEvent.count({ where: { orderId: id, action: 'CANCELLED' } })).toBe(1);
+    expect((await post(owner, id + '/start')).statusCode).toBe(409);
+  });
+
+  it('checks the current preview, bounds revisions and charges once on explicit approval, never on timeout', async () => {
+    await fund(10_000);
+    const { id } = await quoted(2_750);
+    const holds = await Promise.all([save(buyer, id + '/accept', accept), save(buyer, id + '/accept', accept)]);
+    expect(holds[0].dueAt).toBeTruthy();
+    expect(await balance()).toMatchObject({ reservedCents: 2_750, availableCents: 7_250 });
+    await save(owner, id + '/start');
+    expect((await post(buyer, id + '/cancel', cancel)).statusCode).toBe(409);
+    const first = await save(owner, id + '/preview');
+    expect(first).toMatchObject({ previewVersion: 1, status: 'IN_REVIEW', downloadUrl: null });
+    expect((await post(other, id + '/approve', { version: 1 })).statusCode).toBe(404);
+    expect(verifyPreview).not.toHaveBeenCalled();
+    await save(buyer, id + '/revise', { version: 1, notes: 'Change the opening.' });
+    const second = await save(owner, id + '/preview');
+    expect(second).toMatchObject({ revisionsUsed: 1, previewVersion: 2 });
+    expect((await post(buyer, id + '/revise', { version: 2, notes: 'One more.' })).statusCode).toBe(409);
+    expect((await post(buyer, id + '/approve', { version: 1 })).statusCode).toBe(409);
+    vi.mocked(verifyPreview).mockRejectedValueOnce(new ConflictError('Missing master'));
+    expect((await post(buyer, id + '/approve', { version: 2 })).statusCode).toBe(409);
+    await db.billingOrder.update({ where: { id }, data: { acceptedAt: new Date(0), expiresAt: new Date(0) } });
+    expect((await get(buyer, id)).json()).toMatchObject({ status: 'IN_REVIEW', downloadUrl: null });
+    expect(await balance()).toMatchObject({ reservedCents: 2_750 });
+    await db.billingProfile.create({ data: { memberId: buyer.id, deletionRequestedAt: new Date() } });
+    expect((await post(buyer, id + '/approve', { version: 2 })).statusCode).toBe(409);
+    await db.billingProfile.update({ where: { memberId: buyer.id }, data: { deletionRequestedAt: null } });
+    const approved = await Promise.all([1, 2].map(() => save(buyer, id + '/approve', { version: 2 })));
+    for (const result of approved) expect(result).toMatchObject({ status: 'DELIVERED', approvedVersion: 2, downloadUrl: base + '/' + id + '/delivery/2/master' });
+    expect(await balance()).toMatchObject({ reservedCents: 0, availableCents: 7_250 });
+    expect(await db.billingReceipt.count({ where: { orderId: id } })).toBe(2);
+    expect(await db.billingOrderEvent.count({ where: { orderId: id, action: 'DELIVERED' } })).toBe(1);
+    expect((await post(owner, id + '/cancel', cancel)).statusCode).toBe(409);
+  });
+
+  it('allocates one paid sample across concurrent quotes and restores it when the winning order is cancelled', async () => {
+    await fund(100_000);
+    for (const price of [1_900, 1_200]) {
+      const { id } = await quoted(price);
+      await preview(id);
+      await save(buyer, id + '/approve', { version: 1 });
+    }
+    const first = await quoted(20_000, episode);
+    const otherQuote = await quoted(20_000, episode);
+    expect(first).toMatchObject({ creditCents: 1_900, totalCents: 18_100 });
+    const competing = await Promise.all([first, otherQuote].map(q => post(buyer, q.id + '/accept', accept)));
+    expect(competing.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    const winner = competing.find(r => r.statusCode === 200)!.json().id;
+    const next = winner === first.id ? otherQuote : first;
+    expect(await balance()).toMatchObject({ reservedCents: 18_100 });
+    await save(buyer, winner + '/cancel', cancel);
+    expect(await balance()).toMatchObject({ reservedCents: 0 });
+    await preview(next.id);
+    await save(buyer, next.id + '/approve', { version: 1 });
+    expect(await quoted(22_000, episode)).toMatchObject({ creditCents: 0, totalCents: 22_000 });
+    expect((await get(owner)).json().metrics).toMatchObject({
+      revenueCents: 21_200, reservedCents: 0, sampleCreditsCents: 1_900, deliveredOrders: 3,
+      repeatClients: 1, repeatEpisodeClients: 0, deliveredEpisodes: 1, cancelledOrders: 1,
+    });
+  });
+
+  it('caps sample credit at the episode price and blocks delivery when funding was reversed', async () => {
+    await fund(2_000, 'one');
+    const sampleOrder = await quoted(2_000);
+    await preview(sampleOrder.id);
+    await save(buyer, sampleOrder.id + '/approve', { version: 1 });
+    const free = await quoted(1_500, episode);
+    expect(free).toMatchObject({ totalCents: 0, creditCents: 1_500 });
+    await preview(free.id);
+    await db.$transaction(tx => refundPayment(tx, { paymentId: 'one', eventId: 'reversed', amountCents: 2_000, refundId: 'refund', reason: 'CHARGEBACK' }));
+    expect((await post(buyer, free.id + '/approve', { version: 1 })).json().error).toBe('CREDIT_REVERSED');
+    expect((await get(buyer, free.id)).json().downloadUrl).toBeNull();
+    await save(owner, free.id + '/cancel', cancel);
+    await fund(2_000);
+    const replacement = await quoted(1_500, episode);
+    await preview(replacement.id);
+    await save(buyer, replacement.id + '/approve', { version: 1 });
+    expect(await db.billingReservation.count()).toBe(1);
+    expect(await balance()).toMatchObject({ availableCents: 0, reservedCents: 0, owedCents: 0 });
+  });
+});

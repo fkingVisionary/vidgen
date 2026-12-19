@@ -261,17 +261,30 @@ function readDisplay(): Promise<void> {
   return displayRead;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+// The cookie can switch in a second tab before the next session poll.
+// Tell billing routes which account this tab is displaying. The server
+// continues to derive every permission from the authenticated session.
+let billingMember: string | undefined;
+export function bindBillingMember(id?: string) {
+  billingMember = id;
+}
+
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const [res] = await Promise.all([
     fetch(path, {
       method,
-      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      headers: {
+        ...(method === 'GET' ? {} : { 'x-studio-action': '1' }),
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(billingMember && path.startsWith('/api/billing') ? { 'x-studio-member': billingMember } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
-    readDisplay(),
+    path.startsWith('/api/studio/reviews') || path.startsWith('/api/billing') ? undefined : readDisplay(),
   ]);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event('studio:unauthorized'));
     const issues = data?.issues?.map((i: { path: string; message: string }) => `${i.path}: ${i.message}`).join('; ');
     throw new ApiError(res.status, issues ? `${data.message} — ${issues}` : (data?.message ?? `HTTP ${res.status}`), data);
   }

@@ -1,0 +1,287 @@
+import { bindBillingMember } from './api.ts';
+import { clearBriefDrafts } from './studio-wizard-drafts.ts';
+import { useQueryClient } from '@tanstack/react-query';
+import { Suspense, lazy, createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { primary, secondary } from './components/ui.ts';
+import { PRODUCT_NAME } from './product.ts';
+
+const StudioMarket = lazy(() => import('./studio-market.tsx').then(m => ({ default: m.StudioMarket })));
+
+export type StudioRole = 'OWNER' | 'PRODUCER' | 'REVIEWER' | 'CLIENT';
+export type StudioUser = { id: string; email: string; name: string; role: StudioRole };
+export interface StudioSessionView {
+  mode: 'legacy' | 'accounts';
+  workspace: { id: string; name: string; kind: 'owner' | 'customer'; storefront?: 'beta' | 'open'; billing?: 'off' | 'sandbox' | 'stripe_test' };
+  user: StudioUser | null;
+}
+
+export const roleName: Record<StudioRole, string> = { OWNER: 'Owner', PRODUCER: 'Producer', REVIEWER: 'Reviewer', CLIENT: 'Client' };
+export const roleDescription: Record<StudioRole, string> = {
+  OWNER: 'Manage the team, run productions, connect channels and publish videos.',
+  PRODUCER: 'Run productions and manage operations. Only owners can manage access, connect channels or publish.',
+  CLIENT: 'Request a quote, fund orders, review your own work and download approved versions.',
+  REVIEWER: 'Watch assigned cuts and leave timecoded notes. No access to production or publishing controls.',
+};
+
+/** The shell can also render on its own, as the original single-operator console. */
+const SessionContext = createContext<StudioSessionView & { logout: () => void }>({
+  mode: 'legacy',
+  workspace: { id: '', name: PRODUCT_NAME, kind: 'owner' },
+  user: null,
+  logout: () => {},
+});
+export const useStudioSession = () => useContext(SessionContext);
+
+/** Unknown or incomplete replies must never fall through to the legacy console. */
+function validSession(session: StudioSessionView) {
+  if (typeof session.workspace?.name !== 'string' || typeof session.workspace.id !== 'string') return false;
+  if (session.workspace.kind !== 'owner' && session.workspace.kind !== 'customer') return false;
+  if (session.user?.role === 'CLIENT' && (session.workspace.kind !== 'customer' ||
+    !['sandbox', 'stripe_test'].includes(session.workspace.billing ?? ''))) return false;
+  if (session.mode === 'legacy') return session.user === null && session.workspace.kind === 'owner';
+  const user = session.user;
+  return session.mode === 'accounts' && (user === null || (
+    typeof user?.id === 'string' && typeof user.name === 'string' && typeof user.email === 'string' && Object.hasOwn(roleName, user.role)
+  ));
+}
+
+/** Keep credentials, invite secrets and password-bearing requests out of the query and mutation caches. */
+export async function accountRequest<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', data?: object): Promise<T> {
+  const response = await fetch(`/api/studio/${path}`, {
+    method,
+    credentials: 'same-origin',
+    mode: 'same-origin',
+    cache: 'no-store',
+    ...(method === 'GET' ? {} : {
+      headers: { 'content-type': 'application/json', 'x-studio-action': '1' },
+      body: JSON.stringify(data ?? {}),
+    }),
+  });
+  const sessionReply = path === 'session' || path === 'login' || path === 'accept';
+  if ((response.status === 204 && !sessionReply) || (path === 'logout' && response.status === 401)) return undefined as T;
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !body) {
+    if (response.status === 401 && path !== 'login' && path !== 'accept' && path !== 'session') {
+      window.dispatchEvent(new Event('studio:unauthorized'));
+    }
+    throw new Error(typeof body?.message === 'string' ? body.message : 'The studio could not complete your request. Please try again.');
+  }
+  if (sessionReply && !validSession(body)) throw new Error('Could not verify access to this workspace.');
+  return body as T;
+}
+
+export function inviteLink(origin: string, token: string) {
+  return `${origin}/#invite=${encodeURIComponent(token)}`;
+}
+
+/** Leave normal anchors such as #judge alone. The token lives only in this tab's component state. */
+export function inviteFromHash(hash: string) {
+  return hash.startsWith('#invite=') ? new URLSearchParams(hash.slice(1)).get('invite') : null;
+}
+
+function AccountCard({ children }: { children: ReactNode }) {
+  return (
+    <main className="grid min-h-dvh place-items-center bg-stone-100 px-4 py-10">
+      <section className="w-full min-w-0 max-w-sm space-y-6 rounded-2xl border border-stone-200 bg-white p-6 shadow-sm [overflow-wrap:anywhere] sm:p-8">
+        <div className="flex items-center gap-2 text-base font-semibold tracking-tight">
+          <img src="/icon.svg" width="28" height="28" alt="" />
+          {PRODUCT_NAME}
+        </div>
+        {children}
+      </section>
+    </main>
+  );
+}
+
+const field = 'mt-1 block min-h-12 w-full min-w-0 rounded-lg border border-stone-300 px-3 text-base font-normal focus:border-slate-600 focus:outline-2 focus:outline-slate-600';
+
+function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { publicEntry?: boolean; workspace: string; token: string | null; onCancel: () => void; onSuccess: (session: StudioSessionView) => void }) {
+  const joining = token !== null;
+  const [visible, setVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    const password = String(fields.get('password'));
+    const name = String(fields.get('name') ?? '').trim();
+    const email = String(fields.get('email') ?? '').trim();
+    if (joining && !name) return setError('Enter a display name.');
+    setError('');
+    setBusy(true);
+    try {
+      const session = joining
+        ? await accountRequest<StudioSessionView>('accept', 'POST', { token, name, password })
+        : await accountRequest<StudioSessionView>('login', 'POST', { email, password });
+      if (session.mode !== 'accounts' || !session.user) throw new Error('Could not sign in. Please try again.');
+      onSuccess(session);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <AccountCard>
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight">{joining ? 'Join the workspace' : 'Sign in'}</h1>
+        <p className="text-sm break-words text-stone-600">{workspace}</p>
+      </div>
+      <form className="space-y-4" onSubmit={submit}>
+        <label className="block text-sm font-medium">
+          {joining ? 'Display name' : 'Email'}
+          {joining ? (
+            <input className={field} name="name" autoComplete="name" required maxLength={80} />
+          ) : (
+            <input className={field} name="email" type="email" autoComplete="username" autoCapitalize="none" maxLength={254} required />
+          )}
+        </label>
+        <div>
+          <label className="block text-sm font-medium" htmlFor="account-password">{joining ? 'Create a password' : 'Password'}</label>
+          <div className="relative">
+            <input id="account-password" name="password" className={`${field} pr-16`} type={visible ? 'text' : 'password'} autoComplete={joining ? 'new-password' : 'current-password'} required minLength={joining ? 12 : undefined} maxLength={128} aria-describedby={joining ? 'password-help' : undefined} />
+            <button type="button" className="absolute inset-y-0 right-0 px-3 text-sm font-medium text-slate-700" aria-label={visible ? 'Hide password' : 'Show password'} onClick={() => setVisible(!visible)}>
+              {visible ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          {joining && <p className="mt-1 text-xs text-stone-600" id="password-help">Use 12 to 128 characters.</p>}
+        </div>
+        {error && <p role="alert" className="text-sm break-words text-red-700">{error}</p>}
+        <button type="submit" className={`${primary} min-h-12 w-full`} disabled={busy}>{busy ? 'Please wait…' : joining ? 'Accept invitation' : 'Sign in'}</button>
+        {joining ? (
+          <button type="button" className="min-h-11 w-full text-sm text-stone-600 underline" disabled={busy} onClick={onCancel}>Sign in with an existing account</button>
+        ) : (
+          <p className="text-center text-xs text-stone-600">New here? {publicEntry ?
+            <a className="inline-flex min-h-11 items-center font-semibold underline" href="/start">Explore the studio</a> :
+            'Ask the workspace owner for an invitation.'}</p>
+        )}
+      </form>
+    </AccountCard>
+  );
+}
+
+/** Mount above the router so even direct page links wait for a resolved session before fetching studio data. */
+export function StudioSession({ children }: { children: ReactNode }) {
+  const client = useQueryClient();
+  const [session, setSession] = useState<StudioSessionView | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    function takeInvite() {
+      const invite = inviteFromHash(window.location.hash);
+      if (invite === null) return;
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+      setToken(/^[A-Za-z0-9_-]{32,128}$/.test(invite) ? invite : '');
+    }
+    takeInvite();
+    window.addEventListener('hashchange', takeInvite);
+    let current = true;
+    accountRequest<StudioSessionView>('session').then(
+      (view) => {
+        if (!current) return;
+        bindBillingMember(view.user?.id);
+        if (!view.user) clearBriefDrafts();
+        setSession(view);
+      },
+      (err: Error) => { if (current) setError(err.message); },
+    );
+    return () => {
+      current = false;
+      window.removeEventListener('hashchange', takeInvite);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (session?.mode !== 'accounts' || !session.user || busy) return;
+    let current = true;
+    function reset() {
+      if (!current) return;
+      current = false;
+      clearBriefDrafts();
+      client.clear();
+      window.location.reload();
+    }
+    // Another tab may have changed the cookie. Recheck before reusing this account's cached views.
+    const check = async () => {
+      if (document.hidden) return;
+      const view = await accountRequest<StudioSessionView>('session').catch(() => null);
+      if (view && (view.user?.id !== session.user?.id || view.user?.role !== session.user?.role || view.workspace.id !== session.workspace.id)) reset();
+    };
+    window.addEventListener('studio:unauthorized', reset);
+    window.addEventListener('pageshow', check);
+    document.addEventListener('visibilitychange', check);
+    const timer = window.setInterval(check, 60_000);
+    return () => {
+      current = false;
+      window.removeEventListener('studio:unauthorized', reset);
+      window.removeEventListener('pageshow', check);
+      document.removeEventListener('visibilitychange', check);
+      window.clearInterval(timer);
+    };
+  }, [client, session, busy]);
+
+  function signIn(view: StudioSessionView) {
+    bindBillingMember(view.user?.id);
+    clearBriefDrafts();
+    client.clear();
+    setToken(null);
+    setSession(view);
+  }
+
+  async function logout() {
+    if (!session || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await accountRequest<void>('logout', 'POST', {});
+      clearBriefDrafts();
+      client.clear();
+      bindBillingMember();
+      setSession({ ...session, user: null });
+      window.history.replaceState(null, '', '/');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!session || busy) return (
+    <AccountCard>
+      {error ? <>
+        <p role="alert" className="text-sm text-red-700">{error}</p>
+        <button className={`${secondary} min-h-11 w-full`} onClick={() => window.location.reload()}>Try again</button>
+      </> : <p role="status" className="text-sm text-stone-600">{busy ? 'Signing out…' : 'Opening workspace…'}</p>}
+    </AccountCard>
+  );
+  if (session.mode === 'accounts' && token !== null && (session.user || !token)) return (
+    <AccountCard>
+      <h1 className="text-xl font-semibold">{token ? 'Switch accounts?' : 'Incomplete invitation'}</h1>
+      {token && session.user ? <>
+        <p className="text-sm break-words">You’re signed in as {session.user.email}. Sign out to use this invitation.</p>
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        <button className={`${primary} min-h-11 w-full`} onClick={logout}>Sign out and continue</button>
+      </> : <p className="text-sm">Ask the owner to send the complete invitation link.</p>}
+      <button className={`${secondary} min-h-11 w-full`} onClick={() => setToken(null)}>Cancel</button>
+    </AccountCard>
+  );
+  if (session.mode === 'accounts' && !session.user && token === null && session.workspace.storefront &&
+      /^\/start(?:\/|$)/.test(window.location.pathname)) return (
+    <Suspense fallback={<p role="status" className="p-6">Opening the studio…</p>}>
+      <StudioMarket onSignIn={() => window.location.assign('/orders')}
+        onJoined={() => window.location.replace('/orders?new=SAMPLE&welcome=1')} />
+    </Suspense>
+  );
+  if (session.mode === 'accounts' && !session.user) return (
+    <SignIn key={token === null ? 'login' : 'join'} workspace={session.workspace.name} publicEntry={!!session.workspace.storefront} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
+  );
+  return (
+    <SessionContext.Provider value={{ ...session, logout }}>
+      {error && <p className="bg-red-50 p-3 text-sm text-red-800" role="alert">Could not sign out. {error}</p>}
+      {children}
+    </SessionContext.Provider>
+  );
+}

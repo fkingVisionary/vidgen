@@ -1,3 +1,4 @@
+import { useStudioSession } from '../studio-account.tsx';
 import { ATTENTION_WORDS } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -45,9 +46,31 @@ const SLOT_NOTES: Record<string, string> = {
 };
 
 export function MorePage() {
+  const { user, workspace } = useStudioSession();
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">More</h1>
+      <section className="space-y-2">
+        <h2 className="break-words text-sm font-semibold tracking-wide text-stone-500 uppercase">{workspace.name}</h2>
+        <LinkList items={[
+          ...(user?.role === 'OWNER' ? [
+            { to: '/audience', label: 'Audience insights', note: 'Compare uploads, inspect retention and plan channel tests' },
+          ] : []),
+          ...(user?.role === 'OWNER' && workspace.billing && workspace.billing !== 'off' ? [
+            { to: '/command', label: 'Command centre', note: 'Daily numbers, interventions and personal deadlines' },
+            { to: '/readiness', label: 'Production readiness', note: 'Verify anthology revisions, match receipts and rehearse delivery' },
+            { to: '/episode-qa', label: 'Full episode QA', note: 'Check story continuity, audio timing, chapters and revisions' },
+            { to: '/economics', label: 'Studio economics', note: 'Production receipts, sustainable prices and weekly capacity' },
+            { to: '/benchmark', label: 'Continuity benchmark', note: 'Compare judge results and correction costs' },
+            { to: '/orders', label: 'Client orders', note: 'Quote requests, review rounds and approved deliveries' },
+            ...(workspace.storefront ? [{ to: '/growth', label: 'Growth', note: 'Acquisition, applications, memberships and retention' }] : []),
+            { to: '/billing', label: 'Billing', note: 'Client balances, allowances and account requests' },
+          ] : []),
+          { to: '/operations', label: 'Operations', note: 'Production health, costs and alerts' },
+          { to: '/reviews', label: user ? 'Reviews & delivery' : 'Delivery', note: user ? 'Review finished versions, read notes and download approved masters' : 'Approve and download finished masters without uploading to YouTube' },
+          ...(user?.role === 'OWNER' ? [{ to: '/team', label: 'Team', note: 'Invite members and manage their access' }] : []),
+        ]} />
+      </section>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold tracking-wide text-stone-500 uppercase">Productions</h2>
         <LinkList

@@ -11,7 +11,7 @@ import { ConflictError, JobRunner, PostgresJobQueue, ProjectService, createMockS
 import { ALL_MOCK, MockAIProvider, buildAssetKey, createProviders, fileStorage, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type StorageProvider } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import sharp from 'sharp';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, SPOKEN_TITLE_REASON, loadEpisodeEvidence } from './packaging.ts';
@@ -1213,6 +1213,36 @@ describe('Gate 2 is absolute: every path to an upload goes through approveEpisod
 });
 
 describe('Gate 2 is absolute: an approved cut is uploaded only while the decision stands, on its channel, once', () => {
+  it.each(['attempt', 'schedule'] as const)('does not claim a stale WAITING publication after its %s changed', async (changed) => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    await dueNow(id);
+    // Pause this poll after it reads the due row. Simulate another process
+    // changing only one field before the poll tries to claim its snapshot.
+    let polled = false;
+    const stale = db.$extends({ query: { publication: {
+      async findFirst({ args, query }) {
+        if (polled) return null;
+        const result = await query(args);
+        polled = true;
+        await db.publication.update({
+          where: { id },
+          data: changed === 'attempt' ? { attempts: { increment: 1 } } : { notBefore: new Date(Date.now() + 60_000) },
+        });
+        return result;
+      },
+    } } });
+    await s.publisherWith({ publisherDb: stale as unknown as Database }).tick();
+    expect(polled).toBe(true);
+    expect(platform.requests).toHaveLength(0);
+    expect(await db.publication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'WAITING', attempts: changed === 'attempt' ? 2 : 1 });
+    await dueNow(id);
+    await s.publisher.tick();
+    expect(platform.puts()).toHaveLength(1);
+  });
+
   it('refuses, before anything is sent, a publication whose episode, cut, channel or approved content is no longer what the owner approved', async () => {
     resetPlatform();
     const s = studio({ platform });
@@ -1954,7 +1984,7 @@ describe("SW-028 at Gate 2: the pilot goes out private; from the channel's secon
 });
 
 describe('a film at Gate 2, as before', () => {
-  it('approves the newest render and uploads its bytes in one PUT, as it always did', async () => {
+  async function filmReady() {
     resetPlatform();
     const s = studio({ platform });
     const channel = await seedSayWhatChannel(db);
@@ -1967,7 +1997,32 @@ describe('a film at Gate 2, as before', () => {
     const asset = await storedAsset(s, { projectId: film.id, kind: 'RENDER', bytes, mimeType: 'video/mp4', durationMs: 240_000 });
     const render = await db.animationRender.create({ data: { projectId: film.id, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', assetId: asset.id, maxCostUsd: 3, checksPassed: true } });
     await db.videoPackage.create({ data: { projectId: film.id, renderId: render.id, titles: ['The Tulip Crash That Never Happened'], description: 'A film (test).', chapters: [], tags: ['history'] } });
+    return { s, film, render, bytes, asset };
+  }
 
+  it('creates one publication and uploads once when two film approvals pass the early check together', async () => {
+    const { s, film, render } = await filmReady();
+    const other = s.publisherWith();
+    const lookup = s.packager.forRender.bind(s.packager);
+    let release!: () => void;
+    const both = new Promise<void>((resolve) => { release = resolve; });
+    let count = 0;
+    vi.spyOn(s.packager, 'forRender').mockImplementation(async (id) => {
+      const pkg = await lookup(id);
+      if (++count === 2) release();
+      await both;
+      return pkg;
+    });
+    const outcomes = await Promise.allSettled([s.publisher, other].map((p) => p.approve(film.id, { privacy: 'unlisted' }, 'owner')));
+    await Promise.all([s.publisher.settled(), other.settled()]);
+    expect(outcomes.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(outcomes.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+    expect(await db.publication.count({ where: { renderId: render.id } })).toBe(1);
+    expect(platform.puts()).toHaveLength(1);
+  });
+
+  it('approves the newest render and uploads its bytes in one PUT, as it always did', async () => {
+    const { s, film, render, bytes, asset } = await filmReady();
     const view = await s.publisher.approve(film.id, { privacy: 'unlisted' }, 'owner');
     expect(view).not.toHaveProperty('episodeCutId');
     expect(view).toMatchObject({ projectId: film.id, renderId: render.id, title: 'The Tulip Crash That Never Happened', privacy: 'unlisted' });

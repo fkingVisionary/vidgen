@@ -1,0 +1,50 @@
+name: Mock episode rehearsal
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      # Install the pinned toolchain and dependencies before isolating the test.
+      # No app image, release script, production seed, secrets or published artifacts.
+      - name: Prepare Node, PostgreSQL, FFmpeg and the Prisma client
+        run: |
+          docker build --progress=plain --tag episode-rehearsal --file - . <<'DOCKERFILE'
+          FROM node:22.22.0-bookworm-slim AS node
+          RUN npm install --global pnpm@10.28.0
+
+          FROM postgres:16-bookworm
+          COPY --from=node /usr/local/ /usr/local/
+          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl ffmpeg fonts-dejavu-core \
+              && rm -rf /var/lib/apt/lists/* && install -d -o postgres -g postgres /rehearsal
+          ENV CHECKPOINT_DISABLE=1 PRISMA_HIDE_UPDATE_MESSAGE=1 ONNXRUNTIME_NODE_INSTALL=skip
+          WORKDIR /rehearsal
+          COPY --chown=postgres:postgres . .
+          USER postgres
+          RUN pnpm install --frozen-lockfile && pnpm db:generate
+          DOCKERFILE
+
+      # The suite uses scripted providers and a fake YouTube client. Loopback is
+      # the only network interface available to the test and its disposable DB.
+      - name: Rehearse the three-story pilot, revision and cancellation offline
+        run: |
+          docker run --rm --network none --entrypoint /bin/bash -i episode-rehearsal -euo pipefail <<'REHEARSAL'
+          data=$(mktemp -d)
+          initdb -D "$data" --auth=trust --locale=C --encoding=UTF8 --username=postgres >/dev/null
+          pg_ctl -D "$data" -l "$data/server.log" -o "-h 127.0.0.1 -k /tmp -F" -w start
+          trap 'pg_ctl -D "$data" -m fast -w stop' EXIT
+          createdb -h 127.0.0.1 -U postgres episode_test
+          export TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/episode_test
+          export DATABASE_URL="$TEST_DATABASE_URL"
+          pnpm exec vitest run --project integration apps/api/src/episode-director-e2e.int.test.ts --reporter=verbose
+          REHEARSAL

@@ -408,8 +408,8 @@ export class ProjectService {
   }
 
   /** Re-run a FAILED or CANCELLED job as a new job (the old row is kept as history). */
-  async retryJob(jobId: string, actor: Actor): Promise<Job> {
-    const job = await this.db.$transaction(async (tx) => {
+  async retryJob(jobId: string, actor: Actor, within?: Tx): Promise<Job> {
+    const retry = async (tx: Tx) => {
       const old = await tx.job.findUnique({ where: { id: jobId } });
       if (!old) throw new NotFoundError('Job', jobId);
       if (old.status !== 'FAILED' && old.status !== 'CANCELLED') {
@@ -451,7 +451,9 @@ export class ProjectService {
       }
       // The retry inherits the failed job's saved progress, so it resumes instead of repeating paid work.
       return this.insertJob(tx, project, old.type, old.languageVersionId, old.input as Prisma.InputJsonValue, actor, old.id, old.checkpoint);
-    });
+    };
+    if (within) return retry(within);
+    const job = await this.db.$transaction(retry);
     await this.onJobQueued?.(job);
     return job;
   }

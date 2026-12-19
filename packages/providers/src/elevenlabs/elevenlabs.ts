@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { ProviderSettingValues, Rate } from '@docengine/core';
 import { audioMetadata, pcmToWav } from '../audio.ts';
+import { guardGeneration, orderManaged, OrderSpendError } from '../order-guard.ts';
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
 import { renderSegments } from '../voice-markup.ts';
 import { normalizeVoiceSettings, sentVoiceSettings, settingProblem } from '../voice-settings.ts';
 import { ELEVENLABS_MODELS, UNKNOWN_MODEL } from './models.ts';
 import { ELEVENLABS_SETTINGS } from './settings.ts';
-import { generateSoundEffect, soundEffectsRate, soundEffectUsd } from './sound-effects.ts';
+import { generateSoundEffect, soundEffectsRate, soundEffectUsd, SOUND_EFFECTS_RATE_MODEL, SOUND_EFFECTS_USD_PER_MINUTE } from './sound-effects.ts';
 import type {
   AudioMetadata,
   CharacterAlignment,
@@ -222,7 +223,12 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
 
   /** A sound effect (sound-effects.ts): one POST, never sent twice; the key never in an error. */
   soundEffect(req: SoundEffectRequest): Promise<SoundEffectResult> {
-    return generateSoundEffect({ apiKey: this.opts.apiKey!, baseUrl: this.baseUrl, timeoutMs: this.timeoutMs, fetch: this.fetchImpl, detail: errorDetail }, req);
+    const request = { ...req };
+    return guardGeneration(this, () => {
+      const units = Math.round(+request.seconds.toFixed(2) * 1000);
+      return { service: 'elevenlabs', operation: 'sound', model: SOUND_EFFECTS_RATE_MODEL, units,
+        maxCostMicros: Math.ceil(units * SOUND_EFFECTS_USD_PER_MINUTE * 1e6 / 60_000) };
+    }, () => generateSoundEffect({ apiKey: this.opts.apiKey!, baseUrl: this.baseUrl, timeoutMs: this.timeoutMs, fetch: this.fetchImpl, detail: errorDetail }, request));
   }
 
   soundEffectUsd(seconds: number): number {
@@ -279,6 +285,19 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
   }
 
   async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
+    const request = { ...req, settings: { ...req.settings } };
+    return guardGeneration(this, () => {
+      const model = request.settings.model;
+      const units = request.text.length;
+      if (!Object.hasOwn(ELEVENLABS_MODELS, model) || !Object.hasOwn(ELEVENLABS_PRICES_PER_1K, model)) {
+        throw new OrderSpendError('No verified price for this narration model.');
+      }
+      const rate = Math.max(this.opts.usdPer1kChars ?? 0, ELEVENLABS_PRICES_PER_1K[model]!);
+      return { service: 'elevenlabs', operation: 'speech', model, units, maxCostMicros: Math.ceil(units * rate * 1000) };
+    }, () => this.narrate(request));
+  }
+
+  private async narrate(req: NarrationRequest): Promise<NarrationResult> {
     const model = req.settings.model;
     const caps = this.capabilities(model);
     if (!req.text.trim()) throw new ProviderError('elevenlabs', 'Narration text is empty', false);
@@ -425,7 +444,7 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
     const op = path.split('?')[0]!.replace(/\/[A-Za-z0-9]{16,}(?=\/|$)/g, '/{id}');
     const { signal } = opts;
     const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
-    const retries = opts.retries ?? this.maxRetries;
+    const retries = orderManaged(this) ? 0 : opts.retries ?? this.maxRetries;
     for (let attempt = 0; ; attempt++) {
       const attempts = attempt + 1;
       let res: Response | undefined;
@@ -434,6 +453,7 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
         const timeout = AbortSignal.timeout(timeoutMs);
         res = await this.fetchImpl(`${this.baseUrl}${path}`, {
           method,
+          ...(orderManaged(this) && { redirect: 'error' }),
           headers: { 'xi-api-key': this.opts.apiKey!, accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

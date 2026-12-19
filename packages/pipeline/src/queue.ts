@@ -1,4 +1,27 @@
-import type { Database, Job } from '@docengine/database';
+import { Prisma, type Database, type Job, type Tx } from '@docengine/database';
+
+export type WorkerLane = 'all' | 'production' | 'preview';
+
+// Matches isSampleInput in @docengine/animation. Sound previews, episode
+// frames and storyboard renders stay in production. IS TRUE handles SQL NULL.
+const SAMPLE = Prisma.sql`(j.type = 'ANIMATION_RENDER' AND jsonb_typeof(j.input) = 'object' AND j.input ? 'sample') IS TRUE`;
+const laneFilter = {
+  all: Prisma.empty,
+  production: Prisma.sql`AND NOT (${SAMPLE})`,
+  preview: Prisma.sql`AND ${SAMPLE}`,
+};
+
+/** Across a studio's private database. No project or channel details are fetched. */
+export async function sampleInProgress(db: Tx, includeQueued: boolean): Promise<boolean> {
+  const [row] = await db.$queryRaw<{ busy: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM jobs j
+      WHERE ${includeQueued ? Prisma.sql`j.status IN ('RUNNING','QUEUED')` : Prisma.sql`j.status = 'RUNNING'`}
+      AND ${SAMPLE}) AS busy`;
+  return row!.busy;
+}
+
+/** The claim as observed in a single scan, without a job's inputs, results or potentially large checkpoint. */
+export type JobClaim = Pick<Job, 'id' | 'type' | 'projectId' | 'attempts' | 'maxAttempts' | 'lockedAt' | 'lockedBy'>;
 
 /**
  * How queued jobs reach workers. The `jobs` table is always the source of
@@ -18,28 +41,43 @@ export interface JobQueue {
    * project whose channel is not ACTIVE (paused or archived): it waits, QUEUED, until the channel is active again.
    */
   claim(workerId: string): Promise<Job | null>;
-  /** Refresh the lock of a running job so it is not treated as abandoned. */
-  heartbeat(jobId: string, workerId: string): Promise<void>;
+  /** False means that this attempt no longer owns the job. */
+  heartbeat(jobId: string, workerId: string, attempt: number): Promise<boolean>;
   /** RUNNING jobs whose worker stopped heart-beating for longer than `lockTimeoutMs`. */
-  findAbandoned(lockTimeoutMs: number): Promise<Job[]>;
+  findAbandoned(lockTimeoutMs: number): Promise<JobClaim[]>;
 }
 
 export class PostgresJobQueue implements JobQueue {
-  readonly name = 'postgres';
+  readonly name: string;
 
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, private readonly lane: WorkerLane = 'all') {
+    this.name = lane === 'all' ? 'postgres' : 'postgres:' + lane;
+  }
 
   async notify(): Promise<void> {
     // Polling transport: workers will find the row.
   }
 
   async claim(workerId: string): Promise<Job | null> {
+    if (this.lane !== 'preview') return this.claimNext(this.db, workerId);
+    // A rolling deploy can have multiple preview replicas. Serialise only
+    // their short claims, never their renders. A fresh snapshot after the
+    // lock sees a preceding claim, including a retried or requeued sample.
+    return this.db.$transaction(async (tx) => {
+      const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended('docengine:preview-claim', 0)) AS acquired`;
+      if (!lock?.acquired || await sampleInProgress(tx, false)) return null;
+      return this.claimNext(tx, workerId);
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  private async claimNext(db: Tx, workerId: string): Promise<Job | null> {
     // SKIP LOCKED lets any number of workers poll concurrently without ever
     // claiming the same job twice. Times use the database clock throughout.
     // A job of a project whose channel is paused or archived is not claimed:
     // it stays QUEUED, and is claimed as normal once the channel is active
     // again. A project in no channel is held by nothing.
-    const rows = await this.db.$queryRaw<{ id: string }[]>`
+    const rows = await db.$queryRaw<{ id: string; attempts: number }[]>`
       UPDATE jobs
          SET status = 'RUNNING',
              attempts = attempts + 1,
@@ -50,6 +88,7 @@ export class PostgresJobQueue implements JobQueue {
        WHERE id = (
          SELECT j.id FROM jobs j
           WHERE j.status = 'QUEUED' AND j.run_after <= now()
+            ${laneFilter[this.lane]}
             AND NOT EXISTS (
               SELECT 1 FROM projects p JOIN channels c ON c.id = p.channel_id
                WHERE p.id = j.project_id AND c.status <> 'ACTIVE'
@@ -58,23 +97,24 @@ export class PostgresJobQueue implements JobQueue {
           FOR UPDATE OF j SKIP LOCKED
           LIMIT 1
        )
-      RETURNING id`;
-    const id = rows[0]?.id;
-    return id ? this.db.job.findUnique({ where: { id } }) : null;
+      RETURNING id, attempts`;
+    const claim = rows[0];
+    return claim ? db.job.findFirst({ where: { ...claim, status: 'RUNNING', lockedBy: workerId } }) : null;
   }
 
-  async heartbeat(jobId: string, workerId: string): Promise<void> {
-    await this.db.$executeRaw`
+  async heartbeat(jobId: string, workerId: string, attempt: number): Promise<boolean> {
+    const changed = await this.db.$executeRaw`
       UPDATE jobs SET locked_at = now()
-       WHERE id = ${jobId}::uuid AND status = 'RUNNING' AND locked_by = ${workerId}`;
+       WHERE id = ${jobId}::uuid AND status = 'RUNNING' AND locked_by = ${workerId} AND attempts = ${attempt}`;
+    return changed === 1;
   }
 
-  async findAbandoned(lockTimeoutMs: number): Promise<Job[]> {
-    const rows = await this.db.$queryRaw<{ id: string }[]>`
-      SELECT id FROM jobs
+  async findAbandoned(lockTimeoutMs: number): Promise<JobClaim[]> {
+    return this.db.$queryRaw<JobClaim[]>`
+      SELECT id, type::text AS type, project_id AS "projectId", attempts, max_attempts AS "maxAttempts",
+             locked_at AS "lockedAt", locked_by AS "lockedBy" FROM jobs j
        WHERE status = 'RUNNING'
+         ${laneFilter[this.lane]}
          AND locked_at < now() - (${Math.round(lockTimeoutMs)}::int * interval '1 millisecond')`;
-    if (rows.length === 0) return [];
-    return this.db.job.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
   }
 }

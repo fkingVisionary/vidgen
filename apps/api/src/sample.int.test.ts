@@ -140,9 +140,9 @@ afterEach(async () => {
   open = [];
 });
 
-async function start(o: { mockAI?: boolean } = {}) {
+async function start(o: { mockAI?: boolean; lane?: 'production' } = {}) {
   // Sounds shared across videos (SFX_REUSE_ACROSS_VIDEOS): the setting reaches a sample's render as it does a storyboard's.
-  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5', SFX_REUSE_ACROSS_VIDEOS: 'true' });
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5', SFX_REUSE_ACROSS_VIDEOS: 'true', WORKER_LANE: o.lane });
   const base = createProviders(ALL_MOCK);
   const ai = new SampleAI();
   const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...base, ...(o.mockAI ? {} : { ai, image: new PricedImages(0.02) }) } });
@@ -174,6 +174,35 @@ const dump = async (name: string, data: unknown) => {
 };
 
 describe("a channel's sample, through its routes (MOCK voice, storage and images, a scripted AI)", () => {
+  it('preview lane admits one sample beside a render only with a healthy dedicated worker', { timeout: 120_000 }, async () => {
+    const s = await start({ lane: 'production' });
+    const seeded = await seedSayWhat(db, s.c.providers.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(seeded.reason);
+    const ref = SAY_WHAT_CHANNEL.slug;
+    const request = (maxCostUsd = 5) => s.call('POST', `/api/channels/${ref}/sample`, { maxCostUsd });
+    const film = await s.c.projects.createProject({ ...tulipInput, title: 'Unreleased production' }, 'test');
+    const render = await db.job.create({ data: { projectId: film.id, type: 'ANIMATION_RENDER', phaseSeq: 0, input: { storyboardId: 'full' } } });
+    expect(await s.c.queue.claim('film')).toMatchObject({ id: render.id });
+    expect((await request()).json()).toMatchObject({ error: 'BLOCKED', message: expect.stringMatching(/offline/) });
+    await db.studioHeartbeat.create({ data: { id: 'preview:1', role: 'preview', startedAt: new Date(0), seenAt: new Date(0) } });
+    expect((await s.view(ref)).refused).toMatch(/offline/);
+    await db.studioHeartbeat.update({ where: { id: 'preview:1' }, data: { seenAt: new Date() } });
+    const view = await s.view(ref);
+    expect([null, 'OVER_CAP']).toContain(view.refusedCode);
+    expect(view.sample).toBeNull();
+    expect(JSON.stringify(view)).not.toContain(film.title);
+    expect((await request(0.01)).json()).toMatchObject({ error: 'OVER_CAP' });
+    const taps = await Promise.all([request(), request()]);
+    expect(taps.map((t) => t.statusCode).sort()).toEqual([202, 409]);
+    expect(taps.find((t) => t.statusCode === 409)!.json()).toMatchObject({ error: 'SAMPLE_RUNNING' });
+    expect(taps.map((t) => t.body).join('')).not.toContain(film.title);
+    expect(await s.c.queue.claim('film')).toBeNull();
+    const claimed = await new PostgresJobQueue(db, 'preview').claim('preview');
+    expect(claimed).toMatchObject({ type: 'ANIMATION_RENDER', input: { sample: { channelId: seeded.channelId } } });
+    expect(await db.job.findUnique({ where: { id: render.id } })).toMatchObject({ lockedBy: 'film', attempts: 1, status: 'RUNNING' });
+    expect(await db.providerCall.count()).toBe(0);
+  });
+
   it('202, its progress while it runs, then DONE with a streamed video, the narrator, captions and a spend inside the cap; one at a time; a double tap starts one', { timeout: 900_000 }, async () => {
     const s = await start();
     const seeded = await seedSayWhat(db, s.c.providers.storage, { voice: VOICE });
