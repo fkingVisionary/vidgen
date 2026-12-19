@@ -1,5 +1,5 @@
 import { admissionQueue } from './order-admission.ts';
-import { change, checkProfile, createBrief, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
+import { catalogueOffer, change, checkProfile, createBrief, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
 import { registerSeries, requireSeriesBudget } from './order-series.ts';
 import { registerProtection, requireUnblocked } from './order-protection.ts';
 import { requireIntake, studioHealth } from './order-health.ts';
@@ -153,7 +153,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       adaptive: c.env.STUDIO_PRICING === 'adaptive' || undefined, nativeSamples: c.env.STUDIO_NATIVE_SAMPLES || undefined,
       intakeVersion: owner && automation ? binding.intakeVersion : undefined,
       safetyStopped: owner && !!binding.safetyStopId || undefined,
-      standardOffer: c.env.STUDIO_STANDARD_OFFER, automation, paused, intakeClosed: binding.intakeClosed || undefined };
+      standardOffer: await catalogueOffer(db, c.env), automation, paused, intakeClosed: binding.intakeClosed || undefined };
   });
   app.get(root + '/health', async req => {
     actor(req, 'OWNER');
@@ -280,7 +280,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       requireStatus(o, 'QUOTED');
       await checkProfile(tx, o.memberId);
       await requireUnblocked(tx, o.memberId);
-      if (!rights && (c.env.STUDIO_REQUIRE_RIGHTS || c.env.STUDIO_FULFILLMENT === 'native')) {
+      if (!rights && (c.env.STUDIO_STOREFRONT !== 'closed' || c.env.STUDIO_REQUIRE_RIGHTS || c.env.STUDIO_FULFILLMENT === 'native')) {
         throw new ConflictError('Confirm that you have permission to use the materials in this order.');
       }
       if (!o.priceCents || !o.expiresAt) throw new ConflictError('Request a new quote before accepting.');
@@ -289,7 +289,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const amountCents = o.priceCents - o.creditCents;
       // Never silently change an issued quote. A higher forecast can block
       // acceptance only. A fresh total always requires new client approval.
-      if (c.env.STUDIO_PRICING === 'adaptive') {
+      if (c.env.STUDIO_PRICING === 'adaptive' || c.env.STUDIO_STOREFRONT !== 'closed') {
         assertAffordable(c.env, o, await forecast(tx, c.env, o, 0, credit.creditCents));
       }
       // Acceptance is the only transition into paid work. Serialize across buyers,

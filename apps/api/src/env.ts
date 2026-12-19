@@ -84,6 +84,11 @@ export const EnvSchema = z
     // Billing is optional and confined to test funds in dedicated customer studios.
     STUDIO_BILLING: opt(z.enum(['off', 'sandbox', 'stripe_test']).default('off')),
     STUDIO_STANDARD_OFFER: opt(StandardOffer.optional()),
+    STUDIO_STOREFRONT: opt(z.enum(['closed', 'beta', 'open']).default('closed')),
+    STUDIO_PLAN_CAPACITY: opt(z.coerce.number().int().min(0).max(10000).default(0)),
+    STUDIO_PLAN_PROTECTED: opt(z.coerce.number().int().min(0).max(10000).default(0)),
+    STUDIO_PLAN_RECOVERY: opt(z.coerce.number().int().min(0).max(10000).default(0)),
+    STUDIO_PLAN_GRACE_DAYS: opt(z.coerce.number().int().min(0).max(31).default(7)),
     STUDIO_RESERVED_SLOTS: opt(z.coerce.number().int().min(0).max(999).default(0)),
     STUDIO_AUTO_RECOVERIES: opt(z.coerce.number().int().min(0).max(5).default(2)),
     STUDIO_REPORT_TIMEZONE: opt(z.string().max(80).refine(zone => {
@@ -324,6 +329,10 @@ export const EnvSchema = z
     }
     if (env.STUDIO_BILLING !== 'off' && (env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts')) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_BILLING'], message: 'Billing requires a dedicated customer studio using individual accounts.' });
+    }
+    if (env.STUDIO_STOREFRONT !== 'closed' && (env.STUDIO_BILLING !== 'sandbox' || env.STUDIO_FULFILLMENT !== 'rehearsal' ||
+      env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts' || !env.STUDIO_STANDARD_OFFER)) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_STOREFRONT'], message: 'The storefront requires an isolated customer rehearsal with accounts, sandbox billing and a standard offer.' });
     }
     if (env.STUDIO_RESERVED_SLOTS >= env.STUDIO_ORDER_LIMIT) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_RESERVED_SLOTS'], message: 'Leave at least one customer slot within STUDIO_ORDER_LIMIT.' });

@@ -79,6 +79,10 @@ async function simulateEvent(c: AppContainer, actorId: string, input: z.infer<ty
       throw new ConflictError('Complete or withdraw the account closure first.');
     }
     const [{ at: now }] = await tx.$queryRaw<[{ at: Date }]>`SELECT clock_timestamp() AS at`;
+    if (['MONTHLY', 'FAIL', 'CANCEL'].includes(action) &&
+        await tx.studioPlan.count({ where: { memberId, status: { not: 'canceled' } } })) {
+      throw new ConflictError('Manage this membership from the subscription panel. A manual allowance could duplicate its funding.');
+    }
     const periodEnd = profile?.sandboxPeriodEnd ?? null;
     const paid = periodEnd && periodEnd > now;
     const setPlan = (sandboxStatus: string, sandboxPeriodEnd: Date | null) => tx.billingProfile.upsert({
@@ -97,7 +101,10 @@ async function simulateEvent(c: AppContainer, actorId: string, input: z.infer<ty
       const { lot } = await tx.billingReceipt.findUniqueOrThrow({ where: { id: remaining.receiptId }, select: { lot: true } });
       if (!lot || lot.memberId !== memberId) throw new ConflictError('This payment is unavailable.');
       await refundPayment(tx, { memberId, amountCents: remaining.amountCents, paymentId: lot.paymentId, eventId, refundId: eventId });
-      if (lot?.expiresAt && +lot.expiresAt === Number(periodEnd)) await setPlan('canceled', now);
+      if (lot.paymentId.startsWith('membership:')) {
+        const { cancelRefundedPlan } = await import('./studio-plans.ts');
+        await cancelRefundedPlan(tx, memberId, lot.paymentId);
+      } else if (lot.expiresAt && +lot.expiresAt === Number(periodEnd)) await setPlan('canceled', now);
     } else {
       // A failed renewal creates no new funds. An already paid allowance keeps its original expiry.
       await setPlan(action === 'FAIL' ? 'past_due' : paid ? 'ending' : 'canceled', periodEnd);
@@ -149,6 +156,10 @@ async function closeClient(c: AppContainer, actorId: string, memberId: string) {
     // Keep amounts, dates and independent processor references for reconciliation.
     await tx.studioSession.deleteMany({ where: { memberId } });
     await tx.studioSeries.deleteMany({ where: { memberId } });
+    await tx.studioPlan.deleteMany({ where: { memberId } });
+    await tx.studioPlanEvent.updateMany({ where: { memberId }, data: { feedback: null } });
+    const email = (await tx.studioMember.findUniqueOrThrow({ where: { id: memberId }, select: { email: true } })).email;
+    await tx.studioProspect.deleteMany({ where: { OR: [{ memberId }, { email, memberId: null }] } });
     await tx.studioCase.updateMany({ where: { memberId }, data: { message: '[removed]', resolution: null, redactedAt: new Date() } });
     await tx.billingOrderEvent.updateMany({ where: { order: { memberId } }, data: { details: {} } });
     await tx.billingDelivery.updateMany({ where: { order: { memberId } }, data: { snapshot: {} } });
@@ -179,7 +190,9 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
       accounts.push(await db.$transaction(async tx => {
         const { billingProfile: p, ...member } = await client(tx, memberId, user.role === 'OWNER');
         const refunds = user.role === 'OWNER' && mode === 'sandbox' ? await refundablePayments(tx, memberId) : undefined;
-        return { ...member, refundablePayments: refunds, deletionRequestedAt: p?.deletionRequestedAt?.toISOString() ?? null,
+        const membership = user.role === 'OWNER' && mode === 'sandbox'
+          ? await tx.studioPlan.findUnique({ where: { memberId }, select: { tier: true, status: true } }) : null;
+        return { ...member, ...(membership && membership.status !== 'canceled' ? { membership } : {}), refundablePayments: refunds, deletionRequestedAt: p?.deletionRequestedAt?.toISOString() ?? null,
           plan: await plan(c, tx, memberId, p), ...await ledgerBalance(tx, memberId) };
       }));
     }
@@ -216,7 +229,12 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
         where: { memberId, category: { in: ['REFUND', 'DISPUTE', 'RIGHTS'] } }, orderBy: { createdAt: 'asc' },
         select: { orderId: true, category: true, createdAt: true, resolvedAt: true, message: true, resolution: true },
       });
-      return { exportedAt: new Date(), series, support, currency: 'USD', mode, profile, orders, receipts, brandKit, creativeMemory, updatesSeenAt,
+      const onboarding = await tx.studioProspect.findUnique({ where: { memberId },
+        select: { config: true, contact: true, segment: true, source: true, campaign: true, referral: true, joinedAt: true } });
+      const membership = await tx.studioPlan.findUnique({ where: { memberId } });
+      const changes = await tx.studioPlanEvent.findMany({ where: { memberId }, orderBy: { createdAt: 'asc' },
+        select: { action: true, amountCents: true, tier: true, feedback: true, createdAt: true } });
+      return { exportedAt: new Date(), series, support, onboarding, membership, changes, currency: 'USD', mode, profile, orders, receipts, brandKit, creativeMemory, updatesSeenAt,
         deletionRequestedAt: p?.deletionRequestedAt ?? null, plan: await plan(c, tx, memberId, p) };
     });
     return reply.header('content-disposition', 'attachment; filename="studio-account.json"').send(body);
@@ -251,6 +269,14 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
     return { closed: true };
   });
 
+  if (c.env.STUDIO_STOREFRONT !== 'closed') {
+    const { registerProspects } = await import('./studio-prospects.ts');
+    const { registerGrowth } = await import('./studio-growth.ts');
+    const { registerPlans } = await import('./studio-plans.ts');
+    registerProspects(app, c);
+    registerGrowth(app, c);
+    registerPlans(app, c);
+  }
   const { billingOrderRoutes } = await import('./billing-orders.ts');
   const { billingDeliveryRoutes } = await import('./billing-delivery.ts');
   await billingOrderRoutes(app, c);

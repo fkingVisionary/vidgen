@@ -56,3 +56,5 @@ export * from './studio-schedule.ts';
 export * from './studio-series.ts';
 export * from './studio-simulation.ts';
 export * from './studio-protection.ts';
+export * from './studio-plans.ts';
+export * from './studio-growth.ts';

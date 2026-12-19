@@ -63,6 +63,18 @@ function schedule(c: AppContainer, now: number, signal: AbortSignal): Task[] {
       const { prepareSeriesQuotes } = await import('./order-series.ts');
       return prepareSeriesQuotes(c);
     } });
+    if (env.STUDIO_STOREFRONT !== 'closed') {
+      tasks.push({ name: 'membership renewals', due: now, every: 60_000, run: async () => {
+        const { renewPlans } = await import('./studio-plans.ts');
+        return renewPlans(c);
+      } });
+    }
+    if (env.STUDIO_FULFILLMENT === 'rehearsal' && env.STUDIO_BILLING === 'sandbox') {
+      tasks.push({ name: 'expire applications', due: now + 45_000, every: DAY_MS, run: async () => {
+        const { expireProspects } = await import('./studio-showcase.ts');
+        return expireProspects(c);
+      } });
+    }
     if (env.STUDIO_RETENTION_DAYS) tasks.push({ name: 'studio retention', due: now + 30_000, every: DAY_MS, run: async () => {
       const { expireStudioRecords } = await import('./order-retention.ts');
       return expireStudioRecords(c);

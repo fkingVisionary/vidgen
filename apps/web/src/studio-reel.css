@@ -1,0 +1,194 @@
+.studio-reel {
+  --reel-paper: #f6f3e7;
+  --reel-signal: #f7b773;
+  container-type: inline-size;
+  color: var(--reel-paper);
+  min-width: 0;
+  width: 100%;
+}
+
+.studio-reel :is(button, summary) {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
+}
+
+.studio-reel :is(button, summary):focus-visible, .studio-reel .reel-play:focus-visible {
+  outline: 2px solid var(--reel-signal);
+  outline-offset: -2px;
+}
+
+.reel-screen {
+  --reel-inset: 4cqi;
+  --reel-time: 10s;
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  aspect-ratio: 16/9;
+  background: #15323a;
+  isolation: isolate;
+}
+
+.reel-screen .reel-frame, .reel-grain, .studio-reel .reel-play {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.reel-grain { opacity: .36; mix-blend-mode: overlay; pointer-events: none; }
+
+.reel-label {
+  position: absolute;
+  top: var(--reel-inset);
+  left: var(--reel-inset);
+  padding: .43em .75em;
+  background: rgb(6 21 29 / 68%);
+  border-radius: 4px;
+  font: 600 clamp(.58rem, 1.8cqi, .75rem)/1.2 system-ui, sans-serif;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+
+.studio-reel .reel-play {
+  display: flex;
+  align-items: flex-end;
+  gap: 2.7cqi;
+  padding: var(--reel-inset) var(--reel-inset) 6cqi;
+  background: linear-gradient(transparent 56%, rgb(2 12 21 / 88%));
+  border-radius: inherit;
+}
+
+.studio-reel .reel-play > span {
+  display: grid;
+  place-items: center;
+  width: 9cqi;
+  height: 9cqi;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  background-color: rgb(10 26 36 / 39%);
+}
+
+.studio-reel .reel-play:hover > span {
+  color: #101617;
+  background-color: var(--reel-paper);
+  border-color: var(--reel-paper);
+}
+
+.reel-play svg { width: 40%; height: 40%; }
+.reel-play strong {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-weight: 400;
+  line-height: 9cqi;
+  font-size: 6.6cqi;
+  letter-spacing: -.035em;
+}
+.reel-play small {
+  margin-left: auto;
+  font: 500 clamp(.65rem, 2.2cqi, .85rem)/9cqi ui-monospace, monospace;
+}
+
+.reel-track {
+  position: absolute;
+  inset: auto var(--reel-inset) 3cqi;
+  background-color: rgb(255 255 255 / 38%);
+  height: 2px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.reel-track > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--reel-signal);
+  transform-origin: left;
+  animation: reel-elapse var(--reel-time) linear both;
+}
+
+.reel-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3cqi;
+}
+
+.studio-reel .reel-choices button, .studio-reel summary {
+  min-height: 44px;
+  display: flex;
+  gap: 1.7cqi;
+  align-items: center;
+  color: #b4c4be;
+  font-size: clamp(.78rem, 2.6cqi, .96rem);
+}
+
+.studio-reel .reel-choices button {
+  min-height: max(44px, 10cqi);
+  border-bottom: 1px solid #ffffff38;
+}
+
+.reel-choices span {
+  font: .86em ui-monospace, monospace;
+  opacity: .78;
+}
+
+.studio-reel .reel-choices :is([aria-pressed='true'], button:hover) {
+  color: var(--reel-paper);
+  border-color: var(--reel-signal);
+}
+
+.studio-reel .reel-choices [aria-pressed='true'] span,
+.studio-reel summary:hover, .studio-reel details button { color: var(--reel-signal); }
+
+.studio-reel summary { justify-content: space-between; list-style: none; }
+.studio-reel summary::-webkit-details-marker { display: none; }
+.studio-reel summary span { font-size: 1.35em; }
+.studio-reel details[open] summary span { transform: rotate(45deg); }
+.studio-reel details div { line-height: 1.5; font-size: .96rem; }
+.studio-reel details p { margin: .6em 0; }
+.studio-reel details strong { margin-right: .5em; font-weight: 600; color: #b4c4be; }
+.studio-reel details button { display: inline-flex; align-items: center; gap: .6em; min-height: 44px; }
+.studio-reel details button:hover { text-decoration: underline; }
+
+@keyframes reel-elapse { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* No automatic playback. A reduced-motion preview keeps the illustration still. */
+@media (prefers-reduced-motion: no-preference) {
+  .reel-screen .reel-frame { transform-origin: 65% 47%; animation: reel-dolly var(--reel-time) ease-in-out both; }
+  .reel-sun { animation: reel-dusk var(--reel-time) linear both; }
+  .reel-glitter { animation: reel-shimmer 1s ease-in-out alternate 10; }
+  .reel-light { transform-origin: 680px 112px; animation: reel-beacon 5s ease-in-out 2 both; }
+  .reel-gulls { animation: reel-soar var(--reel-time) ease-in-out both; }
+  .reel-sail { animation: reel-cross var(--reel-time) linear both; }
+  .reel-caravan { animation: reel-travel var(--reel-time) linear both; }
+  .reel-stride {
+    transform-box: fill-box;
+    transform-origin: center top;
+    animation: reel-step 2.5s ease-in-out 4;
+  }
+  .reel-stride-back { animation-direction: reverse; }
+  .reel-shoal { animation: reel-dive var(--reel-time) ease-in-out both; }
+  .reel-whales { animation: reel-swim var(--reel-time) ease-in-out both; }
+  .reel-bubbles { animation: reel-air var(--reel-time) linear both; }
+}
+
+.reel-screen[data-playing='false'] :is(.reel-track span, .reel-frame, g, path) { animation-play-state: paused; }
+
+@keyframes reel-dolly { to { transform: scale(1.1); } }
+@keyframes reel-dusk { to { transform: translateY(44px); } }
+@keyframes reel-shimmer { to { opacity: .52; transform: translateX(4px); } }
+@keyframes reel-beacon {
+  0%, 100% { opacity: .65; transform: scaleY(.6); }
+  25%, 68% { opacity: 0; transform: scaleY(1); }
+}
+@keyframes reel-soar { 45% { transform: translate(-53px, -36px); } to { transform: translate(-125px, -22px); } }
+@keyframes reel-cross { to { transform: translateX(87px); } }
+@keyframes reel-travel { to { transform: translate(-26px, 4px); } }
+@keyframes reel-step {
+  25% { transform: translateY(-2px) skewX(-11deg); }
+  75% { transform: skewX(10deg); }
+}
+@keyframes reel-dive { to { transform: translate(-216px, 46px); } }
+@keyframes reel-swim { to { transform: translate(-90px, -28px); } }
+@keyframes reel-air { to { transform: translate(5px,-75px); } }

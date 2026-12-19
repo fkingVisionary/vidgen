@@ -1,0 +1,68 @@
+# Try customer acquisition and memberships
+
+The storefront and membership service are off by default. They run only in a dedicated customer rehearsal with individual accounts, sandbox credit and a standard offer. An open storefront lets a signed-out visitor create a **client** account. It provides no path to native rendering, real payments, email delivery, payouts or publishing. Keep this test workspace separate from personal production. Use fictional details and a unique test password.
+
+## Walk through a sale
+
+After [building the local rehearsal](STUDIO_REHEARSAL.md), run `pnpm studio:rehearsal`. The launcher creates a disposable database and prints an owner login, a funded buyer and a signed-out storefront URL. Use separate browser profiles. Cookies can be shared across loopback ports.
+
+1. As the owner, open **More → Growth → Campaigns**. Choose a landing page, add a source, campaign slug and optional referral code. Copy the link to a signed-out test browser. The three audience pages are `/start/creators`, `/start/channels` and `/start/agencies`. A sample path is `/start/channels?utm_source=newsletter&utm_campaign=pilot&ref=studio`.
+2. Explore the three original concept reels and compare the script with the illustrated scenes. These are local illustrations. The browser voice preview illustrates pace and tone. A sample order in this environment produces a marked test clip with synthetic sound.
+3. Set a channel, niche and first topic. Pick a frequency, visual direction and voice. The planner estimates four weeks using the studio's current standard duration and prices. Other durations require a separate custom quote. Saving a reminder request is optional. No emails leave the studio.
+4. In open mode, create a new test account. Confirm the topic, brand and narration in the sample wizard. Registration saves a brief without ordering anything. The initial wallet is empty. Request a quote, fund the exact shortfall, confirm rights and explicitly reserve the amount. Quote submission and a top-up are separate from production approval.
+5. Review the preview, approve delivery and request a full episode from the same sample. Review its topic, brand and one-time sample credit. In the launcher, the US$18 sample reduces the first eligible US$32 episode to US$14. The gross price stays the same when a buyer earns the credit.
+6. In **Billing**, compare monthly plans, review usage and download test invoices. Try changing tiers, pausing, resuming and cancelling. A subscription funds a wallet. Every quote still requires individual approval. The four-week outline, referral link and reminder preference are also available in Billing.
+7. As the owner, review **Growth**. Check conversion, campaign results, active memberships, held credit and recorded delivery contribution. The retention tab shows suggested actions and consented drafts. No transport is connected.
+8. Stop the launcher with Ctrl+C. Temporary data and test media are deleted. Downloads remain in the browser's download folder.
+
+For private beta, run `pnpm studio:rehearsal --beta` instead. Submit an application, then use **Growth → Access** in the owner browser to approve it. Open the private invitation in the applicant's browser and choose a password. Invitations last 48 hours. Creating a replacement invalidates the previous link. Archiving an application removes the linked invitation and redacts the application. Sharing an invitation is an explicit owner action. The studio never automatically messages applicants.
+
+## Funding and capacity
+
+| Offer | Monthly wallet credit | Terms |
+| --- | --- | --- |
+| Individual order | None | One-off credit covers the exact shortfall for a current quote. |
+| Creator | 2 × standard episode price | A new funded period starts on confirmation. |
+| Growth | 4 × standard episode price | A change to an existing plan takes effect at renewal. |
+| Studio | 8 × standard episode price | Full plans can be waitlisted without collecting credit. |
+
+Plans use the standard unit price without volume discounts. The episode count is an illustration at today's price. Custom quotes, samples and credits can change how many episodes the balance covers. Joining a waitlist never starts a subscription. The buyer must review and confirm an available offer.
+
+The studio rechecks the plan version, quoted amount, account status, price, capacity and spending limits inside the transaction. It counts the larger of the current and next commitments during a tier change. One-off work, prior-period jobs, protected production and recovery headroom reduce availability. The budget check also limits sales by the remaining monthly production allowance. The sales estimate is deliberately conservative. Queue admission, the buyer's channel budget, remaining funds, capacity and deadlines are still checked at acceptance. Sales capacity represents planned episode units, separate from concurrent render slots.
+
+The configured commercial cost per minute and the simulated production cost both matter. Standard prices must cover the higher estimate, revision buffer, overhead and target margin. Episode pricing also allows for the standard sample credit. Adaptive prices increase when necessary. Unaffordable fixed offers are withheld. Issued quotes cannot be silently repriced. Test provider charges remain based on the local rehearsal rate. Measure real costs and throughput before offering any commercial terms.
+
+The elected scheduler checks due memberships every minute. Funding a period issues a single monthly credit lot. Unused monthly funds expire at the end of that period plus the configured grace window. A reserved amount remains valid for its original order. Releasing an expired hold cannot restore spendable credit. One-time top-ups keep the existing non-expiring rules. No automatic overages are collected.
+
+- A pause or cancellation ends renewal at the paid boundary. Customers can reverse the decision before the boundary without paying again.
+- On a simulated decline, no new credit is issued. The customer can retry from Billing. One automatic retry is scheduled after 24 hours.
+- Changed pricing, blocked accounts or insufficient capacity suspend renewal. The buyer must review the new terms.
+- Refunds remain owner decisions. Refunding the current membership payment stops renewal. A previous month's refund cannot cancel a later period.
+- Keep the storefront enabled while managing active plans. Use **Close intake** or the emergency controls to pause new sales. Disabling the storefront removes its management UI and stops its scheduler.
+
+## Rehearsal settings
+
+The local launcher sets the values below in its private process. Do not copy them to the owner studio.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `STUDIO_STOREFRONT` | `closed` | `beta` accepts applications. `open` permits client registration once an owner exists and intake is open. |
+| `STUDIO_PLAN_CAPACITY` | 0 | Maximum monthly episode commitments. Zero prevents new membership sales. |
+| `STUDIO_PLAN_PROTECTED` | 0 | Episode capacity kept outside subscriptions for personal or internal work. |
+| `STUDIO_PLAN_RECOVERY` | 0 | Episode capacity held back for revisions and recovery. |
+| `STUDIO_PLAN_GRACE_DAYS` | 7 | Extra lifetime of each monthly lot, from 0 to 31 days. |
+
+The launcher uses 12 monthly episode units, two protected and two for recovery. The existing US$20 monthly simulated production cap can make fewer units available. This deliberately exercises the waitlist. Billing mode must be `sandbox` with `STUDIO_FULFILLMENT=rehearsal`. The [existing Stripe test flow](PREPAID_STUDIO.md) remains separate with its pinned one-time and monthly prices. The new tiers do not use a live payment processor.
+
+## Reading the dashboard
+
+- Visits are attributed to the first campaign on a visit to each audience page. A different browser or segment can create another visit. Campaign links and client referral codes are tracking labels only. They do not establish entitlement to rewards.
+- Enter total campaign spend in USD. The acquisition report uses delivered sales and their recorded contribution. Missing cost or conversion data can leave a metric unavailable. No ad account is connected.
+- Monthly recurring revenue counts active renewing plans. Annualised recurring revenue is twelve times that amount. Neither wallet deposits nor reserved funds count as delivered revenue.
+- Cash projections over 30, 60 and 90 days use scheduled renewals, recent recorded costs and outstanding exposure. The 24-month subscriber value estimate uses editable assumptions. All results are rehearsal estimates.
+- Contact permission is optional and revocable. Drafts are prepared from the current report snapshot. Refresh before reviewing. Abandoned plans can qualify only after an explicit reminder request. No mailing list, external analytics library or outbound job is active.
+- A visit token expires after 24 hours. The daily cleanup redacts unattended ordinary drafts after a day and saved reminders or inactive applications after 30 days. Redacted visit records expire after a further 90 days. Joined accounts retain their channel plan until account closure. Account export includes the plan, attribution and membership history. Closure clears the channel plan, contact information and cancellation feedback while retaining transaction history.
+
+## Verification
+
+Run `pnpm studio:rehearsal --check` after building. It exercises sample delivery, referral attribution, registration, a repeated membership purchase, the capacity waitlist, cancellation and emergency controls. The [restore drill](STUDIO_RESTORE.md) also verifies campaign, client and membership records. Run integration tests only on a fresh disposable test database. The test harness clears its tables.

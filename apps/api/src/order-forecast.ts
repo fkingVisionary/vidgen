@@ -79,7 +79,13 @@ export async function forecast(tx: Tx, env: Env, order: Brief, baseCents: number
   const generationCents = Math.max(configured, history);
   const overheadCents = env.STUDIO_OVERHEAD_CENTS + order.operatorCostCents;
   const bufferCents = Math.ceil(generationCents * env.STUDIO_REVISION_BUFFER_PERCENT / 100);
-  const cost = generationCents + bufferCents + overheadCents;
+  // A cheap local test render is not evidence of a viable list price. Keep
+  // provider caps based on the real rehearsal, and apply the commercial
+  // estimate only to the minimum price the customer sees.
+  const pricingBasis = env.STUDIO_STOREFRONT === 'open' || env.STUDIO_STOREFRONT === 'beta'
+    ? Math.max(generationCents, Math.ceil(order.targetSeconds * env.STUDIO_COST_PER_MINUTE_CENTS / 60))
+    : generationCents;
+  const cost = pricingBasis + Math.ceil(pricingBasis * env.STUDIO_REVISION_BUFFER_PERCENT / 100) + overheadCents;
   const share = 100 - env.STUDIO_MIN_MARGIN_PERCENT;
   // Round up before adding the sample credit. The margin applies to net revenue.
   const required = cost === 0 ? 0 : share > 0 ? Math.ceil(cost * 100 / share) : Infinity;
@@ -96,7 +102,7 @@ export async function forecast(tx: Tx, env: Env, order: Brief, baseCents: number
 type PriceTerms = Pick<BillingOrder, 'priceCents' | 'creditCents' | 'operatorCostCents' | 'fulfillmentMode'>;
 
 export function assertAffordable<T extends PriceTerms>(env: Env, order: T, estimate: OrderForecast): void {
-  if (env.STUDIO_PRICING !== 'adaptive') return;
+  if (env.STUDIO_PRICING !== 'adaptive' && !['open','beta'].includes(env.STUDIO_STOREFRONT)) return;
   const price = order.priceCents;
   if (estimate.suggestedCents === null) {
     throw new ConflictError('This production cannot meet the studio margin within the quote limit. Ask for a shorter format or a custom quote.');

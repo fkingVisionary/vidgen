@@ -28,6 +28,8 @@ pnpm studio:rehearsal
 5. Approve the final preview and download the package twice. Expect a single US$18 settlement. A standard two-minute episode costs US$32 before any eligible sample credit. These short formats and prices are examples for this rehearsal.
 6. Stop the launcher with Ctrl+C. It shuts down the API and database and removes its temporary directory. Downloads saved by your browser remain on your computer. Start again for fresh accounts.
 
+For the [storefront and membership walkthrough](STUDIO_GROWTH.md), open the printed storefront URL in a signed-out profile. Run `pnpm studio:rehearsal --beta` for owner-approved invitations instead of open test registration.
+
 ## Run the hands-off check
 
 ```sh
@@ -43,6 +45,7 @@ The automated check exercises the same local studio and exits without printing c
 - Rate the delivery, save an exclusion and verify that the original brief stays unchanged. Check client updates and daily owner totals.
 - Confirm that billing checks are clear, the slot and unused budget are available again, then reopen intake.
 - Approve a two-episode calendar, replay its approval and verify the sample credit without reserving more money. Open and resolve a rights request.
+- Create a separate client through the storefront, verify its campaign and channel plan, start and cancel a membership, and check that a repeated request only funds the wallet once.
 - Trigger the emergency stop, reject a stale resume and verify that clearing the stop leaves both controls paused.
 
 Run `node --test scripts/studio-rehearsal.test.mjs` to include isolation and shutdown tests.

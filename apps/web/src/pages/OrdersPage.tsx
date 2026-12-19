@@ -13,6 +13,8 @@ import { AutomationControl, OrderProgress } from '../studio-orders-production.ts
 import { sceneTime, titleOf } from '../studio-creator.ts';
 import { CreatorProjects } from '../studio-creator-projects.tsx';
 import { SceneChanges } from '../studio-creator-changes.tsx';
+import { MembershipInvitation, QuoteTopUp } from '../studio-membership.tsx';
+import { useOnboarding } from '../studio-onboarding.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
 import { StudioHealth } from '../studio-health.tsx';
 import { StudioSimulation } from '../studio-simulation.tsx';
@@ -128,7 +130,7 @@ function ClientChoice({ order, submit, player }: { order: BillingOrder; submit: 
   const [rights, setRights] = useState(false);
   const [choice, setChoice] = useState<'accept' | 'approve' | 'revise' | null>(null);
   const balance = useBilling();
-  const { user } = useStudioSession();
+  const { user, workspace } = useStudioSession();
   const account = balance.data?.accounts.find((item) => item.id === user?.id);
   const total = order.totalCents;
   if (total === null) return null;
@@ -144,6 +146,7 @@ function ClientChoice({ order, submit, player }: { order: BillingOrder; submit: 
       <div className="space-y-2">
         <p className={hint}>{account.deletionRequestedAt ? 'Your account is pending deletion.' : account.owedCents > 0 ? 'Resolve the outstanding balance before accepting.' :
           `You have ${formatCents(account.availableCents)} available. Add at least ${formatCents(total - account.availableCents)} to reserve this order.`}</p>
+        {workspace.storefront && !account.deletionRequestedAt && !account.owedCents && <QuoteTopUp account={account} order={order} />}
         <Link className={`${button} inline-flex items-center`} to="/billing">Open billing</Link>
       </div>
     );
@@ -255,6 +258,7 @@ function CancelOrder({ order, submit }: { order: BillingOrder; submit: SubmitOrd
 }
 
 export function OrderDetail({ order, owner, newEpisode, paused = false, intakeClosed }: { intakeClosed?: boolean; order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
+  const { workspace } = useStudioSession();
   const write = useOrderWrite();
   const player = useRef<HTMLVideoElement>(null);
   const [videoError, setVideoError] = useState(false);
@@ -314,6 +318,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
       {cancelled && <p className={hint}>Cancelled {formatDate(order.cancelledAt)} · {order.reason}</p>}
       {delivered && order.approvedVersion && <DeliveryFiles id={order.id} version={order.approvedVersion} rehearsal={rehearsal} />}
       {!owner && <OrderMemory order={order} />}
+      {delivered && !owner && workspace.storefront && order.kind === 'EPISODE' && <MembershipInvitation />}
       {delivered && !owner && order.kind === 'SAMPLE' && <button type="button" className={other} onClick={newEpisode}>Request an episode quote</button>}
       <fieldset className="min-w-0 space-y-3" disabled={write.isPending}>
         {owner ? <OwnerTasks order={order} submit={submit} paused={paused} /> :
@@ -425,16 +430,21 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const newKind = params.get('new');
+  const firstSample = newKind === 'SAMPLE' && !orders.length;
+  const onboarding = useOnboarding(firstSample);
   const projectId = params.get('project');
   const current = orders.find((order) => order.id === projectId);
   const reuse = orders.find((order) => order.id === params.get('kit'));
+  const expandSample = params.get('expand') === '1' && newKind === 'EPISODE' && reuse?.kind === 'SAMPLE' && reuse.status === 'DELIVERED';
   const write = useOrderWrite((order) => navigate('/orders?project=' + encodeURIComponent(order.id), { replace: true }));
+  if (firstSample && onboarding.isLoading) return <p role="status">Restoring your channel brief…</p>;
   if (newKind === 'SAMPLE' || newKind === 'EPISODE') {
     return (
       <div className="mx-auto max-w-[1040px]">
         <StudioWizard key={`${newKind}-${reuse?.id ?? ''}`} initialKind={newKind} standardOffer={data.standardOffer}
           sourceOrderId={reuse?.id} intakeClosed={data.intakeClosed}
-          initialKit={reuse?.creative?.kit} initialStep={reuse?.creative?.kit || params.get('step') === 'brand' ? 'brand' : undefined}
+          initialTopic={expandSample ? reuse.brief : firstSample ? onboarding.data?.config?.topic : undefined}
+          initialKit={reuse?.creative?.kit ?? (firstSample ? onboarding.data?.kit ?? undefined : undefined)} initialStep={!expandSample && (reuse?.creative?.kit || params.get('step') === 'brand') ? 'brand' : undefined}
           automation={data.automation} nativeSamples={data.nativeSamples} adaptive={data.adaptive}
           cancel={() => navigate(reuse ? '/orders?project=' + encodeURIComponent(reuse.id) : '/orders')}
           submit={(payload: object) => write.mutateAsync({ path: ordersUrl, data: payload }).then(() => true, () => false)}
@@ -449,7 +459,7 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
       {current ? <>
         <h1 className="max-w-3xl text-3xl leading-tight font-semibold tracking-tight sm:text-4xl">{titleOf(current)}</h1>
         <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`}
-          order={current} owner={false} intakeClosed={data.intakeClosed} newEpisode={() => navigate('/orders?new=EPISODE' + (current.creative?.kit ? '&kit=' + encodeURIComponent(current.id) : ''))} />
+          order={current} owner={false} intakeClosed={data.intakeClosed} newEpisode={() => navigate('/orders?new=EPISODE&expand=1&kit=' + encodeURIComponent(current.id))} />
         <OrderSupport key={current.id} order={current} />
       </> : <p className="creator-card p-5" role="alert">This project is unavailable in your account.</p>}
     </div>
@@ -509,6 +519,7 @@ export function OrdersPage() {
           <p className={hint}>{attention ? `${attention} awaiting your action` : 'Quotes, production and delivery'}</p>
         </div>
         <div className="flex items-center gap-3">
+          {workspace.storefront && <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/growth">Growth</Link>}
           <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/billing">Billing</Link>
         </div>
       </header>

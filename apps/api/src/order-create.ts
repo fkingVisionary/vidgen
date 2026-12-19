@@ -73,7 +73,7 @@ async function standardEpisode(tx: Tx, env: Env, offer: NonNullable<Env['STUDIO_
   const adaptive = env.STUDIO_PRICING === 'adaptive';
   const allowance = adaptive
     ? (await forecast(tx, env, { ...format, kind: 'SAMPLE', targetSeconds: 30 }, offer.sampleCents, 0)).suggestedCents
-    : credit;
+    : env.STUDIO_STOREFRONT !== 'closed' ? Math.max(credit, offer.sampleCents) : credit;
   if (allowance === null) throw new ConflictError('This format requires a custom quote.');
   return forecast(tx, env, { ...format, kind: 'EPISODE', targetSeconds: offer.episodeMinutes * 60 }, offer.episodeCents, allowance);
 }
@@ -96,6 +96,22 @@ export async function episodePrice(tx: Tx, env: Env) {
     if (!(err instanceof ConflictError)) throw err;
     return null;
   }
+}
+
+export async function catalogueOffer(tx: Tx, env: Env) {
+  const offer = env.STUDIO_STANDARD_OFFER;
+  if (!offer || env.STUDIO_STOREFRONT === 'closed') return offer;
+  const episodeCents = await episodePrice(tx, env);
+  const sample = await forecast(tx, env, { kind: 'SAMPLE', targetSeconds: 30, style: offer.style, operatorCostCents: 0 }, offer.sampleCents, 0);
+  const sampleCents = env.STUDIO_PRICING === 'adaptive' ? sample.suggestedCents : offer.sampleCents;
+  if (!episodeCents || !sampleCents) return;
+  try {
+    assertAffordable(env, { priceCents: sampleCents, creditCents: 0, operatorCostCents: 0, fulfillmentMode: 'rehearsal' }, sample);
+  } catch (err) {
+    if (err instanceof ConflictError) return;
+    throw err;
+  }
+  return { ...offer, episodeCents, sampleCents };
 }
 
 /** Both immediate submissions and scheduled quote preparation use this path.

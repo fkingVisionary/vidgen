@@ -177,6 +177,13 @@ async function funds(tx: Tx, memberId: string, at: Date) {
   return { spendable, permanent, availableCents, reservedCents, owedCents, expiringCents, nextExpiry: expiry?.toISOString() ?? null };
 }
 
+/** Expiring credit, including any grace period. Holds are already excluded. */
+export async function ledgerMonthlyAvailable(tx: Tx, id: string) {
+  const memberId = await lockMember(tx, id);
+  const { spendable, owedCents } = await funds(tx, memberId, await clock(tx));
+  return owedCents ? 0 : spendable.reduce((sum, lot) => lot.expiresAt ? sum + lot.free : sum, 0);
+}
+
 /** Only return receipt IDs, never processor or webhook identifiers. */
 export async function ledgerBalance(tx: Tx, id: string): Promise<LedgerBalance> {
   const memberId = await lockMember(tx, id);

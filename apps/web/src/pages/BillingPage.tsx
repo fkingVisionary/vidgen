@@ -4,6 +4,8 @@ import { Link, useSearchParams } from 'react-router';
 import { ApiError, request } from '../api.ts';
 import { danger, input, primary, secondary } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
+import { StudioPreferences } from '../studio-onboarding.tsx';
+import { StudioMembership } from '../studio-membership.tsx';
 import { useStudioSession } from '../studio-account.tsx';
 import {
   formatCents, hostedStripeUrl, planState, receiptLabel, receiptText, sandboxRefunds, useBilling,
@@ -317,9 +319,13 @@ function Sandbox({ account, data }: AccountProps) {
       {(account.deletionRequestedAt || !account.active) && <p className={small}>Only refunds and cancellations are available for this account.</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <button className={button} disabled={restricted} onClick={() => simulate('TOP_UP')}>Top up {formatCents(data.topupCents)}</button>
-        <button className={button} disabled={restricted || funded} onClick={() => simulate('MONTHLY')}>Grant {formatCents(data.monthlyCents)} monthly</button>
-        <button className={button} disabled={restricted} onClick={() => simulate('FAIL')}>Fail renewal</button>
-        <button className={button} disabled={busy} onClick={() => simulate('CANCEL')}>Cancel plan</button>
+        {account.membership ? (
+          <p className={small}>The client manages the {account.membership.tier} plan in Billing. Current status is {account.membership.status.replaceAll('_', ' ')}.</p>
+        ) : <>
+          <button className={button} disabled={restricted || funded} onClick={() => simulate('MONTHLY')}>Grant {formatCents(data.monthlyCents)} monthly</button>
+          <button className={button} disabled={restricted} onClick={() => simulate('FAIL')}>Fail renewal</button>
+          <button className={button} disabled={busy} onClick={() => simulate('CANCEL')}>Cancel plan</button>
+        </>}
       </div>
       {payments.length > 0 && <div className="space-y-3 border-t border-stone-100 pt-4">
         <label className="block font-medium">Refund unused credit
@@ -384,6 +390,7 @@ function OwnerBilling({ data }: { data: BillingView }) {
 }
 
 function ClientBilling({ account, data }: AccountProps) {
+  const { workspace } = useStudioSession();
   const [params] = useSearchParams();
   const checkout = data.mode === 'stripe_test' ? params.get('checkout') : null;
   const client = useQueryClient();
@@ -405,9 +412,10 @@ function ClientBilling({ account, data }: AccountProps) {
           <Wallet account={account} />
           <GettingStarted account={account} />
         </div>
-        <PaymentOptions account={account} data={data} />
+        {workspace.storefront ? <StudioMembership account={account} /> : <PaymentOptions account={account} data={data} />}
       </div>
       <Receipts account={account} data={data} />
+      {workspace.storefront && <StudioPreferences closing={!!account.deletionRequestedAt} />}
       <div id="privacy"><Privacy account={account} /></div>
     </>
   );

@@ -13,7 +13,7 @@ node --test scripts/studio-restore.test.mjs
 
 The first command takes no arguments. It ignores existing connection settings, uses fresh credentials and listens only on loopback. The second command also tests rejection of supplied destinations, interruption, isolation from an unrelated database listener and detection of altered, missing or linked files.
 
-1. The drill runs the repository's migration SQL on an empty cluster. It creates two customer profiles, series slots and orders, one reserved payment, one settlement, a rights case, a spending stop and an unfinished job with a saved checkpoint.
+1. The drill runs the repository's migration SQL on an empty cluster. It creates two customer profiles with campaign attribution, plan waitlists, membership history, series slots and orders, one reserved payment, one settlement, a rights case, a spending stop and an unfinished job with a saved checkpoint.
 2. After PostgreSQL confirms a clean shutdown, the drill copies the entire cluster and two separate synthetic media objects. It compares the file inventory and SHA-256 checksums before removing the disposable source.
 3. It restores into a new directory, checks the copied bytes and starts the restored cluster with read-only transactions. It verifies that each customer still owns the right project, series and media, compares the complete fixture rows and rechecks the backup.
 4. The process exits successfully only after verification and cleanup. Treat an interruption, incomplete output or nonzero exit as a failed drill.

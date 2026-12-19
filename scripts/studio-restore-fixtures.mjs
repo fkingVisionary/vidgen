@@ -42,6 +42,16 @@ export async function seedStudio(db, media) {
 
     await db.query(`INSERT INTO studio_members (id, email, name, role, password_hash)
       VALUES ($1, $2, $3, 'CLIENT', 'no-login')`, [member, brand + '@example.test', brand]);
+    await db.query('INSERT INTO studio_campaigns (id, cost_cents, updated_at) VALUES ($1, 1400, now())', [brand]);
+    await db.query(`INSERT INTO studio_prospects (id, member_id, token_hash, source, campaign, referral, segment, config,
+      email, contact, status, configured_at, joined_at, updated_at)
+      VALUES ($1, $2, $3, 'organic', $4, '', 'channels', $5, $6, $7, 'joined', now(), now(), now())`,
+    [randomUUID(), member, hash(Buffer.from(randomUUID())), brand, { name: brand, niche: 'History', topic: 'First film',
+      look: 'paper', voice: 'warm', episodes: 2 }, brand + '@example.test', done]);
+    await db.query(`INSERT INTO studio_plans (member_id, tier, status, price_cents, slots, updated_at)
+      VALUES ($1, 'creator', 'waitlist', 3600, 2, now())`, [member]);
+    await db.query(`INSERT INTO studio_plan_events (id, member_id, digest, action, tier)
+      VALUES ($1, $2, 'recovery-fixture', 'waitlist', 'creator')`, [randomUUID(), member]);
     await db.query('INSERT INTO channels (id, slug, name, updated_at) VALUES ($1, $2, $2, now())', [channel, brand]);
     await db.query(`INSERT INTO projects (id, channel_id, slug, title, topic, updated_at)
       VALUES ($1, $2, $3, $3, 'Recovery fixture', now())`, [project, channel, brand]);
@@ -101,6 +111,7 @@ export async function seedStudio(db, media) {
 export async function snapshot(db, media) {
   const records = {};
   for (const table of ['studio_binding', 'studio_safety_events', 'studio_members', 'channels', 'projects', 'jobs', 'provider_calls',
+    'studio_campaigns', 'studio_prospects', 'studio_plans', 'studio_plan_events',
     'studio_series', 'studio_series_slots', 'studio_cases', 'media_assets', 'billing_orders', 'order_productions', 'order_spend',
     'billing_lots', 'billing_reservations', 'billing_allocations', 'billing_receipts', 'billing_events', 'billing_deliveries']) {
     const result = await db.query('SELECT to_jsonb(t)::text AS record FROM ' + table + ' t ORDER BY 1');
@@ -113,6 +124,10 @@ export async function snapshot(db, media) {
     JOIN jobs j ON j.id = r.job_id AND j.project_id = p.id AND j.checkpoint->>'brand' = c.slug
     JOIN provider_calls pc ON pc.project_id = p.id AND pc.job_id = j.id AND pc.is_mock
     JOIN billing_orders o ON o.id = r.order_id JOIN studio_members s ON s.id = o.member_id AND s.name = c.slug
+    JOIN studio_prospects v ON v.member_id = s.id AND v.config->>'name' = c.slug
+    JOIN studio_campaigns campaign ON campaign.id = v.campaign AND campaign.id = c.slug
+    JOIN studio_plans plan ON plan.member_id = s.id AND plan.status = 'waitlist'
+    JOIN studio_plan_events e ON e.member_id = plan.member_id AND e.action = 'waitlist' AND e.tier = plan.tier
     JOIN billing_reservations h ON h.order_id = o.id::text AND h.member_id = s.id AND h.amount_cents = o.price_cents
     JOIN billing_allocations a ON a.order_id = h.order_id AND a.amount_cents = h.amount_cents
     JOIN billing_lots l ON l.id = a.lot_id AND l.member_id = s.id

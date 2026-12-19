@@ -3,6 +3,7 @@ import type { StudioMember, Tx } from '@docengine/database';
 import { ConflictError, DomainError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { claimProspect, publicShowcase, registerShowcase } from './studio-showcase.ts';
 import { registerBasicAuth } from './auth.ts';
 import type { AppContainer } from './container.ts';
 import { inviteLifetime, tokenHash } from './studio-binding.ts';
@@ -92,7 +93,8 @@ function canAccess(role: Member['role'], method: string, route: string) {
 
 export async function studioAuth(app: FastifyInstance, c: AppContainer) {
   const { db, env } = c;
-  const workspace = { id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND, billing: env.STUDIO_BILLING };
+  const workspace = { id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND, billing: env.STUDIO_BILLING,
+    ...(env.STUDIO_STOREFRONT !== 'closed' && { storefront: env.STUDIO_STOREFRONT }) };
   const mode = env.STUDIO_AUTH;
   const root = '/api/studio';
   if (mode === 'legacy') {
@@ -120,6 +122,10 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       where: { tokenHash: tokenHash(raw) },
       select: { expiresAt: true, member: { select: { id: true, name: true, email: true, role: true, active: true } } },
     }) : null;
+    if (env.STUDIO_STOREFRONT !== 'closed' && publicShowcase(route)) {
+      if (session?.member.active && session.expiresAt.getTime() > Date.now()) throw new ConflictError('Sign out before starting another account.');
+      return;
+    }
     if (session?.member.active && session.expiresAt.getTime() > Date.now()) {
       const user = Member.parse(session.member);
       const expected = req.headers['x-studio-member'];
@@ -167,6 +173,8 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     reply.header('set-cookie', cookie(raw, maxAge));
     return sessionView(user);
   }
+  registerShowcase(app, c, { guard: loginGuard(), hashPassword,
+    signIn: async (reply, user) => { await start(reply, Member.parse(user)); } });
   app.get(root + '/session', async req => sessionView(studioUser(req)));
   app.post(root + '/login', async (req, reply) => {
     const input = Login.parse(req.body);
@@ -189,12 +197,17 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       const member = await db.$transaction(async tx => {
         // Match the lock order used by teamChange when an owner replaces or revokes an invitation.
         await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
-        const [invite] = await tx.$queryRaw<{ email: string; role: string }[]>`
+        const [invite] = await tx.$queryRaw<{ id: string; email: string; role: string }[]>`
           DELETE FROM studio_invites WHERE token_hash = ${tokenHash(input.token)} AND expires_at > NOW()
-          RETURNING email, role`;
+          RETURNING id, email, role`;
         if (invite?.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
         if (!invite) throw new ConflictError('This invitation is no longer valid. Ask the studio owner for a new link.');
-        return tx.studioMember.create({ data: { ...invite, name: input.name, passwordHash } });
+        const client = await tx.studioMember.create({ data: { email: invite.email, role: invite.role, name: input.name, passwordHash } });
+        if (client.role === 'CLIENT') {
+          const row = await tx.studioProspect.findUnique({ where: { inviteId: invite.id } });
+          if (row?.status === 'invited' && row.email === client.email) await claimProspect(tx, row, client);
+        }
+        return client;
       });
       return start(reply, Member.parse(member));
     });
@@ -220,6 +233,8 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       if (await tx.studioMember.count({ where: { email: input.email } })) throw new ConflictError('That email already belongs to this team.');
       const raw = token();
       const data = { ...input, invitedBy: actor, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + inviteLifetime) };
+      // Replacing an invitation through Team detaches the original application.
+      await tx.studioProspect.updateMany({ where: { email: input.email, status: 'invited' }, data: { status: 'waitlisted', inviteId: null } });
       await tx.studioInvite.upsert({ where: { email: input.email }, create: data, update: data });
       return { token: raw };
     });

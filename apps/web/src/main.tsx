@@ -23,6 +23,7 @@ const loadChannels = () => import('./pages/ChannelsPage.tsx');
 const OperationsPage = page(() => import('./pages/OperationsPage.tsx'), 'OperationsPage');
 const TeamPage = page(() => import('./pages/TeamPage.tsx'), 'TeamPage');
 const OrdersPage = page(() => import('./pages/OrdersPage.tsx'), 'OrdersPage');
+const StudioGrowth = page(() => import('./studio-growth.tsx'), 'StudioGrowth');
 const BillingPage = page(() => import('./pages/BillingPage.tsx'), 'BillingPage');
 const ReviewPage = page(() => import('./pages/ReviewPage.tsx'), 'ReviewPage');
 const InboxPage = page(loadInbox, 'InboxPage');
@@ -101,6 +102,7 @@ function StudioRoutes() {
         <Route path="/new" element={<NewVideoPage />} />
         <Route path="/episodes/:id" element={<EpisodePage />} />
         {billing && user?.role === 'OWNER' && <Route path="/orders" element={<OrdersPage />} />}
+        {workspace.storefront && billing && user?.role === 'OWNER' && <Route path="/growth" element={<StudioGrowth />} />}
         {billing && user?.role === 'OWNER' && <Route path="/billing" element={<BillingPage />} />}
         <Route path="/operations" element={<OperationsPage />} />
         {user?.role === 'OWNER' && <Route path="/team" element={<TeamPage />} />}

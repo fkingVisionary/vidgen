@@ -1,15 +1,17 @@
 import { bindBillingMember } from './api.ts';
 import { clearBriefDrafts } from './studio-wizard-drafts.ts';
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { primary, secondary } from './components/ui.ts';
 import { PRODUCT_NAME } from './product.ts';
+
+const StudioMarket = lazy(() => import('./studio-market.tsx').then(m => ({ default: m.StudioMarket })));
 
 export type StudioRole = 'OWNER' | 'PRODUCER' | 'REVIEWER' | 'CLIENT';
 export type StudioUser = { id: string; email: string; name: string; role: StudioRole };
 export interface StudioSessionView {
   mode: 'legacy' | 'accounts';
-  workspace: { id: string; name: string; kind: 'owner' | 'customer'; billing?: 'off' | 'sandbox' | 'stripe_test' };
+  workspace: { id: string; name: string; kind: 'owner' | 'customer'; storefront?: 'beta' | 'open'; billing?: 'off' | 'sandbox' | 'stripe_test' };
   user: StudioUser | null;
 }
 
@@ -93,7 +95,7 @@ function AccountCard({ children }: { children: ReactNode }) {
 
 const field = 'mt-1 block min-h-12 w-full min-w-0 rounded-lg border border-stone-300 px-3 text-base font-normal focus:border-slate-600 focus:outline-2 focus:outline-slate-600';
 
-function SignIn({ workspace, token, onCancel, onSuccess }: { workspace: string; token: string | null; onCancel: () => void; onSuccess: (session: StudioSessionView) => void }) {
+function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { publicEntry?: boolean; workspace: string; token: string | null; onCancel: () => void; onSuccess: (session: StudioSessionView) => void }) {
   const joining = token !== null;
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -150,7 +152,9 @@ function SignIn({ workspace, token, onCancel, onSuccess }: { workspace: string; 
         {joining ? (
           <button type="button" className="min-h-11 w-full text-sm text-stone-600 underline" disabled={busy} onClick={onCancel}>Sign in with an existing account</button>
         ) : (
-          <p className="text-center text-xs text-stone-600">New here? Ask the workspace owner for an invitation.</p>
+          <p className="text-center text-xs text-stone-600">New here? {publicEntry ?
+            <a className="inline-flex min-h-11 items-center font-semibold underline" href="/start">Explore the studio</a> :
+            'Ask the workspace owner for an invitation.'}</p>
         )}
       </form>
     </AccountCard>
@@ -264,8 +268,15 @@ export function StudioSession({ children }: { children: ReactNode }) {
       <button className={`${secondary} min-h-11 w-full`} onClick={() => setToken(null)}>Cancel</button>
     </AccountCard>
   );
+  if (session.mode === 'accounts' && !session.user && token === null && session.workspace.storefront &&
+      /^\/start(?:\/|$)/.test(window.location.pathname)) return (
+    <Suspense fallback={<p role="status" className="p-6">Opening the studio…</p>}>
+      <StudioMarket onSignIn={() => window.location.assign('/orders')}
+        onJoined={() => window.location.replace('/orders?new=SAMPLE&welcome=1')} />
+    </Suspense>
+  );
   if (session.mode === 'accounts' && !session.user) return (
-    <SignIn key={token === null ? 'login' : 'join'} workspace={session.workspace.name} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
+    <SignIn key={token === null ? 'login' : 'join'} workspace={session.workspace.name} publicEntry={!!session.workspace.storefront} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
   );
   return (
     <SessionContext.Provider value={{ ...session, logout }}>

@@ -107,11 +107,11 @@ async function database(dir, options) {
 
 // Fixed loopback host and port, no proxies or redirects, no cookies shared across roles.
 function session(port) {
-  let cookie = '';
+  let cookie = '', member = '';
   return (path, body, binary = false) => new Promise((resolve, reject) => {
     const req = request({
       host, port, path, method: body ? 'POST' : 'GET', agent: false,
-      headers: { cookie, ...(body && { 'content-type': 'application/json', 'x-studio-action': '1' }) },
+      headers: { cookie, ...(member && path.startsWith('/api/billing') && { 'x-studio-member': member }), ...(body && { 'content-type': 'application/json', 'x-studio-action': '1' }) },
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     }, async res => {
       try {
@@ -120,7 +120,9 @@ function session(port) {
         requireCheck(res.statusCode >= 200 && res.statusCode < 300, path + ' returned HTTP ' + res.statusCode + '.');
         if (res.headers['set-cookie']) cookie = res.headers['set-cookie'][0].split(';')[0];
         const data = Buffer.concat(parts);
-        resolve(binary ? data : data.length ? JSON.parse(data) : null);
+        const result = binary ? data : data.length ? JSON.parse(data) : null;
+        if (path === '/api/studio/accept' || path === '/api/studio/session') member = result?.user?.id ?? '';
+        resolve(result);
       } catch (err) { reject(err); }
     });
     req.on('error', reject);
@@ -128,7 +130,7 @@ function session(port) {
   });
 }
 
-async function launch(dir, check) {
+async function launch(dir, check, beta) {
   // loadEnv() checks the working directory and its grandparent. Both are fresh and private.
   const cwd = join(dir, 'app', 'runtime');
   mkdirSync(cwd, { recursive: true });
@@ -152,6 +154,8 @@ async function launch(dir, check) {
     STUDIO_ID: id, STUDIO_NAME: 'Local rehearsal', STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts',
     STUDIO_BOOTSTRAP_EMAIL: owner.email, STUDIO_BOOTSTRAP_TOKEN: token,
     STUDIO_BILLING: 'sandbox', STUDIO_REQUIRE_RIGHTS: 'true', STUDIO_FULFILLMENT: 'rehearsal', STUDIO_PRICING: 'adaptive',
+    STUDIO_STOREFRONT: beta ? 'beta' : 'open', STUDIO_PLAN_CAPACITY: '12', STUDIO_PLAN_PROTECTED: '2', STUDIO_PLAN_RECOVERY: '2',
+    STUDIO_COST_PER_MINUTE_CENTS: '250',
     STUDIO_STANDARD_OFFER: JSON.stringify(offer), STUDIO_ORDER_LIMIT: '1',
     STUDIO_CALL_CAP_CENTS: '200', STUDIO_ORDER_CAP_CENTS: '500', STUDIO_MONTHLY_CAP_CENTS: '2000',
     STUDIO_REHEARSAL_CENTS_PER_MINUTE: '80', WORKER_ENABLED: 'true', AUTOPILOT_ENABLED: 'false',
@@ -181,8 +185,9 @@ async function launch(dir, check) {
   requireCheck(wallet.mode === 'sandbox' && wallet.accounts.length === 1 && wallet.accounts[0].availableCents === 5000,
     'Unexpected sandbox funding.');
 
-  if (check) return checkDelivery(client, admin, signal);
+  if (check) return checkDelivery(client, admin, signal, session(port));
   console.log('\nLocal rehearsal ready at http://' + host + ':' + port + '/orders');
+  console.log('Explore the storefront in a signed-out window at http://' + host + ':' + port + '/start');
   console.log('Use separate browser profiles or a private window to try both roles.');
   console.log('Owner  ' + owner.email + '  ' + owner.password);
   console.log('Buyer  ' + buyer.email + '  ' + buyer.password);
@@ -192,7 +197,7 @@ async function launch(dir, check) {
 }
 
 async function main(args) {
-  if (args.length > 1 || (args.length && args[0] !== '--check')) throw new Error('Run node scripts/studio-rehearsal.mjs [--check]');
+  if (args.length > 1 || (args.length && !['--check', '--beta'].includes(args[0]))) throw new Error('Run node scripts/studio-rehearsal.mjs [--check | --beta]');
   requireCheck(existsSync(server) && existsSync(join(repo, 'apps/web/dist/index.html')) && existsSync(prisma),
     'Install dependencies and run pnpm build before starting the local rehearsal.');
   const dir = mkdtempSync(resolve(tmpdir(), 'studio-rehearsal-'));
@@ -202,7 +207,7 @@ async function main(args) {
     process.on(name, () => stop.abort(check ? new Error('Rehearsal check interrupted by ' + name + '.') : undefined));
   }
   try {
-    await launch(dir, check);
+    await launch(dir, check, args.includes('--beta'));
   } catch (err) {
     if (!signal.aborted) throw err;
   } finally {

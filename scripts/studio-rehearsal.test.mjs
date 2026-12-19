@@ -50,6 +50,7 @@ test('ignores existing database and provider settings throughout an automated de
   const result = await rehearse(t, ['--check']);
   assert.equal(result.code, 0, result.errors);
   assert.ok(result.log.includes('The test charge settled once.'));
+  assert.ok(result.log.includes('Verified referral attribution'));
   assert.ok(!result.log.includes('owner@example.test'));
 });
 

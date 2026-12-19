@@ -18,6 +18,7 @@ export type StudioWizardProps = {
   sourceOrderId?: string;
   intakeClosed?: boolean;
   initialKit?: StudioKit;
+  initialTopic?: string;
   initialStep?: 'brand';
   standardOffer?: StudioOffer;
   automation?: BillingOrdersView['automation'];
@@ -239,7 +240,7 @@ function BriefEditor({ storageKey, options }: { storageKey: string; options: Stu
   const { initialKind, initialKit, initialStep, standardOffer, cancel, submit, pending, error } = options;
   const initial = (): Draft => ({
     kind: initialKind, kit: initialKit ? cleanKit(initialKit) : defaultKit,
-    brief: '', standard: !!standardOffer, minutes: String(standardOffer?.episodeMinutes ?? 30), style: '', script: '',
+    brief: options.initialTopic ?? '', standard: !!standardOffer, minutes: String(standardOffer?.episodeMinutes ?? 30), style: '', script: '',
   });
   const firstStep = initialStep === 'brand' ? 1 : 0;
   const [draft, setDraft] = useState<Draft>(initial);

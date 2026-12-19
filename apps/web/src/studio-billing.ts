@@ -23,6 +23,7 @@ export interface BillingAccount {
   expiringCents: number;
   nextExpiry: string | null;
   receipts: BillingReceipt[];
+  membership?: { tier: string; status: string };
   refundablePayments?: { receiptId: string; amountCents: number; kind: 'TOP_UP' | 'MONTHLY' }[];
 }
 

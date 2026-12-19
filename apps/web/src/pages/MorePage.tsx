@@ -55,6 +55,7 @@ export function MorePage() {
         <LinkList items={[
           ...(user?.role === 'OWNER' && workspace.billing && workspace.billing !== 'off' ? [
             { to: '/orders', label: 'Client orders', note: 'Quote requests, review rounds and approved deliveries' },
+            ...(workspace.storefront ? [{ to: '/growth', label: 'Growth', note: 'Acquisition, applications, memberships and retention' }] : []),
             { to: '/billing', label: 'Billing', note: 'Client balances, allowances and account requests' },
           ] : []),
           { to: '/operations', label: 'Operations', note: 'Production health, costs and alerts' },

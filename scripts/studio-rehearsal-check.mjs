@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 /** Run the public buyer workflow in the disposable studio. All amounts are test USD. */
-export async function checkDelivery(client, owner, signal) {
+export async function checkDelivery(client, owner, signal, visitor) {
   const root = '/api/billing/orders';
   const status = () => owner(root + '/health');
   const before = await status();
@@ -113,6 +113,39 @@ export async function checkDelivery(client, owner, signal) {
   assert.ok((await client(cases)).cases[0].resolvedAt);
   assert.equal((await client('/api/billing')).accounts[0].availableCents, 3200);
   console.log('Verified scheduled quotes, a duplicate approval, sample credit and support without further charges.');
+  // Exercise the public entry separately from the invited buyer. Only this
+  // local runner can create a new rehearsal account through its own origin.
+  const market = '/api/showcase';
+  const terms = await visitor(market);
+  assert.ok(terms.open && terms.mode === 'open');
+  const { token } = await visitor(market + '/visit', { campaign: 'rehearsal', source: 'organic', referral: 'demo', segment: 'channels' });
+  const config = { name: 'Line One', niche: 'Railways', topic: 'The last station', episodes: 2, look: 'paper', voice: 'warm' };
+  await visitor(market + '/plan', { token, config });
+  const joined = await visitor(market + '/join', { token, displayName: 'Test subscriber', contact: false,
+    email: 'subscriber@example.test', password: randomUUID() });
+  assert.equal(joined.status, 'joined');
+  assert.equal((await visitor('/api/studio/session')).user.role, 'CLIENT');
+  assert.deepEqual((await visitor('/api/billing/onboarding')).config, config);
+  const plans = '/api/billing/plans';
+  const initialPlans = await visitor(plans);
+  assert.equal(initialPlans.availableCents, 0);
+  const creator = initialPlans.offers.find(option => option.tier === 'creator');
+  assert.equal(creator.availability, 'open');
+  assert.equal(initialPlans.offers.find(option => option.tier === 'studio').availability, 'full');
+  const start = { version: 0, action: 'start', requestId: randomUUID(), tier: 'creator', amountCents: creator.priceCents };
+  const subscription = await visitor(plans, start);
+  assert.equal(subscription.status, 'active');
+  assert.equal((await visitor(plans, start)).availableCents, creator.priceCents);
+  assert.equal((await visitor(root)).orders.length, 0);
+  const growth = await owner('/api/billing/growth');
+  assert.equal(growth.recurring.mrrCents, creator.priceCents);
+  assert.equal(growth.funnel.revenueCents, 1800);
+  assert.equal(growth.drafts.length, 0);
+  assert.ok(growth.attribution.some(row => row.dimension === 'campaign' && row.label === 'rehearsal' && row.subscriptions === 1));
+  const ending = await visitor(plans, { action: 'cancel', requestId: randomUUID(), version: subscription.version });
+  assert.equal(ending.status, 'ending');
+  assert.equal((await owner('/api/billing/growth')).recurring.mrrCents, 0);
+  console.log('Verified referral attribution, registration, membership replay, capacity and cancellation.');
   const { activeId } = await owner(root + '/safety/stop', {});
   assert.ok(activeId);
   await assert.rejects(owner(root + '/automation-pause', { paused: false, intakeVersion: reopened.version }), /HTTP 409/);

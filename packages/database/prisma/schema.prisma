@@ -3661,6 +3661,9 @@ model StudioHeartbeat {
 }
 
 model StudioMember {
+  prospect StudioProspect?
+  subscription StudioPlan?
+  subscriptionEvents StudioPlanEvent[]
   ordersBlocked Boolean @default(false) @map("orders_blocked")
   protectionVersion Int @default(0) @map("protection_version")
   series StudioSeries[]
@@ -4076,4 +4079,75 @@ model StudioCase {
   @@index([orderId, category])
   @@index([resolvedAt, redactedAt])
   @@map("studio_cases")
+}
+
+/// Only the opaque, expiring visit capability can change an unclaimed draft.
+model StudioProspect {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  source       String
+  campaign     String
+  referral     String
+  segment      String
+  config       Json?
+  niche        String?
+  email        String?
+  displayName  String?   @map("display_name")
+  contact      Boolean   @default(false)
+  status       String    @default("visited")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  configuredAt DateTime? @map("configured_at") @db.Timestamptz(3)
+  appliedAt    DateTime? @map("applied_at") @db.Timestamptz(3)
+  joinedAt     DateTime? @map("joined_at") @db.Timestamptz(3)
+  memberId     String?   @unique @map("member_id") @db.Uuid
+  inviteId     String?   @unique @map("invite_id") @db.Uuid
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  member       StudioMember? @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@index([status, updatedAt])
+  @@index([email])
+  @@index([campaign, createdAt])
+  @@map("studio_prospects")
+}
+
+model StudioCampaign {
+  id        String   @id
+  costCents Int      @default(0) @map("cost_cents")
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  @@map("studio_campaigns")
+}
+
+model StudioPlan {
+  memberId       String    @id @map("member_id") @db.Uuid
+  tier           String
+  status         String
+  priceCents     Int       @map("price_cents")
+  slots          Int
+  nextTier       String?   @map("next_tier")
+  nextPriceCents Int?      @map("next_price_cents")
+  nextSlots      Int?      @map("next_slots")
+  periodEnd      DateTime? @map("period_end") @db.Timestamptz(3)
+  retryAt        DateTime? @map("retry_at") @db.Timestamptz(3)
+  failures       Int       @default(0)
+  failNext       Boolean   @default(false) @map("fail_next")
+  version        Int       @default(0)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  member         StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@index([status, periodEnd])
+  @@index([retryAt])
+  @@map("studio_plans")
+}
+
+model StudioPlanEvent {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  memberId    String   @map("member_id") @db.Uuid
+  digest      String
+  action      String
+  tier        String?
+  amountCents Int      @default(0) @map("amount_cents")
+  feedback    String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@index([memberId, createdAt])
+  @@map("studio_plan_events")
 }

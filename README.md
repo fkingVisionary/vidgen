@@ -11,6 +11,8 @@ The [studio operations guide](docs/STUDIO_OPERATIONS.md) covers scheduling, rese
 spending stops, recovery, daily reports, project updates and reusable creative profiles.
 The [series and capacity guide](docs/STUDIO_SERIES.md) covers recurring quotes, brand assignments,
 business simulations, support cases and offline recovery drills.
+The [customer growth guide](docs/STUDIO_GROWTH.md) covers the opt-in storefront, beta access,
+sample conversion, membership rehearsals, campaign reporting and retention.
 Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
 and owner flows with simulated credit, temporary storage and no external generation.
 
