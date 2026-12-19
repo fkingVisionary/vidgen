@@ -4,18 +4,20 @@ import { useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 import { request } from './api.ts';
 import { useAnchor } from './components/NextStep.tsx';
-import { secondary } from './components/ui.ts';
 import { useStudioSession } from './studio-account.tsx';
 import { formatCents as money } from './studio-billing.ts';
 import { StudioGuard } from './studio-guard.tsx';
 import { spendPercent } from './studio-operations.ts';
-import { orderCard, productionLabels } from './studio-orders.ts';
+import { productionLabels } from './studio-orders.ts';
+import { StoryboardFrame } from './studio-reel-art.tsx';
+import './studio-command.css';
 
 type Report = { report: StudioCommandData };
-const hint = 'text-xs leading-relaxed text-stone-600';
-const heading = 'text-base font-semibold tracking-tight';
-const action = 'inline-flex min-h-11 items-center font-semibold text-teal-800 underline underline-offset-4 hover:text-teal-950';
-const warning = 'rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-950';
+const panel = 'command-panel';
+const hint = 'command-note';
+const heading = 'command-heading';
+const action = 'command-link';
+const warning = 'command-warning';
 const periods = [['today', 'Today'], ['week', 'This week'], ['month', 'This month']] as const;
 const production = { off: 'Manual production', rehearsal: 'Simulated production costs', native: 'Native production can incur real costs' };
 const stages = { ...productionLabels, MANUAL: 'Manual production', MISSING: 'Missing production record' };
@@ -28,11 +30,27 @@ function stamp(iso: string, timeZone: string) {
 }
 
 function Rows({ items }: { items: [string, ReactNode][] }) {
-  return <dl className="space-y-2 tabular-nums">
+  return <dl className="command-rows">
     {items.map(([name, value]) => <div key={name} className="flex flex-wrap justify-between gap-x-2">
       <dt>{name}</dt><dd className="font-semibold">{value}</dd>
     </div>)}
   </dl>;
+}
+
+const symbols = {
+  people: 'M4 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2M6.5 7a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0M17 4a3 3 0 0 1 0 6m0 3a5 5 0 0 1 4 5v2',
+  card: 'M3 5h18v14H3zM3 10h18M7 15h3',
+  film: 'M3 6h12v12H3zM15 10l6-3v10l-6-3',
+  pause: 'M2.5 12a9.5 9.5 0 1 0 19 0 9.5 9.5 0 1 0-19 0M10 9v6m4-6v6',
+  slots: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM17.5 14v7M14 17.5h7',
+  wallet: 'M20 8H5a2 2 0 0 1 0-4h12v4M3 6v12a2 2 0 0 0 2 2h15V8M20 12h-5v4h5',
+  refresh: 'M20 5v5h-5m-11 9v-5h5M4 9a8.5 8.5 0 0 1 16 1M4 14a8.5 8.5 0 0 0 16 1',
+  sunrise: 'M2 17h20M6 21h12M6 17a6 6 0 0 1 12 0M12 3v4M3 7l3 3m15-3-3 3',
+};
+
+function Icon({ name }: { name: keyof typeof symbols }) {
+  return <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
+    strokeLinejoin="round" strokeLinecap="round" aria-hidden="true"><path d={symbols[name]} /></svg>;
 }
 
 function Snapshot({ report: r }: Report) {
@@ -40,54 +58,52 @@ function Snapshot({ report: r }: Report) {
   const p = r.periods[period];
   const s = r.schedule;
   const figures = [
-    ['Active customers', r.activeCustomers, '#customers'],
-    ['Active subscriptions', r.activeSubscriptions, '#customers'],
-    ['In production', s.activeOrders - s.held - s.awaitingReview, '#deliveries'],
-    ['On hold', s.held, '#holds'],
-    ['Free slots', s.freeSlots, '#capacity'],
-    ['Budget left', r.budget ? money(r.budget.freeCents) : 'Unknown', '#budget'],
+    ['people', 'Active customers', r.activeCustomers, '#customers'],
+    ['card', 'Active subscriptions', r.activeSubscriptions, '#customers'],
+    ['film', 'In production', s.activeOrders - s.held - s.awaitingReview, '#deliveries'],
+    ['pause', 'On hold', s.held, '#holds'],
+    ['slots', 'Free slots', s.freeSlots, '#capacity'],
+    ['wallet', 'Budget left', r.budget ? money(r.budget.freeCents) : 'Unknown', '#budget'],
   ] as const;
-  return <section className="rounded-2xl bg-slate-900 p-4 text-white sm:p-6" aria-label="Studio snapshot">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div role="group" aria-label="Revenue period" className="flex grow rounded-xl bg-slate-800 p-1 sm:grow-0">
-        {periods.map(([key, label]) => <button type="button" key={key} onClick={() => setPeriod(key)} aria-pressed={period === key}
-          className={'min-h-11 grow rounded-lg px-2 text-xs font-semibold sm:px-4 sm:text-sm ' +
-            (period === key ? 'bg-white text-slate-900' : 'text-slate-200 hover:bg-slate-700')}>{label}</button>)}
+  return <section className="command-snapshot" aria-label="Studio snapshot">
+    <div className="command-period">
+      <div role="group" aria-label="Revenue period">
+        {periods.map(([key, label]) => <button type="button" key={key} onClick={() => setPeriod(key)}
+          aria-pressed={period === key}>{label}</button>)}
       </div>
-      <p className="text-xs text-slate-300">From {p.start} · {p.delivered} delivered · {p.cancelled} cancelled</p>
+      <p className={hint}>From {p.start} · {p.delivered} delivered · {p.cancelled} cancelled</p>
     </div>
-    <dl aria-live="polite" className="mt-4 grid gap-3 tabular-nums min-[380px]:grid-cols-2">
+    <dl aria-live="polite" aria-atomic="true" className="command-revenue">
       <div>
-        <dt className="text-sm text-slate-300">Verified revenue</dt>
-        <dd className="mt-1 text-xl font-semibold tracking-tight sm:text-3xl">{money(p.revenueCents)}</dd>
+        <dt>Verified revenue</dt>
+        <dd>{money(p.revenueCents)}</dd>
       </div>
       <div>
-        <dt className="text-sm text-slate-300">Est. contribution</dt>
-        <dd className={'mt-1 text-xl font-semibold tracking-tight sm:text-3xl ' + (p.contributionCents < 0 ? 'text-rose-200' : 'text-teal-200')}>
-          {money(p.contributionCents)}
-        </dd>
+        <dt>Est. contribution</dt>
+        <dd className={p.contributionCents < 0 ? 'command-loss' : 'command-gain'}>{money(p.contributionCents)}</dd>
       </div>
     </dl>
     {p.unverified > 0 && <p className={warning + ' mt-3'}>
       {p.unverified === 1 ? '1 delivery has' : p.unverified + ' deliveries have'} incomplete settlement or cost records. <Link to="/billing" className="font-semibold underline">Check billing</Link>
     </p>}
-    <details className="text-slate-200">
-      <summary className="min-h-11 cursor-pointer py-3 text-xs font-semibold">Costs and coverage{p.pendingCents > 0 && ' · ' + money(p.pendingCents) + ' pending'}</summary>
+    <details className="command-costs">
+      <summary className={action}>Costs and coverage{p.pendingCents > 0 && ' · ' + money(p.pendingCents) + ' pending'}</summary>
       <div className="space-y-3 pb-4">
         <Rows items={[
           ['Delivered production', money(p.generationCents)], ['Cancelled production', money(p.cancellationCostCents)],
           ['Operator time', money(p.operatorCents)], ['Order overhead', money(p.overheadCents)], ['Pending maximum', money(p.pendingCents)],
         ]} />
-        <p className="text-xs leading-relaxed text-slate-300">
+        <p className={hint}>
           Revenue counts settled deliveries after credits. Contribution deducts recorded costs and pending maximums when orders close.
           It excludes open work, tax, marketing and general expenses. Refunds and chargebacks appear separately under Customers.
         </p>
       </div>
     </details>
-    <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-700 pt-3 sm:grid-cols-3 lg:grid-cols-6">
-      {figures.map(([label, count, href]) => <Link key={label} to={href} className="group min-h-11 rounded-lg hover:bg-slate-800">
-        <span className="block text-xs text-slate-300 group-hover:underline">{label} <span aria-hidden>↓</span></span>
-        <span className={'text-base font-semibold tabular-nums ' + (href === '#holds' && s.held ? 'text-amber-200' : '')}>{count}</span>
+    <div className="command-metrics">
+      {figures.map(([icon, label, count, href]) => <Link key={label} to={href}>
+        <Icon name={icon} />
+        <span>{label}</span>
+        <strong className={href === '#holds' && s.held ? 'command-attention' : undefined}>{count}</strong>
       </Link>)}
     </div>
   </section>;
@@ -95,26 +111,24 @@ function Snapshot({ report: r }: Report) {
 
 function Morning({ report: r }: Report) {
   const n = r.overnight;
-  return <section className="rounded-2xl border border-teal-800/15 bg-teal-50 px-4 py-3 text-teal-950 sm:px-5">
-    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h2 className={heading}>Morning summary</h2>
-      <p className="text-xs">{stamp(n.from, r.timeZone)} – {stamp(n.to, r.timeZone)}</p>
-    </div>
-    <p className="mt-1 leading-relaxed tabular-nums">
-      <strong>{n.delivered}</strong> delivered · <strong>{n.previews}</strong> previews ready · <strong>{n.holds}</strong> put on hold · <strong>{n.recoveries}</strong> retries scheduled
-    </p>
+  return <section className="command-panel command-morning">
+    <h2 className={heading}><Icon name="sunrise" />Morning summary</h2>
+    <p className={hint}>{stamp(n.from, r.timeZone)} – {stamp(n.to, r.timeZone)}</p>
+    <Rows items={[
+      ['Delivered', n.delivered], ['Previews ready', n.previews], ['Put on hold', n.holds], ['Retries scheduled', n.recoveries],
+    ]} />
   </section>;
 }
 
 function Budget({ report: { budget: b } }: Report) {
   const over = b && b.usedCents + b.committedCents - b.limitCents;
-  return <section className={orderCard} id="budget">
+  return <section className={panel} id="budget">
     <h2 className={heading}>Generation budget · UTC month</h2>
     {!b ? <p className={warning}>Remaining budget unavailable. Check the spending limits on active orders before approving work.</p> : <>
-      <p><strong className="text-2xl font-semibold tracking-tight tabular-nums">{money(b.freeCents)}</strong> left of {money(b.limitCents)}</p>
-      <div aria-hidden className="flex h-2 overflow-hidden rounded-full bg-stone-100">
-        <div className="shrink-0 bg-slate-800" style={{ width: spendPercent(b.usedCents, b.limitCents) + '%' }} />
-        <div className="shrink-0 bg-amber-500" style={{ width: spendPercent(b.committedCents, b.limitCents) + '%' }} />
+      <p><strong className="command-balance">{money(b.freeCents)}</strong> left of {money(b.limitCents)}</p>
+      <div aria-hidden className="command-meter">
+        <div style={{ width: spendPercent(b.usedCents, b.limitCents) + '%' }} />
+        <div className="command-committed" style={{ width: spendPercent(b.committedCents, b.limitCents) + '%' }} />
       </div>
       <Rows items={[['Used and pending', money(b.usedCents)], ['Committed to orders', money(b.committedCents)]]} />
       {over !== null && over > 0 && <p className={warning}>Used and committed costs exceed the monthly limit by {money(over)}.</p>}
@@ -125,12 +139,12 @@ function Budget({ report: { budget: b } }: Report) {
 
 function Capacity({ report: { schedule: s, productionPaused, timeZone } }: Report) {
   const rate = s.customerSlots ? 100 * s.activeOrders / s.customerSlots : null;
-  return <section className={orderCard} id="capacity">
+  return <section className={panel} id="capacity">
     <h2 className={heading}>Production capacity</h2>
-    <p><strong className="text-2xl font-semibold tracking-tight tabular-nums">{s.freeSlots} free</strong> of {s.customerSlots} customer slots
+    <p><strong className="command-balance">{s.freeSlots} free</strong> of {s.customerSlots} customer slots
       {rate !== null && ' · ' + Math.round(rate) + '% used'}</p>
-    <div aria-hidden className="h-2 overflow-hidden rounded-full bg-stone-100">
-      <div className={'h-full ' + (s.freeSlots ? 'bg-teal-700' : 'bg-amber-600')}
+    <div aria-hidden className="command-meter">
+      <div className={s.freeSlots ? undefined : 'command-committed'}
         style={{ width: spendPercent(s.activeOrders, s.customerSlots) + '%' }} />
     </div>
     <Rows items={[
@@ -146,14 +160,14 @@ type Order = StudioCommandData['upcoming'][number] | StudioCommandData['failures
 function OrderLink({ order, children }: { order: Order; children: ReactNode }) {
   return <li>
     <Link to={'/orders?project=' + encodeURIComponent(order.orderId)}
-      className="group flex min-h-11 items-center justify-between gap-3 rounded-lg py-3 hover:bg-stone-50">
+      className="command-order">
       <div>
-        <h3 className="font-semibold text-teal-800 group-hover:underline">
+        <h3 className="font-semibold">
           {order.kind === 'SAMPLE' ? 'Sample' : 'Episode'} · {order.orderId.slice(0, 8)}
         </h3>
         {children}
       </div>
-      <span aria-hidden className="shrink-0 text-xl text-teal-800">→</span>
+      <span aria-hidden className="shrink-0 text-xl">›</span>
     </Link>
   </li>;
 }
@@ -161,10 +175,10 @@ function OrderLink({ order, children }: { order: Order; children: ReactNode }) {
 function OrderList({ items, empty }: { items: ReactNode[]; empty: string }) {
   if (!items.length) return <p className={hint}>{empty}</p>;
   return <>
-    <ul className="divide-y divide-stone-100">{items.slice(0, 4)}</ul>
+    <ul className="command-list">{items.slice(0, 4)}</ul>
     {items.length > 4 && <details>
       <summary className="min-h-11 cursor-pointer py-3 font-medium">Show {items.length - 4} more</summary>
-      <ul className="divide-y divide-stone-100">{items.slice(4)}</ul>
+      <ul className="command-list">{items.slice(4)}</ul>
     </details>}
     {items.length === 20 && <p className={hint}>Showing the first 20. Open Orders for the full list.</p>}
   </>;
@@ -174,7 +188,7 @@ function Orders({ report: r }: Report) {
   const { schedule: s, timeZone } = r;
   const predictions = new Map(s.queue.map(row => [row.orderId, row]));
   return <>
-    <section className={orderCard} id="holds">
+    <section className={panel} id="holds">
       <h2 className={heading}>Production holds · {s.held}</h2>
       <OrderList empty="No orders on hold." items={r.failures.map(o =>
         <OrderLink key={o.orderId} order={o}>
@@ -182,7 +196,7 @@ function Orders({ report: r }: Report) {
         </OrderLink>)} />
       <Link className={action} to="/orders">Review client orders</Link>
     </section>
-    <section className={orderCard} id="deliveries">
+    <section className={panel} id="deliveries">
       <h2 className={heading}>Delivery deadlines</h2>
       <p className={hint}>Next previews due · {r.productionPaused ? 'Automatic forecasts paused' : s.atRisk + ' at risk in the automatic queue'}</p>
       <OrderList empty="No upcoming preview deadlines." items={r.upcoming.map(o => {
@@ -190,12 +204,12 @@ function Orders({ report: r }: Report) {
         const forecast = predictions.get(o.orderId);
         return <OrderLink key={o.orderId} order={o}>
           <p className={hint}>
-            {stages[o.state]} · <span className={late ? 'font-semibold text-rose-800' : ''}>
+            {stages[o.state]} · <span className={late ? 'command-loss font-semibold' : ''}>
               {late ? 'Overdue' : 'Due'} {stamp(o.dueAt, timeZone)}
             </span>
           </p>
           {forecast && !r.productionPaused && <p className={hint}>
-            {forecast.atRisk && !late && <strong className="text-amber-800">At risk · </strong>}
+            {forecast.atRisk && !late && <strong className="command-attention">At risk · </strong>}
             Estimated preview {stamp(forecast.previewAt, timeZone)}
           </p>}
         </OrderLink>;
@@ -204,12 +218,15 @@ function Orders({ report: r }: Report) {
   </>;
 }
 
-function Customers({ report: r }: Report) {
+function Customers({ report: r, storefront }: Report & { storefront: boolean }) {
   const c = r.support;
-  return <section className={orderCard} id="customers">
+  return <section className={panel} id="customers">
     <div className="flex flex-wrap items-center justify-between gap-x-4">
       <h2 className={heading}>Customers</h2>
-      <Link className={action} to="/billing">Open billing</Link>
+      <div className="flex flex-wrap gap-x-4">
+        {storefront && <Link className={action} to="/growth">Review growth</Link>}
+        <Link className={action} to="/billing">Open billing</Link>
+      </div>
     </div>
     <div className="grid gap-5 lg:grid-cols-3">
       <Rows items={[
@@ -244,27 +261,24 @@ function CommandPage({ scope, storefront, billing }: { scope: string[]; storefro
   // Keep intervention controls reachable during a reporting outage. Never present failed refreshes as current.
   const data = query.isSuccess && !query.isPaused ? query.data : null;
   const { hash } = useLocation();
-  useAnchor(hash === '#actions' || (!!data && ['#customers', '#deliveries', '#holds', '#capacity', '#budget'].includes(hash)));
-  return <div className="mx-auto max-w-5xl space-y-4 text-sm text-stone-900 wrap-anywhere">
-    <header>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Command centre</h1>
-        <button type="button" className={secondary + ' min-h-11'} disabled={busy} onClick={refresh}>{busy ? 'Refreshing…' : 'Refresh'}</button>
+  useAnchor(hash === '#actions' || hash === '#tools' || (!!data && ['#customers', '#deliveries', '#holds', '#capacity', '#budget'].includes(hash)));
+  return <div className="studio-command">
+    <header className="command-header">
+      <div className="command-art"><StoryboardFrame scene="coast" /></div>
+      <div className="command-title">
+        <p>{billing === 'sandbox' ? 'Sandbox' : 'Stripe test'} · Test revenue in USD</p>
+        <h1>Command centre</h1>
+        {data && <p className={data.mode === 'native' ? 'command-attention' : undefined}>{production[data.mode]}</p>}
+        <div className="command-shortcuts">
+          <Link to="#actions">Actions</Link>
+          <Link to="#tools">Studio tools</Link>
+        </div>
       </div>
-      <p className={hint}>{billing === 'sandbox' ? 'Sandbox' : 'Stripe test'} · Test revenue in USD{data && ' · ' + production[data.mode]}</p>
-      {data && <p className={hint}>Updated {stamp(data.asOf, data.timeZone)} · {data.timeZone}</p>}
-      <nav aria-label="Studio tools" className="flex flex-wrap gap-x-3 text-xs sm:gap-x-5 sm:text-sm">
-        <Link className={action} to="#actions">Actions ↓</Link>
-        <Link className={action} to="/orders">Orders</Link>
-        <Link className={action} to="/billing">Billing</Link>
-        {storefront && <Link className={action} to="/growth">Growth</Link>}
-        <Link className={action} to="/economics">Economics</Link>
-        <Link className={action} to="/audience">Audience insights</Link>
-        <Link className={action} to="/readiness">Production readiness</Link>
-        <Link className={action} to="/episode-qa">Episode QA</Link>
-        <Link className={action} to="/benchmark">Benchmark</Link>
-      </nav>
     </header>
+    <div className="command-sync">
+      {data && <p className={hint}>Updated {stamp(data.asOf, data.timeZone)} · {data.timeZone}</p>}
+      <button type="button" disabled={busy} onClick={refresh}><Icon name="refresh" />{busy ? 'Refreshing…' : 'Refresh'}</button>
+    </div>
     {(query.isError || query.isPaused) && <p role="alert" className={warning}>Couldn’t load the latest report. Refresh to try again.</p>}
     {query.isPending && !query.isPaused && <p role="status">Loading the latest report…</p>}
     {data && <>
@@ -273,17 +287,29 @@ function CommandPage({ scope, storefront, billing }: { scope: string[]; storefro
         <Link className="font-semibold underline" to="/orders">Review controls</Link>
       </p>}
       <Snapshot report={data} />
-      <Morning report={data} />
     </>}
-    <div className="rounded-2xl" id="actions"><StudioGuard /></div>
+    <div className={data ? 'command-overview' : undefined}>
+      <div id="actions"><StudioGuard /></div>
+      {data && <Morning report={data} />}
+    </div>
     {data && <>
-      <div className="grid items-start gap-4 lg:grid-cols-2">
+      <div className="command-stats">
         <Budget report={data} />
         <Capacity report={data} />
         <Orders report={data} />
       </div>
-      <Customers report={data} />
+      <Customers report={data} storefront={storefront} />
     </>}
+    <nav id="tools" aria-label="Studio tools" className={panel}>
+      <h2 className={heading}>Studio tools</h2>
+      <div className="command-tools">
+        <Link to="/economics">Economics</Link>
+        <Link to="/audience">Audience insights</Link>
+        <Link to="/readiness">Production readiness</Link>
+        <Link to="/episode-qa">Episode QA</Link>
+        <Link to="/benchmark">Benchmark</Link>
+      </div>
+    </nav>
   </div>;
 }
 

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { request } from './api.ts';
 import { secondary } from './components/ui.ts';
+import './studio-finance.css';
 import { formatDate } from './format.ts';
 import { useStudioSession } from './studio-account.tsx';
 import { formatCents as money } from './studio-billing.ts';
@@ -18,7 +19,7 @@ const ratio = (n: number, count: number) => pct(count ? 100 * n / count : null);
 const dimensions = { campaign: 'Campaign', source: 'Source', referral: 'Referral', niche: 'Niche', segment: 'Audience' };
 
 function Values({ rows }: { rows: [string, string | number][] }) {
-  return <dl className="space-y-2 tabular-nums">
+  return <dl className="finance-values tabular-nums">
     {rows.map(([key, value]) => <div key={key} className="flex flex-wrap justify-between gap-x-3">
       <dt className="text-stone-600">{key}</dt><dd className="font-medium">{value}</dd>
     </div>)}
@@ -31,7 +32,7 @@ function Bar({ label, detail, value, total }: { label: string; detail: string | 
       <span>{label}</span><strong className="font-medium tabular-nums">{detail}</strong>
     </p>
     <div className="h-2 overflow-hidden rounded-full bg-stone-100" aria-hidden>
-      <div className="h-full rounded-full bg-teal-700" style={{ width: (total ? Math.min(100, 100 * value / total) : 0) + '%' }} />
+      <div className="h-full rounded-full bg-[#8ed6bd]" style={{ width: (total ? Math.min(100, 100 * value / total) : 0) + '%' }} />
     </div>
   </div>;
 }
@@ -41,9 +42,9 @@ function Capacity({ capacity: c, prevented30d: stops }: Pick<GrowthReport, 'capa
   const total = Object.values(stops).reduce((sum, value) => sum + value, 0);
   const held = c.committed + c.protected + c.recovery;
   const breakdown: [string, number, string][] = [
-    ['Own channels', c.protected, 'bg-slate-700'], ['Recovery', c.recovery, 'bg-amber-600'],
-    ['Memberships', c.committed, 'bg-sky-700'], ['Unavailable', Math.max(0, c.total - held - c.available), 'bg-stone-400'],
-    ['Available', c.available, 'bg-teal-600'],
+    ['Own channels', c.protected, 'bg-[#b3a3df]'], ['Recovery', c.recovery, 'bg-[#f7b773]'],
+    ['Memberships', c.committed, 'bg-[#82bcdf]'], ['Unavailable', Math.max(0, c.total - held - c.available), 'bg-stone-400'],
+    ['Available', c.available, 'bg-[#8ed6bd]'],
   ];
   return <section className={orderCard + ' lg:col-span-2'}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -130,17 +131,17 @@ function Overview({ report }: { report: GrowthReport }) {
   const { recurring: r, projections, cohorts, funnel: f } = report;
   const scale = Math.max(0, ...projections.flatMap(p => [p.costsCents, p.renewalsCents]));
   return <div className="grid gap-4 lg:grid-cols-2">
-    <section className="min-w-0 space-y-5 rounded-2xl bg-slate-900 p-5 text-white sm:p-6">
+    <section className="finance-feature min-w-0 space-y-5 rounded-2xl p-5 sm:p-6">
       <div>
-        <h2 className="font-medium text-teal-200">Monthly recurring revenue</h2>
-        <p className="mt-2 text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">{money(r.mrrCents)}</p>
-        <p className="mt-1 text-sm text-slate-300">{money(r.arrCents)} annualised · {r.active} active</p>
+        <h2 className="finance-label">Monthly recurring revenue</h2>
+        <p className="finance-amount">{money(r.mrrCents)}</p>
+        <p className="mt-1 text-sm finance-muted">{money(r.arrCents)} annualised · {r.active} active</p>
       </div>
-      <dl className="grid grid-cols-2 gap-4 border-t border-white/20 pt-4 text-slate-300">
+      <dl className="grid grid-cols-2 gap-4 border-t border-white/20 pt-4 finance-muted">
         {[['Ending or pausing', r.ending], ['Payment overdue', r.pastDue], ['Paused', r.paused], ['Cancelled', r.cancelled]].map(([label, value]) =>
-          <div key={label}><dt>{label}</dt><dd className="text-lg font-semibold text-white tabular-nums">{value}</dd></div>)}
+          <div key={label}><dt>{label}</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd></div>)}
       </dl>
-      <p className="text-xs leading-relaxed text-slate-300">Only active, renewing memberships count toward recurring revenue. One-time purchases and manual test credits are excluded.</p>
+      <p className="text-xs leading-relaxed finance-muted">Only active, renewing memberships count toward recurring revenue. One-time purchases and manual test credits are excluded.</p>
     </section>
     <section className={orderCard}>
       <h2 className={heading}>Delivery economics</h2>
@@ -312,9 +313,10 @@ function Dashboard({ scope, beta }: { scope: string[]; beta: boolean }) {
   const refresh = () => Promise.all([report.refetch(), manage && prospects.refetch()]);
   const current = manage ? prospects : report;
   const data = report.data;
-  return <div className="mx-auto max-w-5xl space-y-5 text-sm text-stone-900 wrap-anywhere">
+  return <div className="studio-finance mx-auto max-w-5xl space-y-5 text-sm wrap-anywhere">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>
+        <p className="studio-kicker">Audience &amp; revenue</p>
         <h1 className="text-2xl font-semibold tracking-tight">Growth</h1>
         <p className="mt-1 text-stone-600">{beta ? 'Private beta' : 'Open registration'} · Sandbox · Test USD only</p>
       </div>
@@ -325,9 +327,8 @@ function Dashboard({ scope, beta }: { scope: string[]; beta: boolean }) {
         </button>
       </div>
     </header>
-    <nav className="flex flex-wrap gap-1 rounded-xl bg-stone-100 p-1" aria-label="Growth">
-      {pages.map(page => <button type="button" key={page} aria-pressed={tab === page} onClick={() => setTab(page)}
-        className={'min-h-11 grow rounded-lg px-3 font-medium ' + (tab === page ? 'bg-white text-stone-950 shadow-sm' : 'text-stone-600 hover:bg-white/60')}>
+    <nav className="finance-nav" aria-label="Growth">
+      {pages.map(page => <button type="button" key={page} aria-pressed={tab === page} onClick={() => setTab(page)}>
         {page}
       </button>)}
     </nav>

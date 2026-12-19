@@ -1,3 +1,4 @@
+import { StudioBrand } from './studio-brand.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { PRODUCT_NAME } from './product.ts';
 import { attribution, calendar, cleanPlan, dollars, estimate, segmentOf, segments, type ChannelPlan, type Segment, type Showcase } from './studio-market-model.ts';
@@ -58,10 +59,7 @@ function Masthead({ name, segment, onSignIn }: Pick<Props, 'onSignIn'> & { name:
   if (referral) query.set('ref', referral);
   return <header className="sm-frame sm-mast">
     <a href="#showcase" className="sm-brand">
-      <svg width="38" height="38" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
-        <path d="M4 6h14L8 34H1l7-21H2zM22 6h7L19 34h-7zM32 8l7 12-14 10z"/>
-      </svg>
-      <span>{name}</span>
+      <StudioBrand name={name} />
     </a>
     <nav aria-label="Who we work with">
       {(Object.keys(segments) as Segment[]).map(key => <a key={key} aria-current={key === segment ? 'page' : undefined}

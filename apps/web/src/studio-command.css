@@ -1,0 +1,178 @@
+.studio-command {
+  --inset: clamp(1rem, 2.4vw, 1.75rem);
+  --gap: clamp(.8rem, 1.5vw, 1.25rem);
+  --rule: 1px solid var(--studio-line);
+  container: command / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap);
+  max-width: 74rem;
+  margin-inline: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: .93rem;
+  line-height: 1.5;
+  color: var(--studio-paper);
+  overflow-wrap: anywhere;
+}
+
+.studio-command :where(section, div, a, button, dl, dt, dd) { min-width: 0; }
+.studio-command :where(button, a, summary):not(:disabled) { cursor: pointer; }
+.studio-command :where(button, a, summary):focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+.studio-command .command-note { font-size: .835rem; color: var(--studio-muted); }
+.command-heading, .studio-command #guard-heading {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font: 400 clamp(1.42rem, 2.4cqi, 1.8rem)/1.15 var(--studio-serif);
+  letter-spacing: -.03em;
+}
+.command-header, .command-panel, .command-snapshot {
+  background: var(--studio-card);
+  border: var(--rule);
+  border-radius: 1rem;
+}
+.command-panel { padding: var(--inset); }
+.command-panel > * + * { margin-top: .9rem; }
+.command-heading svg, .command-attention, .command-link { color: var(--studio-accent); }
+.command-warning { padding: .85rem 1rem; background: #35291e; border: 1px solid #8d653b; border-radius: .75rem; color: #ffcd97; }
+.command-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; font-size: .9rem; }
+.command-link:hover, .command-order:hover h3 { text-decoration: underline; text-underline-offset: .25em; }
+
+/* Reuse the storefront's coastline. Keep the type over a solid field at narrow widths. */
+.command-header { position: relative; isolation: isolate; overflow: hidden; }
+.command-art { position: absolute; z-index: -1; inset: 0 0 0 auto; width: 57%; mask-image: linear-gradient(90deg, transparent, #000 43%); }
+.command-art svg { display: block; width: 100%; height: 100%; }
+.command-title { padding: clamp(1.3rem, 3.25cqi, 2.75rem); max-width: 58%; }
+.command-title p:first-child {
+  display: flex;
+  align-items: center;
+  gap: .85em;
+  color: var(--studio-accent);
+  font: 600 .735rem/1.4 ui-monospace, 'Courier New', monospace;
+  text-transform: uppercase;
+  letter-spacing: .115em;
+}
+.command-title p:first-child::before { content: ''; width: 2.2em; height: 1px; background: currentColor; }
+.studio-command .command-title h1 {
+  margin-block: .18em;
+  font: 400 clamp(2.25rem, 5.65cqi, 4.6rem)/1.05 var(--studio-serif);
+  color: var(--studio-paper);
+  letter-spacing: -.05em;
+}
+.command-title h1 + p:not(.command-attention) { color: var(--studio-muted); }
+.command-shortcuts, .command-tools { display: flex; gap: .6rem; flex-wrap: wrap; }
+.command-shortcuts { margin-top: 1.2rem; }
+.command-shortcuts a, .command-tools a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: .6rem 1.1rem;
+  border-radius: 99px;
+  border: 1px solid #556464;
+  color: var(--studio-paper);
+  font-size: .9rem;
+  font-weight: 600;
+}
+.command-shortcuts a:first-child { color: var(--studio-ink); background: var(--studio-accent); border-color: transparent; }
+.command-shortcuts a:first-child:hover { background: #ffd39d; }
+.command-shortcuts a:hover, .command-tools a:hover { border-color: var(--studio-accent); }
+.command-sync, .command-sync button, .command-period, .command-period [role=group], .command-order {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.command-sync { margin-block: calc(.4rem - var(--gap)); padding-inline: .25rem; }
+.command-sync button { flex-shrink: 0; white-space: nowrap; min-height: 44px; gap: .4rem; font-size: .875rem; font-weight: 600; margin-left: auto; }
+.command-sync button:hover { color: var(--studio-accent); }
+.command-sync button:disabled { opacity: .65; }
+
+.command-period { flex-wrap: wrap; padding: var(--inset) var(--inset) 0; }
+.command-period [role=group] { gap: 0; padding: .2rem; border-radius: 99px; background: var(--studio-ink); }
+.command-period button { min-height: 44px; padding-inline: 1rem; font-size: .875rem; color: var(--studio-muted); border-radius: inherit; }
+.command-period button:hover { color: var(--studio-paper); }
+.command-period button[aria-pressed=true] { color: var(--studio-ink); background: var(--studio-paper); font-weight: 600; }
+.command-revenue {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: var(--inset) var(--inset) 0;
+}
+.command-revenue > div:first-child { padding-right: .5rem; }
+.command-revenue > div + div { border-left: var(--rule); padding-left: var(--inset); }
+.command-revenue dt { color: var(--studio-muted); font-size: .9rem; }
+.command-revenue dd { font-size: clamp(1.3rem, 4.5cqi, 3.25rem); font-weight: 500; line-height: 1.2; letter-spacing: -.055em; }
+.command-gain { color: var(--studio-mint); }
+.command-loss { color: #ffad9d; }
+.command-costs, .command-snapshot > .command-warning { margin-inline: var(--inset); }
+.command-costs { padding: .2rem 0 .45rem; }
+.command-costs summary { display: list-item; padding-block: .75rem; font-size: .87rem; }
+.command-costs > div { max-width: 50rem; }
+.command-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--studio-line);
+  border-top: var(--rule);
+  border-radius: 0 0 1rem 1rem;
+  overflow: hidden;
+}
+.command-metrics a {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: .4rem;
+  background: var(--studio-card);
+  padding: clamp(.85rem, 1.6cqi, 1.25rem);
+}
+.command-metrics a:focus-visible { outline-offset: -3px; }
+.command-metrics a:hover { background: #263433; }
+.command-metrics svg { color: var(--studio-accent); }
+.command-metrics span { font-size: .835rem; color: var(--studio-muted); }
+.command-metrics strong { font-size: clamp(1.15rem, 2cqi, 1.55rem); line-height: 1.15; font-weight: 550; letter-spacing: -.035em; }
+
+.command-overview, .command-stats { display: grid; gap: var(--gap); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.command-overview { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; }
+.command-overview #actions > section { padding: var(--inset); }
+.command-morning { background: linear-gradient(120deg, #1e302e, var(--studio-card)); }
+.command-morning .command-note { margin-top: .5rem; }
+.command-rows > div { padding-block: .4rem; column-gap: 1rem; }
+.command-rows > div + div, .command-list li + li { border-top: var(--rule); }
+.command-rows dt { color: var(--studio-muted); }
+.command-balance { font-size: 1.7rem; font-weight: 500; letter-spacing: -.045em; }
+.command-meter { height: .55rem; display: flex; border-radius: 99px; overflow: hidden; background: #364445; }
+.command-meter div { flex: none; background: var(--studio-mint); }
+.command-meter .command-committed { background: var(--studio-accent); }
+.command-order { padding-block: .75rem; color: var(--studio-mint); }
+.command-order .command-note { margin-top: .25rem; }
+
+@container command (max-width: 61rem) {
+  .command-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .command-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container command (max-width: 43rem) {
+  .command-overview, .command-stats { grid-template-columns: minmax(0, 1fr); }
+  .command-art { width: 100%; height: 41cqi; mask-image: linear-gradient(#000 45%, transparent 99%); }
+  .command-art svg { object-position: 50% 38%; }
+  .command-title { max-width: none; padding: 33cqi var(--inset) var(--inset); }
+  .studio-command .command-title h1 { font-size: clamp(1.9rem, 10cqi, 3.2rem); }
+  .command-period [role=group] { width: 100%; }
+  .command-period button { flex: 1 0 auto; padding-inline: .25rem; }
+}
+@container command (max-width: 30rem) {
+  .command-title p:first-child { font-size: .69rem; letter-spacing: .08em; }
+  .command-title p:first-child::before { width: 1rem; }
+  .command-shortcuts a, .command-tools a { padding-inline: .9rem; }
+  .command-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .command-revenue > div + div { padding-left: .7rem; }
+  .command-revenue dt, .command-period button { font-size: .8rem; }
+  .command-metrics a { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr auto; }
+  .command-metrics a svg { grid-area: 2 / 2; width: 16px; }
+  .command-metrics span { grid-column: 1 / -1; }
+}
+@container command (max-width: 20rem) {
+  .command-period button { flex-shrink: 1; }
+  .command-title p:first-child::before, .command-metrics a svg { display: none; }
+  .command-metrics strong { grid-column: 1 / -1; }
+  .command-revenue { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+  .command-revenue > div + div { border-left: none; padding-left: 0; }
+}

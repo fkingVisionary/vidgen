@@ -50,10 +50,26 @@ def apply(owner, buyer, origin):
     buyer.wait_for_url(origin + "/orders?new=SAMPLE&welcome=1")
     button(buyer, "Retry saved brief").click()
     assert buyer.locator("textarea[name=brief]").input_value() == TOPIC
+    button(buyer, "After dark").click()
     button(buyer, "Continue").click()
     assert buyer.get_by_label("Brand or channel name").input_value() == "Station Zero"
+    assert buyer.get_by_label("Framing").input_value() == "detail"
+    buyer.get_by_label("Opening title", exact=True).fill("The night train")
+    buyer.get_by_label("Framing").select_option("medium")
+    buyer.get_by_label("Music direction").select_option("ambient")
+    fits(buyer)
     button(buyer, "Continue").click()
+    buyer.get_by_text("Plan your 30 seconds", exact=True).click()
+    buyer.get_by_label("Opening narration").fill("The platform is empty.")
+    button(buyer, "10–20s").click()
+    buyer.get_by_label("Turn narration").fill("A whistle breaks the silence.")
+    button(buyer, "20–30s").click()
+    buyer.get_by_label("Ending narration").fill("One last train.")
+    fits(buyer)
     button(buyer, "Review brief").click()
+    buyer.get_by_role("button", name="Edit creative direction").wait_for()
+    assert "Medium shot" in buyer.locator("body").inner_text()
+    fits(buyer)
     button(buyer, "Get instant quote").click()
     button(buyer, "Add .*test credit").wait_for()
     fits(buyer)
@@ -63,7 +79,13 @@ def reserve(owner, buyer, get, origin):
     assert get(buyer, "/api/studio/session")["user"]["role"] == "CLIENT"
     assert buyer.request.get(origin + "/api/billing/growth", max_redirects=0).status == 403
     assert get(buyer, PLANS)["availableCents"] == 0
-    assert len(get(buyer, ORDERS)["orders"]) == 1
+    order, = get(buyer, ORDERS)["orders"]
+    creative = order["creative"]
+    assert creative["kit"]["look"] == "cinematic"
+    direction = creative["direction"]
+    assert "The night train" in direction["visuals"] and "Medium shot" in direction["visuals"]
+    assert "Ambient textures" in direction["narration"] and direction["structure"] == "mystery"
+    assert all(line in creative["script"] for line in ["platform is empty", "whistle breaks", "One last train"])
 
     def intake(closed):
         version = get(owner, ORDERS + "/health")["intake"]["version"]
@@ -220,6 +242,19 @@ def run():
             assert login.value.ok and get(owner, "/api/studio/session")["user"]["role"] == "OWNER"
             assert get(owner, ORDERS)["automation"] == "rehearsal"
             assert get(owner, ORDERS + "/health")["capacity"]["limitCents"] == 2000
+            owner.goto(origin + "/")
+            owner.wait_for_url(origin + "/command")
+            owner.get_by_role("heading", name="Command centre", exact=True).wait_for()
+            fits(owner)
+            tools = owner.get_by_label("Account and studio tools")
+            tools.click()
+            team = owner.get_by_role("link", name="Team", exact=True)
+            team.wait_for()
+            fits(owner)
+            team.press("Escape")
+            assert not team.is_visible() and tools.evaluate("el => el === document.activeElement")
+            owner.get_by_role("navigation", name="Owner workspace").get_by_role("link", name="Orders").click()
+            owner.wait_for_url(origin + "/orders")
             stage = 4
             apply(owner, buyer, origin)
             stage = 5

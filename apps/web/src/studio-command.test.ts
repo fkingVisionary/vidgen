@@ -79,6 +79,23 @@ describe('mobile owner command centre', () => {
     expect(html).not.toMatch(/PRIVATE|Morning summary|US\$/);
   });
 
+  it('keeps shortcuts and studio tools available before the first report arrives', () => {
+    const html = render({ report: null });
+    for (const target of ['#tools', '#actions']) expect(html).toContain('href="/command' + target + '"');
+    expect(html).toContain('id="tools"');
+    for (const page of ['economics', 'audience', 'readiness', 'episode-qa', 'benchmark']) {
+      expect(html).toContain('href="/' + page + '"');
+    }
+    expect(html).not.toContain('aria-label="Revenue period"');
+  });
+
+  it('identifies the selected period and announces both changing totals together', () => {
+    const html = render();
+    expect(html).toContain('aria-label="Revenue period"');
+    expect(html).toMatch(/aria-pressed="true">Today/);
+    expect(html).toMatch(/aria-live="polite" aria-atomic="true"[^>]*>.*Verified revenue.*Est. contribution/);
+  });
+
   it('links the headline figures to sections on the same page and keeps decisions above reporting detail', () => {
     const html = render();
     for (const section of ['actions', 'holds', 'deliveries', 'budget', 'capacity', 'customers']) {

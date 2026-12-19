@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountRequest, inviteFromHash, inviteLink, opensSavedBrief, watchCustomerLogout, StudioSession, type StudioSessionView } from './studio-account.tsx';
+import { accountRequest, inviteFromHash, inviteLink, opensSavedBrief, watchCustomerLogout, StudioSession, StudioSignIn, type StudioSessionView } from './studio-account.tsx';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -14,6 +14,40 @@ describe('workspace entry', () => {
     expect(html).toContain('Opening workspace');
     expect(html).not.toContain('private project title');
     client.clear();
+  });
+
+  it('brands customer access without changing the existing owner console', () => {
+    const names = { id: 'test', name: 'Pilot studio' };
+    const common = { onCancel: vi.fn(), onSuccess: vi.fn(), token: null };
+    const html = renderToStaticMarkup(createElement(StudioSignIn, {
+      ...common, workspace: { ...names, kind: 'customer', storefront: 'beta', billing: 'sandbox' },
+    }));
+    expect(html).toContain('studio-theme studio-access');
+    expect(html).toContain('Pilot studio');
+    expect(html).toContain('Private beta · Sandbox');
+    expect(html).toContain('First visit?');
+    expect(html).toContain('href="/start"');
+    expect(html).toMatch(/autocomplete="current-password"/i);
+    const owner = renderToStaticMarkup(createElement(StudioSignIn, {
+      ...common, workspace: { ...names, kind: 'owner' },
+    }));
+    expect(owner).toContain('Pilot studio');
+    expect(owner).not.toMatch(/studio-theme|studio-access|Storyboard still|Private beta|href="\/start"/);
+  });
+
+  it('explains sandbox access and keeps one-time credentials out of the rendered invitation', () => {
+    const token = 'synthetic-setup-fragment'.repeat(2);
+    const invitation = renderToStaticMarkup(createElement(StudioSignIn, {
+      workspace: { id: 'test', name: 'Pilot studio', kind: 'customer', storefront: 'beta', billing: 'sandbox' },
+      onCancel: vi.fn(), onSuccess: vi.fn(), token,
+    }));
+    expect(invitation).toContain('Accept invitation');
+    expect(invitation).toContain('Sandbox access only');
+    expect(invitation).toContain('aria-describedby="password-help"');
+    expect(invitation).toMatch(/autocomplete="new-password"/i);
+    expect(invitation).not.toContain(token);
+    expect(invitation).not.toContain('href="/start"');
+    expect(invitation).not.toContain('name="email"');
   });
 
   it('carries an invitation in the fragment only and leaves ordinary anchors alone', () => {

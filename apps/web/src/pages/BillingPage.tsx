@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ApiError, request } from '../api.ts';
 import { danger, input, primary, secondary } from '../components/ui.ts';
+import '../studio-finance.css';
 import { formatDate } from '../format.ts';
 import { StudioPreferences } from '../studio-onboarding.tsx';
 import { StudioMembership } from '../studio-membership.tsx';
@@ -67,21 +68,21 @@ function useAction() {
 
 function Wallet({ account }: { account: BillingAccount }) {
   return (
-    <section className="rounded-2xl bg-slate-900 p-5 text-white sm:p-6" aria-label="Credit balance">
+    <section className="finance-feature rounded-2xl bg-slate-900 p-5 text-white sm:p-6" aria-label="Credit balance">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm text-slate-200">Available credit</h2>
-        <span className="rounded-full bg-white/10 px-2 py-1 text-xs text-slate-200">USD</span>
+        <h2 className="finance-label text-sm text-slate-200">Available credit</h2>
+        <span className="finance-muted rounded-full bg-white/10 px-2 py-1 text-xs text-slate-200">USD</span>
       </div>
-      <p className="mt-1 text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">{formatCents(account.availableCents)}</p>
+      <p className="finance-amount mt-1 text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">{formatCents(account.availableCents)}</p>
       <dl className="mt-5 grid grid-cols-2 gap-4 border-t border-white/15 pt-4">
         <div>
-          <dt className="text-xs text-slate-300">Held for orders</dt>
+          <dt className="finance-muted text-xs text-slate-300">Held for orders</dt>
           <dd className="mt-1 font-semibold tabular-nums">{formatCents(account.reservedCents)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-slate-300">Expiring next</dt>
+          <dt className="finance-muted text-xs text-slate-300">Expiring next</dt>
           <dd className="mt-1 font-semibold tabular-nums">{formatCents(account.expiringCents)}</dd>
-          {account.nextExpiry && <dd className="mt-1 text-xs text-slate-300">{formatDate(account.nextExpiry)}</dd>}
+          {account.nextExpiry && <dd className="finance-muted mt-1 text-xs text-slate-300">{formatDate(account.nextExpiry)}</dd>}
         </div>
       </dl>
       {account.owedCents > 0 && <p className="mt-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-950">A reversed payment left {formatCents(account.owedCents)} outstanding. Use one-time top-ups to clear the balance. Monthly credits can’t cover it and keep their original expiry.</p>}
@@ -344,10 +345,33 @@ function Sandbox({ account, data }: AccountProps) {
   );
 }
 
-function OwnerBilling({ data }: { data: BillingView }) {
-  const [params] = useSearchParams();
-  const [selected, setSelected] = useState(params.get('account') ?? '');
-  const account = data.accounts.find((a) => a.id === selected);
+function WalletTotals({ accounts }: Pick<BillingView, 'accounts'>) {
+  const available = accounts.reduce((sum, account) => sum + account.availableCents, 0);
+  const held = accounts.reduce((sum, account) => sum + account.reservedCents, 0);
+  return (
+    <dl className="finance-totals" aria-label="All client wallets">
+      <div><dt>Accounts</dt><dd>{accounts.length}</dd></div>
+      <div><dt>Available credit</dt><dd>{formatCents(available)}</dd></div>
+      <div><dt>Held for orders</dt><dd>{formatCents(held)}</dd></div>
+    </dl>
+  );
+}
+
+function OwnerBilling({ data, customer }: { data: BillingView; customer: boolean }) {
+  const [params, setParams] = useSearchParams();
+  const [local, setLocal] = useState(params.get('account') ?? '');
+  // Follow customer studio handoffs even when the router reuses the page.
+  // A broken or ambiguous link must never look like a wallet overview.
+  const ids = customer ? params.getAll('account') : [local];
+  const account = ids.length === 1 ? data.accounts.find((a) => a.id === ids[0]) : undefined;
+  const stale = customer && ids.length > 0 && !account;
+  function select(id: string) {
+    if (!customer) return setLocal(id);
+    const next = new URLSearchParams(params);
+    if (id) next.set('account', id);
+    else next.delete('account');
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   const queue = data.accounts.filter((a) => a.deletionRequestedAt);
   return (
     <>
@@ -356,10 +380,14 @@ function OwnerBilling({ data }: { data: BillingView }) {
           <h2 className={heading}>Client wallets</h2>
           <Link className="inline-flex min-h-11 items-center font-medium underline" to="/orders">View orders</Link>
         </div>
+        {ids.length === 0 && data.accounts.length > 0 && <WalletTotals accounts={data.accounts} />}
+        {stale && <p className={notice + ' my-3'} role="alert">
+          This wallet is unavailable. <Link to="/billing" replace className="underline">Return to the wallet overview</Link>
+        </p>}
         {!data.accounts.length ? <p className={small}><Link className="underline" to="/team">Invite a client</Link> to get started.</p> :
           <label className="block font-medium">Client account
-            <select className={input + ' min-h-11 font-normal'} value={account?.id ?? ''} onChange={(e) => setSelected(e.target.value)}>
-              <option value="">Select a client</option>
+            <select className={input + ' min-h-11 font-normal'} value={account?.id ?? ''} onChange={(e) => select(e.target.value)}>
+              <option value="">{customer && !stale ? 'All wallets' : 'Select a client'}</option>
               {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.email}{a.active ? '' : ' · Inactive'}</option>)}
             </select>
           </label>}
@@ -430,12 +458,14 @@ export function BillingPage() {
     return <p>Billing is unavailable for this account.</p>;
   }
   const owner = user.role === 'OWNER';
+  const customer = workspace.kind === 'customer';
   const data = !query.isError && query.data?.mode === workspace.billing ? query.data : undefined;
   const account = data?.accounts.find((a) => a.id === user.id);
   return (
-    <div className="space-y-4 text-sm wrap-anywhere">
+    <div className={customer ? 'studio-finance mx-auto max-w-5xl space-y-5 text-sm wrap-anywhere' : 'space-y-4 text-sm wrap-anywhere'}>
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
+          {customer && <p className="studio-kicker">{owner ? 'Account overview' : 'Credits & plans'}</p>}
           <h1 className="text-2xl font-semibold tracking-tight">{owner ? 'Client billing' : 'Billing'}</h1>
           <p className="mt-1 text-xs font-medium text-amber-800">{sandbox ? 'Sandbox' : 'Stripe test'} · No real payments</p>
         </div>
@@ -445,7 +475,7 @@ export function BillingPage() {
       </header>
       {query.isPending ? <p role="status">Checking balances…</p> :
         !data || (!owner && !account) ? <p role="alert" className={notice}>{query.error instanceof ApiError ? query.error.message : 'Unable to verify billing details. Refresh to try again.'}</p> :
-        owner ? <OwnerBilling data={data} /> : <ClientBilling key={user.id} account={account!} data={data} />}
+        owner ? <OwnerBilling data={data} customer={customer} /> : <ClientBilling key={user.id} account={account!} data={data} />}
     </div>
   );
 }

@@ -153,8 +153,8 @@ function Plans({ view, pick }: { view: StudioPlansView; pick: PickAction }) {
             offer.availability === 'full' ? 'Full' : 'Unavailable';
           return (
             <button type="button" key={tier} disabled={!choice} onClick={() => choice && pick(choice)}
-              className={'flex min-h-16 w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl border p-3 text-left ' +
-                (selected || waitlisted ? 'border-[#087867]/50 bg-[#edf9f5]' : 'border-slate-200 enabled:hover:border-[#087867] enabled:hover:bg-slate-50')}>
+              data-current={selected || waitlisted}
+              className="finance-plan flex min-h-16 w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl border p-3 text-left">
               <span className="flex min-w-0 flex-col gap-1">
                 <span className="font-semibold">{tierName(tier)}</span>
                 <span className={hint}>{slots} episodes × {formatCents(priceCents / slots)}</span>
@@ -307,7 +307,7 @@ export function StudioMembership({ account }: { account: BillingAccount }) {
     <section className={panel + ' scroll-mt-6 space-y-4'} ref={card} id="membership" aria-label="Monthly plans">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold tracking-tight">Monthly plans</h2>
-        <span className="rounded-full bg-[#edf9f5] px-2.5 py-1 text-xs font-semibold text-[#076451]">{planLabels[view.status]}</span>
+        <span data-status={view.status} className="finance-status rounded-full px-2.5 py-1 text-xs font-semibold">{planLabels[view.status]}</span>
       </div>
       {feedback}
       {view.shortfalls.length > 0 && !account.deletionRequestedAt && !account.owedCents && <TopUps view={view} pick={pick} />}

@@ -6,6 +6,8 @@ import { CreatorShell } from './studio-creator-shell.tsx';
 import { StudioSession, useStudioSession } from './studio-account.tsx';
 import { Layout, PageLoading } from './components/Layout.tsx';
 import './index.css';
+import './studio-theme.css';
+import { hasOwnerDashboard } from './studio-navigation.tsx';
 
 /**
  * Each page is its own chunk, loaded the first time it is opened (the new tab is marked at once, and the page's place
@@ -70,7 +72,15 @@ function ToHome() {
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
 function StudioRoutes() {
-  const { user, workspace, logout } = useStudioSession();
+  const { workspace } = useStudioSession();
+  return workspace.kind === 'customer' ? <div className="studio-theme"><WorkspaceRoutes /></div> : <WorkspaceRoutes />;
+}
+
+function WorkspaceRoutes() {
+  const session = useStudioSession();
+  const { user, workspace, logout } = session;
+  const ownerDashboard = hasOwnerDashboard(session);
+  const { search, hash } = useLocation();
   const billing = workspace.billing === 'sandbox' || workspace.billing === 'stripe_test';
   if (user?.role === 'CLIENT') return (
     <CreatorShell>
@@ -101,15 +111,15 @@ function StudioRoutes() {
     <Layout>
       <Routes>
         {/* Home: what needs you (the Needs-you queue), then the ideas and videos its Gate 1 and Gate 2 cards open. */}
-        <Route path="/" element={<InboxPage />} />
-        <Route path="/inbox" element={<ToHome />} />
+        <Route path="/" element={ownerDashboard ? <Navigate to={{ pathname: '/command', search, hash }} replace /> : <InboxPage />} />
+        <Route path="/inbox" element={ownerDashboard ? <InboxPage /> : <ToHome />} />
         <Route path="/making" element={<MakingPage />} />
         {/* New video (SW-028): the sheet, and an episode's page while its stories are picked and once it is made. */}
         <Route path="/new" element={<NewVideoPage />} />
         <Route path="/episodes/:id" element={<EpisodePage />} />
         {user?.role === 'OWNER' && <Route path="/audience" element={<StudioAudience />} />}
         {billing && user?.role === 'OWNER' && <Route path="/orders" element={<OrdersPage />} />}
-        {billing && workspace.kind === 'customer' && user?.role === 'OWNER' && <>
+        {ownerDashboard && <>
           <Route path="/command" element={<StudioCommand />} />
           <Route path="/benchmark" element={<StudioBenchmark />} />
           <Route path="/readiness" element={<StudioReadiness />} />

@@ -1,5 +1,6 @@
 import type { BillingOrderKind, OrderCreative, StudioKit } from '@docengine/core';
-import { cleanDirection, directionIssue } from './studio-memory-model.ts';
+import { orderDirection, type Treatment } from './studio-treatment.ts';
+import { directionIssue } from './studio-memory-model.ts';
 
 export const defaultKit: StudioKit = { name: '', audience: '', tone: '', look: 'editorial', voice: 'studio', color: '#087867' };
 export const looks = {
@@ -16,7 +17,7 @@ export const scriptLimit = (kind: BillingOrderKind) => kind === 'SAMPLE' ? 700 :
 export const validColor = (color: string) => /^#[0-9a-f]{6}$/i.test(color);
 
 export type Draft = OrderCreative & {
-  kind: BillingOrderKind; brief: string; standard: boolean; minutes: string; style: string;
+  treatment?: Treatment; kind: BillingOrderKind; brief: string; standard: boolean; minutes: string; style: string;
 };
 
 export function cleanKit(kit: StudioKit): StudioKit {
@@ -39,7 +40,12 @@ export function stepError(step: number, draft: Draft) {
   }
   if (step === 1) {
     if (!draft.standard && draft.style.length > 500) return 'Keep your custom direction within 500 characters.';
-    return kitError(draft.kit) || (draft.direction ? directionIssue(draft.direction) : '');
+    const issue = kitError(draft.kit) || (draft.direction ? directionIssue(draft.direction) : '');
+    if (issue) return issue;
+    const direction = orderDirection(draft);
+    const length = direction?.visuals.length ?? 0;
+    if (direction && direction.narration.length > 300) return 'Shorten your narration preferences by ' + (direction.narration.length - 300) + ' characters to leave room for the soundtrack.';
+    if (length > 500) return 'Shorten your visual preferences or opening by ' + (length - 500) + ' characters to fit the 500-character limit.';
   }
   if (step === 2 && draft.script.length > scriptLimit(draft.kind)) return 'Shorten the script to ' + scriptLimit(draft.kind).toLocaleString('en-US') + ' characters before continuing.';
   return '';
@@ -48,7 +54,7 @@ export function stepError(step: number, draft: Draft) {
 /** Never include client-side prices, credits, approval or automation settings in a quote request. */
 export function quotePayload(draft: Draft) {
   const kit = cleanKit(draft.kit);
-  const direction = draft.direction && cleanDirection(draft.direction);
+  const direction = orderDirection(draft);
   const shared = { kind: draft.kind, brief: draft.brief.trim(), creative: {
     kit, script: draft.script.trim(), ...(direction && { direction }),
   } };

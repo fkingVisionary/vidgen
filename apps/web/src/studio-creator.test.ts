@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { OrdersPage } from './pages/OrdersPage.tsx';
 import { useStudioSession } from './studio-account.tsx';
+import type { BillingAccount } from './studio-billing.ts';
 import { SceneChanges } from './studio-creator-changes.tsx';
 import { markScene, projectGroup, projectShelf, projectTiming, revisionPayload, sceneTime } from './studio-creator.ts';
 
@@ -29,13 +30,15 @@ const building: BillingOrder = {
     reason: null, spentCents: null, capCents: null, monthlyCents: null, monthlyCapCents: null, pendingCents: null, projectId: null, canRetry: false },
 };
 
-function render(path: string, orders: BillingOrder[], fields: Partial<BillingOrdersView> = {}) {
+function render(path: string, orders: BillingOrder[], fields: Partial<BillingOrdersView> = {},
+  accounts: Pick<BillingAccount, 'id' | 'availableCents' | 'reservedCents'>[] = []) {
   vi.mocked(useStudioSession).mockReturnValue({
     user: { id: 'client', role: 'CLIENT', name: 'Buyer', email: 'me@studio.example' }, mode: 'accounts',
     workspace: { id: 'w', kind: 'customer', name: 'Video', billing: 'sandbox' }, logout: () => {},
   });
   const query = new QueryClient();
   query.setQueryData(['billing-orders', 'w', 'client'], { orders, metrics: null, ...fields });
+  query.setQueryData(['billing', 'w', 'client'], { accounts });
   const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: query },
     createElement(MemoryRouter, { initialEntries: [path] }, createElement(OrdersPage))));
   query.clear();
@@ -95,6 +98,17 @@ describe('client projects', () => {
     expect(shelf).not.toContain('Private topic');
     expect(shelf).not.toContain('Internal costs');
     expect(render('/orders?project=other', [other])).toContain('unavailable in your account');
+  });
+  it('shows the library controls and only the signed-in buyer’s available and reserved credit', () => {
+    const buyer = { id: 'client', availableCents: 1800, reservedCents: 5200 };
+    const html = render('/orders', [preview], {}, [
+      { id: 'someone', availableCents: 7700, reservedCents: 6200 }, buyer,
+    ]);
+    for (const value of ['aria-label="Filter projects"', 'aria-label="Search projects"', 'Watch preview',
+      'Available credit', 'US$18.00', 'Reserved', 'US$52.00', 'href="/billing"']) expect(html).toContain(value);
+    expect(html).not.toContain('US$77.00');
+    expect(html).not.toContain('US$62.00');
+    expect(render('/orders', [preview], {}, [{ ...buyer, reservedCents: 0 }])).not.toContain('Reserved');
   });
   it('only links scene notes to an active cut and confirms an outstanding revision', () => {
     const pending = render('/orders?project=mine', [{ ...preview, status: 'REVISION_REQUESTED', previewUrl: null }]);

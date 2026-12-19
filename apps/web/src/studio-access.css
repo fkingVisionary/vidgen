@@ -1,0 +1,125 @@
+/* Only the resolved customer session renders this panel. Authentication stays above the router. */
+.studio-access {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: var(--studio-ink);
+  color: var(--studio-paper);
+  padding: max(1rem, env(safe-area-inset-top)) 1rem max(1rem, env(safe-area-inset-bottom));
+}
+.studio-access-panel {
+  display: grid;
+  width: min(100%, 30rem);
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--studio-line);
+  border-radius: 1.25rem;
+  background: var(--studio-card);
+  box-shadow: 0 1.75rem 5rem #0003;
+}
+.studio-access-poster {
+  position: relative;
+  min-height: clamp(7rem, 38vw, 12rem);
+  background: #0a1b26;
+}
+.studio-access-poster .reel-frame {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+}
+.studio-access-poster .reel-frame * { animation: none; }
+.studio-access-poster > div { display: none; }
+.studio-access-form {
+  min-width: 0;
+  align-self: center;
+  padding: clamp(1.125rem, 6vw, 2.5rem);
+  overflow-wrap: anywhere;
+}
+.studio-access-mast {
+  display: flex;
+  align-items: center;
+  margin-bottom: clamp(1.3rem, 4vh, 2.5rem);
+}
+.studio-access-form > :not(:first-child, :nth-child(2)) { margin-top: 1rem; }
+.studio-access-form h1 {
+  font: 400 clamp(2.25rem, 4.1vw, 3.45rem)/1.02 var(--studio-serif);
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+.studio-access-poster span, .studio-access-form .studio-access-label {
+  font: 600 .75rem/1.4 ui-monospace, monospace;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  color: var(--studio-accent);
+  margin-bottom: .7rem;
+}
+.studio-access-form p { color: var(--studio-muted); font-size: .9rem; line-height: 1.5; }
+.studio-access-form .studio-access-help { margin-top: .75rem; }
+.studio-access-form [role="alert"] {
+  color: #ffc2ad;
+  padding: .8rem 1rem;
+  border-left: 2px solid currentColor;
+  background: #d55c4218;
+}
+.studio-access-form label { color: var(--studio-paper); font-size: .95rem; }
+.studio-access-form input {
+  color-scheme: dark;
+  background: var(--studio-ink);
+  color: var(--studio-paper);
+  font-size: 1rem;
+  border: 1px solid #61736f;
+  border-radius: .7rem;
+  margin-top: .4rem;
+}
+.studio-access-form :is(a, button, input):focus-visible {
+  outline: 2px solid var(--studio-mint);
+  outline-offset: 3px;
+}
+.studio-access-form :is(a, button) { cursor: pointer; text-underline-offset: .24em; }
+.studio-access-form :is(a, button[aria-label]) { color: var(--studio-accent); }
+.studio-access-form button[aria-label] { border-radius: .65rem; }
+.studio-access-form button[type="submit"], .studio-access-form > button.bg-stone-900 {
+  background: var(--studio-accent);
+  color: var(--studio-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  border-radius: 999px;
+}
+.studio-access-form button[type="submit"]:hover:enabled, .studio-access-form > button.bg-stone-900:hover {
+  background: #ffd09d;
+}
+.studio-access-form > button.bg-white, .studio-access-form form > button[type="button"] {
+  color: var(--studio-paper);
+  background: transparent;
+  border-radius: 999px;
+}
+.studio-access-form button:disabled { cursor: wait; }
+@media (min-width: 56rem) {
+  .studio-access { padding-inline: 4vw; padding-block: 3rem; }
+  .studio-access-panel {
+    width: min(100%, 72rem);
+    grid-template-columns: minmax(0, 1.25fr) minmax(25rem, 1fr);
+    min-height: 36rem;
+  }
+  /* Keep both the sun and the lighthouse visible on tall invitation forms. */
+  .studio-access-poster { container-type: inline-size; }
+  .studio-access-poster .reel-frame {
+    height: min(100%, 100cqi);
+    mask-image: linear-gradient(#000 80%, transparent);
+  }
+  .studio-access-poster > div {
+    position: absolute;
+    inset: auto 0 0;
+    display: grid;
+    align-content: end;
+    min-height: 44%;
+    padding: clamp(1.75rem, 3.4vw, 3.75rem);
+    background: linear-gradient(transparent, #081923ed);
+  }
+  .studio-access-poster em { font: italic 400 clamp(2.5rem, 4vw, 4rem)/1 var(--studio-serif); letter-spacing: -.045em; }
+  .studio-access-form { padding: clamp(2rem, 4.2vw, 4rem); }
+}
+@media (max-width: 55.99rem) and (max-height: 42rem) {
+  .studio-access-poster { display: none; }
+}

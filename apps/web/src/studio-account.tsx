@@ -4,6 +4,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Suspense, lazy, createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { primary, secondary } from './components/ui.ts';
 import { PRODUCT_NAME } from './product.ts';
+import { StudioBrand } from './studio-brand.tsx';
+import { StoryboardFrame } from './studio-reel-art.tsx';
+import './studio-access.css';
 
 const StudioMarket = lazy(() => import('./studio-market.tsx').then(m => ({ default: m.StudioMarket })));
 
@@ -87,7 +90,27 @@ export function opensSavedBrief(session: StudioSessionView) {
     (workspace.storefront === 'beta' || workspace.storefront === 'open');
 }
 
-function AccountCard({ children }: { children: ReactNode }) {
+type Workspace = StudioSessionView['workspace'];
+
+function AccountCard({ children, workspace }: { children: ReactNode; workspace?: Workspace }) {
+  if (workspace?.kind === 'customer') return (
+    <main className="studio-theme studio-access">
+      <div className="studio-access-panel">
+        <div className="studio-access-poster" aria-hidden="true">
+          <StoryboardFrame scene="coast" />
+          <div>
+            <span>Storyboard still</span>
+            <em>The Last Keeper</em>
+          </div>
+        </div>
+        <section className="studio-access-form">
+          <div className="studio-access-mast"><StudioBrand name={workspace.name} /></div>
+          {children}
+        </section>
+      </div>
+    </main>
+  );
+
   return (
     <main className="grid min-h-dvh place-items-center bg-stone-100 px-4 py-10">
       <section className="w-full min-w-0 max-w-sm space-y-6 rounded-2xl border border-stone-200 bg-white p-6 shadow-sm [overflow-wrap:anywhere] sm:p-8">
@@ -103,7 +126,13 @@ function AccountCard({ children }: { children: ReactNode }) {
 
 const field = 'mt-1 block min-h-12 w-full min-w-0 rounded-lg border border-stone-300 px-3 text-base font-normal focus:border-slate-600 focus:outline-2 focus:outline-slate-600';
 
-function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { publicEntry?: boolean; workspace: string; token: string | null; onCancel: () => void; onSuccess: (session: StudioSessionView) => void }) {
+export function StudioSignIn({ workspace, token, onCancel, onSuccess }: {
+  workspace: Workspace;
+  token: string | null;
+  onCancel: () => void;
+  onSuccess: (session: StudioSessionView) => void;
+}) {
+  const publicEntry = !!workspace.storefront;
   const joining = token !== null;
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -136,10 +165,15 @@ function SignIn({ workspace, token, onCancel, onSuccess, publicEntry }: { public
     }
   }
   return (
-    <AccountCard>
+    <AccountCard workspace={workspace}>
       <div className="space-y-1">
+        {workspace.kind === 'customer' && <p className="studio-access-label">
+          {workspace.storefront === 'beta' ? 'Private beta' : 'Private workspace'}
+          {workspace.billing === 'sandbox' && ' · Sandbox'}
+        </p>}
         <h1 className="text-2xl font-semibold tracking-tight">{joining ? 'Join the workspace' : 'Sign in'}</h1>
-        <p className="text-sm break-words text-stone-600">{workspace}</p>
+        {workspace.kind === 'owner' && <p className="text-sm break-words text-stone-600">{workspace.name}</p>}
+        {!joining && workspace.storefront === 'beta' && <p className="studio-access-help">First visit? Open your private invitation link to create a password.</p>}
       </div>
       {joining && publicEntry && <p className="text-sm text-stone-600">
         Sandbox access only. Use the latest private link and a unique test password.
@@ -200,6 +234,15 @@ export function StudioSession({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (session?.workspace.kind !== 'customer') return;
+    const theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!theme) return;
+    const previous = theme.content;
+    theme.content = '#101617';
+    return () => { theme.content = previous; };
+  }, [session?.workspace.kind]);
 
   useEffect(() => {
     function takeInvite() {
@@ -302,7 +345,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
   }
 
   if (!session || busy) return (
-    <AccountCard>
+    <AccountCard workspace={session?.workspace}>
       {error ? <>
         <p role="alert" className="text-sm text-red-700">{error}</p>
         <button className={`${secondary} min-h-11 w-full`} onClick={() => window.location.reload()}>Try again</button>
@@ -310,7 +353,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
     </AccountCard>
   );
   if (session.mode === 'accounts' && token !== null && (session.user || !token)) return (
-    <AccountCard>
+    <AccountCard workspace={session.workspace}>
       <h1 className="text-xl font-semibold">{token ? 'Switch accounts?' : 'Incomplete invitation'}</h1>
       {token && session.user ? <>
         <p className="text-sm break-words">You’re signed in as {session.user.email}. Sign out to use this invitation.</p>
@@ -328,7 +371,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
     </Suspense>
   );
   if (session.mode === 'accounts' && !session.user) return (
-    <SignIn key={token === null ? 'login' : 'join'} workspace={session.workspace.name} publicEntry={!!session.workspace.storefront} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
+    <StudioSignIn key={token === null ? 'login' : 'join'} workspace={session.workspace} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
   );
   return (
     <SessionContext.Provider value={{ ...session, logout }}>

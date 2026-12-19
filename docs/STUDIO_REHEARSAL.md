@@ -32,6 +32,12 @@ pnpm studio:rehearsal
 
 For the [storefront and membership walkthrough](STUDIO_GROWTH.md), open the printed storefront URL in a signed-out profile. Run `pnpm studio:rehearsal --beta` for owner-approved invitations instead of open test registration.
 
+## Customise a customer brief
+
+In Projects choose **New project** and start a 30-second sample. In Story select **After dark**. Brand should keep your channel name and colours, switch to the cinematic illustration and show your opening title over the artwork. Try changing the framing, lettering and music. **Play motion** previews the camera instruction on the illustration when reduced motion is off. Under Creative direction you can also change the story structure, pacing, characters and exclusions.
+
+In Voice open **Plan your 30 seconds**. Fill out Opening, Turn and Ending. Each change should immediately update the timed script below. Switch steps or reload and resume the draft. Verify the selections and timings on Review, then change one choice and check that its earlier value is gone. The choices travel as normal creative notes, with no extra charges or changes to pricing controls. The rehearsal uses synthetic footage, so check the brief itself for your instructions.
+
 ## Run the hands-off check
 
 ```sh
@@ -83,7 +89,7 @@ pnpm studio:rehearsal --check --beta --browser
 
 The launcher creates a fresh loopback studio with the usual mock providers and spending caps. The browser uses separate temporary owner and customer profiles at 360 and 320 CSS pixels. It receives a disposable login through a private pipe. It accepts no target URL and reports only the failed stage on error.
 
-1. Apply, approve in Access and recover the saved brief after one interrupted request. Check that the customer cannot read Growth.
+1. Check the owner home opens the command centre. Open the account menu, return focus with Escape and navigate to Orders. Apply, approve in Access and recover the saved brief after one interrupted request. Check that the customer cannot read Growth.
 2. Close intake while the top-up confirmation is open. Confirm that the server refuses funding, the wallet stays empty and no production slot is taken. Reopen intake, fund the exact shortfall and confirm rights before reserving US$18.
 3. Mark a scene, reload the preview after a playback error and retry feedback after a connection failure. Check that the notes survive, the retry uses the same request ID and the next preview consumes one revision.
 4. Approve v2, compare two downloads and verify one settlement, zero remaining holds and US$0.80 of simulated production cost.

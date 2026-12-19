@@ -161,7 +161,7 @@ export function BriefDirection({ direction, change, useKit }: {
     <section className="min-w-0 space-y-3 rounded-xl border border-[#cfe6de] bg-[#f2faf6] p-4">
       <div className="space-y-1">
         <h3 className="text-sm font-semibold">Creative direction</h3>
-        <p className={hint}>Optional. Changes here apply to this video only.</p>
+        <p className={hint}>Set the structure, pacing, recurring characters and things to avoid for this video.</p>
       </div>
       {profile.isError && <TryAgain retry={() => void profile.refetch()} />}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

@@ -1,3 +1,4 @@
+import { StudioNavigation, hasOwnerDashboard } from '../studio-navigation.tsx';
 import type { HealthView } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
@@ -139,7 +140,8 @@ export function PageLoading() {
  */
 export function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const { workspace, user, logout } = useStudioSession();
+  const session = useStudioSession();
+  const { workspace, user, logout } = session;
   // A tapped tab is the active one at once: the page's place is keyed on the path, so a page whose code is still
   // loading shows its loading line and "Loading…" under the new tab instead of keeping the old page on screen.
   const current = activeTab(pathname);
@@ -151,6 +153,19 @@ export function Layout({ children }: { children: ReactNode }) {
   // /api/inbox/count), not the inbox; its key sits under ['inbox'], so whatever refreshes the inbox refreshes it.
   const count = useQuery({ queryKey: ['inbox', 'count'], queryFn: attentionApi.count, refetchInterval: 60_000 });
   const waiting = badgeCount(count.data ? { attention: count.data } : undefined);
+
+  if (hasOwnerDashboard(session)) return (
+    <div className="studio-owner">
+      <ScrollToTop />
+      <OpsNotifications />
+      <StudioNavigation system={{ tone, waiting }} />
+      <main className="studio-owner-body">
+        <PageErrorBoundary key={pathname}>
+          <Suspense fallback={<PageLoading />}>{children}</Suspense>
+        </PageErrorBoundary>
+      </main>
+    </div>
+  );
 
   const tabs = TABS.map((t) => ({ ...t, active: current === t.key, badge: t.key === 'home' && waiting > 0 ? waiting : null }));
 

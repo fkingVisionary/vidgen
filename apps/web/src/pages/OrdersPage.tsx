@@ -105,7 +105,7 @@ function QuoteSummary({ order }: { order: BillingOrder }) {
   if (order.priceCents === null || order.totalCents === null || order.status === 'CANCELLED') return null;
   const quote = order.status === 'QUOTED';
   return (
-    <div className="space-y-3 rounded-xl bg-slate-900 p-4 text-white">
+    <div className="studio-quote space-y-3 rounded-xl bg-slate-900 p-4 text-white">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <p className="text-xs font-medium text-slate-300">{quote ? 'Maximum charge' : order.status === 'DELIVERED' ? 'Charged' : 'Reserved'}</p>
@@ -375,7 +375,7 @@ export function OrderMetrics({ metrics }: { metrics: BillingMetrics }) {
     ['Repeat clients', metrics.repeatClients],
   ];
   return (
-    <section className="rounded-2xl bg-slate-900 px-4 py-5 text-white sm:p-6">
+    <section className="studio-statement rounded-2xl bg-slate-900 px-4 py-5 text-white sm:p-6">
       <h2 className="text-sm font-semibold">All orders · test activity</h2>
       <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
         {totals.map(([label, value]) => <div key={label}>
@@ -534,20 +534,29 @@ export function OrdersPage() {
   const attention = orders.filter((order) => needsAction(order, owner, now)).length;
   return (
     <div className="mx-auto max-w-5xl space-y-5 wrap-anywhere">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Client orders</h1>
-          <p className={hint}>{attention ? `${attention} awaiting your action` : 'Quotes, production and delivery'}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/command">Command centre</Link>
-          {workspace.storefront && <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/growth">Growth</Link>}
-          <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/billing">Billing</Link>
-        </div>
-      </header>
-      <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-        <strong>{workspace.billing === 'sandbox' ? 'Sandbox' : 'Stripe test'}</strong> · All prices are in USD. No real payments are taken.
-      </p>
+      {workspace.kind === 'customer' ? (
+        <header className="studio-order-top">
+          <div>
+            <p className="studio-kicker">Production</p>
+            <h1>Client orders</h1>
+            <p className={hint}>{attention ? `${attention} awaiting your action · ` : ''}
+              {workspace.billing === 'sandbox' ? 'Sandbox' : 'Stripe test'} · All prices are in USD. No real payments are taken.</p>
+          </div>
+          {!!orders.length && <a href="#order-list" className="studio-jump">View orders · {orders.length}</a>}
+        </header>
+      ) : (
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Client orders</h1>
+            <p className={hint}>{attention ? `${attention} awaiting your action` : 'Quotes, production and delivery'}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/command">Command centre</Link>
+            {workspace.storefront && <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/growth">Growth</Link>}
+            <Link className="inline-flex min-h-11 items-center text-sm font-medium underline" to="/billing">Billing</Link>
+          </div>
+        </header>
+      )}
       {notice}
       <StudioHealth pick={pick} automation={list.data?.automation} />
       <OwnerReports pick={pick} />
@@ -558,7 +567,7 @@ export function OrdersPage() {
       {list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}
       {list.data && <StudioProfit orders={orders} />}
       {list.data && (current ? (
-        <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <div id="order-list" tabIndex={-1} className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
           <OrderList orders={orders} owner={owner} current={current.id} pick={setSelected} now={now} />
           <div ref={detail} tabIndex={-1} className="min-w-0 scroll-mt-20">
             <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => {}} />
@@ -566,7 +575,10 @@ export function OrdersPage() {
         </div>
       ) : selected !== null ? <p className={orderCard} role="alert">
         This order is unavailable. <Link className="font-semibold underline" to="/orders" onClick={() => setSelected(null)}>View all orders</Link>
-      </p> : <p className={`${orderCard} text-sm text-stone-600`}>No briefs yet. New requests will appear here.</p>)}
+      </p> : workspace.kind !== 'customer' ? <p className={orderCard + ' text-sm text-stone-600'}>No briefs yet. New requests will appear here.</p> : <section className={orderCard + ' studio-order-empty'}>
+        <h2>No briefs yet</h2>
+        <p>New requests will appear here.</p>
+      </section>)}
     </div>
   );
 }

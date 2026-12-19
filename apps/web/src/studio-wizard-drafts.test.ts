@@ -1,3 +1,4 @@
+import { emptyTreatment } from './studio-treatment.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { blankDirection } from './studio-memory-model.ts';
 import { defaultKit, type Draft } from './studio-wizard-data.ts';
@@ -24,6 +25,15 @@ afterEach(() => {
 });
 
 describe('tab draft recovery', () => {
+  it('restores the exact opening and music and drops unknown selections safely', () => {
+    const treatment = { ...emptyTreatment, title: 'First light', score: 'piano' as const };
+    const value = snapshot({ ...draft, treatment }, 1, null);
+    expect(rememberBrief(key, value)).toBe(true);
+    expect(loadBrief(key)?.draft.treatment).toEqual(treatment);
+    storage.set(key, JSON.stringify({ ...value, draft: { ...draft, treatment: { ...treatment, score: 'other' } } }));
+    expect(loadBrief(key)).toBeNull();
+  });
+
   it('separates workspaces, clients, starting format and reused brand, then clears all drafts on sign-out', () => {
     const source = 'house';
     const other = briefKey('coast', 'client', 'EPISODE', source);
